@@ -13,7 +13,7 @@ async function mountSettings(onHost?: boolean) {
   setActivePinia(createPinia())
   const stub = defineComponent({ render: () => h('div') })
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/settings/:tab', component: stub }] })
-  await router.push('/settings/access')
+  await router.push('/settings/devices')
   await router.isReady()
   vi.spyOn(api, 'get').mockImplementation(async (path) => {
     if (path === '/api/auth/settings') return (onHost === undefined ? { password_configured: true } : { password_configured: true, on_host: onHost }) as never
@@ -21,7 +21,7 @@ async function mountSettings(onHost?: boolean) {
   })
   const wrapper = mount(SettingsView, {
     attachTo: document.body,
-    global: { plugins: [router], stubs: { UpdateProgressView: stub } },
+    global: { plugins: [router] },
   })
   await flushPromises()
   return wrapper

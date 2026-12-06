@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ciao.app_settings import AppSettings, AppSettingsStore
+from ciao.app_settings import DEFAULT_FONT_SCALE, AppSettings, AppSettingsStore
 
 
 def test_new_install_backup_seed_preserves_explicit_flags(tmp_path):
@@ -130,28 +130,37 @@ def test_load_corrupt_file_gives_defaults(tmp_path):
 def test_update_persists_and_roundtrips(tmp_path):
     path = tmp_path / "app_settings.json"
     store = AppSettingsStore(path)
-    store.update({"dev_mode": True, "ignored": "x"})
+    store.update({"app_repo": "/src/example", "ignored": "x"})
     assert json.loads(path.read_text()) == {
-        "dev_mode": True,
+        "app_repo": "/src/example",
         "backup_enabled": True,
         "backup_paused": False,
-        "resume_after_restart": True,
     }
     # Fresh instance sees the persisted value.
-    assert AppSettingsStore(path).settings.dev_mode is True
+    assert AppSettingsStore(path).settings.app_repo == "/src/example"
 
 
-def test_resume_after_restart_defaults_on_and_round_trips(tmp_path):
+def test_retired_debug_settings_are_ignored_and_dropped_on_next_save(tmp_path):
     path = tmp_path / "app_settings.json"
+    path.write_text('{"dev_mode": true, "log_level": "debug"}')
+
     store = AppSettingsStore(path)
-    assert store.settings.resume_after_restart is True
 
-    store.update({"resume_after_restart": False})
-    assert json.loads(path.read_text())["resume_after_restart"] is False
-    assert AppSettingsStore(path).settings.resume_after_restart is False
+    assert not hasattr(store.settings, "dev_mode")
+    assert not hasattr(store.settings, "log_level")
+    store.update({"dev_mode": True, "theme": "dark"})
+    saved = json.loads(path.read_text())
+    assert "dev_mode" not in saved
+    assert "log_level" not in saved
 
-    with pytest.raises(ValueError, match="must be a boolean"):
-        store.update({"resume_after_restart": "no"})
+
+def test_saved_restart_resume_opt_out_is_ignored_and_dropped_on_save(tmp_path):
+    path = tmp_path / "app_settings.json"
+    path.write_text('{"resume_after_restart": false}')
+    store = AppSettingsStore(path)
+    assert not hasattr(store.settings, "resume_after_restart")
+    store.update({"theme": "dark"})
+    assert "resume_after_restart" not in json.loads(path.read_text())
 
 
 def test_update_rejects_a_non_string_value(tmp_path):
@@ -159,7 +168,7 @@ def test_update_rejects_a_non_string_value(tmp_path):
     # Engine-value validation went with the cloud engines; type checking is
     # what is left.
     with pytest.raises(ValueError):
-        store.update({"pwa_host": 3})
+        store.update({"app_repo": 3})
 
 
 @pytest.mark.parametrize(
@@ -211,8 +220,30 @@ def test_a_persisted_insights_enabled_key_is_ignored_and_dropped_on_next_save(tm
 
     assert not hasattr(store.settings, "insights_enabled")
     assert path.read_text() == '{"insights_enabled": false}'
-    store.update({"dev_mode": True})
+    store.update({"theme": "dark"})
     assert "insights_enabled" not in json.loads(path.read_text())
+
+
+def test_legacy_auto_update_keys_load_and_are_dropped_on_next_save(tmp_path):
+    path = tmp_path / "app_settings.json"
+    legacy = {
+        "auto_update_enabled": True,
+        "auto_update_attempt_at": "2026-10-01T00:00:00Z",
+        "auto_update_attempt_id": "abc",
+        "auto_update_error": "",
+        "auto_update_next_check_at": "2026-10-02T00:00:00Z",
+        "auto_update_outcome": "applied",
+        "auto_update_snooze_until": "",
+    }
+    path.write_text(json.dumps({**legacy, "theme": "dark"}))
+
+    store = AppSettingsStore(path)
+
+    assert store.settings.theme == "dark"
+    assert not any(hasattr(store.settings, key) for key in legacy)
+    store.update({"theme": "light"})
+    saved = json.loads(path.read_text())
+    assert not any(key.startswith("auto_update") for key in saved)
 
 
 def test_update_ignores_insights_enabled(tmp_path):
@@ -238,7 +269,6 @@ def test_provider_routine_models_persist_and_apply(tmp_path):
     assert json.loads(path.read_text()) == {
         "backup_enabled": True,
         "backup_paused": False,
-        "resume_after_restart": True,
         "provider_insights_models": {"opencode": "anthropic/claude-sonnet-4-6"},
         "provider_default_thinking": {"claude": "high"},
     }
@@ -340,37 +370,34 @@ def test_server_settings_default_and_apply(tmp_path):
     store = AppSettingsStore(tmp_path / "app_settings.json")
     config = FakeConfig()
     store.apply_to_config(config)
-    assert (config.pwa_host, config.log_level, config.dev_mode, config.app_repo) == (
-        "0.0.0.0", "info", False, None,
-    )
-
+    assert config.app_repo is None
     store.update({
-        "pwa_host": "127.0.0.1",
-        "log_level": "DEBUG",
-        "dev_mode": True,
         "app_repo": str(tmp_path / "checkout"),
     })
     store.apply_to_config(config)
 
-    # The bind address and the log level are startup-only: the live config
-    # keeps what the running server uses until the next start.
-    assert (config.pwa_host, config.log_level) == ("0.0.0.0", "info")
-    restarted = FakeConfig()
-    AppSettingsStore(tmp_path / "app_settings.json").apply_to_config(restarted)
-    assert (restarted.pwa_host, restarted.log_level) == ("127.0.0.1", "debug")
-    assert config.dev_mode is True
     assert config.app_repo == Path(tmp_path / "checkout").resolve()
-    stored = json.loads((tmp_path / "app_settings.json").read_text())
-    assert stored["pwa_host"] == "127.0.0.1" and stored["log_level"] == "debug"
+
+
+def test_a_stored_bind_address_is_ignored_and_dropped_on_save(tmp_path):
+    """The engine always listens on every interface; an older install's
+    `pwa_host` neither reaches the config nor survives the next save."""
+    path = tmp_path / "app_settings.json"
+    path.write_text(json.dumps({"pwa_host": "127.0.0.1", "log_level": "debug"}))
+    store = AppSettingsStore(path)
+    config = FakeConfig()
+    store.apply_to_config(config)
+    assert not hasattr(config, "pwa_host")  # the overlay never sets a bind address
+    assert not hasattr(store.settings, "pwa_host")
+    store.update({"pwa_host": "127.0.0.1"})  # unknown keys are ignored
+    store.update({"theme": "dark"})
+    assert "pwa_host" not in json.loads(path.read_text())
 
 
 @pytest.mark.parametrize(
     "change",
     [
-        {"pwa_host": "not a host!"},
-        {"log_level": "chatty"},
         {"app_repo": "relative/checkout"},
-        {"dev_mode": "yes"},
     ],
 )
 def test_server_settings_reject_bad_values(tmp_path, change):
@@ -392,23 +419,19 @@ def test_legacy_env_values_are_imported_once(tmp_path):
     imported = store.import_legacy_env({
         "PWA_HOST": "127.0.0.1",
         "CIAO_LOG_LEVEL": "10",
-        "CIAO_DEV_MODE": "true",
         "CIAO_APP_REPO": "/src/ciaobot",
     })
 
-    assert imported == ["PWA_HOST", "CIAO_LOG_LEVEL", "CIAO_DEV_MODE", "CIAO_APP_REPO"]
+    assert imported == ["CIAO_APP_REPO"]
     s = AppSettingsStore(path).settings
-    assert (s.pwa_host, s.log_level, s.dev_mode, s.app_repo) == (
-        "127.0.0.1", "debug", True, str(Path("/src/ciaobot").resolve()),
-    )
+    assert s.app_repo == str(Path("/src/ciaobot").resolve())
     assert s.legacy_env_imported is True
 
     # A value cleared in Settings stays cleared while `.env` still says it.
     again = AppSettingsStore(path)
-    again.update({"pwa_host": "", "dev_mode": False})
-    assert again.import_legacy_env({"PWA_HOST": "127.0.0.1", "CIAO_DEV_MODE": "true"}) == []
-    assert AppSettingsStore(path).settings.pwa_host == ""
-    assert AppSettingsStore(path).settings.dev_mode is False
+    again.update({"app_repo": ""})
+    assert again.import_legacy_env({"CIAO_APP_REPO": "/later"}) == []
+    assert AppSettingsStore(path).settings.app_repo == ""
 
 
 def test_a_relative_legacy_app_repo_is_imported_absolute(tmp_path, monkeypatch):
@@ -423,74 +446,60 @@ def test_a_rejected_patch_applies_none_of_its_keys(tmp_path):
     store = AppSettingsStore(path)
 
     with pytest.raises(ValueError):
-        store.update({"dev_mode": True, "pwa_host": "bad host"})
+        store.update({"backup_enabled": False, "app_repo": "relative"})
 
-    assert store.settings.dev_mode is False
-    store.update({"log_level": "debug"})
-    assert AppSettingsStore(path).settings.dev_mode is False
+    assert store.settings.backup_enabled is True
+    store.update({"app_repo": "/src/ciaobot"})
+    assert AppSettingsStore(path).settings.backup_enabled is True
 
 
 def test_the_import_runs_once_even_when_there_is_nothing_to_import(tmp_path):
     path = tmp_path / "app_settings.json"
     assert AppSettingsStore(path).import_legacy_env({}) == []
     # Added to `.env` after the import ran: no longer read, never imported.
-    assert AppSettingsStore(path).import_legacy_env({"PWA_HOST": "127.0.0.1"}) == []
-    assert AppSettingsStore(path).settings.pwa_host == ""
+    assert AppSettingsStore(path).import_legacy_env({"CIAO_LOG_LEVEL": "debug"}) == []
+    assert not hasattr(AppSettingsStore(path).settings, "log_level")
 
 
 def test_unusable_legacy_values_are_skipped(tmp_path):
     store = AppSettingsStore(tmp_path / "app_settings.json")
-    assert store.import_legacy_env({"PWA_HOST": "bad host", "CIAO_LOG_LEVEL": "chatty"}) == []
-    assert store.settings.pwa_host == "" and store.settings.log_level == ""
+    assert store.import_legacy_env({"CIAO_LOG_LEVEL": "chatty"}) == []
+    assert not hasattr(store.settings, "log_level")
 
 
 def test_read_app_settings_writes_nothing(tmp_path):
     from ciao.app_settings import read_app_settings
 
     path = tmp_path / "app_settings.json"
-    path.write_text(json.dumps({"insights_model": "opencode:x", "pwa_host": "127.0.0.1"}))
+    path.write_text(json.dumps({"insights_model": "opencode:x", "log_level": "debug"}))
     before = path.read_text()
 
     settings = read_app_settings(path)
 
-    assert settings.pwa_host == "127.0.0.1"
+    assert not hasattr(settings, "log_level")
     assert path.read_text() == before
     assert read_app_settings(tmp_path / "missing.json") == AppSettings()
 
 
-def test_mid_turn_delivery_roundtrip_and_validation(tmp_path):
+def test_a_legacy_mid_turn_delivery_key_on_disk_is_ignored_and_dropped_on_save(tmp_path):
     path = tmp_path / "app_settings.json"
+    path.write_text(json.dumps({"mid_turn_delivery": "steer"}))
     store = AppSettingsStore(path)
-    assert store.settings.mid_turn_delivery == ""
-
-    store.update({"mid_turn_delivery": "steer"})
-    assert AppSettingsStore(path).settings.mid_turn_delivery == "steer"
-
-    store.update({"mid_turn_delivery": "queue"})
-    assert AppSettingsStore(path).settings.mid_turn_delivery == ""
-
-    with pytest.raises(ValueError, match="mid_turn_delivery must be queue or steer"):
-        store.update({"mid_turn_delivery": "sometimes"})
+    assert not hasattr(store.settings, "mid_turn_delivery")
+    store._save()
+    assert "mid_turn_delivery" not in json.loads(path.read_text())
 
 
-def test_mid_turn_delivery_garbage_on_disk_loads_as_queue(tmp_path):
-    path = tmp_path / "app_settings.json"
-    path.write_text(json.dumps({"mid_turn_delivery": "sometimes"}))
-    assert AppSettingsStore(path).settings.mid_turn_delivery == ""
-
-
-@pytest.mark.parametrize("key", ["mid_turn_delivery", "keyboard_send_mode"])
-@pytest.mark.parametrize("value", [[], {}, ["steer"], 5, None])
-def test_non_string_composer_preferences_are_a_value_error(tmp_path, key, value):
+@pytest.mark.parametrize("value", [[], {}, ["enter"], 5, None])
+def test_non_string_composer_preferences_are_a_value_error(tmp_path, value):
     with pytest.raises(ValueError):
-        AppSettingsStore(tmp_path / "app_settings.json").update({key: value})
+        AppSettingsStore(tmp_path / "app_settings.json").update({"keyboard_send_mode": value})
 
 
-@pytest.mark.parametrize("key", ["mid_turn_delivery", "keyboard_send_mode"])
-def test_non_string_composer_preferences_on_disk_load_as_default(tmp_path, key):
+def test_non_string_composer_preferences_on_disk_load_as_default(tmp_path):
     path = tmp_path / "app_settings.json"
-    path.write_text(json.dumps({key: ["steer"]}))
-    assert getattr(AppSettingsStore(path).settings, key) == ""
+    path.write_text(json.dumps({"keyboard_send_mode": ["enter"]}))
+    assert AppSettingsStore(path).settings.keyboard_send_mode == ""
 
 
 def test_text_contrast_roundtrip(tmp_path):
@@ -569,6 +578,51 @@ def test_huge_integer_font_scale_is_invalid_not_a_crash(tmp_path):
     assert AppSettingsStore(path).appearance_payload()["font_scale"] is None
 
 
+def test_legacy_default_font_scale_moves_to_the_new_default_once(tmp_path):
+    path = tmp_path / "app_settings.json"
+    path.write_text(json.dumps({"font_scale": 1.2, "theme": "dark"}))
+    store = AppSettingsStore(path)
+    assert store.appearance_payload()["font_scale"] == DEFAULT_FONT_SCALE == 1.15
+    on_disk = json.loads(path.read_text())
+    assert on_disk["font_scale"] == 1.15
+    assert on_disk["font_scale_migrated"] is True
+    assert on_disk["theme"] == "dark"
+    # A 1.2 picked after the migration is kept: the marker stops a second move.
+    store.update({"font_scale": 1.2})
+    assert AppSettingsStore(path).appearance_payload()["font_scale"] == 1.2
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        ({"font_scale": 1.3}, 1.3),
+        ({"theme": "dark"}, None),
+        ({"font_scale": 1.2, "font_scale_migrated": True}, 1.2),
+    ],
+)
+def test_font_scale_without_the_legacy_default_is_left_alone(tmp_path, stored, expected):
+    path = tmp_path / "app_settings.json"
+    path.write_text(json.dumps(stored))
+    before = path.read_bytes()
+    store = AppSettingsStore(path)
+    assert path.read_bytes() == before
+    assert store.appearance_payload()["font_scale"] == expected
+
+
+def test_font_scale_chosen_on_a_new_install_is_not_migrated(tmp_path):
+    path = tmp_path / "app_settings.json"
+    AppSettingsStore(path).update({"font_scale": 1.2})
+    assert AppSettingsStore(path).appearance_payload()["font_scale"] == 1.2
+
+
+def test_the_font_scale_marker_cannot_be_patched(tmp_path):
+    path = tmp_path / "app_settings.json"
+    store = AppSettingsStore(path)
+    store.update({"font_scale_migrated": True})
+    assert store.settings.font_scale_migrated is False
+    assert "font_scale_migrated" not in json.loads(path.read_text())
+
+
 def test_body_font_roundtrip_and_rejects_unknown(tmp_path):
     path = tmp_path / "app_settings.json"
     store = AppSettingsStore(path)
@@ -627,3 +681,14 @@ def test_custom_colors_validation(tmp_path):
     assert AppSettingsStore(path).settings.custom_colors is None
     path.write_text(json.dumps({"custom_colors": "nope"}))
     assert AppSettingsStore(path).settings.custom_colors is None
+
+
+def test_a_persisted_verify_vault_answers_key_is_ignored_and_dropped_on_next_save(tmp_path):
+    path = tmp_path / "app_settings.json"
+    path.write_text('{"verify_vault_answers": false}')
+
+    store = AppSettingsStore(path)
+
+    assert not hasattr(store.settings, "verify_vault_answers")
+    store.update({"theme": "dark"})
+    assert "verify_vault_answers" not in json.loads(path.read_text())

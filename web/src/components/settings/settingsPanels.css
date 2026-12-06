@@ -71,7 +71,7 @@
 }
 
 .settings-card-header > .badge--warn { color: var(--warning); }
-.settings-card-header > .badge--error { color: var(--error); }
+.settings-card-header > .badge--error { color: var(--error-text); }
 
 /* No divider when the header is the only element in the card (nothing below
    it to separate). v-if="false" siblings render as comment nodes, which
@@ -136,7 +136,7 @@
 }
 
 .action-result.--error {
-  color: var(--error);
+  color: var(--error-text);
 }
 
 .routine-info {
@@ -560,6 +560,13 @@
   margin: 0;
   padding: 0 0 6px 16px;
 }
+@media (pointer: coarse) {
+  .set-subrow-hint a {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch);
+  }
+}
 
 /* A section's "how this works" link. Layout only: colour and underline come
    from the global `a` rule, so it stays self-describing. Unlike `.set-link`
@@ -615,6 +622,40 @@
 .set-link:disabled { opacity: 0.5; cursor: not-allowed; text-decoration: none; }
 .set-link--quiet { color: var(--fg2); }
 .set-link--quiet:hover { color: var(--fg); }
+
+.provider-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: var(--touch);
+  min-width: var(--touch);
+}
+
+/* Disclosure buttons (Reconnect, Connect): a trailing drawn caret points down
+   when closed and turns up when open. Reka sets data-state and aria-expanded
+   on the trigger. */
+.provider-disclosure { gap: var(--space-2); }
+.provider-disclosure::after {
+  content: '';
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  margin-top: -3px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg);
+  transition: transform 120ms var(--ease);
+}
+.provider-disclosure[data-state='open']::after { transform: rotate(-135deg); margin-top: 3px; }
+@media (prefers-reduced-motion: reduce) {
+  .provider-disclosure::after { transition: none; }
+}
+.provider-disclosure:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
 
 .set-menu-btn {
   width: 34px;
@@ -785,14 +826,14 @@
 
 .settings-menu-item[data-disabled] { opacity: 0.5; cursor: not-allowed; }
 .settings-menu-item--caution { color: var(--warning); }
-.settings-menu-item--danger { color: var(--error); }
+.settings-menu-item--danger { color: var(--error-text); }
 
 @media (pointer: coarse) {
   .settings-menu-item { min-height: var(--touch); }
 }
 
 /* A hairline row with its label or explanation on the left and a switch on
-   the right (Developer mode, claude.ai connectors). */
+   the right (claude.ai connectors). */
 .settings-switch-row {
   display: flex;
   align-items: center;
@@ -911,22 +952,10 @@
   cursor: default;
 }
 
-/* A File access link briefly tints the row it found. The animation carries no
-   meaning: the focus ring on the select is the durable cue, and reduced motion
-   keeps that while dropping the tint. */
-.workspace-card--target {
-  animation: workspace-link-target 1.6s var(--ease);
-}
-@keyframes workspace-link-target {
-  0% { background-color: color-mix(in srgb, var(--accent) 14%, transparent); }
-  100% { background-color: transparent; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .workspace-card--target { animation: none; }
-}
 .workspace-edit-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: var(--space-2);
   flex-wrap: wrap;
   padding-top: var(--space-3);

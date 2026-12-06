@@ -17,22 +17,6 @@ vi.mock('../../lib/api', () => {
   const get = vi.fn((path: string) => {
     if (path === '/api/workspaces') return Promise.resolve(state.workspaces)
     if (path === '/api/workspaces/archived') return Promise.resolve({ archived: [] })
-    if (path.startsWith('/api/proposals/handover')) {
-      return Promise.resolve({
-        workspace: 'work',
-        handover: 'off',
-        acting_available: true,
-        agreement: {
-          decided: 0, matched: 0, rate: null, window: 50, min_decisions: 20, threshold: 0.9,
-          predicted_accept: 0, accept_matched: 0, predicted_dismiss: 0, dismiss_matched: 0,
-          suggest_handover: false,
-        },
-      })
-    }
-    if (path.startsWith('/api/update-tasks')) return Promise.resolve({ tasks: [] })
-    if (path === '/api/integrations/gws') {
-      return Promise.resolve({ installed: false, binary_path: '', cli_available: false, profiles: [] })
-    }
     // The Overview's Chats and models card reads the engine defaults.
     if (path === '/api/settings/routines') return Promise.resolve({ model_options: { anthropic: [] } })
     return Promise.resolve({})
@@ -62,12 +46,10 @@ function workspaces(names: string[]): WorkspacesResponse {
       name,
       vault_root: `${name}/memory-vault`,
       default_provider: 'claude',
-      gws_profile: '',
       color: 'pink',
     })),
     active: names[0] ?? null,
     primary: names[0] ?? null,
-    default_agent_fs_scope: 'workspace',
     provider_options: [{ value: 'claude', label: 'Claude' }],
   }
 }
@@ -88,7 +70,7 @@ describe('Settings > Workspaces rows', () => {
     await router.isReady()
     const { default: SettingsView } = await import('../SettingsView.vue')
     const wrapper = mount(SettingsView, {
-      global: { plugins: [router], stubs: { Teleport: true, UpdateProgressView: Stub } },
+      global: { plugins: [router], stubs: { Teleport: true } },
     })
     await flushPromises()
     await nextTick()

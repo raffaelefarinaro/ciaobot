@@ -1,4 +1,6 @@
 import type { AppearancePayload } from './appearance'
+import type { SubagentCard } from './subagentCard'
+import type { ShellCard } from './shellCard'
 
 export type WorkspaceName = string
 
@@ -26,9 +28,7 @@ export interface ProviderCapabilities {
   thinking_levels: boolean
   usage: boolean
   quota: boolean
-  subagents: boolean
   background_subagents: boolean
-  subagent_messages: boolean
   session_history: boolean
   schedule_unattended: boolean
 }
@@ -48,6 +48,8 @@ export type WorkspaceProvider = RuntimeProvider
 export interface WorkspaceProviderOption {
   value: WorkspaceProvider
   label: string
+  /** The CLI's short name ("Claude Code"), for chips and picker headings. */
+  short_label?: string
   runner?: RuntimeProvider
   default_model?: string
 }
@@ -55,24 +57,110 @@ export interface WorkspaceProviderOption {
 export type ProviderOverrideField = 'model' | 'thinking' | 'permission_mode' | 'insights_model'
 export type ProviderOverrides = Record<string, Partial<Record<ProviderOverrideField, string>>>
 
+export type ClaudeTrimKind = 'tool' | 'skill' | 'setting'
+// One entry of the engine's Claude context-trim catalog (GET /api/workspaces claude_trim_options; ciao/claude_trim.py).
+export interface ClaudeTrimOption {
+  key: string            // "<kind>:<name>", e.g. "tool:NotebookEdit"
+  kind: ClaudeTrimKind
+  name: string
+  label: string
+  reason: string
+  group: string          // "scheduling" | "plan" | "notifications" | "design" | "review" | "skills" | "features" | "Connectors" (open set)
+  default_trimmed: boolean
+}
+
 export interface WorkspaceInfo {
   name: WorkspaceName
   vault_root: string
   default_provider: WorkspaceProvider
   disallowed_tools?: string[] | null
-  // Whether the workspace's Claude chats load the claude.ai connectors. Missing → on.
-  claude_ai_connectors?: boolean
-  /** Operator-only; absent or 'off': shadow verdicts only. */
-  memory_handover?: MemoryHandover
-  gws_profile: string
   // PWA accent preset: amber | pink | cyan | emerald | violet | blue | teal | lime | fuchsia. Missing → amber (Ciao orange).
   color?: string
-  // Filesystem scope for the agent and its shell. Absent or null: the workspace
-  // never chose one and runs under the engine's default_agent_fs_scope.
-  agent_fs_scope?: 'workspace' | 'machine' | null
   // Operator-only; sparse: {provider: {field: value}}. Missing = engine default.
   provider_overrides?: ProviderOverrides
+  // Sparse Claude context-trim overrides: option key -> trimmed. Missing = catalog defaults.
+  claude_trim?: Record<string, boolean>
+  // Operator-only; absent or empty = no shared brains.
+  shared_brains?: SharedBrainLink[]
 }
+
+/**
+ * A save row for one shared-brain folder. The name is optional and taken from the
+ * repository when absent; it is set once, at link time.
+ */
+export interface SharedBrainRow {
+  path: string
+  name?: string
+  /** Omitted keeps a retained row's kind; new rows default to local-only. */
+  kind?: 'git' | 'folder'
+  /** Omitted keeps a retained row's value; new rows start on. */
+  enabled?: boolean
+  /** Picker confirmation tied to the reviewed path and origin. */
+  sync_approval?: string
+}
+
+/** The payload of a workspace PATCH: a shared-brain save sends rows, not the read links. */
+export type WorkspacePatch = Omit<Partial<WorkspaceInfo>, 'shared_brains'> & {
+  shared_brains?: SharedBrainRow[]
+  shared_brains_if?: string
+}
+
+/** A Git checkout the engine pulls, or an ordinary folder read in place. */
+export type SharedBrainKind = 'git' | 'folder'
+
+export interface SharedBrainPreview {
+  path: string
+  name: string
+  kind: SharedBrainKind | 'git_metadata'
+  sync: { origin: string; approval: string } | null
+  sync_unavailable: string
+}
+
+/** One linked shared-brain folder, as the workspace registry lists it. */
+export interface SharedBrainLink {
+  name: string
+  path: string
+  identity: string
+  kind?: 'git' | 'folder'
+  enabled?: boolean
+}
+
+/** The last update attempt for a brain, as `ciao/shared_brain.py` records it. */
+export interface SharedBrainUpdate {
+  outcome: 'updated' | 'up_to_date' | 'skipped' | 'failed'
+  reason: string
+  detail: string
+  at: string
+}
+
+/** Live state of one linked brain, from `GET /api/workspaces/{name}/shared-brains`. */
+export interface SharedBrainState {
+  name: string
+  kind: SharedBrainKind
+  /** Off keeps the brain registered but out of chats and the memory pass. */
+  enabled: boolean
+  identity: string
+  path: string
+  origin_changed: boolean
+  missing: boolean
+  // '' or why the folder cannot be used now: missing, moved, not_a_checkout,
+  // outside_install, unsafe_config, origin_changed, inaccessible, or
+  // registry_unavailable (a Git link the engine could not inspect).
+  problem: string
+  branch: string
+  head: string
+  head_date: string
+  dirty: boolean
+  upstream: boolean
+  fetched_at: string | null
+  last_update: SharedBrainUpdate | null
+}
+
+export interface SharedBrainsResponse {
+  shared_brains: SharedBrainState[]
+  revision: string
+}
+
 
 export interface WorkspacesResponse {
   workspaces: WorkspaceInfo[]
@@ -80,8 +168,8 @@ export interface WorkspacesResponse {
   // The workspace that cannot be archived (the server refuses it).
   primary?: WorkspaceName | null
   provider_options?: WorkspaceProviderOption[]
-  // The scope a workspace with no File access choice runs under on this engine.
-  default_agent_fs_scope: 'workspace' | 'machine'
+  // Catalog the Settings "Claude context trimming" card renders, in engine order.
+  claude_trim_options?: ClaudeTrimOption[]
 }
 
 /** One archived workspace, from `GET /api/workspaces/archived`. */
@@ -94,7 +182,6 @@ export interface ArchivedWorkspace {
   layout: string
   color: string
   default_provider: string
-  gws_profile: string
   // What a restore applies, after server-side validation. `null` means unset:
   // no MCP server is reachable, and the default tool deny-list applies.
   disallowed_tools?: string[] | null
@@ -109,56 +196,12 @@ export interface ArchivedWorkspacesResponse {
   archived: ArchivedWorkspace[]
 }
 
-export interface McpConnection {
-  state: 'connected' | 'failed' | 'disabled' | 'needs_auth' | 'unknown'
-  chat_id: string
-  error?: string
-}
-
-export interface McpNativeServer {
-  name: string
-  scope: string
-  source: string
-  allowed: boolean | null
-  connections: McpConnection[]
-}
-
-export interface McpProviderInventory {
-  provider: 'claude' | 'opencode'
-  available: boolean
-  inventory_state: 'loaded' | 'unknown'
-  servers: McpNativeServer[]
-}
-
-export interface McpStatus {
-  workspace: string
-  agent_root: string
-  providers: McpProviderInventory[]
-  shell: { kind: 'posix' | 'powershell'; cd_prefix: string }
-}
-
 /** Status of the agent CLI surface (Settings → Agent CLI), from /api/agent/status. */
 export interface AgentCliStatus {
   ready: boolean
   operations: string[]
   telemetry_path: string
   version: string
-}
-
-export interface McpToolUsage {
-  tool: string
-  calls: number
-  errors: number
-  avg_ms: number
-  providers: string[]
-  last_used: string
-}
-
-export interface McpUsage {
-  total_calls: number
-  total_errors: number
-  tool_count: number
-  tools: McpToolUsage[]
 }
 
 // ── Projects & Chats ────────────────────────────────────────────────────
@@ -186,6 +229,7 @@ export interface ProjectInfo {
   created_at: string
   order: number
   vault_folder: string
+  vault_folder_only?: boolean
   vault_doc_path?: string
   is_system?: boolean
   is_auto?: boolean
@@ -222,8 +266,6 @@ export interface RepoLocation {
   exists: boolean
 }
 
-export type CodeModeActor = 'user' | 'agent'
-
 export interface ChatInfo {
   chat_id: string
   project_id: string
@@ -256,6 +298,9 @@ export interface ChatInfo {
   // One-line snippet of the error that ended the last turn. Empty or absent
   // when the last turn did not fail; cleared when a new turn starts.
   last_error?: string
+  failure_id?: string
+  recovery_eligible?: boolean
+  user_turn_count?: number
   local?: boolean
   // Transient UI flag: 'pending' while the server is auto-titling a brand
   // new chat, 'ready' otherwise. Drives the shimmer placeholder in the
@@ -294,11 +339,6 @@ export interface ChatInfo {
   schedule_id?: string
   schedule_title?: string
   helper?: {
-    kind: 'proposal'
-    intent: 'resolve' | 'review'
-    proposal_ids: string[]
-    archive_policy: 'when_resolved' | 'manual'
-  } | {
     // A memory pass: the background chat that distils an archived chat into
     // memory. `state === 'attention'` means it ended unclean and needs the owner.
     kind: 'memory_pass'
@@ -327,19 +367,10 @@ export interface ChatInfo {
   pinned_file_path?: string
   dismissed_pin_paths?: string[]
   pin_revision?: number
-  // The chat's transient suggested command, when the assistant offered one.
-  // `null` when there is none. Optional only so the older fixture factories
-  // keep compiling; an absent field is read as "no offer", never as "keep
-  // what we had".
-  terminal_offer?: TerminalOffer | null
   // Needs-you actions the engine holds for this chat (an MCP sign-in, ...).
   actions?: ChatAction[]
   // Server sends `{}` for no location; test `repo_location.path`, not the object.
   repo_location?: Partial<RepoLocation>
-  // G1: always sent; optional for older payloads/test stubs.
-  code_mode?: boolean
-  // Visible user turns so far; code mode cannot be turned off once above 0.
-  user_turn_count?: number
 }
 
 /**
@@ -355,23 +386,30 @@ export interface ChatPinState {
   revision: number
 }
 
-/**
- * A command the assistant suggested in a chat.
- *
- * The command is untrusted, model-authored plain text: the engine never
- * verifies it, the PWA never runs it, and the user reads it and runs it
- * themselves. `id` is a random 128-bit hex minted for every accepted
- * change; it is what a dismissal presents, so a stale tab cannot dismiss a
- * newer offer of the same text. The command is shown as escaped text and is
- * never parsed, linked or executed.
- */
-export interface TerminalOffer {
-  id: string
-  command: string
+/** A needs-you kind the engine can raise on a chat. */
+export type ChatActionKind = 'command' | 'permission_mode' | 'device_code' | 'system_setting' | 'restart' | 'limit' | 'request_input' | 'provider_settings' | 'mail_draft_handoff'
+
+export interface MailDraft {
+  from_account: string
+  to: string[]
+  cc: string[]
+  bcc: string[]
+  subject: string
+  body: string
+  attachments: string[]
 }
 
-/** A needs-you kind the engine can raise on a chat. */
-export type ChatActionKind = 'mcp_auth' | 'command' | 'gws_auth' | 'permission_mode' | 'device_code' | 'system_setting' | 'restart' | 'limit'
+export interface InputField {
+  id: string
+  label: string
+  kind: 'single' | 'multi' | 'text'
+  required: boolean
+  choices?: { id: string; label: string }[]
+  min?: number
+  max?: number
+}
+export interface InputRequest { question: string; fields: InputField[] }
+export type InputAnswers = Record<string, string | string[]>
 
 /** Where a needs-you action is in its life. */
 export type ChatActionState = 'open' | 'working' | 'waiting' | 'done' | 'failed'
@@ -389,6 +427,9 @@ export interface ChatAction {
   params: Record<string, string>
   error: string
   created_at: number
+  revision?: string
+  input?: InputRequest
+  draft?: MailDraft
 }
 
 /** The memory pass's step on an archived chat's postprocess record. */
@@ -409,12 +450,17 @@ export interface ChatRetryInfo {
   last_error: string
   attempts: number
   interval_seconds: number
+  kind?: string
+  mode?: 'continue_recovery' | 'literal'
+  schedule_id?: string
+  manual_only?: boolean
 }
 
 /** Who the engine wrote an injected user turn for (ChatInfo.user_turn_origin). */
 export type TurnOrigin =
-  | 'background_run' | 'cli_task_wake' | 'retry' | 'schedule' | 'task_delegation'
-  | 'task_resume' | 'webhook' | 'update_task' | 'compaction' | 'restart_resume' | 'handover' | 'chat_action'
+  | 'background_run' | 'cli_task_wake' | 'retry' | 'schedule' | 'loop' | 'task_delegation'
+  | 'task_resume' | 'webhook' | 'compaction' | 'restart_resume' | 'handover' | 'chat_action'
+  | 'loop_stop'
 
 export interface ChatMessage {
   role: 'user' | 'assistant' | 'system'
@@ -423,6 +469,11 @@ export interface ChatMessage {
   tool_name?: string
   is_error?: boolean
   effective_model?: string
+  // Populated when tool_name === '_subagent': one subagent call's card, rendered in the
+  // trace with its nested children. `steps` is bounded; `step_count` is the full count.
+  subagent?: SubagentCard
+  // Populated when tool_name === '_shell': one shell call's card, its command, state and output tail.
+  shell?: ShellCard
   usage?: Record<string, string>
   quota?: Record<string, unknown>
   images?: string[]
@@ -430,8 +481,6 @@ export interface ChatMessage {
   // typed. Drives the ↻ marker on the bubble, so a self-driven turn is not
   // mistaken for something the reader sent. Only present on user messages.
   unattended?: boolean
-  // Sent into the running turn instead of starting its own (steered).
-  steered?: boolean
   // Set when the engine wrote this user turn (wake, automation, webhook, ...); drawn as a notice card.
   origin?: TurnOrigin
   // Engine-recorded context pack a provider handover sent; on the handover marker only.
@@ -467,56 +516,7 @@ export interface ChatMessage {
   full_length?: number
 }
 
-// Subagent transcripts from /api/chats/{id}/subagents. One entry per subagent
-// spawned inside the chat's parent Claude session. Messages share the same
-// shape as /messages (role, content, tool_name for _activity rollups).
-// Dispatch metadata (tool_use_id, description, status, turn_index) is parsed
-// from the parent session JSONL and may be absent for sessions the server
-// can't inspect locally. `turn_index` matches the index stamped on user
-// bubbles by /messages, anchoring the panel to the dispatching turn.
-export interface SubagentTranscript {
-  agent_id: string
-  parent_agent_id?: string
-  messages: ChatMessage[]
-  tool_use_id?: string
-  description?: string
-  subagent_type?: string
-  is_async?: boolean
-  status?: 'running' | 'completed' | 'failed' | 'stopped' | ''
-  turn_index?: number
-  // Run length in milliseconds, when the provider can report it without the
-  // transcript (opencode child sessions carry their own timestamps).
-  duration_ms?: number | null
-}
-
-// One live subagent from `/api/subagents/running`. Same dispatch metadata as
-// SubagentTranscript, minus the transcript: the sidebar only needs to name the
-// agent and say it is working, and polling full transcripts for every working
-// chat would be far more than that costs.
-export interface RunningSubagent {
-  agent_id: string
-  description?: string
-  subagent_type?: string
-  is_async?: boolean
-  status?: 'running' | 'completed' | 'failed' | ''
-  turn_index?: number | null
-  /** Process rows (`shell` / `monitor`): ISO start time, empty when unknown. */
-  started_at?: string
-  /** Process rows: the engine can stop it from the Processes list. */
-  stoppable?: boolean
-}
-
-/** `GET /api/subagents/running`. Chats with nothing running are omitted. */
-export interface RunningSubagentsResponse {
-  chats?: Record<string, RunningSubagent[]>
-}
-
 // ── WebSocket events ────────────────────────────────────────────────────
-
-// What a queued message will do: wait for the next turn, or be handed to the
-// running one through the provider's native steering.
-export type QueueDelivery = 'queue' | 'steer'
-export type SteerFallbackReason = 'no_turn' | 'not_running' | 'finished' | 'stopped' | 'send_id_limit'
 
 export type WsEvent =
   // parent_tool_use_id is set when the event came from inside a Task
@@ -537,9 +537,6 @@ export type WsEvent =
       parent_tool_use_id?: string;
       request_id?: string;
       session_id?: string;
-      // Set when the provider can move this running call to the background
-      // (OpenCode shell/subagent; POST /api/chats/{id}/move-to-background).
-      backgroundable?: boolean;
       // Set by the backend when the tool mutates a file on disk. The PWA
       // renders this as a standalone inline preview card instead of folding
       // it into the generic _activity row. Path may be workspace-relative
@@ -547,6 +544,9 @@ export type WsEvent =
       file_touch?: { file_path: string; action: string };
       // Populated when one shell command creates/overwrites multiple files.
       file_touches?: Array<{ file_path: string; action: string }>;
+      // A shell call (ACP execute kind): its card is keyed by tool_use_id, `tool_input` is the command.
+      shell?: boolean;
+      shell_background?: boolean;
     }
   // A call's completion, as its own frame. OpenCode emits one after every
   // call; Claude emits none. It marks the call's existing trace line
@@ -559,6 +559,16 @@ export type WsEvent =
       detail?: string;
       parent_tool_use_id?: string;
       session_id?: string;
+      // A subagent's launch acknowledgement: the subagent keeps running.
+      background?: boolean;
+      // A subagent's terminal child status (completed, failed, interrupted).
+      subagent_status?: string;
+      // A shell call's facts; each is sent only when set.
+      exit_code?: number;
+      output_tail?: string;
+      shell_id?: string;
+      shell_pid?: number;
+      output_path?: string;
     }
   | { type: 'thinking'; text: string; parent_tool_use_id?: string }
   | { type: 'status'; message: string }
@@ -571,7 +581,7 @@ export type WsEvent =
   // never carries it. The partial text still renders, but the turn is not an
   // answer, so it must not raise an unread badge on a backgrounded tab.
   | { type: 'result'; text: string; is_error: boolean; effective_model: string; usage: Record<string, string>; quota?: Record<string, unknown>; session_id: string; stopped?: boolean; fallback_final?: boolean; sent_at?: string; completed_at?: string; duration_ms?: number }
-  | { type: 'permission_request'; tool_name: string; tool_input?: string; message: string; request_id: string; session_id?: string }
+  | { type: 'permission_request'; tool_name: string; tool_input?: string; shell_command?: boolean; shell_cwd?: string; message: string; request_id: string; session_id?: string }
   | {
       type: 'permission_response_result';
       request_id: string;
@@ -632,23 +642,18 @@ export type WsEvent =
       already_resolved?: boolean;
     }
   | { type: 'question_resolved'; request_id: string; session_id?: string }
-  | { type: 'queued'; id?: string; text: string; images?: string[]; delivery?: QueueDelivery; waiting?: boolean; send_id?: string }
-  | { type: 'queue_state'; queue: Array<{ id: string; text: string; images?: string[]; delivery?: QueueDelivery; steering?: boolean; waiting?: boolean }> }
+  | { type: 'queued'; id?: string; text: string; images?: string[]; waiting?: boolean; send_id?: string }
+  | { type: 'queue_state'; queue: Array<{ id: string; text: string; images?: string[]; waiting?: boolean }> }
   | { type: 'queue_take_result'; request_id: string; entry_id: string; ok: boolean; text: string; images: string[] }
-  // A steer reached the running turn: the entries leave the queue and the
-  // message becomes its own user turn.
-  | { type: 'steered'; entry_ids: string[]; text: string; images?: string[]; turn_index?: number; sent_at?: string; delivery_id?: string; origin?: TurnOrigin }
   // Stop cancelled a prompt before the provider picked it up: its user turn
   // never happened. The prompt comes back as a waiting queue entry.
   | { type: 'prompt_cancelled'; turn_index: number }
-  // A steer could not be delivered; the entries are back in the queue.
-  | { type: 'steer_fallback'; entry_ids: string[]; reason: SteerFallbackReason }
   | { type: 'error'; message: string }
   | { type: 'auth_required'; message?: string }
   // Server is draining for restart; client should show RestartNotice, not
   // treat this as a chat failure.
   | { type: 'server_restarting'; message: string }
-  | { type: 'chat_retry'; status: 'pending' | 'stopped' | ''; next_at?: string; last_error?: string; attempts?: number; interval_seconds?: number }
+  | { type: 'chat_retry'; status: 'pending' | 'stopped' | ''; next_at?: string; last_error?: string; attempts?: number; interval_seconds?: number; kind?: string; mode?: 'continue_recovery' | 'literal'; schedule_id?: string; manual_only?: boolean }
   // Idle heartbeat from the broker / events hub. Clients treat it as a
   // liveness signal only and must not mutate chat UI state.
   | { type: 'keepalive' }
@@ -656,22 +661,19 @@ export type WsEvent =
 // Global awareness events from /ws/events
 export type EventsWsMessage =
   | { type: 'keepalive' }
-  | { type: 'snapshot'; active_streams: { chat_id: string; project_id: string; background?: boolean }[]; background_agents?: Record<string, number>; restarting?: boolean; chat_pins: Record<string, ChatPinState>; chat_terminal_offers: Record<string, TerminalOffer>; chat_actions?: Record<string, ChatAction[]>; keyboard_shortcuts?: Record<string, string>; keyboard_send_mode?: 'modifier' | 'enter'; mid_turn_delivery?: 'queue' | 'steer'; keyboard_revision?: string; appearance?: AppearancePayload | null }
-  | { type: 'keyboard_settings_changed'; keyboard_shortcuts: Record<string, string>; keyboard_send_mode: 'modifier' | 'enter'; mid_turn_delivery?: 'queue' | 'steer'; revision: string }
+  | { type: 'snapshot'; active_streams: { chat_id: string; project_id: string; background?: boolean }[]; restarting?: boolean; chat_pins: Record<string, ChatPinState>; chat_actions?: Record<string, ChatAction[]>; running_shells?: Record<string, number>; running_agents?: Record<string, number>; keyboard_shortcuts?: Record<string, string>; keyboard_send_mode?: 'modifier' | 'enter'; keyboard_revision?: string; appearance?: AppearancePayload | null }
+  | { type: 'keyboard_settings_changed'; keyboard_shortcuts: Record<string, string>; keyboard_send_mode: 'modifier' | 'enter'; revision: string }
   | ({ type: 'appearance_settings_changed' } & AppearancePayload)
   | { type: 'chat_pin_changed'; chat_id: string; path: string; dismissed_paths: string[]; revision: number }
-  // A chat's suggested command changed: the offer, or `null` when the engine
-  // dropped it. Global (it travels on `/ws/events`, not the per-chat socket),
-  // because the engine can change a chat's offer from any session.
-  | { type: 'chat_terminal_offer_changed'; chat_id: string; terminal_offer: TerminalOffer | null }
   | { type: 'chat_actions_changed'; chat_id: string; actions: ChatAction[] }
+  // How many background shells the chat's live agent session runs now; 0 clears the mark.
+  | { type: 'chat_shells'; chat_id: string; project_id: string; running_shells: number }
+  | { type: 'chat_agents'; chat_id: string; project_id: string; running_agents: number }
   | { type: 'chat_created'; chat: ChatInfo }
   | { type: 'chat_streaming_started'; chat_id: string; project_id: string; background?: boolean }
-  | { type: 'chat_streaming_done'; chat_id: string; project_id: string; is_error: boolean; last_error?: string; repo_location?: Partial<RepoLocation> }
+  | { type: 'chat_streaming_done'; chat_id: string; project_id: string; is_error: boolean; last_error?: string; failure_id?: string; repo_location?: Partial<RepoLocation> }
   | { type: 'chat_repo_location'; chat_id: string; project_id: string; repo_location: Partial<RepoLocation> }
-  | { type: 'chat_code_mode'; chat_id: string; project_id: string; code_mode: boolean; actor: CodeModeActor; at: string }
-  | { type: 'chat_result_ready'; chat_id: string; project_id: string; title: string; snippet: string }
-  | { type: 'chat_subagents_ready'; chat_id: string; project_id: string; remaining: number }
+  | { type: 'chat_result_ready'; chat_id: string; project_id: string; title: string; snippet: string; memory_pass?: boolean }
   | { type: 'chat_read'; chat_id: string; last_read_at: string }
   | { type: 'chat_unread'; chat_id: string; last_read_at: string }
   | { type: 'chat_title'; chat_id: string; title: string; status?: 'pending' | 'ready' }
@@ -679,7 +681,7 @@ export type EventsWsMessage =
   | { type: 'chat_archived'; chat_id: string; project_id: string; archive_path?: string }
   | { type: 'chat_postprocess'; chat_id: string; project_id: string; postprocess: ChatPostprocess | null }
   | { type: 'chat_deleted'; chat_id: string; project_id: string; reason?: string }
-  | { type: 'chat_retry'; chat_id: string; project_id: string; status: 'pending' | 'stopped' | ''; next_at?: string; last_error?: string; attempts?: number; interval_seconds?: number }
+  | { type: 'chat_retry'; chat_id: string; project_id: string; status: 'pending' | 'stopped' | ''; next_at?: string; last_error?: string; attempts?: number; interval_seconds?: number; kind?: string; mode?: 'continue_recovery' | 'literal'; schedule_id?: string; manual_only?: boolean }
   | { type: 'project_created'; project: ProjectInfo }
   | { type: 'project_updated'; project: ProjectInfo }
   | { type: 'project_deleted'; project_id: string }
@@ -694,10 +696,9 @@ export type EventsWsMessage =
   // A workspace was archived, restored or renamed (here or on another
   // device). Only a rename carries `from`/`to`; the client refetches
   // /api/workspaces either way.
-  | { type: 'workspaces_changed'; from?: string; to?: string }
+  | { type: 'workspaces_changed'; from?: string; to?: string; workspace?: string }
   | { type: 'server_restarting'; message?: string }
   | { type: 'server_restart_cancelled' }
-  | { type: 'gws_health'; profile: string; token_valid: boolean; token_error: string; title: string; body: string }
   | { type: 'auth_required'; message?: string }
 
 export interface InAppToast {
@@ -706,8 +707,6 @@ export interface InAppToast {
   chat_id: string
   // Result events can arrive before the chat list has been reconciled.
   project_id?: string
-  // Account alerts belong only to workspaces linked to this profile.
-  gwsProfile?: string
   title: string
   body: string
   // 'error' toasts persist until dismissed and show a "Fix" action.
@@ -744,6 +743,8 @@ export interface PendingPermission {
   session_id?: string
   tool_name: string
   tool_input: string
+  shell_command?: boolean
+  shell_cwd?: string
   message: string
   // Epoch ms when the request arrived — used by the UI to grey out very old
   // pending prompts that were likely cancelled server-side on a stream end.
@@ -756,6 +757,9 @@ export type ScheduleArchivePolicy = 'manual' | 'auto'
 
 export interface Schedule {
   schedule_id: string
+  // Opaque token for the editable content; sent back on update/delete so the
+  // engine refuses an edit made from a row that has changed since.
+  revision?: string
   daily_time_utc: string
   prompt: string
   chat_id: number
@@ -764,6 +768,7 @@ export interface Schedule {
   last_triggered_on: string
   last_dispatched_at?: string
   last_run_chat_id?: string
+  last_dispatch_id?: string
   days_of_week: string[] | null
   thread_id: number | null
   context_label: string
@@ -782,13 +787,11 @@ export interface Schedule {
   // far too late to be actionable — see project_chats.dispatch_schedule.
   // 'skipped' is what the dispatcher records when a run reached the provider
   // but stopped short of a result (approval card, AskUserQuestion, deferred
-  // retry) — see project_chats._schedule_dispatch_status. 'unfinished' is the
-  // case split out of it where background subagents never settled: nothing in
-  // the chat is waiting on the user (schedules.RUN_STATUS_UNFINISHED).
+  // retry) — see project_chats._schedule_dispatch_status.
   // 'retrying' means the agent could not reach an external service and armed a
   // network retry in the run chat; the retried turn writes 'ok' or 'error'
   // (schedules.RUN_STATUS_RETRYING).
-  last_status?: '' | 'running' | 'ok' | 'error' | 'busy' | 'missing-chat' | 'skipped' | 'unfinished' | 'retrying'
+  last_status?: '' | 'running' | 'ok' | 'error' | 'busy' | 'missing-chat' | 'skipped' | 'retrying'
   day_of_month: number | null
   run_at_date: string | null
   web_chat_id: string | null
@@ -810,6 +813,12 @@ export interface Schedule {
   scope?: string
   editable?: boolean
   removable?: boolean
+  // A chat-owned loop (see lib/loops.ts). Set only on loops: the chat that
+  // owns it, its end (ISO UTC), its turn cap and the turns it has started.
+  owner_chat_id?: string
+  expires_at?: string
+  max_runs?: number
+  run_count?: number
 }
 
 // ── Webhook triggers ─────────────────────────────────────────────────────
@@ -947,11 +956,11 @@ export interface ModelsResponse {
 export interface ProviderCatalogEvidence {
   status: 'observed' | 'unknown'
   source: 'claude_initialize' | 'opencode_catalog' | null
-  models: Array<{ id: string; label: string }>
+  // `description` is the agent's own note on an entry; for Claude Code's
+  // `default` it names the concrete model that entry runs ("Opus 4.5").
+  models: Array<{ id: string; label: string; description?: string }>
   reason: 'not_observed' | 'expired' | 'invalid_response' | 'no_models_reported' | null
 }
-
-export interface MoveToBackgroundResponse { moved: boolean }
 
 // GET/PATCH /api/settings/routines — internal-routine model overrides and
 // model overrides (Settings → Providers tab).
@@ -967,25 +976,8 @@ export interface RoutineSettings {
   // Per-provider Session insights models; missing = the source chat's model.
   provider_insights_models?: Record<string, string>
 
-  // Server settings that used to be workspace .env variables, as stored
-  // ("" = default). The bind address and log level apply at the next start.
-  pwa_host?: string
-  log_level?: string
-  dev_mode?: boolean
+  // Absolute checkout path for source deployments. Empty uses the default.
   app_repo?: string
-  // Settings → General: a chat whose turn a restart or crash cut off gets one
-  // "Continue after restart" turn at the next start. Missing = on.
-  resume_after_restart?: boolean
-  server_defaults?: {
-    pwa_host: string
-    log_level: string
-    log_levels: string[]
-  }
-  // What the running engine bound and logs at.
-  server_running?: {
-    pwa_host: string
-    log_level: string
-  }
   model_options: {
     anthropic: string[]
   }
@@ -1002,7 +994,8 @@ export type HostTerminalAction =
   | 'claude-login'
   | 'opencode-install'
   | 'opencode-login'
-  | 'gws-install'
+  | 'codex-install'
+  | 'codex-login'
   | 'skills-update'
   | 'opencode-update'
   | 'claude-update'
@@ -1025,12 +1018,19 @@ export interface HostTerminalLaunchResult {
 
 /** What `ciao/provider_versions.py::release_check` says about an installed CLI. */
 export interface ProviderReleaseCheck {
-  state: 'untested' | 'bundled' | 'unsupported' | 'unknown' | 'below_tested' | 'current'
+  state: 'untested' | 'unsupported' | 'unknown' | 'below_tested' | 'current'
   tested?: string
   installed?: string
   command?: string
   terminal_action?: HostTerminalAction
 }
+
+/**
+ * A provider row's state, from `ciao/setup_status.py`: `not_installed` is a CLI
+ * the user never installed (neutral, not an error); `adapter_missing` is a CLI
+ * present without its ACP adapter; `ready` and `failed` are the rest.
+ */
+export type ProviderState = 'disabled' | 'not_installed' | 'adapter_missing' | 'ready' | 'failed'
 
 export interface ProviderConnection {
   name: string
@@ -1040,12 +1040,23 @@ export interface ProviderConnection {
   short_label?: string
   ok: boolean
   auth: string
+  /** Explicit install and readiness state; the Settings card and the status rail read this. */
+  state: ProviderState
   command: string
   detail?: string
   version?: string
   account?: string
+  credential_inventory?: {
+    status: 'complete' | 'partial' | 'unknown'
+    providers: {
+      id: string
+      name: string
+      auth_types: ('oauth' | 'api_key' | 'environment' | 'unknown')[]
+      configured: true
+      verified: null
+    }[]
+  }
   protocol?: string
-  mcps?: string[]
   skills?: string[]
   /** Skills that ship with the CLI itself; absent until the CLI has reported them. */
   bundled_skills?: string[]
@@ -1055,6 +1066,10 @@ export interface ProviderConnection {
   path_command?: string
   /** Terminal action that runs the command shown for this row, when the engine offers one. */
   terminal_action?: HostTerminalAction
+  /** The agent CLI's launch command (`claude`, `opencode`, `codex`), typed into the in-app terminal. Absent when the CLI is not installed. */
+  mcp_command?: string
+  /** The input typed after the CLI has started, once it has drawn its screen: the slash command that opens its MCP view (`/mcp`, or `/mcps` for OpenCode). */
+  mcp_slash?: string
   /** How the installed CLI compares with the version this release was tested with. */
   release_check?: ProviderReleaseCheck
   /** Desktop app found while the CLI is missing. */
@@ -1065,37 +1080,6 @@ export interface ProviderConnection {
 
 export interface ProviderConfigSettings {
   connections?: Record<string, ProviderConnection>
-}
-
-export interface GwsIntegrationProfile {
-  name: string
-  label: string
-  purpose: string
-  examples: string[]
-  configured: boolean
-  credentials_present: boolean
-  client_secret_present: boolean
-  config_dir: string
-  workspaces: string[]
-  setup_command: string
-  headless_auth_command: string
-  email: string
-  // Cached token-health snapshot from the periodic monitor (issue #145).
-  // `token_valid` is null when no health check has run yet for this profile.
-  token_valid: boolean | null
-  token_error: string
-  needs_relogin: boolean
-  // Whether the OAuth client accepts the random-port loopback redirect used by
-  // the one-click sign-in flow (false for web-type clients, which need an
-  // exact authorized redirect URI and therefore the manual paste flow).
-  loopback_eligible: boolean
-}
-
-export interface GwsIntegrationSettings {
-  installed: boolean
-  binary_path: string
-  cli_available: boolean
-  profiles: GwsIntegrationProfile[]
 }
 
 export interface AdminStatus {
@@ -1110,7 +1094,6 @@ export interface LocalStatus {
   git_repo: boolean
   branch: string | null
   dirty: boolean
-  dev_mode?: boolean
   restart_only?: boolean
 }
 
@@ -1118,45 +1101,6 @@ export interface DeployResult {
   ok: boolean
   steps: { step: string; ok: boolean; output?: string }[]
 }
-
-export interface DebugIssueReport {
-  error_log: string
-  error_log_lines: number
-  error_log_path: string
-  failed_jobs: { job: string; label: string; ended_at: string; error: string }[]
-  has_issues: boolean
-  report_text: string
-}
-
-// ── CLI Stats ───────────────────────────────────────────────────────────
-
-export interface DailyActivity {
-  date: string
-  messageCount: number
-  sessionCount: number
-  toolCallCount: number
-}
-
-export interface DailyModelTokens {
-  date: string
-  tokensByModel: Record<string, number>
-}
-
-export interface CliStats {
-  version: number
-  dailyActivity: DailyActivity[]
-  dailyModelTokens: DailyModelTokens[]
-  modelUsage: Record<string, {
-    inputTokens: number
-    outputTokens: number
-    cacheReadInputTokens: number
-    cacheCreationInputTokens: number
-  }>
-  totalSessions: number
-  totalMessages: number
-  firstSessionDate: string
-}
-
 
 // ── Settings skill inventory ───────────────────────────────────────────
 
@@ -1299,6 +1243,8 @@ export interface PackageUpdateResult {
 export interface SetupProviderStatus {
   ok: boolean
   auth?: string
+  /** Explicit install and readiness state the engine computed; read this, never the detail text. */
+  state: ProviderState
   command?: string
   detail?: string
   /** Documentation page for installing the provider CLI (`auth: 'not_installed'`). */
@@ -1307,6 +1253,8 @@ export interface SetupProviderStatus {
   path_command?: string
   /** Terminal action that runs the command shown for this row, when the engine offers one. */
   terminal_action?: HostTerminalAction
+  /** True while the engine is installing this provider's pinned ACP adapter. */
+  installing?: boolean
   /** Desktop app found while the CLI is missing, so setup can say which step is left. */
   app_path?: string
   /** Absolute path of the CLI binary Ciaobot would run. */
@@ -1329,8 +1277,8 @@ export interface SetupStatus {
   mode: string
   workspace_root: string
   vault_root: string
-  /** The installer's folder suggestion on a fresh install; null otherwise. */
-  suggested_workspace: string | null
+  /** The engine HTTP port this install currently uses, for the wizard's port field. */
+  port?: number
   checks: SetupCheck[]
   providers: Record<string, SetupProviderStatus>
   provider_ready: boolean
@@ -1362,32 +1310,6 @@ export interface PackageStatus {
   error?: string
   /** Public URL that redirects to the latest release page. */
   source?: string
-}
-
-/**
- * One engine update run, as the coordinator persists it
- * (`ciao/engine_update.py:Operation`). `phase` is one of `engine_update.PHASES`
- * and `error` carries the reason when the run failed.
- */
-export interface EngineUpdateOperation {
-  id: string
-  phase: string
-  from_version: string
-  to_version: string
-  started_at: string
-  updated_at: string
-  error?: string
-}
-
-/** `GET /api/update/status` — the engine update coordinator's persisted job. */
-export interface EngineUpdateStatus {
-  install_mode: string
-  can_update: boolean
-  operation: EngineUpdateOperation | null
-  /** The server's background update task is alive (true between the two halves too). */
-  running?: boolean
-  /** A coordinator refusal that wrote no operation of its own. */
-  error?: string
 }
 
 /** One home-screen operator action (see `ciao/operator_actions.py`). */
@@ -1586,18 +1508,6 @@ export interface TaskAttemptsResponse {
   attempts: TaskAttempt[]
 }
 
-/**
- * What `POST /api/tasks/{id}/resolution-review` answers with.
- *
- * `queued: true` names the completion the review will read. `queued: false`
- * carries the server's reason (for example, a task with no resolution to review).
- */
-export interface TaskResolutionReviewResponse {
-  queued: boolean
-  completion_id?: string
-  reason?: string
-}
-
 /** What `POST /delegate` answers with. `created: false` means nothing was started. */
 export interface TaskDelegateResponse {
   workspace: string
@@ -1691,901 +1601,4 @@ export interface TaskCompletion {
   /** When the resolution was last reworded, or `null` when it never was. */
   edited_at: string | null
   attempt_id: string
-}
-
-// ── Update tasks: the "After this update" group ────────────────────────────
-
-/** The lifecycles `ciao/update_tasks.py::LIFECYCLES` defines. The `| string`
- *  escape hatch is deliberate: a state file written by a newer engine can hold a
- *  lifecycle this build does not know, and rendering it as "unknown state" beats
- *  rendering it as a task nobody has started. */
-export type UpdateTaskLifecycle =
-  | 'offered'
-  | 'in_progress'
-  | 'waiting_review'
-  | 'failed'
-  | 'completed'
-  | 'dismissed'
-  | string
-
-/** The three answers `update_tasks.APPLICABILITY_STATUSES` defines. `unknown`
- *  is the one that must never be drawn as "done": it means nobody could say. */
-export type UpdateTaskApplicability =
-  | 'applicable'
-  | 'not_applicable'
-  | 'unknown'
-  | string
-
-/** One row of `GET /api/update-tasks` — the Home group and the Settings
- *  history both render these, from `ciao/web/routes_api.py::_update_task_row`. */
-export interface UpdateTaskRow {
-  id: string
-  revision: number
-  /** `install` (one record for the whole engine) or `workspace` (the record
-   *  lives in that workspace's own vault). The history groups by this. */
-  scope: string
-  title: string
-  /** The one-line reason the task exists, shipped with the catalog. */
-  why: string
-  /** The engine version that introduced this task revision. */
-  since_version: string
-  status: UpdateTaskLifecycle
-  applicability: UpdateTaskApplicability
-  /** When this row's applicability was last *computed*. Distinct from
-   *  `updated_at`, which is when the record was written: a dismissal is a
-   *  decision, not a re-check, and a history that merged the two would claim
-   *  somebody had looked again. Inside the server's freshness window this keeps
-   *  the stamp of the call that computed the answer. */
-  applicability_checked_at: string
-  offered: boolean
-  suppressed: boolean
-  /** The chat an earlier start created, so "Resume" never needs the browser to
-   *  have remembered it. Empty when no attempt exists; a nonempty id may still
-   *  name an archived or deleted chat — see `chat_live`. */
-  chat_id: string
-  /** Whether that chat is still one the operator can open. `chat_id` names the
-   *  chat a record remembers; an archived or deleted one is no longer open, and
-   *  a card that said "its chat is open" against it would be describing
-   *  something that is not there. A start over a dead chat mints a fresh one. */
-  chat_live: boolean
-  prompt_digest: string
-  attempted_fingerprint: string
-  /** When the *record* was last written — a decision or an attempt. */
-  updated_at: string
-}
-
-/** Why `GET /api/update-tasks` is offering nothing. Present only then, because
- *  an absent key and an empty list are different statements and `[]` is the
- *  one a card would read as "you are done". */
-export interface UpdateTaskCoverageGap {
-  reason: string
-  detail: string
-}
-
-export interface UpdateTasksResponse {
-  tasks: UpdateTaskRow[]
-  coverage_gap?: UpdateTaskCoverageGap
-}
-
-/** `POST /api/update-tasks/{id}/start|dismiss|reopen`. `tasks` is absent when
- *  the route's own decision landed but the follow-up detector pass could not be
- *  listed — a client must treat its absence as "unknown", never as "empty". */
-export interface UpdateTaskActionResponse {
-  ok: boolean
-  task_id: string
-  /** Start only: the chat the task is in. A 500 refusal still carries it, so a
-   *  retry sends into that same chat instead of minting a second one. */
-  chat_id?: string
-  /** Start only: false means this call created the chat, true means nothing was
-   *  created — the same press twice lands in the same chat. */
-  resumed?: boolean
-  error?: string
-  tasks?: UpdateTaskRow[]
-}
-
-// ── Proposal review (agent roots) ────────────────────────────────────────
-
-/** Live rehome signal for a `[rehome]` row, from `ciao/vault_rehome`. */
-export interface RehomeSignal {
-  /** The note this row is about (`personal/People/Mo.md`), for a clean label. */
-  note: string
-  /** The destination named in the bullet. A guess unless `justified`. */
-  destination: string
-  /** Every workspace the note's tags name. Empty when no tag backs it. */
-  candidates: string[]
-  /** True only when a single clean tag signal backs the destination. */
-  justified: boolean
-  /**
-   * The bullet outlived its cause: the note was tagged, moved, or a later rule
-   * settled it, and nothing re-detects it now. Distinct from "undecided", which
-   * is a row still asking the operator something.
-   */
-  stale?: boolean
-  reason: string
-}
-
-/**
- * One queued proposal row from `GET /api/proposals`. Region kinds
- * (`memory`/`profile`/`user`) carry `region` and `leak_warning`; `rehome`
- * rows carry `rehome`; destination kinds carry `target` (the person name for
- * `people`, the doc path for `project`); `skill` rows are files and carry
- * none of these.
- */
-export interface ProposalRow {
-  id: string
-  kind: string
-  text: string
-  source: string
-  workspace: string
-  path: string
-  line: number
-  /** Read-only review identity and canonical link from the listing; distinct from the action `id`. Locally hydrated rows may lack both and never match a deep link. */
-  readonly review_key?: string
-  readonly review_path?: string
-  region?: string
-  leak_warning?: boolean
-  rehome?: RehomeSignal
-  target?: string
-  /** Who the memory pass said should settle this: `nightly` (more context would) or `you`. Absent on rows filed without one. */
-  decider?: 'nightly' | 'you'
-  decide_reason?: string
-  /** A `note_edit` row: a note verification the autonomy rule would not apply,
-   * queued for a person to decide. `target` is the note it is about (the queue
-   * bullet's own payload is a sidecar id), and this is what the accept needs
-   * beyond it — the operation, and whether the accept can do what a button
-   * saying so would claim. */
-  note_edit?: {
-    id: string
-    /** `replace` | `restamp` | `retire`. */
-    operation: string
-    /** The verification outcome this was filed from. */
-    outcome: string
-    /** When it was decided, or empty while it is still queued. */
-    settled: string
-    /** The note receipt the accept's write handed back. */
-    receipt_id: string
-    can_accept: boolean
-    reason: string
-    /** The bullet an entry operation is about, as filed; empty for a whole-note edit. */
-    entry?: string
-  }
-  /** A `skill` row: the versioned record the queue owns, not a bullet.
-   *
-   * `chat_id` is the server's own record of which chat is implementing it and
-   * the source of truth for "Open chat" — it used to live in the browser's
-   * localStorage, which a reload and a second device could not see, so the same
-   * proposal was implemented twice and nothing recorded that either had run.
-   */
-  skill?: string
-  title?: string
-  problem?: string
-  change?: string
-  rationale?: string
-  canonical_path?: string
-  reviewed_revision?: string
-  chat_id?: string
-  lifecycle?: SkillProposalLifecycle
-  sources?: SkillEvidenceRow[]
-  /** The learnings this finding was derived from, one entry per finding, and
-   * the state of each. EMPTY on a proposal filed before origins existed, which
-   * is not the same as settled: an empty list means the record links nothing,
-   * so no learning behind it can be retired by settling the row. */
-  origins?: SkillOriginRow[]
-}
-
-/** Where a skill proposal is in the server-owned accept lifecycle.
- *
- * `pending`/`implementing`/`interrupted` are OPEN: the work is unfinished, so
- * the row stays queued and stays re-openable. The rest are decisions.
- */
-export type SkillProposalLifecycle =
-  | 'pending'
-  | 'implementing'
-  | 'interrupted'
-  | 'applied'
-  | 'dismissed'
-  | 'not_applicable'
-
-/** One session behind a skill proposal, as the record holds it. */
-export interface SkillEvidenceRow {
-  chat_id: string
-  archive: string
-  turn: string
-  excerpt: string
-}
-
-/** What became of one finding on one learning.
- *
- * `applied` is the only state that says the lesson is in the target AND
- * `verification` names the receipt or readback that proves it. `dismissed` is a
- * person rejecting that finding. `already_covered`, `not_applicable` and
- * `unclear` are answers that still need somebody to look at the skill, and
- * `failed` is the absence of one — none of them retire a learning.
- */
-export type SkillOriginState =
-  | 'pending'
-  | 'implementing'
-  | 'interrupted'
-  | 'applied'
-  | 'dismissed'
-  | 'not_applicable'
-  | 'already_covered'
-  | 'unclear'
-  | 'failed'
-
-/** One finding's link back to the learning it came from. */
-export interface SkillOriginRow {
-  workspace: string
-  /** EMPTY for an origin the record could not read: unattributable, and a
-   * reason to leave every learning on that record alone. */
-  learning_id: string
-  /** The `content_revision` of `Workspace/Learnings.md` at filing, so a later
-   * read can tell whether the learning moved under the finding. */
-  source_revision: string
-  finding: string
-  summary: string
-  state: SkillOriginState
-  verification: string
-}
-
-/** `POST /api/proposals/{id}/implement` — accept a skill proposal into a chat.
- *
- * `created: false` is the idempotent answer: the same chat is already live, so
- * a double tap, a retry after a dropped response and a second device all get
- * the one implementation rather than one each. */
-export interface ProposalSkillAcceptResponse {
-  ok: boolean
-  chat_id: string
-  project_id: string
-  created: boolean
-  error?: string
-}
-
-export interface ProposalsResponse {
-  rows: ProposalRow[]
-}
-
-/** One per-row outcome from `POST /api/proposals/batch` or `/{id}/{action}`. */
-export interface ProposalActionResult {
-  id: string
-  action: string
-  dismissed: boolean
-  region?: string
-  leak_warning?: boolean
-  destination?: string
-  /** notes a category accept skipped because they no longer exist */
-  skipped?: string[]
-  justified?: boolean
-  promoted?: boolean
-  duplicate?: boolean
-  written?: string
-  error?: string
-  /** The destination moved since this row's preview; nothing was written and
-   * the row is still queued. Distinct from a plain failure: reopening the
-   * preview is the fix, not giving up on the row. */
-  conflict?: boolean
-}
-
-/** One destination a batch touched, from `POST /api/proposals/batch`.
- *
- * A fifty-row accept reports fifty results, which is the same list the queue
- * already showed. This is the per-destination roll-up the review panel renders
- * instead; `failed_ids` keeps every per-row failure addressable. */
-export interface ProposalBatchSummary {
-  destination: string
-  action: string
-  total: number
-  ok: number
-  failed: number
-  conflicts: number
-  duplicates: number
-  failed_ids: string[]
-  errors: string[]
-}
-
-/** The 409 body a refused single-row accept returns.
- *
- * `deferred` marks the one refusal a fresh `?reconcile=1` retry can resolve on
- * its own: the fact may supersede something the region already holds and the
- * reconcile could not say what, so nothing was written and the row is still
- * queued. Every other refusal (over-cap region, event-shaped text) needs a
- * person to change something first, which is why the retry is offered on this
- * one alone. `reason` is why it could not decide and `competing` the region
- * entries it was weighed against, capped server-side at five.
- */
-export interface ProposalAcceptRefusal {
-  error?: string
-  id?: string
-  region?: string
-  deferred?: boolean
-  reason?: string
-  competing?: string[]
-}
-
-export interface ProposalBatchResponse {
-  ok: boolean
-  action: 'accept' | 'dismiss'
-  results: ProposalActionResult[]
-  summary?: ProposalBatchSummary[]
-}
-
-/**
- * What accepting one proposal would write, from `GET /api/proposals/{id}/preview`.
- *
- * `before`/`after` are the destination body itself, computed by the same
- * functions the accept calls — so a stamped learned-at date, a duplicate that
- * writes nothing, and a learning whose recurrence count is bumped rather than
- * appended all show as what they are. `exact: false` marks a kind whose result
- * cannot be known without writing (a `[project]` fold is decided by a model at
- * accept time), and the card says so rather than showing a guess.
- *
- * `revision` is the destination digest this preview was computed against. It
- * goes back with the accept, which refuses (409) if the destination moved.
- */
-export interface ProposalPreview {
-  id: string
-  workspace: string
-  kind: string
-  text: string
-  source: string
-  action?: string
-  /** What the accept does to one destination. `add_category` is its own value
-   * because it writes no file body: it appends a category to the registry and
-   * retypes the notes the proposal was filed with, moving nothing.
-   * `note_edit` rewrites a whole vault note from the verification's exact
-   * replacement, and `retire_note` is the one operation that removes it — it
-   * moves the note to the reversible review trash and writes no body at all. */
-  operation: 'add' | 'update' | 'move' | 'add_category' | 'note_edit' | 'retire_note' | 'none' | ''
-  /**
-   * `note` or `entry` — the unit the accept writes.
-   *
-   * Separate from `operation` because all three entry operations report
-   * `note_edit`: `replace_entry`, `restamp_entry` and `retire_entry` share the
-   * note's operation word and differ in scope, and a card that read the
-   * operation alone would promise a whole-file rewrite for an accept that
-   * changes one line.
-   *
-   * Optional because a server older than this client does not send it, and
-   * absent means `note` — which is exactly what such a server means, since it
-   * has no entry operations to describe.
-   */
-  scope?: 'note' | 'entry'
-  /** The entry operation, when `scope` is `entry`. */
-  entry_operation?: string
-  /** The entry's own text before the accept; the whole-note `before` is the
-   * other half and is unchanged apart from this one span. */
-  entry_before?: string
-  /** The entry's own new text. Empty for an entry retirement, and for a record
-   * whose splice could not be inverted. */
-  entry_after?: string
-  /** An entry retirement: this one line is removed and the note is kept. */
-  entry_removed?: boolean
-  destination: string
-  destination_path: string
-  revision: string
-  before: string
-  after: string
-  exact: boolean
-  truncated: boolean
-  can_accept: boolean
-  reason: string
-  /** What joins the destination's units: `\n§\n` for a bounded region (whose
-   * unit is an entry, not a line), `\n` for an ordinary file. */
-  separator: string
-  written?: string
-  added?: string[]
-  leak_warning?: boolean
-  /** Only on a `[category]` preview: the entry the accept would add and the
-   * notes it would retype, so the card can name both without a second call. */
-  category?: {
-    id: string
-    label: string
-    folder: string
-    description: string
-    notes: string[]
-    missing?: string[]
-  }
-}
-
-export interface ProposalPreviewResponse {
-  ok: boolean
-  preview: ProposalPreview
-}
-
-export interface ProposalDismissOlderResponse {
-  ok: boolean
-  removed: number
-}
-
-// ── Proposal history (decision ledger) ───────────────────────────────────
-
-/** Who made the decision: through the app, the curation agent, or on its own. */
-export type ProposalHistoryVia = 'pwa' | 'agent' | 'auto' | ''
-
-export type MemoryHandover = 'off' | 'dismiss' | 'all'
-
-export interface ProposalPrediction {
-  verdict: 'accept' | 'dismiss'
-  reason: string
-  ts: string
-  match: boolean
-}
-
-export interface HandoverAgreement {
-  decided: number
-  matched: number
-  /** Null with no decisions. */
-  rate: number | null
-  window: number
-  min_decisions: number
-  threshold: number
-  predicted_accept: number
-  accept_matched: number
-  predicted_dismiss: number
-  dismiss_matched: number
-  suggest_handover: boolean
-}
-
-export interface HandoverResponse {
-  workspace: string
-  handover: MemoryHandover
-  /** Whether the unattended run can act on this install at all (false when no trusted service definition registers the workspace). */
-  acting_available: boolean
-  agreement: HandoverAgreement
-}
-
-/**
- * One decided proposal from `GET /api/proposals/history`. Read side of the
- * per-workspace decision sidecar `record_dismissal`/`record_promotion` write
- * in `ciao/memory_proposals.py`. `outcome` qualifies `action`: an "accepted"
- * row with `outcome: "duplicate"` or `"suppressed"` was recognized as already
- * known rather than freshly written, and `"swept"` marks an expiry dismissal.
- * Legacy sidecar rows predate `ts`/`via` and surface with both blank.
- */
-export interface ProposalHistoryRow {
-  id: string
-  ts: string
-  action: 'accepted' | 'dismissed'
-  via: ProposalHistoryVia
-  kind: string
-  text: string
-  source: string
-  workspace: string
-  destination: string
-  outcome: string
-  proposal_id: string
-  /** The learning a derived finding was filed against, when this decision was
-   * about one finding rather than a whole row. EMPTY for every decision about a
-   * row, and for every row written before the field existed. */
-  learning_id?: string
-  /** Which finding within that learning, when the decision named one. */
-  finding?: string
-  /** The operator's optional "why" (or the agent's, when `via` is `agent`). Absent or empty when none was given. Evidence text: render as text, never markup. */
-  reason?: string
-  /** The archive transcript this fact came from, when one is still on disk. */
-  source_path?: string
-  /** The receipt that performed this decision. ABSENT — not falsy — for every
-   * decision the receipt protocol never recorded: History renders those as
-   * "No change snapshot available" rather than offering an undo it cannot
-   * honour. */
-  change?: ProposalHistoryChange
-  /** Present only for a [memory]/[profile] row the nightly run predicted before it was decided. ABSENT, not null, otherwise. */
-  prediction?: ProposalPrediction
-  /**
-   * The `note_edit` record behind this decision, when the server could still
-   * read it. ABSENT for a `note_edit` whose sidecar is gone or unreadable —
-   * same contract as `change`, and for the same reason: a record nobody can
-   * read must not be rendered as one nobody can check.
-   *
-   * This is what makes a verified note edit in History judgeable rather than a
-   * bare sentence: the exact before/after, the evidence the verdict rested on,
-   * how much of the note the check covered, and whether the decision is still
-   * open.
-   */
-  note_edit?: ProposalHistoryNoteEdit
-  /**
-   * `'restore'` for a decision that moved a note to the review trash. That
-   * change has no memory receipt, so there is no Undo — but it is not
-   * unrecoverable either, and saying "no change snapshot available" beside a
-   * retirement that really happened reads as a false claim. Vault Review's
-   * restore is the way back.
-   */
-  reversible_by?: 'restore'
-}
-
-/** One filed `note_edit` as the history ledger reports it. */
-export interface ProposalHistoryNoteEdit {
-  id: string
-  /** The vault-relative note this edit is about. */
-  relative_path: string
-  /** `replace` | `restamp` | `retire`, or `replace_entry` | `restamp_entry` |
-   * `retire_entry` for the three that change one list item and nothing else. */
-  operation: string
-  outcome: string
-  /** `complete` | `partial`. */
-  coverage: string
-  /** The note's full text before the edit. */
-  before: string
-  /** The note's full text after it; empty for a retirement. */
-  after: string
-  reason: string
-  evidence: { source_type: string; source_ref: string; quoted: string; supports: string }[]
-  /** When the owner decided; empty while the proposal is still open. */
-  settled: string
-  accepted: boolean
-  /** The note receipt the accept's write handed back. */
-  receipt_id: string
-  /** The decision has not been made yet. */
-  pending: boolean
-  /**
-   * `note` or `entry` — the unit the accept actually writes.
-   *
-   * The whole point of the three `*_entry` operations: a `retire_entry` removes
-   * one bullet and leaves every other fact in the file, so a history row that
-   * said "this note was rewritten" would overstate what happened, and one that
-   * showed only the whole-note before/after would differ by a single line with
-   * no way to see which.
-   *
-   * Optional, absent meaning `note`: a server older than this client has no
-   * entry operations to have recorded.
-   */
-  scope?: 'note' | 'entry'
-  /** The entry's identity, for an `entry`-scope decision. */
-  entry_identity?: string
-  /** The entry's fingerprint as the verdict was reached about it. */
-  entry_fingerprint?: string
-  /** The `[start, end]` character span the entry occupied in `before`. */
-  entry_span?: [number, number]
-  /** The entry's own text, exactly as the note held it. */
-  entry_before?: string
-  /** The entry's own new text; empty for a retirement, and for a record whose
-   * splice could not be inverted — `entry_removed` tells the two apart. */
-  entry_after?: string
-  /** An `entry`-scope retirement: this one line was removed and nothing else. */
-  entry_removed?: boolean
-  /** Set when the recorded splice could not be inverted, so the entry diff is
-   * withheld rather than guessed at. */
-  entry_recovery_error?: string
-}
-
-/** The receipt behind one history row, from `GET /api/proposals/history`. */
-export interface ProposalHistoryChange {
-  receipt_id: string
-  kind: string
-  status: string
-  destination: string
-  undoable: boolean
-  changed: boolean
-  ts: string
-}
-
-/** One line of a receipt's before/after. Context lines are not sent: what a
- * History row has to answer is what changed, and a region body reprinted in
- * full buries the one line that did. */
-export interface MemoryReceiptDiffLine {
-  op: 'added' | 'removed'
-  text: string
-}
-
-/** One receipt with its images, from `GET /api/memory/receipts/{id}`.
- *
- * `has_snapshot: false` is the legacy/unsupported case and carries a `reason`;
- * the card shows that instead of an empty diff. */
-export interface MemoryReceiptDetail {
-  id: string
-  workspace: string
-  kind: string
-  status: string
-  ts: string
-  actor: string
-  source: string
-  destination: string
-  fact_text: string
-  undoable: boolean
-  has_snapshot: boolean
-  changed: boolean
-  error: string
-  reason?: string
-  before?: string
-  after?: string
-  diff?: MemoryReceiptDiffLine[]
-  truncated?: boolean
-  diff_truncated?: boolean
-}
-
-export interface ProposalHistoryResponse {
-  rows: ProposalHistoryRow[]
-  total: number
-  truncated: boolean
-  /** Page size the server actually served, after clamping to its cap. */
-  limit?: number
-  /** The request asked for more than the cap, so a wider limit returns the
-   * same page. Paging must stop on this, not on `truncated`. */
-  at_max?: boolean
-}
-
-// ── Vault review (stale-note retirement) ─────────────────────────────────
-// Backed by `GET|POST /api/vault/review` (`ciao/vault_review.py`), not by the
-// proposal queue: candidates are hash-identified vault notes with explainable
-// detection signals, and dispositions land in the append-only
-// `Workspace/Vault-Review.jsonl` ledger rather than the proposal sidecars.
-
-/** Explainable detection evidence behind one retirement candidate. */
-export interface VaultReviewEvidence {
-  backlinks: string[]
-  outbound_links: string[]
-  bridge: boolean
-  duplicate_group: string[]
-  last_update: string
-  type: string
-  age_days: number | null
-  /** The note's opening prose, already stripped of frontmatter and its H1.
-   *
-   * Optional because a server older than this client does not send it; the
-   * panel falls back to its lazy per-row fetch when it is absent. */
-  excerpt?: string
-  /** Why an `unverified` candidate is due: how old its last check is, the
-   * limit for its type, and where that date came from. Optional (and null
-   * when the signal is absent) so an older server simply leaves it out. */
-  unverified?: VaultReviewUnverified | null
-  /** What the managed verification pass already concluded about this note's
-   * CURRENT revision, from `Workspace/Note-Checks.json`. `null` when nobody has
-   * checked the note, which is the ordinary case.
-   *
-   * `checked_at` is when the check RAN, which is not the note's own `updated:`:
-   * a verdict that came back `unverified` writes nothing, so the two dates
-   * diverge and the panel shows both rather than collapsing them. */
-  verification?: VaultReviewCheck | null
-  /** Where a `superseded_language` candidate says so: the 1-based line, the
-   * line itself, the phrase that matched, and the nearest line either side. */
-  superseded?: VaultReviewSuperseded | null
-  /** What the entry-level detector found inside this note's own list items, and
-   * the pending entry proposals that will change them.
-   *
-   * Absent (or null) when the note has no usable date to age entries from, or
-   * when the server is older than this client. `unverified` is the file-level
-   * question; this is the same question one bullet in, and it is the one a
-   * re-stamped note cannot answer. A note can sit here with `stale: 0` because
-   * its own `updated:` is current and still show three facts nobody has checked
-   * — which is the whole reason it exists. */
-  entry_verification?: VaultReviewEntryCoverage | null
-}
-
-/** One note's per-entry freshness, as the review queue reports it. */
-export interface VaultReviewEntryCoverage {
-  /** List items the parse found in the note. */
-  entries: number
-  /** How many were judged; the rest are exempt event records. */
-  checked: number
-  /** Deliberately not judged: event-shaped entries and event sections. */
-  exempt: number
-  /** Judged entries nobody ever stamped — no `[verified:]`, or an unusable one. */
-  unverified: number
-  /** Runs of note text that are not entries at all: a paragraph, a table, a
-   * quote. Never verified, and never counted as clean. */
-  uncovered: number
-  /** Judged entries whose own date is past the horizon. */
-  stale: number
-  /** Share of the note read as entries, 0–1. */
-  coverage_ratio: number
-  /** Every in-scope assertion is covered AND current. */
-  fully_verified: boolean
-  /** The first few overdue entries, named in full so a row can show them. */
-  stale_entries: VaultReviewEntryFinding[]
-  /** How many further overdue entries the list left out. */
-  more_stale_entries: number
-  /** Pending `note_edit` proposals, one per entry that came back `needs_review`.
-   *
-   * These are the row's actionable links, and they are deliberately *links*:
-   * each accept rewrites or removes exactly one bullet, so the row points at
-   * the decision rather than offering a second whole-note button for a finding
-   * that is about a single line. */
-  proposals: VaultReviewEntryProposal[]
-  /** How many further pending entry proposals the list left out. */
-  more_proposals: number
-}
-
-/** One overdue entry, named in a review row. */
-export interface VaultReviewEntryFinding {
-  identity: string
-  /** 0-based line index the entry opens on, for "line 42" in the disclosure. */
-  line_number: number
-  /** The nearest preceding heading's text — which list this bullet is in. */
-  section: string
-  /** The entry's own text, exactly as the note holds it. */
-  excerpt: string
-  /** The physical lines either side of it, so a row can show the context. */
-  context: string[]
-  /** `aged` | `no-stamp` | `unusable-stamp`. */
-  reason: string
-  /** The same thing in a sentence, with the numbers beside it. */
-  detail: string
-  age_days: number | null
-  /** `YYYY-MM-DD`, or '' when there is no date at all. */
-  last_verified: string
-  /** True when this is the entry's own `[verified:]` day; false when the entry
-   * has no usable stamp and inherited the note's date instead. */
-  own_date: boolean
-  supported: boolean
-}
-
-/** A pending decision about one entry, linked rather than duplicated. */
-export interface VaultReviewEntryProposal {
-  identity: string
-  /** The queue row the decision is filed under — the thing to link to. */
-  proposal_id: string
-  /** `replace_entry` | `restamp_entry` | `retire_entry`, or '' when the
-   * filed record could not be read. */
-  operation: string
-  outcome: string
-  checked_at: string
-  retry_after: string
-  coverage: string
-  reason: string
-  citations: number
-  receipt_id: string
-  /** The accept will be refused: the note no longer holds the entry this was
-   * filed against, so the entry is due again and the row must say so rather
-   * than offering a button that can only fail. */
-  conflicted: boolean
-}
-
-/** One note's last verification, as the review queue reports it. */
-export interface VaultReviewCheck {
-  /** `still_valid` | `update` | `retire` | `unverified`. */
-  outcome: string
-  /** `YYYY-MM-DD`: when the check ran. */
-  checked_at: string
-  /** `YYYY-MM-DD`: the end of the cooldown, before the note is asked again. */
-  retry_after: string
-  /** `complete` | `partial`: how much of the note the check actually covered. */
-  coverage: string
-  /** Why the verdict came out the way it did, in the pass's own words. */
-  reason: string
-  /** How many citations the verdict rested on. */
-  citations: number
-  /** The note receipt an applied verdict wrote, or '' for one that wrote none. */
-  receipt_id: string
-  /** The revision the check describes. */
-  revision: string
-  /** A `note_edit` proposal is waiting on a person for this exact revision. */
-  pending: boolean
-  /** A proposal is pinned to a revision the note is no longer in, so it can no
-   * longer be applied. The note is due to be checked again. */
-  conflicted: boolean
-  /** The queue row id of the pending proposal, when `pending`. */
-  proposal_id: string
-}
-
-/** The verification proposal a row links to instead of duplicating its decision. */
-export interface VaultReviewPendingProposal {
-  /** The queue row the review card is keyed by — the thing a client links to. */
-  proposal_id: string
-  /** The sidecar the accept resolves, for a direct read of the filed record. */
-  note_edit_id: string
-  outcome: string
-  checked_at: string
-  retry_after: string
-  coverage: string
-  reason: string
-  citations: number
-}
-
-export interface VaultReviewUnverified {
-  age_days: number
-  threshold_days: number
-  /** `YYYY-MM-DD`. */
-  last_verified: string
-  /** `frontmatter` when read off the note's `updated:` field, `mtime` when the
-   * note has none and the file's modified date stood in. */
-  source: 'frontmatter' | 'mtime'
-}
-
-export interface VaultReviewQuotedLine {
-  line: number
-  text: string
-}
-
-export interface VaultReviewSuperseded extends VaultReviewQuotedLine {
-  match: string
-  where: 'frontmatter' | 'lead'
-  before: VaultReviewQuotedLine | null
-  after: VaultReviewQuotedLine | null
-}
-
-/** One stale-note retirement candidate from `GET /api/vault/review`. */
-export interface VaultReviewCandidate {
-  candidate_id: string
-  workspace: string
-  path: string
-  content_hash: string
-  signals: string[]
-  priority: number
-  evidence: VaultReviewEvidence
-  status: string
-  disposition: string
-  deferred_until: string
-  /**
-   * Whether the engine will accept `complete` for this row — it is a project
-   * that still has somewhere to complete into. The backend decides it from the
-   * same helpers the action gates on, so the panel offers Complete in place of
-   * Retire exactly when the click will be honoured. Re-deriving it here from
-   * `evidence.type` would put a second definition of project-ness in the
-   * client, and a button the engine refuses is worse than no button.
-   */
-  completable: boolean
-  /**
-   * Whether that completion moves a whole project FOLDER rather than the one
-   * note. An untyped note nested under `projects/active/<x>/` is completable on
-   * its own — completing it closes the project, so the plan, the meeting notes
-   * and the attachments beside it all move. A button that said only "Complete"
-   * made that read as one file being moved, which is why the panel's confirm
-   * asks about the folder when this is set. Read off the payload for the same
-   * reason as `completable`: the layout decision is the engine's.
-   */
-  completion_moves_folder: boolean
-  /**
-   * The verification proposal this row links to, when one is waiting on a
-   * person for the note's CURRENT revision, and `null` otherwise.
-   *
-   * The queue used to offer a second, independent *Still true* / *Retire* on
-   * the same revision the pass had already filed a proposal about — the same
-   * question asked twice, in two places, with the two answers able to disagree.
-   * A row carrying this points at the proposal instead, and takes its own
-   * retirement action away when nothing else justifies it.
-   */
-  pending_verification?: VaultReviewPendingProposal | null
-  /**
-   * Whether the row still offers its terminal action (Retire, or Complete on a
-   * project). False only when a verification proposal is the note's *sole*
-   * reason for being here: some other signal — unlinked, duplicate, superseded
-   * wording — is an independent finding about the note, and the queue must not
-   * lose it because the pass happened to reach the same note first.
-   */
-  retirement_offered?: boolean
-}
-
-/** One restorable note in `.vault-trash`, from `GET /api/vault/review?include=trashed`. */
-export interface VaultTrashedNote {
-  candidate_id: string
-  workspace: string
-  original_path: string
-  content_hash: string
-  trashed_at: string
-}
-
-export interface VaultReviewDecisionResult {
-  candidate_id: string
-  /** The id the caller asked about; `candidate_id` is recomputed post-stamp. */
-  previous_candidate_id?: string
-  /** True only when an `updated:` date was actually written to the note. */
-  stamped?: boolean
-  /**
-   * Why a keep did or did not stamp the note. A union rather than `string`:
-   * the sole consumer compares string literals, so a typo or a backend rename
-   * would compile clean and silently disable the notice this exists to raise.
-   */
-  stamp_status?:
-    | 'stamped'
-    | 'already_current'
-    | 'no_frontmatter'
-    | 'not_utf8'
-    | 'unreadable'
-    | 'not_applicable'
-}
-
-/** One note cleared with `keep` and still in the vault, from `include=cleared`. */
-export interface VaultClearedNote {
-  candidate_id: string
-  workspace: string
-  path: string
-  content_hash: string
-  decided_at: string
-}
-
-export interface VaultReviewResponse {
-  candidates: VaultReviewCandidate[]
-  trashed?: VaultTrashedNote[]
-  cleared?: VaultClearedNote[]
-  result?: VaultReviewDecisionResult
 }

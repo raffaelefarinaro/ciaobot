@@ -135,7 +135,7 @@ describe('useArchiveChat', () => {
     // A link is a relation, not a delegation: the chat holds no task, so the
     // task is never completed or detached on the way out.
     expect(askConfirm).toHaveBeenCalledTimes(1)
-    expect(askConfirm).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ title: 'Archive chat' }))
+    expect(askConfirm).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ title: 'Archive chat', initialFocus: 'confirm' }))
     expect(askArchiveTask).not.toHaveBeenCalled()
     expect(archiveChat).toHaveBeenCalledWith('linked-only')
     const held = useTaskSignalsStore().tasks[0]!

@@ -2,10 +2,10 @@
 
 Why this exists
 ---------------
-``ciao/memory_proposals.py`` used to own the one regex that reads a learnings
+the queue module used to own the one regex that reads a learnings
 entry, mint a four-word key from the statement, truncate the cited sources to
 eight, and count recurrence by comparing normalized prose, and
-``ciao/curation_run.py`` imported that same regex to decide what to promote.
+the curation pass imported that same regex to decide what to promote.
 That was the shape a retry grew: re-filing the same fact twice inflated a
 count, rewording a statement minted a different key, and a promoted entry could
 not be traced back to the episode that produced it because the prose itself was
@@ -20,9 +20,7 @@ without losing a byte of anything it does not understand.
 
 Nothing here touches disk, the network, or a model. :func:`migrate_learnings`
 returns text; a caller decides whether to write it. The production writer
-(``memory_proposals.append_learning``), the curation worklist
-(``curation_run._learning_items``) and the migration command
-(``ciao learnings-migrate``) are all callers of this module, not copies of it.
+(``learnings_writer.append_learning``) is a caller of this module, not a copy of it.
 
 The four rules everything else follows from
 -------------------------------------------
@@ -91,7 +89,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
 
-from ciao.memory_receipts import content_revision
+from ciao.file_kernel import content_revision
 
 # ── Constants ──────────────────────────────────────────────────────────────
 
@@ -186,7 +184,7 @@ LEARNINGS_STUB = (
 
 Owned here rather than by the writer because the writer, the migration command
 and the reader all need it to be the same text: two stubs would mean the first
-:func:`ciao.memory_proposals.append_learning` into one vault and the first read
+:func:`ciao.learnings_writer.append_learning` into one vault and the first read
 of another disagree about what an empty learnings file says.
 """
 
@@ -352,6 +350,50 @@ _BULLET_RE = re.compile(r"^ {0,3}(?:[-*+]) +(?P<body>\S.*)$")
 _ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _DATE_ATTEMPT_RE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/\d{2,4}")
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/#-]*$")
+MAX_LEARNING_SOURCE_CHARS = 128
+
+
+def is_learning_source_id(value: str) -> bool:
+    """Whether *value* is a source id the structured learning format can retain."""
+    return (
+        len(value) <= MAX_LEARNING_SOURCE_CHARS
+        and _IDENTIFIER_RE.fullmatch(value) is not None
+    )
+
+#: What a request identifier may contain. Narrow on purpose: it is cited on a
+#: learnings line as ``req:<id>`` and has to survive a round trip through a
+#: one-line Markdown bullet's ``_(request: …)_`` tail, so a newline, a ``)`` or a
+#: backtick is refused at the door rather than mangled into another citation.
+REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+
+#: Longest statement one learning may carry. Same bound as a queued fact.
+MAX_LEARNING_CHARS = 240
+
+#: Stored sightings per learning. A sighting past this is refused, never folded
+#: in by dropping an old identity: a dropped identity could be replayed and
+#: counted again.
+MAX_LEARNING_OBSERVATIONS = 64
+
+# A queue tail a statement must not carry: the ``_(request: …)_`` citation and
+# the date/expiry tags the queue reads back as metadata.
+_QUEUE_TAIL_RE = re.compile(r"_\(|_\)|\[\s*idx|\[\s*as-of|\[\s*expires", re.IGNORECASE)
+
+
+def learning_text_refusal(text: str) -> str | None:
+    """Why *text* cannot be stored as a learning statement, or ``None``.
+
+    The statement is written as one line that the parser reads back. Anything
+    that would open or close the metadata comment, or look like a citation or a
+    queue tail, would be read as structure rather than prose, so it is refused
+    before it is written rather than escaped after.
+    """
+    if "<!-- ciao:learning" in text or "-->" in text:
+        return "a metadata comment marker"
+    if _SOURCES_RE.search(text):
+        return "a sources citation"
+    if _QUEUE_TAIL_RE.search(text):
+        return "a queue tail"
+    return None
 
 # The two structured shapes are matched with the writer's own `-` marker, not
 # with any bullet marker: `* [2024-05-01] …` is prose someone typed, and reading
@@ -413,8 +455,7 @@ def _section_of(title: str) -> str:
     normalized = " ".join(title.split()).strip().lower()
     if normalized == "active":
         return SECTION_ACTIVE
-    # `## Promoted / Resolved` is what the curation skill writes and what
-    # `curation_run` partitions on. Both words are accepted so a workspace
+    # `## Promoted / Resolved` is what the curation skill writes. Both words are accepted so a workspace
     # that split the two headings is still read; every other heading — format
     # notes and worked examples included — is content this module leaves alone.
     if normalized.startswith("promoted") or normalized.startswith("resolved"):
@@ -1295,7 +1336,7 @@ def entry_revision(record: LearningRecord) -> str:
     one, and the reason a learning with a ninth sighting is not a learning whose
     line was rewritten behind a decision.
 
-    :func:`ciao.memory_receipts.content_revision` is used rather than a second
+    :func:`ciao.file_kernel.content_revision` is used rather than a second
     hash so one revision is one digest everywhere in the app: a caller that
     already holds ``content_revision`` of some text gets the same answer here
     that it would have computed itself, and no two surfaces can disagree about

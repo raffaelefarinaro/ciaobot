@@ -3,7 +3,7 @@
 The install workspace (``CIAO_WORKSPACE``: ``.env``, ``.runtime/``, the vault,
 skills, the agent roots) cannot be moved by editing ``.env``: the engine finds
 ``.env`` *inside* the workspace, and the service definition (the LaunchAgent on
-macOS, the logon task on Windows) is what names the folder. A move therefore
+macOS, the systemd unit on Linux) is what names the folder. A move therefore
 has to stop the engine, rename the folder, repair what recorded the old
 absolute path, repoint the service definition and start the engine again —
 and the engine cannot do that to itself while it runs.
@@ -13,8 +13,8 @@ So the work is split the way an engine update is:
 * :func:`plan` is read-only. It answers whether a move to ``target`` is safe
   and what the operator should know first. The CLI prints it; the PWA shows it.
 * :func:`start` records an operation outside the workspace and hands it to a
-  one-shot job that is a *sibling* of the engine's own service (a launchd job,
-  a Task Scheduler task), so stopping the engine cannot take the move with it.
+  one-shot job that is a *sibling* of the engine's own service (a launchd job),
+  so stopping the engine cannot take the move with it.
   The CLI's ``--apply`` and the Settings button both call it.
 * :func:`run_move` is that job: drain, stop, rename, rewrite, repoint, start,
   verify — and on any failure after the rename, put everything back and start
@@ -34,6 +34,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -41,7 +42,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -49,6 +50,7 @@ from typing import IO, Any, Callable, Protocol
 
 from ciao.os_support.locks import lock_exclusive, unlock
 from ciao.os_support.private import make_private, mkstemp_private
+from ciao.os_support.processes import isolated_probe_flags
 from ciao.server_host import (
     MOVE_HOST_PROTOCOL,
     HostOwnership,
@@ -61,12 +63,11 @@ OPERATION_NAME = "operation.json"
 LOCK_NAME = "move.lock"
 JOB_LABEL = "com.ciao.workspace-move"
 JOB_PLIST_NAME = f"{JOB_LABEL}.plist"
-JOB_TASK_NAME = r"\Ciaobot\WorkspaceMove"
-JOB_TASK_FILE = "Ciaobot-WorkspaceMove.xml"
 JOB_LOG_NAME = "workspace-move.log"
 DEFINITION_BACKUP_PREFIX = "service-definition"
 LINUX_UNIT = "ciaobot.service"
 LINUX_UNIT_DIR = Path("/etc/systemd/system")
+_LINUX_PROC = Path("/proc")
 # How docs/LINUX.md installs the CLI; root's PATH does not include the venv.
 LINUX_CLI = "/opt/ciaobot/venv/bin/ciao"
 
@@ -93,12 +94,8 @@ TERMINAL_PHASES = frozenset({"done", "failed", "rolled_back", "rollback_failed"}
 _RUNTIME_JSON = (
     "web_projects.json",
     "state.json",
-    "workspaces.json",
     "background/state.json",
 )
-# Receipt files keyed by a hash of their vault's absolute path; after a move
-# their names no longer match and the migration they record would re-run.
-_VAULT_KEYED_RECEIPTS = ("vault-vocabulary.", "retired-stock-types.")
 # Never walked for symlinks: large, and nothing Ciaobot links from lives there.
 _SYMLINK_WALK_PRUNE = frozenset({".git", "node_modules", ".venv", ".runtime", "__pycache__"})
 
@@ -121,7 +118,7 @@ _PRE_MOVE_PHASES = frozenset({"queued", "draining", "stopping"})
 _LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 GetJson = Callable[[str], "dict[str, Any] | None"]
-PostJson = Callable[[str], "dict[str, Any]"]
+PostJson = Callable[[str, "dict[str, Any] | None"], "dict[str, Any]"]
 Sleep = Callable[[float], None]
 Clock = Callable[[], float]
 
@@ -173,6 +170,14 @@ class ServiceDefinition(Protocol):
 
 def default_state_dir() -> Path:
     """Beside the update state: outside every workspace, so it survives the move."""
+    from ciao import package_version
+
+    if package_version.running_from_app_bundle():
+        # The app-mode engine has no install receipt to hang the record beside
+        # (and no LaunchAgent at all): the app-owned engine state dir holds it.
+        from ciao import app_engine
+
+        return app_engine.state_dir() / "workspace-move"
     from ciao.engine_update import default_state_dir as update_state_dir
 
     return update_state_dir().parent / "workspace-move"
@@ -193,6 +198,12 @@ class MoveOperation:
     #: named in ``error`` and the job exits with ``ACCESS_DENIED_EXIT``.
     denied: bool = False
     startup_exit_code: int | None = None
+    #: Performed by the app-mode engine (``workspace_move_app.before_boot``),
+    #: never by a launchd job. Defaults off so 1.x records still parse.
+    app: bool = False
+    #: The pointer's or detached service's verified runtime before the move.
+    #: Older queued records have no runtime and must establish it before moving.
+    runtime_root: str = ""
 
 
 def _now() -> str:
@@ -206,6 +217,25 @@ def read_operation(state_dir: Path | None = None) -> MoveOperation | None:
         parsed: Any = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    return _parse_operation(parsed)
+
+
+def read_operation_strict(state_dir: Path) -> MoveOperation | None:
+    """The record at ``state_dir``, read as strictly as the workspace pointer.
+
+    Used where the record drives a rename: the file must be this
+    user's own ``0o600`` regular file, not a symlink, and bounded in size —
+    anything else reads as "no record", never as an instruction.
+    """
+    from ciao import app_engine
+
+    parsed = app_engine.read_private_json(
+        state_dir / OPERATION_NAME, label="the workspace move record"
+    )
+    return _parse_operation(parsed)
+
+
+def _parse_operation(parsed: Any) -> MoveOperation | None:
     if not isinstance(parsed, dict) or parsed.get("phase") not in PHASES:
         return None
     try:
@@ -225,6 +255,8 @@ def read_operation(state_dir: Path | None = None) -> MoveOperation | None:
                 if parsed.get("startup_exit_code") is not None
                 else None
             ),
+            app=parsed.get("app") is True,
+            runtime_root=str(parsed.get("runtime_root", "")),
         )
     except (KeyError, TypeError, ValueError):
         return None
@@ -232,6 +264,15 @@ def read_operation(state_dir: Path | None = None) -> MoveOperation | None:
 
 def write_operation(op: MoveOperation, state_dir: Path | None = None) -> None:
     root = state_dir or default_state_dir()
+    if op.app:
+        # An app-mode record drives a rename, and `read_operation_strict`
+        # refuses anything but this user's own `0o600`, ACL-free file: write
+        # it with the same verified writer the workspace pointer uses, so a
+        # record this process writes is always one it can read back.
+        from ciao import app_engine
+
+        app_engine.write_private_json(root / OPERATION_NAME, asdict(op))
+        return
     root.mkdir(parents=True, exist_ok=True)
     _write_text_atomic(root / OPERATION_NAME, json.dumps(asdict(op), indent=2) + "\n", private=True)
 
@@ -266,7 +307,7 @@ def _age_seconds(stamp: str) -> float:
 def abandoned(op: MoveOperation | None, state_dir: Path | None = None) -> bool:
     """An in-flight record no job is working on: the job crashed, or the machine
     rebooted under it. A queued record gets a grace period, because the job takes
-    the lock only once launchd or Task Scheduler has started it."""
+    the lock only once launchd has started it."""
     if not in_flight(op):
         return False
     assert op is not None
@@ -287,7 +328,7 @@ def _keep_owner(path: Path, like: Path, *, follow: bool = True) -> None:
     the service account; a file root rewrote would otherwise become one the
     engine can no longer write.
     """
-    if sys.platform == "win32" or not _running_as_root():
+    if not _running_as_root():
         return
     try:
         st = like.stat()
@@ -300,7 +341,7 @@ def _keep_owner(path: Path, like: Path, *, follow: bool = True) -> None:
 
 
 def _keep_owner_tree(root: Path, like: Path) -> None:
-    if sys.platform == "win32" or not _running_as_root():
+    if not _running_as_root():
         return
     try:
         st = like.stat()
@@ -377,6 +418,7 @@ def plan(
     service_can_reach: Callable[[Path], bool] | None = None,
     state_dir: Path | None = None,
     host: HostOwnership | None = None,
+    app_mode: bool = False,
 ) -> MovePlan:
     """Whether ``source`` can move to ``target_raw``, and what to know first.
 
@@ -388,12 +430,18 @@ def plan(
     is none. The move job runs under that host, so a macOS folder grant the
     user gave the host covers the move too; without a host the job is a bare
     interpreter macOS never prompts for, and a protected folder stays refused.
+
+    ``app_mode`` is the Ciaobot-for-Mac engine moving its own folder: it runs
+    under the app, so there is no detached job and no host to verify, a
+    protected folder warns instead of refusing (a denial is probed before the
+    rename and undone, see ``ciao.workspace_move_app``), and the refusals
+    name the app's setup rather than the service's.
     """
     platform = platform or sys.platform
     source = source.expanduser().resolve()
     raw = target_raw.strip()
     result = MovePlan(source=str(source), target=raw)
-    if platform not in ("darwin", "win32") and not platform.startswith("linux"):
+    if platform != "darwin" and not platform.startswith("linux"):
         result.refusals.append(f"Moving the workspace is not supported on {platform}.")
         return result
     if platform.startswith("linux") and not (_running_as_root() if admin is None else admin):
@@ -466,7 +514,19 @@ def plan(
             protected = tcc_protected_location(path)
             if not protected:
                 continue
-            if through_host:
+            if app_mode:
+                # The engine itself moves the folder as Ciaobot.app's child, so
+                # macOS attributes the access to Ciaobot for Mac. The move
+                # probes the destination before anything is renamed and the
+                # boot-side rollback undoes a denied move, so a refusal would
+                # protect nothing the rollback does not already (the
+                # maintainer's warn-but-undo answer for the app).
+                result.warnings.append(
+                    f"The {label} is inside ~/{protected}. macOS may ask Ciaobot "
+                    f"for access to your {protected} folder; if access is "
+                    "denied, the move is undone."
+                )
+            elif through_host:
                 result.warnings.append(
                     f"The {label} is inside ~/{protected}. The move runs as the Ciaobot "
                     f"Server app. macOS may require access to your {protected} folder; "
@@ -481,8 +541,14 @@ def plan(
                 )
     if registered is None and platform.startswith("linux"):
         result.refusals.append(
-            f"No Ciaobot unit names a workspace in {LINUX_UNIT_DIR / LINUX_UNIT}, so there is "
-            "nothing to repoint. Install it as docs/LINUX.md describes."
+            f"Could not verify the workspace from the loaded Ciaobot unit at {LINUX_UNIT_DIR / LINUX_UNIT}. "
+            "Check the service configuration before moving (docs/LINUX.md)."
+        )
+    elif registered is None and app_mode:
+        # The app-mode engine repoints the app-owned pointer, not a service
+        # definition: nothing recorded means setup has not finished.
+        result.refusals.append(
+            "Ciaobot for Mac has no workspace recorded yet. Finish setup first."
         )
     elif registered is None:
         result.refusals.append(
@@ -501,11 +567,15 @@ def plan(
     if update_in_flight:
         result.refusals.append("An engine update is in progress. Try again when it has finished.")
     if not engine_running:
-        # The job drains running chats through the engine before it stops it,
-        # so a stopped engine is a refusal rather than a mid-move failure.
-        result.refusals.append(
-            "Ciaobot is not running. Start it with `ciao service start`, then move it."
-        )
+        # The detached job drains running chats through the engine before it
+        # stops it, and the app-mode engine IS the mover, so a stopped engine
+        # is a refusal rather than a mid-move failure.
+        if app_mode:
+            result.refusals.append("Ciaobot is not running. Open Ciaobot, then move it.")
+        else:
+            result.refusals.append(
+                "Ciaobot is not running. Start it with `ciao service start`, then move it."
+            )
     previous = read_operation(state_dir)
     if in_flight(previous):
         assert previous is not None
@@ -537,8 +607,6 @@ def plan(
         schedules: Any = json.loads((source / ".runtime" / "schedules.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         schedules = None
-    # Searched in the parsed values, not the raw text: JSON escapes the
-    # backslashes of a Windows path.
     if _mentions(schedules, str(source)):
         result.warnings.append(
             "Some automation prompts mention the old folder by path. Edit them after the move."
@@ -648,37 +716,8 @@ def rewrite_env_file(path: Path, old: str, new: str) -> bool:
     return True
 
 
-def rekey_vault_receipts(migration_dir: Path) -> list[str]:
-    """Rename vault-keyed receipts to the key of the vault path they now record."""
-    from ciao import vault_migration
-
-    renamed: list[str] = []
-    if not migration_dir.is_dir():
-        return renamed
-    for path in sorted(migration_dir.glob("*.json")):
-        prefix = next((p for p in _VAULT_KEYED_RECEIPTS if path.name.startswith(p)), None)
-        if prefix is None or path.name == vault_migration.RECEIPT_NAME:
-            continue
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        vault = data.get("vault_root") if isinstance(data, dict) else None
-        if not vault:
-            continue
-        runtime = migration_dir.parent
-        if prefix == "vault-vocabulary.":
-            expected = vault_migration.receipt_path(runtime, Path(vault))
-        else:
-            expected = vault_migration.retired_receipt_path(runtime, Path(vault))
-        if expected.name != path.name and not expected.exists():
-            path.rename(expected)
-            renamed.append(expected.name)
-    return renamed
-
-
 def relink_symlinks(root: Path, old: str, new: str) -> int:
-    """Repoint links under ``root`` (symlinks; junctions on Windows) that name ``old``."""
+    """Repoint symlinks under ``root`` that name ``old``."""
     from ciao.os_support import links
 
     count = 0
@@ -712,17 +751,70 @@ def relink_symlinks(root: Path, old: str, new: str) -> int:
     return count
 
 
-def rewrite_workspace_state(root: Path, old: str, new: str) -> None:
-    """Rewrite everything inside the moved workspace that names ``old``."""
-    rewrite_env_file(root / ".env", old, new)
+def _rewrite_workspace_registry(runtime: Path, old: str, new: str, *, user: str | None = None) -> None:
+    """Reconcile and rewrite the registry at the runtime's current location."""
+    if not os.path.lexists(runtime / "workspaces.json"):
+        return
+    if user is not None and _running_as_root():
+        import pwd
+
+        account = pwd.getpwuid(int(user)) if user.isdecimal() else pwd.getpwnam(user)
+        if account.pw_uid != os.geteuid():
+            # The root Linux move job must take the claim and write receipts
+            # and registry bytes as the service user, never as root.
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-c",
+                 "import sys; from pathlib import Path; "
+                 "from ciao.workspace_move import _rewrite_workspace_registry; "
+                 "_rewrite_workspace_registry(Path(sys.argv[1]), sys.argv[2], sys.argv[3])",
+                 str(runtime), old, new],
+                cwd="/", user=account.pw_uid, group=account.pw_gid,
+                extra_groups=os.getgrouplist(account.pw_name, account.pw_gid),
+                capture_output=True, encoding="utf-8", check=False,
+            )
+            if result.returncode:
+                raise MoveError(f"could not rewrite the workspace registry: {_completed_detail(result)}")
+            return
+
+    from ciao.workspaces import QUEUE_RETIREMENT_WITNESS, acquire_registry_at
+
+    with acquire_registry_at(runtime) as owner:
+        raw = owner.current
+        if raw is None:
+            return
+        try:
+            text = raw.decode("utf-8")
+            data = json.loads(text)
+        except ValueError:
+            return  # Preserve unreadable registry bytes, as for other move files.
+        rewritten = _rewrite_tree(data, old, new)
+        if rewritten == data:
+            return
+        # Only the exact old bytes may carry this witness. The claim's
+        # replacement guard confirms its receipt before dropping it.
+        if isinstance(rewritten, list):
+            for row in rewritten:
+                if isinstance(row, dict):
+                    row.pop(QUEUE_RETIREMENT_WITNESS, None)
+        indent = 2 if text.lstrip().startswith(("{\n", "[\n")) else None
+        payload = json.dumps(rewritten, indent=indent, ensure_ascii=False) + "\n"
+        owner.replace(payload.encode("utf-8"), expected=raw)
+
+
+def rewrite_workspace_state(
+    root: Path, old: str, new: str, *,
+    registry_runtime: Path | None = None, registry_user: str | None = None,
+) -> None:
+    """Rewrite the moved workspace's path records and its authoritative registry."""
     runtime = root / ".runtime"
+    _rewrite_workspace_registry(registry_runtime or runtime, old, new, user=registry_user)
+    rewrite_env_file(root / ".env", old, new)
     for name in _RUNTIME_JSON:
         rewrite_json_file(runtime / name, old, new)
     migration = runtime / "migration"
     if migration.is_dir():
         for path in sorted(migration.glob("*.json")):
             rewrite_json_file(path, old, new)
-        rekey_vault_receipts(migration)
     relink_symlinks(root, old, new)
 
 
@@ -814,6 +906,11 @@ class MacServiceDefinition:
     def backup(self, dest: Path) -> None:
         shutil.copy2(self.path, dest)
 
+    def runtime_override(self) -> str | None:
+        env = self._load().get("EnvironmentVariables")
+        value = env.get("CIAO_RUNTIME_ROOT") if isinstance(env, dict) else None
+        return value if isinstance(value, str) else None
+
     def repoint(self, old: Path, new: Path) -> None:
         from ciao.update_host import _write_plist
 
@@ -828,77 +925,26 @@ class MacServiceDefinition:
             raise MoveError(f"cannot rewrite {self.path}")
 
 
-class WindowsServiceDefinition:
-    """The engine logon task's XML, re-registered after every change."""
-
-    def __init__(self, path: Path | None = None) -> None:
-        from ciao import windows_service
-
-        self.path = path or windows_service.live_task_dir() / windows_service.TASK_FILE_NAME
-
-    def workspace(self) -> Path | None:
-        from ciao import windows_service
-
-        try:
-            if not windows_service.task_exists():
-                return None
-        except windows_service.WindowsServiceError:
-            return None
-        return windows_service.task_workspace(self.path)
-
-    def backup(self, dest: Path) -> None:
-        shutil.copy2(self.path, dest)
-
-    def repoint(self, old: Path, new: Path) -> None:
-        from xml.sax.saxutils import escape
-
-        from ciao import windows_service
-
-        xml = self.path.read_bytes().decode("utf-16")
-        current = windows_service.task_workspace(self.path)
-        if current is None:
-            raise MoveError(f"{self.path} names no working directory")
-        updated = rewrite_prefix(str(current), str(old), str(new))
-        rewritten = xml.replace(
-            f"<WorkingDirectory>{escape(str(current))}</WorkingDirectory>",
-            f"<WorkingDirectory>{escape(updated)}</WorkingDirectory>",
-        )
-        if updated == str(current) or rewritten == xml:
-            raise MoveError(f"could not repoint the working directory in {self.path}")
-        self.path.write_bytes(rewritten.encode("utf-16"))
-        windows_service.register_task(self.path)
-
-    def restore(self, backup: Path) -> None:
-        from ciao import windows_service
-
-        shutil.copy2(backup, self.path)
-        windows_service.register_task(self.path)
-
-    def preflight(self) -> None:
-        """Re-register the unchanged task: the one way to learn it may be changed.
-
-        A task registered from an elevated shell can only be changed by an
-        elevated process, and the move job runs at the user's normal integrity
-        level; `schtasks /Create /F` then answers "Access is denied".
-        """
-        from ciao import windows_service
-
-        try:
-            windows_service.register_task(self.path)
-        except windows_service.WindowsServiceError as exc:
-            raise MoveError(
-                f"Windows refused to update the Ciaobot logon task ({exc}). It was probably "
-                "registered from an elevated shell; re-run setup from a normal PowerShell, "
-                "then move again."
-            ) from exc
+@dataclass(frozen=True)
+class _LinuxMoveBinding:
+    workspace: Path
+    runtime: Path
+    user: str
+    uid: int
+    home: Path
+    pid: int
 
 
 class LinuxServiceDefinition:
     """The root-installed systemd unit (docs/LINUX.md), reloaded after every change."""
 
-    def __init__(self, path: Path | None = None, *, systemctl: Callable[..., Any] | None = None) -> None:
+    def __init__(
+        self, path: Path | None = None, *,
+        systemctl: Callable[..., Any] | None = None, busctl: Callable[..., Any] | None = None,
+    ) -> None:
         self.path = path or LINUX_UNIT_DIR / LINUX_UNIT
         self._systemctl = systemctl or _systemctl
+        self._busctl = busctl or _busctl
 
     def _setting(self, key: str) -> str | None:
         """The last ``key=`` value in the unit (systemd: a later line wins)."""
@@ -948,8 +994,6 @@ class LinuxServiceDefinition:
         value = self._environment("HOME")
         if value:
             return Path(value)
-        if sys.platform == "win32":
-            return None
         import pwd
 
         user = self.user()
@@ -962,6 +1006,96 @@ class LinuxServiceDefinition:
 
     def user(self) -> str | None:
         return self._setting("User")
+
+    def _unit_properties(self, *names: str) -> dict[str, str]:
+        result = self._systemctl("show", "--all", f"--property={','.join(names)}", LINUX_UNIT)
+        pairs = [line.split("=", 1) for line in result.stdout.splitlines()]
+        properties = dict(pairs)
+        if result.returncode or len(pairs) != len(names) or set(properties) != set(names):
+            raise ValueError("incomplete systemd service properties")
+        return properties
+
+    def is_stopped(self) -> bool:
+        """Confirm the unit has no main or control process left."""
+        try:
+            state = self._unit_properties("LoadState", "ActiveState", "MainPID", "ControlPID")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+        return (
+            state["LoadState"] == "loaded" and state["ActiveState"] in ("inactive", "failed")
+            and state["MainPID"] == "0" and state["ControlPID"] == "0"
+        )
+
+    def main_pid(self) -> int:
+        """Read the current PID from systemd, independent of the HTTP listener."""
+        try:
+            result = self._systemctl("show", "--property=MainPID", "--value", LINUX_UNIT)
+            pid = int(result.stdout)
+            if result.returncode or pid <= 0:
+                raise ValueError
+            return pid
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise MoveError("Cannot prove the running Linux service PID.") from exc
+
+    def move_binding(self) -> _LinuxMoveBinding:
+        """Read systemd's loaded binding, refusing settings we cannot repoint."""
+        import pwd
+
+        from ciao.config import resolve_engine_runtime_root
+        from ciao.linux_service import TRUSTED_UNIT_UID
+
+        auxiliary = ("PassEnvironment", "UnsetEnvironment", "PAMName", "RootImage")
+        names = ("LoadState", "FragmentPath", "NeedDaemonReload", "WorkingDirectory",
+                 "User", "MainPID", "DynamicUser", "RootDirectory", *auxiliary)
+        try:
+            unit = self.path.lstat()
+            if not stat.S_ISREG(unit.st_mode) or unit.st_uid != TRUSTED_UNIT_UID or unit.st_mode & 0o022:
+                raise ValueError("the service fragment is not trusted")
+            properties = self._unit_properties(*names)
+            if (
+                properties["LoadState"] != "loaded"
+                or properties["NeedDaemonReload"] != "no"
+                or Path(properties["FragmentPath"]) != self.path
+                or properties["DynamicUser"] != "no"
+            ):
+                raise ValueError("the loaded service does not match the installed unit")
+            if any(properties[key] for key in auxiliary) or properties["RootDirectory"] not in ("", "/"):
+                raise ValueError("the service uses environment or filesystem overrides that cannot be moved safely")
+
+            result = self._systemctl("show-environment")
+            if result.returncode or re.search(r"^(CIAO_RUNTIME_ROOT|CIAO_WORKSPACE)=", result.stdout, re.MULTILINE):
+                raise ValueError("the systemd manager environment does not prove the workspace binding")
+            # The stock unit name is alphanumeric apart from the escaped dot.
+            service_property = (
+                "get-property", "org.freedesktop.systemd1",
+                f"/org/freedesktop/systemd1/unit/{LINUX_UNIT.replace('.', '_2e')}",
+                "org.freedesktop.systemd1.Service",
+            )
+            # systemctl show --all omits an empty EnvironmentFiles array on
+            # systemd 255. Prove it is empty using the loaded D-Bus property.
+            result = self._busctl(*service_property, "EnvironmentFiles")
+            if result.returncode or json.loads(result.stdout) != {"type": "a(sb)", "data": []}:
+                raise ValueError("cannot prove that the Linux service has no EnvironmentFiles")
+            result = self._busctl(*service_property, "Environment")
+            env = json.loads(result.stdout)
+            if (
+                result.returncode or not isinstance(env, dict) or env.get("type") != "as"
+                or not isinstance(env.get("data"), list)
+                or any(not isinstance(item, str) or "=" not in item for item in env["data"])
+            ):
+                raise ValueError("invalid systemd service environment")
+            values = dict(item.split("=", 1) for item in env["data"])
+            workspace = Path(values.get("CIAO_WORKSPACE", "").strip() or properties["WorkingDirectory"])
+            if not workspace.is_absolute():
+                raise ValueError("the service workspace is not absolute")
+            user = properties["User"] or "root"
+            account = pwd.getpwuid(int(user)) if user.isdecimal() else pwd.getpwnam(user)
+            home = Path(values.get("HOME") or account.pw_dir)
+            runtime = resolve_engine_runtime_root(workspace, values.get("CIAO_RUNTIME_ROOT", ""), home=home)
+            return _LinuxMoveBinding(workspace.resolve(), runtime, user, account.pw_uid, home,
+                                     int(properties["MainPID"]))
+        except (OSError, ValueError, LookupError, subprocess.SubprocessError) as exc:
+            raise MoveError(f"Cannot prove the Linux service runtime: {exc}") from exc
 
     def drop_ins_naming(self, folder: Path) -> list[Path]:
         """Drop-ins (``<unit>.d/*.conf``) that name ``folder``: the move rewrites only the unit."""
@@ -1016,8 +1150,30 @@ def _systemctl(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _busctl(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["busctl", "--system", "--json=short", *args], capture_output=True, text=True,
+        encoding="utf-8", errors="strict", check=False, timeout=30,
+    )
+
+
 def _completed_detail(completed: Any) -> str:
     return str(getattr(completed, "stderr", "") or getattr(completed, "stdout", "") or "").strip()
+
+
+def _dotenv_port(workspace: Path) -> int:
+    """The port recorded in ``workspace``'s ``.env``, else the default one.
+
+    Read through the one helper both service definitions and the app-mode
+    pointer answer agree on: the port the engine serves is the workspace's own.
+    """
+    from ciao.macos_service import read_dotenv
+
+    raw = read_dotenv(workspace / ".env").get("PWA_PORT", "").strip()
+    try:
+        return int(raw)
+    except ValueError:
+        return 8443
 
 
 class LinuxEngineHost:
@@ -1028,13 +1184,7 @@ class LinuxEngineHost:
         self._systemctl = systemctl or _systemctl
 
     def engine_port(self) -> int:
-        from ciao.macos_service import read_dotenv
-
-        raw = read_dotenv(self._workspace / ".env").get("PWA_PORT", "").strip()
-        try:
-            return int(raw)
-        except ValueError:
-            return 8443
+        return _dotenv_port(self._workspace)
 
     def start_engine(self) -> Any:
         completed = self._systemctl("start", LINUX_UNIT)
@@ -1042,14 +1192,12 @@ class LinuxEngineHost:
         return SimpleNamespace(ok=ok, message="" if ok else _completed_detail(completed))
 
     def stop_engine(self, wait: Callable[[], bool] | None = None) -> bool:
-        # Synchronous: systemd returns once the unit's control group is gone.
+        # The move independently verifies shutdown after this stop request.
         self._systemctl("stop", LINUX_UNIT)
         return wait() if wait is not None else True
 
 
 def current_service_definition() -> ServiceDefinition:
-    if sys.platform == "win32":
-        return WindowsServiceDefinition()
     if sys.platform.startswith("linux"):
         return LinuxServiceDefinition()
     return MacServiceDefinition()
@@ -1070,11 +1218,23 @@ def start(
     move_plan: MovePlan,
     *,
     port: int,
+    runtime_root: Path | None = None,
     python: str = sys.executable,
     state_dir: Path | None = None,
     spawn: Callable[[MoveOperation, Path], None] | None = None,
 ) -> MoveOperation:
     """Record the move and start the job that performs it. Raises ``MoveError``."""
+    from ciao import package_version
+
+    if package_version.running_from_app_bundle():
+        # Defence in depth: in app mode there is no launchd job and no service
+        # definition to repoint — the engine performs the move itself in the
+        # gap of its exec restart (ciao.workspace_move_app, whose move route
+        # records through `record`, never through this).
+        raise MoveError(
+            "In Ciaobot for Mac the engine moves the workspace itself; "
+            "use workspace_move_app."
+        )
     if not move_plan.ok:
         raise MoveError(" ".join(move_plan.refusals))
     root = state_dir or default_state_dir()
@@ -1089,6 +1249,7 @@ def start(
         updated_at=stamp,
         port=port,
         python=python,
+        runtime_root=str(runtime_root.resolve()) if runtime_root is not None else "",
     )
     write_operation(op, root)
     try:
@@ -1175,7 +1336,7 @@ def _job_argv(op: MoveOperation, state_dir: Path, host: HostOwnership | None = N
             ) from exc
     return [
         op.python,
-        "-I",
+        *isolated_probe_flags(),
         "-m",
         "ciao.workspace_move",
         "run",
@@ -1195,9 +1356,7 @@ def spawn_job(op: MoveOperation, state_dir: Path) -> None:
     otherwise kill it past every rollback, leaving the engine drained or
     stopped and the folder half-moved.
     """
-    if sys.platform == "win32":
-        _spawn_windows_job(op, state_dir)
-    elif sys.platform.startswith("linux"):
+    if sys.platform.startswith("linux"):
         import signal
 
         previous = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGINT, signal.SIGHUP)}
@@ -1256,29 +1415,6 @@ def _spawn_mac_job(op: MoveOperation, state_dir: Path) -> None:
         raise MoveError(detail or "launchctl bootstrap failed")
 
 
-def _spawn_windows_job(op: MoveOperation, state_dir: Path) -> None:
-    from ciao import windows_service
-
-    argv = _job_argv(op, state_dir)
-    xml = windows_service._update_job_xml(
-        task_name=JOB_TASK_NAME,
-        description="Moves the Ciaobot workspace folder, then exits.",
-        triggers="",
-        python=windows_service.windowless_python(argv[0]),
-        arguments=argv[1:],
-        # Never the workspace: Windows refuses to rename a folder that is
-        # some process's working directory.
-        workdir=str(state_dir),
-        user=windows_service.current_user(),
-    )
-    definition = state_dir / JOB_TASK_FILE
-    definition.write_bytes(xml.encode("utf-16"))
-    windows_service.register_task(definition, JOB_TASK_NAME)
-    completed = windows_service._schtasks("/Run", "/TN", JOB_TASK_NAME)
-    if completed.returncode != 0:
-        raise MoveError((completed.stderr or completed.stdout or "").strip() or "schtasks /Run failed")
-
-
 # ── the detached job ─────────────────────────────────────────────────
 
 
@@ -1291,11 +1427,28 @@ def _get_json(url: str) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def _post_json(url: str) -> dict[str, Any]:
-    request = urllib.request.Request(url, method="POST", data=b"")
+def _post_json(url: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    data = b"" if body is None else json.dumps(body).encode("utf-8")
+    request = urllib.request.Request(url, method="POST", data=data)
     with _LOCAL_OPENER.open(request, timeout=_DRAIN_REQUEST_TIMEOUT) as response:
         parsed: Any = json.loads(response.read().decode("utf-8"))
     return parsed if isinstance(parsed, dict) else {}
+
+
+def _schedule_work_idle(body: dict[str, Any]) -> bool:
+    """True when the drain answer reports no scheduled work.
+
+    An engine that does not report ``schedule_work_count`` predates it and
+    cannot say whether scheduled work is running, so that is a refusal, never
+    "idle": update that engine from Settings first.
+    """
+    count = body.get("schedule_work_count")
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        raise MoveError(
+            "the running engine does not report scheduled work, so it cannot be "
+            "drained safely from here; update it from Settings, then move again"
+        )
+    return count == 0
 
 
 def _no_answer(step: str) -> str:
@@ -1315,10 +1468,14 @@ def _http_error_detail(exc: urllib.error.HTTPError) -> str:
     return f": {error}" if isinstance(error, str) else ""
 
 
-def _drain_request(post: PostJson, url: str, step: str) -> dict[str, Any]:
-    """POST one drain-handshake request, failing with a reason that names ``step``."""
+def _drain_request(post: PostJson, url: str, step: str, owner: str) -> dict[str, Any]:
+    """POST one drain-handshake request, failing with a reason that names ``step``.
+
+    ``owner`` is this move's operation id; the engine refuses a drain request
+    that names none.
+    """
     try:
-        return post(url)
+        return post(url, {"owner": owner})
     except urllib.error.HTTPError as exc:
         raise MoveError(
             f"the running engine refused the {step} (HTTP {exc.code}{_http_error_detail(exc)})"
@@ -1334,17 +1491,14 @@ def _drain_request(post: PostJson, url: str, step: str) -> dict[str, Any]:
 
 
 def _server_lock_held(workspace: Path) -> bool:
-    """Whether a process holds ``workspace``'s engine ``server.lock``.
+    """Check the default runtime; app-mode also checks its pointer runtime."""
+    from ciao.config import resolve_engine_runtime_root
 
-    The runtime root is resolved the way the engine resolves it:
-    ``CIAO_RUNTIME_ROOT`` from the workspace's ``.env``, else ``.runtime``.
-    """
-    from ciao.macos_service import read_dotenv
+    return _runtime_lock_held(resolve_engine_runtime_root(workspace))
 
-    runtime_raw = read_dotenv(workspace / ".env").get("CIAO_RUNTIME_ROOT", "").strip()
-    runtime = Path(runtime_raw).expanduser() if runtime_raw else workspace / ".runtime"
-    if not runtime.is_absolute():
-        runtime = workspace / runtime
+
+def _runtime_lock_held(runtime: Path) -> bool:
+    """Whether a process holds the ``server.lock`` under runtime root ``runtime``."""
     try:
         handle = (runtime / "server.lock").open("rb")
     except OSError:
@@ -1356,6 +1510,76 @@ def _server_lock_held(workspace: Path) -> bool:
             return True
         unlock(handle.fileno())
         return False
+
+
+def _linux_runtime_lock_free(runtime: Path, uid: int) -> bool:
+    """Prove the intended private lock is free; unreadable or missing is inconclusive."""
+    lock = runtime / "server.lock"
+    try:
+        fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            identity = os.fstat(fd)
+            if not stat.S_ISREG(identity.st_mode) or stat.S_IMODE(identity.st_mode) != 0o600 or identity.st_uid != uid:
+                return False
+            lock_exclusive(fd, blocking=False)
+            return os.path.samestat(lock.lstat(), identity)
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+
+
+_LINUX_FLOCK = re.compile(
+    r"lock:\s+[0-9]+:\s+FLOCK\s+ADVISORY\s+WRITE\s+([0-9]+)\s+"
+    r"([0-9a-fA-F]+):([0-9a-fA-F]+):([0-9]+)\s+0\s+EOF"
+)
+
+
+def _linux_process_has_lock(pid: int, identity: os.stat_result) -> bool:
+    process = _LINUX_PROC / str(pid)
+    expected = (pid, os.major(identity.st_dev), os.minor(identity.st_dev), identity.st_ino)
+    for descriptor in (process / "fd").iterdir():
+        try:
+            if not os.path.samestat(descriptor.stat(), identity):
+                continue
+            info = (process / "fdinfo" / descriptor.name).read_text(encoding="ascii")
+            for line in info.splitlines():
+                record = _LINUX_FLOCK.fullmatch(line)
+                if record is not None and (
+                    int(record[1]), int(record[2], 16), int(record[3], 16), int(record[4]),
+                ) == expected and os.path.samestat(descriptor.stat(), identity):
+                    return True
+        except FileNotFoundError:
+            continue  # The service may close another descriptor while we inspect it.
+    return False
+
+
+def _verify_linux_running_runtime(binding: _LinuxMoveBinding) -> str:
+    """Prove the systemd MainPID holds the runtime flock and return its startup ID."""
+    from ciao.os_support.definition import DefinitionReadError, read_bounded_file
+
+    lock = binding.runtime / "server.lock"
+    try:
+        identity = lock.lstat()
+        if binding.pid <= 0 or identity.st_uid != binding.uid:
+            raise ValueError
+        owner = json.loads(read_bounded_file(
+            lock, max_bytes=8192, label="server lock", require_private=True,
+        ).data)
+        if (
+            not isinstance(owner, dict) or owner.get("pid") != binding.pid
+            or owner.get("workspace") != str(binding.workspace)
+            or owner.get("runtime") != str(binding.runtime)
+            or not _linux_process_has_lock(binding.pid, identity)
+            or not os.path.samestat(lock.lstat(), identity)
+        ):
+            raise ValueError
+        startup_id = owner.get("startup_id")
+        if not isinstance(startup_id, str) or not startup_id:
+            raise ValueError
+        return startup_id
+    except (OSError, ValueError, DefinitionReadError) as exc:
+        raise MoveError("Cannot prove the Linux service runtime from the running engine's lock.") from exc
 
 
 def _lock(state_dir: Path) -> IO[str]:
@@ -1390,7 +1614,7 @@ def _is_privacy_denial(exc: BaseException, platform: str | None = None) -> bool:
     )
 
 
-def _record_denied_folder(folder: Path) -> str:
+def _record_denied_folder(folder: Path, *, app: bool = False) -> str:
     """Record a macOS privacy denial of ``folder`` and name it for the operator.
 
     The move runs under the branded host, so a folder the user answered
@@ -1398,14 +1622,25 @@ def _record_denied_folder(folder: Path) -> str:
     recorded through the same machinery the engine's own probe uses, where
     ``ciao service status`` reads it, and the move's own record names the
     folder and the place to allow it.
+
+    In app mode the move is performed by the engine inside Ciaobot.app
+    itself, so the app names the folder and the app's own grant is the one
+    to allow.
     """
     from ciao.workspace_access import record_denial
 
-    message = (
-        f"macOS denied Ciaobot Server access to {folder}: allow it in System Settings "
-        "→ Privacy & Security → Files and Folders (Ciaobot Server), then move the "
-        "workspace again."
-    )
+    if app:
+        message = (
+            f"macOS denied Ciaobot access to {folder}: allow it in System Settings "
+            "→ Privacy & Security → Files and Folders (Ciaobot), then move the "
+            "workspace again."
+        )
+    else:
+        message = (
+            f"macOS denied Ciaobot Server access to {folder}: allow it in System Settings "
+            "→ Privacy & Security → Files and Folders (Ciaobot Server), then move the "
+            "workspace again."
+        )
     record_denial(message)
     return message
 
@@ -1454,6 +1689,7 @@ def run_move(
     """Perform ``op``: the detached half. Returns the final record."""
     source, target = Path(op.source), Path(op.target)
     base = f"http://localhost:{op.port or host.engine_port()}"
+    owner = f"move-{op.id}"
     backup = state_dir / f"{DEFINITION_BACKUP_PREFIX}-{op.id}"
 
     def advance(phase: str, error: str = "") -> None:
@@ -1462,28 +1698,44 @@ def run_move(
         op.updated_at = _now()
         write_operation(op, state_dir)
 
-    # The folder the engine is running from: where to look for its lock.
-    engine_root = source
     forward_denial_before_start = ""
     forward_exit_before_start: int | None = None
 
-    def wait_until_unreachable() -> bool:
-        # The port closes before the process has finished shutting down; its
-        # last writes go to absolute paths under the folder, so the stop is
-        # confirmed only once `server.lock` is released as well.
+    def engine_stopped() -> bool:
+        if isinstance(service, LinuxServiceDefinition):
+            return (
+                linux_binding is not None and service.is_stopped()
+                and _linux_runtime_lock_free(engine_runtime, linux_binding.uid)
+            )
+        # On macOS keep the port probe as well as the runtime lock check.
+        return get(f"{base}/api/startup-status") is None and not _runtime_lock_held(engine_runtime)
+
+    def wait_until_stopped() -> bool:
         deadline = clock() + _STOP_TIMEOUT
-        while get(f"{base}/api/startup-status") is not None or _server_lock_held(engine_root):
+        while not engine_stopped():
             if clock() >= deadline:
                 return False
             sleep(_POLL_INTERVAL)
         return True
 
-    def wait_until_ready(*, monitor_startup_denial: bool = False) -> bool:
+    def wait_until_ready(
+        *, monitor_startup_denial: bool = False, expected_linux: _LinuxMoveBinding | None = None,
+    ) -> bool:
         deadline = clock() + _READY_TIMEOUT
         while True:
             body = get(f"{base}/api/startup-status") or {}
             if body.get("overall_ready") is True:
-                return True
+                if not isinstance(service, LinuxServiceDefinition):
+                    return True
+                if expected_linux is not None:
+                    try:
+                        pid = service.main_pid()
+                        if type(body.get("pid")) is int and body["pid"] == pid:
+                            startup_id = _verify_linux_running_runtime(replace(expected_linux, pid=pid))
+                            if body.get("startup_id") == startup_id and startup_id != original_linux_startup_id:
+                                return True
+                    except MoveError:
+                        pass  # A restart can briefly expose an incomplete binding.
             if monitor_startup_denial and (platform or sys.platform) == "darwin":
                 from ciao import macos_service, workspace_access
 
@@ -1506,13 +1758,32 @@ def run_move(
     def reopen() -> str:
         """Re-admit turns. ``""`` on success, else why the cancel did not land."""
         try:
-            _drain_request(post, f"{base}/api/admin/drain/cancel", "drain cancel")
+            _drain_request(post, f"{base}/api/admin/drain/cancel", "drain cancel", owner)
         except Exception as exc:  # noqa: BLE001 — best effort; never raises
             return str(exc) or exc.__class__.__name__
         return ""
 
     try:
+        from ciao.config import resolve_engine_runtime_root
+
         _probe_destination_access(target)
+        original_linux_startup_id: str | None = None
+        linux_binding = service.move_binding() if isinstance(service, LinuxServiceDefinition) else None
+        if linux_binding is not None:
+            if linux_binding.workspace != source.resolve():
+                raise MoveError("The Linux service does not own the workspace named by the move.")
+            original_linux_startup_id = _verify_linux_running_runtime(linux_binding)
+            source_runtime = linux_binding.runtime
+            claude_home = linux_binding.home
+        else:
+            override = service.runtime_override() if isinstance(service, MacServiceDefinition) else None
+            source_runtime = resolve_engine_runtime_root(source, override or "", home=claude_home)
+        if op.runtime_root and op.runtime_root != str(source_runtime):
+            raise MoveError("The recorded runtime does not match the service's verified runtime.")
+        op.runtime_root = str(source_runtime)
+        target_runtime = Path(rewrite_prefix(str(source_runtime), str(source.resolve()), str(target)))
+        registry_user = linux_binding.user if linux_binding is not None else None
+        engine_runtime = source_runtime
     except Exception as exc:  # noqa: BLE001 — fail before touching the source engine
         reason = str(exc) or exc.__class__.__name__
         if _is_privacy_denial(exc, platform):
@@ -1528,15 +1799,20 @@ def run_move(
         deadline = clock() + _DRAIN_TIMEOUT
         idle = 0
         while idle < _IDLE_POLLS_REQUIRED:
-            body = _drain_request(post, f"{base}/api/admin/drain", "drain status poll")
-            idle = 0 if body.get("active_chat_ids") else idle + 1
+            body = _drain_request(post, f"{base}/api/admin/drain", "drain status poll", owner)
+            idle = 0 if body.get("active_chat_ids") or not _schedule_work_idle(body) else idle + 1
             if idle >= _IDLE_POLLS_REQUIRED:
                 break
             if clock() >= deadline:
                 raise MoveError(f"chats were still running after {int(_DRAIN_TIMEOUT)}s")
             sleep(_POLL_INTERVAL)
+        if linux_binding is not None and isinstance(service, LinuxServiceDefinition):
+            if service.move_binding() != linux_binding:
+                raise MoveError("The Linux service runtime changed while draining.")
+            if _verify_linux_running_runtime(linux_binding) != original_linux_startup_id:
+                raise MoveError("The Linux service restarted while draining.")
         advance("stopping")
-        if not host.stop_engine(wait=wait_until_unreachable):
+        if not host.stop_engine(wait=wait_until_stopped):
             host.start_engine()
             raise MoveError("the engine did not stop")
         try:
@@ -1571,18 +1847,25 @@ def run_move(
             target.rmdir()
         os.rename(source, target)
         moved = True
-        engine_root = target
+        engine_runtime = target_runtime
         advance("rewriting")
-        rewrite_workspace_state(target, str(source), str(target))
+        rewrite_workspace_state(
+            target, str(source), str(target), registry_runtime=target_runtime, registry_user=registry_user,
+        )
         copy_claude_sessions(source, target, home=claude_home)
         rekey_claude_json(str(source), str(target), home=claude_home)
         advance("repointing")
         service.backup(backup)
-        # Restored on any failure from here on: a repoint can fail after it has
-        # already rewritten the definition (Windows writes the XML, then
-        # registers it).
+        # Restored on any failure from here on: a repoint can fail after it has already rewritten the definition.
         backed_up = True
         service.repoint(source, target)
+        moved_binding: _LinuxMoveBinding | None = None
+        if isinstance(service, LinuxServiceDefinition):
+            moved_binding = service.move_binding()
+            if (moved_binding.workspace, moved_binding.runtime, moved_binding.user) != (
+                target.resolve(), target_runtime, registry_user,
+            ):
+                raise MoveError("The repointed Linux service does not use the moved workspace and runtime.")
         advance("starting")
         if (platform or sys.platform) == "darwin":
             from ciao import macos_service, workspace_access
@@ -1593,10 +1876,11 @@ def run_move(
         if not bool(getattr(started, "ok", True)):
             raise MoveError(str(getattr(started, "message", "") or "the engine did not start"))
         advance("verifying")
-        if not wait_until_ready(monitor_startup_denial=True):
+        if not wait_until_ready(monitor_startup_denial=True, expected_linux=moved_binding):
             if op.denied:
                 raise MoveError(op.error)
-            raise MoveError(f"the engine did not become ready within {int(_READY_TIMEOUT)}s")
+            runtime_detail = " with its verified runtime" if moved_binding is not None else ""
+            raise MoveError(f"the engine did not become ready{runtime_detail} within {int(_READY_TIMEOUT)}s")
     except Exception as exc:  # noqa: BLE001 — every failure rolls back
         reason = str(exc) or exc.__class__.__name__
         if _is_privacy_denial(exc, platform):
@@ -1607,7 +1891,7 @@ def run_move(
             op.denied = True
         advance("rolling_back", reason)
         try:
-            stopped = host.stop_engine(wait=wait_until_unreachable)
+            stopped = host.stop_engine(wait=wait_until_stopped)
         except Exception as rollback_exc:  # noqa: BLE001
             advance("rollback_failed", f"{reason}; rollback: stopping the engine: {rollback_exc}")
             return op
@@ -1627,18 +1911,32 @@ def run_move(
                 errors.append(f"restoring the service definition: {rollback_exc}")
         if moved:
             try:
-                # Rename first: on Windows a file link is a hard link and a
-                # directory link a junction, and both need their target to exist.
                 os.rename(target, source)
             except Exception as rollback_exc:  # noqa: BLE001
                 errors.append(f"moving the folder back: {rollback_exc}")
             else:
                 try:
-                    rewrite_workspace_state(source, str(target), str(source))
+                    rewrite_workspace_state(
+                        source, str(target), str(source),
+                        registry_runtime=source_runtime, registry_user=registry_user,
+                    )
                 except Exception as rollback_exc:  # noqa: BLE001
                     errors.append(f"rewriting the folder's paths back: {rollback_exc}")
+        named: Path | None
+        restored: _LinuxMoveBinding | None = None
         try:
-            named = service.workspace()
+            if isinstance(service, LinuxServiceDefinition):
+                restored = service.move_binding()
+                if (restored.workspace, restored.runtime, restored.user) != (
+                    source.resolve(), source_runtime, registry_user,
+                ):
+                    raise MoveError("the restored Linux service does not use the original workspace and runtime")
+                named = restored.workspace
+            else:
+                named = service.workspace()
+        except MoveError as rollback_exc:
+            errors.append(str(rollback_exc))
+            named = None
         except Exception:  # noqa: BLE001 — an unreadable definition names nothing
             named = None
         if named is None or not named.is_dir():
@@ -1650,8 +1948,9 @@ def run_move(
                     errors.append(
                         f"starting the engine: {getattr(started, 'message', '') or 'the engine did not start'}"
                     )
-                elif not wait_until_ready():
-                    errors.append("the engine did not come back at the old folder")
+                elif not wait_until_ready(expected_linux=restored):
+                    runtime_detail = " with its verified runtime" if restored is not None else ""
+                    errors.append(f"the engine did not come back at the old folder{runtime_detail}")
             except Exception as rollback_exc:  # noqa: BLE001
                 errors.append(f"starting the engine: {rollback_exc}")
         if errors:
@@ -1668,7 +1967,24 @@ def run_move(
 
 
 def registered_workspace() -> Path | None:
-    return current_service_definition().workspace()
+    """The workspace this engine is registered to serve, or ``None``."""
+    from ciao import package_version
+
+    if package_version.running_from_app_bundle():
+        # The app owns the workspace pointer. In app mode the LaunchAgent
+        # plist is never read (and never written), so no service definition
+        # is constructed here at all.
+        from ciao.app_engine import read_pointer
+
+        pointer = read_pointer()
+        return pointer.workspace if pointer is not None else None
+    service = current_service_definition()
+    if isinstance(service, LinuxServiceDefinition):
+        try:
+            return service.move_binding().workspace
+        except MoveError:
+            return None
+    return service.workspace()
 
 
 def update_in_flight() -> bool:
@@ -1679,6 +1995,12 @@ def update_in_flight() -> bool:
 
 
 def engine_port() -> int:
+    from ciao import package_version
+
+    if package_version.running_from_app_bundle():
+        # In app mode there is no update host to ask: the pointer names the
+        # workspace and the workspace's own `.env` names the port.
+        return _dotenv_port(registered_workspace() or Path("."))
     workspace = registered_workspace() or Path(".")
     return current_engine_host(workspace).engine_port()
 
@@ -1711,6 +2033,9 @@ def _linux_service_can_reach() -> Callable[[Path], bool] | None:
 
 def plan_for(source: Path, target_raw: str) -> MovePlan:
     """:func:`plan` with this machine's service, engine, update and move state."""
+    from ciao import package_version
+
+    app_mode = package_version.running_from_app_bundle()
     result = plan(
         source,
         target_raw,
@@ -1720,8 +2045,22 @@ def plan_for(source: Path, target_raw: str) -> MovePlan:
         service_can_reach=_linux_service_can_reach(),
         # The move job runs under this machine's verified host, so the plan
         # knows whether a protected folder can be moved into or out of (#1658).
-        host=_verified_host_if_installed(),
+        # In app mode there is no host and no detached job: the engine is the
+        # mover, and a protected folder warns instead of refusing.
+        host=None if app_mode else _verified_host_if_installed(),
+        app_mode=app_mode,
     )
+    if app_mode:
+        # A takeover that has not finished may still be rewriting the very
+        # folders a move would rename. Private read of the journal; S4b owns
+        # mac_takeover.py, so nothing there is edited from here.
+        from ciao import mac_takeover
+
+        if mac_takeover._unfinished_journal():
+            result.refusals.append(
+                "Ciaobot is still moving your existing install into the app. "
+                "Try again once it has finished."
+            )
     if sys.platform.startswith("linux"):
         for conf in LinuxServiceDefinition().drop_ins_naming(source.expanduser().resolve()):
             result.refusals.append(
@@ -1733,19 +2072,24 @@ def plan_for(source: Path, target_raw: str) -> MovePlan:
 
 def execute(operation_id: str, state_dir: Path) -> MoveOperation:
     """Run the queued move ``operation_id`` with this machine's host. Raises ``MoveError``."""
-    op = read_operation(state_dir)
-    if op is None or op.id != operation_id or op.phase != "queued":
-        raise MoveError(f"no queued workspace move {operation_id}")
     handle = _lock(state_dir)
     try:
+        op = read_operation_strict(state_dir)
+        if op is None or op.app or op.id != operation_id or op.phase != "queued":
+            raise MoveError(f"no trusted queued workspace move {operation_id}")
+        source, target = Path(op.source), Path(op.target)
+        if (
+            not source.is_absolute() or not target.is_absolute()
+            or source.resolve() != source or target.resolve() != target
+            or _is_within(source, target) or _is_within(target, source)
+        ):
+            raise MoveError("The workspace move record does not name two separate absolute folders.")
         service = current_service_definition()
-        home = service.home() if isinstance(service, LinuxServiceDefinition) else None
         return run_move(
             op,
             state_dir=state_dir,
-            host=current_engine_host(Path(op.source)),
+            host=current_engine_host(source),
             service=service,
-            claude_home=home,
         )
     finally:
         unlock(handle.fileno())

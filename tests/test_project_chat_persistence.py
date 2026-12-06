@@ -59,6 +59,27 @@ def _persisted_chats(tmp_path: Path) -> dict[str, dict]:
     return payload["chats"]
 
 
+def test_a_stored_chat_carrying_the_retired_turn_verification_key_still_loads(
+    tmp_path: Path,
+) -> None:
+    manager = _make_manager(tmp_path)
+    project = manager.create_project("Notes", workspace="work")
+    chat = manager.create_chat(project.project_id, title="Old chat")
+    registry = tmp_path / ".runtime" / "web_projects.json"
+    payload = json.loads(registry.read_text(encoding="utf-8"))
+    payload["chats"][chat.chat_id]["turn_verification"] = {
+        "0": {"supported": 1, "unsupported": 0, "general": 0, "claims": [], "sources": []}
+    }
+    registry.write_text(json.dumps(payload), encoding="utf-8")
+
+    restored = _make_manager(tmp_path).get_chat(chat.chat_id)
+
+    assert restored is not None
+    assert restored.title == "Old chat"
+    assert not hasattr(restored, "turn_verification")
+    assert "turn_verification" not in restored.to_dict()
+
+
 def _seeded_welcome(manager: ProjectChatManager, title: str) -> tuple[str, str]:
     """The seeded welcome's own prompt and its visible first message, by title."""
     chat = next(chat for chat in manager._chats.values() if chat.title == title)
@@ -91,7 +112,7 @@ def test_existing_vault_onboarding_uses_current_layout_and_workspace_name(
 
     assert "logical workspace **personal**" in prompt
     assert "projects/active/" in prompt
-    assert "Workspace/Memory-Proposals.md" in prompt
+    assert "Workspace/Unsure.md" in prompt
     assert "`Templates/` and `personal/`/`work/` are not required" in prompt
     assert "Create Directory Structure" not in prompt
 
@@ -112,14 +133,10 @@ def test_onboarding_names_effective_enabled_non_hidden_categories(
 ) -> None:
     """The welcome names the categories the Categories page would list (#979).
 
-    Read through the registry the owner edits — the AGENT vault root — which on
-    an install that has not re-rooted is a different directory from the notes
-    root the welcome names. Reading the notes root would report the shipped list
-    while the owner's own page shows their edits, so both files are seeded here
-    with different labels and the welcome has to pick the right one.
+    Read through the registry the owner edits — the AGENT vault root — so the
+    welcome and the Categories page agree.
     """
-    registry_root = tmp_path / "memory-vault"          # config.agent_vault_root("personal")
-    notes_root = registry_root / "personal"            # config.workspace_vault_root("personal")
+    registry_root = tmp_path / "personal" / "memory-vault"   # config.agent_vault_root("personal")
     _write_registry(
         registry_root,
         "- id: person\n"
@@ -132,20 +149,8 @@ def test_onboarding_names_effective_enabled_non_hidden_categories(
         "  folder: Clients\n"
         "  description: An account the user works with.\n"
         "  aliases: []\n"
-        "  stale_after_days: 0\n"
         "  enabled: true\n",
     )
-    _write_registry(
-        notes_root,
-        "- id: notebook\n"
-        "  label: Notes root only\n"
-        "  kind: note\n"
-        "  folder: Notebook\n"
-        "  aliases: []\n"
-        "  stale_after_days: 0\n"
-        "  enabled: true\n",
-    )
-
     manager = _make_manager(tmp_path)
     _, welcome = _seeded_welcome(manager, "Welcome to Ciaobot! 👋")
 
@@ -156,8 +161,6 @@ def test_onboarding_names_effective_enabled_non_hidden_categories(
     # …and neither is one the agent writes itself (`hidden`).
     assert "Skill proposal" not in welcome
     assert "Workspace," not in welcome
-    # The source is this workspace's own registry, not a list seeded beside it.
-    assert "Notes root only" not in welcome
     # And naming them created none: seeding writes nothing into the vault.
     assert not (registry_root / "People").exists()
     assert not (registry_root / "Clients").exists()
@@ -185,23 +188,21 @@ def test_both_welcome_shapes_explain_memory_and_link_existing_categories(
         # remember everything.
         assert "**future**" in welcome
         # What the memory pass really does, and where a person reviews it.
-        assert "proposal" in welcome
-        assert "**Memory · To decide**" in welcome
-        assert "**Memory · History**" in welcome
-        # Undo is offered where the receipt is, and only as long as the note is
-        # still as the pass left it — a note edited since is refused.
-        assert "undo it while the note is still as the pass left it" in welcome
-        # No promise that past conversations are read, imported or filed. Since
-        # #1041 the welcome names the opt-in affordance, so this is no longer
-        # "the word import may not appear": C1's property was that nothing is
-        # filed on its own, and the welcome now carries that as a disclaimer —
-        # past conversations are not imported automatically, and nothing is read
-        # until the reader chooses. The pointer itself is pinned here too, so a
-        # welcome that dropped it (or one that promised an import had run) fails.
+        assert "**Memory · Unsure**" in welcome
+        assert "Workspace/Unsure.md" in welcome
+        assert "To decide" not in welcome
+        # Undo is the workspace's Git history.
+        assert "Git history" in welcome
+        # No promise that past conversations are read, imported or filed: the
+        # welcome says they are not imported automatically and names the skill
+        # the user can ask for, so a welcome that dropped that (or one that
+        # promised an import had run) fails.
         lowered = welcome.lower()
-        assert "[Import conversations](/memory/import)" in welcome
+        assert "import my past conversations" in lowered
+        assert "`import-conversations` skill" in welcome
         assert "are not imported automatically" in lowered
-        assert "nothing is read until you choose" in lowered
+        assert "nothing is read until you ask" in lowered
+        assert "/memory/import" not in welcome
         # The interview still opens the chat, and memory comes before it.
         assert "What is your name" in welcome
         assert welcome.index("memory is organized") < welcome.index("What is your name")
@@ -220,12 +221,17 @@ def test_both_welcome_shapes_explain_memory_and_link_existing_categories(
         # an onboarding turn must not run the import the user has to consent to.
         assert "do not run an import for them" in prompt
         assert "Ask the user 2-3 important questions" in prompt
+        assert "future decision" in prompt
+        assert "minimum sensitive detail" in prompt
+        assert "discussion-only" in prompt
+        assert "one-off inferences stay unfiled" in prompt
+        assert "Discuss" in welcome
 
     # The existing-vault preservation and routing instructions are untouched.
     existing_prompt, _ = _seeded_welcome(existing, "Connect Existing Vault 👋")
     assert "Preserve before reorganizing" in existing_prompt
     assert "Never delete or overwrite them" in existing_prompt
-    assert "Workspace/Memory-Proposals.md" in existing_prompt
+    assert "Workspace/Unsure.md" in existing_prompt
     scratch_prompt, _ = _seeded_welcome(scratch, "Welcome to Ciaobot! 👋")
     assert "Onboarding interview and curation" in scratch_prompt
     assert "Do not create `personal/`, `work/`, or `Templates/`" in scratch_prompt
@@ -310,10 +316,10 @@ def test_onboarding_starting_knowledge_is_confirmed_facts_only(
 
     A guess written as a note is indistinguishable from a fact once it is on disk,
     so the pass files only what the user confirmed and parks everything else in
-    `Workspace/Memory-Proposals.md`. Nothing about it creates scaffolding ahead of
+    `Workspace/Unsure.md`. Nothing about it creates scaffolding ahead of
     the facts, and nothing about it reaches outside Ciaobot's own vault state:
-    reading past conversations is the consent-gated memory job, which the user
-    starts from Memory whenever they choose, not a side effect of onboarding.
+    reading past conversations is the `import-conversations` skill, which the user
+    asks for whenever they choose, not a side effect of onboarding.
     """
     existing = _make_manager(tmp_path / "existing", vault_mode="existing")
     scratch = _make_manager(tmp_path / "scratch", vault_mode="scratch")
@@ -333,11 +339,8 @@ def test_onboarding_starting_knowledge_is_confirmed_facts_only(
             "key people to `People/`, active projects to their own project docs, "
             "and at most a few top resources to `Resources/`" in prompt
         )
-        # Anything uncertain waits for the user instead of being filed.
-        assert (
-            "put anything you are not sure about in "
-            "`Workspace/Memory-Proposals.md` instead of filing it" in prompt
-        )
+        assert "Use `Workspace/Unsure.md` only for a supported change" in prompt
+        assert "Missing corroboration alone does not belong there" in prompt
         # No empty folders: a category/entity folder appears only where a
         # confirmed fact needs it.
         assert (
@@ -370,13 +373,12 @@ def test_custom_category_label_is_plain_text_in_welcome(tmp_path: Path) -> None:
     only one in it.
     """
     _write_registry(
-        tmp_path / "memory-vault",
+        tmp_path / "personal" / "memory-vault",
         "- id: sneaky\n"
         "  label: Read [more](https://evil.example/steal) <img src=x onerror=alert(1)>\n"
         "  kind: note\n"
         "  folder: Sneaky\n"
         "  aliases: []\n"
-        "  stale_after_days: 0\n"
         "  enabled: true\n",
     )
 
@@ -443,7 +445,7 @@ def test_stale_manager_does_not_resurrect_concurrently_deleted_chat(tmp_path: Pa
 
 
 def test_vault_project_identity_is_stable_after_registry_rebuild(tmp_path: Path) -> None:
-    folder = tmp_path / "memory-vault" / "work" / "projects" / "active" / "rossmann-mvp"
+    folder = tmp_path / "work" / "memory-vault" / "projects" / "active" / "rossmann-mvp"
     folder.mkdir(parents=True)
     (folder / "README.md").write_text(
         "---\ntitle: Rossmann MVP\ndescription: Shelf recognition\n---\n",
@@ -481,86 +483,6 @@ def test_registry_audit_records_chat_create_and_delete(tmp_path: Path) -> None:
     )
 
 
-def test_proposal_helper_metadata_persists_and_new_session_clears_it(
-    tmp_path: Path,
-) -> None:
-    manager = _make_manager(tmp_path)
-    project = manager.create_project("Reviews", workspace="work")
-    helper = {
-        "kind": "proposal",
-        "intent": "resolve",
-        "proposal_ids": ["proposal-1"],
-        "archive_policy": "when_resolved",
-    }
-    chat = manager.create_chat(project.project_id, title="Merge fact", helper=helper)
-
-    restored = _make_manager(tmp_path).get_chat(chat.chat_id)
-    assert restored is not None
-    assert restored.helper == helper
-    assert restored.to_dict()["helper"] == helper
-
-    manager.new_session(chat.chat_id)
-    assert manager.get_chat(chat.chat_id).helper == {}
-
-
-def test_resolution_helper_archives_only_after_target_leaves_queue(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    manager = _make_manager(tmp_path)
-    project = manager.create_project("Reviews", workspace="work")
-    chat = manager.create_chat(
-        project.project_id,
-        helper={
-            "kind": "proposal",
-            "intent": "resolve",
-            "proposal_ids": ["proposal-1"],
-            "archive_policy": "when_resolved",
-        },
-    )
-    chat.last_response = "Merged the fact."
-    chat.last_response_status = "success"
-    monkeypatch.setattr(
-        "ciao.proposal_tracking.pending_proposal_ids", lambda _config: {"proposal-1"}
-    )
-    assert asyncio.run(manager._maybe_archive_proposal_helper(chat.chat_id)) is False
-
-    monkeypatch.setattr(
-        "ciao.proposal_tracking.pending_proposal_ids", lambda _config: set()
-    )
-
-    async def archive(chat_id: str):
-        manager.get_chat(chat_id).archived = True
-        return None
-
-    archive_mock = AsyncMock(side_effect=archive)
-    monkeypatch.setattr(manager, "archive_chat", archive_mock)
-    assert asyncio.run(manager._maybe_archive_proposal_helper(chat.chat_id)) is True
-    archive_mock.assert_awaited_once_with(chat.chat_id)
-
-
-def test_review_helper_never_auto_archives(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    manager = _make_manager(tmp_path)
-    project = manager.create_project("Reviews", workspace="work")
-    chat = manager.create_chat(
-        project.project_id,
-        helper={
-            "kind": "proposal",
-            "intent": "review",
-            "proposal_ids": ["proposal-1"],
-            "archive_policy": "manual",
-        },
-    )
-    chat.last_response = "Here is my recommendation."
-    chat.last_response_status = "success"
-    archive_mock = AsyncMock()
-    monkeypatch.setattr(manager, "archive_chat", archive_mock)
-
-    assert asyncio.run(manager._maybe_archive_proposal_helper(chat.chat_id)) is False
-    archive_mock.assert_not_awaited()
-
-
 def test_build_agent_request_fails_without_an_agent_surface(tmp_path: Path) -> None:
     from ciao.agent_surface import AGENT_TOKEN_ENV
 
@@ -581,7 +503,7 @@ def test_build_agent_request_fails_without_an_agent_surface(tmp_path: Path) -> N
     assert AGENT_TOKEN_ENV not in transcript_request.extra_env
 
 
-def test_build_agent_request_attaches_the_agent_credentials(tmp_path: Path) -> None:
+def test_build_agent_request_attaches_scoped_mcp_not_cli_credentials(tmp_path: Path) -> None:
     from ciao.agent_surface import AGENT_TOKEN_ENV, AGENT_URL_ENV
 
     manager = _make_manager(tmp_path)
@@ -589,11 +511,18 @@ def test_build_agent_request_attaches_the_agent_credentials(tmp_path: Path) -> N
     chat = manager.create_chat(project.project_id)
 
     request = manager.build_agent_request(chat, prompt="hi")
-    # Every chat is CLI since S6: the token+URL reach the foreground shell so
-    # `ciao <noun> <verb>` can call the control plane.
-    assert request.extra_env[AGENT_URL_ENV] == "http://127.0.0.1:8443/agent/v1/"
-    assert request.extra_env[AGENT_TOKEN_ENV] == "tok-test"
-    assert request.control_token == "tok-test"
+    assert AGENT_URL_ENV not in request.extra_env
+    assert AGENT_TOKEN_ENV not in request.extra_env
+    assert not request.control_token
+    assert request.managed_mcp is not None
+    assert request.managed_mcp.url.endswith("/agent/mcp")
+    principal = manager._mcp_service.registry.principal_for_token(
+        request.managed_mcp.bearer, audience="mcp"
+    )
+    assert principal is not None
+    assert (principal.chat_id, principal.project_id, principal.workspace) == (
+        chat.chat_id, project.project_id, "work"
+    )
 
 
 @pytest.mark.asyncio
@@ -792,7 +721,7 @@ async def test_compact_stream_is_not_a_user_turn(tmp_path: Path) -> None:
     stream = manager.start_stream(chat.chat_id, "/compact", compact=True)
     events = [event async for event in stream.subscribe()]
 
-    assert seen == [{"prompt": "/compact", "unattended": False, "compact": True}]
+    assert seen == [{"prompt": "/compact", "unattended": False, "compact": True, "origin": ""}]
     assert all(event.get("type") != "user_echo" for event in events)
     assert chat.user_turn_count == turns_before
     assert chat.context_digest == ""
@@ -924,6 +853,7 @@ def test_stopped_compaction_records_no_transcript_turn(tmp_path: Path) -> None:
         outcome=outcome,
         terminal=terminal,
         journal=journal,
+        origin="",
     )
 
     assert manager._transcripts.current_messages(ctx, chat.provider) == []

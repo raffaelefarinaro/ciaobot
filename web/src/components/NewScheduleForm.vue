@@ -3,9 +3,14 @@
        (SchedulePanel): creating and reading an automation look alike. The
        parent supplies the .page-grid; this renders its main column and rail. -->
   <form class="new-form page-main" aria-label="New automation" @submit.prevent="submit">
+    <p v-if="draft" role="status">Draft · no runs scheduled</p>
     <section class="nsf-sec" aria-labelledby="nsf-prompt-h">
       <h2 id="nsf-prompt-h" class="nsf-h">Prompt</h2>
       <p class="nsf-hint">What Ciao does each time this runs.</p>
+      <label class="nsf-command-label" for="nsf-title">Title (optional)</label>
+      <input id="nsf-title" v-model="title" class="nsf-command" maxlength="256" />
+      <label class="nsf-command-label" for="nsf-description">Description (optional)</label>
+      <textarea id="nsf-description" v-model="description" class="nsf-prompt" maxlength="2000" rows="2"></textarea>
       <textarea
         id="nsf-prompt"
         v-model="prompt"
@@ -39,6 +44,7 @@
           <label class="nsf-k" for="nsf-frequency">Repeats</label>
           <div class="nsf-v">
             <select id="nsf-frequency" v-model="frequency">
+              <option v-if="draft" value="" disabled>Select a frequency…</option>
               <option value="once">Once, then delete it</option>
               <option value="daily">Daily</option>
               <option value="weekly">Weekly</option>
@@ -83,7 +89,7 @@
                 @click="toggleDay(d)"
               >{{ dayShort[d] }}</button>
             </div>
-            <p v-if="!selectedDays.length" class="nsf-note">No days picked, so it runs every day.</p>
+            <p v-if="!selectedDays.length" class="nsf-note">{{ draft ? 'Choose at least one day.' : 'No days picked, so it runs every day.' }}</p>
           </div>
         </div>
         <div v-if="frequency === 'monthly'" class="nsf-row">
@@ -97,6 +103,8 @@
           <div class="nsf-v nsf-inline">
             <input id="nsf-time" v-model="time" class="nsf-time" type="time" required />
             <select v-model="timezone" aria-label="Timezone">
+              <option v-if="draft" value="" disabled>Select a timezone…</option>
+              <option v-if="timezone && !knownTimezones.includes(timezone)" :value="timezone">{{ timezone }}</option>
               <option value="Europe/Zurich">Europe/Zurich</option>
               <option value="Europe/Rome">Europe/Rome</option>
               <option value="UTC">UTC</option>
@@ -113,8 +121,10 @@
       <h2 id="nsf-where-h" class="nsf-h">Where it runs</h2>
       <div class="nsf-rows">
         <div class="nsf-row">
-          <span class="nsf-k">Workspace</span>
-          <div class="nsf-v">{{ workspaceLabel }}</div>
+          <label class="nsf-k" for="nsf-workspace">Workspace</label>
+          <div class="nsf-v"><select v-if="draft" id="nsf-workspace" v-model="destinationWorkspace">
+            <option v-for="workspace in projectStore.workspaceOptions" :key="workspace.name" :value="workspace.name">{{ workspace.name }}</option>
+          </select><span v-else>{{ workspaceLabel }}</span></div>
         </div>
         <div class="nsf-row">
           <label class="nsf-k" for="nsf-target">Deliver to</label>
@@ -132,15 +142,34 @@
         <div class="nsf-row nsf-row--top">
           <span class="nsf-k">Model</span>
           <div v-if="!inheritsChatModel" class="nsf-v">
-            <div class="nsf-model">
+            <select v-if="draft" v-model="modelChoice" aria-label="Model choice">
+              <option value="" disabled>Select a model choice…</option>
+              <option value="default">Use workspace default</option>
+              <option value="custom">Choose a model</option>
+            </select>
+            <div ref="modelRegion" class="nsf-model">
             <ModelSelector
+              v-if="!draft || modelChoice === 'custom'"
+              :key="draft ? destinationWorkspace : store.modelTransition"
               :model-value="model"
               :sections="scheduleModelSections"
-              :placeholder="inheritedModelLabel"
+              :placeholder="draft ? 'Choose a model' : inheritedModelLabel"
               :empty-placeholder="inheritedModelLabel"
-              @select="selectScheduleModel"
+              v-on="{ select: modelSelectionHandler(store.modelTransition, destinationWorkspace) }"
             />
             </div>
+            <p v-if="draft && localModelError" role="alert">Automation models unavailable: {{ localModelError }} <button type="button" @click="loadLocalModels">Retry</button></p>
+            <p v-else-if="draft && localModelLoading" role="status">Loading automation models…</p>
+            <p v-else-if="draft" class="nsf-note">Choose the workspace default or a model.</p>
+            <p v-else-if="projectStore.workspaceRegistryStatus === 'error'" role="alert">Workspace list unavailable.
+              <button type="button" class="btn-small" aria-label="Retry workspace list for automation models" @click="projectStore.fetchWorkspaces()">Retry</button>
+            </p>
+            <p v-else-if="!store.modelWorkspaceEligible" role="status" aria-label="Automation models" aria-live="polite">Automation models unavailable until this workspace is registered.</p>
+            <p v-else-if="store.modelError" role="alert" aria-label="Automation models">Automation models unavailable: {{ store.modelError }}
+              <template v-if="store.modelStale"> Previously loaded models may be out of date.</template>
+              <button type="button" class="btn-small" aria-label="Retry automation models" @click="store.fetchModels()">Retry</button>
+            </p>
+            <p v-else role="status" aria-label="Automation models" aria-live="polite">{{ store.modelLoading ? (store.modelStale ? 'Loading automation models; previous models may be out of date.' : 'Loading automation models…') : store.modelEmpty ? 'No models listed; availability is unknown.' : store.models ? 'Automation models loaded. Availability may be incomplete.' : 'Automation models not loaded.' }}</p>
             <p class="nsf-note">Uses {{ workspaceLabel }}'s default unless you pick another.</p>
           </div>
           <div v-else class="nsf-v">
@@ -184,7 +213,8 @@
     </section>
 
     <div class="nsf-foot">
-      <button type="button" class="nsf-cancel" @click="emit('cancel')">Cancel</button>
+      <p v-if="submitError" role="alert">{{ submitError }}</p>
+      <button type="button" class="nsf-cancel" :disabled="submitting" @click="cancel">Cancel</button>
       <button type="submit" class="btn-primary" :disabled="!canSubmit">Create automation</button>
     </div>
   </form>
@@ -204,40 +234,87 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, watch, nextTick, onScopeDispose } from 'vue'
 import { useTaskStore } from '../stores/tasks'
 import { useProjectStore } from '../stores/projects'
-import type { RuntimeProvider, ScheduleArchivePolicy } from '../lib/types'
+import type { RuntimeProvider, ScheduleArchivePolicy, Schedule, ModelsResponse } from '../lib/types'
+import { api } from '../lib/api'
+import { askConfirm } from '../lib/confirm'
 import ModelSelector from '../components/ModelSelector.vue'
 import { providerForModelSection, sectionsFromModelsResponse } from '../lib/modelSections'
 import { contextBindsFixedChat } from '../lib/scheduleBinding'
 import { effectiveWorkspaceDefaultModel } from '../lib/workspaceOverrides'
-const emit = defineEmits<{ created: []; cancel: [] }>()
+type CreateInput = Parameters<ReturnType<typeof useTaskStore>['createSchedule']>[0]
+type DraftFields = {
+  title?: string; description?: string; prompt?: string; frequency?: string; daily_time?: string
+  timezone?: string; days_of_week?: string[]; day_of_month?: number; run_at_date?: string
+  interval_minutes?: number; project_id?: string; provider?: RuntimeProvider; model?: string
+  archive_policy?: ScheduleArchivePolicy
+}
+type DraftSeed = { draftId: string; workspace: string; fields: DraftFields }
+type DraftReceipt = { schedule: Schedule; href: string }
+const props = defineProps<{ draft?: DraftSeed; commitDraft?: (draftId: string, input: CreateInput & { workspace: string }) => Promise<DraftReceipt> }>()
+const emit = defineEmits<{ created: [receipt?: DraftReceipt]; cancel: [] }>()
 const store = useTaskStore()
 const projectStore = useProjectStore()
 
-const time = ref('')
-const prompt = ref('')
+const seed = props.draft?.fields
+const title = ref(seed?.title ?? '')
+const description = ref(seed?.description ?? '')
+const time = ref(seed?.daily_time ?? '')
+const prompt = ref(seed?.prompt ?? '')
 const command = ref('')
-const timezone = ref('Europe/Zurich')
-const contextKey = ref('')
-const frequency = ref('weekly')
-const intervalMinutes = ref(10)
+const timezone = ref(seed?.timezone ?? (props.draft ? '' : 'Europe/Zurich'))
+const knownTimezones = ['Europe/Zurich', 'Europe/Rome', 'UTC', 'America/New_York', 'America/Los_Angeles', 'Asia/Tokyo']
+const contextKey = ref(seed?.project_id ? `proj:${seed.project_id}` : '')
+const frequency = ref(seed?.frequency ?? (props.draft ? '' : 'weekly'))
+const intervalMinutes = ref<number | undefined>(seed?.interval_minutes ?? (props.draft ? undefined : 10))
 const days = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
 const dayShort: Record<string, string> = { mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun' }
 const dayNames: Record<string, string> = {
   mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday', fri: 'Friday', sat: 'Saturday', sun: 'Sunday',
 }
-const selectedDays = ref<string[]>([])
+const selectedDays = ref<string[]>([...(seed?.days_of_week ?? [])])
 function toggleDay(d: string) {
   selectedDays.value = selectedDays.value.includes(d)
     ? selectedDays.value.filter(x => x !== d)
     : days.filter(x => x === d || selectedDays.value.includes(x))
 }
-const dayOfMonth = ref<number | null>(null)
-const runAtDate = ref('')
-const model = ref('')
-const archivePolicy = ref<ScheduleArchivePolicy>('manual')
+const dayOfMonth = ref<number | null>(seed?.day_of_month ?? null)
+const runAtDate = ref(seed?.run_at_date ?? '')
+const model = ref(seed?.model ?? '')
+const modelChoice = ref(seed?.model ? 'custom' : '')
+const archivePolicy = ref<ScheduleArchivePolicy>(seed?.archive_policy ?? 'manual')
+const destinationWorkspace = ref(props.draft?.workspace ?? projectStore.activeWorkspace)
+const submitting = ref(false)
+const submitError = ref('')
+const localModels = ref<ModelsResponse | null>(null)
+const localModelLoading = ref(false)
+const localModelError = ref('')
+let localGeneration = 0
+async function loadLocalModels() {
+  const generation = ++localGeneration
+  localModelLoading.value = true
+  localModelError.value = ''
+  try {
+    const response = await api.get<ModelsResponse>(`/api/models?${new URLSearchParams({ workspace: destinationWorkspace.value })}`)
+    if (generation === localGeneration) localModels.value = response
+  } catch {
+    if (generation === localGeneration) localModelError.value = 'Could not load models.'
+  } finally {
+    if (generation === localGeneration) localModelLoading.value = false
+  }
+}
+onScopeDispose(() => { localGeneration++ })
+watch(destinationWorkspace, () => {
+  if (!props.draft) return
+  contextKey.value = ''
+  model.value = ''
+  modelChoice.value = ''
+  selectedProvider.value = undefined
+  localModels.value = null
+  void loadLocalModels()
+})
 
 const todayDate = computed(() => new Date().toISOString().split('T')[0])
 
@@ -245,7 +322,7 @@ const isInterval = computed(() => frequency.value === 'interval')
 // Interval cadence is relative and manual never auto-fires, so neither takes a
 // time of day.
 const needsTimeOfDay = computed(
-  () => frequency.value !== 'manual' && !isInterval.value,
+  () => !!frequency.value && frequency.value !== 'manual' && !isInterval.value,
 )
 // One binding, two consequences — see lib/scheduleBinding. The backend ignores
 // a model set here (the chat's own wins), and the dispatcher refuses to
@@ -257,26 +334,36 @@ const supportsAutoArchive = computed(() => !inheritsChatModel.value)
 watch(supportsAutoArchive, (supported) => {
   if (!supported) archivePolicy.value = 'manual'
 })
+watch(inheritsChatModel, (inherited) => {
+  if (!props.draft && !inherited && store.modelWorkspaceEligible && !store.models
+    && !store.modelLoading && !store.modelResult) void store.fetchModels()
+}, { flush: 'sync' })
 
 const canSubmit = computed(() => {
-  if (!prompt.value || !contextKey.value) return false
-  if (needsTimeOfDay.value && !time.value) return false
+  if (submitting.value || !prompt.value.trim() || !contextKey.value || !frequency.value) return false
+  if (props.draft && !props.commitDraft) return false
+  if (props.draft && !contextGroups.value.some(g => g.items.some(item => item.key === contextKey.value))) return false
+  if (props.draft && !inheritsChatModel.value && (!modelChoice.value || (modelChoice.value === 'custom' && !model.value))) return false
+  if (needsTimeOfDay.value && (!time.value || !timezone.value)) return false
+  if (props.draft && frequency.value === 'weekly' && !selectedDays.value.length) return false
+  if (props.draft && frequency.value === 'monthly' && (!dayOfMonth.value || dayOfMonth.value > 31 || dayOfMonth.value < 1)) return false
   if (isInterval.value && (!intervalMinutes.value || intervalMinutes.value < 1)) return false
   if (frequency.value === 'once' && !runAtDate.value) return false
   return true
 })
 
 onMounted(() => {
-  if (!store.models) store.fetchModels()
+  if (props.draft) void loadLocalModels()
+  else if (!store.models) store.fetchModels()
 })
 
-const scheduleModelSections = computed(() => sectionsFromModelsResponse(store.models))
+const scheduleModelSections = computed(() => sectionsFromModelsResponse(props.draft ? localModels.value : store.models))
 
 const activeWorkspaceConfig = computed(() =>
-  projectStore.workspaceOptions.find(w => w.name === projectStore.activeWorkspace),
+  projectStore.workspaceOptions.find(w => w.name === (props.draft ? destinationWorkspace.value : projectStore.activeWorkspace)),
 )
 const workspaceLabel = computed(() => {
-  const name = projectStore.activeWorkspace
+  const name = props.draft ? destinationWorkspace.value : projectStore.activeWorkspace
   return name ? name.charAt(0).toUpperCase() + name.slice(1) : 'Workspace'
 })
 const inheritedModelLabel = computed(() => {
@@ -284,11 +371,39 @@ const inheritedModelLabel = computed(() => {
   const provider = projectStore.workspaceProviderOptions.find(
     option => option.value === workspace?.default_provider,
   )?.label || workspace?.default_provider || 'provider'
-  const model = effectiveWorkspaceDefaultModel(workspace, store.models)
+  const model = effectiveWorkspaceDefaultModel(workspace, props.draft ? localModels.value : store.models)
   return model ? `Inherit ${provider} / ${model}` : `Inherit ${provider} default`
 })
 
-const selectedProvider = ref<RuntimeProvider | undefined>(undefined)
+const selectedProvider = ref<RuntimeProvider | undefined>(seed?.provider)
+const modelRegion = ref<HTMLElement | null>(null)
+
+watch(() => projectStore.activeWorkspace, () => {
+  if (props.draft) return
+  model.value = ''
+  selectedProvider.value = undefined
+}, { flush: 'sync' })
+
+watch(() => store.modelTransition, transition => {
+  if (props.draft) return
+  const region = modelRegion.value
+  const focused = document.activeElement as HTMLElement | null
+  const restore = !!focused && !!region?.querySelector('.model-selector__popover')?.contains(focused)
+  void nextTick(() => {
+    if (restore && transition === store.modelTransition && region?.isConnected
+      && (document.activeElement === document.body || document.activeElement === focused)) {
+      region.querySelector<HTMLButtonElement>('.model-selector__trigger')?.focus()
+    }
+  })
+  if (!inheritsChatModel.value && store.modelWorkspaceEligible && !store.modelLoading && !store.models) void store.fetchModels()
+}, { flush: 'sync' })
+
+function modelSelectionHandler(transition: number, workspace: string) {
+  return (value: string | string[], sectionKey: string) => {
+    if ((props.draft && workspace === destinationWorkspace.value)
+      || (!props.draft && transition === store.modelTransition && store.modelWorkspaceEligible)) selectScheduleModel(value, sectionKey)
+  }
+}
 
 function selectScheduleModel(value: string | string[], sectionKey: string) {
   model.value = Array.isArray(value) ? value[0] || '' : value
@@ -299,7 +414,7 @@ const contextGroups = computed(() => {
   const groups: { label: string; items: { key: string; label: string }[] }[] = []
   // Projects (new chat per run)
   const projects = projectStore.projects.filter(
-    p => p.workspace === projectStore.activeWorkspace,
+    p => p.workspace === (props.draft ? destinationWorkspace.value : projectStore.activeWorkspace),
   )
   const projItems = projects.map(p => ({
     key: `proj:${p.project_id}`,
@@ -324,6 +439,7 @@ watch(
     () => projectStore.chats.length,
   ],
   () => {
+    if (props.draft) return
     const projects = projectStore.projects.filter(
       p => p.workspace === projectStore.activeWorkspace,
     )
@@ -399,6 +515,10 @@ const targetLabel = computed(() => {
   return null
 })
 const previewRows = computed(() => {
+  if (!frequency.value) return [{ label: 'Runs', value: 'Pick a frequency' }]
+  if (props.draft && frequency.value === 'weekly' && !selectedDays.value.length) return [{ label: 'Runs', value: 'Pick days' }]
+  if (props.draft && frequency.value === 'monthly' && !dayOfMonth.value) return [{ label: 'Runs', value: 'Pick a day of month' }]
+  if (props.draft && needsTimeOfDay.value && !timezone.value) return [{ label: 'Runs', value: 'Pick a timezone' }]
   if (frequency.value === 'manual') return [{ label: 'Runs', value: 'When you click Run' }]
   if (isInterval.value) {
     const n = intervalMinutes.value
@@ -423,6 +543,7 @@ const previewNote = computed(() => {
 })
 
 async function submit() {
+  if (!canSubmit.value) return
   let chatId: number | undefined
   let threadId: number | null | undefined
   let webChatId: string | null = null
@@ -438,12 +559,14 @@ async function submit() {
     threadId = parts.length > 1 ? parseInt(parts[1], 10) : null
   }
 
-  await store.createSchedule({
+  const input: CreateInput = {
+    title: title.value,
+    description: description.value,
     prompt: prompt.value,
     command: command.value,
     frequency: frequency.value,
     time: needsTimeOfDay.value ? time.value : '',
-    timezone: timezone.value,
+    timezone: timezone.value || undefined,
     daysOfWeek:
       frequency.value === 'weekly' && selectedDays.value.length > 0
         ? selectedDays.value
@@ -456,11 +579,23 @@ async function submit() {
     chatId,
     threadId,
     // A chat-bound interval run inherits the chat, so never send an override.
-    model: inheritsChatModel.value ? undefined : model.value || undefined,
-    provider: inheritsChatModel.value ? undefined : selectedProvider.value,
+    model: inheritsChatModel.value || (props.draft && modelChoice.value === 'default') ? undefined : model.value || undefined,
+    provider: inheritsChatModel.value || (props.draft && modelChoice.value === 'default') ? undefined : selectedProvider.value,
     archivePolicy: archivePolicy.value,
-  })
+  }
+  submitting.value = true
+  submitError.value = ''
+  try {
+    const receipt = props.draft
+      ? await props.commitDraft!(props.draft.draftId, { ...input, workspace: destinationWorkspace.value })
+      : (await store.createSchedule(input), undefined)
+    if (props.draft) {
+      emit('created', receipt)
+      return
+    }
   time.value = ''
+  title.value = ''
+  description.value = ''
   prompt.value = ''
   command.value = ''
   frequency.value = 'weekly'
@@ -473,7 +608,31 @@ async function submit() {
   selectedProvider.value = undefined
   archivePolicy.value = 'manual'
   emit('created')
+  } catch (error) {
+    submitError.value = error instanceof Error ? error.message : 'Could not create automation.'
+  } finally {
+    submitting.value = false
+  }
 }
+
+function snapshot() {
+  return JSON.stringify([title.value, description.value, prompt.value, command.value, frequency.value, time.value,
+    timezone.value, selectedDays.value, dayOfMonth.value, runAtDate.value, intervalMinutes.value,
+    destinationWorkspace.value, contextKey.value, model.value, modelChoice.value, selectedProvider.value, archivePolicy.value])
+}
+const initialSnapshot = snapshot()
+async function requestClose(): Promise<boolean> {
+  if (submitting.value) return false
+  if (props.draft && snapshot() !== initialSnapshot
+    && !await askConfirm('Discard your local edits? The original draft will remain available to reopen.', {
+      title: 'Discard local edits', confirmLabel: 'Discard edits', destructive: true,
+    })) return false
+  return true
+}
+async function cancel() {
+  if (await requestClose()) emit('cancel')
+}
+defineExpose({ requestClose })
 </script>
 
 <style scoped>

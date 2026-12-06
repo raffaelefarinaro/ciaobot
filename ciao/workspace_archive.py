@@ -15,24 +15,15 @@ A workspace is now archived the way a completed project is:
   entry, when, from where, and the user schedules that left with it).
 - Nothing is merged anywhere and nothing is deleted.
 
-Where the folder is depends on the install's layout, decided by the same
-re-rooting receipt as ``CiaoConfig.agent_root``:
+Each workspace owns ``<install>/<name>/`` — its guide, ``.claude/`` assets,
+skills and ``memory-vault/``. The whole agent root moves.
 
-- **Per-root** (fresh and re-rooted installs): each workspace owns
-  ``<install>/<name>/`` — its guide, ``.claude/`` assets, skills and
-  ``memory-vault/``. The whole agent root moves.
-- **Shared** (installs that have not re-rooted): every workspace's notes are a
-  folder of one vault, ``<vault>/<name>/``, and the guide, skills and catalog
-  are shared by all of them. Only that folder moves; the shared guide's bounded
-  memory regions cannot be split per workspace and stay where they are.
-
-The archive root is the same directory in both layouts: beside the agent roots,
+The archive root sits beside the agent roots,
 outside every registered vault, in the install's own repository and on its
 filesystem, so the move is one atomic ``rename``. Shapes this cannot archive
 without guessing are REFUSED with a reason instead: a vault outside the install
-(its own repository), a workspace whose vault is the whole shared vault, a
-legacy vault pinned outside its standard folder, a symlinked folder, or a
-folder on another filesystem.
+(its own repository), a vault outside its own agent root, a symlinked folder,
+or a folder on another filesystem.
 
 Ownership boundary: this module owns the filesystem move, the archive
 metadata, the registry entry and the derived-index cleanup. The route
@@ -46,14 +37,18 @@ import json
 import logging
 import os
 import re
+import secrets
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from ciao.config import WorkspaceConfig
+from ciao.config import WorkspaceConfig, shared_brain_row
 from ciao.vault_index import ARCHIVED_WORKSPACES_DIR
+
+if TYPE_CHECKING:
+    from ciao.memory_queue_maintenance import PreparedQueueRetirement
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +57,6 @@ METADATA_FILE = "archive.json"
 METADATA_VERSION = 1
 
 LAYOUT_PER_ROOT = "per-root"
-LAYOUT_SHARED = "shared"
 
 _ARCHIVE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}-\d{8}-\d{6}(?:-\d{1,3})?$")
 
@@ -90,13 +84,8 @@ class ArchiveTarget:
 
 
 def archive_root(config: Any) -> Path:
-    """``<install>/.archived-workspaces`` — the same place in both layouts."""
+    """``<install>/.archived-workspaces``."""
     return Path(config.workspace_root) / ARCHIVE_DIR_NAME
-
-
-def _rerooted(config: Any) -> bool:
-    check = getattr(config, "_rerooted", None)
-    return bool(check()) if callable(check) else False
 
 
 def _display(config: Any, path: Path) -> str:
@@ -128,49 +117,13 @@ def plan_archive(config: Any, name: str) -> ArchiveTarget:
             409,
         ) from exc
 
-    if _rerooted(config):
-        source = Path(config.agent_root(name))
-        layout = LAYOUT_PER_ROOT
-        if source == install or not vault.is_relative_to(source):
-            raise WorkspaceArchiveError(
-                f"'{name}' keeps its notes outside its own folder ({vault}); "
-                "move them into it before archiving",
-                409,
-            )
-    else:
-        layout = LAYOUT_SHARED
-        shared = Path(config.vault_root)
-        if not shared.is_relative_to(install):
-            raise WorkspaceArchiveError(
-                f"the vault lives outside the install ({shared}), in its own "
-                "repository; archiving would move notes out of it, so archive "
-                f"'{name}' by hand",
-                409,
-            )
-        if shared != install and (shared / ".git").exists():
-            # The vault is inside the install but is its own repository, the
-            # one git sync commits and pushes (``local_session.sync_root``).
-            # Moving a folder out of it would sync as a deletion to every other
-            # device while the archive sat unversioned on this one.
-            raise WorkspaceArchiveError(
-                f"the vault is its own repository ({shared}); archiving would "
-                "move notes out of it and sync that as a deletion, so archive "
-                f"'{name}' by hand",
-                409,
-            )
-        if vault == shared:
-            raise WorkspaceArchiveError(
-                f"'{name}' uses the whole shared vault, which holds every "
-                "workspace's notes; it cannot be archived on its own",
-                409,
-            )
-        if vault.parent != shared:
-            raise WorkspaceArchiveError(
-                f"'{name}' keeps its notes outside the standard folder "
-                f"({vault}); run `ciao vault-relocate {name} --apply` first",
-                409,
-            )
-        source = vault
+    source = Path(config.agent_root(name))
+    if source == install or not vault.is_relative_to(source):
+        raise WorkspaceArchiveError(
+            f"'{name}' keeps its notes outside its own folder ({vault}); "
+            "move them into it before archiving",
+            409,
+        )
 
     if source.is_symlink():
         raise WorkspaceArchiveError(
@@ -189,7 +142,7 @@ def plan_archive(config: Any, name: str) -> ArchiveTarget:
                 "there cannot be atomic, so archive it by hand",
                 409,
             )
-    return ArchiveTarget(name=name, layout=layout, source=source, vault=vault)
+    return ArchiveTarget(name=name, layout=LAYOUT_PER_ROOT, source=source, vault=vault)
 
 
 def _registry_entry(config: Any, workspace: WorkspaceConfig) -> dict[str, Any]:
@@ -198,9 +151,12 @@ def _registry_entry(config: Any, workspace: WorkspaceConfig) -> dict[str, Any]:
         "vault_root": workspace.vault_root,
         "default_provider": config.default_provider_for_workspace(workspace.name),
         "disallowed_tools": workspace.disallowed_tools,
-        "claude_ai_connectors": workspace.claude_ai_connectors,
-        "gws_profile": workspace.gws_profile,
+        "claude_trim": workspace.claude_trim,
         "color": workspace.color,
+        "shared_brains": [
+            shared_brain_row(replace(link, directory_identity=None, sync_approval=None))
+            for link in workspace.shared_brains
+        ],
     }
 
 
@@ -315,10 +271,8 @@ def carry_late_transcripts(
     back. This moves every file under that ``Logs`` into the archived root's own
     ``Logs`` (never overwriting, and skipping symlinks), then removes the
     emptied tree and the agent root when nothing else is left in them. Returns
-    how many files moved. The shared layout has no per-workspace ``Logs``.
+    how many files moved.
     """
-    if target.layout != LAYOUT_PER_ROOT:
-        return 0
     late = target.source / "Logs"
     if late.is_symlink() or not late.is_dir():
         return 0
@@ -365,23 +319,29 @@ def _remove_empty_archive_folder(folder: Path) -> None:
         logger.warning("Could not clean up %s after a failed archive", folder)
 
 
-def unregister(config: Any, name: str) -> None:
+def unregister(
+    config: Any, name: str, *, owner: Any = None, retirement: PreparedQueueRetirement | None = None,
+) -> None:
     """Drop *name* from the registry, in memory and on disk, or from neither.
 
     A failed save puts the entry back (in its original position) before
     re-raising, so the running server never disagrees with
     ``workspaces.json`` about which workspaces exist.
     """
-    previous = dict(config.workspaces)
-    config.workspaces.pop(name, None)
-    from ciao.workspaces import persist_workspaces  # noqa: PLC0415
+    from ciao.workspaces import persist_workspaces, workspace_registry_lock  # noqa: PLC0415
 
-    try:
-        persist_workspaces(config)
-    except BaseException:
-        config.workspaces.clear()
-        config.workspaces.update(previous)
-        raise
+    with workspace_registry_lock(config):
+        previous = dict(config.workspaces)
+        config.workspaces.pop(name, None)
+        try:
+            if retirement is None:
+                persist_workspaces(config, owner=owner)
+            else:
+                config.persist_workspace_registry(owner=owner, retirement=retirement)
+        except BaseException:
+            config.workspaces.clear()
+            config.workspaces.update(previous)
+            raise
 
 
 def undo_move_to_archive(
@@ -444,36 +404,14 @@ def mark_rolled_back(config: Any, archived: dict[str, Any]) -> None:
         logger.warning("Could not mark %s as rolled back", folder, exc_info=True)
 
 
-def refresh_shared_index(config: Any) -> bool:
-    """Rebuild the shared ``INDEX.md`` on an install that has not re-rooted.
-
-    There one index lists every workspace's notes under a workspace prefix, so
-    an archived folder's entries must leave it
-    now rather than at the next restart. A per-root install needs nothing: the
-    archived root's own index moved with it.
-    """
-    if _rerooted(config):
-        return False
-    root = Path(config.vault_root)
-    if not root.is_dir():
-        return False
-    from ciao import vault_index  # noqa: PLC0415
-
-    entries = vault_index.scan_vault(root)
-    vault_index.write_index_file(entries, root / "INDEX.md")
-    return True
-
-
 def _workspace_logs_root(config: Any, vault: Path) -> Path | None:
-    """The ``Logs`` of the agent root holding *vault*, per-root installs only.
+    """The ``Logs`` of the agent root holding *vault*.
 
-    A per-root workspace's vault sits under its own agent root
-    (``<install>/<name>/...``), and that root's ``Logs`` is where its transcripts
-    were written. The shared layout keeps every transcript in the one shared
-    root, so there is nothing per-workspace to drop.
+    A workspace's vault sits under its own agent root (``<install>/<name>/...``),
+    and that root's ``Logs`` is where its transcripts were written.
     """
     install = Path(config.workspace_root)
-    if not _rerooted(config) or not vault.is_relative_to(install):
+    if not vault.is_relative_to(install):
         return None
     parts = vault.relative_to(install).parts
     if not parts:
@@ -481,10 +419,15 @@ def _workspace_logs_root(config: Any, vault: Path) -> Path | None:
     return install / parts[0] / "Logs"
 
 
-def forget_search_rows(config: Any, vault: Path) -> int:
+def forget_search_rows(config: Any, vault: Path, *, workspace: str = "",
+                       source_roots: frozenset[Path] | None = None, linked_roots: tuple[Path, ...] = ()) -> int:
     """Drop the archived vault's rows, and its transcripts', from search."""
     from ciao.async_reads import keyed_lock  # noqa: PLC0415
     from ciao.fts_search import (  # noqa: PLC0415
+        adopted_vault_key_prefix,
+        connected_db_path,
+        connected_index_connection,
+        forget_connected_workspace,
         forget_subtree,
         forget_transcript_subtree,
         get_db_path,
@@ -493,9 +436,27 @@ def forget_search_rows(config: Any, vault: Path) -> int:
         vault_key_prefix,
     )
 
-    db_path = get_db_path(Path(config.state_path).parent)
+    db_path = get_db_path(Path(config.state_path).parent, create=False)
+    connected_removed = 0
+    if workspace:
+        sources = (config.index_source_roots() if source_roots is None else source_roots) | {vault.resolve()}
+        try:
+            brain_db = connected_db_path(Path(config.state_path).parent, vault, sources, create=False)
+        except FileNotFoundError:
+            pass
+        else:
+            with connected_index_connection(brain_db) as conn:
+                init_db(conn)
+                # Include CLI indexes of subfolders as well as the historic
+                # root namespaces from before ownership was recorded.
+                namespaces = {adopted_vault_key_prefix(root, workspace) for root in (vault, *linked_roots)}
+                connected_removed = forget_connected_workspace(
+                    conn, Path(config.state_path).parent, workspace, namespaces
+                )
+        if any(db_path.resolve().is_relative_to(source) for source in sources):
+            return connected_removed
     if not db_path.exists():
-        return 0
+        return connected_removed
     install = Path(config.workspace_root)
     prefix = vault_key_prefix(vault, install)
     logs_root = _workspace_logs_root(config, vault)
@@ -507,7 +468,7 @@ def forget_search_rows(config: Any, vault: Path) -> int:
             removed = forget_subtree(conn, prefix)
             if logs_prefix is not None:
                 removed += forget_transcript_subtree(conn, logs_prefix)
-            return removed
+            return removed + connected_removed
     finally:
         conn.close()
 
@@ -546,7 +507,6 @@ def _workspace_entry(metadata: dict[str, Any]) -> dict[str, Any]:
 # rest of it trustworthy. Validation plus a confirmation that shows what will
 # be applied covers both cases.
 
-_GWS_PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_.:*()/@-][A-Za-z0-9_.:*()/@ -]{0,199}$")
 
 
@@ -568,11 +528,17 @@ def restored_settings(config: Any, metadata: dict[str, Any]) -> dict[str, Any]:
 
     Same rules as ``workspaces.workspace_from_request``. A value that fails
     them falls back to what grants the least, not to the stored value: an
-    unreadable tool deny-list becomes ``None`` (the per-workspace default
-    denies). A readable value is kept as it is, which is why the restore
-    confirmation shows the deny-list before anything happens.
+    unreadable tool deny-list becomes ``None`` (no extras; the trim catalog
+    defaults still apply). A readable value is kept as it is, which is why the restore
+    confirmation shows the deny-list before anything happens. claude_trim keeps
+    only entries that hide more than the catalog default; an archive cannot
+    un-hide a tool or skill — the operator re-enables it in Settings after restore.
     """
     from ciao import provider_registry  # noqa: PLC0415
+    from ciao.claude_trim import (  # noqa: PLC0415
+        absorb_legacy_claude_ai_connectors,
+        load_claude_trim,
+    )
     from ciao.config import DEFAULT_WORKSPACE_COLOR, coerce_workspace_color  # noqa: PLC0415
 
     entry = _workspace_entry(metadata)
@@ -581,26 +547,30 @@ def restored_settings(config: Any, metadata: dict[str, Any]) -> dict[str, Any]:
         provider = "claude"
     raw_denied = entry.get("disallowed_tools")
     disallowed = None if raw_denied is None else _string_list(raw_denied, _TOOL_NAME_RE)
-    # An archive written before the switch existed has no key and restores to
-    # the default (on); a stored value that is not a boolean restores off.
-    connectors = entry.get("claude_ai_connectors", True)
-    if not isinstance(connectors, bool):
-        connectors = False
-    profile = entry.get("gws_profile")
-    if not isinstance(profile, str) or not (
-        profile == "" or _GWS_PROFILE_RE.fullmatch(profile)
-    ):
-        profile = ""
+    # A retired claude_ai_connectors: false with no trim entry is read as trimmed.
+    claude_trim = absorb_legacy_claude_ai_connectors(
+        entry, load_claude_trim(entry.get("claude_trim"))
+    )
     try:
         color = coerce_workspace_color(entry.get("color"))
     except ValueError:
         color = DEFAULT_WORKSPACE_COLOR
+    # Restored links may be used in Settings/chat, but synced archive metadata
+    # authorizes neither filesystem reads by the map nor network updates.
+    from ciao.config import shared_brains_from_rows  # noqa: PLC0415
+    from ciao.shared_brain import overlaps_protected  # noqa: PLC0415
+
+    shared_brains = [
+        replace(link, directory_identity=None, sync_approval=None)
+        for link in shared_brains_from_rows(entry.get("shared_brains"))
+        if not overlaps_protected(config, link.path)
+    ]
     return {
         "default_provider": provider,
         "disallowed_tools": disallowed,
-        "claude_ai_connectors": connectors,
-        "gws_profile": profile,
+        "claude_trim": {k: v for k, v in claude_trim.items() if v},
         "color": color,
+        "shared_brains": shared_brains,
     }
 
 
@@ -650,10 +620,7 @@ def _restored_vault_root(
     dest = Path(os.path.normpath(destination.parent.resolve() / destination.name))
     raw = _workspace_entry(metadata).get("vault_root")
     if raw is None or raw == "":
-        if metadata.get("layout") == LAYOUT_PER_ROOT:
-            candidate = dest / shared.name
-        else:
-            candidate = dest
+        candidate = dest / shared.name
     elif not isinstance(raw, str):
         raise ValueError("the archive's vault location is not a path")
     else:
@@ -702,19 +669,12 @@ def _taken_name(config: Any, name: str) -> str | None:
     return None
 
 
-def _current_layout(config: Any) -> str:
-    return LAYOUT_PER_ROOT if _rerooted(config) else LAYOUT_SHARED
-
-
 def _restore_destination(config: Any, metadata: dict[str, Any]) -> Path:
     # The folder goes back under the name it left with, not the workspace name:
-    # on the shared layout a workspace's vault folder can be named differently
-    # (Settings' free-text "Vault name"), and the restored registry entry still
-    # points at that folder.
+    # a workspace's folder can differ from its name, and the restored registry
+    # entry still points at that folder.
     folder_name = str(metadata.get("content_dir") or "") or str(metadata.get("name") or "")
-    if metadata.get("layout") == LAYOUT_PER_ROOT:
-        return Path(config.workspace_root) / folder_name
-    return Path(config.vault_root) / folder_name
+    return Path(config.workspace_root) / folder_name
 
 
 def _safe_content_dir(content_dir: str) -> bool:
@@ -742,7 +702,7 @@ def _restore_blocker(config: Any, metadata: dict[str, Any], folder: Path) -> str
     taken = _taken_name(config, name)
     if taken is not None:
         return f"a workspace named '{taken}' already exists"
-    if metadata.get("layout") != _current_layout(config):
+    if metadata.get("layout") != LAYOUT_PER_ROOT:
         return (
             "archived before this install moved each workspace into its own "
             f"folder; restore it by hand from {_display(config, folder)}"
@@ -757,6 +717,10 @@ def _restore_blocker(config: Any, metadata: dict[str, Any], folder: Path) -> str
     destination = _restore_destination(config, metadata)
     if content_dir and (destination.exists() or destination.is_symlink()):
         return f"a folder already exists at {_display(config, destination)}"
+    from ciao.shared_brain import conflicts_with_link_kind
+    for link in restored_settings(config, metadata)["shared_brains"]:
+        if conflicts_with_link_kind(config, name, link.path, link.kind):
+            return "a shared brain path is already linked with a different storage kind"
     try:
         _restored_vault_root(config, metadata, folder)
     except ValueError as exc:
@@ -819,7 +783,6 @@ def list_archives(config: Any) -> list[dict[str, Any]]:
             "layout": str(metadata.get("layout") or ""),
             "color": settings["color"],
             "default_provider": settings["default_provider"],
-            "gws_profile": settings["gws_profile"],
             "disallowed_tools": settings["disallowed_tools"],
             "schedules": len(schedules),
             "schedules_dropped": dropped,
@@ -830,7 +793,9 @@ def list_archives(config: Any) -> list[dict[str, Any]]:
     return out
 
 
-def move_back(config: Any, archive_id: str) -> tuple[Path, dict[str, Any], Path]:
+def move_back(
+    config: Any, archive_id: str, *, expected_metadata: dict[str, Any] | None = None
+) -> tuple[Path, dict[str, Any], Path]:
     """Validate an archive and move its folder back; never touches the registry.
 
     Returns ``(archive folder, metadata, destination)`` for
@@ -841,6 +806,8 @@ def move_back(config: Any, archive_id: str) -> tuple[Path, dict[str, Any], Path]
     metadata = _read_metadata(folder)
     if metadata is None or not metadata.get("name"):
         raise WorkspaceArchiveError("archive metadata is missing or unreadable", 409)
+    if expected_metadata is not None and metadata != expected_metadata:
+        raise WorkspaceArchiveError("archive metadata changed while acquiring checkout claims", 409)
     name = str(metadata["name"])
     from ciao.workspaces import WORKSPACE_NAME_RE  # noqa: PLC0415
 
@@ -862,8 +829,26 @@ def move_back(config: Any, archive_id: str) -> tuple[Path, dict[str, Any], Path]
     return folder, metadata, destination
 
 
+def restored_shared_brain_paths(config: Any, archive_id: str) -> list[str]:
+    """Affected checkout paths for a restore, before its folder is moved back."""
+    try:
+        folder = _archive_folder(config, archive_id)
+    except WorkspaceArchiveError:
+        raise
+    metadata = _read_metadata(folder)
+    if metadata is None or not metadata.get("name"):
+        raise WorkspaceArchiveError("archive metadata is missing or unreadable", 409)
+    return archive_checkout_paths(config, metadata)
+
+
+def archive_checkout_paths(config: Any, metadata: dict[str, Any]) -> list[str]:
+    from ciao.config import shared_brains_from_rows
+    entry = _workspace_entry(metadata)
+    return sorted({link.path for link in shared_brains_from_rows(entry.get("shared_brains"))})
+
+
 def register_restored(
-    config: Any, folder: Path, metadata: dict[str, Any], destination: Path
+    config: Any, folder: Path, metadata: dict[str, Any], destination: Path, *, owner: Any = None
 ) -> dict[str, Any]:
     """Re-register a workspace whose folder :func:`move_back` put back.
 
@@ -881,41 +866,50 @@ def register_restored(
         )
     vault_root, _vault = _restored_vault_root(config, metadata, folder)
     settings = restored_settings(config, metadata)
-    config.workspaces[name] = WorkspaceConfig(
-        name=name,
-        vault_root=vault_root,
-        default_provider=settings["default_provider"],
-        disallowed_tools=settings["disallowed_tools"],
-        claude_ai_connectors=settings["claude_ai_connectors"],
-        gws_profile=settings["gws_profile"],
-        color=settings["color"],
+    from ciao.workspaces import (  # noqa: PLC0415
+        WorkspaceRegistryConflict,
+        persist_workspaces,
+        workspace_registry_lock,
     )
-    from ciao.workspaces import persist_workspaces  # noqa: PLC0415
 
-    try:
-        persist_workspaces(config)
-    except OSError as exc:
-        # Undo both halves so the archive stays restorable: without this the
-        # folder sat at its old path while the registry on disk lacked the
-        # entry, and a retry was refused (content missing, destination exists).
-        config.workspaces.pop(name, None)
-        content_dir = str(metadata.get("content_dir") or "")
-        if content_dir:
-            try:
-                os.rename(destination, folder / content_dir)
-            except OSError as back_exc:
-                raise WorkspaceArchiveError(
-                    f"the workspace registry could not be saved ({exc}), and "
-                    f"moving {_display(config, destination)} back into "
-                    f"{_display(config, folder)} failed too ({back_exc}); move "
-                    "it back by hand to restore it again",
-                    500,
-                ) from exc
-        raise WorkspaceArchiveError(
-            f"could not restore '{name}': the workspace registry could not be "
-            f"saved ({exc}); the archive was left in place",
-            500,
-        ) from exc
+    with workspace_registry_lock(config):
+        config.workspaces[name] = WorkspaceConfig(
+            name=name,
+            vault_root=vault_root,
+            default_provider=settings["default_provider"],
+            disallowed_tools=settings["disallowed_tools"],
+            claude_trim=settings["claude_trim"],
+            color=settings["color"],
+            # A restored link gets a fresh lifetime independent of its old one.
+            shared_brains=[
+                replace(link, lifetime_id=secrets.token_urlsafe(24))
+                for link in settings["shared_brains"]
+            ],
+        )
+        try:
+            persist_workspaces(config, owner=owner)
+        except (OSError, WorkspaceRegistryConflict) as exc:
+            # Undo both halves so the archive stays restorable: without this the
+            # folder sat at its old path while the registry on disk lacked the
+            # entry, and a retry was refused (content missing, destination exists).
+            config.workspaces.pop(name, None)
+            content_dir = str(metadata.get("content_dir") or "")
+            if content_dir:
+                try:
+                    os.rename(destination, folder / content_dir)
+                except OSError as back_exc:
+                    raise WorkspaceArchiveError(
+                        f"the workspace registry could not be saved ({exc}), and "
+                        f"moving {_display(config, destination)} back into "
+                        f"{_display(config, folder)} failed too ({back_exc}); move "
+                        "it back by hand to restore it again",
+                        500,
+                    ) from exc
+            raise WorkspaceArchiveError(
+                f"could not restore '{name}': the workspace registry could not be "
+                f"saved ({exc}); the archive was left in place",
+                500,
+            ) from exc
     return {
         **metadata,
         "id": folder.name,
@@ -941,7 +935,7 @@ def _move_into_archive_again(
 
 
 def unregister_restored(
-    config: Any, folder: Path, metadata: dict[str, Any], destination: Path
+    config: Any, folder: Path, metadata: dict[str, Any], destination: Path, *, owner: Any = None
 ) -> None:
     """Undo :func:`register_restored` so the archive can be restored again.
 
@@ -951,6 +945,7 @@ def unregister_restored(
     :class:`WorkspaceArchiveError` when either half fails; the workspace is
     then left registered with its folder and ``archive.json`` stays in place.
     """
+    from ciao.workspaces import WorkspaceRegistryConflict
     name = str(metadata["name"])
     content_dir = str(metadata.get("content_dir") or "")
     if content_dir:
@@ -963,8 +958,8 @@ def unregister_restored(
                 500,
             ) from exc
     try:
-        unregister(config, name)
-    except OSError as exc:
+        unregister(config, name, owner=owner)
+    except (OSError, WorkspaceRegistryConflict) as exc:
         # Still registered, so the folder must be where the entry points.
         if content_dir:
             try:
@@ -1008,7 +1003,16 @@ def restore_archive(config: Any, archive_id: str) -> dict[str, Any]:
     are not part of an archive: vault-backed projects are rediscovered from
     the restored notes, and every workspace gets its General project again.
     """
-    folder, metadata, destination = move_back(config, archive_id)
-    restored = register_restored(config, folder, metadata, destination)
-    discard_archive_folder(folder)
-    return restored
+    from ciao.workspaces import ensure_registry_current, workspace_registry_claim
+
+    from ciao.shared_brain import checkout_claims_nowait
+    metadata = _read_metadata(_archive_folder(config, archive_id))
+    if metadata is None:
+        raise WorkspaceArchiveError("archive metadata is unreadable", 409)
+    paths = archive_checkout_paths(config, metadata)
+    with checkout_claims_nowait(paths, config), workspace_registry_claim(config) as owner:
+        ensure_registry_current(config)
+        folder, metadata, destination = move_back(config, archive_id, expected_metadata=metadata)
+        restored = register_restored(config, folder, metadata, destination, owner=owner)
+        discard_archive_folder(folder)
+        return restored

@@ -2,26 +2,11 @@
   <div class="memory-map">
     <!-- The sections are listed in the sidebar (like Settings' tabs), so the
          header only names where you are: no mode switch, no tab row. -->
-    <PaneHeader :page-tag="`Memory · ${SECTION_LABELS[mm.section]}`" @open-sidebar="emit('open-sidebar')" />
-    <MemoryHowItWorks />
-
-    <!-- Import conversations (#1029, C5) is a section of its own, not a card
-         above the graph: a listing can be hundreds of rows long and the
-         controls a person has to reach — Review, Cancel, and everything the
-         confirmation states — sit below them. A page scrolls; the map's pane
-         does not. One column, like Categories: there is nothing for a rail to
-         hold here. The scan inside is opt-in — nothing is listed until the
-         reader presses Find. -->
-    <div v-if="mm.section === 'import'" class="mm-review-wrap">
-      <div class="page-grid page-grid--single mm-review-grid">
-        <div class="page-main">
-          <ImportSources />
-        </div>
-      </div>
-    </div>
+    <PaneHeader :page-tag="route.params.section === 'review' ? 'Memory · Legacy review' : `Memory · ${SECTION_LABELS[mm.section]}`" @open-sidebar="emit('open-sidebar')" />
 
     <!-- Categories is configuration, not a queue: no always-loaded budget rail
          beside it, and one column for the whole list and its drawer. -->
+    <LegacyProposalReview v-if="route.params.section === 'review'" />
     <div v-else-if="mm.section === 'categories'" class="mm-review-wrap">
       <div class="page-grid page-grid--single mm-review-grid">
         <div class="page-main">
@@ -30,75 +15,62 @@
       </div>
     </div>
 
-    <div v-else-if="mm.section !== 'map'" class="mm-review-wrap">
+    <div v-else-if="mm.section === 'queue'" class="mm-review-wrap">
+      <div class="page-grid mm-review-grid" :class="{ 'page-grid--single': queueSection !== 'unsure' }">
+        <div class="page-main">
+          <div class="mm-queue-switch" role="group" aria-label="Queue sections">
+            <button type="button" :aria-pressed="queueSection === 'unsure'" @click="selectQueueSection('unsure')"><span aria-hidden="true">{{ queueSection === 'unsure' ? '✓ ' : '' }}</span>Unsure</button>
+            <button type="button" :aria-pressed="queueSection === 'skills'" @click="selectQueueSection('skills')"><span aria-hidden="true">{{ queueSection === 'skills' ? '✓ ' : '' }}</span>Proposals</button>
+            <button type="button" :aria-pressed="queueSection === 'managed'" @click="selectQueueSection('managed')"><span aria-hidden="true">{{ queueSection === 'managed' ? '✓ ' : '' }}</span>Captured activity</button>
+          </div>
+          <MemoryUnsurePanel
+            v-show="queueSection === 'unsure'"
+            :active="queueSection === 'unsure'"
+            :question-id="typeof route.query.question === 'string' ? route.query.question : undefined"
+          />
+          <ManagedMemoryQueue v-if="queueSection === 'managed'" />
+          <MemorySkillsPanel v-show="queueSection === 'skills'" :active="queueSection === 'skills'" />
+        </div>
+        <aside v-if="queueSection === 'unsure'" class="page-rail mm-review-rail" aria-label="About the Unsure list">
+          <MemoryUnsureRail />
+          <MemoryGuideBudget />
+        </aside>
+      </div>
+    </div>
+
+    <!-- Changes: what Ciaobot changed on its own, with the week's counts beside it. -->
+    <div v-else-if="mm.section === 'changes'" class="mm-review-wrap">
       <div class="page-grid mm-review-grid">
-      <div class="page-main">
-      <!-- To decide holds both queues, narrowed by one filter; each queue keeps
-           its own heading and its own finer chips under it. -->
-      <div
-        v-if="mm.section === 'review'"
-        class="mr-chips mm-decide-chips"
-        role="group"
-        aria-label="Show"
-      >
-        <button
-          v-for="chip in decideChips"
-          :key="chip.filter"
-          type="button"
-          class="mr-chip"
-          :aria-pressed="mm.reviewFilter === chip.filter"
-          @click="setReviewFilter(chip.filter)"
-        >{{ chip.label }} <span v-if="chip.count !== null" class="mr-chip-count">{{ chip.count }}</span></button>
+        <div class="page-main">
+          <MemoryChangesPanel />
+        </div>
+        <aside class="page-rail mm-review-rail" aria-label="This week's changes">
+          <MemoryChangesRail />
+        </aside>
       </div>
-      <!-- A proposal link being opened: one quiet line saying what it is doing
-           or why it cannot reveal a question. Never a claim about the outcome. -->
-      <div
-        v-if="mm.section === 'review' && proposalNotice"
-        ref="proposalNoticeEl"
-        class="mm-link-notice"
-        :role="proposalNotice.kind === 'error' ? 'alert' : 'status'"
-        tabindex="-1"
-      >
-        <span>{{ proposalNotice.message }}</span>
-        <router-link v-if="proposalNotice.kind === 'gone'" class="mr-link mm-link-notice-action" to="/memory/history">Open history</router-link>
-        <button v-if="proposalNotice.kind === 'error'" type="button" class="mr-btn mm-link-notice-action" @click="retryProposalLink">Retry</button>
-      </div>
-      <!-- Suggested and History are the proposal panel's two sections; it is
-           bound without `key`, so moving between them swaps its section
-           rather than remounting it (which would refetch the queue). The
-           filter hides a queue with v-show for the same reason. -->
-      <ProposalReviewPanel
-        v-if="mm.section === 'review' || mm.section === 'history'"
-        v-show="mm.section === 'history' || showSuggested"
-        :section="mm.section === 'history' ? 'history' : 'queue'"
-      />
-      <!-- One component, two sections: the queue and the trash share the
-           store, the busy set and the error toast, so splitting them into
-           two components would only duplicate all three. -->
-      <VaultReviewPanel
-        v-if="mm.section === 'review' || mm.section === 'retired'"
-        v-show="mm.section === 'retired' || showRevisit"
-        :section="mm.section === 'retired' ? 'trash' : 'candidates'"
-      />
-      </div>
-      <!-- What the review decisions feed: the always-loaded budget. The vault's
-           numbers live on the map's toolbar. -->
-      <aside class="page-rail mm-review-rail" aria-label="Always loaded">
-        <MemoryGuideBudget />
-      </aside>
+    </div>
+
+    <!-- Workspace care: the last daily run, read from its report file. -->
+    <div v-else-if="mm.section === 'care'" class="mm-review-wrap">
+      <div class="page-grid mm-review-grid">
+        <div class="page-main">
+          <MemoryCarePanel />
+        </div>
+        <aside class="page-rail mm-review-rail" aria-label="About the daily care run">
+          <MemoryCareRail />
+        </aside>
       </div>
     </div>
 
     <!-- The map takes the whole pane: toolbar across the top, the drawing
          under it, and a note's details in a docked tile at the right edge —
          the same tile a pinned file opens in. The vault's numbers are one line
-         in the toolbar; what the old rail listed is elsewhere (Needs review is
-         To decide, Unlinked is the Orphans filter, Most connected is List
-         sorted by links). -->
-    <div v-else class="mm-body" :class="{ 'mm-body--detail-open': !!mm.selectedNode, 'mm-body--dragging-detail': isDraggingDetail }">
+         in the toolbar; what the old rail listed is elsewhere (Unlinked is the
+         Orphans filter, Most connected is List sorted by links). -->
+    <div v-else class="mm-body" :class="{ 'mm-body--detail-open': !!selectedMapNote, 'mm-body--dragging-detail': isDraggingDetail }">
       <div class="mm-surface">
         <div v-if="!mm.loading && !mm.loadError" class="mm-toolbar">
-          <div class="mm-seg mm-seg--sm" role="group" aria-label="View">
+          <div class="mm-seg" role="group" aria-label="View">
             <button
               type="button"
               :class="{ active: mm.view === 'graph' }"
@@ -119,22 +91,29 @@
             v-model="mm.orphanFilter"
             class="mm-filter"
             aria-label="Which notes to show"
-            :title="`${mm.orphanCount} notes have no links`"
+            title="Filter by links and citations in the loaded map"
           >
             <option value="all">All notes</option>
             <option value="hide">Linked only</option>
             <option value="only">Orphans only</option>
           </select>
-          <p class="mm-toolbar-stats" aria-label="Vault">
-            <span><strong>{{ mm.visibleNodes.length.toLocaleString() }}</strong> notes</span>
-            <span><strong>{{ mm.edges.length.toLocaleString() }}</strong> links</span>
-            <span><strong>{{ mm.orphanNotes.length.toLocaleString() }}</strong> unlinked</span>
-            <router-link
+          <p class="mm-toolbar-stats" aria-label="Map counts">
+            <span title="Notes shown after filters"><strong>{{ visibleMapNodes.length.toLocaleString() }}</strong> {{ visibleMapNodes.length === 1 ? 'note' : 'notes' }}</span>
+            <span title="Links and citations across the loaded map, before filters"><strong>{{ mapLinkCount.toLocaleString() }}</strong> {{ mapLinkCount === 1 ? 'link' : 'links' }}</span>
+            <span title="Notes with no links or citations in the loaded map, before filters"><strong>{{ mm.mapUnlinkedCount.toLocaleString() }}</strong> unlinked</span>
+            <!-- The number is the one figure worth acting on: pressing it
+                 narrows the map and the list to those notes, pressing it again
+                 brings the rest back. -->
+            <button
               v-if="mm.staleNotes.length"
-              class="mm-toolbar-stale"
-              :to="reviewPath('revisit')"
-              title="Notes unchecked past their type's limit — review them in To decide"
-            ><strong>{{ mm.staleNotes.length.toLocaleString() }}</strong> unchecked</router-link>
+              type="button"
+              class="mm-toolbar-stale mm-stat-btn"
+              :class="{ active: mm.staleFilter }"
+              :aria-pressed="mm.staleFilter"
+              :aria-label="`${mm.staleNotes.length.toLocaleString()} unchecked: ${mm.staleFilter ? 'show all notes' : 'show only these notes'}`"
+              :title="mm.staleFilter ? 'Notes not checked for a long time: show all notes' : 'Notes not checked for a long time: show only these'"
+              @click="mm.toggleStaleFilter()"
+            ><strong>{{ mm.staleNotes.length.toLocaleString() }}</strong> unchecked</button>
             <!-- A second, separate figure, and it is not a subset of the first.
                  "Unchecked" counts notes whose own date is old; this counts notes
                  holding at least one fact nobody has re-checked, which is how a
@@ -148,41 +127,11 @@
             ><strong>{{ mm.entryStaleNotes.length.toLocaleString() }}</strong> with facts unchecked</span>
           </p>
         </div>
-        <div v-if="mm.loading" class="mm-skeleton" role="status" aria-live="polite" aria-label="Loading vault graph">
-          <div class="mm-brain-skeleton" aria-hidden="true">
-            <svg viewBox="0 0 200 140" class="mm-brain-svg">
-              <!-- brain/network skeleton: nodes + interconnections -->
-              <line x1="45" y1="38" x2="82" y2="52" class="mm-brain-edge" />
-              <line x1="82" y1="52" x2="118" y2="42" class="mm-brain-edge" />
-              <line x1="118" y1="42" x2="155" y2="58" class="mm-brain-edge" />
-              <line x1="82" y1="52" x2="92" y2="92" class="mm-brain-edge" />
-              <line x1="118" y1="42" x2="108" y2="92" class="mm-brain-edge" />
-              <line x1="92" y1="92" x2="108" y2="92" class="mm-brain-edge" />
-              <line x1="45" y1="38" x2="38" y2="86" class="mm-brain-edge" />
-              <line x1="38" y1="86" x2="70" y2="118" class="mm-brain-edge" />
-              <line x1="155" y1="58" x2="162" y2="92" class="mm-brain-edge" />
-              <line x1="162" y1="92" x2="130" y2="118" class="mm-brain-edge" />
-              <line x1="70" y1="118" x2="100" y2="128" class="mm-brain-edge" />
-              <line x1="130" y1="118" x2="100" y2="128" class="mm-brain-edge" />
-              <circle cx="45" cy="38" r="13" class="mm-brain-node mm-brain-node--1" />
-              <circle cx="82" cy="52" r="10" class="mm-brain-node mm-brain-node--2" />
-              <circle cx="118" cy="42" r="11" class="mm-brain-node mm-brain-node--3" />
-              <circle cx="155" cy="58" r="12" class="mm-brain-node mm-brain-node--4" />
-              <circle cx="92" cy="92" r="11" class="mm-brain-node mm-brain-node--2" />
-              <circle cx="108" cy="92" r="10" class="mm-brain-node mm-brain-node--1" />
-              <circle cx="38" cy="86" r="9" class="mm-brain-node mm-brain-node--3" />
-              <circle cx="162" cy="92" r="9" class="mm-brain-node mm-brain-node--2" />
-              <circle cx="70" cy="118" r="10" class="mm-brain-node mm-brain-node--4" />
-              <circle cx="130" cy="118" r="10" class="mm-brain-node mm-brain-node--1" />
-              <circle cx="100" cy="128" r="9" class="mm-brain-node mm-brain-node--3" />
-            </svg>
-          </div>
-          <div class="mm-skeleton-text"><span class="history-loading-spinner" aria-hidden="true"></span> Mapping your vault…</div>
-          <div class="mm-skeleton-bars" aria-hidden="true">
-            <span class="mm-shimmer-line" style="width: 42%; height: 8px;"></span>
-            <span class="mm-shimmer-line" style="width: 58%; height: 8px; margin-top: 8px;"></span>
-          </div>
+        <div v-if="!mm.loading && !mm.loadError && (sharedLoading || sharedError || partialMap)" class="mm-brain-notice">
+          <span role="status">{{ sharedLoading ? 'Loading shared brains…' : sharedError ? 'Could not load shared brains.' : 'Partial map: some shared notes or citations may be missing.' }}</span>
+          <button v-if="sharedError" type="button" @click="loadSharedGraph(store.activeWorkspace)">Retry</button>
         </div>
+        <SkeletonLoader v-if="mm.loading" label="Loading vault graph" variant="graph" />
         <div v-else-if="mm.loadError" class="mm-empty">{{ mm.loadError }}</div>
         <template v-else-if="mm.view === 'graph'">
         <div class="mm-canvas-wrap" ref="canvasWrap" tabindex="0" role="region" aria-label="Vault graph">
@@ -210,16 +159,42 @@
             v-if="hoveredNode"
             class="mm-hover-tip"
             :style="{ left: hoverPos.x + 'px', top: hoverPos.y + 'px' }"
-          >{{ hoveredNode.title }}</div>
+          >{{ qualifiedTitle(hoveredNode) }}</div>
           <!-- How to work the drawing, over its bottom edge. -->
           <p class="mm-canvas-note">
             <span class="mm-legend-stale" aria-hidden="true"></span>Unchecked too long ·
+            <template v-if="visibleCitations.length"><span class="mm-legend-citation" aria-hidden="true"></span>Note citation · </template>
             <template v-if="zoomedOut">Hover or tap a note to name it, zoom in for titles, or use List to work by keyboard.</template>
             <template v-else>Click a note to open it and light up its neighbours. Drag to pan.</template>
           </p>
         </div>
         </template>
         <div v-else class="mm-list-wrap" tabindex="0" role="region" aria-label="Vault notes list">
+          <details v-if="hasBrains" class="mm-map-relationships" @toggle="relationshipsOpen = ($event.target as HTMLDetailsElement).open">
+            <summary>Sources and relationships</summary>
+            <template v-if="relationshipsOpen">
+              <ul>
+                <li>{{ localSource }}</li>
+                <li v-for="brain in sharedGraph?.brains" :key="brain.id">
+                  {{ brain.name }} · {{ brainStatus(brain) }}
+                </li>
+              </ul>
+              <h3>Note citations</h3>
+              <p v-if="!visibleCitations.length">No citations between the notes shown.</p>
+              <ul v-else>
+                <li v-for="edge in visibleCitations" :key="JSON.stringify([edge.source, edge.target])">
+                  {{ edgeDescription(edge, '→') }}
+                </li>
+              </ul>
+              <h3>Links within each source</h3>
+              <p v-if="!visibleInternalEdges.length">No links between the notes shown.</p>
+              <ul v-else>
+                <li v-for="edge in visibleInternalEdges" :key="JSON.stringify([edge.source, edge.target])">
+                  {{ edgeDescription(edge, '—') }}
+                </li>
+              </ul>
+            </template>
+          </details>
           <table>
             <thead>
               <!-- Sortable headers state which way they are sorted, in both the
@@ -265,14 +240,15 @@
                     class="mm-title-btn"
                     :data-mm-return="n.id"
                     :aria-pressed="mm.selectedId === n.id"
-                    :aria-label="`Open ${n.title}`"
+                    :aria-label="`${brainByNote.has(n.id) ? 'View' : 'Open'} ${qualifiedTitle(n)}`"
                     @click.stop="activateRow(n, $event)"
                   ><span class="dot" :style="{ background: colorForNode(n) }" />{{ n.title }}</button>
+                  <span v-if="hasBrains" class="mm-note-source">{{ sourceName(n.id) }}</span>
                 </td>
                 <td class="muted">{{ categoryLabelFor(n) }}</td>
                 <td class="muted mm-tags">{{ n.tags.slice(0, 4).join(', ') }}</td>
-                <td class="deg-n">{{ n.degree }}</td>
-                <td class="mm-age" :class="{ 'stale-age': n.stale }">{{ mm.ageLabelOf(n) || '—' }}<span v-if="n.stale" class="stale-flag" title="Unverified past its type's horizon">Needs review</span></td>
+                <td class="deg-n">{{ mm.mapDegreeOf(n) }}</td>
+                <td class="mm-age" :class="{ 'stale-age': n.stale }">{{ mm.ageLabelOf(n) || '—' }}<span v-if="n.stale" class="stale-flag" title="Unverified past the review horizon">Needs review</span></td>
               </tr>
             </tbody>
           </table>
@@ -281,22 +257,23 @@
       <!-- The gap between the drawing and the tile is its resize handle, as it
            is between a chat and a pinned file. -->
       <div
-        v-if="mm.selectedNode && !isNarrow"
+        v-if="selectedMapNote && !isNarrow"
         class="mm-tile-gutter"
         title="Drag to resize"
         aria-hidden="true"
         @mousedown="startDetailDrag"
       ></div>
       <aside
-        v-if="mm.selectedNode"
+        v-if="selectedMapNote"
         ref="detailPanel"
         class="mm-tile"
         :style="isNarrow ? undefined : { width: detailWidth + 'px' }"
         role="dialog"
         :aria-modal="isNarrow ? 'true' : undefined"
-        :aria-label="`Details for ${mm.selectedNode.title}`"
+        :aria-label="`Details for ${qualifiedTitle(selectedMapNote)}`"
       >
         <PinnedFilePanel
+          v-if="mm.selectedNode"
           :key="mm.selectedNode.id"
           :file-path="mm.selectedNode.id"
           in-memory-map
@@ -304,48 +281,14 @@
           @close="closeDetail"
         >
           <template #lead>
-            <!-- Two states, and the order matters. A note somebody is being
-                 asked about RIGHT NOW is not unchecked — the question is in
-                 flight — so the pending proposal is named first and the stale
-                 callout is suppressed. Otherwise a note whose verdict is
-                 sitting in a queue would show "Unchecked for 4 months, review
-                 this" beside a link to a proposal already filed about it. -->
-            <div v-if="mm.selectedNode.check?.pending" class="mm-tile-pending" role="note">
-              <p>
-                <strong>Being checked.</strong>
-                Ciaobot checked this version on {{ mm.selectedNode.check.checked_at }} and filed a
-                proposal about it. The note's own date still reads
-                {{ staleAgeWords(mm.selectedNode) }} old, which is why it is not being asked again
-                on top of that.
-              </p>
-              <router-link class="mm-tile-stale-link" :to="reviewPath('suggested')">Open the proposal</router-link>
-            </div>
-            <div v-else-if="mm.selectedNode.check?.settled" class="mm-tile-checked" role="note">
-              <p>
-                <strong>Checked {{ mm.selectedNode.check.checked_at }}.</strong>
-                The verdict was {{ verdictWords(mm.selectedNode.check.outcome) }}<template
-                  v-if="mm.selectedNode.check.coverage"
-                >, covering {{ coverageWords(mm.selectedNode.check.coverage) }}</template>.
-                It will be checked again after {{ mm.selectedNode.check.retry_after }}.
-              </p>
-            </div>
-            <div v-else-if="mm.selectedNode.check?.conflicted" class="mm-tile-stale" role="note">
-              <p>
-                <strong>A verification is out of date for this note.</strong>
-                It was checked against an earlier version, so that verdict can no longer be applied.
-                Ciaobot will check the current text and file a new proposal if it needs one.
-              </p>
-              <router-link class="mm-tile-stale-link" :to="reviewPath('revisit')">Review in To decide</router-link>
-            </div>
-            <div v-else-if="mm.selectedNode.stale" class="mm-tile-stale" role="note">
+            <div v-if="mm.selectedNode.stale" class="mm-tile-stale" role="note">
               <p>
                 <strong>Unchecked for {{ staleAgeWords(mm.selectedNode) }}.</strong>
                 {{ staleRuleWords(mm.selectedNode) }}
               </p>
-              <router-link class="mm-tile-stale-link" :to="reviewPath('revisit')">Review in To decide</router-link>
             </div>
 
-            <!-- The facts inside the note, one level below every callout above.
+            <!-- The facts inside the note, one level below the callout above.
                  None of them is about this FILE being old: a person note
                  re-stamped last week is not stale here, and is still holding a
                  fact from two years ago. Shown whenever the detector ran, not
@@ -398,6 +341,17 @@
             </section>
           </template>
         </PinnedFilePanel>
+        <section v-else class="mm-shared-note">
+          <button type="button" class="mm-tile-link" @click="closeDetail">Close note</button>
+          <h2>{{ selectedMapNote.title }}</h2>
+          <p>{{ sourceName(selectedMapNote.id) }} · {{ categoryLabelFor(selectedMapNote) }} · Read-only</p>
+          <h3 v-if="selectedRelationships.length">Relationships on this map</h3>
+          <ul v-if="selectedRelationships.length">
+            <li v-for="edge in selectedRelationships" :key="JSON.stringify([edge.source, edge.target, edge.citation])">
+              {{ edgeDescription(edge, edge.citation ? '→' : '—') }}
+            </li>
+          </ul>
+        </section>
       </aside>
     </div>
   </div>
@@ -406,26 +360,33 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue'
 import PaneHeader from './PaneHeader.vue'
+import SkeletonLoader from './SkeletonLoader.vue'
 import MemoryGuideBudget from './MemoryGuideBudget.vue'
-import MemoryHowItWorks from './MemoryHowItWorks.vue'
 import MemoryCategoriesPanel from './MemoryCategoriesPanel.vue'
-import ProposalReviewPanel from './ProposalReviewPanel.vue'
-import VaultReviewPanel from './VaultReviewPanel.vue'
-import ImportSources from './ImportSources.vue'
-import { useProposalsStore } from '../stores/proposals'
-import { useVaultReviewStore } from '../stores/vaultReview'
+import MemoryUnsurePanel from './MemoryUnsurePanel.vue'
+import MemoryUnsureRail from './MemoryUnsureRail.vue'
+import MemoryCarePanel from './MemoryCarePanel.vue'
+import MemorySkillsPanel from './MemorySkillsPanel.vue'
+import ManagedMemoryQueue from './ManagedMemoryQueue.vue'
+import LegacyProposalReview from './LegacyProposalReview.vue'
+import MemoryChangesPanel from './MemoryChangesPanel.vue'
+import MemoryChangesRail from './MemoryChangesRail.vue'
+import MemoryCareRail from './MemoryCareRail.vue'
 import { useProjectStore } from '../stores/projects'
 import {
-  useMemoryMapStore, categoryLabelFor, categoryColorFor, catKeyFor, isMemorySection, isReviewFilter,
-  memorySectionPath, reviewPath, type MemoryGraphEntryCoverage, type MemoryGraphEntryFinding, type MemoryGraphNode, type MemorySection, type ReviewFilter,
+  useMemoryMapStore, categoryLabelFor, categoryColorFor, catKeyFor, isMemorySection,
+  memorySectionPath, seededOffset, type MemoryGraphEdge, type MemoryGraphEntryCoverage, type MemoryGraphEntryFinding, type MemoryGraphNode, type MemorySection,
 } from '../stores/memoryMap'
+import { placeBrainClusters, type SharedMapBrain, type SharedMapGraph } from '../lib/memoryBrainGraph'
+import { api } from '../lib/api'
 import { askConfirm } from '../lib/confirm'
-import { ageInWords, coverageLabel, verdictLabel } from '../lib/vaultReviewLabels'
+import { ageInWords } from '../lib/ageWords'
 import { useModalFocus } from '../composables/useModalFocus'
 import { isLightTheme } from '../lib/theme'
 import PinnedFilePanel from './PinnedFilePanel.vue'
 import { useRoute, useRouter } from 'vue-router'
-import { easeOutCubic, prefersReducedMotion, tweenCamera, type CameraState } from '../lib/cameraTween'
+import { easeOutCubic, tweenCamera, type CameraState } from '../lib/cameraTween'
+import { prefersReducedMotion } from '../lib/motion'
 import { GraphGesture } from '../lib/graphGesture'
 import {
   COOLING_DURATION_MS,
@@ -455,6 +416,106 @@ const emit = defineEmits<{ 'open-sidebar': [] }>()
 
 const store = useProjectStore()
 const mm = useMemoryMapStore()
+const sharedGraph = ref<SharedMapGraph | null>(null)
+const sharedLoading = ref(false)
+const sharedError = ref(false)
+const relationshipsOpen = ref(false)
+let sharedRequest = 0
+let sharedAbort: AbortController | undefined
+
+function invalidateSharedGraph(workspace: string) {
+  const ticket = ++sharedRequest
+  sharedAbort?.abort()
+  sharedAbort = undefined
+  // Only this scan's own notes lose their selection here. The local graph
+  // can still be loading a preselected note and validates it independently.
+  if (mm.selectedId && brainByNote.value.has(mm.selectedId)) closeDetail()
+  sharedGraph.value = null
+  sharedError.value = false
+  sharedLoading.value = Boolean(workspace)
+  return ticket
+}
+
+async function loadSharedGraph(workspace: string) {
+  const ticket = invalidateSharedGraph(workspace)
+  if (!workspace) return
+  sharedAbort = new AbortController()
+  try {
+    const graph = await api.get<SharedMapGraph>(
+      `/api/vault/shared-brain-graph?workspace=${encodeURIComponent(workspace)}`, sharedAbort.signal,
+    )
+    if (ticket !== sharedRequest) return
+    if (graph.workspace !== workspace) throw new Error('Shared map workspace changed')
+    sharedGraph.value = graph
+  } catch {
+    if (ticket === sharedRequest) sharedError.value = true
+  } finally {
+    if (ticket === sharedRequest) {
+      sharedAbort = undefined
+      sharedLoading.value = false
+    }
+  }
+}
+
+const hasBrains = computed(() => Boolean(sharedGraph.value?.brains.length))
+const partialMap = computed(() => sharedGraph.value?.citations_truncated
+  || sharedGraph.value?.brains.some(brain => brain.status === 'available' && brain.truncated))
+const localSource = computed(() => `Local vault · ${store.activeWorkspace}`)
+const brainByNote = computed(() => new Map(
+  (sharedGraph.value?.brains ?? []).flatMap(brain => brain.nodes.map(note => [note.id, brain] as const)),
+))
+const linkedBrainIds = computed(() => new Set(sharedGraph.value?.connections
+  .filter(edge => edge.source === store.activeWorkspace).map(edge => edge.target)))
+function brainStatus(brain: SharedMapBrain) {
+  if (brain.status === 'disabled') return 'Disabled in Settings'
+  const linked = linkedBrainIds.value.has(brain.id) ? 'Linked in Settings' : 'Shared'
+  if (brain.status === 'unavailable') return `${linked} · Unavailable`
+  if (brain.truncated) return `${linked} · Partial scan`
+  return brain.nodes.length ? `${linked} · Read-only` : `${linked} · No notes found`
+}
+function sourceName(id: string) {
+  return brainByNote.value.get(id)?.name ?? localSource.value
+}
+function qualifiedTitle(note: MemoryGraphNode) {
+  return hasBrains.value ? `${note.title} (${sourceName(note.id)})` : note.title
+}
+
+const sharedNodes = computed<MemoryGraphNode[]>(() => (sharedGraph.value?.brains ?? []).flatMap(brain =>
+  brain.nodes.map(note => ({
+    ...note, tags: [], aliases: [], description: '', workspace: store.activeWorkspace,
+    updated: '', mtime: 0, stale: false, ageDays: null,
+    x: seededOffset(note.id, 'x'), y: seededOffset(note.id, 'y'), vx: 0, vy: 0,
+  })),
+))
+const knownCitations = computed(() => (sharedGraph.value?.citations ?? []).filter(({ source, target }) =>
+  mm.loadedWorkspace === sharedGraph.value?.workspace
+    && (mm.nodesById.has(source) || brainByNote.value.has(source))
+    && brainByNote.value.has(target)
+    && brainByNote.value.get(source) !== brainByNote.value.get(target),
+))
+watch([sharedNodes, knownCitations], ([nodes, citations]) => {
+  mm.setSharedMapNodes(nodes, citations)
+})
+const selectedMapNote = computed(() => mm.selectedNode ?? sharedNodes.value.find(note => note.id === mm.selectedId))
+const visibleMapNodes = computed(() => [...mm.visibleNodes, ...mm.visibleSharedNodes])
+const visibleMapById = computed(() => new Map(visibleMapNodes.value.map(note => [note.id, note])))
+const sharedInternalEdges = computed(() => (sharedGraph.value?.brains ?? []).flatMap(brain => brain.edges))
+const mapLinkCount = computed(() => mm.edges.length + sharedInternalEdges.value.length + knownCitations.value.length)
+function visibleEdges(edges: MemoryGraphEdge[]) {
+  return edges.filter(({ source, target }) => visibleMapById.value.has(source) && visibleMapById.value.has(target))
+}
+const visibleInternalEdges = computed(() => visibleEdges([...mm.edges, ...sharedInternalEdges.value]))
+const visibleCitations = computed(() => visibleEdges(knownCitations.value))
+const drawnEdges = computed(() => [
+  ...visibleInternalEdges.value.map(edge => ({ ...edge, citation: false })),
+  ...visibleCitations.value.map(edge => ({ ...edge, citation: true })),
+])
+const selectedRelationships = computed(() =>
+  drawnEdges.value.filter(edge => edge.source === mm.selectedId || edge.target === mm.selectedId))
+function edgeDescription(edge: MemoryGraphEdge, separator: string) {
+  const title = (id: string) => `${sourceName(id)}: ${visibleMapById.value.get(id)?.title}`
+  return `${title(edge.source)} ${separator} ${title(edge.target)}`
+}
 
 // ---------- note tile resizer ----------
 // Mirrors the chat's pinned-file split: draggable, persisted, snaps to default.
@@ -483,7 +544,7 @@ const isDraggingDetail = ref(false)
 // only above it, and the sheet traps focus like any other modal.
 const isNarrow = ref(window.innerWidth <= 900)
 const detailPanel = ref<HTMLElement | null>(null)
-const narrowDetailOpen = computed(() => isNarrow.value && Boolean(mm.selectedNode))
+const narrowDetailOpen = computed(() => isNarrow.value && Boolean(selectedMapNote.value))
 useModalFocus(detailPanel, narrowDetailOpen, {
   onEscape: closeDetail,
   restoreFocus: false,
@@ -512,7 +573,6 @@ function handleDetailDrag(e: MouseEvent) {
   // Keep the canvas backing store in sync while dragging, not only on release —
   // otherwise the canvas stays stretched at the old W/H until mouseup.
   resizeCanvas()
-  requestRedraw()
 }
 function stopDetailDrag() {
   if (!isDraggingDetail.value) return
@@ -524,7 +584,6 @@ function stopDetailDrag() {
   // Resizing the panel changes the canvasWrap width; re-measure the canvas and
   // re-draw at the new size so it doesn't stay stretched or clipped.
   resizeCanvas()
-  requestRedraw()
 }
 
 // The canvas paints with literal colours while the rest of the app switches
@@ -538,6 +597,9 @@ const themeColors = reactive({
   edge: 'rgba(150,160,190,0.35)',
   edgeDim: 'rgba(120,126,150,0.14)',
   edgeHot: 'rgba(215,222,245,0.85)',
+  citation: 'rgba(115,216,202,0.78)',
+  citationHot: '#92eddf',
+  citationDim: 'rgba(115,216,202,0.22)',
   selectRing: '#fff',
   staleRing: 'rgba(255,152,0,0.85)',
 })
@@ -549,6 +611,9 @@ function refreshThemeColors() {
   // The hover-preview edge has to read as brighter than a normal edge in dark
   // and *darker* in light; on light theme a whiter line would disappear.
   themeColors.edgeHot = light ? 'rgba(40,44,70,0.75)' : 'rgba(215,222,245,0.85)'
+  themeColors.citation = light ? '#25796e' : 'rgba(115,216,202,0.78)'
+  themeColors.citationHot = light ? '#15584f' : '#92eddf'
+  themeColors.citationDim = light ? 'rgba(37,121,110,0.28)' : 'rgba(115,216,202,0.22)'
   themeColors.selectRing = light ? '#1a1a2e' : '#fff'
   // Amber on white needs to go darker to stay visible, same as the CSS
   // --warning token does between themes.
@@ -564,7 +629,7 @@ function colorForNode(n: MemoryGraphNode): string {
 // threshold: the zoom gate exempts a sparse view, so a filtered view of six
 // notes paints its titles at fit scale while this still claimed "zoom in for
 // titles".
-const zoomedOut = computed(() => !labelsVisible(mm.visibleNodes.length, zoomRatio()))
+const zoomedOut = computed(() => !labelsVisible(visibleMapNodes.value.length, zoomRatio()))
 
 // The graph always follows the workspace switcher shared with every other
 // view (sidebar toggle, number-key shortcut, chat header) — the store
@@ -619,9 +684,10 @@ watch(() => mm.focusSignal.seq, () => {
   if (!n) return
   const magnify = mm.focusSignal.magnify && zoomRatio() < FOCUS_ZOOM_RATIO
   const scale = magnify
-    ? clampScale((fitScale.value || DEFAULT_SCALE) * FOCUS_ZOOM_RATIO)
+    ? clampCameraScale((fitScale.value || DEFAULT_SCALE) * FOCUS_ZOOM_RATIO)
     : camera.scale
-  flyTo({ x: -n.x * scale, y: -n.y * scale, scale })
+  const [x, y] = placedPosition(n)
+  flyTo({ x: -x * scale, y: -y * scale, scale })
   // The pulse is what answers "which one is it?" on arrival. A centred dot in
   // a field of dots does not read as the destination on its own.
   pulseNode(id)
@@ -646,16 +712,51 @@ let coolingStartedAt = 0
 let W = 0
 let H = 0
 const camera = reactive({ x: 0, y: 0, scale: 1 })
-const dpr = window.devicePixelRatio || 1
+const initialDpr = window.devicePixelRatio || 1
+let dpr = initialDpr
+let resolutionQuery: MediaQueryList | undefined
+
+function observeResolution() {
+  resolutionQuery?.removeEventListener('change', resizeCanvas)
+  // A display or browser pixel-ratio change can leave the CSS box unchanged,
+  // in which case the ResizeObserver alone won't report it.
+  resolutionQuery = window.matchMedia?.(`(resolution: ${dpr}dppx)`)
+  resolutionQuery?.addEventListener('change', resizeCanvas)
+}
+
+function scaleCamera(state: CameraState, ratio: number): CameraState {
+  return { x: state.x * ratio, y: state.y * ratio, scale: state.scale * ratio }
+}
 
 function resizeCanvas() {
-  if (!canvasEl.value || !canvasWrap.value) return
+  const canvas = canvasEl.value
+  if (!canvas || !canvasWrap.value) return
+  const nextDpr = window.devicePixelRatio || 1
+  if (nextDpr !== dpr) {
+    // The camera uses device pixels. Keep the same CSS-space geometry and
+    // carry any in-flight zoom or focus animation to the new backing scale.
+    const ratio = nextDpr / dpr
+    dpr = nextDpr
+    applyCamera(scaleCamera(camera, ratio))
+    fitScale.value *= ratio
+    if (camTween) {
+      camTween.from = scaleCamera(camTween.from, ratio)
+      camTween.to = scaleCamera(camTween.to, ratio)
+    }
+    observeResolution()
+  }
   const w = canvasWrap.value.clientWidth
   const h = canvasWrap.value.clientHeight
-  W = canvasEl.value.width = w * dpr
-  H = canvasEl.value.height = h * dpr
-  canvasEl.value.style.width = w + 'px'
-  canvasEl.value.style.height = h + 'px'
+  W = Math.round(w * dpr)
+  H = Math.round(h * dpr)
+  canvas.style.width = w + 'px'
+  canvas.style.height = h + 'px'
+  if (canvas.width === W && canvas.height === H) return
+  // Setting either backing dimension erases the bitmap. Once the layout
+  // settles, only an explicit repaint can put it back.
+  if (canvas.width !== W) canvas.width = W
+  if (canvas.height !== H) canvas.height = H
+  if (!animRafId) requestRedraw()
 }
 // A fixed default zoom can't stay correct: the layout's extent depends on how
 // many notes are visible and how hub-heavy they are, so one hardcoded number
@@ -668,12 +769,30 @@ const fitScale = ref(DEFAULT_SCALE)
 function zoomRatio(): number {
   return camera.scale / (fitScale.value || DEFAULT_SCALE)
 }
+function clampCameraScale(scale: number): number {
+  const density = dpr / initialDpr
+  return clampScale(scale / density) * density
+}
 /** @param animate Ease there instead of cutting — for the reset control, where
  * the user is asking to go back to a view they have seen and the tween is what
  * shows them how the current view relates to it. Layout-driven fits (first
  * paint, a filter change) still cut, since there is no continuity to preserve. */
 function fitCamera(animate = false) {
-  const target = fitCameraFor(simNodes, W, H)
+  // Reserve room for source titles, including a cluster with only one note.
+  const points = clusterPlacements.length ? [
+    ...simNodes.map(node => {
+      const [x, y] = placedPosition(node)
+      return { id: node.id, degree: node.degree, vx: 0, vy: 0, x, y }
+    }),
+    ...clusterPlacements.flatMap(({ labelX, labelY, labelWidth }) => [
+      { id: '', x: labelX - labelWidth / 2, y: labelY - 30, degree: 0, vx: 0, vy: 0 },
+      { id: '', x: labelX + labelWidth / 2, y: labelY, degree: 0, vx: 0, vy: 0 },
+    ]),
+  ] : simNodes
+  const density = dpr / initialDpr
+  const width = clusterPlacements.length ? Math.max(0, W - 24 * dpr) : W
+  const height = clusterPlacements.length ? Math.max(0, H - 72 * dpr) : H
+  const target = scaleCamera(fitCameraFor(points, width / density, height / density), density)
   // Remember what "fully zoomed out" means for this particular graph, so the
   // label thresholds can be expressed as "how far in has the user zoomed from
   // the framed view" instead of absolute scale values. Absolute thresholds
@@ -691,10 +810,11 @@ function resetCamera(animate = false) {
   // draw() only runs inside the RAF loop; without this, resetting the
   // camera while the graph is at rest changed the reactive state but the
   // canvas kept showing the old view until something else woke it up.
+  placeClusters()
   fitCamera(animate)
 }
 function zoom(factor: number) {
-  flyTo({ x: camera.x, y: camera.y, scale: clampScale(camera.scale * factor) }, ZOOM_TWEEN_MS)
+  flyTo({ x: camera.x, y: camera.y, scale: clampCameraScale(camera.scale * factor) }, ZOOM_TWEEN_MS)
 }
 
 // ---------- camera tween + arrival pulse ----------
@@ -782,6 +902,7 @@ function attachCanvas() {
   ro = new ResizeObserver(() => resizeCanvas())
   ro.observe(canvasWrap.value)
   resizeCanvas()
+  observeResolution()
   // Every (re)attachment is a fresh graph (initial load, or a workspace
   // switch since the canvas is torn down and rebuilt for each).
   refreshSimNodes()
@@ -791,7 +912,7 @@ function attachCanvas() {
   fitCamera()
   // A graph restored from the store already carries settled positions from the
   // last visit, so it only needs the short settle, not the full warmup.
-  if (mm.graphIsWarm) {
+  if (mm.graphIsWarm && !sharedNodes.value.length) {
     wakeSimulation()
     // Settled positions, so a focus handed over from another view can land
     // now; a cold graph waits for the warmup to place its nodes first.
@@ -818,34 +939,44 @@ function deliverPendingFocus() {
 // route that is already active and remounts nothing. `ctx` stands in for "the
 // canvas is attached", which is what `deliverPendingFocus` needs.
 watch(() => mm.pendingFocus, (path) => {
-  if (path && ctx) deliverPendingFocus()
+  if (!path) return
+  setMapView('graph')
+  // A mounted canvas can handle a same-route handoff immediately. Otherwise
+  // attachCanvas delivers it after the new graph has been placed.
+  if (ctx && canvasEl.value?.isConnected) deliverPendingFocus()
 })
-// A category/search filter change can bring previously-hidden nodes back
-// into the simulation; wake it so they settle instead of sitting inert at
-// whatever position they last had.
-watch(() => mm.visibleIds, () => {
-  refreshSimNodes()
-  wakeSimulation()
+// Filters only change what is painted and hit-tested. An independently
+// settled layout gives the user the same spatial reference between searches.
+watch(visibleMapNodes, () => {
+  refreshVisibleNodes()
+  clearHover()
+  requestRedraw()
 })
-// draw() only ever runs inside the RAF loop, which stops once the layout is
-// calm (see tick()) — so changing which node is selected/on-path while the
-// graph is at rest updated the reactive state but never repainted, and the
-// canvas kept showing whichever node was highlighted last. A selection
-// change doesn't need physics, just one more frame; waking the existing loop
-// is simpler than adding a second, physics-free redraw path.
-watch(() => mm.selectedId, () => wakeSimulation())
-// Hiding orphans or showing only orphans changes *which* nodes exist in the
-// layout, so the graph has to be re-framed as well as re-settled — otherwise
-// filtering leaves the camera zoomed into empty space.
-watch(() => mm.orphanFilter, async () => {
-  await nextTick()
+watch([() => mm.nodes, () => mm.edges, () => sharedGraph.value?.brains.length ? sharedGraph.value.brains : null], () => {
+  if (!canvasEl.value?.isConnected) return
   refreshSimNodes()
+  clearHover()
   fitCamera()
   beginWarmup(warmupStepsFor(simNodes.length))
 })
+watch(() => mm.selectedId, requestRedraw)
 watch(canvasEl, (el) => {
   if (el) nextTick(() => attachCanvas())
-})
+  else {
+    ctx = null
+    ro?.disconnect()
+    ro = null
+    resolutionQuery?.removeEventListener('change', resizeCanvas)
+    resolutionQuery = undefined
+    if (rafId) cancelAnimationFrame(rafId)
+    if (redrawRafId) cancelAnimationFrame(redrawRafId)
+    if (animRafId) cancelAnimationFrame(animRafId)
+    rafId = redrawRafId = animRafId = 0
+    camTween = null
+    pulse = null
+    gesture.cancel()
+  }
+}, { flush: 'sync' })
 
 // ---------- raw mirror for the physics loop ----------
 // The layout reads x/y/vx/vy of every node against every other node, so one
@@ -863,9 +994,68 @@ watch(canvasEl, (el) => {
 // which repaints itself every frame anyway.
 let simNodes: MemoryGraphNode[] = []
 let simById = new Map<string, MemoryGraphNode>()
+let simGroups: Array<{ name: string; nodes: MemoryGraphNode[]; edges: MemoryGraphEdge[] }> = []
+let visibleSimNodes: MemoryGraphNode[] = []
+let visibleSimGroups: MemoryGraphNode[][] = []
+let clusterPlacements: ReturnType<typeof placeBrainClusters> = []
+const placementsByNode = new Map<string, { x: number; y: number }>()
+
 function refreshSimNodes() {
-  simNodes = mm.visibleNodes.map(n => toRaw(n))
+  simNodes = [...mm.nodes, ...sharedNodes.value].map(n => toRaw(n))
   simById = new Map(simNodes.map(n => [n.id, n]))
+  const byBrain = new Map<string, MemoryGraphNode[]>()
+  const localNodes: MemoryGraphNode[] = []
+  for (const note of simNodes) {
+    const brain = brainByNote.value.get(note.id)
+    if (!brain) {
+      localNodes.push(note)
+      continue
+    }
+    let nodes = byBrain.get(brain.id)
+    if (!nodes) byBrain.set(brain.id, nodes = [])
+    nodes.push(note)
+  }
+  const groups = [{ name: 'Local vault', nodes: localNodes, edges: toRaw(mm.edges) }]
+  for (const brain of sharedGraph.value?.brains ?? []) {
+    const nodes = byBrain.get(brain.id)
+    if (nodes) groups.push({ name: brain.name, nodes, edges: toRaw(brain.edges) })
+  }
+  simGroups = groups.filter(group => group.nodes.length)
+  refreshVisibleNodes()
+  placeClusters()
+}
+
+function refreshVisibleNodes() {
+  const visible = visibleMapById.value
+  visibleSimGroups = simGroups.map(group => group.nodes.filter(note => visible.has(note.id)))
+  visibleSimNodes = visibleSimGroups.flat()
+}
+
+function placeClusters() {
+  placementsByNode.clear()
+  clusterPlacements = sharedNodes.value.length
+    ? placeBrainClusters(simGroups.map(group => group.nodes), H ? W / H : 1)
+    : []
+  clusterPlacements.forEach((placement, index) => {
+    for (const node of simGroups[index].nodes) placementsByNode.set(node.id, placement)
+  })
+}
+
+function placedPosition(node: MemoryGraphNode): [number, number] {
+  const offset = placementsByNode.get(node.id)
+  return [node.x + (offset?.x ?? 0), node.y + (offset?.y ?? 0)]
+}
+
+function stepGroups(cooling: number): number {
+  let maxSpeed = 0
+  for (const group of simGroups) maxSpeed = Math.max(maxSpeed, stepLayout(group.nodes, group.edges, cooling))
+  return maxSpeed
+}
+
+function paintedRadius(node: MemoryGraphNode): number {
+  const clustered = clusterPlacements.length > 0
+  const scale = camera.scale / dpr * (clustered ? 1 : initialDpr)
+  return nodeRadius(node) * dpr * Math.max(clustered ? 0.45 : 0.7, Math.min(1.6, scale))
 }
 
 /**
@@ -899,7 +1089,7 @@ function beginWarmup(steps: number) {
 function stepWarmupFrame(): boolean {
   const deadline = performance.now() + WARMUP_FRAME_BUDGET_MS
   do {
-    stepLayout(simNodes, mm.edges, Math.max(0, warmupStepsLeft / warmupStepsTotal))
+    stepGroups(Math.max(0, warmupStepsLeft / warmupStepsTotal))
     warmupStepsLeft -= 1
   } while (warmupStepsLeft > 0 && performance.now() < deadline)
   if (warmupStepsLeft > 0) return true
@@ -907,9 +1097,6 @@ function stepWarmupFrame(): boolean {
   // These positions are worth keeping: the store remembers that this
   // workspace's layout is settled, so coming back skips the warmup entirely.
   mm.markGraphWarm()
-  // The nodes have their final coordinates now, so a focus that arrived with
-  // the navigation can fly to a position that will not move under it.
-  deliverPendingFocus()
   return false
 }
 
@@ -942,20 +1129,19 @@ function draw() {
   ctx.clearRect(0, 0, W, H)
   // Same raw mirror the physics uses: 552 nodes plus their edges every frame
   // is another few hundred thousand property reads to keep off the proxies.
-  const vis = simNodes
-  const visSet = mm.visibleIds
+  const vis = visibleSimNodes
   const highlightSet = mm.selectedId
-    ? new Set([mm.selectedId, ...(mm.adjacency.get(mm.selectedId) || [])])
+    ? new Set([mm.selectedId, ...(mm.adjacency.get(mm.selectedId) ?? []),
+        ...selectedRelationships.value.flatMap(({ source, target }) => [source, target])])
     : null
 
   // Hovering a note previews its links. In a hairball the one question a dot
   // cannot answer is "what is this connected to?", and answering it only on
   // click meant losing the current selection to ask.
-  const hoverId = hoveredNode.value && visSet.has(hoveredNode.value.id) ? hoveredNode.value.id : null
+  const hoverId = hoveredNode.value && visibleMapById.value.has(hoveredNode.value.id) ? hoveredNode.value.id : null
 
   ctx.lineWidth = dpr
-  mm.edges.forEach(e => {
-    if (!visSet.has(e.source) || !visSet.has(e.target)) return
+  drawnEdges.value.forEach(e => {
     const a = simById.get(e.source)
     const b = simById.get(e.target)
     if (!a || !b) return
@@ -964,14 +1150,14 @@ function draw() {
     const onSelected = !!mm.selectedId && (e.source === mm.selectedId || e.target === mm.selectedId)
     const onHover = !!hoverId && (e.source === hoverId || e.target === hoverId)
     const dim = highlightSet && !(highlightSet.has(e.source) && highlightSet.has(e.target))
-    const [ax, ay] = worldToScreen(a.x, a.y)
-    const [bx, by] = worldToScreen(b.x, b.y)
+    const [ax, ay] = worldToScreen(...placedPosition(a))
+    const [bx, by] = worldToScreen(...placedPosition(b))
     ctx!.strokeStyle = onSelected || onHover
-      ? themeColors.edgeHot
+      ? (e.citation ? themeColors.citationHot : themeColors.edgeHot)
       : dim
-        ? themeColors.edgeDim
-        : themeColors.edge
-    ctx!.lineWidth = onSelected ? 1.6 * dpr : onHover ? 1.8 * dpr : dpr
+        ? (e.citation ? themeColors.citationDim : themeColors.edgeDim)
+        : (e.citation ? themeColors.citation : themeColors.edge)
+    ctx!.lineWidth = (onSelected || onHover ? 1.8 : e.citation ? 1.5 : 1) * dpr
     ctx!.beginPath()
     ctx!.moveTo(ax, ay)
     ctx!.lineTo(bx, by)
@@ -979,8 +1165,8 @@ function draw() {
   })
 
   vis.forEach(n => {
-    const [sx, sy] = worldToScreen(n.x, n.y)
-    const r = nodeRadius(n) * dpr * Math.max(0.7, Math.min(1.6, camera.scale))
+    const [sx, sy] = worldToScreen(...placedPosition(n))
+    const r = paintedRadius(n)
     const dim = highlightSet && !highlightSet.has(n.id)
     const isSel = n.id === mm.selectedId
     ctx!.beginPath()
@@ -1012,8 +1198,8 @@ function draw() {
   // the only name source, and the ring is what ties it to a specific dot.
   if (hoverId) {
     const n = simById.get(hoverId)!
-    const [sx, sy] = worldToScreen(n.x, n.y)
-    const r = nodeRadius(n) * dpr * Math.max(0.7, Math.min(1.6, camera.scale))
+    const [sx, sy] = worldToScreen(...placedPosition(n))
+    const r = paintedRadius(n)
     ctx!.beginPath()
     ctx!.arc(sx, sy, r + 3 * dpr, 0, Math.PI * 2)
     ctx!.lineWidth = 1.5 * dpr
@@ -1023,6 +1209,25 @@ function draw() {
 
   drawPulse()
   drawLabels(vis, highlightSet)
+  drawClusterNames()
+}
+
+function drawClusterNames() {
+  if (!ctx || !clusterPlacements.length) return
+  const context = ctx
+  ctx.fillStyle = themeColors.label
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'bottom'
+  clusterPlacements.forEach(({ labelX, labelY, labelWidth }, index) => {
+    if (!visibleSimGroups[index].length) return
+    const [x, y] = worldToScreen(labelX, labelY)
+    const name = simGroups[index].name
+    const maxWidth = labelWidth * camera.scale
+    context.font = `600 ${14 * dpr}px -apple-system, sans-serif`
+    if (context.measureText(name).width > maxWidth) context.font = `600 ${11 * dpr}px -apple-system, sans-serif`
+    context.fillText(ellipsize(name, maxWidth), x, y)
+  })
+  ctx.textAlign = 'start'
 }
 
 /**
@@ -1035,7 +1240,7 @@ function draw() {
 function drawPulse() {
   if (!pulse) return
   const n = simById.get(pulse.id)
-  if (!n || !mm.visibleIds.has(pulse.id)) {
+  if (!n || !visibleMapById.value.has(pulse.id)) {
     pulse = null
     return
   }
@@ -1045,8 +1250,8 @@ function drawPulse() {
     return
   }
   const eased = easeOutCubic(t)
-  const [sx, sy] = worldToScreen(n.x, n.y)
-  const r = nodeRadius(n) * dpr * Math.max(0.7, Math.min(1.6, camera.scale))
+  const [sx, sy] = worldToScreen(...placedPosition(n))
+  const r = paintedRadius(n)
   ctx!.beginPath()
   ctx!.arc(sx, sy, r + (3 + 26 * eased) * dpr, 0, Math.PI * 2)
   ctx!.lineWidth = Math.max(1, 2.5 * (1 - eased)) * dpr
@@ -1123,9 +1328,9 @@ function drawLabels(vis: MemoryGraphNode[], highlightSet: Set<string> | null) {
   for (const n of candidates) {
     const isSel = n.id === mm.selectedId
     if (!isSel && n.degree < floor) continue
-    const [sx, sy] = worldToScreen(n.x, n.y)
+    const [sx, sy] = worldToScreen(...placedPosition(n))
     if (sx < 0 || sx > W || sy < 0 || sy > H) continue
-    const r = nodeRadius(n) * dpr * Math.max(0.7, Math.min(1.6, camera.scale))
+    const r = paintedRadius(n)
     const text = ellipsize(n.title, maxW)
     const x0 = sx + r + 4 * dpr
     const x1 = x0 + ctx!.measureText(text).width
@@ -1142,10 +1347,14 @@ function tick() {
   // layout framed, paint, and come back next frame.
   if (warmupStepsLeft > 0) {
     const more = stepWarmupFrame()
+    placeClusters()
     fitCamera()
     draw()
     rafId = requestAnimationFrame(tick)
-    if (!more) calmFrames = 0
+    if (!more) {
+      calmFrames = 0
+      deliverPendingFocus()
+    }
     return
   }
   // cooling ramps 1 -> 0 over COOLING_DURATION_MS of real elapsed time; once
@@ -1156,7 +1365,7 @@ function tick() {
   // equilibrium on its own.
   const elapsed = performance.now() - coolingStartedAt
   const cooling = Math.max(0, 1 - elapsed / COOLING_DURATION_MS)
-  const maxSpeed = stepLayout(simNodes, mm.edges, cooling)
+  const maxSpeed = stepGroups(cooling)
   draw()
   if (maxSpeed < SETTLE_VELOCITY_EPS) {
     calmFrames += 1
@@ -1173,7 +1382,19 @@ function tick() {
 }
 
 function hitTest(wx: number, wy: number, minRadius = 0): MemoryGraphNode | null {
-  return hitTestNodes(simNodes, wx, wy, minRadius)
+  if (!clusterPlacements.length) return hitTestNodes(visibleSimNodes, wx, wy, minRadius)
+  let nearest: MemoryGraphNode | null = null
+  let distance = Infinity
+  clusterPlacements.forEach(({ x, y }, index) => {
+    const node = hitTestNodes(visibleSimGroups[index], wx - x, wy - y, minRadius)
+    if (!node) return
+    const candidateDistance = Math.hypot(node.x + x - wx, node.y + y - wy)
+    if (candidateDistance < distance) {
+      nearest = node
+      distance = candidateDistance
+    }
+  })
+  return nearest
 }
 
 // ---------- pointer gestures ----------
@@ -1240,8 +1461,9 @@ function onPointerMove(e: PointerEvent) {
     if (!canvasEl.value) return
     const rect = canvasEl.value.getBoundingClientRect()
     const [wx, wy] = screenToWorld((e.clientX - rect.left) * dpr, (e.clientY - rect.top) * dpr)
-    node.x = wx
-    node.y = wy
+    const offset = placementsByNode.get(node.id)
+    node.x = wx - (offset?.x ?? 0)
+    node.y = wy - (offset?.y ?? 0)
     node.vx = 0
     node.vy = 0
     return
@@ -1333,7 +1555,7 @@ function onWheel(e: WheelEvent) {
   const sy = (e.clientY - rect.top) * dpr
   const [wx, wy] = screenToWorld(sx, sy)
   const delta = -e.deltaY * 0.0012
-  const newScale = clampScale(camera.scale * (1 + delta))
+  const newScale = clampCameraScale(camera.scale * (1 + delta))
   if (newScale === camera.scale) return
   // Keep the world point under the cursor fixed while the scale changes.
   camera.scale = newScale
@@ -1343,253 +1565,54 @@ function onWheel(e: WheelEvent) {
 }
 
 // ---------- list view ----------
-// Review is a segment of this view rather than its own rail entry: the proposal
-// queue IS the memory system's inbox, so it belongs where you go to think about
-// what Ciaobot knows. `/proposals` still routes here (the housekeeping tiles link
-// to it), it just selects this segment instead of a separate page. The switcher
-// itself lives in the sidebar next to the workspace toggle; this component only
-// mirrors the shared `mm.view` state, seeding it from the URL on mount.
-const proposals = useProposalsStore()
-const vaultReview = useVaultReviewStore()
+// The sections are listed in the sidebar next to the workspace toggle; this
+// component only mirrors the shared `mm.view` state, seeding it from the URL
+// on mount.
 /** Switch the map's rendering. Graph and List are one section (/memory/map),
  * so there is no route to push — only `mapView` to remember. */
 function setMapView(next: 'graph' | 'list') {
+  if (next === 'graph') relationshipsOpen.value = false
   mm.view = next
   mm.mapView = next
 }
 
 const route = useRoute()
 const viewRouter = useRouter()
+type QueueSection = 'unsure' | 'skills' | 'managed'
+const queueSection = ref<QueueSection>('unsure')
+function selectQueueSection(section: QueueSection): void {
+  void viewRouter.push({ query: { ...route.query, section }, hash: route.hash })
+}
+watch(() => [route.query.proposal, route.query.section] as const, ([proposal, section]) => {
+  if (section === 'unsure' || section === 'managed') queueSection.value = section
+  else queueSection.value = typeof proposal === 'string' || section === 'skills' ? 'skills' : 'unsure'
+}, { immediate: true })
 const SECTION_LABELS: Record<MemorySection, string> = {
-  review: 'To decide',
   map: 'Map',
   categories: 'Categories',
-  import: 'Import',
-  retired: 'Retired',
-  history: 'History',
+  queue: 'Queue',
+  unsure: 'Unsure',
+  skills: 'Queue',
+  changes: 'Changes',
+  care: 'Workspace care',
 }
 // The route owns the section. Bare /memory lands on the section last visited
-// (To decide on a first visit), replaced rather than pushed so Back does not
+// (the map on a first visit), replaced rather than pushed so Back does not
 // bounce through the bare address.
 watch(() => route.params.section, (param) => {
   if (!route.path.startsWith('/memory')) return
+  if (param === 'review') return
   if (isMemorySection(param)) {
     mm.setSection(param)
     return
   }
   void viewRouter.replace(memorySectionPath(mm.section))
 }, { immediate: true })
-// ...and To decide's filter, so Home's "notes to revisit" and the map's
-// "unchecked" links land on the queue they name.
-watch(() => [route.params.section, route.query.show] as const, ([section, show]) => {
-  if (section !== 'review') return
-  mm.reviewFilter = isReviewFilter(show) ? show : 'all'
-}, { immediate: true })
-
-// ---------- proposal review link ----------
-// A canonical proposal link (show=suggested, workspace=NAME, proposal=prv_ plus
-// 64 hex) names one review question. The resolver waits for the workspace list,
-// switches scope through the store's guards, loads the queue fresh, and hands
-// the matching row to the panel. Every await re-checks that this run is still
-// the live one: a route change, an unmount or a workspace change the resolver
-// did not make withdraws it, and a withdrawn run never reveals, focuses or
-// clears anything that belongs to a newer request.
-const PROPOSAL_KEY = /^prv_[a-f0-9]{64}$/
-type ProposalLinkNotice = {
-  kind: 'loading' | 'gone' | 'unavailable' | 'refused' | 'error'
-  message: string
-}
-const proposalNotice = ref<ProposalLinkNotice | null>(null)
-let resolveGeneration = 0
-let resolverUnmounted = false
-let resolveLive = false
-let selfSwitchTarget: string | null = null
-let handedOffId = ''
-let cancelBootstrapWait: (() => void) | null = null
-
-/** Take back a reveal this resolver handed to the panel, and only that one:
- * the Vault review panel reveals rows through the same store field. */
-function releaseHandoff() {
-  if (handedOffId && proposals.revealedRowId === handedOffId) proposals.revealedRowId = ''
-  handedOffId = ''
-}
-function invalidateProposalLink() {
-  resolveGeneration += 1
-  resolveLive = false
-  cancelBootstrapWait?.()
-  releaseHandoff()
-}
-function waitForBootstrap(): Promise<void> {
-  return new Promise<void>((resolve) => {
-    const stop = watch(() => store.bootstrapped, (ready) => { if (ready) done() })
-    const done = () => {
-      stop()
-      if (cancelBootstrapWait === done) cancelBootstrapWait = null
-      resolve()
-    }
-    cancelBootstrapWait = done
-  })
-}
-
-async function resolveProposalLink(force = false) {
-  invalidateProposalLink()
-  const gen = resolveGeneration
-  proposalNotice.value = null
-  if (route.params.section !== 'review') return
-  const rawKey = route.query.proposal
-  if (rawKey === undefined) return
-  const rawWorkspace = route.query.workspace
-  const key = typeof rawKey === 'string' ? rawKey : ''
-  const name = typeof rawWorkspace === 'string' ? rawWorkspace : ''
-  const capturedPath = route.fullPath
-  const current = () => gen === resolveGeneration && !resolverUnmounted && route.fullPath === capturedPath
-  if (!name || !PROPOSAL_KEY.test(key)) {
-    proposalNotice.value = { kind: 'refused', message: 'This proposal link is not valid, so nothing was opened.' }
-    return
-  }
-  resolveLive = true
-  proposalNotice.value = { kind: 'loading', message: 'Opening the proposal\u2026' }
-  try {
-    if (!store.bootstrapped) {
-      await waitForBootstrap()
-      if (!current()) return
-    }
-    if (!store.workspaces.some(w => w.name === name)) {
-      proposalNotice.value = { kind: 'unavailable', message: `The workspace "${name}" is not available here, so the proposal was not opened.` }
-      return
-    }
-    if (store.activeWorkspace !== name) {
-      selfSwitchTarget = name
-      let ok = false
-      try {
-        ok = await store.switchWorkspace(name, { transition: false, isCurrent: current })
-        // The store's own watchers see the new scope on the next flush; keep the
-        // target until they have, so the switch is not read as someone else's.
-        await nextTick()
-      } finally {
-        selfSwitchTarget = null
-      }
-      if (!current()) return
-      if (!ok) {
-        proposalNotice.value = { kind: 'refused', message: 'The workspace was not changed, so the proposal was not opened.' }
-        return
-      }
-    }
-    // `fetch`, not `ensureLoaded`: rows hydrated earlier are not a fresh queue.
-    await proposals.fetch(force ? { force: true } : undefined)
-    if (!current()) return
-    if (proposals.loading) {
-      await proposals.fetch()
-      if (!current()) return
-    }
-    if (proposals.loadError) {
-      proposalNotice.value = { kind: 'error', message: 'Could not load the proposal' }
-      return
-    }
-    const row = proposals.rows.find(r => r.review_key === key && r.workspace === name)
-    if (!row) {
-      proposalNotice.value = { kind: 'gone', message: 'This proposal is no longer pending.' }
-      return
-    }
-    if (proposals.revealedRowId === row.id) {
-      // The panel only reacts to a change, so a kept id has to be reset first.
-      proposals.revealedRowId = ''
-      await nextTick()
-      if (!current()) return
-    }
-    proposalNotice.value = null
-    // Owned only while the panel has not consumed it.
-    handedOffId = row.id
-    proposals.revealRow(row.id)
-  } finally {
-    if (gen === resolveGeneration) resolveLive = false
-  }
-}
-// Ownership ends when the panel consumes the reveal or anything else replaces it.
-watch(() => proposals.revealedRowId, (id) => {
-  if (handedOffId && id !== handedOffId) handedOffId = ''
-})
-const proposalNoticeEl = ref<HTMLElement | null>(null)
-function retryProposalLink() {
-  // The button is replaced by the loading line; keep focus on the notice itself.
-  proposalNoticeEl.value?.focus({ preventScroll: true })
-  void resolveProposalLink(true)
-}
-watch(() => [route.params.section, route.query.workspace, route.query.proposal] as const, () => {
-  void resolveProposalLink()
-}, { immediate: true })
-// A workspace change the resolver did not make is the reader moving on.
-watch(() => store.activeWorkspace, (workspace) => {
-  if (workspace === selfSwitchTarget) return
-  if (!resolveLive && !handedOffId) return
-  const waiting = resolveLive
-  invalidateProposalLink()
-  if (waiting) proposalNotice.value = null
-})
-
-function setReviewFilter(filter: ReviewFilter) {
-  if (filter === mm.reviewFilter) return
-  void viewRouter.replace(reviewPath(filter))
-}
-
-// Each queue's count, on the same workspace rule as its list. null until that
-// workspace's snapshot is in, so a count never describes another workspace.
-const suggestedCount = computed<number | null>(() =>
-  proposals.loaded ? proposals.scopedRows(store.activeWorkspace).length : null)
-const revisitCount = computed<number | null>(() =>
-  vaultReview.loadedWorkspace === store.activeWorkspace ? vaultReview.candidates.length : null)
-/** No zero chips, as the queues' own chip rows — except the one selected, so
- * emptying a queue does not take away the control that is on. */
-const decideChips = computed(() => {
-  const all = suggestedCount.value !== null && revisitCount.value !== null
-    ? suggestedCount.value + revisitCount.value
-    : null
-  const chips: { filter: ReviewFilter; label: string; count: number | null }[] = [
-    { filter: 'all', label: 'All', count: all },
-    { filter: 'suggested', label: 'Suggested', count: suggestedCount.value },
-    { filter: 'revisit', label: 'To revisit', count: revisitCount.value },
-  ]
-  return chips.filter(c => c.filter === 'all' || c.filter === mm.reviewFilter || c.count !== 0)
-})
-/** Under All, a queue known to be empty steps aside for one that is not; with
- * both empty, both say so in their own words. */
-const showSuggested = computed(() => mm.reviewFilter === 'suggested'
-  || (mm.reviewFilter === 'all' && !(suggestedCount.value === 0 && (revisitCount.value ?? 0) > 0)))
-const showRevisit = computed(() => mm.reviewFilter === 'revisit'
-  || (mm.reviewFilter === 'all' && !(revisitCount.value === 0 && (suggestedCount.value ?? 0) > 0)))
-// Every section's count sits in the sidebar, whichever section is showing, so
-// the queues and the ledger load with the page rather than with their panel.
-watch(() => store.activeWorkspace, (workspace) => {
-  void proposals.ensureLoaded()
-  if (workspace) {
-    void proposals.ensureHistoryLoaded(workspace)
-    void vaultReview.ensureLoaded(workspace)
-  }
-}, { immediate: true })
-watch(() => mm.section, (section) => {
-  proposals.view = section === 'history' ? 'history' : 'queue'
-}, { immediate: true })
-
-/** "3 months", from the note's age in days — the words To revisit uses. */
+/** "3 months", from the note's age in days. */
 function staleAgeWords(n: MemoryGraphNode): string {
   return ageInWords(n.ageDays ?? 0)
 }
 
-/** What a verification's verdict was, in words.
- *
- * Shared with the review panel rather than re-spelled here: two surfaces
- * describing the same verdict two ways is how "still_valid" ends up reading as
- * a problem somewhere and as good news somewhere else. */
-function verdictWords(outcome: string): string {
-  return verdictLabel(outcome)
-}
-
-/** How much of a note a check covered, in words. `partial` is the one that
- * matters: a re-stamp claims the whole note, so the pass only applies one from
- * complete coverage, and a half-checked note is asked again. */
-function coverageWords(coverage: string): string {
-  return coverageLabel(coverage)
-}
 /** The rule the note broke. The horizon comes from the server, which resolves
  * the type through the vault's alias table; the map keeps no copy of it. */
 function staleRuleWords(n: MemoryGraphNode): string {
@@ -1692,6 +1715,11 @@ function returnControlFor(event: Event): HTMLElement | null {
 function activateRow(n: MemoryGraphNode, event: Event) {
   detailReturnFocus.value = { id: n.id, el: returnControlFor(event) }
   mm.selectNode(n.id)
+  // The shared pane has one focusable control. Move there directly so a
+  // keyboard user does not have to Tab through the remaining note rows.
+  if (brainByNote.value.has(n.id) && !isNarrow.value) {
+    void nextTick(() => detailPanel.value?.querySelector('button')?.focus())
+  }
 }
 function closeDetail() {
   mm.selectNode(null)
@@ -1751,7 +1779,7 @@ const sortedVisibleNodes = computed(() => {
   const dir = sortDir.value
   // Precomputed once per node rather than per comparison: categoryLabelFor
   // walks into personSubtype, which allocates a Set from the node's tags.
-  const decorated = mm.visibleNodes.map((n) => ({
+  const decorated = visibleMapNodes.value.map((n) => ({
     n,
     label: key === 'type' ? categoryLabelFor(n) : '',
     age: key === 'age' ? sortableAgeDays(n) : null,
@@ -1759,7 +1787,7 @@ const sortedVisibleNodes = computed(() => {
   decorated.sort((x, y) => {
     let av: string | number
     let bv: string | number
-    if (key === 'degree') { av = x.n.degree; bv = y.n.degree }
+    if (key === 'degree') { av = mm.mapDegreeOf(x.n); bv = mm.mapDegreeOf(y.n) }
     else if (key === 'age') {
       // Undated notes sort last in BOTH directions. A MAX_SAFE_INTEGER
       // sentinel only held while ascending, so the second click — the one
@@ -1790,6 +1818,30 @@ const sortedVisibleNodes = computed(() => {
 })
 
 // ---------- lifecycle ----------
+const mapWorkspace = computed(() => route.path.startsWith('/memory') && route.params.section !== 'review' && mm.section === 'map'
+  ? store.activeWorkspace : '')
+const registrations = computed(() => JSON.stringify(
+  store.workspaces.find(workspace => workspace.name === mapWorkspace.value)?.shared_brains?.map(link =>
+    [link.name, link.path, link.identity, link.kind, link.enabled ?? true]) ?? [],
+))
+let waitingForRegistry = false
+watch([mapWorkspace, registrations], ([workspace], previous) => {
+  if (workspace !== previous[0]) {
+    relationshipsOpen.value = false
+    waitingForRegistry = false
+  }
+  if (!waitingForRegistry) void loadSharedGraph(workspace)
+}, { immediate: true, flush: 'sync' })
+watch(() => store.workspaceRegistryEvent, event => {
+  if (!mapWorkspace.value || (event?.workspace && event.workspace !== mapWorkspace.value)) return
+  waitingForRegistry = true
+  invalidateSharedGraph(mapWorkspace.value)
+}, { flush: 'sync' })
+watch(() => store.workspaceRegistryStatus, status => {
+  if (!waitingForRegistry || status === 'loading') return
+  waitingForRegistry = false
+  void loadSharedGraph(mapWorkspace.value)
+}, { flush: 'sync' })
 onMounted(async () => {
   // ensureGraph, not loadGraph: a workspace already in the store's snapshot
   // cache paints immediately and revalidates in the background, so returning
@@ -1806,8 +1858,8 @@ watch(isLightTheme, () => {
   requestRedraw()
 })
 onBeforeUnmount(() => {
-  resolverUnmounted = true
-  invalidateProposalLink()
+  invalidateSharedGraph('')
+  mm.setSharedMapNodes([])
   if (rafId) cancelAnimationFrame(rafId)
   if (redrawRafId) cancelAnimationFrame(redrawRafId)
   if (animRafId) cancelAnimationFrame(animRafId)
@@ -1815,14 +1867,13 @@ onBeforeUnmount(() => {
   pulse = null
   gesture.cancel()
   ro?.disconnect()
+  resolutionQuery?.removeEventListener('change', resizeCanvas)
   window.removeEventListener('mousemove', handleDetailDrag)
   window.removeEventListener('mouseup', stopDetailDrag)
   window.removeEventListener('resize', onResizeNarrow)
   document.body.classList.remove('is-dragging-layout')
 })
 </script>
-
-<style scoped src="./memoryReview.css"></style>
 
 <style scoped>
 .memory-map {
@@ -1832,8 +1883,8 @@ onBeforeUnmount(() => {
   min-height: 0;
 }
 
-/* The Review surface holds all four sections — two queues waiting on a
-   decision and two records of decisions already made — under one tab bar. */
+/* The page sections (Unsure, Categories) scroll as one page; the map
+   takes the whole pane instead. */
 .mm-review-wrap {
   flex: 1;
   min-height: 0;
@@ -1842,27 +1893,41 @@ onBeforeUnmount(() => {
 .mm-review-grid {
   padding-block: var(--space-5) var(--space-6);
 }
-/* Above both queues' own headings, so it reads as choosing the list rather
-   than as one queue's chips. */
-.mm-decide-chips {
-  padding-bottom: var(--space-2);
+@media (min-height: 600px) {
+  .mm-review-wrap:has(.rq-page:not([style*="display: none"]) .rq-queue) > .mm-review-grid { height: 100%; align-items: stretch; grid-template-rows: minmax(0, 1fr); }
+  .mm-review-grid:has(.rq-page:not([style*="display: none"]) .rq-queue) > .page-main { display: flex; flex-direction: column; min-height: 0; }
 }
-
-/* The proposal-link status line: quiet, with 44px targets for its one action. */
-.mm-link-notice {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  margin: 0 0 var(--space-2);
-  color: var(--fg2);
-  font-size: var(--text-sm);
+@container chat-pane (max-width: 940px) {
+  .mm-review-wrap:has(.mm-review-rail):has(.rq-page:not([style*="display: none"]) .rq-queue) > .mm-review-grid { height: auto; grid-template-rows: auto; }
+  .mm-review-grid:has(.mm-review-rail):has(.rq-page:not([style*="display: none"]) .rq-queue) > .page-main { display: block; }
+  @media (min-height: 600px) {
+    .mm-review-wrap:has(.mm-review-rail):has(.rq-page:not([style*="display: none"]) .rq-queue) { container-type: size; }
+    .mm-review-grid:has(.mm-review-rail):has(.rq-page:not([style*="display: none"]) .rq-queue) > .page-main {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      height: calc(100cqh - var(--space-5) - var(--space-6));
+    }
+  }
 }
-.mm-link-notice-action {
+.mm-queue-switch { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-4); }
+.mm-queue-switch button {
   min-height: 44px;
-  min-width: 44px;
+  padding: 0 var(--space-4);
+  color: var(--fg);
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
 }
-
+.mm-queue-switch button[aria-pressed="true"] { border-color: var(--accent); }
+/* Unsure's rail: two docked windows, one gap between them. */
+.mm-review-rail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
 .mm-body {
   flex: 1;
   min-height: 0;
@@ -2079,6 +2144,47 @@ onBeforeUnmount(() => {
   width: 9px; height: 9px; margin-right: 5px; vertical-align: -1px;
   border-radius: 50%; border: 2px solid var(--warning);
 }
+.mm-legend-citation {
+  display: inline-block;
+  width: var(--space-4);
+  margin-right: var(--space-1);
+  vertical-align: middle;
+  border-top: 2px solid v-bind('themeColors.citation');
+}
+.mm-brain-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-4);
+  color: var(--fg2);
+  font-size: var(--text-sm);
+}
+.mm-brain-notice button {
+  min-height: var(--touch);
+  color: var(--accent);
+  background: none;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+.mm-note-source {
+  display: block;
+  padding-inline: var(--space-1);
+  color: var(--fg2);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+.mm-map-relationships, .mm-shared-note {
+  padding: var(--space-2) var(--space-4);
+  overflow-wrap: anywhere;
+  color: var(--fg2);
+  font-size: var(--text-sm);
+}
+.mm-map-relationships { border-bottom: 1px solid var(--border); }
+.mm-map-relationships summary { align-content: center; min-height: var(--touch); cursor: pointer; }
+.mm-map-relationships h3, .mm-shared-note h3 { font-size: var(--text-sm); color: var(--fg); }
+.mm-shared-note .mm-tile-link { width: auto; min-height: var(--touch); }
+.mm-shared-note h2 { color: var(--fg); font-size: var(--text-lg); }
 /* touch-action:none makes the canvas own its touches so a drag pans instead of
    scrolling the page underneath. It is scoped to the canvas on purpose: panning
    and pinch-zoom of the page remain available everywhere else, per DESIGN.md. */
@@ -2120,86 +2226,6 @@ onBeforeUnmount(() => {
 @media (pointer: coarse) { .mm-zoom-controls button { width: var(--touch); height: var(--touch); } }
 
 .mm-empty { color: var(--fg3); font-size: var(--text-sm); padding: var(--space-5); text-align: center; }
-
-.mm-skeleton {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-3);
-  padding: var(--space-5);
-  min-height: 320px;
-  color: var(--fg3);
-  text-align: center;
-}
-.mm-brain-skeleton {
-  width: min(360px, 80%);
-  display: flex;
-  justify-content: center;
-}
-.mm-brain-svg {
-  width: 100%;
-  height: auto;
-  display: block;
-}
-.mm-brain-edge {
-  stroke: var(--border);
-  stroke-width: 2;
-  stroke-linecap: round;
-  opacity: 0.55;
-}
-.mm-brain-node {
-  fill: var(--bg3);
-  stroke: var(--border);
-  stroke-width: 1.6;
-}
-.mm-brain-node--1 { animation: mm-brain-pulse 1.6s ease-in-out infinite; }
-.mm-brain-node--2 { animation: mm-brain-pulse 1.6s ease-in-out infinite 0.2s; }
-.mm-brain-node--3 { animation: mm-brain-pulse 1.6s ease-in-out infinite 0.4s; }
-.mm-brain-node--4 { animation: mm-brain-pulse 1.6s ease-in-out infinite 0.6s; }
-@keyframes mm-brain-pulse {
-  0%, 100% { fill: var(--bg3); opacity: 1; }
-  50% { fill: var(--bg-elev, var(--bg3)); opacity: 0.7; }
-}
-.history-loading-spinner {
-  width: 14px;
-  height: 14px;
-  border: 2px solid var(--border);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: mm-spin 0.7s linear infinite;
-  flex: none;
-}
-@keyframes mm-spin { to { transform: rotate(360deg); } }
-.mm-skeleton-text {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  color: var(--fg2);
-  font-size: var(--text-sm);
-}
-.mm-skeleton-bars {
-  width: min(280px, 60%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-.mm-skeleton-bars .mm-shimmer-line {
-  display: block;
-  background: var(--bg3);
-  border-radius: 4px;
-  animation: title-shimmer-sweep 1.4s ease-in-out infinite;
-}
-@keyframes title-shimmer-sweep {
-  0% { opacity: 0.6; }
-  50% { opacity: 1; }
-  100% { opacity: 0.6; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .mm-brain-node { animation: none; }
-  .mm-skeleton-bars .mm-shimmer-line { animation: none; }
-}
 
 .mm-list-wrap { overflow: auto; flex: 1; min-height: 0; }
 .mm-list-wrap:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -2258,18 +2284,10 @@ onBeforeUnmount(() => {
 .mm-delete-btn:hover:not(:disabled) { color: #f7768e; border-color: #f7768e; }
 .mm-delete-btn:disabled { opacity: 0.6; cursor: default; }
 
-/* Same segmented control as the header's Review/Map: a quiet track with the
-   current choice lifted, not a pink fill competing with the page's actions. */
-.mm-seg { display: flex; gap: 2px; padding: 2px; background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius-sm); }
-.mm-seg button {
-  background: transparent; border: none; border-radius: 5px; color: var(--fg2); padding: 0 12px; font-size: var(--text-sm); font-weight: 600; cursor: pointer; font-family: var(--font);
-}
-.mm-seg button:hover { color: var(--fg); }
-.mm-seg button.active { background: var(--bg3); color: var(--fg); }
-
 /* The map's own column: a toolbar across the top, whichever rendering is
    showing under it, taking the rest of the pane's height. */
 .mm-surface {
+  container: memory-map / inline-size;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -2277,34 +2295,68 @@ onBeforeUnmount(() => {
   min-height: 0;
 }
 /* Wraps rather than scrolls, so a narrow pane stacks the controls and the
-   vault's numbers drop to their own line. */
+   vault's numbers drop to their own line, left-aligned under the controls. */
 .mm-toolbar {
   flex: none;
-  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3);
-  padding: var(--space-2) var(--space-5);
+  --mm-seg-padding: 2px;
+  --mm-seg-border: 1px;
+  --mm-seg-button-height: 28px;
+  /* The filter matches the switch including the track's padding and border. */
+  --mm-control-height: calc(var(--mm-seg-button-height) + 2 * (var(--mm-seg-padding) + var(--mm-seg-border)));
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3);
+  padding: var(--space-3) var(--page-inset);
   border-bottom: 1px solid var(--border);
 }
+.mm-seg {
+  display: flex; gap: 2px; padding: var(--mm-seg-padding);
+  background: var(--bg2); border: var(--mm-seg-border) solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.mm-seg button {
+  min-width: 48px; min-height: var(--mm-seg-button-height);
+  background: transparent; border: none; border-radius: var(--radius-xs);
+  color: var(--fg2); padding: 0 var(--space-3);
+  font-family: var(--font); font-size: var(--text-sm); font-weight: 600; cursor: pointer;
+}
+.mm-seg button:hover { color: var(--fg); }
+.mm-seg button.active { background: var(--bg3); color: var(--fg); }
 .mm-toolbar-stats {
   margin: 0 0 0 auto;
-  display: flex; flex-wrap: wrap; gap: 2px var(--space-4);
+  min-width: 0;
+  display: flex; flex-wrap: wrap; align-items: center;
+  gap: var(--space-1) var(--space-4);
   color: var(--fg3); font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
 }
-.mm-toolbar-stats strong { color: var(--fg); font-weight: 600; }
-.mm-toolbar-stale {
-  color: var(--warning);
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--warning) 45%, transparent);
-  text-underline-offset: 3px;
+/* Each figure is one unit: wrapping between "with" and "facts unchecked"
+   would split a label across two lines while the toolbar stacks. */
+.mm-toolbar-stats > span {
+  display: inline-flex; align-items: baseline; gap: var(--space-1);
+  white-space: nowrap;
 }
-.mm-toolbar-stale strong { color: inherit; }
-@media (pointer: coarse) {
-  /* inline-block, not flex: flex items drop the space in "<strong>N</strong> unchecked". */
-  .mm-toolbar-stale {
-    display: inline-block;
-    line-height: var(--touch);
-  }
+/* The labels stay quiet; the figures are normal weight and tabular so the
+   row reads as one column of numbers rather than five bold claims. */
+.mm-toolbar-stats strong {
+  color: var(--fg2);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
 }
+.mm-stat-btn {
+  display: inline-flex; align-items: center; gap: var(--space-1);
+  padding: 3px var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg2);
+  color: var(--fg3);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 120ms var(--ease), border-color 120ms var(--ease), background 120ms var(--ease);
+}
+.mm-stat-btn:hover { color: var(--fg2); border-color: var(--border-strong); background: var(--bg3); }
+.mm-stat-btn.active { color: var(--fg); background: var(--bg3); border-color: var(--accent); }
+.mm-stat-btn.active strong { color: inherit; }
 
 /* Facts unchecked inside notes, in the toolbar. Quieter than the note-level
    figure on purpose: it is the more speculative of the two (a bullet with no
@@ -2312,25 +2364,25 @@ onBeforeUnmount(() => {
    toolbar where both shout is a toolbar where neither is read. */
 .mm-toolbar-entries { color: var(--fg3); cursor: default; }
 .mm-toolbar-entries strong { color: var(--fg2); }
-.mm-list-wrap { padding: 0 var(--space-5) var(--space-5); }
-@media (max-width: 700px) {
-  .mm-toolbar { padding-inline: var(--space-4); }
-  .mm-toolbar-stats { margin-left: 0; width: 100%; }
-  .mm-list-wrap { padding-inline: var(--space-4); }
+.mm-list-wrap { padding: 0 var(--page-inset) var(--space-5); }
+/* A mid-width pane cannot hold the controls and five figures on one line: the
+   numbers take a line of their own and keep the controls' left edge. */
+@container memory-map (max-width: 860px) {
+  .mm-toolbar-stats { margin-left: 0; flex-basis: 100%; }
 }
 
 .mm-filter {
-  min-height: 34px; padding: 0 28px 0 10px;
-  border: 1px solid var(--border); border-radius: 8px;
+  /* Native WebKit selects need an explicit height; min-height alone is ignored. */
+  height: var(--mm-control-height);
+  padding: 0 var(--space-5) 0 var(--space-2);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
   background: var(--bg-elev); color: var(--fg);
   font: inherit; font-size: var(--text-sm); cursor: pointer;
 }
 .mm-filter:hover { border-color: var(--border-strong); }
 .mm-filter:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.mm-seg--sm button {
-  min-width: 48px;
-  min-height: 30px; }
 @media (pointer: coarse), (max-width: 700px) {
-  .mm-seg--sm button, .mm-filter { min-height: var(--touch); }
+  .mm-toolbar { --mm-seg-button-height: var(--touch); }
+  .mm-stat-btn { min-height: var(--touch); padding-inline: var(--space-3); }
 }
 </style>

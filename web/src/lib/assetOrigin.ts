@@ -24,10 +24,8 @@ export function assetOriginClass(origin: AssetOrigin): string {
 }
 
 export function commandOrigin(command: { editable?: boolean; scope?: string }): AssetOrigin {
-  // Scope is definitive when set: stock commands/subagents are seeded into
-  // the same editable location as custom ones (so users can override them
-  // in place), so `editable` alone can't distinguish "built-in" from
-  // "custom" — it's only a fallback for the rare case scope is unset.
+  // Scope is definitive when set; `editable` is only a fallback for the
+  // rare case scope is unset.
   if (command.scope === 'custom') return 'custom'
   if (command.scope === 'built-in') return 'builtin'
   if (command.scope === 'global') return 'global'

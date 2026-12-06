@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { boot, horizontalOverflow, isolate } from '../support/app'
+import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
 
 const HINT = 'Runs first. If it prints nothing and exits 0, no chat is opened.'
 const PHONE = { width: 390, height: 844 }
@@ -8,7 +8,7 @@ const ZOOMED = { width: 640, height: 450 }
 
 /** Open the new-automation form; on a phone the sidebar is a drawer. */
 async function openNewForm(page: Page, mobile = false) {
-  await boot(page, '/schedules', 'text=Next up')
+  await boot(page, '/schedules', '.overview-body a.ov-item')
   if (mobile) await page.getByRole('button', { name: 'Open sidebar' }).click()
   await page.getByRole('button', { name: 'New automation' }).first().click()
   // The phone drawer does not close itself when New is chosen; close it so the
@@ -110,7 +110,7 @@ test.describe('schedule command field', () => {
       const box = await field.boundingBox()
       const { overflow, culprits } = await horizontalOverflow(page)
       console.log(`MOBILE ${surface}: field ${box!.width}x${box!.height}, overflow ${overflow}`)
-      expect(box!.height).toBeGreaterThanOrEqual(44)
+      expect(box!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
       expect(overflow, `scrolls ${overflow}px; ${JSON.stringify(culprits)}`).toBeLessThanOrEqual(0)
       await context.close()
     })

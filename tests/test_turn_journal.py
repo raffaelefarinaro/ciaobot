@@ -13,7 +13,7 @@ import json
 import time
 from pathlib import Path
 
-from ciao.models import ChatContext
+from ciao.models import AgentRequest, ChatContext
 from ciao.transcripts import TranscriptStore
 
 
@@ -69,16 +69,8 @@ def test_recovered_turn_joins_existing_transcript(tmp_path: Path) -> None:
     store = _store(tmp_path)
     ctx = _ctx("chat-10")
 
-    class _Req:
-        model = "m"
-        display_prompt = ""
-        prompt = ""
-        mode = ""
-        images: list = []
-        resume_session = ""
-
     store.record_turn(
-        _Req(),  # type: ignore[arg-type]
+        AgentRequest(prompt="", model="m", mode="auto"),
         ctx=ctx,
         response_text="earlier answer",
         effective_model="m",

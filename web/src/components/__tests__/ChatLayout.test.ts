@@ -10,14 +10,13 @@ import { useTerminalStore } from '../../stores/terminal'
 import { useFileViewerStore } from '../../stores/fileViewer'
 import { useItemPeekStore } from '../../stores/itemPeek'
 import { useTaskStore } from '../../stores/tasks'
-import { useProposalsStore } from '../../stores/proposals'
-import { useVaultReviewStore } from '../../stores/vaultReview'
 import { useHousekeepingStore } from '../../stores/housekeeping'
 import { useNotificationInboxStore } from '../../stores/notificationInbox'
 import { useTaskSignalsStore } from '../../stores/taskSignals'
 import { useFontScale } from '../../composables/useFontScale'
 import { applyKeyboardSettings } from '../../composables/useKeyboardSettings'
 import { homeNewChatProjectId, pendingNewChat } from '../../lib/newChat'
+import { setDesktopClientForStory } from '../../lib/pwaPlatform'
 import { terminalPanelWanted } from '../../lib/terminalPanel'
 
 const toggleModelPicker = vi.fn()
@@ -203,12 +202,12 @@ describe('ChatLayout', () => {
 
     // The strip renders once per home branch. Only the no-pinned-file branch
     // is mounted here (no pinned file), so exactly one strip is on screen.
-    expect(wrapper.findAll('.housekeeping')).toHaveLength(1)
-    expect(wrapper.find('.housekeeping').text()).toContain('A condition needs you')
+    expect(wrapper.findAll('.needs-you')).toHaveLength(1)
+    expect(wrapper.find('.needs-you').text()).toContain('A condition needs you')
     wrapper.unmount()
   })
 
-  describe('Home alerts placement', () => {
+  describe('Home "Needs you" placement', () => {
     const originalObserver = globalThis.ResizeObserver
 
     afterEach(() => {
@@ -220,7 +219,6 @@ describe('ChatLayout', () => {
     async function mountHome(paneWidth: number | null) {
       disconnect.mockReset()
       if (paneWidth === null) {
-        // jsdom has none; the pane width stays unknown and `isMobile` decides.
         ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver = undefined
       } else {
         globalThis.ResizeObserver = class {
@@ -289,34 +287,40 @@ describe('ChatLayout', () => {
       return wrapper
     }
 
-    it("puts Home's alerts in the rail when the pane is wide", async () => {
+    it.each([1200, 941, 940, 600, null])(
+      'lists what needs you in the main column, above the composer, at pane width %s',
+      async (width) => {
+        const wrapper = await mountHome(width)
+        expect(wrapper.find('.home-main .needs-you').exists()).toBe(true)
+        expect(wrapper.find('.home-rail .needs-you').exists()).toBe(false)
+        const main = wrapper.get('.home-main').html()
+        expect(main.indexOf('class="needs-you"')).toBeGreaterThan(-1)
+        expect(main.indexOf('class="needs-you"')).toBeLessThan(main.indexOf('home-intake'))
+        wrapper.unmount()
+      },
+    )
+
+    it('keeps only At a glance in the rail', async () => {
       const wrapper = await mountHome(1200)
-      expect(wrapper.find('.home-rail .housekeeping').exists()).toBe(true)
-      expect(wrapper.find('.home-main .housekeeping').exists()).toBe(false)
-      const rail = wrapper.get('.home-rail').html()
-      expect(rail.indexOf('class="housekeeping"')).toBeGreaterThan(-1)
-      expect(rail.indexOf('class="housekeeping"')).toBeLessThan(rail.indexOf('home-review-summary'))
+      const rail = wrapper.get('.home-rail')
+      expect(rail.find('.home-review-summary').exists()).toBe(true)
+      expect(rail.find('.home-review-summary .home-today').exists()).toBe(true)
+      expect(rail.find('.needs-you').exists()).toBe(false)
+      expect(rail.find('.home-notice-reopen').exists()).toBe(false)
       wrapper.unmount()
     })
 
-    it("keeps Home's alerts under the composer when the pane is narrow", async () => {
-      const wrapper = await mountHome(600)
-      expect(wrapper.find('.home-main .housekeeping').exists()).toBe(true)
-      expect(wrapper.find('.home-rail .housekeeping').exists()).toBe(false)
+    it('has no "+ workspace chat" buttons, with or without chats', async () => {
+      const wrapper = await mountHome(1200)
+      expect(wrapper.find('.empty-actions').exists()).toBe(false)
+      expect(wrapper.text()).not.toMatch(/\+ \w+ chat/)
       wrapper.unmount()
     })
 
-    it('puts the alerts in the rail at 941px and under the composer at 940px', async () => {
-      // `@container chat-pane (max-width: 940px)` is inclusive.
-      const edge = await mountHome(940)
-      expect(edge.find('.home-main .housekeeping').exists()).toBe(true)
-      expect(edge.find('.home-rail .housekeeping').exists()).toBe(false)
-      edge.unmount()
-
-      const over = await mountHome(941)
-      expect(over.find('.home-rail .housekeeping').exists()).toBe(true)
-      expect(over.find('.home-main .housekeeping').exists()).toBe(false)
-      over.unmount()
+    it('is top-aligned in both states: no activity modifier decides the alignment', async () => {
+      const wrapper = await mountHome(1200)
+      expect(wrapper.get('.empty-state').classes()).toEqual(['empty-state'])
+      wrapper.unmount()
     })
 
     it('stops observing the pane on unmount', async () => {
@@ -324,14 +328,6 @@ describe('ChatLayout', () => {
       expect(disconnect).not.toHaveBeenCalled()
       wrapper.unmount()
       expect(disconnect).toHaveBeenCalled()
-    })
-
-    it('falls back to the viewport width without a ResizeObserver', async () => {
-      // beforeEach sets innerWidth to 390, so `isMobile` is true.
-      const wrapper = await mountHome(null)
-      expect(wrapper.find('.home-main .housekeeping').exists()).toBe(true)
-      expect(wrapper.find('.home-rail .housekeeping').exists()).toBe(false)
-      wrapper.unmount()
     })
   })
 
@@ -694,9 +690,9 @@ describe('ChatLayout', () => {
 
     const store = useProjectStore()
     store.workspaces = [
-      { name: 'personal', vault_root: '', default_provider: 'claude', gws_profile: '' },
-      { name: 'work', vault_root: '', default_provider: 'claude', gws_profile: '' },
-      { name: 'client', vault_root: '', default_provider: 'claude', gws_profile: '' },
+      { name: 'personal', vault_root: '', default_provider: 'claude' },
+      { name: 'work', vault_root: '', default_provider: 'claude' },
+      { name: 'client', vault_root: '', default_provider: 'claude' },
     ]
     store.activeWorkspace = 'personal'
     store.bootstrapped = true
@@ -748,8 +744,8 @@ describe('ChatLayout', () => {
 
     const store = useProjectStore()
     store.workspaces = [
-      { name: 'personal', vault_root: '', default_provider: 'claude', gws_profile: '' },
-      { name: 'work', vault_root: '', default_provider: 'claude', gws_profile: '' },
+      { name: 'personal', vault_root: '', default_provider: 'claude' },
+      { name: 'work', vault_root: '', default_provider: 'claude' },
     ]
     store.activeWorkspace = 'personal'
     store.bootstrapped = true
@@ -1154,8 +1150,8 @@ describe('ChatLayout', () => {
     const wrapper = await mountOpenChat()
     const store = useProjectStore()
     store.workspaces = [
-      { name: 'personal', vault_root: '', default_provider: 'claude', gws_profile: '' },
-      { name: 'work', vault_root: '', default_provider: 'claude', gws_profile: '' },
+      { name: 'personal', vault_root: '', default_provider: 'claude' },
+      { name: 'work', vault_root: '', default_provider: 'claude' },
     ]
     const switchWorkspace = vi.spyOn(store, 'switchWorkspace').mockResolvedValue(true)
     const input = document.createElement('textarea')
@@ -1187,8 +1183,8 @@ describe('ChatLayout', () => {
     const wrapper = await mountOpenChat()
     const store = useProjectStore()
     store.workspaces = [
-      { name: 'personal', vault_root: '', default_provider: 'claude', gws_profile: '' },
-      { name: 'work', vault_root: '', default_provider: 'claude', gws_profile: '' },
+      { name: 'personal', vault_root: '', default_provider: 'claude' },
+      { name: 'work', vault_root: '', default_provider: 'claude' },
     ]
     const switchWorkspace = vi.spyOn(store, 'switchWorkspace').mockResolvedValue(true)
     handleQuestionShortcut.mockReturnValue(false)
@@ -1208,8 +1204,8 @@ describe('ChatLayout', () => {
     const wrapper = await mountOpenChat()
     const store = useProjectStore()
     store.workspaces = [
-      { name: 'personal', vault_root: '', default_provider: 'claude', gws_profile: '' },
-      { name: 'work', vault_root: '', default_provider: 'claude', gws_profile: '' },
+      { name: 'personal', vault_root: '', default_provider: 'claude' },
+      { name: 'work', vault_root: '', default_provider: 'claude' },
     ]
     const switchWorkspace = vi.spyOn(store, 'switchWorkspace').mockResolvedValue(true)
     const layer = document.createElement('div')
@@ -1229,8 +1225,8 @@ describe('ChatLayout', () => {
     const wrapper = await mountOpenChat()
     const store = useProjectStore()
     store.workspaces = [
-      { name: 'personal', vault_root: '', default_provider: 'claude', gws_profile: '' },
-      { name: 'work', vault_root: '', default_provider: 'claude', gws_profile: '' },
+      { name: 'personal', vault_root: '', default_provider: 'claude' },
+      { name: 'work', vault_root: '', default_provider: 'claude' },
     ]
     const switchWorkspace = vi.spyOn(store, 'switchWorkspace').mockResolvedValue(true)
     if (owner === 'question') handleQuestionShortcut.mockReturnValue(true)
@@ -1274,8 +1270,8 @@ describe('ChatLayout', () => {
     const wrapper = await mountOpenChat()
     const store = useProjectStore()
     store.workspaces = [
-      { name: 'personal', vault_root: '', default_provider: 'claude', gws_profile: '' },
-      { name: 'work', vault_root: '', default_provider: 'claude', gws_profile: '' },
+      { name: 'personal', vault_root: '', default_provider: 'claude' },
+      { name: 'work', vault_root: '', default_provider: 'claude' },
     ]
     const switchWorkspace = vi.spyOn(store, 'switchWorkspace').mockResolvedValue(true)
     const input = document.createElement('textarea')
@@ -1295,8 +1291,8 @@ describe('ChatLayout', () => {
     try {
       const store = useProjectStore()
       store.workspaces = [
-        { name: 'personal', vault_root: '', default_provider: 'claude', gws_profile: '' },
-        { name: 'work', vault_root: '', default_provider: 'claude', gws_profile: '' },
+        { name: 'personal', vault_root: '', default_provider: 'claude' },
+        { name: 'work', vault_root: '', default_provider: 'claude' },
       ]
       const switchWorkspace = vi.spyOn(store, 'switchWorkspace').mockResolvedValue(true)
       const digit = new KeyboardEvent('keydown', { key: '2', code: 'Digit2', keyCode: 229, bubbles: true, cancelable: true })
@@ -1721,7 +1717,7 @@ describe('ChatLayout', () => {
     // Option+= is the chord a browser can still claim: Cmd+Shift+= *is*
     // Cmd++ on a US layout, which the browser zooms with above the page, so it
     // ignores preventDefault. The step, bounds, and persistence key must match
-    // Settings → Appearance so the two surfaces stay in sync. Asserts both: the
+    // Settings → General → Appearance so the two surfaces stay in sync. Asserts both: the
     // CSS variable is bumped and the value is persisted to localStorage.
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1180 })
     // Seed through the composable, not localStorage: the scale ref is
@@ -1908,6 +1904,7 @@ describe('ChatLayout Home navigation clears the selected chat', () => {
         { path: '/project/:projectId', component: EmptyStub },
         { path: '/settings', component: EmptyStub },
         { path: '/schedules', component: EmptyStub },
+        { path: '/schedules/:scheduleId', component: EmptyStub },
         { path: '/tasks', component: EmptyStub },
         { path: '/memory', component: EmptyStub },
       ],
@@ -2039,6 +2036,49 @@ describe('ChatLayout Home navigation clears the selected chat', () => {
     expect(closeChat).not.toHaveBeenCalled()
     await new Promise(r => setTimeout(r, 320))
     expect(closeChat).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  // One pull serves chats and automations; the destination is the view the pull
+  // started in, and a route switch while the pane drops away cancels it.
+  it('a chat pull cancelled by a switch to an automation neither closes the chat nor leaves the automation', async () => {
+    const { wrapper, store, router } = await mountWithSelection()
+    const closeChat = vi.spyOn(store, 'closeChat').mockResolvedValue()
+    const panel = wrapper.findComponent({ name: 'ChatPanel' })
+    panel.vm.$emit('pull', 150)
+    panel.vm.$emit('pull-end', 150, 0.2)
+    await router.push('/schedules/s1')
+    await new Promise(r => setTimeout(r, 320))
+    await flushPromises()
+    expect(closeChat).not.toHaveBeenCalled()
+    expect(router.currentRoute.value.fullPath).toBe('/schedules/s1')
+    expect(wrapper.find('.chat-pull-home').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('an automation pull closes to the automation list, and one cancelled by a switch to a chat does nothing', async () => {
+    const { wrapper, store, router } = await mountWithSelection('/schedules/s1')
+    const closeChat = vi.spyOn(store, 'closeChat').mockResolvedValue()
+    const schedulePanel = () => wrapper.findAllComponents(EmptyStub).find(c => 'showNew' in c.vm.$attrs || 'show-new' in c.vm.$attrs)!
+
+    schedulePanel().vm.$emit('pull', 150)
+    await nextTick()
+    expect(wrapper.find('.chat-pull-home').text()).toContain('Release for Automations')
+    schedulePanel().vm.$emit('pull-end', 150, 0.2)
+    await new Promise(r => setTimeout(r, 320))
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/schedules')
+    expect(closeChat).not.toHaveBeenCalled()
+
+    await router.push('/schedules/s1')
+    await flushPromises()
+    schedulePanel().vm.$emit('pull', 150)
+    schedulePanel().vm.$emit('pull-end', 150, 0.2)
+    await router.push('/chat/chat-1')
+    await new Promise(r => setTimeout(r, 320))
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/chat/chat-1')
+    expect(closeChat).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -2408,6 +2448,52 @@ describe('ChatLayout shared chat pin', () => {
     wrapper.unmount()
   })
 
+  async function addPinnedSecondChat(store: ReturnType<typeof useProjectStore>, path = 'notes/plan.md') {
+    store.chats = [...store.chats, { chat_id: 'chat-2', project_id: 'project-1', title: 'Chat two' }] as unknown as typeof store.chats
+    if (path) store.applyChatPinState('chat-2', { path, dismissed_paths: [], revision: 1 }, { source: 'event' })
+    await nextTick()
+  }
+
+  it('slides the pinned file in once the route reaches the chat, however late it lands', async () => {
+    const { wrapper, router, store } = await mountChat(1180)
+    await addPinnedSecondChat(store)
+    vi.useFakeTimers()
+    try {
+      store.activeChatId = 'chat-2'
+      await vi.advanceTimersByTimeAsync(700)
+      expect(wrapper.find('.chat-split-side').exists()).toBe(false)
+
+      await router.push('/chat/chat-2')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(wrapper.find('.chat-split-side--arriving').exists()).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(560)
+      expect(wrapper.find('.chat-split-side--arriving').exists()).toBe(false)
+      expect(wrapper.find('.chat-split-side').exists()).toBe(true)
+    } finally {
+      vi.useRealTimers()
+      wrapper.unmount()
+    }
+  })
+
+  it('does not replay the arrival for a file pinned after the switch landed', async () => {
+    const { wrapper, router, store } = await mountChat(1180)
+    await addPinnedSecondChat(store, '')
+    vi.useFakeTimers()
+    try {
+      store.activeChatId = 'chat-2'
+      await router.push('/chat/chat-2')
+      await vi.advanceTimersByTimeAsync(100)
+      store.applyChatPinState('chat-2', { path: 'notes/plan.md', dismissed_paths: [], revision: 1 }, { source: 'event' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(wrapper.find('.chat-split-side').exists()).toBe(true)
+      expect(wrapper.find('.chat-split-side--arriving').exists()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+      wrapper.unmount()
+    }
+  })
+
   it('Home shows no shared-pin opener even when a chat is pinned', async () => {
     const { wrapper, store } = await mountChat(390, '/')
     store.applyChatPinState('chat-1', { path: 'src/pinned-file.ts', dismissed_paths: [], revision: 1 }, { source: 'event' })
@@ -2433,6 +2519,28 @@ describe('ChatLayout shared chat pin', () => {
     // remote unpin reconciles it and a user close unpins through the server.
     expect(openSharedPin).toHaveBeenCalledWith('src/pinned-file.ts', 'chat-1')
     expect(open).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('opens a narrow folder pin in the folder browser', async () => {
+    const { wrapper, store } = await mountChat(390)
+    store.applyChatPinState('chat-1', { path: '/ws/exports/', dismissed_paths: [], revision: 1 }, { source: 'event' })
+    await nextTick()
+
+    expect(wrapper.get('.narrow-pin-btn').attributes('aria-label')).toContain('folder')
+    expect(wrapper.get('.narrow-pin-btn').attributes('aria-label')).toContain('exports')
+    expect(wrapper.get('.narrow-pin-name').text()).toBe('exports')
+    expect(wrapper.get('.narrow-pin-close').attributes('aria-label')).toBe('Unpin folder')
+
+    const viewer = useFileViewerStore()
+    const openFolder = vi.spyOn(viewer, 'openFolder').mockResolvedValue(true)
+    const openSharedPin = vi.spyOn(viewer, 'openSharedPin').mockResolvedValue(true)
+
+    await wrapper.find('.narrow-pin-btn').trigger('click')
+    await flushPromises()
+
+    expect(openFolder).toHaveBeenCalledWith('/ws/exports', 'chat-1')
+    expect(openSharedPin).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -2637,8 +2745,8 @@ describe('ChatLayout home arrow navigation', () => {
 
     const store = useProjectStore()
     store.workspaces = [
-      { name: 'personal', vault_root: '', default_provider: 'claude', gws_profile: '' },
-      { name: 'work', vault_root: '', default_provider: 'claude', gws_profile: '' },
+      { name: 'personal', vault_root: '', default_provider: 'claude' },
+      { name: 'work', vault_root: '', default_provider: 'claude' },
     ]
     store.projects = [
       { project_id: 'personal-project', name: 'General', workspace: 'personal' },
@@ -2678,7 +2786,7 @@ describe('ChatLayout home arrow navigation', () => {
           PinnedFilePanel: EmptyStub,
           PaneHeader: EmptyStub,
           // Bare /memory is not this test's route. The real map replaces it
-          // with /memory/<section> (To decide on a first visit), and that
+          // with /memory/<section> (the map on a first visit), and that
           // replace races the assertion that the chord landed on /memory.
           MemoryMapView: EmptyStub,
         },
@@ -2696,15 +2804,12 @@ describe('ChatLayout home arrow navigation', () => {
     wrapper.unmount()
   })
 
-  // The global "+ personal chat / + work chat" pair used to stay on screen at
-  // narrow widths, where it duplicated each lane's own "+ new" and spent a
-  // saturated fill on a non-blocking action.
-  it('drops the global new-chat buttons once any chat exists', async () => {
+  // The global "+ personal chat / + work chat" pair is gone: the composer is
+  // Home's one way to start work, and each lane has its own "+ new".
+  it('has no global new-chat buttons', async () => {
     const wrapper = await mountHome()
     expect(wrapper.find('.empty-actions').exists()).toBe(false)
-    // The composer is home's one way to start work; the selected lane no
-    // longer repeats it with its own "+ new".
-    expect(wrapper.find('.home-intake-new').exists()).toBe(true)
+    expect(wrapper.find('.home-intake .send-btn').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -3121,6 +3226,29 @@ describe('ChatLayout PWA Option/Alt chords', () => {
 
     textarea.remove()
     wrapper.unmount()
+  })
+
+  it('opens the widget project picker and creates a chat only after a project is picked', async () => {
+    setDesktopClientForStory(true)
+    const wrapper = await mountWebLayout()
+    try {
+      const store = useProjectStore()
+      store.workspaces = [{ name: 'work' }] as typeof store.workspaces
+      const create = vi.spyOn(store, 'newChatInProject').mockResolvedValue(undefined)
+      const request = new CustomEvent('ciaobot-widget-new-chat', {
+        cancelable: true, detail: { workspace: 'work' },
+      })
+      window.dispatchEvent(request)
+      expect(request.defaultPrevented).toBe(true)
+      expect(pendingNewChat.value?.options.workspace).toBe('work')
+      expect(create).not.toHaveBeenCalled()
+      pendingNewChat.value?.resolve('project-1')
+      await flushPromises()
+      expect(create).toHaveBeenCalledExactlyOnceWith('project-1')
+    } finally {
+      wrapper.unmount()
+      setDesktopClientForStory(false)
+    }
   })
 
   // The physical key decides when `code` is present: Option on the M key is
@@ -3601,9 +3729,18 @@ describe('ChatLayout chat route without a catalog entry', () => {
         },
       })
       await flushPromises()
-      await vi.waitFor(() => {
-        expect(wrapper.find('.terminal-pane').exists()).toBe(true)
-      })
+      try {
+        // The terminal pane is a lazy chunk; a cold CI runner can take
+        // over vitest's 1 s default to load it.
+        await vi.waitFor(() => {
+          expect(wrapper.find('.terminal-pane').exists()).toBe(true)
+        }, { timeout: 10_000 })
+      } catch (error) {
+        // Never leave a mounted layout (and its window key listeners) behind
+        // for the next test.
+        wrapper.unmount()
+        throw error
+      }
       await flushPromises()
       return wrapper
     }
@@ -3738,8 +3875,8 @@ describe('ChatLayout chat route without a catalog entry', () => {
     const panelCalls: string[] = []
     const SplitChatPanelStub = defineComponent({
       name: 'ChatPanel',
-      props: { chatId: String, beside: Boolean, inactive: Boolean, split: Boolean, filePinned: Boolean },
-      emits: ['close', 'pull', 'pull-end'],
+      props: { chatId: String, beside: Boolean, inactive: Boolean, filePinned: Boolean },
+      emits: ['close', 'pull', 'pull-end', 'select-chat'],
       setup(props, { emit, expose }) {
         expose({
           toggleModelPicker: () => panelCalls.push(`model:${props.chatId}`),
@@ -3764,14 +3901,19 @@ describe('ChatLayout chat route without a catalog entry', () => {
     })
     const SidebarStub = defineComponent({
       name: 'ProjectSidebar',
-      props: { canOpenBeside: Boolean },
-      emits: ['open-beside'],
+      props: { canOpenBeside: Boolean, focusedBesideChatId: String },
+      emits: ['open-beside', 'select-beside'],
       setup(props, { emit }) {
-        return () => h('button', {
-          'data-testid': 'open-beside',
-          'data-can': String(props.canOpenBeside),
-          onClick: () => emit('open-beside', 'chat-2'),
-        })
+        return () => h('div', [
+          h('button', {
+            'data-testid': 'open-beside',
+            'data-can': String(props.canOpenBeside),
+            'data-focused-beside': props.focusedBesideChatId,
+            onClick: () => emit('open-beside', 'chat-2'),
+          }),
+          h('button', { 'data-testid': 'select-beside-3', onClick: () => emit('select-beside', 'chat-3') }),
+          h('button', { 'data-testid': 'select-beside-1', onClick: () => emit('select-beside', 'chat-1') }),
+        ])
       },
     })
 
@@ -3819,6 +3961,7 @@ describe('ChatLayout chat route without a catalog entry', () => {
       store.chats = [
         { chat_id: 'chat-1', project_id: 'project-1', title: 'Chat one' },
         { chat_id: 'chat-2', project_id: 'project-1', title: 'Chat two', last_activity_at: '2026-11-01T10:00:00Z' },
+        { chat_id: 'chat-3', project_id: 'project-1', title: 'Chat three' },
       ] as unknown as typeof store.chats
       store.activeChatId = 'chat-1'
       store.bootstrapped = true
@@ -3882,18 +4025,29 @@ describe('ChatLayout chat route without a catalog entry', () => {
       wrapper.unmount()
     })
 
-    // With a second chat beside, the main pane's rail is replaced by a plain
-    // header, so Option+Right must not step the main chat behind the user's back.
-    it('leaves Option+Right alone while a second chat is beside the open one', async () => {
+    // Each pane has its own rail: Option+Right steps the pane with the keyboard.
+    it('steps the focused pane with Option+Right while a second chat is beside the open one', async () => {
       const wrapper = await mountSplit(1200, { beside: 'chat-2' })
       try {
-        const event = new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', altKey: true, cancelable: true })
-        window.dispatchEvent(event)
-        expect(panelCalls.filter(call => call.startsWith('step:'))).toEqual([])
-        expect(event.defaultPrevented).toBe(false)
+        const right = () => new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', altKey: true, cancelable: true })
+        window.dispatchEvent(right())
+        await wrapper.get('.chat-split-side--chat').trigger('pointerdown')
+        window.dispatchEvent(right())
+        expect(panelCalls.filter(call => call.startsWith('step:'))).toEqual(['step:chat-1:1', 'step:chat-2:1'])
       } finally {
         wrapper.unmount()
       }
+    })
+
+    it("the second pane's own rail changes only that pane", async () => {
+      const wrapper = await mountSplit(1200, { beside: 'chat-2' })
+      const switchChat = vi.spyOn(useProjectStore(), 'switchChat').mockResolvedValue(undefined as never)
+      wrapper.findAllComponents({ name: 'ChatPanel' }).find(p => p.props('beside'))!.vm.$emit('select-chat', 'chat-3')
+      await flushPromises()
+      expect(wrapper.find('.chat-split-side--chat [data-chat-id="chat-3"]').exists()).toBe(true)
+      expect(wrapper.find('.chat-body [data-chat-id="chat-1"]').exists()).toBe(true)
+      expect(switchChat).not.toHaveBeenCalled()
+      wrapper.unmount()
     })
 
     it('shows no second chat on a pane narrower than 940px, and brings it back when there is room', async () => {
@@ -3927,6 +4081,35 @@ describe('ChatLayout chat route without a catalog entry', () => {
       expect(wrapper.get('.chat-split-side--chat [data-chat-id="chat-2"]').attributes('data-inactive')).toBe('false')
       expect(wrapper.get('.chat-body [data-chat-id="chat-1"]').attributes('data-inactive')).toBe('true')
       expect(wrapper.find('.chat-split-side--focused').exists()).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('a sidebar chat goes to the focused pane of the split', async () => {
+      const wrapper = await mountSplit(1200, { beside: 'chat-2' })
+      const store = useProjectStore()
+      const switchChat = vi.spyOn(store, 'switchChat').mockResolvedValue(undefined as never)
+      const sidebar = () => wrapper.get('[data-testid="open-beside"]')
+      // The main pane has the focus: the sidebar keeps its usual behaviour.
+      expect(sidebar().attributes('data-focused-beside')).toBe('')
+
+      await wrapper.get('.chat-split-side--chat').trigger('pointerdown')
+      expect(sidebar().attributes('data-focused-beside')).toBe('chat-2')
+
+      await wrapper.get('[data-testid="select-beside-3"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.chat-split-side--chat [data-chat-id="chat-3"]').exists()).toBe(true)
+      expect(wrapper.find('.chat-body [data-chat-id="chat-1"]').exists()).toBe(true)
+      expect(storedBeside()).toEqual({ personal: 'chat-3' })
+      expect(sidebar().attributes('data-focused-beside')).toBe('chat-3')
+      expect(switchChat).not.toHaveBeenCalled()
+
+      // The main pane's own chat is not duplicated: it takes the focus back.
+      panelCalls.length = 0
+      await wrapper.get('[data-testid="select-beside-1"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.chat-split-side--chat [data-chat-id="chat-3"]').exists()).toBe(true)
+      expect(sidebar().attributes('data-focused-beside')).toBe('')
+      expect(panelCalls).toEqual(['focus:chat-1'])
       wrapper.unmount()
     })
 
@@ -4230,11 +4413,7 @@ describe('ChatLayout chat route without a catalog entry', () => {
       vi.spyOn(useTaskStore(), 'fetchSchedules').mockResolvedValue()
       const housekeeping = useHousekeepingStore()
       housekeeping.actionsHealth = { status: 'ready', lastSuccessAt: '2026-08-12T10:00:00.000Z', error: '' }
-      housekeeping.updateTasksWorkspace = 'personal'
-      housekeeping.updateTasksHealth = { status: 'ready', lastSuccessAt: '2026-08-12T10:00:00.000Z', error: '' }
       useTaskStore().schedulesLoaded = true
-      useProposalsStore().loaded = true
-      useVaultReviewStore().loadedWorkspace = 'personal'
       vi.spyOn(store, 'fetchAll').mockImplementation(async () => {
         store.projects = [{
           project_id: 'project-1', name: 'General', workspace: 'personal',

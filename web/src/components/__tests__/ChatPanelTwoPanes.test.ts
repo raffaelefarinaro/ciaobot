@@ -54,10 +54,11 @@ function chat(id: string): ChatInfo {
 
 const mounted: VueWrapper[] = []
 
-function mountTwoPanes() {
+function mountTwoPanes(onStore?: (store: ReturnType<typeof useProjectStore>) => void) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const store = useProjectStore()
+  onStore?.(store)
   store.projects = [project]
   store.chats = [chat('chat-1'), chat('chat-2')]
   store.activeChatId = 'chat-1'
@@ -69,7 +70,10 @@ function mountTwoPanes() {
     return Promise.resolve([]) as never
   })
   const stubs = {
-    PaneHeader: PaneHeaderStub, SubagentPanel: ChildStub, RouterLink: ChildStub,
+    ComposerSurface: false as const,
+    ComposerAttachmentChip: false as const,
+    ComposerImageChip: false as const,
+    PaneHeader: PaneHeaderStub, RouterLink: ChildStub,
     ChatCommentPopover: ChatCommentPopoverStub, CommentComposePopover: ChildStub,
   }
   const a = shallowMount(ChatPanel, {
@@ -97,6 +101,24 @@ describe('two ChatPanels on screen', () => {
     vi.restoreAllMocks()
   })
 
+  it('registers each mounted composer and unregisters it on unmount', () => {
+    const cleanups: Array<ReturnType<typeof vi.fn>> = []
+    const seen: string[] = []
+    const { a, b } = mountTwoPanes(store => {
+      vi.spyOn(store, 'registerMountedChat').mockImplementation(id => {
+        seen.push(id)
+        const cleanup = vi.fn()
+        cleanups.push(cleanup)
+        return cleanup
+      })
+    })
+    expect(seen).toEqual(['chat-1', 'chat-2'])
+    a.unmount()
+    b.unmount()
+    mounted.length = 0
+    expect(cleanups.every(cleanup => cleanup.mock.calls.length === 1)).toBe(true)
+  })
+
   it('each pane shows its own staged attachments', async () => {
     const { a, b, store } = mountTwoPanes()
     store.addPendingImageRefs('chat-2', ['b.png'])
@@ -114,6 +136,19 @@ describe('two ChatPanels on screen', () => {
     expect(b.findAll('.file-chip')).toHaveLength(1)
     expect(b.find('.file-chip').text()).toContain('brief.pdf')
     expect(a.findAll('.file-chip')).toHaveLength(0)
+  })
+
+  it('a staged file chip names the full file on hover and has a labelled remove control', async () => {
+    const { b, store } = mountTwoPanes()
+    const longName = `${'quarterly-planning-notes-'.repeat(4)}final.pdf`
+    store.addPendingFiles('chat-2', [{ ref: `drop_${'b'.repeat(32)}`, name: longName }])
+    await flushPromises()
+
+    const chip = b.get('.file-chip')
+    expect(chip.attributes('title')).toBe(longName)
+    expect(chip.get('button').attributes('aria-label')).toBe(`Remove ${longName}`)
+    await chip.get('button').trigger('click')
+    expect(b.findAll('.file-chip')).toHaveLength(0)
   })
 
   it('a sent message lists its files as chips, not tokens or paths', async () => {
@@ -139,9 +174,9 @@ describe('two ChatPanels on screen', () => {
     await flushPromises()
 
     const png = new File([new Uint8Array([1])], 'shot.png', { type: 'image/png' })
-    const input = a.find('.image-btn input').element as HTMLInputElement
+    const input = a.find('.composer-attach-input').element as HTMLInputElement
     Object.defineProperty(input, 'files', { value: [png], configurable: true })
-    await a.find('.image-btn input').trigger('change')
+    await a.find('.composer-attach-input').trigger('change')
     await a.find('textarea.chat-input').setValue('hi')
 
     expect(upload).toHaveBeenCalled()
@@ -238,7 +273,7 @@ describe('the rails of two panes', () => {
     // two separate mounts would repeat its generated ids and prove nothing.
     const bothPanes = defineComponent({
       setup: () => () => h('div', [0, 1].flatMap(() => [
-        h(ChatRepoSection, { repo, location: null, chatId: 'chat-1', codeMode: false, archived: false }),
+        h(ChatRepoSection, { repo, location: null, chatId: 'chat-1', eligible: false }),
         h(TaskOriginNote, { chat: delegated as never }),
       ])),
     })

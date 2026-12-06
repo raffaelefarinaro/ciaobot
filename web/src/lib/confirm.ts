@@ -19,6 +19,7 @@ export interface ConfirmRequest {
   confirmLabel: string
   cancelLabel: string
   destructive: boolean
+  initialFocus: 'cancel' | 'confirm'
   /** Show the optional "Why?" field (#1730); `reason` is what the dialog collected. */
   withReason: boolean
   reason: string
@@ -32,6 +33,7 @@ export interface ConfirmOptions {
   confirmLabel?: string
   cancelLabel?: string
   destructive?: boolean
+  initialFocus?: 'cancel' | 'confirm'
 }
 
 function openConfirm(message: string, options: ConfirmOptions, withReason: boolean): { promise: Promise<boolean>, request: ConfirmRequest } {
@@ -47,6 +49,7 @@ function openConfirm(message: string, options: ConfirmOptions, withReason: boole
       confirmLabel: options.confirmLabel ?? 'Confirm',
       cancelLabel: options.cancelLabel ?? 'Cancel',
       destructive: options.destructive ?? false,
+      initialFocus: options.initialFocus ?? 'cancel',
       withReason,
       reason: '',
       resolve: (confirmed: boolean) => {

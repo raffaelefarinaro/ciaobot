@@ -117,11 +117,11 @@ def test_only_old_and_undated_entries_are_selected() -> None:
 def test_the_boundary_date_counts_and_one_day_short_does_not() -> None:
     """`>=` horizon, and the off-by-one that silently doubles a queue.
 
-    An entry aged exactly the threshold is due: a note is due every 90 days, and
-    on the 90th it is due. A detector that used `>` would keep a fact alive for
-    one extra night for no reason a reader could see.
+    An entry aged exactly the threshold is due: a note is due every 30 days, and
+    on the 30th it is due. A detector that used `>` would keep a fact alive for
+    one extra day for no reason a reader could see.
     """
-    horizon = 90
+    horizon = 30
     exact = f"- Landlord is Mr Silva [verified: {TODAY - datetime.timedelta(days=horizon)}]"
     short = f"- Landlord is Mr Silva [verified: {TODAY - datetime.timedelta(days=horizon - 1)}]"
     assert _cover(exact).stale == 1
@@ -379,7 +379,7 @@ def test_an_unstamped_bullet_in_a_fresh_note_is_current() -> None:
 
     Nearly every bullet in a vault written before `[verified:]` stamps existed
     has no stamp, so selecting them unconditionally made every note read as
-    "never checked" and filled a nightly plan with one-day-old entries in any
+    "never checked" and filled a care plan with one-day-old entries in any
     vault that had been re-stamped. The note *is* the claim at that width: a note
     re-stamped yesterday has been re-read, and its unstamped bullets are as
     current as the file is.
@@ -424,7 +424,7 @@ def test_an_unstamped_bullet_becomes_work_once_the_note_ages() -> None:
 
 
 def test_a_custom_category_horizon_reaches_the_entry_level(tmp_path: Path) -> None:
-    """A category's own `stale_after_days`, and the alias resolution with it.
+    """The alias resolution reaches the entry level, and so does the one horizon.
 
     The detector resolves the type through the same registry `note_verification`
     does, so `type: Person` and `type: hackathon-log` behave here exactly as they
@@ -434,7 +434,7 @@ def test_a_custom_category_horizon_reaches_the_entry_level(tmp_path: Path) -> No
 
     registry = EntityTypeRegistry(
         [
-            EntityType(id="person", label="Person", folder="People", stale_after_days=90),
+            EntityType(id="person", label="Person", folder="People"),
             EntityType(id="hackathon", label="Hackathon", folder="Hackathons"),
             EntityType(
                 id="hackathon-log",
@@ -442,18 +442,16 @@ def test_a_custom_category_horizon_reaches_the_entry_level(tmp_path: Path) -> No
                 folder="Hackathons",
                 aliases=["hackathon"],
             ),
-            EntityType(
-                id="project", label="Project", folder="Projects", stale_after_days=3650
-            ),
+            EntityType(id="project", label="Project", folder="Projects"),
             EntityType(id="journal", label="Journal", folder="Logs"),
         ]
     )
     _coverage, selected, _doc = _selected(
         "- Speaks Italian [verified: 2026-09-28]", note_type="Person", today=TODAY
     )
-    # The capitalised spelling resolves to `person`, so the horizon is 90 days and
-    # not the 180-day default a spelling nobody claims would age on.
-    assert _coverage.threshold_days == 90
+    # The capitalised spelling resolves to `person`, and every note has the same
+    # 30-day horizon, so the alias is not what decides it.
+    assert _coverage.threshold_days == 30
     assert selected == ()
     aged = ma.note_entry_coverage(
         _note("- Speaks Italian [verified: 2020-01-01]", note_type="Person"),
@@ -481,7 +479,8 @@ def test_a_custom_category_horizon_reaches_the_entry_level(tmp_path: Path) -> No
         )[1]
         == ()
     )
-    # A project's own 3650-day horizon applies to its entries.
+    # A project's entries age on the same 30-day horizon as any other note's, so a
+    # 2020 stamp on one is due.
     project = ma.note_entry_coverage(
         _note("- Ships in March [verified: 2020-01-01]", note_type="project"),
         note_type="project",
@@ -492,8 +491,8 @@ def test_a_custom_category_horizon_reaches_the_entry_level(tmp_path: Path) -> No
         today=TODAY,
         registry=registry,
     )
-    assert project[0].threshold_days == 3650
-    assert project[1] == ()
+    assert project[0].threshold_days == 30
+    assert [v.reason_code for v in project[1]] == [ma.STALE_ENTRY_AGED]
 
 
 # --- the batch form --------------------------------------------------------
@@ -613,59 +612,3 @@ def test_find_stale_entries_is_a_pure_seam_over_caller_supplied_texts() -> None:
 
 # --- the entry finding is the same claim everywhere ------------------------
 
-
-def test_a_curation_plan_offers_exactly_the_detector_s_findings(tmp_path: Path) -> None:
-    """Selection and detection agree, by construction rather than by care.
-
-    This is the acceptance criterion the whole refactor exists for: before it,
-    `curation_run._due_entries` aged entries its own way and nothing compared the
-    two. A test that walks the real worklist is what keeps them one function.
-    """
-    from ciao import curation_run as cr
-    from ciao.entity_types import EntityType, EntityTypeRegistry
-    from ciao.vault_index import scan_vault
-
-    people = tmp_path / "People"
-    people.mkdir(parents=True)
-    (people / "Alice.md").write_text(
-        _note(
-            textwrap.dedent(
-                """\
-                - Lives in Porto [verified: 2026-09-28]
-                - Landlord is Mr Silva
-                - 2024-03-14: signed the lease with Mr Silva
-                """
-            )
-        ),
-        encoding="utf-8",
-    )
-    (tmp_path / "Workspace").mkdir(exist_ok=True)
-    registry = EntityTypeRegistry(
-        [EntityType(id="person", label="Person", folder="People", stale_after_days=90)]
-    )
-    scanned, note = cr._stale_findings(
-        vault_root=tmp_path,
-        registry=registry,
-        path_prefix=None,
-        today=TODAY,
-    )
-    assert note == ""
-    items, _why = cr._stale_entry_items(
-        vault_root=tmp_path, workspace="work", scanned=scanned, today=TODAY
-    )
-    planned = {item.keys[0] for item in items}
-
-    entries = scan_vault(tmp_path, registry=registry)
-    detected = ma.find_stale_entries(
-        entries, vault_root=tmp_path, workspace="work", today=TODAY, registry=registry
-    )
-    expected = {
-        cr.item_key(cr.PASS_STALE_ENTRY, row["identity"])
-        for row in detected["stale_entries"]
-    }
-    assert planned == expected
-    assert len(planned) == 1  # the fresh bullet and the signed lease are not work
-    # And the reason says what kind of staleness it is, rather than a number
-    # about a date the fact never had.
-    assert "nobody has recorded a [verified:] check" in items[0].reason
-    assert "entry identity" in items[0].reason

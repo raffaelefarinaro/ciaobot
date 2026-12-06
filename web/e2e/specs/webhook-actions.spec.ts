@@ -1,21 +1,21 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { boot, isolate } from '../support/app'
+import { TOUCH_FLOOR, boot, isolate } from '../support/app'
 
 // Document overflow cannot detect controls clipped by the Automations pane.
 // Check all four corners against the viewport AND the browser's hit-test tree.
 async function expectReachable(control: Locator) {
   await expect(control).toBeVisible()
-  await expect.poll(() => control.evaluate((el) => {
+  await expect.poll(() => control.evaluate((el, floor) => {
     const rect = el.getBoundingClientRect()
     const points = [
       [rect.left + 8, rect.top + 8], [rect.right - 8, rect.top + 8],
       [rect.left + 8, rect.bottom - 8], [rect.right - 8, rect.bottom - 8],
     ]
-    return rect.width >= 44 && rect.height >= 44
+    return rect.width >= floor && rect.height >= floor
       && rect.left >= 0 && rect.right <= window.innerWidth
       && rect.top >= 0 && rect.bottom <= window.innerHeight
       && points.every(([x, y]) => el.contains(document.elementFromPoint(x!, y!)))
-  }), `fully visible and hittable: ${await control.getAttribute('aria-label') ?? await control.textContent()}`).toBe(true)
+  }, TOUCH_FLOOR), `fully visible and hittable: ${await control.getAttribute('aria-label') ?? await control.textContent()}`).toBe(true)
 }
 
 async function mockTrigger(page: Page) {
@@ -43,7 +43,7 @@ for (const scenario of ['desktop', 'phone', '200% page zoom reflow'] as const) {
       if (scenario === '200% page zoom reflow') {
         await page.setViewportSize({ width: 780, height: 1688 })
       }
-      await boot(page, '/schedules', '.wh-row')
+      await boot(page, '/automations/webhooks', '.wh-row')
       // Follow browser-zoom.spec.ts: 200% page zoom halves the CSS viewport.
       // Resize AFTER boot to exercise reflow, not just initial phone layout.
       if (scenario === '200% page zoom reflow') {

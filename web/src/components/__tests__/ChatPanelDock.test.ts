@@ -8,6 +8,7 @@ import { api } from '../../lib/api'
 import type { ChatInfo, ProjectInfo, Schedule } from '../../lib/types'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
+import ChatLoopChip from '../ChatLoopChip.vue'
 import ChatPanel from '../ChatPanel.vue'
 
 const PaneHeaderStub = defineComponent({
@@ -109,19 +110,22 @@ function makeIntervalSchedule(scheduleId: string): Schedule {
 async function mountPanel(
   setup: (store: ReturnType<typeof useProjectStore>) => void = () => {},
   schedules: Schedule[] = [],
+  options: { pinia?: ReturnType<typeof createPinia>; apiGet?: (path: string) => unknown } = {},
 ) {
-  const pinia = createPinia()
+  const pinia = options.pinia ?? createPinia()
   setActivePinia(pinia)
   const store = useProjectStore()
-  store.projects = [makeProject()]
-  store.chats = [makeChat('chat-1')]
-  store.activeChatId = 'chat-1'
-  store.messages = { 'chat-1': [] }
-  store.workspaces = [
-    { name: 'personal', color: 'emerald' },
-    { name: 'work', color: 'pink' },
-  ] as unknown as typeof store.workspaces
-  store.bootstrapped = true
+  if (!options.pinia) {
+    store.projects = [makeProject()]
+    store.chats = [makeChat('chat-1')]
+    store.activeChatId = 'chat-1'
+    store.messages = { 'chat-1': [] }
+    store.workspaces = [
+      { name: 'personal', color: 'emerald' },
+      { name: 'work', color: 'pink' },
+    ] as unknown as typeof store.workspaces
+    store.bootstrapped = true
+  }
   setup(store)
 
   const taskStore = useTaskStore()
@@ -129,6 +133,8 @@ async function mountPanel(
   vi.spyOn(taskStore, 'fetchSchedules').mockResolvedValue()
 
   vi.spyOn(api, 'get').mockImplementation((path: string) => {
+    const handled = options.apiGet?.(path)
+    if (handled !== undefined) return Promise.resolve(handled) as never
     if (path === '/api/models') return Promise.resolve(MODELS_RESPONSE) as never
     if (path === '/api/commands') return Promise.resolve({ commands: [] }) as never
     return Promise.resolve([]) as never
@@ -140,19 +146,19 @@ async function mountPanel(
     global: {
       plugins: [pinia],
       stubs: {
+        ComposerSurface: false,
         PaneHeader: PaneHeaderStub,
         ModelSelector: ChildStub,
-        SubagentPanel: ChildStub,
         ChatCommentPopover: ChatCommentPopoverStub,
         CommentComposePopover: ChildStub,
         RouterLink: RouterLinkStub,
-        // Real: the rail's shell rows are the unit under test here.
-        ShellRows: false,
+        // Real: the shared title row holds the close button.
+        ItemTitleRow: false,
       },
     },
   })
   await flushPromises()
-  return { wrapper, store }
+  return { wrapper, store, pinia }
 }
 
 function approval(id: string, tool: string) {
@@ -201,16 +207,23 @@ describe('ChatPanel automation origin', () => {
     expect(wrapper.find('.ctx-bar').exists()).toBe(false)
     const rail = wrapper.get('#chat-work-rail')
     expect(rail.element.firstElementChild?.classList.contains('chat-rail-head')).toBe(true)
-    expect(rail.element.children[1]?.classList.contains('chat-rail-origin')).toBe(true)
     const origin = rail.get('.chat-rail-origin')
-    expect(origin.text()).toBe('This chat comes from the automation schedule-1.')
-    expect(origin.getComponent(RouterLinkStub).props('to')).toBe('/schedules/schedule-1')
+    expect(rail.element.children[1]).toBe(origin.element)
+    expect(origin.get('.cd-heading').text()).toBe('Origin')
+    const row = origin.getComponent(RouterLinkStub)
+    expect(row.props('to')).toBe('/schedules/schedule-1')
+    expect(row.get('.cd-primary').text()).toBe('schedule-1')
+    expect(row.get('.cd-detail').text()).toBe('Automation')
     expect(origin.findAll('button')).toHaveLength(0)
+    expect(rail.findAll('.cd-heading').map(h => h.text())).toEqual(['Origin', 'Open', 'Files'])
     vi.unstubAllGlobals()
     wrapper.unmount()
   })
 
-  it('splits Running into Agents above Processes in Chat details', async () => {
+  // A chat's own loop reads as a loop in the origin row and gets its chip in
+  // the composer bar; the same schedule bound to the chat without an owner is
+  // still an automation.
+  it('names a chat loop as a loop in the origin row and wires its chip into the composer bar', async () => {
     const observers: Array<() => void> = []
     vi.stubGlobal('ResizeObserver', class {
       private cb: ResizeObserverCallback
@@ -221,30 +234,74 @@ describe('ChatPanel automation origin', () => {
       disconnect() {}
       unobserve() {}
     })
-    const { wrapper } = await mountPanel(store => {
-      store.runningSubagents = {
-        'chat-1': [{ agent_id: 'a1', description: 'Explore repo layout', subagent_type: 'Explore', status: 'running' }],
-      } as unknown as typeof store.runningSubagents
-      store.runningSubagents['chat-1'].push(
-        { agent_id: 'task:b1', description: 'npm run dev', subagent_type: 'shell', status: 'running', started_at: new Date(Date.now() - 125_000).toISOString(), stoppable: true },
-      )
+    const loop = {
+      ...makeIntervalSchedule('loop-1'),
+      owner_chat_id: 'chat-1',
+      expires_at: '2099-01-01T14:30:00Z',
+      max_runs: 10,
+      run_count: 2,
+    } as Schedule
+    const { wrapper } = await mountPanel(undefined, [loop, makeIntervalSchedule('schedule-1')])
+    observers.forEach(fire => fire())
+    await nextTick()
+
+    const rows = wrapper.findAll('.chat-rail-origin-row')
+    const details = rows.map(row => row.get('.cd-detail').text())
+    expect(details).toContain('Automation')
+    expect(details.some(text => text.startsWith('Loop · ends '))).toBe(true)
+    // The panel is shallow-mounted here, so the chip is checked as wired: its
+    // own chat, in the composer bar. Its loop display is tested in ChatLoopChip.test.ts.
+    const chip = wrapper.get('.composer-bar').findComponent(ChatLoopChip)
+    expect(chip.exists()).toBe(true)
+    expect(chip.props('chatId')).toBe('chat-1')
+    vi.unstubAllGlobals()
+    wrapper.unmount()
+  })
+
+  it('shows no Origin section for an ordinary chat', async () => {
+    const observers: Array<() => void> = []
+    vi.stubGlobal('ResizeObserver', class {
+      private cb: ResizeObserverCallback
+      constructor(cb: ResizeObserverCallback) { this.cb = cb }
+      observe() {
+        observers.push(() => this.cb([{ contentRect: { width: 1200 } } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver))
+      }
+      disconnect() {}
+      unobserve() {}
     })
+    const { wrapper } = await mountPanel(undefined, [])
     observers.forEach(fire => fire())
     await nextTick()
 
     const rail = wrapper.get('#chat-work-rail')
-    expect(rail.findAll('.chat-rail-running .chat-rail-subhead').map(t => t.text())).toEqual(['Agents', 'Processes'])
-    const agent = rail.findAllComponents(RouterLinkStub).find((l: { classes: () => string[] }) => l.classes().includes('chat-rail-agent'))!
-    expect(agent.props('to')).toBe('/chat/chat-1/subagent/a1')
-    expect(agent.text()).toContain('Explore repo layout')
-    expect(agent.text()).toContain('Explore')
-    expect(agent.findComponent({ name: 'ActivityGlyph' }).props('kind')).toBe('working')
-    const shells = rail.getComponent({ name: 'ShellRows' })
-    expect(shells.props('variant')).toBe('rail')
-    expect(shells.text()).toContain('npm run dev')
-    expect(shells.get('.shell-row-age').text()).toBe('2m')
-    expect(shells.find('a').exists()).toBe(false)
-    expect(agent.element.compareDocumentPosition(shells.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(rail.find('.chat-rail-origin').exists()).toBe(false)
+    expect(rail.get('.cd-heading').text()).toBe('Open')
+    vi.unstubAllGlobals()
+    wrapper.unmount()
+  })
+
+  it('stacks Open and Files in that order under one heading style', async () => {
+    const observers: Array<() => void> = []
+    vi.stubGlobal('ResizeObserver', class {
+      private cb: ResizeObserverCallback
+      constructor(cb: ResizeObserverCallback) { this.cb = cb }
+      observe() {
+        observers.push(() => this.cb([{ contentRect: { width: 1200 } } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver))
+      }
+      disconnect() {}
+      unobserve() {}
+    })
+    const { wrapper } = await mountPanel()
+    observers.forEach(fire => fire())
+    await nextTick()
+
+    const rail = wrapper.get('#chat-work-rail')
+    const headings = rail.findAll('.cd-heading').map(h => h.text())
+    expect(headings).not.toContain('Running')
+    expect(headings.indexOf('Open')).toBeGreaterThanOrEqual(0)
+    expect(headings.indexOf('Files')).toBeGreaterThan(headings.indexOf('Open'))
+    expect(rail.find('.chat-rail-open .chat-rail-terminal').exists()).toBe(true)
+    expect(rail.get('.chat-rail-open').element.compareDocumentPosition(rail.get('.chat-rail-agent-context').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     vi.unstubAllGlobals()
     wrapper.unmount()
   })
@@ -301,91 +358,6 @@ describe('ChatPanel action dock', () => {
       store.activeQuestions = { 'chat-1': liveQuestion() } as unknown as typeof store.activeQuestions
     })
     expect(wrapper.find('.question-card').exists()).toBe(true)
-    wrapper.unmount()
-  })
-
-  // The count used to render three times in this one view.
-  it('reports background agents in the composer bar, not the dock', async () => {
-    const { wrapper } = await mountPanel(store => {
-      store.backgroundAgents = { 'chat-1': 3 }
-    })
-    expect(wrapper.find('.bg-agents-bar').exists()).toBe(false)
-    expect(wrapper.find('.dock-strip').exists()).toBe(false)
-    expect(wrapper.find('.dock-agent-links').exists()).toBe(false)
-    expect(wrapper.getComponent({ name: 'ComposerActivity' }).props('agentCount')).toBe(3)
-    wrapper.unmount()
-  })
-
-  // A background shell is not the user's move, so it is not a dock pill and not
-  // a line above the composer: the composer bar's activity cluster draws it, and
-  // keeps drawing it while a turn streams.
-  const SHELL = {
-    agent_id: 'task:b1', description: 'npm run dev', subagent_type: 'shell', status: 'running',
-    started_at: new Date(Date.now() - 125_000).toISOString(), stoppable: true,
-  }
-
-  it('hands live shells to the composer bar, which no longer takes engine runs', async () => {
-    const { wrapper, store } = await mountPanel(s => {
-      s.runningSubagents = { 'chat-1': [SHELL] } as unknown as typeof s.runningSubagents
-    })
-    expect(wrapper.find('.dock-strip').exists()).toBe(false)
-    expect(wrapper.find('.run-status').exists()).toBe(false)
-    const bar = () => wrapper.getComponent({ name: 'ComposerActivity' })
-    expect(bar().props('agents')).toHaveLength(1)
-    expect(bar().props()).not.toHaveProperty('runs')
-    expect(bar().props()).not.toHaveProperty('finished')
-
-    store.projectStreaming = { 'chat-1': true }
-    await nextTick()
-    expect(bar().props('agents')).toHaveLength(1)
-    wrapper.unmount()
-  })
-
-  it('opens Chat details at its Running section from the composer bar on a narrow pane', async () => {
-    const { wrapper } = await mountPanel(s => {
-      s.runningSubagents = { 'chat-1': [SHELL] } as unknown as typeof s.runningSubagents
-    })
-    wrapper.getComponent({ name: 'ComposerActivity' }).vm.$emit('open-details')
-    await flushPromises()
-    const panel = wrapper.get('#chat-work-rail .chat-rail-running')
-    expect(panel.text()).toContain('Running')
-    expect(document.activeElement).toBe(panel.element)
-    expect(panel.text()).toContain('npm run dev')
-    expect(panel.findComponent({ name: 'ShellRows' }).exists()).toBe(true)
-    wrapper.unmount()
-  })
-
-  it('stops a native shell from its Chat details row through the background-tasks route', async () => {
-    const { wrapper, store } = await mountPanel(s => {
-      s.runningSubagents = { 'chat-1': [SHELL] } as unknown as typeof s.runningSubagents
-    })
-    const post = vi.spyOn(api, 'post').mockResolvedValue({} as never)
-    wrapper.getComponent({ name: 'ComposerActivity' }).vm.$emit('open-details')
-    await flushPromises()
-    const rail = wrapper.get('#chat-work-rail .chat-rail-running')
-    const button = rail.get('.shell-row-stop')
-    expect(button.attributes('aria-label')).toBe('Stop npm run dev')
-    await button.trigger('click')
-    await flushPromises()
-    expect(post).toHaveBeenCalledWith('/api/chats/chat-1/background-tasks/b1/stop', {})
-    expect(store.stoppingTasks['chat-1']).toEqual({ b1: true })
-    expect(button.text()).toBe('Stopping…')
-    wrapper.unmount()
-  })
-
-  it('passes the larger agent count to the composer bar', async () => {
-    const { wrapper, store } = await mountPanel(s => {
-      s.backgroundAgents = { 'chat-1': 1 }
-    })
-    // Seeded after mount: a pushed count makes the store refetch the poll,
-    // which the mocked API answers with nothing.
-    store.runningSubagents = {
-      'chat-1': [{ agent_id: 'a1', description: 'One' }, { agent_id: 'a2', description: 'Two' }],
-    } as unknown as typeof store.runningSubagents
-    await nextTick()
-    const bar = wrapper.getComponent({ name: 'ComposerActivity' })
-    expect(bar.props('agentCount')).toBe(2)
-    expect(bar.props('agents')).toHaveLength(2)
     wrapper.unmount()
   })
 
@@ -482,8 +454,114 @@ describe('ChatPanel model summary', () => {
     })
 
     const summary = wrapper.get('.model-picker-summary')
-    expect(summary.text()).toContain('anthropic/claude-sonnet-4-6')
+    // The readable name, never the raw id.
+    expect(summary.text()).toContain('Claude Sonnet-4-6')
     expect(summary.text()).not.toContain('think:auto')
+    wrapper.unmount()
+  })
+})
+
+describe('ChatPanel Chat details skills', () => {
+  beforeEach(() => {
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: new MemoryStorage() })
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  // The rail's Skills and MCP section was missing an opencode skill because its
+  // tool input names the skill `id`, not `name` (#2863). It must read the real
+  // transcript both ways: the persisted rows a reload hydrates, and the live
+  // timeline the socket fills.
+  function wideRail() {
+    const observers: Array<() => void> = []
+    vi.stubGlobal('ResizeObserver', class {
+      private cb: ResizeObserverCallback
+      constructor(cb: ResizeObserverCallback) { this.cb = cb }
+      observe() {
+        observers.push(() => this.cb([{ contentRect: { width: 1200 } } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver))
+      }
+      disconnect() {}
+      unobserve() {}
+    })
+    return observers
+  }
+
+  const HISTORY = [
+    { i: 0, role: 'user', content: 'Use the loop skill', sent_at: '2026-08-01T00:00:00Z', turn_index: 0 },
+    { i: 1, role: 'system', content: '⚙️ skill {"id": "loop-engineering"}\n🧩 Skill pr-review', tool_name: '_activity' },
+    { i: 2, role: 'assistant', content: 'Finished.', timestamp: '2026-08-01T00:00:10Z' },
+  ]
+  const ENVELOPE = { items: HISTORY, total: HISTORY.length, offset: 0, limit: 50, hasMore: false, nextOffset: null }
+
+  it('shows the opencode skill id from persisted activity in a fresh panel', async () => {
+    const apiGet = (path: string) => path === '/api/chats/chat-1/messages?limit=50' ? ENVELOPE : undefined
+    const observers = wideRail()
+    const { wrapper, store, pinia } = await mountPanel(undefined, [], { apiGet })
+    await store.loadMessages('chat-1')
+    wrapper.unmount()
+
+    const fresh = await mountPanel(undefined, [], { pinia, apiGet })
+    observers.forEach(fire => fire())
+    await nextTick()
+
+    const section = fresh.wrapper.get('#chat-work-rail .chat-rail-tools')
+    expect(section.get('.cd-heading').text()).toBe('Skills and MCP')
+    expect(section.get('.cd-count').text()).toBe('2')
+    const rows = section.findAll('.chat-rail-tool')
+    expect(rows.map(row => row.get('.cd-primary').text())).toEqual(['loop-engineering', 'pr-review'])
+    for (const row of rows) {
+      expect(row.get('.cd-detail').text()).toBe('Skill')
+      expect(row.find('.cd-value').exists()).toBe(false)
+    }
+    vi.unstubAllGlobals()
+    fresh.wrapper.unmount()
+  })
+
+  it('shows a live opencode skill once, before and after the turn settles', async () => {
+    const sockets: FakeChatSocket[] = []
+    class FakeChatSocket {
+      static OPEN = 1
+      static CLOSED = 3
+      readyState = FakeChatSocket.OPEN
+      onopen: (() => void) | null = null
+      onmessage: ((event: { data: string }) => void) | null = null
+      onclose: ((event: { code?: number }) => void) | null = null
+      onerror: (() => void) | null = null
+      constructor(public url: string) {
+        sockets.push(this)
+        queueMicrotask(() => this.onopen?.())
+      }
+      send = vi.fn()
+      close() { this.readyState = FakeChatSocket.CLOSED; this.onclose?.({}) }
+    }
+    vi.stubGlobal('WebSocket', FakeChatSocket)
+    const observers = wideRail()
+
+    const { wrapper, store } = await mountPanel()
+    observers.forEach(fire => fire())
+    await nextTick()
+    store.connectWs('chat-1')
+    const socket = sockets[0]
+    const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
+
+    send({ type: 'tool_use', tool_name: 'skill', tool_input: '{"id":"loop-engineering"}', tool_use_id: 'sk1' })
+    send({ type: 'tool_use', tool_name: 'Skill', tool_input: 'pr-review' })
+    await nextTick()
+
+    const skillRows = () => wrapper.get('#chat-work-rail .chat-rail-tools')
+    const loop = () => skillRows().findAll('.chat-rail-tool').find(row => row.text().includes('loop-engineering'))!
+    expect(loop().get('.cd-detail').text()).toBe('Skill')
+    expect(loop().find('.cd-value').exists()).toBe(false)
+    expect(skillRows().findAll('.chat-rail-tool')).toHaveLength(2)
+
+    send({ type: 'tool_result', tool_name: 'skill', tool_use_id: 'sk1' })
+    send({ type: 'result', text: 'Finished.', is_error: false, effective_model: 'opus', usage: {}, session_id: 's1' })
+    await flushPromises()
+
+    expect(skillRows().findAll('.chat-rail-tool')).toHaveLength(2)
+    expect(loop().get('.cd-detail').text()).toBe('Skill')
+    expect(loop().find('.cd-value').exists()).toBe(false)
+    store.disconnectWs('chat-1')
+    vi.unstubAllGlobals()
     wrapper.unmount()
   })
 })

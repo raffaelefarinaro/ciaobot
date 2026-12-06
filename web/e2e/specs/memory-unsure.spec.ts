@@ -1,0 +1,335 @@
+import { expect, test, type Page, type Route } from '@playwright/test'
+import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
+import { UNSURE_FIXTURE_ITEMS } from '../../src/stories/unsureFixture'
+import type { UnsureItem } from '../../src/lib/unsureList'
+
+/**
+ * Memory → Unsure as a review queue over Workspace/Unsure.md, acted on through
+ * /api/memory/unsure. The route is answered here, statefully, from the
+ * thirteen-line synthetic list the stories use, so what a real layout does
+ * (the two panes, the keys, the phone's swipe, the sidebar count moving, touch
+ * targets, no sideways scroll) is checked against the same data.
+ */
+type State = { items: UnsureItem[]; conflictNext?: boolean; posts: Array<Record<string, string>> }
+
+async function markGeneralProject(page: Page): Promise<void> {
+  const projects = await (await page.request.get('/api/projects')).json()
+  const marked = projects.map((p: { name: string }) => (p.name === 'General' ? { ...p, is_auto: true } : p))
+  expect((await page.request.post('/__fixture__/projects', { data: { projects: marked } })).ok()).toBe(true)
+}
+
+function payload(state: State) {
+  const ticked = state.items.filter(i => i.checked).length
+  return {
+    workspace: 'alpha', path: 'memory-vault/alpha/Workspace/Unsure.md', found: state.items.length > 0,
+    items: state.items, counts: { waiting: state.items.length - ticked, ticked },
+  }
+}
+
+async function answerList(page: Page, items: UnsureItem[] = UNSURE_FIXTURE_ITEMS): Promise<State> {
+  const state: State = { items: items.map(i => ({ ...i })), posts: [] }
+  await page.route(/\/api\/memory\/unsure(\?.*)?$/, async (route: Route) => {
+    const request = route.request()
+    if (request.method() === 'GET') {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload(state)) })
+      return
+    }
+    const body = request.postDataJSON() as Record<string, string>
+    state.posts.push(body)
+    if (body.op === 'restore') {
+      const removed = items.find(i => i.raw === body.line)!
+      const at = state.items.findIndex(i => i.id === body.before)
+      state.items.splice(at < 0 ? state.items.length : at, 0, { ...removed })
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload(state)) })
+      return
+    }
+    const index = state.items.findIndex(i => i.id === body.id)
+    if (state.conflictNext || index < 0) {
+      state.conflictNext = false
+      await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'the list changed; reload it', code: 'line_changed' }) })
+      return
+    }
+    const current = state.items[index]
+    if (body.op === 'remove') state.items.splice(index, 1)
+    else {
+      const checked = body.op === 'tick'
+      state.items[index] = {
+        ...current, checked, id: `${body.op[0]}${current.id.slice(1)}`,
+        raw: current.raw.replace(/^- \[[ x]\]/, checked ? '- [x]' : '- [ ]'),
+      }
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload(state)) })
+  })
+  return state
+}
+
+const [FIRST, SECOND, THIRD] = UNSURE_FIXTURE_ITEMS
+const detailTitle = (page: Page) => page.locator('#mu-detail-title')
+
+test.describe('Memory › Unsure', () => {
+  test.beforeEach(async ({ page }, testInfo) => {
+    await isolate(page, `memory-unsure-${testInfo.workerIndex}`)
+  })
+
+  test('shows the queue beside the open item, with what approving saves and where', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 960 })
+    await answerList(page)
+    await boot(page, '/memory/unsure', '[data-unsure-row]')
+
+    await expect(page.locator('.page-tag')).toContainText('Queue')
+    await expect(page.locator('[data-unsure-row]')).toHaveCount(13)
+    await expect(page.locator('[data-unsure-count]')).toHaveText('1 of 12')
+    await expect(detailTitle(page)).toHaveText(FIRST.title)
+    await expect(page.locator('.mud-effect-line')).toHaveText(FIRST.proposal)
+    await expect(page.locator('.mud-effect-where')).toContainText(`Saved to ${FIRST.destination}`)
+    await expect(page.getByRole('link', { name: 'Open the chat chat-7e11530b' })).toHaveAttribute('href', '/chat/chat-7e11530b')
+    // Two panes side by side, the rail's two windows beside them.
+    const list = await page.locator('.rq-list-pane').boundingBox()
+    const detail = await page.locator('.rq-detail').boundingBox()
+    expect(detail!.x).toBeGreaterThan(list!.x + list!.width - 2)
+    await expect(page.locator('.mm-review-rail .docked-window')).toHaveCount(2)
+    await expect(page.locator('a[href="/memory/queue"] .memory-nav-count')).toHaveText('12')
+    await page.screenshot({ path: 'test-results/memory-unsure-desktop.png', fullPage: true })
+  })
+
+  test('long synthetic Unsure list and detail scroll independently', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 960 })
+    const items = Array.from({ length: 30 }, (_, n) => ({
+      ...FIRST, id: `synthetic-${n}`, title: `Synthetic question ${n}`,
+      reason: 'Synthetic explanation. '.repeat(250), checked: false,
+    }))
+    await answerList(page, items)
+    await boot(page, '/memory/queue?section=unsure', '[data-unsure-row]')
+    const list = page.locator('.mu .rq-list')
+    const detail = page.locator('.mu .rq-detail')
+    expect(await list.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
+    expect(await detail.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
+    await list.hover()
+    await page.mouse.wheel(0, 300)
+    await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+    expect(await detail.evaluate(el => el.scrollTop)).toBe(0)
+    await detail.focus()
+    await page.keyboard.press('PageDown')
+    await expect.poll(() => detail.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+  })
+
+  test('stacked rail keeps the review window within the visible pane', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await answerList(page)
+    await boot(page, '/memory/queue?section=unsure', '[data-unsure-row]')
+    const wrap = page.locator('.mm-review-wrap')
+    const queue = page.locator('.mu .rq-queue')
+    const bounds = await wrap.boundingBox()
+    const review = await queue.boundingBox()
+    expect(review!.y + review!.height).toBeLessThanOrEqual(bounds!.y + bounds!.height)
+    expect(await page.locator('.mu .rq-list').evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
+    await expect(page.locator('.mu .rq-detail-actions')).toBeInViewport()
+    await wrap.evaluate(el => { el.scrollTop = el.scrollHeight })
+    await expect(page.locator('.mm-review-rail')).toBeInViewport()
+  })
+
+  test('wide Unsure panes contain wheel overscroll; stacked Unsure permits page scrolling', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 960 })
+    const items = Array.from({ length: 30 }, (_, n) => ({
+      ...FIRST, id: `boundary-${n}`, title: `Boundary question ${n}`,
+      reason: 'Synthetic explanation. '.repeat(250), checked: false,
+    }))
+    await answerList(page, items)
+    await boot(page, '/memory/queue?section=unsure', '[data-unsure-row]')
+    const wrap = page.locator('.mm-review-wrap')
+    await wrap.evaluate(el => {
+      el.style.position = 'relative'
+      const spacer = document.createElement('div')
+      Object.assign(spacer.style, { position: 'absolute', top: '2000px', height: '1px', width: '1px' })
+      el.appendChild(spacer)
+    })
+    for (const selector of ['.mu .rq-list', '.mu .rq-detail']) {
+      const pane = page.locator(selector)
+      for (const direction of [-1, 1]) {
+        await pane.hover()
+        await wrap.evaluate(el => { el.scrollTop = 100 })
+        await pane.evaluate((el, dir) => { el.scrollTop = dir < 0 ? 0 : el.scrollHeight }, direction)
+        await page.mouse.wheel(0, direction * 300)
+        await page.waitForTimeout(150)
+        expect(await wrap.evaluate(el => el.scrollTop), `${selector} direction ${direction}`).toBe(100)
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await expect.poll(() => page.locator('.mu .rq-list').evaluate(el => getComputedStyle(el).overscrollBehaviorY)).toBe('auto')
+    expect(await page.locator('.mu .rq-detail').evaluate(el => getComputedStyle(el).overscrollBehaviorY)).toBe('auto')
+    const list = page.locator('.mu .rq-list')
+    await list.hover()
+    await list.evaluate(el => { el.scrollTop = el.scrollHeight })
+    const before = await wrap.evaluate(el => el.scrollTop)
+    await page.mouse.wheel(0, 300)
+    await expect.poll(() => wrap.evaluate(el => el.scrollTop)).toBeGreaterThan(before)
+  })
+
+  test('A approves and moves on, D dismisses, Undo puts it back, and the arrows move', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 })
+    const state = await answerList(page)
+    await boot(page, '/memory/unsure', '[data-unsure-row]')
+
+    await page.keyboard.press('a')
+    await expect(detailTitle(page)).toHaveText(SECOND.title)
+    expect(state.posts[0]).toEqual({ workspace: 'alpha', op: 'tick', id: FIRST.id })
+    await expect(page.locator('a[href="/memory/queue"] .memory-nav-count')).toHaveText('11')
+    await expect(page.locator('[data-unsure-live]')).toContainText(`Approved “${FIRST.title}”.`)
+
+    await page.keyboard.press('d')
+    await expect(detailTitle(page)).toHaveText(THIRD.title)
+    expect(state.posts[1]).toEqual({ workspace: 'alpha', op: 'remove', id: SECOND.id })
+    await page.getByRole('button', { name: 'Undo' }).click()
+    await expect(detailTitle(page)).toHaveText(SECOND.title)
+    expect(state.posts[2]).toEqual({ workspace: 'alpha', op: 'restore', line: SECOND.raw, before: THIRD.id, after: FIRST.id.replace(/^./, 't'), section: 'Unsure' })
+
+    // Arrows move; focus on a row moves with them.
+    await page.locator('[data-unsure-row][aria-selected="true"]').focus()
+    await page.keyboard.press('ArrowDown')
+    await expect(detailTitle(page)).toHaveText(THIRD.title)
+    await expect(page.locator('[data-unsure-row][aria-selected="true"]')).toBeFocused()
+    await page.keyboard.press('s')
+    await expect(detailTitle(page)).toHaveText(UNSURE_FIXTURE_ITEMS[3].title)
+    expect(state.posts).toHaveLength(3)
+  })
+
+  test('a stale page is told and reads the list again', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 })
+    const state = await answerList(page)
+    await boot(page, '/memory/unsure', '[data-unsure-row]')
+    state.conflictNext = true
+    await page.getByRole('button', { name: `Dismiss: ${FIRST.title}` }).click()
+    await expect(page.locator('[data-unsure-notice]')).toContainText('The list changed since this page read it')
+    await expect(page.locator('[data-unsure-row]')).toHaveCount(13)
+  })
+
+  test('Discuss on a repository item opens a new chat in the General project', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await answerList(page)
+    await markGeneralProject(page)
+    await boot(page, '/memory/unsure', '[data-unsure-row]')
+
+    const repo = UNSURE_FIXTURE_ITEMS.find(i => i.kind === 'repo')!
+    await page.locator('[data-unsure-row]', { hasText: repo.title }).click()
+    await expect(page.getByText('Needs an answer')).toBeVisible()
+    const created = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/api/projects/alpha-general/chats'))
+    await page.getByRole('button', { name: `Discuss: ${repo.title}`, exact: true }).click()
+    const body = (await created).postDataJSON() as { title: string }
+    expect(body.title).toMatch(/^Settle: /)
+  })
+
+  test('says so when nothing is waiting', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await answerList(page, [])
+    await boot(page, '/memory/unsure', '.rq-state')
+
+    await expect(page.locator('.mu')).toContainText('Nothing is waiting. Care adds a line here only when it is not sure enough to write something down.')
+    await expect(page.locator('a[href="/memory/queue"] .memory-nav-count')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Open Unsure.md' })).toBeDisabled()
+  })
+})
+
+test.describe('Memory › Unsure on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+
+  test.beforeEach(async ({ page }, testInfo) => {
+    await isolate(page, `memory-unsure-phone-${testInfo.workerIndex}`)
+  })
+
+  test('one card at a time, no sideways scroll, every control 44px', async ({ page }) => {
+    await answerList(page)
+    await boot(page, '/memory/unsure', '[data-review-card]')
+
+    await expect(page.locator('[data-unsure-count]')).toHaveText('1 of 12')
+    await expect(page.locator('[data-review-card]')).toContainText(FIRST.title)
+    const { overflow, culprits } = await horizontalOverflow(page)
+    expect(overflow, `scrolls ${overflow}px sideways; widest: ${JSON.stringify(culprits)}`).toBeLessThanOrEqual(0)
+    for (const name of [`Approve: ${FIRST.title}`, `Dismiss: ${FIRST.title}`, `Skip: ${FIRST.title}`, 'Open Unsure.md']) {
+      const box = await page.getByRole('button', { name }).boundingBox()
+      expect(box, name).not.toBeNull()
+      expect(box!.height, name).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+      expect(box!.width, name).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    }
+    await page.screenshot({ path: 'test-results/memory-unsure-phone.png' })
+  })
+
+  test('checked history starts collapsed and opens to undo an individual approval', async ({ page }) => {
+    const state = await answerList(page, [FIRST, { ...SECOND, checked: true }])
+    await boot(page, '/memory/unsure', '[data-review-card]')
+    const summary = page.locator('summary').filter({ hasText: 'Previously checked' })
+    const undo = page.getByRole('button', { name: `Undo approval: ${SECOND.title}`, includeHidden: true })
+    await expect(summary).toContainText('1')
+    await expect(undo).toBeHidden()
+    await summary.click()
+    await expect(undo).toBeVisible()
+    await undo.click()
+    await expect(summary).toHaveCount(0)
+    expect(state.posts.at(-1)).toMatchObject({ op: 'untick', id: SECOND.id })
+  })
+
+  test('a discussion-only conflict has a touch-sized Discuss action', async ({ page }) => {
+    const title = 'Which release rule applies?'
+    await markGeneralProject(page)
+    const state = await answerList(page, [{
+      ...FIRST, title, text: title, raw: `- Discuss: ${title}`, malformed: true,
+      checked: false, kind: '', qualifier: '', reason: '', source: '', proposal: '', destination: '',
+    }])
+    await boot(page, '/memory/unsure', '[data-review-card]')
+    await expect(page.getByText('Needs an answer')).toBeVisible()
+    await expect(page.getByRole('button', { name: /^Approve/ })).toHaveCount(0)
+    const discuss = page.getByRole('button', { name: `Discuss: ${title}` })
+    const box = await discuss.boundingBox()
+    expect(box?.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    expect(box?.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+    const created = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/api/projects/alpha-general/chats'))
+    await discuss.click()
+    await created
+    expect(state.posts).toEqual([])
+  })
+
+  test('swiping the card right approves and left dismisses; a short drag springs back', async ({ page }) => {
+    const state = await answerList(page)
+    await boot(page, '/memory/unsure', '[data-review-card]')
+    const card = page.locator('[data-review-card]')
+
+    async function swipe(dx: number, hold = false): Promise<void> {
+      // A fling sends the card 1.25 card-widths off to its side, and the next
+      // item's text lands before that 180ms exit/return transition ends. On a
+      // loaded runner the next press could then be measured while the card is
+      // still past the right edge (the CI trace aimed it at x=522 on a 390px
+      // viewport), so the press hit nothing and no drag ever started. Wait for
+      // the card to be back at rest before aiming at it.
+      await expect(card).toHaveCSS('transform', 'none')
+      const box = (await card.boundingBox())!
+      const x = box.x + box.width / 2
+      const y = box.y + 120
+      // A press outside the viewport reaches no element: fail where the gesture
+      // is aimed, not as a missing item on the next title.
+      expect(x).toBeGreaterThanOrEqual(0)
+      expect(x).toBeLessThanOrEqual(page.viewportSize()!.width)
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      for (let step = 1; step <= 8; step++) await page.mouse.move(x + (dx * step) / 8, y + step)
+      if (hold) return
+      await page.mouse.up()
+    }
+
+    await swipe(60)
+    await expect(card).toContainText(FIRST.title)
+    expect(state.posts).toHaveLength(0)
+
+    await swipe(180, true)
+    await expect(page.locator('.rvd-stamp--approve')).toHaveCSS('opacity', '1')
+    await page.screenshot({ path: 'test-results/memory-unsure-phone-drag.png' })
+    await page.mouse.up()
+    await expect(card).toContainText(SECOND.title)
+    expect(state.posts[0]).toEqual({ workspace: 'alpha', op: 'tick', id: FIRST.id })
+
+    await swipe(-180)
+    await expect(card).toContainText(THIRD.title)
+    expect(state.posts[1]).toEqual({ workspace: 'alpha', op: 'remove', id: SECOND.id })
+    await expect(page.locator('[data-unsure-count]')).toHaveText('1 of 10')
+  })
+})

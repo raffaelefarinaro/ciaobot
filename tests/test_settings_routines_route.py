@@ -56,11 +56,10 @@ def test_get_returns_effective_models_and_options(monkeypatch, tmp_path):
     assert data["workspace_context"] == {
         "workspace_root": str(config.workspace_root),
         "vault_root": str(config.vault_root),
-        # After the re-rooting `vault_root` is the emptied shared path — true but
-        # useless alone — so the vaults that actually hold notes come with it.
-        # One entry, unnamed, before the migration.
+        # `vault_root` is the install's own vault folder name — true but useless
+        # alone — so the vaults that actually hold notes come with it.
         "vault_roots": [
-            {"workspace": "", "path": str(config.vault_root)},
+            {"workspace": "personal", "path": str(config.agent_vault_root("personal"))},
         ],
     }
 
@@ -116,7 +115,7 @@ def test_patch_insights_enabled_is_ignored(tmp_path):
     [
         {"keyboard_send_mode": "enter"},
         {"theme": "dark"},
-        {"server_defaults": {"log_level": "debug"}, "dev_mode": True},
+        {"server_defaults": {"log_level": "debug"}, "log_level": "debug"},
     ],
 )
 def test_routines_patch_rejects_keyboard_and_appearance_fields(tmp_path, unrelated):
@@ -128,7 +127,6 @@ def test_routines_patch_rejects_keyboard_and_appearance_fields(tmp_path, unrelat
 
     assert response.status_code == 400
     assert asdict(store.settings) == before
-    assert config.dev_mode is False
 
 
 def test_legacy_ignored_key_does_not_allow_other_unrelated_keys(tmp_path):
@@ -167,19 +165,13 @@ def test_patch_applies_provider_default_models(tmp_path):
     }
 
 
-def test_resume_after_restart_is_read_and_patched(monkeypatch, tmp_path):
+def test_retired_restart_resume_setting_is_not_exposed_or_accepted(monkeypatch, tmp_path):
     monkeypatch.setattr("shutil.which", lambda cmd, path=None: None)
     client, _config = _make_client(tmp_path)
-    assert client.get("/api/settings/routines").json()["resume_after_restart"] is True
+    assert "resume_after_restart" not in client.get("/api/settings/routines").json()
 
     resp = client.patch(
         "/api/settings/routines", json={"resume_after_restart": False}
-    )
-    assert resp.status_code == 200
-    assert resp.json()["resume_after_restart"] is False
-
-    resp = client.patch(
-        "/api/settings/routines", json={"resume_after_restart": "off"}
     )
     assert resp.status_code == 400
 
@@ -236,31 +228,28 @@ def test_routines_no_longer_reports_the_on_device_model(tmp_path):
 
 
 def test_server_settings_patch_keeps_the_running_values(monkeypatch, tmp_path):
-    """The bind address and log level are saved now and used at the next start;
-    developer mode applies at once."""
+    """Retired logging keys cannot be set via the API."""
     monkeypatch.setattr("shutil.which", lambda cmd, path=None: None)
     client, config = _make_client(tmp_path)
 
     before = client.get("/api/settings/routines").json()
-    assert before["pwa_host"] == "" and before["log_level"] == ""
-    assert before["server_running"] == {"pwa_host": "0.0.0.0", "log_level": "info"}
-    assert before["server_defaults"]["log_levels"] == ["debug", "info", "warning", "error"]
+    assert "log_level" not in before
+    assert client.patch("/api/settings/routines", json={"log_level": "debug"}).status_code == 400
 
-    res = client.patch(
-        "/api/settings/routines",
-        json={"pwa_host": "127.0.0.1", "log_level": "debug", "dev_mode": True},
-    )
 
-    assert res.status_code == 200
-    data = res.json()
-    assert (data["pwa_host"], data["log_level"], data["dev_mode"]) == ("127.0.0.1", "debug", True)
-    assert data["server_running"] == {"pwa_host": "0.0.0.0", "log_level": "info"}
-    assert config.dev_mode is True
+def test_the_bind_address_is_not_a_setting(monkeypatch, tmp_path):
+    """The engine always listens on every interface: no field, no PATCH."""
+    monkeypatch.setattr("shutil.which", lambda cmd, path=None: None)
+    client, config = _make_client(tmp_path)
+    assert "pwa_host" not in client.get("/api/settings/routines").json()
+    res = client.patch("/api/settings/routines", json={"pwa_host": "127.0.0.1"})
+    assert res.status_code == 400
+    assert "pwa_host" in res.json()["error"]
     assert config.pwa_host == "0.0.0.0"
 
 
-def test_server_settings_patch_rejects_a_bad_host(monkeypatch, tmp_path):
-    monkeypatch.setattr("shutil.which", lambda cmd, path=None: None)
+def test_patch_verify_vault_answers_is_ignored(tmp_path):
     client, _config = _make_client(tmp_path)
-    res = client.patch("/api/settings/routines", json={"pwa_host": "two words"})
-    assert res.status_code == 400
+    resp = client.patch("/api/settings/routines", json={"verify_vault_answers": False})
+    assert resp.status_code == 200
+    assert "verify_vault_answers" not in resp.json()

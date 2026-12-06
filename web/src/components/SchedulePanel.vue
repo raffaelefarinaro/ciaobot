@@ -1,72 +1,106 @@
 <template>
-  <div class="schedule-panel">
+  <div ref="panelEl" class="schedule-panel" :class="{ 'schedule-panel--peek': peekTarget }" data-rail-host>
     <PaneHeader
-      v-if="!schedule && !showNew"
+      v-if="!schedule && !showNew && !peekTarget && !draftId"
       page-tag="Automations"
       @open-sidebar="emit('open-sidebar')"
     />
-    <PaneHeader v-else page-tag="Automations" @open-sidebar="emit('open-sidebar')">
+    <!-- Like an open chat: no page tag, so on a phone the close,
+         title and actions share one row, and Back and the bell fold into ⋯.
+         The New automation form has no ⋯ menu, so it keeps them in the header. -->
+    <PaneHeader v-else :phone-overflow="!!schedule" @open-sidebar="emit('open-sidebar')">
       <template #title>
         <div class="header-left">
-          <button class="btn-icon close-btn desktop-only" @click="closeSchedule" title="Close" aria-label="Close automation">&times;</button>
-          <span v-if="schedule" class="pane-title">{{ schedule.title || promptTitle(schedule.prompt) }}</span>
-          <span v-else-if="showNew" class="pane-title">New automation</span>
+          <!-- The same title row as an open chat: close, then the title rail of
+               the workspace's automations (swipe or arrow keys to move along it,
+               pull the title down to go back to the list), or the plain title
+               when there is nothing to move to. -->
+          <ItemTitleRow
+            :rail="titleRailOn"
+            :always-close="!!peekTarget"
+            :close-label="showNew ? 'Close new automation' : 'Close automation'"
+            :close-title="showNew ? 'Close' : 'Close automation'"
+            @close="closeSchedule"
+          >
+            <!-- Keyed by automation, so a slide or settle still pending from the
+                 last one can never switch away from an automation opened from
+                 the sidebar meanwhile. -->
+            <TitleRail
+              v-if="titleRailOn && schedule"
+              :key="schedule.schedule_id"
+              ref="titleRailRef"
+              :items="titleRail.items.value"
+              :current-id="schedule.schedule_id"
+              group-label="Automations in this workspace"
+              :busy="titleRail.switching.value"
+              @select="onRailSelect"
+              @lean="railLean = $event"
+              @pull="emit('pull', $event)"
+              @pull-end="(dy: number, v: number) => emit('pull-end', dy, v)"
+            />
+            <span v-else-if="schedule" class="pane-title">{{ scheduleTitle(schedule) }}</span>
+            <span v-else-if="draftId" class="pane-title">Automation draft</span>
+            <span v-else-if="showNew" class="pane-title">New automation</span>
+            <span v-else class="pane-title">Automation</span>
+          </ItemTitleRow>
         </div>
       </template>
       <template #actions>
         <template v-if="schedule">
           <!-- One primary (Run now), the pause toggle beside it, and the rare
                destructive action behind the menu instead of a red button in
-               the header. On narrow panes the toggle joins the menu too. -->
+               the header. On narrow panes the toggle joins the menu too; on a
+               phone Run now does as well, so the header is one line like a
+               chat's. -->
+          <!-- A chat loop is never paused and never run by hand: its one
+               action is Stop, which ends it (the loop's row is deleted). -->
           <button
-            class="btn-small btn-run"
+            v-if="isLoop"
+            type="button"
+            class="btn-small btn-danger"
+            :disabled="stoppingLoop"
+            @click="onStopLoop"
+          >Stop loop</button>
+          <template v-else>
+          <button
+            class="btn-small btn-run header-run fold-wide"
             :class="{ 'btn-running': showRunning }"
             :disabled="isStarting && !runningChatId"
             @click="onRunButtonClick"
           >{{ showRunning ? 'Running...' : 'Run now' }}</button>
-          <button class="btn-small desktop-only" @click="onToggleEnabled">
+          <button v-if="!narrowPane" class="btn-small desktop-only" :disabled="scheduleUpdating" @click="onToggleEnabled">
             {{ enabledToggleLabel(schedule) }}
           </button>
-          <DropdownMenuRoot :modal="false">
-            <DropdownMenuTrigger as-child>
+          <!-- The shared ⋯ menu. A system routine has nothing in it on a wide
+               pane (Run now and the toggle are inline, it cannot be deleted),
+               so its trigger shows only once the toggle folds into it. -->
+          <span v-if="narrowPane || schedule.scope !== 'system'" class="item-menu-slot">
+          <ItemHeaderMenu label="More automation actions">
+            <DropdownMenuItem as-child>
               <button
                 type="button"
-                class="btn-icon overflow-trigger"
-                :class="{ 'mobile-only-trigger': schedule.scope === 'system' }"
-                aria-label="More automation actions"
-              >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                  <circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" />
-                </svg>
+                class="menu-run-item fold-phone"
+                :disabled="isStarting && !runningChatId"
+                @click="onRunButtonClick"
+              >{{ showRunning ? 'Running...' : 'Run now' }}</button>
+            </DropdownMenuItem>
+            <DropdownMenuItem v-if="narrowPane" as-child>
+              <button type="button" class="menu-toggle-item" :disabled="scheduleUpdating" @click="onToggleEnabled">
+                {{ enabledToggleLabel(schedule) }}
               </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuPortal>
-              <DropdownMenuContent
-                as-child
-                align="end"
-                :side-offset="6"
-                :collision-padding="8"
-              >
-                <!-- as-child, so the panel is this template's own element and
-                     picks up the scoped styles even though it is portalled. -->
-                <div class="schedule-actions-menu">
-                <DropdownMenuItem as-child>
-                  <button type="button" class="menu-toggle-item" @click="onToggleEnabled">
-                    {{ enabledToggleLabel(schedule) }}
-                  </button>
-                </DropdownMenuItem>
-                <DropdownMenuItem v-if="schedule.scope !== 'system'" as-child>
-                  <button type="button" class="danger" @click="onDelete">Delete automation…</button>
-                </DropdownMenuItem>
-                </div>
-              </DropdownMenuContent>
-            </DropdownMenuPortal>
-          </DropdownMenuRoot>
+            </DropdownMenuItem>
+            <DropdownMenuItem v-if="schedule.scope !== 'system'" as-child>
+              <button type="button" class="danger" @click="onDelete">Delete automation…</button>
+            </DropdownMenuItem>
+          </ItemHeaderMenu>
+          </span>
+          </template>
         </template>
 
       </template>
     </PaneHeader>
 
+    <p v-if="deleteError" class="schedule-load-state schedule-load-state--error" role="alert">{{ deleteError }}</p>
     <div
       v-if="store.schedulesLoaded && store.scheduleLoadError"
       class="schedule-stale"
@@ -83,7 +117,47 @@
 
     <!-- New automation form: the same page grid as the detail view. The
          "what's possible" notes sit at the foot of the preview rail. -->
-    <div v-if="showNew" class="scroll-body">
+    <div v-if="draftId" class="scroll-body">
+      <div v-if="draftLoading" class="schedule-load-state" role="status">Loading draft…</div>
+      <div v-else-if="draftError" class="schedule-load-state" role="alert">{{ draftError }}</div>
+      <div v-else-if="draftHref" class="page-grid page-grid--single">
+        <div class="page-main">
+          <p>{{ promptProposalSaved ? 'Prompt saved.' : 'Automation created. This draft can no longer create another automation.' }}</p>
+          <a :href="draftHref" @click.prevent="openDraftReceipt">Open saved automation</a>
+        </div>
+      </div>
+      <div v-else-if="promptProposal" class="page-grid page-grid--single">
+        <form class="page-main prompt-display" @submit.prevent="savePromptProposal">
+          <h2 class="prompt-label">{{ promptProposal.title || 'Automation' }}</h2>
+          <p class="hint">Review the proposed prompt. Saving changes the prompt only and does not run the automation.</p>
+          <details>
+            <summary>Show current prompt</summary>
+            <p class="full-prompt">{{ promptProposal.current_prompt }}</p>
+          </details>
+          <div class="form-group">
+            <label :for="`${uid}-proposed-prompt`">Proposed prompt</label>
+            <textarea :id="`${uid}-proposed-prompt`" v-model="promptProposalText" rows="12"
+              maxlength="16384" :disabled="promptProposalSaving" />
+          </div>
+          <p v-if="promptProposalError" role="alert">{{ promptProposalError }}</p>
+          <div class="form-actions">
+            <button type="button" class="btn-small" :disabled="promptProposalSaving" @click="closeSchedule">Cancel</button>
+            <button type="submit" class="btn-primary" :disabled="!canSavePromptProposal">Save prompt</button>
+          </div>
+        </form>
+      </div>
+      <div v-else-if="draftSeed" class="page-grid schedule-grid">
+        <NewScheduleForm
+          :key="draftId"
+          ref="draftForm"
+          :draft="draftSeed"
+          :commit-draft="store.createScheduleDraft"
+          @created="onDraftCreated"
+          @cancel="closeAfterDraftCancel"
+        />
+      </div>
+    </div>
+    <div v-else-if="showNew" class="scroll-body">
       <div class="page-grid schedule-grid">
         <NewScheduleForm @created="onCreated" @cancel="closeSchedule">
           <template #rail>
@@ -119,6 +193,19 @@
       </div>
     </div>
 
+    <!-- Webhooks: the triggers page. A trigger needs no automation, so the
+         page does not wait on the automation list's first load. -->
+    <div v-else-if="!scheduleId && overviewPage === 'webhooks'" ref="overviewEl" class="scroll-body overview-body">
+      <div class="page-grid page-grid--single automations-switcher-row">
+        <AutomationsSwitcher current="webhooks" />
+      </div>
+      <div class="page-grid page-grid--single automations-page">
+        <div class="page-main">
+          <WebhookTriggers />
+        </div>
+      </div>
+    </div>
+
     <div
       v-else-if="store.scheduleLoadError && !store.schedulesLoaded"
       class="schedule-load-state schedule-load-state--error"
@@ -129,13 +216,33 @@
     </div>
 
     <div v-else-if="!store.schedulesLoaded" class="scroll-body">
-      <SkeletonLoader label="Loading automations" variant="cards" :count="3" />
+      <div v-if="!scheduleId" class="page-grid page-grid--single automations-switcher-row">
+        <AutomationsSwitcher :current="overviewPage" />
+      </div>
+      <AutomationsListSkeleton v-if="!scheduleId" :with-rail="overviewPage === 'schedules'" />
+      <div v-else class="page-grid page-grid--single">
+        <SkeletonLoader label="Loading automations" variant="cards" :count="3" />
+      </div>
     </div>
 
     <!-- Detail -->
     <div v-else-if="schedule" class="scroll-body">
-      <div class="page-grid schedule-grid">
-      <div class="page-main">
+      <div v-if="cardSaveError" class="schedule-load-state" role="alert">
+        <p>{{ cardSaveError }}</p>
+        <p v-if="editConflict">Current: {{ scheduleTitle(schedule) }} · {{ frequencyLabel(schedule) }} · {{ schedule.daily_time_utc }} {{ schedule.timezone_name }}</p>
+      </div>
+      <!-- Keyed by automation: a step from the rail mounts the page fresh,
+           so its arrival animation plays on every step, even two the same way. -->
+      <div
+        :key="schedule.schedule_id"
+        class="page-grid schedule-grid"
+        data-rail-lean
+        :class="railMotionClass(railLean, railArrival)"
+        :style="railLeanStyle(railLean)"
+        @animationend="onArrivalEnd"
+      >
+      <div class="page-main" data-rail-column>
+      <p v-if="stopError" class="context-help" role="alert">{{ stopError }}</p>
       <p v-if="!schedule.enabled" class="disabled-banner">
         {{ isIntervalSchedule(schedule) ? 'Stopped' : 'Paused' }} — it won't run
         on its own. "Run now" still works.
@@ -156,6 +263,18 @@
           </div>
 
           <dl v-if="editingCard !== 'schedule'" class="prop-rows">
+            <template v-if="isLoop">
+              <div class="prop-row">
+                <dt>Chat</dt>
+                <dd><router-link class="text-link" :to="`/chat/${schedule.owner_chat_id}`">{{ ownerChatTitle(schedule) }}</router-link></dd>
+              </div>
+              <div class="prop-row">
+                <dt>Runs left</dt><dd>{{ loopRunsLeft(schedule) }}</dd>
+              </div>
+              <div class="prop-row">
+                <dt>Ends</dt><dd>{{ loopEndsWhen(schedule, Date.now()) }}</dd>
+              </div>
+            </template>
             <div class="prop-row">
               <dt>Repeats</dt><dd>{{ frequencyLabel(schedule) }}</dd>
             </div>
@@ -173,7 +292,7 @@
                  5-minute grace, and this row names the failure rather than
                  leaving it to a badge. -->
             <div
-              v-if="isIntervalSchedule(schedule) || schedule.last_status === 'error' || schedule.last_status === 'skipped' || schedule.last_status === 'unfinished' || schedule.last_status === 'retrying'"
+              v-if="isIntervalSchedule(schedule) || schedule.last_status === 'error' || schedule.last_status === 'skipped' || schedule.last_status === 'retrying'"
               class="prop-row"
             >
               <dt>Status</dt><dd>{{ intervalStatusLabel(schedule) }}</dd>
@@ -204,9 +323,14 @@
                   <option value="daily">Daily</option>
                   <option value="weekly">Weekly</option>
                   <option value="monthly">Monthly</option>
+                  <option value="once">Once</option>
                   <option value="interval">Every N minutes</option>
                   <option value="manual">Manual (run on click only)</option>
                 </select>
+              </div>
+              <div v-if="editData.frequency === 'once'" class="form-group">
+                <label :for="`${uid}-date`">Date</label>
+                <input :id="`${uid}-date`" v-model="editData.run_at_date" type="date" />
               </div>
               <div v-if="editData.frequency === 'interval'" class="form-group">
                 <label :for="`${uid}-interval`">Every (minutes)</label>
@@ -299,12 +423,14 @@
               <template v-else>
                 <div class="form-group">
                   <label>Run this routine in</label>
-                  <select :value="schedule.workspace" @change="onSystemWorkspaceChange">
+                  <select :value="schedule.workspace" :disabled="systemWorkspacePending || scheduleUpdating || !!editingCard" @change="onSystemWorkspaceChange">
                     <option v-for="workspace in projectStore.workspaceOptions" :key="workspace.name" :value="workspace.name">
                       {{ workspaceDisplayName(workspace.name) }}
                     </option>
                   </select>
                 </div>
+                <p v-if="systemWorkspacePending" role="status" aria-live="polite">Moving routine…</p>
+                <p v-if="systemWorkspaceError" role="alert">{{ systemWorkspaceError }}</p>
                 <p class="hint">Uses that workspace's provider and default model unless you set an override in Engine.</p>
               </template>
             </div>
@@ -313,7 +439,7 @@
           <div v-else class="card-form">
             <div class="form-group">
               <label>Workspace</label>
-              <select v-model="editData.workspace" @change="onEditWorkspaceChange">
+              <select v-model="editData.workspace" :disabled="scheduleUpdating" @change="onEditWorkspaceChange">
                 <option v-for="workspace in projectStore.workspaceOptions" :key="workspace.name" :value="workspace.name">
                   {{ workspaceDisplayName(workspace.name) }}
                 </option>
@@ -321,7 +447,7 @@
             </div>
             <div class="form-group">
               <label>Deliver to</label>
-              <select v-model="editData.contextKey">
+              <select v-model="editData.contextKey" :disabled="scheduleUpdating">
                 <optgroup v-for="group in contextGroups" :key="group.label" :label="group.label">
                   <option v-for="ctx in group.items" :key="ctx.key" :value="ctx.key">
                     {{ ctx.label || ctx.key }}
@@ -329,10 +455,15 @@
                 </optgroup>
               </select>
             </div>
+            <label v-if="workspaceMoveNeedsDefault">
+              <input v-model="acceptDestinationDefault" type="checkbox" :disabled="scheduleUpdating" aria-label="Use destination workspace default model">
+              Clear the current model override and use the destination workspace default.
+            </label>
+            <p v-if="cardSaveError" role="alert">{{ cardSaveError }}</p>
             <div class="card-actions">
               <span v-if="cardDirty" class="dirty-flag"><span class="dirty-dot" />Unsaved</span>
-              <button class="btn-chip" @click="cancelCardEdit">Cancel</button>
-              <button class="btn-primary" :disabled="!cardDirty || !cardEditValid" @click="saveCardEdit">Save</button>
+              <button class="btn-chip" :disabled="scheduleUpdating" @click="cancelCardEdit">Cancel</button>
+              <button class="btn-primary" :disabled="scheduleUpdating || !cardDirty || !cardEditValid || (workspaceMoveNeedsDefault && !acceptDestinationDefault)" @click="saveCardEdit">Save</button>
             </div>
           </div>
         </section>
@@ -347,6 +478,7 @@
               type="button"
               class="card-edit"
               :aria-label="'Edit engine'"
+              :disabled="scheduleUpdating"
               @click="startCardEdit('engine')"
             >Edit</button>
           </div>
@@ -370,22 +502,35 @@
               chat's own model. Change it from the chat's model picker.
             </p>
             <template v-else>
-              <div class="form-group">
+              <p v-if="!editModelWorkspaceMatches" class="hint" role="status">Switch to {{ editData.workspace }} to choose automation models.</p>
+              <div v-else ref="editModelRegion" class="form-group">
                 <label>Model</label>
                 <ModelSelector
+                  :key="store.modelTransition"
                   :model-value="editData.model"
                   :sections="scheduleModelSections"
                   :placeholder="editInheritedModelLabel"
                   :empty-placeholder="editInheritedModelLabel"
-                  @select="selectScheduleModel"
+                  v-on="{ select: editModelSelectionHandler(store.modelTransition) }"
                 />
               </div>
+              <template v-if="editModelWorkspaceMatches">
+                <p v-if="projectStore.workspaceRegistryStatus === 'error'" role="alert">Workspace list unavailable.
+                  <button type="button" class="btn-small" aria-label="Retry workspace list for automation models" @click="projectStore.fetchWorkspaces()">Retry</button>
+                </p>
+                <p v-else-if="!store.modelWorkspaceEligible" role="status" aria-label="Automation models" aria-live="polite">Automation models unavailable until this workspace is registered.</p>
+                <p v-else-if="store.modelError" role="alert" aria-label="Automation models">Automation models unavailable: {{ store.modelError }}
+                  <template v-if="store.modelStale"> Previously loaded models may be out of date.</template>
+                  <button type="button" class="btn-small" aria-label="Retry automation models" @click="store.fetchModels()">Retry</button>
+                </p>
+                <p v-else role="status" aria-label="Automation models" aria-live="polite">{{ store.modelLoading ? (store.modelStale ? 'Loading automation models; previous models may be out of date.' : 'Loading automation models…') : store.modelEmpty ? 'No models listed; availability is unknown.' : store.models ? 'Automation models loaded. Availability may be incomplete.' : 'Automation models not loaded.' }}</p>
+              </template>
               <p class="hint">Leave empty to inherit the workspace default.</p>
             </template>
             <div class="card-actions">
               <span v-if="cardDirty" class="dirty-flag"><span class="dirty-dot" />Unsaved</span>
               <button class="btn-chip" @click="cancelCardEdit">Cancel</button>
-              <button class="btn-primary" :disabled="!cardDirty || !cardEditValid" @click="saveCardEdit">Save</button>
+              <button class="btn-primary" :disabled="!cardDirty || !cardEditValid || (!inheritsChatModel && !editModelWorkspaceMatches)" @click="saveCardEdit">Save</button>
             </div>
           </div>
         </section>
@@ -400,6 +545,7 @@
               type="button"
               class="card-edit"
               :aria-label="'Edit advanced settings'"
+              :disabled="scheduleUpdating"
               @click="startCardEdit('advanced')"
             >Edit</button>
           </div>
@@ -481,7 +627,7 @@
             <button type="button" class="text-link" @click="copyPrompt(schedule.prompt, schedule.schedule_id)">
               {{ promptCopyLabel(schedule.schedule_id) }}
             </button>
-            <button v-if="canEditSchedule && !editingCard" type="button" class="text-link" @click="startCardEdit('content')">Edit</button>
+            <button v-if="canEditPrompt && !editingCard" type="button" class="text-link" @click="startCardEdit('content')">Edit</button>
           </div>
         </div>
         <p v-if="schedule.description" class="schedule-description">{{ schedule.description }}</p>
@@ -496,206 +642,63 @@
       <!-- Rail: this automation's own run state. The job-run log covers
            background jobs, not routine runs, so there are no per-routine
            totals to show - only what the schedule itself records. -->
-      <aside class="page-rail" aria-labelledby="schedule-status-title">
-        <h2 id="schedule-status-title" class="rail-title">Status</h2>
-        <div class="rail-kvs">
-          <div class="rail-kv">
-            <span>State</span>
-            <strong :class="{ 'rail-attention': scheduleNeedsAttention(schedule) }">{{ scheduleStateLabel(schedule) }}</strong>
+      <aside class="page-rail schedule-status-rail" aria-label="Automation status">
+        <DockedWindow id="schedule-status-title" title="Status">
+          <dl class="docked-facts" :class="{ 'docked-facts--end': !schedule.last_run_chat_id && !schedule.missed && scheduleHasRun(schedule) }">
+            <div class="docked-fact">
+              <dt>State</dt>
+              <dd :class="{ 'docked-attention': scheduleNeedsAttention(schedule) }">{{ scheduleStateLabel(schedule) }}</dd>
+            </div>
+            <div v-if="schedule.enabled && schedule.frequency !== 'manual'" class="docked-fact">
+              <dt>Next run</dt><dd>{{ schedule.next_run ? relativeWhen(schedule.next_run) : 'Not scheduled' }}</dd>
+            </div>
+            <div class="docked-fact">
+              <dt>Last run</dt><dd>{{ scheduleRailLastRunLabel(schedule) }}</dd>
+            </div>
+          </dl>
+          <div v-if="schedule.last_run_chat_id" class="docked-list docked-list--end">
+            <router-link class="docked-row" :to="`/chat/${schedule.last_run_chat_id}`">
+              <span class="docked-row-title">Open last result</span>
+              <span class="docked-row-detail">{{ lastRunChatTitle(schedule) }}</span>
+            </router-link>
           </div>
-          <div v-if="schedule.frequency !== 'manual'" class="rail-kv">
-            <span>Next run</span><strong>{{ schedule.enabled && schedule.next_run ? relativeWhen(schedule.next_run) : '—' }}</strong>
-          </div>
-          <div class="rail-kv">
-            <span>Last run</span><strong>{{ schedule.last_dispatched_at ? relativeWhen(schedule.last_dispatched_at) : (schedule.last_triggered_on || 'never') }}</strong>
-          </div>
-        </div>
-        <div v-if="schedule.last_run_chat_id" class="rail-list rail-runs">
-          <router-link class="rail-item" :to="`/chat/${schedule.last_run_chat_id}`">
-            Last result
-            <small>{{ lastRunChatTitle(schedule) }}</small>
-          </router-link>
-        </div>
-        <p v-if="schedule.missed" class="rail-note rail-note--attention">
-          A run was due {{ formatWhen(schedule.last_expected_run) }} and didn't happen. It is caught up on the next launch, or use Run now.
-        </p>
+          <p v-if="schedule.missed" class="docked-window-note docked-attention">
+            A run was due {{ formatWhen(schedule.last_expected_run) }} and didn't happen. It is caught up on the next launch, or use Run now.
+          </p>
+          <p v-else-if="!scheduleHasRun(schedule)" class="docked-window-empty">No runs yet.</p>
+        </DockedWindow>
       </aside>
       </div>
     </div>
 
-    <!-- Overview: shown when nothing is selected but automations exist -->
-    <div v-else-if="workspaceSchedules.length" ref="overviewEl" class="scroll-body overview-body">
-      <div class="page-grid">
-        <div class="page-main">
-          <section v-if="missedSchedules.length" class="ov-section ov-section--alert" aria-labelledby="ov-missed-title">
-            <div class="ov-head">
-              <h2 id="ov-missed-title">Missed</h2>
-              <span class="ov-hint">expected to run, didn't</span>
-              <button
-                type="button"
-                class="btn-small ov-run-all"
-                :disabled="runningAllMissed"
-                :aria-busy="runningAllMissed"
-                @click.stop="runAllMissed"
-              >{{ runningAllMissed ? 'Starting…' : 'Run all' }}</button>
-            </div>
-            <router-link
-              v-for="s in missedSchedules"
-              :key="s.schedule_id"
-              :to="`/schedules/${s.schedule_id}`"
-              class="ov-item"
-            >
-              <span class="ov-main">
-                <span class="ov-title">{{ s.title || promptTitle(s.prompt) }}</span>
-                <span class="ov-sub">{{ cadenceSummary(s) }}</span>
-              </span>
-              <span class="ov-when ov-when--alert">due {{ relativeWhen(s.last_expected_run) }}</span>
-            </router-link>
-          </section>
-
-          <section class="ov-section" aria-labelledby="ov-next-title">
-            <div class="ov-head">
-              <h2 id="ov-next-title" title="Soonest first. Missed time-of-day runs are caught up on the next launch; interval runs just resume.">Next up</h2>
-            </div>
-            <router-link
-              v-for="s in upcomingRoutines"
-              :key="s.schedule_id"
-              :to="`/schedules/${s.schedule_id}`"
-              class="ov-item"
-            >
-              <span class="ov-main">
-                <span class="ov-title">
-                  {{ s.title || promptTitle(s.prompt) }}
-                  <span v-if="s.web_chat_id && projectStore.isChatStreaming(s.web_chat_id)" class="spinner-dot" title="Running now" />
-                </span>
-                <span class="ov-sub">{{ cadenceSummary(s) }} · {{ deliverySummary(s) }}</span>
-              </span>
-              <span class="ov-when">{{ relativeWhen(s.next_run) }}</span>
-            </router-link>
-            <p v-if="!upcomingRoutines.length" class="ov-empty">
-              Nothing scheduled. The rest run only when you click Run now, or are paused.
-            </p>
-          </section>
-
-          <section v-if="pausedRoutines.length" class="ov-section" aria-labelledby="ov-paused-title">
-            <div class="ov-head"><h2 id="ov-paused-title">Paused</h2></div>
-            <router-link
-              v-for="s in pausedRoutines"
-              :key="s.schedule_id"
-              :to="`/schedules/${s.schedule_id}`"
-              class="ov-item ov-item--paused"
-            >
-              <span class="ov-main">
-                <span class="ov-title">{{ s.title || promptTitle(s.prompt) }}</span>
-                <span class="ov-sub">{{ cadenceSummary(s) }} · paused</span>
-              </span>
-            </router-link>
-          </section>
-
-          <section v-if="systemRoutines.length" class="ov-section" aria-labelledby="ov-system-title">
-            <div class="ov-head"><h2 id="ov-system-title">System routines</h2></div>
-            <p class="ov-intro">Ciaobot's own upkeep. They run on their own and never need you.</p>
-            <router-link
-              v-for="s in systemRoutines"
-              :key="s.schedule_id"
-              :to="`/schedules/${s.schedule_id}`"
-              class="ov-item"
-              :class="{ 'ov-item--paused': !s.enabled }"
-            >
-              <span class="ov-main">
-                <span class="ov-title">{{ s.title || promptTitle(s.prompt) }}</span>
-                <span class="ov-sub">{{ cadenceSummary(s) }}<template v-if="!s.enabled"> · paused</template></span>
-              </span>
-              <span v-if="s.enabled && s.next_run" class="ov-when">{{ relativeWhen(s.next_run) }}</span>
-            </router-link>
-          </section>
-
-          <!-- Webhooks live here rather than in a top-level inbox: a trigger is
-               another way for something outside the app to reach this
-               workspace, and Automations is where the user already looks for
-               "things that happen without me". -->
-          <WebhookTriggers />
-        </div>
-
-        <aside class="page-rail" aria-labelledby="ov-rail-title">
-          <h2 id="ov-rail-title" class="rail-title">In this workspace</h2>
-          <div class="rail-kvs">
-            <div class="rail-kv"><span>Active</span><strong>{{ activeCount }}</strong></div>
-            <div class="rail-kv"><span>Paused</span><strong>{{ pausedCount }}</strong></div>
-          </div>
-
-          <template v-if="needsLook.length">
-            <h2 class="rail-title rail-title--spaced">Needs a look</h2>
-            <div class="rail-list">
-              <router-link
-                v-for="s in needsLook"
-                :key="s.schedule_id"
-                :to="needsLookTarget(s)"
-                class="rail-item"
-              >
-                {{ s.title || promptTitle(s.prompt) }}
-                <small class="rail-attention">{{ s.missed ? 'missed a run' : intervalStatusLabel(s) }}</small>
-              </router-link>
-            </div>
-          </template>
-
-          <template v-if="recentRuns.length">
-            <h2 class="rail-title rail-title--spaced">Recent runs</h2>
-            <div class="rail-list">
-              <router-link
-                v-for="r in recentRuns"
-                :key="r.id"
-                :to="`/chat/${r.chatId}`"
-                class="rail-item"
-              >
-                {{ r.title }}
-                <small>{{ relativeWhen(r.lastRunAt) }}<template v-if="projectStore.isChatStreaming(r.chatId)"> · running</template></small>
-              </router-link>
-            </div>
-          </template>
-        </aside>
-      </div>
+    <!-- The Automations pages (Schedules, Loops), shown when no automation is
+         open. Webhooks is its own branch above: it does not wait on the
+         automation list. -->
+    <div v-else-if="peekTarget" class="schedule-load-state" role="status">
+      This automation is unavailable in this workspace.
+      <button type="button" class="btn-small" @click="refreshSchedules">Retry</button>
     </div>
-
-    <!-- No automations in this workspace. The same page grid as the overview with
-         the routine sections replaced by one note, so the webhook section below
-         sits in the column it sits in above: a trigger needs no routine to exist
-         first, and the first run of this workspace is exactly where somebody
-         looking for one will be. No rail here — there is nothing for it to
-         count. -->
-    <div v-else class="scroll-body overview-body">
-      <div class="page-grid page-grid--single">
-        <div class="page-main">
-          <section class="ov-section" aria-labelledby="ov-empty-title">
-            <div class="ov-head"><h2 id="ov-empty-title">No automations yet</h2></div>
-            <p class="ov-intro">
-              An automation runs a prompt on a schedule — at a time of day or every
-              N minutes — in a new chat each time, or continuing one you pick. Start
-              one with <strong>New</strong> next to Routines in the sidebar.
-            </p>
-          </section>
-
-          <!-- Webhooks, again: a trigger is not an automation and does not wait
-               for one. See the note on the same component in the overview above. -->
-          <WebhookTriggers />
-        </div>
+    <div v-else ref="overviewEl" class="scroll-body overview-body">
+      <div class="page-grid page-grid--single automations-switcher-row">
+        <AutomationsSwitcher :current="overviewPage" />
       </div>
+      <AutomationLoopsPage v-if="overviewPage === 'loops'" />
+      <AutomationSchedulesPage
+        v-else
+        :running-all-missed="runningAllMissed"
+        @run-all-missed="runAllMissed"
+        @new="emit('new')"
+      />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import SkeletonLoader from './SkeletonLoader.vue'
-import { computed, onMounted, onUnmounted, ref, useId, watch } from 'vue'
-import {
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuPortal,
-  DropdownMenuRoot,
-  DropdownMenuTrigger,
-} from 'reka-ui'
+import DockedWindow from './DockedWindow.vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
+import { DropdownMenuItem } from 'reka-ui'
 import { bindsFixedChat, contextBindsFixedChat, scheduleSupportsAutoArchive } from '../lib/scheduleBinding'
-import { cadenceSummary } from '../lib/scheduleClock'
 import { useRoute, useRouter } from 'vue-router'
 import { useTaskStore } from '../stores/tasks'
 import type { ScheduleUpdate } from '../stores/tasks'
@@ -703,23 +706,181 @@ import { useProjectStore } from '../stores/projects'
 import type { RuntimeProvider, Schedule, ScheduleArchivePolicy } from '../lib/types'
 import NewScheduleForm from './NewScheduleForm.vue'
 import PaneHeader from './PaneHeader.vue'
+import TitleRail from './TitleRail.vue'
+import ItemTitleRow from './ItemTitleRow.vue'
+import ItemHeaderMenu from './ItemHeaderMenu.vue'
+import { listAnchor, roamFocus } from '../lib/listRoaming'
+import { railLeanStyle, railMotionClass } from '../lib/titleRail'
+import { takeScheduleRailArrival, useScheduleRail } from '../composables/useScheduleRail'
+import { relativeWhen, scheduleTitle } from '../lib/scheduleList'
+import { isOwnedLoop, loopEndsWhen, loopRunsLeft } from '../lib/loops'
 import ModelSelector from './ModelSelector.vue'
 import WebhookTriggers from './WebhookTriggers.vue'
+import AutomationsSwitcher from './AutomationsSwitcher.vue'
+import AutomationsListSkeleton from './AutomationsListSkeleton.vue'
+import AutomationSchedulesPage from './AutomationSchedulesPage.vue'
+import AutomationLoopsPage from './AutomationLoopsPage.vue'
+import { automationsPageFor, automationsPagePath } from '../lib/automationsNav'
 import { providerForModelSection, sectionsFromModelsResponse } from '../lib/modelSections'
-import { isPerWorkspaceRoutine, scheduleInWorkspace, workspaceForSchedule } from '../lib/automationWorkspace'
+import { isPerWorkspaceRoutine, workspaceForSchedule } from '../lib/automationWorkspace'
+import { useWorkspaceSchedules } from '../composables/useWorkspaceSchedules'
 import { isMemoryProject } from '../lib/memoryPass'
-import { askConfirm } from '../lib/confirm'
+import { askConfirm, pendingConfirm } from '../lib/confirm'
+import { pendingPrompt } from '../lib/prompt'
 import { writeClipboard } from '../lib/codeCopy'
 import { effectiveWorkspaceDefaultModel } from '../lib/workspaceOverrides'
+import { api } from '../lib/api'
+import { parseScheduleHref } from '../lib/appLinks'
 
-const props = defineProps<{ showNew?: boolean }>()
-const emit = defineEmits<{ (e: 'created'): void; (e: 'open-sidebar'): void; (e: 'close'): void }>()
+const props = defineProps<{ showNew?: boolean; peekTarget?: { kind?: string; id: string; workspace: string } }>()
+const emit = defineEmits<{
+  (e: 'created'): void
+  // The New routine button on the Schedules page: ChatLayout opens the form.
+  (e: 'new'): void
+  (e: 'open-sidebar'): void
+  (e: 'close'): void
+  // A downward drag on the title rail, and its release: ChatLayout's pull-to-close.
+  (e: 'pull', dy: number): void
+  (e: 'pull-end', dy: number, velocity: number): void
+}>()
 
 const route = useRoute()
 const router = useRouter()
 const store = useTaskStore()
 const uid = useId()
 const projectStore = useProjectStore()
+const draftId = computed(() => props.peekTarget?.kind === 'schedule-draft'
+  ? props.peekTarget.id : !props.peekTarget && route.name === 'schedule-draft' ? String(route.params.draftId) : '')
+type DraftSeed = NonNullable<InstanceType<typeof NewScheduleForm>['$props']['draft']>
+type PromptProposal = { state: 'prompt_edit'; draft_id: string; workspace: string; schedule_id: string
+  title: string; revision: string; current_prompt: string; prompt: string }
+type DraftRead = { state: 'draft'; draft_id: string; workspace: string; fields: DraftSeed['fields'] }
+  | { state: 'created'; draft_id: string; href: string }
+  | PromptProposal
+const draftSeed = ref<DraftSeed | null>(null)
+const draftForm = ref<InstanceType<typeof NewScheduleForm> | null>(null)
+const promptProposal = ref<PromptProposal | null>(null)
+const promptProposalText = ref('')
+const promptProposalSaving = ref(false)
+const promptProposalSaved = ref(false)
+const promptProposalError = ref('')
+const promptProposalConflict = ref(false)
+const canSavePromptProposal = computed(() => !!promptProposal.value && !promptProposalSaving.value
+  && !promptProposalConflict.value && !!promptProposalText.value.trim()
+  && promptProposalText.value !== promptProposal.value.current_prompt)
+const draftLoading = ref(false)
+const draftError = ref('')
+const draftHref = ref('')
+let draftGeneration = 0
+watch([draftId, () => projectStore.activeWorkspace], async ([id, workspace]) => {
+  const generation = ++draftGeneration
+  draftSeed.value = null
+  promptProposal.value = null
+  promptProposalText.value = ''
+  promptProposalSaving.value = false
+  promptProposalSaved.value = false
+  promptProposalError.value = ''
+  promptProposalConflict.value = false
+  draftHref.value = ''
+  draftError.value = ''
+  draftLoading.value = !!id
+  if (!id) return
+  try {
+    const result = await api.get<DraftRead>(`/api/schedule-drafts/${id}`)
+    if (generation !== draftGeneration) return
+    if (result.draft_id !== id) throw new Error('Invalid draft response')
+    if (result.state === 'created' && parseScheduleHref(result.href)) {
+      draftHref.value = result.href
+    } else if (result.state === 'prompt_edit' && result.workspace === workspace
+      && /^[A-Za-z0-9_-]{1,128}$/.test(result.schedule_id) && result.revision
+      && typeof result.current_prompt === 'string' && typeof result.prompt === 'string') {
+      promptProposal.value = result
+      promptProposalText.value = result.prompt
+    } else if (result.state === 'draft' && result.fields && result.workspace === workspace) {
+      draftSeed.value = { draftId: id, workspace: result.workspace, fields: result.fields }
+    } else if ((result.state === 'draft' || result.state === 'prompt_edit') && result.workspace !== workspace) {
+      draftError.value = 'This draft belongs to another workspace. Switch to its workspace and reopen the link.'
+    } else throw new Error('Invalid draft response')
+  } catch (error) {
+    if (generation === draftGeneration) draftError.value = looksLikeConflict(error)
+      ? 'The saved automation changed. Ask for a new proposal.'
+      : 'This draft is unavailable or has expired.'
+  } finally {
+    if (generation === draftGeneration) draftLoading.value = false
+  }
+}, { immediate: true, flush: 'sync' })
+function looksLikeConflict(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'status' in error && error.status === 409
+}
+async function canCloseDraft() {
+  if (promptProposalSaving.value) return false
+  if (draftForm.value && !(await draftForm.value.requestClose())) return false
+  return !promptProposal.value || promptProposalText.value === promptProposal.value.prompt
+    || await askConfirm('Discard your unsaved changes?')
+}
+async function savePromptProposal() {
+  const proposal = promptProposal.value
+  if (!proposal || !canSavePromptProposal.value) return
+  const generation = draftGeneration
+  promptProposalSaving.value = true
+  promptProposalError.value = ''
+  try {
+    await store.updateSchedule(proposal.schedule_id, {
+      prompt: promptProposalText.value, revision: proposal.revision,
+    })
+    if (generation !== draftGeneration) return
+    promptProposal.value = null
+    promptProposalSaved.value = true
+    draftHref.value = `/schedules/${encodeURIComponent(proposal.schedule_id)}`
+  } catch (error) {
+    if (generation === draftGeneration) {
+      promptProposalConflict.value = looksLikeConflict(error)
+      promptProposalError.value = promptProposalConflict.value
+        ? 'The saved automation changed. Ask for a new proposal.'
+        : 'Could not save the prompt. Your edits are still here.'
+    }
+  } finally {
+    if (generation === draftGeneration) promptProposalSaving.value = false
+  }
+}
+const unregisterDraftRoute = router.beforeEach(async (to, from) => {
+  if (props.peekTarget || from.name !== 'schedule-draft' || to.fullPath === from.fullPath) return true
+  return canCloseDraft()
+})
+const unregisterDraftWorkspace = projectStore.registerWorkspaceSwitchGuard(async () => {
+  if (props.peekTarget || !draftId.value) return true
+  return canCloseDraft()
+})
+onUnmounted(() => { draftGeneration++; unregisterDraftRoute(); unregisterDraftWorkspace() })
+function onDraftCreated(receipt?: { schedule: Schedule; href: string }) {
+  if (!receipt || parseScheduleHref(receipt.href) !== receipt.schedule?.schedule_id) {
+    draftError.value = 'The automation was created, but its saved address was unavailable. Open Automations to find it.'
+    draftSeed.value = null
+    return
+  }
+  draftSeed.value = null
+  draftHref.value = receipt.href
+  if (!props.peekTarget) void nextTick(() => router.replace(receipt.href))
+}
+function openDraftReceipt() {
+  if (draftHref.value) void router.push(draftHref.value)
+}
+function closeAfterDraftCancel() {
+  if (props.peekTarget) emit('close')
+  else {
+    draftSeed.value = null
+    void nextTick(() => router.push('/schedules'))
+  }
+}
+const systemWorkspacePending = ref(false)
+const deletingSchedule = ref(false)
+const deleteError = ref('')
+const systemWorkspaceError = ref('')
+let systemWorkspaceSequence = 0
+let cardSaveSequence = 0
+const cardSaveError = ref('')
+let workspaceSequence = 0
+watch(() => projectStore.activeWorkspace, () => { workspaceSequence++ }, { flush: 'sync' })
 
 const allDays = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
 // Properties are edited one card at a time ('' = nothing being edited), so the
@@ -728,6 +889,8 @@ type EditCard = '' | 'schedule' | 'delivery' | 'engine' | 'advanced' | 'content'
 const editingCard = ref<EditCard>('')
 // Serialised editData as it looked when the card opened, for the dirty check.
 const editBaseline = ref('')
+const editRevision = ref<string | undefined>()
+const editConflict = ref(false)
 const copiedPromptKey = ref('')
 const startingBySchedule = ref<Set<string>>(new Set())
 const runningAllMissed = ref(false)
@@ -745,6 +908,7 @@ const editData = ref({
   interval_minutes: 10,
   days_of_week: [] as string[],
   day_of_month: null as number | null,
+  run_at_date: '',
   contextKey: '',
   model: '',
   archive_policy: 'manual' as ScheduleArchivePolicy,
@@ -769,13 +933,32 @@ function onVisibilityChange() {
 // Escape always leaves the open card. Stop it here so it doesn't also fall
 // through to whatever else listens for Escape and close the whole panel.
 function onEditKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || !editingCard.value) return
+  if (event.key !== 'Escape' || !editingCard.value || event.isComposing || event.keyCode === 229) return
+  if (pendingConfirm.value || pendingPrompt.value || document.querySelector('[data-dismissable-layer]')) return
+  if (editingCard.value === 'engine'
+    && editModelRegion.value?.querySelector('.model-selector__trigger[aria-expanded="true"]')) return
   event.stopPropagation()
   event.preventDefault()
   void cancelCardEdit()
 }
 
+// The header folds its pause toggle into the ⋯ menu on a pane this narrow.
+// Measured here rather than by a container query: the menu is portalled out of
+// the pane, where a container query never matches, so it and the inline
+// button must be chosen by the same script flag, exactly one of them drawn.
+const NARROW_PANE_PX = 820
+const panelEl = ref<HTMLElement | null>(null)
+const narrowPane = ref(false)
+let paneObserver: ResizeObserver | undefined
+
 onMounted(() => {
+  const measure = () => { const w = panelEl.value?.clientWidth ?? 0
+    narrowPane.value = w > 0 && w <= NARROW_PANE_PX }
+  measure()
+  if (panelEl.value && typeof ResizeObserver !== 'undefined') {
+    paneObserver = new ResizeObserver(measure)
+    paneObserver.observe(panelEl.value)
+  }
   if (!store.schedulesLoaded) refreshSchedules()
   pollTimer = window.setInterval(refreshSchedules, 30_000)
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -783,17 +966,24 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  paneObserver?.disconnect()
+  systemWorkspaceSequence++
+  cardSaveSequence++
   if (pollTimer !== undefined) window.clearInterval(pollTimer)
   if (copiedPromptTimer !== undefined) window.clearTimeout(copiedPromptTimer)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   document.removeEventListener('keydown', onEditKeydown, true)
 })
 
-const scheduleId = computed(() => (route.params.scheduleId as string) || '')
+const scheduleId = computed(() => props.peekTarget?.kind === 'schedule-draft' ? '' : props.peekTarget?.id || (route.params.scheduleId as string) || '')
 const schedule = computed(() =>
-  store.schedules.find(s => s.schedule_id === scheduleId.value) || null,
+  store.schedules.find(s => s.schedule_id === scheduleId.value && (!props.peekTarget
+    || workspaceForSchedule(s, projectStore.chats, projectStore.projects) === props.peekTarget.workspace)) || null,
 )
-watch(schedule, (s) => {
+const scheduleUpdating = computed(() => store.updatingSchedules.has(scheduleId.value))
+watch(schedule, (s, previous) => {
+  if (props.peekTarget) return
+  if (s && previous?.schedule_id === s.schedule_id) return
   // An entry migrated from a loop may carry no workspace of its own; the
   // helper falls back to the bound chat's, which is where loops kept it.
   const targetWs = s
@@ -804,7 +994,34 @@ watch(schedule, (s) => {
   }
 }, { immediate: true })
 
+// The title rail: the workspace's automations in the sidebar's order. The panel
+// stays mounted across automations, so an arrival from the rail is read on each
+// change of automation rather than at setup.
+const titleRail = useScheduleRail(() => scheduleId.value)
+const titleRailOn = computed(() => !props.peekTarget && !props.showNew && titleRail.items.value.length > 1)
+const titleRailRef = ref<InstanceType<typeof TitleRail> | null>(null)
+const railLean = ref(0)
+const railArrival = ref<-1 | 1 | 0>(0)
+async function onRailSelect(id: string): Promise<void> {
+  try {
+    await titleRail.select(id)
+  } catch {
+    railLean.value = 0
+  }
+}
+// Only the page's own arrival ends it, not an animation bubbling up from inside it.
+function onArrivalEnd(e: AnimationEvent): void {
+  if (e.target === e.currentTarget) railArrival.value = 0
+}
 watch(scheduleId, () => {
+  systemWorkspaceSequence++
+  cardSaveSequence++
+  deleteError.value = ''
+  cardSaveError.value = ''
+  systemWorkspacePending.value = false
+  systemWorkspaceError.value = ''
+  railLean.value = 0
+  railArrival.value = takeScheduleRailArrival()
   editingCard.value = ''
   editBaseline.value = ''
   copiedPromptKey.value = ''
@@ -856,56 +1073,25 @@ watch(
   { deep: true },
 )
 
-// Overview (homepage): soonest upcoming runs and missed runs (expected to
-// fire, no trigger recorded — flagged server-side via the `missed` field).
-const workspaceSchedules = computed(() =>
-  store.schedules.filter(s => scheduleInWorkspace(
-    s,
-    projectStore.activeWorkspace,
-    projectStore.chats,
-    projectStore.projects,
-  )),
-)
-const missedSchedules = computed(() => workspaceSchedules.value.filter(s => s.missed))
+// The Automations pages: which one the route shows, and the missed routines
+// Run all starts (the Schedules page's notice).
+const workspaceSchedules = useWorkspaceSchedules()
+const missedSchedules = computed(() => workspaceSchedules.value.filter(s => s.missed && !isOwnedLoop(s)))
+const overviewPage = computed(() => automationsPageFor(route.path, schedule.value))
 
-// The overview splits the user's own routines from Ciaobot's system ones, and
-// keeps paused routines out of "Next up": they have no run coming.
-const userRoutines = computed(() => workspaceSchedules.value.filter(s => s.scope !== 'system'))
-const upcomingRoutines = computed(() =>
-  userRoutines.value
-    .filter(s => s.enabled && s.next_run)
-    .sort((a, b) => Date.parse(a.next_run!) - Date.parse(b.next_run!))
-    .slice(0, 8),
-)
-const pausedRoutines = computed(() => userRoutines.value.filter(s => !s.enabled))
-const systemRoutines = computed(() =>
-  workspaceSchedules.value
-    .filter(s => s.scope === 'system')
-    .sort((a, b) => Date.parse(a.next_run || '') - Date.parse(b.next_run || '') || 0),
-)
-const activeCount = computed(() => workspaceSchedules.value.filter(s => s.enabled).length)
-const pausedCount = computed(() => workspaceSchedules.value.filter(s => !s.enabled).length)
-// Schedules whose own record says something went wrong: a missed slot, or a
-// last dispatch that failed, stopped short, or lost its chat.
-const needsLook = computed(() => workspaceSchedules.value.filter(scheduleNeedsAttention))
-
-const recentRuns = computed(() =>
-  workspaceSchedules.value
-    .filter(s => s.last_dispatched_at && s.last_run_chat_id)
-    .map(s => ({
-      id: s.schedule_id,
-      title: s.title || promptTitle(s.prompt),
-      lastRunAt: s.last_dispatched_at!,
-      chatId: s.last_run_chat_id!,
-    }))
-    // Compared as instants, not as strings. `last_dispatched_at` is written in
-    // two offsets — UTC from the interval and run-now paths, the entry's own
-    // timezone from the wall-clock tick/catch-up — and ISO strings only sort
-    // correctly at a fixed offset, so an evening-local stamp sorted above a
-    // genuinely newer UTC one and could push it off the five-row list.
-    .sort((a, b) => Date.parse(b.lastRunAt) - Date.parse(a.lastRunAt))
-    .slice(0, 5),
-)
+// Moving between the three pages moves focus to the new page's heading, the
+// way a page load would, so a screen reader hears where it landed. Not from
+// the phone switcher: a segment keeps focus, like a tab.
+watch(overviewPage, async () => {
+  if (scheduleId.value || props.showNew) return
+  const from = document.activeElement
+  await nextTick()
+  if (from instanceof Element && from.closest('.automations-switcher')) return
+  const heading = overviewEl.value?.querySelector<HTMLElement>('[data-page-heading], h2')
+  if (!heading) return
+  if (!heading.hasAttribute('tabindex')) heading.setAttribute('tabindex', '-1')
+  heading.focus({ preventScroll: true })
+})
 
 function archiveLabel(policy: ScheduleArchivePolicy | undefined): string {
   return policy === 'auto'
@@ -933,42 +1119,10 @@ function formatWhen(iso: string | null): string {
   return past ? `${clock} (${rel} ago)` : `${clock} (in ${rel})`
 }
 
-// Short relative form for rows and the rail: "Fri 10:00 · in 10h".
-// Times are in the browser's local zone, the same as Home's next-run line. The
-// automation's own zone is named once, in the "At" row of its detail.
-function relativeWhen(iso: string | null | undefined): string {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return '—'
-  const diffMs = d.getTime() - Date.now()
-  const absMin = Math.round(Math.abs(diffMs) / 60000)
-  const clock = d.toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })
-  if (absMin < 1) return `${clock} · now`
-  let rel: string
-  if (absMin < 60) rel = `${absMin}m`
-  else if (absMin < 60 * 24) rel = `${Math.round(absMin / 60)}h`
-  else rel = `${Math.round(absMin / 1440)}d`
-  return diffMs < 0 ? `${clock} · ${rel} ago` : `${clock} · in ${rel}`
-}
-
-// Where each run lands, in the sub-line's words.
-function deliverySummary(s: Schedule): string {
-  if (s.web_chat_id) {
-    const chat = projectStore.chats.find(c => c.chat_id === s.web_chat_id)
-    return chat ? `continues “${chat.title || 'Untitled chat'}”` : 'continues one chat'
-  }
-  if (s.web_project_id) {
-    const proj = projectStore.projects.find(p => p.project_id === s.web_project_id)
-    if (proj) return `new chat in ${proj.name}`
-  }
-  return s.context_label ? `new chat in ${s.context_label}` : 'new chat each run'
-}
-
 function scheduleNeedsAttention(s: Schedule): boolean {
   return Boolean(s.missed)
     || s.last_status === 'error'
     || s.last_status === 'skipped'
-    || s.last_status === 'unfinished'
     || s.last_status === 'missing-chat'
 }
 
@@ -982,14 +1136,6 @@ function scheduleStateLabel(s: Schedule): string {
   return 'Scheduled'
 }
 
-// A row whose label sends you to the run's chat ("check the chat", subagents
-// never summarised) opens that chat. Everything else (a missed slot, a failed
-// run, a missing target) is explained on the automation's own page.
-function needsLookTarget(s: Schedule): string {
-  const chatStatus = s.last_status === 'skipped' || s.last_status === 'unfinished'
-  if (!s.missed && chatStatus && s.last_run_chat_id) return `/chat/${s.last_run_chat_id}`
-  return `/schedules/${s.schedule_id}`
-}
 
 function lastRunChatTitle(s: Schedule): string {
   const chat = projectStore.chats.find(c => c.chat_id === s.last_run_chat_id)
@@ -998,6 +1144,28 @@ function lastRunChatTitle(s: Schedule): string {
 
 const scheduleModelSections = computed(() => sectionsFromModelsResponse(store.models))
 const editModelProvider = ref<RuntimeProvider | ''>('')
+const editModelRegion = ref<HTMLElement | null>(null)
+const editModelWorkspaceMatches = computed(() => !!editData.value.workspace && editData.value.workspace === projectStore.activeWorkspace)
+
+watch(() => store.modelTransition, transition => {
+  const region = editModelRegion.value
+  const focused = document.activeElement
+  const restore = !!focused && !!region?.querySelector('.model-selector__popover')?.contains(focused)
+  void nextTick(() => nextTick(() => {
+    if (restore && transition === store.modelTransition && region?.isConnected
+      && (document.activeElement === document.body || document.activeElement === focused)) {
+      region.querySelector<HTMLButtonElement>('.model-selector__trigger')?.focus()
+    }
+  }))
+  if (editingCard.value === 'engine' && !inheritsChatModel.value && editModelWorkspaceMatches.value
+    && store.modelWorkspaceEligible && !store.modelLoading && !store.models) void store.fetchModels()
+}, { flush: 'sync' })
+
+function editModelSelectionHandler(transition: number) {
+  return (value: string | string[], section: string) => {
+    if (transition === store.modelTransition && editModelWorkspaceMatches.value && store.modelWorkspaceEligible) selectScheduleModel(value, section)
+  }
+}
 
 const editWorkspaceConfig = computed(() =>
   projectStore.workspaceOptions.find(workspace => workspace.name === editData.value.workspace),
@@ -1007,7 +1175,7 @@ const editInheritedModelLabel = computed(() => {
   const provider = projectStore.workspaceProviderOptions.find(
     option => option.value === workspace?.default_provider,
   )?.label || workspace?.default_provider || 'provider'
-  const model = effectiveWorkspaceDefaultModel(workspace, store.models)
+  const model = effectiveWorkspaceDefaultModel(workspace, editModelWorkspaceMatches.value ? store.models : null)
   return model ? `Inherit ${provider} / ${model}` : `Inherit ${provider} default`
 })
 
@@ -1039,6 +1207,16 @@ const contextGroups = computed(() => {
 function promptTitle(prompt: string): string {
   const first = prompt.split('\n')[0].trim()
   return first.length > 60 ? first.slice(0, 57) + '...' : first
+}
+
+function scheduleHasRun(s: Schedule): boolean {
+  return Boolean(s.last_dispatched_at || s.last_triggered_on || s.last_run_chat_id)
+}
+
+function scheduleRailLastRunLabel(s: Schedule): string {
+  if (s.last_dispatched_at) return relativeWhen(s.last_dispatched_at)
+  if (s.last_triggered_on) return s.last_triggered_on
+  return s.last_run_chat_id ? 'Time not reported' : 'Never'
 }
 
 function nextRunLabel(s: Schedule): string {
@@ -1137,9 +1315,11 @@ watch(editSupportsAutoArchive, (supported) => {
 // automation that reads as enabled in the UI and silently never fires. Every
 // Save in this panel sends the whole payload, so all of them are gated.
 const cardEditValid = computed(
-  () => !editShowsTimeOfDay.value || /^\d{2}:\d{2}$/.test(editData.value.time || ''),
+  () => !editConflict.value && (!editShowsTimeOfDay.value || /^\d{2}:\d{2}$/.test(editData.value.time || ''))
+    && (editData.value.frequency !== 'once' || !!editData.value.run_at_date),
 )
-const cardEditBlocked = computed(() => cardDirty.value && !cardEditValid.value)
+const cardEditBlocked = computed(() => cardDirty.value && editShowsTimeOfDay.value
+  && !/^\d{2}:\d{2}$/.test(editData.value.time || ''))
 
 function enabledToggleLabel(s: Schedule): string {
   if (isIntervalSchedule(s)) return s.enabled ? 'Stop' : 'Start'
@@ -1162,9 +1342,6 @@ function intervalStatusLabel(s: Schedule): string {
   // had run many times and was blocked on a prompt read as one that had never
   // run at all.
   if (s.last_status === 'skipped') return 'last run needs you — check the chat'
-  // Split out of "skipped" server-side: the run ended with background
-  // subagents unsettled, so its chat has no question or approval to answer.
-  if (s.last_status === 'unfinished') return 'last run didn’t finish — subagent results never summarised'
   // schedules.RUN_STATUS_RETRYING: a network retry is armed in the run chat.
   if (s.last_status === 'retrying') return 'retrying — a service was unreachable, trying again'
   if (s.last_status === 'ok') return 'ok'
@@ -1249,21 +1426,110 @@ function defaultProjectContext(workspace: string): string {
 
 function onEditWorkspaceChange() {
   editData.value.contextKey = defaultProjectContext(editData.value.workspace)
+  acceptDestinationDefault.value = false
   if (!editData.value.model) editModelProvider.value = ''
 }
+const acceptDestinationDefault = ref(false)
+const workspaceMoveNeedsDefault = computed(() =>
+  editingCard.value === 'delivery' && !!schedule.value?.model
+  && editData.value.workspace !== (schedule.value.workspace || projectStore.activeWorkspace),
+)
 async function onSystemWorkspaceChange(event: Event) {
-  if (!schedule.value) return
-  const workspace = (event.target as HTMLSelectElement).value
+  if (!schedule.value || systemWorkspacePending.value || editingCard.value) return
+  const select = event.target as HTMLSelectElement
+  const workspace = select.value
   const scheduleId = schedule.value.schedule_id
-  await store.updateSchedule(scheduleId, { workspace })
-  if (projectStore.activeWorkspace !== workspace) {
-    if ((await projectStore.switchWorkspace(workspace, { transition: false })) === false) return
+  const owner = store.reserveScheduleUpdate(scheduleId)
+  if (!owner) {
+    select.value = schedule.value.workspace || projectStore.activeWorkspace
+    return
   }
-  await router.push(`/schedules/${scheduleId}`)
+  const changingModel = !!schedule.value.model && workspace !== schedule.value.workspace
+  const revision = schedule.value.revision
+  const changes: ScheduleUpdate = {
+    ...(revision ? { revision } : {}),
+    ...(changingModel ? { workspace, model: '', provider: '' } : { workspace }),
+  }
+  const source = projectStore.activeWorkspace
+  const originalWorkspace = schedule.value.workspace
+  const sequence = ++systemWorkspaceSequence
+  const sourceSequence = workspaceSequence
+  const current = () => sequence === systemWorkspaceSequence && schedule.value?.schedule_id === scheduleId
+  systemWorkspacePending.value = true
+  systemWorkspaceError.value = ''
+  try {
+    if (changingModel && !(await askConfirm('Clear the current model override and use the destination workspace default?'))) return
+    if (!current() || workspaceSequence !== sourceSequence || projectStore.activeWorkspace !== source
+      || schedule.value?.workspace !== originalWorkspace) return
+    if (props.peekTarget) {
+      const saved = await store.updateSchedule(scheduleId, changes, owner)
+      if (saved && workspaceForSchedule(saved, projectStore.chats, projectStore.projects) !== props.peekTarget.workspace) emit('close')
+      return
+    }
+    const switched = await projectStore.switchWorkspace(workspace, {
+      transition: false,
+      isCurrent: () => current() && workspaceSequence === sourceSequence
+        && projectStore.activeWorkspace === source && schedule.value?.workspace === originalWorkspace,
+    })
+    if (!switched || !current() || projectStore.activeWorkspace !== workspace
+      || schedule.value?.workspace !== originalWorkspace) return
+    const switchedSequence = workspaceSequence
+    await store.updateSchedule(scheduleId, changes, owner)
+    if (current() && workspaceSequence === switchedSequence && projectStore.activeWorkspace === workspace) {
+      await router.push(`/schedules/${scheduleId}`)
+    }
+  } catch (error: unknown) {
+    if (current()) systemWorkspaceError.value = `Could not confirm the routine move: ${error instanceof Error ? error.message : 'Please try again.'} Check the routine before retrying; the active workspace may have changed.`
+  } finally {
+    store.releaseScheduleUpdate(scheduleId, owner)
+    systemWorkspacePending.value = false
+    if (current()) {
+      if (select.isConnected) select.value = schedule.value?.workspace || projectStore.activeWorkspace
+    }
+  }
 }
-const canEditSchedule = computed(() => !!schedule.value && schedule.value.scope !== 'system')
-const canEditEngine = computed(() => !!schedule.value)
+// A chat loop's lifetime and target are fixed when it is made: its When,
+// Where it runs and Model cards are read-only. Its prompt stays editable.
+const isLoop = computed(() => !!schedule.value && isOwnedLoop(schedule.value))
+const canEditPrompt = computed(() => !!schedule.value && schedule.value.scope !== 'system')
+const canEditSchedule = computed(() => canEditPrompt.value && !isLoop.value)
+const canEditEngine = computed(() => !!schedule.value && !isLoop.value)
 const canEditAdvanced = computed(() => !!schedule.value)
+
+function ownerChatTitle(s: Schedule): string {
+  const chat = projectStore.chats.find(c => c.chat_id === s.owner_chat_id)
+  if (chat) return chat.title || 'Untitled chat'
+  // Not in the loaded chats yet: the engine's label is the owner's title.
+  return s.context_label || 'chat no longer exists'
+}
+
+const stoppingLoop = ref(false)
+const stopError = ref('')
+
+async function onStopLoop() {
+  if (!schedule.value || !isLoop.value || stoppingLoop.value) return
+  // Captured before the confirm, as onDelete does.
+  const id = schedule.value.schedule_id
+  if (!await askConfirm('Stop this loop? It won\'t run again.', {
+    title: 'Stop loop',
+    confirmLabel: 'Stop loop',
+  })) return
+  stoppingLoop.value = true
+  stopError.value = ''
+  try {
+    await store.deleteSchedule(id)
+  } catch (error) {
+    // Already gone (ended, or its chat was archived meanwhile): the loop is
+    // stopped as far as the user is concerned.
+    if ((error as { status?: number } | null)?.status !== 404) {
+      stopError.value = 'Could not stop the loop. Try again.'
+      return
+    }
+  } finally {
+    stoppingLoop.value = false
+  }
+  router.push(automationsPagePath('loops'))
+}
 
 // Every card seeds the full editData from the schedule, so an unedited field
 // always round-trips its current value and saving one card can't clobber another.
@@ -1274,13 +1540,16 @@ function editSnapshot(): string {
 const cardDirty = computed(() => editingCard.value !== '' && editSnapshot() !== editBaseline.value)
 
 function startCardEdit(card: Exclude<EditCard, ''>) {
-  if (!schedule.value) return
-  if (card === 'engine' && !inheritsChatModel.value && !store.models) {
-    void store.fetchModels()
-  }
+  if (!schedule.value || scheduleUpdating.value) return
+  cardSaveError.value = ''
+  editConflict.value = false
+  editRevision.value = schedule.value.revision || undefined
+  acceptDestinationDefault.value = false
   const isSystem = schedule.value.scope === 'system'
   if (isSystem) {
     if (card !== 'engine' && card !== 'advanced') return
+  } else if (isLoop.value) {
+    if (card !== 'content' && card !== 'advanced') return
   } else if (!canEditSchedule.value) return
   editData.value = {
     workspace: schedule.value.workspace || projectStore.activeWorkspace,
@@ -1294,6 +1563,7 @@ function startCardEdit(card: Exclude<EditCard, ''>) {
     interval_minutes: schedule.value.interval_minutes || 10,
     days_of_week: schedule.value.days_of_week ? [...schedule.value.days_of_week] : [],
     day_of_month: schedule.value.day_of_month ?? null,
+    run_at_date: schedule.value.run_at_date || '',
     contextKey: contextKeyFor(schedule.value),
     model: schedule.value.model || '',
     archive_policy: schedule.value.archive_policy || 'manual',
@@ -1301,22 +1571,29 @@ function startCardEdit(card: Exclude<EditCard, ''>) {
   editModelProvider.value = schedule.value.provider || ''
   editBaseline.value = editSnapshot()
   editingCard.value = card
+  if (card === 'engine' && !inheritsChatModel.value && editModelWorkspaceMatches.value && !store.models) void store.fetchModels()
 }
 
 async function cancelCardEdit() {
+  if (scheduleUpdating.value) return
   if (cardDirty.value && !(await askConfirm('Discard your unsaved changes?'))) return
+  cardSaveSequence++
+  cardSaveError.value = ''
   editingCard.value = ''
   editBaseline.value = ''
 }
 
 async function saveCardEdit() {
-  if (!schedule.value) return
+  if (!schedule.value || scheduleUpdating.value) return
+  if (editingCard.value === 'engine' && !inheritsChatModel.value && !editModelWorkspaceMatches.value) return
+  if (workspaceMoveNeedsDefault.value && !acceptDestinationDefault.value) return
   const d = editData.value
+  if (editConflict.value) return
   // System routines persist only a small overlay (enabled + workspace + engine + archive).
   // Sending the full user-schedule payload would try to change title/prompt/cadence
   // which the backend deliberately ignores or rejects, and would confuse the response.
   if (schedule.value.scope === 'system') {
-    const updates: ScheduleUpdate = {}
+    const updates: ScheduleUpdate = editRevision.value ? { revision: editRevision.value } : {}
     if (editingCard.value === 'engine') {
       updates.model = d.model
       updates.provider = d.model ? (editModelProvider.value || schedule.value.provider || 'claude') : ''
@@ -1325,12 +1602,15 @@ async function saveCardEdit() {
     } else {
       return
     }
-    await store.updateSchedule(schedule.value.schedule_id, updates)
-    editingCard.value = ''
-    editBaseline.value = ''
+    try {
+      await store.updateSchedule(schedule.value.schedule_id, updates)
+      editingCard.value = ''
+      editBaseline.value = ''
+    } catch (error) { showCardError(error) }
     return
   }
   const updates: ScheduleUpdate = {
+    ...(editRevision.value ? { revision: editRevision.value } : {}),
     workspace: d.workspace,
     title: d.title,
     description: d.description,
@@ -1342,8 +1622,9 @@ async function saveCardEdit() {
     interval_minutes: d.frequency === 'interval' ? d.interval_minutes : undefined,
     days_of_week: d.frequency === 'weekly' && d.days_of_week.length > 0 ? d.days_of_week : null,
     day_of_month: d.frequency === 'monthly' ? d.day_of_month : null,
-    model: d.model,
-    provider: d.model ? (editModelProvider.value || schedule.value.provider || 'claude') : '',
+    run_at_date: d.frequency === 'once' ? d.run_at_date : null,
+    model: workspaceMoveNeedsDefault.value ? '' : d.model,
+    provider: workspaceMoveNeedsDefault.value ? '' : d.model ? (editModelProvider.value || schedule.value.provider || 'claude') : '',
     archive_policy: d.archive_policy,
   }
   if (d.contextKey.startsWith('proj:')) {
@@ -1363,9 +1644,70 @@ async function saveCardEdit() {
     updates.chat_id = parseInt(parts[0], 10)
     updates.thread_id = parts.length > 1 ? parseInt(parts[1], 10) : null
   }
-  await store.updateSchedule(schedule.value.schedule_id, updates)
-  editingCard.value = ''
-  editBaseline.value = ''
+  const id = schedule.value.schedule_id
+  const originalWorkspace = schedule.value.workspace
+  const movingWorkspace = editingCard.value === 'delivery'
+    && d.workspace !== (originalWorkspace || projectStore.activeWorkspace)
+  if (!movingWorkspace) {
+    try {
+      await store.updateSchedule(id, updates)
+      editingCard.value = ''
+      editBaseline.value = ''
+    } catch (error) { showCardError(error) }
+    return
+  }
+  const owner = store.reserveScheduleUpdate(id)
+  if (!owner) return
+  const sequence = ++cardSaveSequence
+  const source = projectStore.activeWorkspace
+  const sourceSequence = workspaceSequence
+  const snapshot = editSnapshot()
+  const acceptedDefault = acceptDestinationDefault.value
+  const sameEditor = () => sequence === cardSaveSequence && schedule.value?.schedule_id === id
+    && editingCard.value === 'delivery' && editSnapshot() === snapshot
+    && acceptDestinationDefault.value === acceptedDefault
+  const current = () => sameEditor() && schedule.value?.workspace === originalWorkspace
+  cardSaveError.value = ''
+  try {
+    if (props.peekTarget) {
+      const saved = await store.updateSchedule(id, updates, owner)
+      if (sequence === cardSaveSequence && editingCard.value === 'delivery' && saved
+        && (workspaceForSchedule(saved, projectStore.chats, projectStore.projects) || props.peekTarget.workspace) !== props.peekTarget.workspace) {
+        editingCard.value = ''
+        emit('close')
+      }
+      return
+    }
+    const switched = await projectStore.switchWorkspace(d.workspace, {
+      transition: false,
+      isCurrent: () => current() && workspaceSequence === sourceSequence && projectStore.activeWorkspace === source,
+    })
+    if (!switched || !current() || projectStore.activeWorkspace !== d.workspace
+      || workspaceSequence !== sourceSequence + (source === d.workspace ? 0 : 1)) return
+    const switchedSequence = workspaceSequence
+    await store.updateSchedule(id, updates, owner)
+    const unchangedEditor = sameEditor()
+    if (sequence === cardSaveSequence && schedule.value?.schedule_id === id
+      && editingCard.value === 'delivery' && updates.model === '' && updates.provider === '') {
+      editData.value.model = ''
+      editModelProvider.value = ''
+    }
+    if (unchangedEditor && workspaceSequence === switchedSequence && projectStore.activeWorkspace === d.workspace) {
+      editingCard.value = ''
+      editBaseline.value = ''
+    }
+  } catch (error: unknown) {
+    showCardError(error)
+  } finally {
+    store.releaseScheduleUpdate(id, owner)
+  }
+}
+
+function showCardError(error: unknown) {
+  editConflict.value = (error as { status?: number } | null)?.status === 409
+  cardSaveError.value = editConflict.value
+    ? 'This automation changed. Review the updated row, then cancel and restart the edit before saving.'
+    : `Could not save automation: ${error instanceof Error ? error.message : 'Please try again.'}`
 }
 
 function openRunningChat() {
@@ -1479,86 +1821,100 @@ async function runAllMissed() {
 }
 
 async function onToggleEnabled() {
-  if (!schedule.value) return
+  if (!schedule.value || scheduleUpdating.value) return
   await store.updateSchedule(schedule.value.schedule_id, { enabled: !schedule.value.enabled })
 }
 
 async function onDelete() {
-  if (!schedule.value) return
+  if (!schedule.value || deletingSchedule.value || scheduleUpdating.value) return
+  // Captured before the confirm: whatever is selected when it resolves, the
+  // automation deleted is the one the user asked about.
+  const id = schedule.value.schedule_id
+  const revision = schedule.value.revision ?? null
   if (!await askConfirm('Delete this automation? It will stop running.', {
     title: 'Delete automation',
     confirmLabel: 'Delete automation',
     destructive: true,
   })) return
-  const id = schedule.value.schedule_id
-  await store.deleteSchedule(id)
-  router.push('/schedules')
+  if (props.peekTarget && !(await canClose())) return
+  if (!schedule.value || schedule.value.schedule_id !== id || deletingSchedule.value || scheduleUpdating.value) return
+  const listPage = automationsPagePath(overviewPage.value)
+  deletingSchedule.value = true
+  deleteError.value = ''
+  try {
+    await store.deleteSchedule(id, revision)
+    if (props.peekTarget) emit('close')
+    else router.push(listPage)
+  } catch (error: unknown) {
+    deleteError.value = (error as { status?: number } | null)?.status === 409
+      ? 'This automation changed. Review the updated automation, then choose Delete again to confirm.'
+      : `Could not delete the automation: ${error instanceof Error ? error.message : 'Please try again.'}`
+  } finally {
+    deletingSchedule.value = false
+  }
 }
 
 function onCreated() {
   emit('created')
 }
 
-// Keyboard roaming for the overview lists (Next up / Recent runs / Missed).
-// This mirrors ProjectSidebar's schedule list, but for the main pane's
-// .ov-item links when no single schedule is selected. The sidebar owns the
-// canonical list, so ChatLayout tries the sidebar first and only falls
-// through to here if the sidebar had nothing focused.
+// Keyboard roaming for the overview's automation rows when no single
+// automation is open. The sidebar owns the canonical list, so ChatLayout tries
+// the sidebar first and only falls through to here if the sidebar had nothing
+// focused. Links only: the webhook rows are plain `<div>`s that take no focus.
 const overviewEl = ref<HTMLElement | null>(null)
 
-function overviewItems(): HTMLElement[] {
-  const root = overviewEl.value
-  if (!root) return []
-  // Links only. The webhook rows reuse `.ov-item` on a plain `<div>`, which takes
-  // no focus: arrowing onto one would report that it had moved focus, move none,
-  // and swallow the key — so the press after the last schedule link would do
-  // nothing and look broken.
-  return Array.from(root.querySelectorAll<HTMLElement>('a.ov-item'))
-}
-
-function focusOverviewElement(element: HTMLElement) {
-  element.focus()
-  element.scrollIntoView({ block: 'nearest' })
-}
-
-function clampOverview(value: number, lower: number, upper: number): number {
-  return Math.min(upper, Math.max(lower, value))
-}
-
 function onArrow(key: string): boolean {
-  const items = overviewItems()
-  if (!items.length) return false
-  const active = document.activeElement as HTMLElement | null
-  let index = items.indexOf(active as HTMLElement)
-  if (index < 0) {
-    const activeLink = overviewEl.value?.querySelector<HTMLElement>('.ov-item.router-link-active')
-    if (activeLink && items.includes(activeLink)) {
-      index = items.indexOf(activeLink)
-    } else {
-      focusOverviewElement(items[0])
-      return true
-    }
-  }
-  const delta = key === 'ArrowDown' || key === 'ArrowRight' ? 1 : key === 'ArrowUp' || key === 'ArrowLeft' ? -1 : 0
-  if (!delta) return false
-  const nextIndex = clampOverview(index + delta, 0, items.length - 1)
-  if (nextIndex === index) return true
-  focusOverviewElement(items[nextIndex])
+  const rows = Array.from(overviewEl.value?.querySelectorAll<HTMLElement>('a.ov-item') ?? [])
+  const current = overviewEl.value?.querySelector<HTMLElement>('a.ov-item.router-link-active')
+  return roamFocus([rows], key, 'list', () => listAnchor(rows, current))
+}
+
+// Previous / next automation (the previous / next chat chord): the rail slides
+// the neighbour in before switching, like a swipe.
+function selectAdjacent(direction: -1 | 1): boolean {
+  // A card being edited holds a draft that moving on would discard.
+  if (!titleRailOn.value || editingCard.value) return false
+  return titleRailRef.value ? titleRailRef.value.slide(direction) : titleRail.step(direction)
+}
+
+async function canClose(): Promise<boolean> {
+  if (scheduleUpdating.value || systemWorkspacePending.value || deletingSchedule.value) return false
+  if (draftId.value && !(await canCloseDraft())) return false
+  if (cardDirty.value && !(await askConfirm('Discard your unsaved changes?'))) return false
   return true
 }
 
-defineExpose({ onArrow })
+async function requestClose(): Promise<boolean> {
+  if (!(await canClose())) return false
+  emit('close')
+  return true
+}
+defineExpose({ onArrow, selectAdjacent, requestClose, hasOpenEditor: () => !!editingCard.value })
 
 function closeSchedule() {
-  if (props.showNew) {
+  if (draftId.value && !props.peekTarget) {
+    void (async () => {
+      if (!(await canCloseDraft())) return
+      draftSeed.value = null
+      promptProposal.value = null
+      await nextTick()
+      await router.push('/schedules')
+    })()
+  } else if (props.peekTarget) {
+    void requestClose()
+  } else if (props.showNew) {
     emit('close')
   } else {
-    router.push('/schedules')
+    router.push(automationsPagePath(overviewPage.value))
   }
 }
 </script>
 
 <style scoped src="./overviewSections.css"></style>
+<style scoped src="./railMotion.css"></style>
+<style scoped src="./headerFold.css"></style>
+
 <style scoped>
 .schedule-panel {
   display: flex;
@@ -1909,10 +2265,6 @@ function closeSchedule() {
   flex-direction: column;
   gap: var(--space-6);
 }
-.rail-title--spaced { margin-top: var(--space-5); }
-.rail-note--attention { color: var(--warning); }
-.rail-runs { margin-top: var(--space-3); }
-
 .field-info {
   position: relative;
   display: inline-flex;
@@ -1975,73 +2327,17 @@ function closeSchedule() {
 }
 .btn-run:hover:not(:disabled) { background: var(--accent-strong); }
 .desktop-only { display: inline-flex; }
-.overflow-trigger { color: var(--fg2); }
-.menu-toggle-item { display: none !important; }
-
-@container chat-pane (max-width: 820px) {
-  .header-actions .desktop-only { display: none; }
-  .menu-toggle-item { display: flex !important; }
-  .close-btn.desktop-only { display: inline-flex; }
-}
-
-@container chat-pane (min-width: 821px) {
-  /* A system routine has no Delete, so on a wide pane its menu would be empty. */
-  .mobile-only-trigger { display: none; }
-}
+.item-menu-slot { display: inline-flex; }
 
 @media (max-width: 768px) {
-  .desktop-only,
-  .close-btn.desktop-only { display: none; }
-  .menu-toggle-item { display: flex !important; }
-  .mobile-only-trigger { display: inline-flex; }
   .prompt-heading { align-items: flex-start; }
   .prop-row { flex-direction: column; gap: 2px; }
   .prop-row dt { flex: none; }
 }
 
-.schedule-actions-menu {
-  z-index: 100;
-  min-width: 180px;
-  padding: 4px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  background: var(--bg-elev);
-  box-shadow: 0 12px 32px rgb(0 0 0 / 35%);
-}
-.schedule-actions-menu button {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  min-height: var(--touch);
-  padding: 8px 12px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--fg);
-  font: inherit;
-  font-size: var(--text-sm);
-  text-align: left;
-  cursor: pointer;
-}
-.schedule-actions-menu button:hover,
-.schedule-actions-menu button[data-highlighted] { background: var(--bg3); outline: none; }
-.schedule-actions-menu button.danger { color: var(--error); }
-
-.close-btn {
-  background: none;
-  border: none;
-  color: var(--fg2);
-  cursor: pointer;
-  font-size: 20px;
-  line-height: 1;
-  font-family: var(--font);
-  min-width: 30px;
-  min-height: 30px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.close-btn:hover { color: var(--fg); }
+/* The title row and the ⋯ menu are ItemTitleRow and ItemHeaderMenu; the left
+   cell only has to give the row the header's room. */
+.header-left { display: flex; align-items: center; min-width: 0; flex: 1; }
 
 .btn-running:not(:disabled) {
   cursor: pointer;

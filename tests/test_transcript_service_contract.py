@@ -24,7 +24,6 @@ from ciao import cli_envelopes
 from ciao.models import AgentRequest, ChatContext
 from ciao.transcripts import TranscriptStore
 from ciao.web import app as web_app
-from ciao.providers.opencode import opencode_child_status
 from ciao.web import transcript_service
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -36,8 +35,6 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 TRANSCRIPT_ROUTES = [
     ("/api/chats/{chat_id}/messages", "GET", "chat_messages"),
     ("/api/chats/{chat_id}/messages/part", "GET", "chat_message_part"),
-    ("/api/chats/{chat_id}/subagents", "GET", "chat_subagents"),
-    ("/api/subagents/running", "GET", "running_subagents"),
 ]
 
 
@@ -118,8 +115,9 @@ def test_nothing_was_left_behind_or_duplicated() -> None:
     assert service & routes == set()
     # Floor on what #498 actually moved out of routes_api. It dropped from 40
     # when #500 lifted the six CLI-envelope constants one level up into
-    # ciao/cli_envelopes.py, which subagent_tracking shares.
-    assert len(service) >= 34
+    # ciao/cli_envelopes.py, and by seven more when the subagent transcript
+    # renderers went with their routes.
+    assert len(service) >= 35
 
 
 # ------------------------------------------------------------------- fixtures
@@ -847,12 +845,12 @@ async def test_a_hidden_continuation_does_not_shift_the_numbering(
     must not consume an index for the rows after it.
     """
     store = TranscriptStore(tmp_path / ".runtime", tmp_path / "transcripts")
-    for prompt in ("initial", cli_envelopes.CODE_MODE_CONTINUE_PROMPT, "second"):
+    for prompt in ("initial", cli_envelopes.LEGACY_CODE_MODE_CONTINUE_PROMPT, "second"):
         _record_turn(store, prompt, "answer")
     session = [
         _sdk_user("initial"),
         _sdk_assistant("a1"),
-        _sdk_user(cli_envelopes.CODE_MODE_CONTINUE_PROMPT),
+        _sdk_user(cli_envelopes.LEGACY_CODE_MODE_CONTINUE_PROMPT),
         _sdk_assistant("a2"),
         _sdk_user("second"),
         _sdk_assistant("a3"),
@@ -883,7 +881,7 @@ async def test_a_hidden_continuation_does_not_shift_the_numbering(
         ("second", 1, "2026-10-22T10:01:00Z"),
     ]
     assert all(
-        cli_envelopes.CODE_MODE_CONTINUE_PROMPT not in str(row.get("content") or "")
+        cli_envelopes.LEGACY_CODE_MODE_CONTINUE_PROMPT not in str(row.get("content") or "")
         for row in rows
     )
 
@@ -1082,107 +1080,23 @@ async def test_a_recorded_turn_that_is_still_streaming_is_not_dropped(
     assert rows[4]["sent_at"] == "2026-10-22T12:10:00Z"
 
 
-def test_subagent_rows_match_the_wire_contract() -> None:
-    rendered = transcript_service._render_subagent_messages(
-        [SDK_USER, SDK_ASSISTANT, SDK_RESULT]
+ACP_JOURNAL = [
+    {"type": "user", "text": "do it"},
+    {"type": "text_delta", "text": "working"},
+    {"type": "tool_use", "tool_name": "read", "tool_input": "/tmp/x"},
+]
+
+
+def test_acp_journal_rows_match_the_wire_contract() -> None:
+    rendered = transcript_service._render_acp_journal(
+        ACP_JOURNAL, _chat(), start_user_idx=0, workspace_root=None, agent_root=None
     )
 
     assert rendered == [
-        {"role": "user", "content": "hello there"},
-        {"role": "assistant", "content": "The answer"},
-        {"role": "system", "content": ACTIVITY_LINE, "tool_name": "_activity"},
+        {"role": "user", "content": "do it", "turn_index": 0, "sent_at": "2026-08-31T11:11:39Z"},
+        {"role": "assistant", "content": "working"},
+        {"role": "system", "content": "\u2699\ufe0f read /tmp/x", "tool_name": "_activity"},
     ]
-
-
-def test_subagent_rows_are_identical_for_sdk_objects_and_jsonl_dicts() -> None:
-    """Both shapes reach this renderer; they must render the same."""
-    objects = [SDK_USER, SDK_ASSISTANT, SDK_RESULT]
-    dicts = [{"type": m.type, "message": m.message} for m in objects]
-
-    assert transcript_service._render_subagent_messages(
-        objects
-    ) == transcript_service._render_subagent_messages(dicts)
-
-
-OPENCODE_THREAD = {
-    "info": {"id": "s1"},
-    "messages": [
-        {
-            "info": {"role": "user", "time": {"created": 1000}},
-            "parts": [{"type": "text", "text": "do it"}],
-        },
-        {
-            "info": {"role": "assistant", "time": {"created": 1100, "completed": 1200}},
-            "parts": [
-                {"type": "text", "text": "working"},
-                {
-                    "type": "tool",
-                    "tool": "read",
-                    "state": {"status": "completed", "input": {"filePath": "/tmp/x"}},
-                },
-            ],
-        },
-        {
-            "info": {"role": "assistant", "error": {"name": "boom"}, "time": {"created": 1300}},
-            "parts": [],
-        },
-    ],
-}
-
-
-def test_opencode_thread_rows_match_the_wire_contract() -> None:
-    rendered = transcript_service._render_opencode_thread(OPENCODE_THREAD, _chat())
-
-    assert rendered == [
-        {
-            "role": "user",
-            "content": "do it",
-            "turn_index": 0,
-            "sent_at": "2026-08-31T11:11:39Z",
-        },
-        {
-            "role": "assistant",
-            "content": "working",
-            "sent_at": "2026-08-31T11:13:15Z",
-            "duration_ms": 96000,
-        },
-        {
-            "role": "system",
-            "content": "⚙️ read /tmp/x",
-            "tool_name": "_activity",
-        },
-    ]
-
-
-def test_a_child_thread_keeps_its_own_turn_numbering() -> None:
-    """A child session restarts at turn 0, so the parent's metadata is off."""
-    rendered = transcript_service._render_opencode_thread(
-        OPENCODE_THREAD, _chat(), metadata=False, start_user_idx=3
-    )
-
-    assert rendered[0]["turn_index"] == 3
-    assert "sent_at" not in rendered[0]
-
-
-def test_opencode_child_status_reads_the_last_assistant_message() -> None:
-    messages = OPENCODE_THREAD["messages"]
-    assert opencode_child_status(messages) == "failed"
-    assert opencode_child_status(messages[:2]) == "completed"
-    assert (
-        opencode_child_status(
-            [{"info": {"role": "assistant", "time": {"created": 1}}}]
-        )
-        == "running"
-    )
-    assert opencode_child_status([]) == "completed"
-    # The active map describes the current execution, not Session.Info.outcome
-    # from the previous completed turn.
-    assert opencode_child_status(
-        [], {"outcome": "failed"}, active=True
-    ) == "running"
-    assert opencode_child_status(
-        [], {"outcome": "succeeded"}, active=False
-    ) == "completed"
 
 
 def test_prune_rows_for_wire_only_truncates_oversized_thinking() -> None:
@@ -1278,13 +1192,17 @@ async def test_claude_two_bash_notifications_in_one_record_make_one_card(
 
 
 @pytest.mark.asyncio
-async def test_claude_subagent_notification_still_renders_the_status_line(
+async def test_claude_subagent_notification_renders_the_background_run_card(
     monkeypatch,
 ) -> None:
     record = _native_record("agent1", "completed", 'Agent "Review" completed')
     rows = await _render_user_records(monkeypatch, [record])
 
-    assert rows == [{"role": "system", "content": '\U0001F916 Agent "Review" completed'}]
+    assert len(rows) == 1
+    assert rows[0]["origin"] == "background_run"
+    assert rows[0]["content"].startswith("[Ciaobot] 1 background run finished.")
+    assert "— Review (agent1, ok)" in rows[0]["content"]
+    assert "(no output)" not in rows[0]["content"]
 
 
 def test_overlay_pairs_usage_per_user_segment_across_wake_turns() -> None:

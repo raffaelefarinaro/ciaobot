@@ -14,27 +14,7 @@
         </DialogDescription>
 
         <p class="move-label">Put it in</p>
-        <div class="move-browser">
-          <div class="move-browser-head">
-            <button
-              type="button"
-              class="move-up"
-              :disabled="!listing?.parent || loading"
-              @click="listing?.parent && browse(listing.parent)"
-            >
-              Up
-            </button>
-            <code class="move-current">{{ listing?.display_path || '…' }}</code>
-          </div>
-          <ul class="move-dirs" aria-label="Folders">
-            <li v-for="dir in listing?.dirs || []" :key="dir.path">
-              <button type="button" class="move-dir" :disabled="loading" @click="browse(dir.path)">
-                {{ dir.name }}
-              </button>
-            </li>
-            <li v-if="listing && !listing.dirs.length" class="move-empty">No folders here</li>
-          </ul>
-        </div>
+        <DirectoryNavigation class="move-browser" :listing="listing" :loading="loading" @navigate="browse" />
 
         <label class="move-label" for="workspace-move-name">Folder name</label>
         <input
@@ -86,13 +66,7 @@ import {
 } from 'reka-ui'
 import { computed, nextTick, ref, watch } from 'vue'
 import { api } from '../lib/api'
-
-interface DirListing {
-  path: string
-  display_path: string
-  parent: string | null
-  dirs: Array<{ name: string; path: string }>
-}
+import DirectoryNavigation, { type DirectoryListing } from './DirectoryNavigation.vue'
 
 interface MovePlan {
   source: string
@@ -105,7 +79,7 @@ interface MovePlan {
 const props = defineProps<{ open: boolean; workspaceRoot: string }>()
 const emit = defineEmits<{ close: []; started: [target: string] }>()
 
-const listing = ref<DirListing | null>(null)
+const listing = ref<DirectoryListing | null>(null)
 const loading = ref(false)
 const name = ref('')
 const plan = ref<MovePlan | null>(null)
@@ -134,7 +108,7 @@ async function browse(path: string) {
   loading.value = true
   error.value = ''
   try {
-    listing.value = await api.get<DirListing>(`/api/workspace-move/dirs?path=${encodeURIComponent(path)}`)
+    listing.value = await api.get<DirectoryListing>(`/api/workspace-move/dirs?path=${encodeURIComponent(path)}`)
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -236,69 +210,10 @@ watch(
 }
 .move-browser {
   margin: 0 0 var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  overflow: hidden;
 }
-.move-browser-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-2);
-  border-bottom: 1px solid var(--border);
-  background: var(--bg2);
-}
-.move-current {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  font-size: 0.85rem;
-}
-.move-up,
-.move-dir {
-  min-height: 38px;
-  border: 0;
-  background: transparent;
-  color: var(--fg);
-  font: inherit;
-  cursor: pointer;
-}
-.move-up {
-  flex: none;
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-sm);
-  color: var(--accent);
-}
-.move-up:disabled {
-  color: var(--fg3);
-  cursor: default;
-}
-.move-dirs {
-  max-height: 12rem;
-  margin: 0;
-  padding: 0;
-  overflow-y: auto;
-  list-style: none;
-}
-.move-dir {
-  display: block;
-  width: 100%;
-  padding: 0 var(--space-3);
-  text-align: left;
-  overflow-wrap: anywhere;
-}
-.move-dir:hover,
-.move-up:hover:not(:disabled) {
-  background: var(--bg3);
-}
-.move-up:focus-visible,
-.move-dir:focus-visible,
 .move-action:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
-}
-.move-empty {
-  padding: var(--space-2) var(--space-3);
-  color: var(--fg3);
 }
 .move-input {
   width: 100%;
@@ -331,7 +246,7 @@ watch(
   font-size: 0.875rem;
 }
 .move-note--refusal {
-  color: var(--error);
+  color: var(--error-text);
 }
 .move-actions {
   display: flex;
@@ -364,11 +279,5 @@ watch(
   background: var(--bg3);
   color: var(--fg2);
   cursor: default;
-}
-@media (pointer: coarse) {
-  .move-up,
-  .move-dir {
-    min-height: var(--touch);
-  }
 }
 </style>

@@ -8,12 +8,12 @@ routes do.
 from __future__ import annotations
 
 import importlib.metadata
-import json
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from ciao.agent_surface import AgentDispatcher
+from ciao.jsonio import loads_untrusted
 from ciao.web.auth import is_loopback_client
 
 #: Upper bound on one agent request body. ``chat_handover``/``chat_fork`` with
@@ -43,7 +43,7 @@ async def agent_status_endpoint(request: Request) -> JSONResponse:
         return JSONResponse(
             {"ready": False, "operations": [], "telemetry_path": "", "version": _app_version()}
         )
-    operations = tuple(sorted(getattr(service, "operation_table", {}) or {}))
+    operations = AgentDispatcher(service).operations()
     telemetry = getattr(service, "_telemetry_path", None)
     return JSONResponse({
         "ready": getattr(service, "control_plane", None) is not None,
@@ -83,6 +83,12 @@ async def agent_dispatch_endpoint(request: Request) -> JSONResponse:
             {"ok": False, "error": {"code": "unauthorized", "message": "A valid Ciaobot agent token is required.", "retryable": False}},
             status_code=401,
         )
+    operation = service.operation_table.get(op)
+    if operation is not None and not operation.cli_exposed:
+        return JSONResponse(
+            {"ok": False, "error": {"code": "unknown_operation", "message": "Unknown Ciaobot operation.", "retryable": False}},
+            status_code=404,
+        )
     declared = request.headers.get("content-length", "")
     if declared.isdigit() and int(declared) > MAX_BODY_BYTES:
         return _too_large()
@@ -96,7 +102,7 @@ async def agent_dispatch_endpoint(request: Request) -> JSONResponse:
     body = b"".join(chunks)
     if body.strip():
         try:
-            arguments = json.loads(body)
+            arguments = loads_untrusted(body)
         except ValueError:
             return JSONResponse(
                 {"ok": False, "error": {"code": "invalid_request", "message": "Body must be a JSON object.", "retryable": False}},
@@ -106,3 +112,26 @@ async def agent_dispatch_endpoint(request: Request) -> JSONResponse:
         arguments = {}
     status, envelope = await AgentDispatcher(service).dispatch(token, op, arguments)
     return JSONResponse(envelope, status_code=status)
+
+
+async def mcp_usage_endpoint(request: Request) -> JSONResponse:
+    service = getattr(request.app.state, "mcp_service", None)
+    if service is None:
+        return JSONResponse(
+            {
+                "total_calls": 0,
+                "total_errors": 0,
+                "tool_count": 0,
+                "window": {
+                    "scope": "lifetime",
+                    "label": "No MCP telemetry recorded yet.",
+                    "retained_records": 0,
+                    "retained_since": "",
+                    "rolled_up_calls": 0,
+                    "max_records": 0,
+                    "rotated_at": "",
+                },
+                "tools": [],
+            }
+        )
+    return JSONResponse(service.usage())

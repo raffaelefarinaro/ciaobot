@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ciao.config import CiaoConfig, WorkspaceConfig, reset_reroot_cache
+from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.vault_index import _build_graph, filter_entries, scan_targets, scan_vault
 
 
@@ -27,20 +27,12 @@ def _note(path: Path, title: str, related: str = "") -> None:
     path.write_text(f"---\ntype: note\ntitle: {title}\n{rel}---\n# {title}\n", encoding="utf-8")
 
 
-def _install(tmp_path: Path, *, migrated: bool) -> CiaoConfig:
-    """Two workspaces holding a note of the SAME name, in one layout or the other."""
+def _install(tmp_path: Path) -> CiaoConfig:
+    """Two workspaces holding a note of the SAME name."""
     root = tmp_path
     (root / ".runtime").mkdir(parents=True, exist_ok=True)
-    if migrated:
-        for name in ("personal", "work"):
-            _note(root / name / "memory-vault" / "People" / "User.md", f"{name} user")
-        receipt = root / ".runtime" / "migration" / "workspace-rooting.json"
-        receipt.parent.mkdir(parents=True, exist_ok=True)
-        receipt.write_text(json.dumps({"status": "migrated"}), encoding="utf-8")
-    else:
-        for name in ("personal", "work"):
-            _note(root / "memory-vault" / name / "People" / "User.md", f"{name} user")
-    reset_reroot_cache()
+    for name in ("personal", "work"):
+        _note(root / name / "memory-vault" / "People" / "User.md", f"{name} user")
     return CiaoConfig(
         pwa_auth_token="test-token",
         workspace_root=root,
@@ -54,16 +46,8 @@ def _install(tmp_path: Path, *, migrated: bool) -> CiaoConfig:
     )
 
 
-def test_targets_are_one_shared_vault_before_the_re_rooting(tmp_path: Path) -> None:
-    config = _install(tmp_path, migrated=False)
-
-    targets = config.vault_scan_targets()
-
-    assert targets == [(tmp_path / "memory-vault", "", Path("memory-vault"))]
-
-
 def test_targets_are_one_per_root_after_the_re_rooting(tmp_path: Path) -> None:
-    config = _install(tmp_path, migrated=True)
+    config = _install(tmp_path)
 
     targets = config.vault_scan_targets()
 
@@ -73,21 +57,9 @@ def test_targets_are_one_per_root_after_the_re_rooting(tmp_path: Path) -> None:
     ]
 
 
-def test_every_note_is_found_in_both_layouts(tmp_path: Path) -> None:
-    shared = _install(tmp_path / "a", migrated=False)
-    rooted = _install(tmp_path / "b", migrated=True)
-
-    before, _ = scan_targets(shared.vault_scan_targets())
-    reset_reroot_cache()
-    after, _ = scan_targets(rooted.vault_scan_targets())
-
-    assert len(before) == 2
-    assert len(after) == 2, "a migrated install used to come back with zero notes"
-
-
 def test_the_workspace_is_stamped_not_inferred_after_the_re_rooting(tmp_path: Path) -> None:
     """Inference reads the first path segment, which inside a root is a folder."""
-    config = _install(tmp_path, migrated=True)
+    config = _install(tmp_path)
 
     entries, _ = scan_targets(config.vault_scan_targets())
 
@@ -99,7 +71,7 @@ def test_the_workspace_is_stamped_not_inferred_after_the_re_rooting(tmp_path: Pa
 
 def test_two_roots_holding_the_same_note_name_do_not_collide(tmp_path: Path) -> None:
     """Rendered paths are the graph's node ids. Keyed per root they were equal."""
-    config = _install(tmp_path, migrated=True)
+    config = _install(tmp_path)
 
     entries, absolute = scan_targets(config.vault_scan_targets())
 
@@ -120,7 +92,7 @@ def test_a_related_link_does_not_resolve_across_roots(tmp_path: Path) -> None:
     The graph already wanted that — it drops cross-workspace edges — and scanning
     per root gives it for free rather than needing a filter.
     """
-    config = _install(tmp_path, migrated=True)
+    config = _install(tmp_path)
     _note(
         tmp_path / "personal" / "memory-vault" / "Ideas" / "Thing.md",
         "Thing",
@@ -154,22 +126,6 @@ def test_a_single_vault_scan_is_unchanged(tmp_path: Path) -> None:
     assert entries[0].workspace == "personal"
 
 
-def test_the_memory_map_no_longer_reads_the_shared_vault_root(tmp_path: Path) -> None:
-    """Conservation over the sweep: the handler must not resolve the vault itself."""
-    import inspect
-
-    from ciao.web import routes_api
-
-    source = inspect.getsource(routes_api._vault_graph_payload)
-    assert "vault_scan_targets" in source
-    # Comments may still name it (one explains the bug); no CODE line may read it.
-    code = [
-        line for line in source.splitlines()
-        if "config.vault_root" in line and not line.strip().startswith("#")
-    ]
-    assert code == [], code
-
-
 # -- the surfaces that read a vault, in both layouts -------------------------
 
 
@@ -179,9 +135,11 @@ def test_the_startup_index_refresh_writes_one_index_per_root(tmp_path: Path) -> 
     "does not exist yet; skipping"."""
     from ciao.main import _refresh_vault_index
 
-    config = _install(tmp_path, migrated=True)
+    config = _install(tmp_path)
 
-    assert _refresh_vault_index(tmp_path, config.vault_root, config.vault_scan_targets())
+    targets = config.vault_scan_targets()
+    assert _refresh_vault_index(tmp_path, config.vault_root, targets,
+                                ciao_owned_roots={root for root, _, _ in targets})
 
     for name in ("personal", "work"):
         index = tmp_path / name / "memory-vault" / "INDEX.md"
@@ -190,26 +148,13 @@ def test_the_startup_index_refresh_writes_one_index_per_root(tmp_path: Path) -> 
         assert "memory-vault/" not in index.read_text(encoding="utf-8")
 
 
-def test_the_startup_refresh_still_writes_one_shared_index_before_migrating(
-    tmp_path: Path,
-) -> None:
-    from ciao.main import _refresh_vault_index
-
-    config = _install(tmp_path, migrated=False)
-
-    assert _refresh_vault_index(tmp_path, config.vault_root, config.vault_scan_targets())
-
-    assert (tmp_path / "memory-vault" / "INDEX.md").is_file()
-    assert not (tmp_path / "personal" / "memory-vault" / "INDEX.md").exists()
-
-
 def test_workspace_health_checks_the_vaults_that_exist(tmp_path: Path) -> None:
     """It reported "Vault root is missing" and "Vault is not writable" on a
     CORRECTLY migrated install, because it checked the path the migration
     empties."""
     from ciao.web.agent_assets import workspace_health
 
-    config = _install(tmp_path, migrated=True)
+    config = _install(tmp_path)
 
     checks = workspace_health(config)["checks"]
     vault_checks = [c for c in checks if c["id"].startswith("vault-")]
@@ -224,20 +169,10 @@ def test_workspace_health_checks_the_vaults_that_exist(tmp_path: Path) -> None:
     }
 
 
-def test_workspace_health_is_unchanged_before_migrating(tmp_path: Path) -> None:
-    from ciao.web.agent_assets import workspace_health
-
-    config = _install(tmp_path, migrated=False)
-
-    ids = {c["id"] for c in workspace_health(config)["checks"]}
-
-    assert "vault-root" in ids and "vault-writable" in ids
-
-
 def test_a_migrated_node_id_is_still_deletable(tmp_path: Path) -> None:
     """`raw.startswith("memory-vault/")` rejected every id on a migrated
     install, so the Memory Map could delete nothing at all."""
-    config = _install(tmp_path, migrated=True)
+    config = _install(tmp_path)
     entries, _ = scan_targets(config.vault_scan_targets())
     node_id = entries[0].path_key  # the id the graph hands out: POSIX on every OS
     assert node_id.startswith("personal/memory-vault/")
@@ -256,7 +191,7 @@ def test_a_migrated_node_id_is_still_deletable(tmp_path: Path) -> None:
 
 def test_a_node_id_outside_every_vault_is_refused(tmp_path: Path) -> None:
     """The containment check has to stay meaningful: this is a permanent delete."""
-    config = _install(tmp_path, migrated=True)
+    config = _install(tmp_path)
 
     for hostile in ("../../etc/passwd.md", "work/memory-vault/../../escape.md", "nope/x.md"):
         matched = []
@@ -286,97 +221,6 @@ def _person(root: Path, rel: str, tags: list[str]) -> None:
     )
 
 
-def test_rehome_finds_the_same_candidates_in_both_layouts(tmp_path: Path) -> None:
-    """It returned ZERO candidates from every root after the migration.
-
-    Its predicate was `<workspace>/People/...` relative to `memory-vault`, and
-    inside a root's own vault there is no workspace segment — so the proposals UI
-    silently lost every re-home hint.
-    """
-    from ciao.vault_rehome import detect_misfiled_people
-
-    shared = _install(tmp_path / "a", migrated=False)
-    _person(tmp_path / "a" / "memory-vault" / "personal", "People/Mo.md", ["scandit"])
-    rooted = _install(tmp_path / "b", migrated=True)
-    _person(tmp_path / "b" / "personal" / "memory-vault", "People/Mo.md", ["scandit"])
-
-    before = detect_misfiled_people(
-        shared.vault_root, workspaces=["personal", "work"],
-        targets=shared.vault_scan_targets(),
-    )
-    reset_reroot_cache()
-    after = detect_misfiled_people(
-        rooted.vault_root, workspaces=["personal", "work"],
-        targets=rooted.vault_scan_targets(),
-    )
-
-    assert [c.path for c in before] == [c.path for c in after]
-    assert [c.destination for c in before] == [c.destination for c in after]
-    assert any(c.path == "personal/People/Mo.md" for c in after), [c.path for c in after]
-
-
-def test_the_candidate_identity_survives_the_migration(tmp_path: Path) -> None:
-    """The identity string is what queue bullets contain and `_rehome_signal`
-    joins on. Deriving it from the on-disk path would make every existing bullet
-    stop matching its own note the moment an install migrated — silently, because
-    a failed join renders as "no signal" rather than as an error."""
-    from ciao.vault_rehome import detect_misfiled_people
-
-    config = _install(tmp_path, migrated=True)
-    _person(tmp_path / "personal" / "memory-vault", "People/Mo.md", ["scandit"])
-
-    candidates = detect_misfiled_people(
-        config.vault_root, workspaces=["personal", "work"],
-        targets=config.vault_scan_targets(),
-    )
-
-    paths = [c.path for c in candidates]
-    # Workspace plus vault-relative, NOT the on-disk `personal/memory-vault/...`.
-    assert "personal/People/Mo.md" in paths
-    assert not any("memory-vault" in p for p in paths), paths
-    moved = next(c for c in candidates if c.path == "personal/People/Mo.md")
-    assert moved.destination == "work/People/Mo.md"
-
-
-def test_user_md_is_still_never_a_candidate_per_root(tmp_path: Path) -> None:
-    """P5.9's rule has to survive the new scan path."""
-    from ciao.vault_rehome import detect_misfiled_people
-
-    config = _install(tmp_path, migrated=True)
-    _person(tmp_path / "personal" / "memory-vault", "People/User.md", ["scandit"])
-
-    candidates = detect_misfiled_people(
-        config.vault_root, workspaces=["personal", "work"],
-        targets=config.vault_scan_targets(),
-    )
-
-    assert not any(c.path.endswith("User.md") for c in candidates), [c.path for c in candidates]
-
-
-def test_a_note_outside_a_people_directory_is_not_a_candidate(tmp_path: Path) -> None:
-    from ciao.vault_rehome import detect_misfiled_people
-
-    config = _install(tmp_path, migrated=True)
-    _person(tmp_path / "personal" / "memory-vault", "Ideas/Mo.md", ["scandit"])
-
-    candidates = detect_misfiled_people(
-        config.vault_root, workspaces=["personal", "work"],
-        targets=config.vault_scan_targets(),
-    )
-
-    assert not any("Ideas" in c.path for c in candidates), [c.path for c in candidates]
-
-
-# -- cross-workspace refs are sorted, not dropped -----------------------------
-#
-# `related` stays scoped to one root, because the graph is rendered per workspace
-# and an edge to a node outside it draws nothing. What changed is that the refs
-# which do not resolve in a root are no longer discarded without a trace: a
-# deliberate cross-workspace link, a same-root link written in the prefixed
-# dialect, and a genuinely broken link were all indistinguishable from a note
-# with no links at all.
-
-
 def _linked(path: Path, title: str, related: list[str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     body = "".join(f'  - "{ref}"\n' for ref in related)
@@ -388,11 +232,6 @@ def _linked(path: Path, title: str, related: list[str]) -> None:
 
 def _two_roots(tmp_path: Path) -> CiaoConfig:
     root = tmp_path
-    (root / ".runtime" / "migration").mkdir(parents=True, exist_ok=True)
-    (root / ".runtime" / "migration" / "workspace-rooting.json").write_text(
-        json.dumps({"status": "migrated"}), encoding="utf-8"
-    )
-    reset_reroot_cache()
     return CiaoConfig(
         pwa_auth_token="test-token",
         workspace_root=root,
@@ -506,19 +345,3 @@ def test_a_broken_ref_is_reported_rather_than_forgotten(tmp_path: Path) -> None:
     assert ida.related_unresolved == ["work/People/Nobody"]
 
 
-def test_one_shared_vault_resolves_across_workspaces_as_it_always_did(tmp_path: Path) -> None:
-    """Before the re-rooting every workspace is in one index, so a
-    `work/People/X` ref is an ordinary in-scan hit and nothing crosses."""
-    config = _install(tmp_path, migrated=False)
-    _linked(
-        tmp_path / "memory-vault" / "personal" / "People" / "Oliver.md",
-        "Oliver",
-        ["work/People/Oliver-Akermann"],
-    )
-    _note(tmp_path / "memory-vault" / "work" / "People" / "Oliver-Akermann.md", "Oliver Akermann")
-
-    entries, _ = scan_targets(config.vault_scan_targets())
-    oliver = _by_path(entries)["memory-vault/personal/People/Oliver.md"]
-
-    assert oliver.related == ["memory-vault/work/People/Oliver-Akermann.md"]
-    assert oliver.related_external == []

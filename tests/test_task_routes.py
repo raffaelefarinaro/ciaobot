@@ -16,8 +16,6 @@ worker thread (see ``routes_tasks.task_delegate``).
 from __future__ import annotations
 
 import asyncio
-import threading
-import time
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -931,9 +929,9 @@ async def test_delegation_launches_one_attended_chat_and_no_prompt_body(
 ) -> None:
     """No `unattended`, no caller-supplied prompt, one chat.
 
-    The kwargs are asserted at the boundary: `ProjectChatManager._effective_mode_for_chat`
-    turns `unattended=True` into `bypass`, so an approval card the delegated turn
-    raises would be unanswerable. And the prompt comes from the record, because a
+    The kwargs are asserted at the boundary: `unattended=True` makes the broker
+    deny the delegated turn's approval requests, so an approval card it raises
+    would be unanswerable. And the prompt comes from the record, because a
     route key carrying prompt text would let a request rewrite the instruction.
     """
     client, cookies, _config, pcm = world
@@ -1071,6 +1069,53 @@ async def test_an_unknown_delegation_provider_is_refused_before_anything_starts(
     assert response.json()["error"]["code"] == "invalid_task_field"
     assert pcm.create_chat_calls == []
     assert pcm.start_stream_calls == []
+
+
+async def test_an_unknown_but_well_formed_delegation_model_is_passed_through(world) -> None:
+    """claude runs over ACP with a dynamic catalog: Ciaobot does not know the model
+    list, so an id it has never heard of goes to the adapter unchanged."""
+    client, cookies, _config, pcm = world
+    task = _create(client, cookies, title="Pass a future model", body="Steps and links.")
+
+    response = _delegate(client, cookies, task, pcm, provider="claude", model="gpt-5")
+
+    assert response.status_code == 200, response.text
+    assert pcm.create_chat_runtimes == [("claude", "gpt-5")]
+    assert len(pcm.start_stream_calls) == 1
+
+
+async def test_an_overlong_delegation_model_is_refused_on_the_default_provider(
+    world,
+) -> None:
+    """The shape check Ciaobot still owns: a model id over the limit is refused on
+    the default provider too, before any chat or attempt exists."""
+    client, cookies, _config, pcm = world
+    task = _create(client, cookies, title="Overlong model on the default", body="Steps.")
+
+    response = _delegate(client, cookies, task, pcm, model="m" * 201)
+
+    assert response.status_code == 400, response.text
+    error = response.json()["error"]
+    assert error["code"] == "invalid_task_field"
+    assert error["retryable"] is False
+    assert pcm.create_chat_calls == []
+    assert pcm.start_stream_calls == []
+    history = client.get(
+        f"/api/tasks/{task['id']}/attempts?workspace=personal", cookies=cookies
+    ).json()["attempts"]
+    assert history == []
+
+
+async def test_an_unknown_but_well_formed_delegation_model_is_passed_through_on_the_default(
+    world,
+) -> None:
+    client, cookies, _config, pcm = world
+    task = _create(client, cookies, title="Pass a future model on the default", body="Steps.")
+
+    response = _delegate(client, cookies, task, pcm, model="gpt-5")
+
+    assert response.status_code == 200, response.text
+    assert pcm.create_chat_runtimes == [(None, "gpt-5")]
 
 
 def test_a_vague_delegation_is_refused_with_the_sentence_to_describe_it(world) -> None:
@@ -1534,79 +1579,26 @@ async def test_an_unavailable_control_plane_is_a_503_on_delegation(
 # ── Learning from a resolution (#1154) ──────────────────────────────────
 
 
-def test_resolution_review_queues_and_complete_still_succeeds_when_enqueue_raises(
-    world,
-) -> None:
-    """A queue failure never undoes Done, and a review queues the saved text once asked.
-
-    The completion queues its pass on the engine loop, so the loop is bound here
-    to a background thread the way the running engine has one. The fake fails
-    the first time, which is the case that must not reach the completion.
-    """
+def test_resolution_review_points_to_queue_without_restarting_a_pass(world) -> None:
     client, cookies, _config, pcm = world
-    plane = client.app.state.mcp_service.control_plane
-    loop = asyncio.new_event_loop()
-    thread = threading.Thread(target=loop.run_forever, daemon=True)
-    thread.start()
-    plane._loop = loop
-    attempts: list[dict] = []
-    failing = {"on": True}
-
-    def enqueue(**kwargs):
-        attempts.append(kwargs)
-        if failing["on"]:
-            raise RuntimeError("the queue is down")
-        return "memory-chat-1"
-
-    pcm.enqueue_task_completion = enqueue
-    try:
-        task = _create(client, cookies, title="Ship the board")
-        done = client.post(
-            f"/api/tasks/{task['id']}/complete",
-            json={
-                "workspace": "personal",
-                "expected_revision": task["revision"],
-                "resolution": "Use the staging gate.",
-            },
-            cookies=cookies,
-        )
-        assert done.status_code == 200, done.text
-        assert done.json()["task"]["status"] == "done"
-        for _ in range(200):
-            if attempts:
-                break
-            time.sleep(0.01)
-        assert attempts and attempts[0]["resolution"] == "Use the staging gate."
-        settled = client.get(f"/api/tasks/{task['id']}?workspace=personal", cookies=cookies)
-        assert settled.json()["task"]["status"] == "done"
-
-        # The review is the explicit ask: it queues the saved text, and a stale
-        # revision is refused before anything is queued.
-        failing["on"] = False
-        revision = settled.json()["task"]["revision"]
-        stale = client.post(
-            f"/api/tasks/{task['id']}/resolution-review",
-            json={"workspace": "personal", "expected_revision": task["revision"]},
-            cookies=cookies,
-        )
-        assert stale.status_code == 409
-        assert stale.json()["error"]["code"] == "task_revision_conflict"
-
-        review = client.post(
-            f"/api/tasks/{task['id']}/resolution-review",
-            json={"workspace": "personal", "expected_revision": revision},
-            cookies=cookies,
-        )
-        assert review.status_code == 200, review.text
-        body = review.json()
-        assert body["queued"] is True
-        assert body["memory_chat_id"] == "memory-chat-1"
-        assert body["completion_id"] == attempts[0]["completion_id"]
-        assert len(attempts) == 2
-    finally:
-        loop.call_soon_threadsafe(loop.stop)
-        thread.join(timeout=5)
-        loop.close()
+    task = _create(client, cookies, title="Ship the board")
+    done = client.post(
+        f"/api/tasks/{task['id']}/complete",
+        json={"workspace": "personal", "expected_revision": task["revision"], "resolution": "Use the staging gate."},
+        cookies=cookies,
+    )
+    assert done.status_code == 200, done.text
+    assert done.json()["task"]["status"] == "done"
+    url = f"/api/tasks/{task['id']}/resolution-review"
+    stale = client.post(url, json={"workspace": "personal", "expected_revision": task["revision"]}, cookies=cookies)
+    assert stale.status_code == 409
+    revision = done.json()["task"]["revision"]
+    review = client.post(url, json={"workspace": "personal", "expected_revision": revision}, cookies=cookies)
+    assert review.status_code == 200, review.text
+    assert review.json()["queued"] is False
+    assert review.json()["memory_chat_id"] == ""
+    assert "Memory → Queue" in review.json()["reason"]
+    assert pcm.start_stream_calls == []
 
 
 def test_link_chat_route_links_and_unlinks(world) -> None:

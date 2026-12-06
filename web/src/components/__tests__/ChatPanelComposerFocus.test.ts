@@ -14,8 +14,9 @@ import { defineComponent, h, nextTick } from 'vue'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
 import { writeChatDraft } from '../../lib/chatDrafts'
+import { focusLandingLandmark } from '../../lib/landingFocus'
 
-const apiGet = vi.hoisted(() => vi.fn(() => Promise.reject(new Error('no server'))))
+const apiGet = vi.hoisted(() => vi.fn((_path: string): Promise<unknown> => Promise.reject(new Error('no server'))))
 const apiPost = vi.hoisted(() => vi.fn(() => Promise.resolve({})))
 const apiPatch = vi.hoisted(() => vi.fn(() => Promise.resolve({})))
 const apiDel = vi.hoisted(() => vi.fn(() => Promise.resolve({})))
@@ -45,7 +46,6 @@ const CommentPopoverStub = vi.hoisted(() => ({
     show: () => {},
   },
 }))
-vi.mock('../SubagentPanel.vue', () => ({ default: NoopStub }))
 vi.mock('../ModelSelector.vue', () => ({ default: NoopStub }))
 vi.mock('../ChatCommentPopover.vue', () => ({ default: CommentPopoverStub }))
 vi.mock('../CommentComposePopover.vue', () => ({ default: NoopStub }))
@@ -111,8 +111,8 @@ async function mountLayout(
   }] as unknown as typeof store.chats
   store.activeChatId = CHAT_ID
   store.workspaces = [
-    { name: 'personal', vault_root: '', default_provider: 'claude', gws_profile: '' },
-    { name: 'work', vault_root: '', default_provider: 'claude', gws_profile: '' },
+    { name: 'personal', vault_root: '', default_provider: 'claude' },
+    { name: 'work', vault_root: '', default_provider: 'claude' },
   ]
   store.activeWorkspace = 'personal'
   store.bootstrapped = true
@@ -169,6 +169,7 @@ beforeEach(() => {
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: new MemoryStorage() })
   localStorage.clear()
   vi.clearAllMocks()
+  apiGet.mockImplementation(() => Promise.reject(new Error('no server')))
 })
 
 afterEach(() => {
@@ -183,6 +184,67 @@ describe('composer focus on opening a chat', () => {
     const composer = wrapper.find('textarea.chat-input')
     expect(composer.exists()).toBe(true)
     expect(document.activeElement).toBe(composer.element)
+    wrapper.unmount()
+  })
+
+  test.each(['pointerdown', 'keydown', 'focusin'])('startup focus yields to %s while assets load', async (event) => {
+    let release!: () => void
+    const assets = new Promise<void>(resolve => { release = resolve })
+    apiGet.mockImplementation(path => path === '/api/agent-assets'
+      ? assets.then(() => ({ subagents: [] }))
+      : Promise.reject(new Error('no server')))
+    const { wrapper } = await mountLayout()
+    expect(apiGet).toHaveBeenCalledWith('/api/agent-assets')
+    const other = document.createElement('button')
+    document.body.append(other)
+    if (event === 'focusin') other.focus()
+    else if (event === 'keydown') pressKey('Shift', other)
+    else other.dispatchEvent(new Event(event, { bubbles: true }))
+    const active = document.activeElement
+
+    release()
+    await flushPromises()
+    await nextTick()
+    expect(document.activeElement).toBe(active)
+    // Explicit pane-focus shortcuts still work after automatic focus yields.
+    const panel = wrapper.findComponent({ name: 'ChatPanel' })
+    ;(panel.vm as unknown as { focusComposer: () => void }).focusComposer()
+    expect(document.activeElement).toBe(wrapper.get('textarea.chat-input').element)
+    wrapper.unmount()
+  })
+
+  test('temporary landing landmark focus does not cancel the pending composer focus', async () => {
+    let release!: () => void
+    const assets = new Promise<void>(resolve => { release = resolve })
+    apiGet.mockImplementation(path => path === '/api/agent-assets'
+      ? assets.then(() => ({ subagents: [] }))
+      : Promise.reject(new Error('no server')))
+    const { wrapper } = await mountLayout()
+    const landmark = wrapper.get<HTMLElement>('.composer-bar').element
+    focusLandingLandmark(landmark)
+    expect(document.activeElement).toBe(landmark)
+    release()
+    await flushPromises()
+    await nextTick()
+    expect(document.activeElement).toBe(wrapper.get('textarea.chat-input').element)
+    wrapper.unmount()
+  })
+
+  test('a later user focus still cancels pending focus after the landing landmark', async () => {
+    let release!: () => void
+    const assets = new Promise<void>(resolve => { release = resolve })
+    apiGet.mockImplementation(path => path === '/api/agent-assets'
+      ? assets.then(() => ({ subagents: [] }))
+      : Promise.reject(new Error('no server')))
+    const { wrapper } = await mountLayout()
+    focusLandingLandmark(wrapper.get<HTMLElement>('.composer-bar').element)
+    const other = document.createElement('button')
+    document.body.append(other)
+    other.focus()
+    release()
+    await flushPromises()
+    await nextTick()
+    expect(document.activeElement).toBe(other)
     wrapper.unmount()
   })
 

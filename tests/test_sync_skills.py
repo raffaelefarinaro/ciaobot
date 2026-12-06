@@ -217,194 +217,128 @@ def test_sync_workspace_skills_mirrors_subagents_and_commands(tmp_path: Path) ->
     assert link_source(command_link) == (workspace / "commands" / "remember.md").resolve()
     assert (workspace / ".claude" / "agents" / "stock.md").is_file()
     assert result.agents_installed == 1
-    assert result.commands_installed >= 1
+    assert result.commands_installed == 1
 
 
-def test_sync_workspace_skills_seeds_stock_commands_into_canonical_dir(tmp_path: Path) -> None:
+def _retired_copy(workspace: Path, data: bytes, *, marker: str | None) -> Path:
+    canonical = workspace / "commands" / "interrogation.md"
+    canonical.parent.mkdir(parents=True, exist_ok=True)
+    canonical.write_bytes(data)
+    if marker is not None:
+        sync_skills._stock_command_marker(canonical).write_text(marker, encoding="utf-8", newline="")
+    return canonical
+
+
+def test_no_stock_commands_ship() -> None:
+    from importlib import resources
+
+    assert not resources.files("ciao.stock").joinpath("commands").is_dir()
+
+
+def test_fresh_sync_seeds_no_commands(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
 
     result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
 
-    for name in ("remember", "interrogation"):
-        assert (workspace / "commands" / f"{name}.md").is_file()
-    assert result.commands_installed >= 2
+    assert not any((workspace / "commands").glob("*"))
+    assert result.commands_installed == 0
+    assert result.stock_commands_retired == 0
 
 
-def test_sync_workspace_skills_migrates_legacy_stock_commands(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    legacy = workspace / ".claude" / "commands" / "remember.md"
-    _write(legacy, "# Old stock remember\n")
-
-    sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
-
-    canonical = workspace / "commands" / "remember.md"
-    assert canonical.is_file()
-    text = canonical.read_text(encoding="utf-8")
-    assert "ciao:memory" in text
-    assert "# Old stock remember" not in text
-    link = workspace / ".claude" / "commands" / "remember.md"
-    assert is_link(link)
-    assert link_source(link) == canonical.resolve()
-
-
-def _stock_command_bytes(name: str) -> bytes:
-    from importlib import resources
-
-    return resources.files("ciao.stock").joinpath(f"commands/{name}").read_bytes()
-
-
-def test_stock_command_seed_writes_marker(tmp_path: Path) -> None:
-    import hashlib
-
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-
-    result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
-
-    canonical = workspace / "commands" / "remember.md"
-    assert canonical.is_file()
-    marker = workspace / "commands" / "remember.md.ciao-stock-command"
-    assert marker.is_file()
-    assert marker.read_text(encoding="utf-8").strip() == hashlib.sha256(
-        canonical.read_bytes()
-    ).hexdigest()
-    assert result.stock_commands_seeded == 2
-
-
-def test_unmodified_stock_command_is_refreshed(tmp_path: Path) -> None:
-    import hashlib
-
-    workspace = tmp_path / "workspace"
-    canonical = workspace / "commands" / "remember.md"
-    old = b"# Old stock remember\n"
-    _write(canonical, old.decode("utf-8"))
-    marker = workspace / "commands" / "remember.md.ciao-stock-command"
-    marker.write_text(hashlib.sha256(old).hexdigest(), encoding="utf-8", newline="")
-
-    result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
-
-    text = canonical.read_text(encoding="utf-8")
-    assert "ciao:memory" in text
-    assert result.stock_commands_refreshed == 1
-    assert marker.read_text(encoding="utf-8").strip() == hashlib.sha256(
-        canonical.read_bytes()
-    ).hexdigest()
-
-
-def test_edited_stock_command_is_left_alone_and_unmarked(tmp_path: Path) -> None:
-    import hashlib
-
-    workspace = tmp_path / "workspace"
-    canonical = workspace / "commands" / "remember.md"
-    _write(canonical, "# My edit\n")
-    marker = workspace / "commands" / "remember.md.ciao-stock-command"
-    # Hash of bytes other than what is on disk: simulates a user edit.
-    marker.write_text(hashlib.sha256(b"something else\n").hexdigest(), encoding="utf-8", newline="")
-
-    result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
-
-    assert canonical.read_text(encoding="utf-8") == "# My edit\n"
-    assert not marker.exists()
-    assert result.stock_commands_customised == 1
-
-    again = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
-    assert canonical.read_text(encoding="utf-8") == "# My edit\n"
-    assert not marker.exists()
-    assert again.stock_commands_customised == 1
-
-
-def test_pre_existing_identical_copy_is_adopted(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    canonical = workspace / "commands" / "remember.md"
-    canonical.parent.mkdir(parents=True)
-    canonical.write_bytes(_stock_command_bytes("remember.md"))
-
-    result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
-
-    marker = workspace / "commands" / "remember.md.ciao-stock-command"
-    assert marker.is_file()
-    assert result.stock_commands_seeded == 1
-    assert result.stock_commands_refreshed == 0
-
-
-def test_unmarked_older_shipped_revision_is_refreshed(
-    tmp_path: Path,
-    monkeypatch: Any,
-) -> None:
-    import hashlib
-
-    workspace = tmp_path / "workspace"
-    canonical = workspace / "commands" / "remember.md"
-    canonical.parent.mkdir(parents=True)
-    canonical.write_bytes(b"# Old shipped remember\n")
-    monkeypatch.setitem(
-        sync_skills.SHIPPED_STOCK_COMMAND_DIGESTS,
-        "remember.md",
-        frozenset({sync_skills._digest(b"# Old shipped remember\n")}),
-    )
-
-    result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
-
-    text = canonical.read_text(encoding="utf-8")
-    assert "ciao:memory" in text
-    marker = workspace / "commands" / "remember.md.ciao-stock-command"
-    assert marker.is_file()
-    assert marker.read_text(encoding="utf-8").strip() == hashlib.sha256(
-        canonical.read_bytes()
-    ).hexdigest()
-    assert result.stock_commands_refreshed == 1
-    assert result.stock_commands_customised == 0
-
-
-def test_unmarked_unknown_text_is_still_customised(
+def test_unmodified_retired_stock_command_is_removed_with_its_projections(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
     workspace = tmp_path / "workspace"
-    canonical = workspace / "commands" / "remember.md"
-    canonical.parent.mkdir(parents=True)
-    canonical.write_bytes(b"# My own remember\n")
+    old = b"---\ndescription: Old stock interrogation\n---\n\nAsk about $ARGUMENTS.\n"
+    canonical = _retired_copy(workspace, old, marker=sync_skills._digest(old))
+    # An older engine projected the copy into both providers' catalogs.
+    with monkeypatch.context() as patch:
+        patch.setattr(sync_skills, "RETIRED_STOCK_COMMAND_DIGESTS", {})
+        sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
+    claude = workspace / ".claude" / "commands" / "interrogation.md"
+    opencode = workspace / ".opencode" / "commands" / "interrogation.md"
+    assert is_link(claude) and opencode.is_file()
+
+    result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
+
+    assert result.stock_commands_retired == 1
+    assert not canonical.exists()
+    assert not sync_skills._stock_command_marker(canonical).exists()
+    assert not is_link(claude) and not claude.exists()
+    assert not opencode.exists()
+
+
+def test_unmarked_retired_stock_command_at_a_shipped_revision_is_removed(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    workspace = tmp_path / "workspace"
+    old = b"# Old shipped interrogation\n"
+    canonical = _retired_copy(workspace, old, marker=None)
     monkeypatch.setitem(
-        sync_skills.SHIPPED_STOCK_COMMAND_DIGESTS,
-        "remember.md",
-        frozenset({sync_skills._digest(b"# Old shipped remember\n")}),
+        sync_skills.RETIRED_STOCK_COMMAND_DIGESTS,
+        "interrogation.md",
+        frozenset({sync_skills._digest(old)}),
     )
 
     result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
 
-    assert canonical.read_bytes() == b"# My own remember\n"
-    assert not (workspace / "commands" / "remember.md.ciao-stock-command").exists()
-    assert result.stock_commands_customised == 1
+    assert result.stock_commands_retired == 1
+    assert not canonical.exists()
 
 
-def test_stock_command_revision_registry_is_current() -> None:
-    from importlib import resources
-
-    stock_commands = resources.files("ciao.stock").joinpath("commands")
-    for entry in stock_commands.iterdir():
-        if not entry.name.endswith(".md"):
-            continue
-        digest = sync_skills._digest(entry.read_bytes())
-        assert digest in sync_skills.SHIPPED_STOCK_COMMAND_DIGESTS[entry.name], (
-            f"{entry.name} changed: append the digest {digest} of the new text "
-            "to SHIPPED_STOCK_COMMAND_DIGESTS in ciao/sync_skills.py"
-        )
-
-
-def test_pre_existing_different_copy_without_marker_is_customised(tmp_path: Path) -> None:
+@pytest.mark.parametrize("marked", [True, False])
+def test_edited_retired_stock_command_is_kept(tmp_path: Path, marked: bool) -> None:
     workspace = tmp_path / "workspace"
-    canonical = workspace / "commands" / "remember.md"
-    _write(canonical, "# My own take\n")
+    edited = b"# My own interrogation\n"
+    marker = sync_skills._digest(b"the shipped text\n") if marked else None
+    canonical = _retired_copy(workspace, edited, marker=marker)
 
     result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
 
-    assert canonical.read_text(encoding="utf-8") == "# My own take\n"
-    assert not (workspace / "commands" / "remember.md.ciao-stock-command").exists()
-    assert result.stock_commands_customised == 1
+    assert result.stock_commands_retired == 0
+    assert canonical.read_bytes() == edited
+    assert sync_skills._stock_command_marker(canonical).is_file() == marked
+    assert is_link(workspace / ".claude" / "commands" / "interrogation.md")
 
 
-def test_stale_stock_command_is_pruned_only_when_unmodified(tmp_path: Path) -> None:
+def test_symlinked_retired_stock_command_is_kept(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    other = workspace / "commands" / "my-own.md"
+    _write(other, "# My own command\n")
+    link = workspace / "commands" / "interrogation.md"
+    _user_file_symlink(link, other)
+    sync_skills._stock_command_marker(link).write_text(
+        sync_skills._digest(b"# My own command\n"), encoding="utf-8", newline=""
+    )
+
+    result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
+
+    assert result.stock_commands_retired == 0
+    assert link.is_symlink()
+    assert other.read_text(encoding="utf-8") == "# My own command\n"
+
+
+def test_retired_stock_command_behind_a_symlinked_marker_is_kept(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    old = b"# Old stock interrogation\n"
+    canonical = _retired_copy(workspace, old, marker=None)
+    target = tmp_path / "secret.env"
+    target.write_text(sync_skills._digest(old), encoding="utf-8", newline="")
+    marker = sync_skills._stock_command_marker(canonical)
+    _user_file_symlink(marker, target)
+
+    result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
+
+    assert result.stock_commands_retired == 0
+    assert canonical.read_bytes() == old
+    assert marker.is_symlink()
+    assert target.read_text(encoding="utf-8") == sync_skills._digest(old)
+
+
+def test_retired_stock_commands_and_their_markers_are_preserved(tmp_path: Path) -> None:
     import hashlib
 
     workspace = tmp_path / "workspace"
@@ -422,67 +356,64 @@ def test_stale_stock_command_is_pruned_only_when_unmodified(tmp_path: Path) -> N
         hashlib.sha256(b"different bytes\n").hexdigest(), encoding="utf-8", newline=""
     )
 
-    result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
-
-    assert not gone.exists()
-    assert not (workspace / "commands" / "gone.md.ciao-stock-command").exists()
-    assert gone_edited.read_text(encoding="utf-8") == "# My edit of a stale command\n"
-    assert not (workspace / "commands" / "gone-edited.md.ciao-stock-command").exists()
-    assert result.stock_commands_pruned == 1
-
-
-def test_symlinked_stock_command_is_ignored(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    other = workspace / "commands" / "my-own-remember.md"
-    _write(other, "# My own command\n")
-    commands_dir = workspace / "commands"
-    _user_file_symlink(commands_dir / "remember.md", other)
-
     sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
 
-    assert (commands_dir / "remember.md").is_symlink()
-    assert other.read_text(encoding="utf-8") == "# My own command\n"
-    assert not (commands_dir / "remember.md.ciao-stock-command").exists()
+    assert gone.read_bytes() == gone_bytes
+    assert (commands_dir / "gone.md.ciao-stock-command").is_file()
+    assert gone_edited.read_bytes() == b"# My edit of a stale command\n"
+    assert (commands_dir / "gone-edited.md.ciao-stock-command").is_file()
 
 
-def test_symlinked_stock_command_marker_is_never_followed(
-    tmp_path: Path,
-    monkeypatch: Any,
-) -> None:
-    commands_dir = tmp_path / "workspace" / "commands"
-    commands_dir.mkdir(parents=True)
-    target = tmp_path / "secret.env"
-    target.write_text("SECRET=1", encoding="utf-8", newline="")
-    for present in (True, False):
-        canonical = commands_dir / "remember.md"
-        if present:
-            _write(canonical, "# Pre-existing\n")
-        else:
-            canonical.unlink(missing_ok=True)
-        marker = commands_dir / "remember.md.ciao-stock-command"
-        if marker.exists() or marker.is_symlink():
-            marker.unlink()
-        _user_file_symlink(marker, target)
+@pytest.mark.parametrize("marked", [False, True])
+def test_v110_remember_remains_installed_and_discoverable(tmp_path: Path, marked: bool) -> None:
+    from ciao.web.commands import list_picker_entries
 
-        sync_skills.sync_workspace_skills(tmp_path / "workspace", refresh_upstream=False)
+    canonical = tmp_path / "commands/remember.md"
+    claude = tmp_path / ".claude/commands/remember.md"
+    opencode = tmp_path / ".opencode/commands/remember.md"
+    # Exact v1.10.0 packaged bytes; the fixture is outside ciao.stock.
+    released = (Path(__file__).parent / "fixtures/stock/remember-1.10.0.md").read_bytes()
+    canonical.parent.mkdir()
+    canonical.write_bytes(released)
+    marker = canonical.with_suffix(".md.ciao-stock-command")
+    if marked:
+        marker.write_text(sync_skills._digest(released))
+    claude.parent.mkdir(parents=True)
+    _user_file_symlink(claude, canonical)
+    frontmatter, body = released.decode().split("---", maxsplit=2)[1:]
+    description = frontmatter.splitlines()[1].removeprefix("description: ")
+    projected = (
+        f"---\ndescription: {json.dumps(description)}\n---\n\n"
+        f"{sync_skills.OPENCODE_GENERATED_MARKER}\n\n{body.strip()}\n"
+    )
+    _write(opencode, projected)
 
-        assert target.read_text(encoding="utf-8") == "SECRET=1"
-        assert marker.is_symlink()
-        assert marker.resolve() == target.resolve()
-        if present:
-            assert canonical.read_text(encoding="utf-8") == "# Pre-existing\n"
-        else:
-            assert not canonical.exists()
+    sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+
+    assert canonical.read_bytes() == claude.read_bytes() == released
+    assert link_source(claude) == canonical
+    assert opencode.read_text() == projected
+    assert marker.is_file() == marked
+    if marked:
+        assert marker.read_text() == sync_skills._digest(released)
+    for provider in ("claude", "opencode"):
+        commands, _ = list_picker_entries(tmp_path, provider)
+        assert "remember" in {command.name for command in commands}
 
 
-def test_stock_command_marker_written_atomically(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
+def test_claude_native_remember_uses_ordinary_opencode_projection(tmp_path: Path) -> None:
+    claude = tmp_path / ".claude/commands/remember.md"
+    opencode = tmp_path / ".opencode/commands/remember.md"
+    for prompt in ("Keep $ARGUMENTS in the journal.", "Keep $ARGUMENTS in the project notes."):
+        _write(claude, prompt)
+        sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+        assert claude.read_text(encoding="utf-8") == prompt
+        assert prompt in opencode.read_text(encoding="utf-8")
+    assert not (tmp_path / "commands/remember.md").exists()
 
-    sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
-
-    assert (workspace / "commands" / "remember.md.ciao-stock-command").is_file()
-    assert not list((workspace / "commands").glob("*.tmp"))
+    claude.unlink()
+    sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+    assert not opencode.exists()
 
 
 def test_sync_installs_stock_skills_with_marker(tmp_path: Path) -> None:
@@ -524,6 +455,59 @@ def test_stale_stock_skill_copy_is_pruned(tmp_path: Path) -> None:
     assert result.stock_pruned == 1
 
 
+def test_upgrade_prunes_managed_support_and_preserves_workspace_override(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    old_managed = workspace / ".claude" / "skills" / "ciao-support"
+    _write(old_managed / "SKILL.md", "# Old packaged support\n")
+    (old_managed / sync_skills.STOCK_SKILL_MARKER).touch()
+    override = workspace / "skills" / "ciao-support" / "SKILL.md"
+    _write(override, "# Workspace-owned support\n")
+
+    first = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
+    installed = workspace / ".claude" / "skills" / "ciao-support"
+    assert old_managed.is_symlink()
+    assert not (old_managed / sync_skills.STOCK_SKILL_MARKER).exists()
+    assert is_link(installed)
+    assert installed.resolve() == override.parent.resolve()
+    assert override.read_text(encoding="utf-8") == "# Workspace-owned support\n"
+    assert first.stock_pruned == 1
+    assert (workspace / ".claude" / "skills" / "ciao-capabilities" / "SKILL.md").is_file()
+
+    managed_skills = workspace / ".claude" / "skills"
+    before_second_sync = {
+        path.relative_to(managed_skills): path.read_bytes()
+        for path in managed_skills.rglob("*")
+        if path.is_file()
+    }
+    second = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
+    after_second_sync = {
+        path.relative_to(managed_skills): path.read_bytes()
+        for path in managed_skills.rglob("*")
+        if path.is_file()
+    }
+    assert second.stock_pruned == 0
+    assert second.custom_installed == 1
+    assert after_second_sync == before_second_sync
+    assert override.read_text(encoding="utf-8") == "# Workspace-owned support\n"
+
+
+def test_upgrade_prunes_legacy_memory_skill_and_preserves_capabilities_override(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    legacy = workspace / ".claude" / "skills" / "ciao-memory"
+    _write(legacy / "SKILL.md", "---\nname: ciao-memory\n---\n# Old memory entry\n")
+    (legacy / sync_skills.STOCK_SKILL_MARKER).touch()
+    override = workspace / "skills" / "ciao-capabilities" / "SKILL.md"
+    _write(override, "# Workspace-owned capabilities\n")
+
+    sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
+
+    installed_override = workspace / ".claude" / "skills" / "ciao-capabilities"
+    assert not legacy.exists()
+    assert is_link(installed_override)
+    assert installed_override.resolve() == override.parent.resolve()
+    assert override.read_text(encoding="utf-8") == "# Workspace-owned capabilities\n"
+
+
 def test_sync_ignores_skills_lock(tmp_path: Path) -> None:
     # skills-lock.json is now inert; sync must not touch .agents/skills for lock entries
     workspace = tmp_path / "workspace"
@@ -552,13 +536,14 @@ def test_sync_ignores_skills_lock(tmp_path: Path) -> None:
     assert result.upstream_pruned == 0
 
 
-def test_sync_installs_memory_skill_without_stock_agents(tmp_path: Path) -> None:
+def test_sync_installs_memory_guide_without_stock_agents(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
 
     result = sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
 
-    assert (workspace / ".claude" / "skills" / "ciao-memory" / "SKILL.md").is_file()
+    assert not (workspace / ".claude" / "skills" / "ciao-memory" / "SKILL.md").exists()
+    assert (workspace / ".claude" / "skills" / "ciao-capabilities" / "references" / "memory-operations" / "guide.md").is_file()
     assert result.stock_agents_installed == 0
     assert not list((workspace / ".claude" / "agents").glob("*.md"))
 
@@ -579,7 +564,7 @@ def test_sync_prunes_retired_memory_agent_on_upgrade(tmp_path: Path) -> None:
     assert not memory.exists()
     assert not sync_skills._stock_agent_marker(memory).exists()
     assert not (workspace / ".opencode" / "agents" / "memory.md").exists()
-    assert (workspace / ".claude" / "skills" / "ciao-memory" / "SKILL.md").exists()
+    assert not (workspace / ".claude" / "skills" / "ciao-memory" / "SKILL.md").exists()
 
 
 def test_stale_stock_agent_copy_is_pruned(tmp_path: Path) -> None:
@@ -714,35 +699,233 @@ def test_main_returns_zero_on_the_normal_path(
     assert "Warning" not in capsys.readouterr().err
 
 
-def test_unlinked_workspace_gets_no_gws_skills_even_when_personal_exists(tmp_path: Path) -> None:
-    """The gate resolves through ``workspace_gws_profile``: an unlinked
-    workspace is not handed the ``personal`` account just because one exists."""
-    from types import SimpleNamespace
+def test_retired_gws_stock_copies_are_pruned_on_sync(tmp_path: Path) -> None:
+    """A 2.0 upgrade removes the packaged gws-* skills; the marked copies a
+    workspace already holds are pruned on the first sync, user-owned ones kept."""
+    workspace = tmp_path / "workspace"
+    skills = workspace / ".claude" / "skills"
+    for name in ("gws-gmail", "gws-shared"):
+        (skills / name).mkdir(parents=True)
+        (skills / name / "SKILL.md").write_text("stock", encoding="utf-8")
+        (skills / name / sync_skills.STOCK_SKILL_MARKER).touch()
+    (skills / "gws-custom").mkdir(parents=True)
+    (skills / "gws-custom" / "SKILL.md").write_text("mine", encoding="utf-8")
 
-    from ciao import gws_auth
+    sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
 
-    install = tmp_path / "install"
-    (install / ".runtime").mkdir(parents=True)
-    creds = install / "secrets" / "gws-personal"
-    creds.mkdir(parents=True)
-    (creds / "client_secret.json").write_text("{}", encoding="utf-8")
-    workspace = install / "work"
-    workspace.mkdir()
-    config = SimpleNamespace(
-        workspace_root=install,
-        state_path=install / ".runtime" / "state.json",
-        workspaces={"work": SimpleNamespace(name="work", gws_profile="")},
-        _workspace_registry_changed=False,
-        agent_root=lambda name: workspace,
-        workspace=lambda name: config.workspaces.get(name),
+    assert not (skills / "gws-gmail").exists()
+    assert not (skills / "gws-shared").exists()
+    assert (skills / "gws-custom" / "SKILL.md").is_file()
+
+
+@pytest.mark.parametrize("change", ["none", "edited", "extra", "link", "marker-link", "fifo"])
+def test_retired_cli_copy_is_preserved(
+    tmp_path: Path, change: str
+) -> None:
+    import os
+
+    files = {"SKILL.md": b"stock skill\n", "references/help.md": b"stock help\n"}
+    target = tmp_path / ".claude" / "skills" / "ciao-cli"
+    for name, data in files.items():
+        path = target / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    marker = target / sync_skills.STOCK_SKILL_MARKER
+    marker.touch()
+    if change == "edited":
+        (target / "SKILL.md").write_text("my edits")
+    elif change == "extra":
+        (target / "my-notes").write_text("mine")
+    elif change == "link":
+        (target / "references" / "help.md").unlink()
+        (target / "references" / "help.md").symlink_to(target / "SKILL.md")
+    elif change == "marker-link":
+        marker.unlink()
+        marker.symlink_to(target / "SKILL.md")
+    elif change == "fifo":
+        os.mkfifo(target / "my-pipe")
+
+    source = tmp_path / "skills" / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("my canonical skill")
+    result = sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+
+    assert source.read_text() == "my canonical skill"
+    assert result.stock_pruned == 0
+    assert target.is_dir() and not target.is_symlink()
+    assert marker.is_symlink() if change == "marker-link" else marker.is_file()
+    if change == "edited":
+        assert (target / "SKILL.md").read_text() == "my edits"
+    if change == "extra":
+        assert (target / "my-notes").read_text() == "mine"
+    if change == "link":
+        assert (target / "references" / "help.md").is_symlink()
+    if change == "fifo":
+        assert (target / "my-pipe").exists()
+
+
+def test_retired_cli_user_link_is_not_replaced(tmp_path: Path) -> None:
+    target = tmp_path / ".claude" / "skills" / "ciao-cli"
+    target.parent.mkdir(parents=True)
+    external = tmp_path / "elsewhere"
+    external.mkdir()
+    target.symlink_to(external, target_is_directory=True)
+    source = tmp_path / "skills" / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("custom")
+
+    sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+
+    assert target.is_symlink()
+    assert target.resolve() == external
+
+
+@pytest.mark.parametrize("link", ["../../skills/ciao-cli", "../../skills/missing"])
+def test_retired_cli_broken_link_survives_sync(tmp_path: Path, link: str) -> None:
+    target = tmp_path / ".claude" / "skills" / "ciao-cli"
+    target.parent.mkdir(parents=True)
+    target.symlink_to(link)
+    sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+    assert target.is_symlink()
+    assert not target.exists()
+    source = tmp_path / "skills" / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("custom")
+    sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+    assert target.is_symlink()
+    assert target.readlink() == Path(link)
+
+
+def test_retired_cli_custom_skill_links_when_destination_absent(tmp_path: Path) -> None:
+    source = tmp_path / "skills" / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("custom")
+    sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+    assert (tmp_path / ".claude" / "skills" / "ciao-cli").resolve() == source.parent
+
+
+def test_retired_cli_marked_legacy_codex_copy_is_preserved(tmp_path: Path) -> None:
+    target = tmp_path / ".agents" / "skills" / "ciao-cli"
+    target.mkdir(parents=True)
+    (target / sync_skills.CODEX_WRAPPER_MARKER).touch()
+    (target / sync_skills.STOCK_SKILL_MARKER).touch()
+    (target / "SKILL.md").write_text("legacy")
+    sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+    assert (target / "SKILL.md").read_text() == "legacy"
+    assert (target / sync_skills.STOCK_SKILL_MARKER).exists()
+
+
+def test_retired_cli_nonregular_destination_is_preserved(tmp_path: Path) -> None:
+    import os
+    import stat
+
+    target = tmp_path / ".claude" / "skills" / "ciao-cli"
+    target.parent.mkdir(parents=True)
+    os.mkfifo(target)
+    source = tmp_path / "skills" / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("custom")
+    sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+    assert stat.S_ISFIFO(target.lstat().st_mode)
+
+
+def test_retired_cli_shared_sync_preserves_existing_and_broken_entries(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    source = shared / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("shared")
+    root = tmp_path / "workspace"
+    target = root / ".claude" / "skills" / "ciao-cli"
+    target.mkdir(parents=True)
+    (target / sync_skills.STOCK_SKILL_MARKER).touch()
+    (target / "SKILL.md").write_text("legacy")
+    sync_skills.mirror_shared_skill_sources(root, shared)
+    assert (target / "SKILL.md").read_text() == "legacy"
+
+    other = tmp_path / "other"
+    broken = other / ".claude" / "skills" / "ciao-cli"
+    broken.parent.mkdir(parents=True)
+    broken.symlink_to("../../shared/ciao-cli")
+    sync_skills.mirror_shared_skill_sources(other, shared)
+    assert broken.is_symlink()
+    assert broken.readlink() == Path("../../shared/ciao-cli")
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_retired_cli_link_creation_race_preserves_new_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: bool
+) -> None:
+    root = tmp_path / "workspace"
+    source_root = tmp_path / "shared" if shared else root / "skills"
+    source = source_root / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("source")
+    target = root / ".claude" / "skills" / "ciao-cli"
+    ensure = sync_skills._ensure_symlink
+    link = sync_skills.link_dir
+    injected = False
+
+    def inject() -> None:
+        nonlocal injected
+        if not injected:
+            injected = True
+            target.mkdir(parents=True)
+            (target / "user-data").write_text("keep")
+
+    def racing_ensure(source: Path, dest: Path, *, relative_to: Path | None = None) -> bool:
+        inject()
+        return ensure(source, dest, relative_to=relative_to)
+
+    def racing_link(source: Path, dest: Path, *, relative_to: Path | None = None) -> None:
+        inject()
+        link(source, dest, relative_to=relative_to)
+
+    monkeypatch.setattr(sync_skills, "_ensure_symlink", racing_ensure)
+    monkeypatch.setattr(sync_skills, "link_dir", racing_link)
+    if shared:
+        linked, pruned = sync_skills.mirror_shared_skill_sources(root, source_root)
+    else:
+        linked, pruned = sync_skills._rebuild_custom_skill_links(root)
+
+    assert injected
+    assert (linked, pruned) == (0, 0)
+    assert not target.is_symlink()
+    assert (target / "user-data").read_text() == "keep"
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_retired_cli_link_creation_counts_only_new_link(tmp_path: Path, shared: bool) -> None:
+    root = tmp_path / "workspace"
+    source_root = tmp_path / "shared" if shared else root / "skills"
+    source = source_root / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("source")
+    sync = (
+        lambda: sync_skills.mirror_shared_skill_sources(root, source_root)
+        if shared else sync_skills._rebuild_custom_skill_links(root)
     )
-    assert "personal" in gws_auth.known_profiles(config)
 
-    gate = sync_skills.resolve_workspace_skills_gws_gate(config, workspace, "work")
-    assert gate == ""
+    assert sync() == (1, 0)
+    assert sync() == (0, 0)
+    assert (root / ".claude" / "skills" / "ciao-cli").resolve() == source.parent
 
-    sync_skills.sync_workspace_skills(
-        workspace, refresh_upstream=False, gws_profile=gate, workspace_name="work"
-    )
-    installed = {p.name for p in (workspace / ".claude" / "skills").iterdir()}
-    assert not any(name.startswith("gws-") for name in installed)
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_retired_cli_link_creation_propagates_other_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: bool
+) -> None:
+    root = tmp_path / "workspace"
+    source_root = tmp_path / "shared" if shared else root / "skills"
+    source = source_root / "ciao-cli" / "SKILL.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("source")
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(sync_skills, "link_dir", fail)
+    with pytest.raises(PermissionError, match="denied"):
+        if shared:
+            sync_skills.mirror_shared_skill_sources(root, source_root)
+        else:
+            sync_skills._rebuild_custom_skill_links(root)

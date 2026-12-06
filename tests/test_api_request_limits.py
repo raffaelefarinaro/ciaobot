@@ -2,21 +2,245 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
+import time
 from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
-from starlette.responses import Response
+from starlette.responses import FileResponse, Response
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from ciao.web.request_limits import ApiRequestBodyLimitMiddleware, DEFAULT_BODY_LIMIT, _route_limit
+from ciao.jsonio import MAX_JSON_DEPTH
 from ciao.web.request_limits import SKILL_IMPORT_BODY_LIMIT
 from ciao.web.auth import AuthMiddleware, make_serializer
 from ciao.web.security import SecurityHeadersMiddleware
 from ciao.web.app import create_app
+
+
+def test_file_response_asgi23_does_not_spin(tmp_path: Path) -> None:
+    file = tmp_path / "guide.txt"
+    content = b"file response contents"
+    file.write_bytes(content)
+
+    async def run() -> None:
+        reads = 0
+        replay_reads = 0
+        sent = []
+        never = asyncio.Event()
+
+        async def receive():
+            nonlocal reads
+            reads += 1
+            if reads == 1:
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await never.wait()
+            raise AssertionError("disconnect was not emitted")
+
+        async def send(message):
+            sent.append(message)
+
+        async def endpoint(scope, replay, send):
+            async def guarded_receive():
+                nonlocal replay_reads
+                replay_reads += 1
+                assert replay_reads <= 1000, "EOF replay busy-loop"
+                return await replay()
+
+            await FileResponse(file)(scope, guarded_receive, send)
+
+        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+                 "method": "GET", "path": "/api/guide", "headers": []}
+        await asyncio.wait_for(ApiRequestBodyLimitMiddleware(endpoint)(scope, receive, send), 5)
+        assert b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body") == content
+        assert reads == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("size", [0, 5, 65536, 65537])
+def test_replay_body_then_delegates(size: int) -> None:
+    async def run() -> None:
+        body = b"x" * size
+        reads = 0
+        waiting = asyncio.Event()
+        disconnect = asyncio.Event()
+
+        async def receive():
+            nonlocal reads
+            reads += 1
+            if reads == 1:
+                return {"type": "http.request", "body": body, "more_body": False}
+            waiting.set()
+            await disconnect.wait()
+            return {"type": "http.disconnect"}
+
+        async def endpoint(scope, replay, send):
+            messages = []
+            while True:
+                message = await replay()
+                messages.append(message)
+                if not message["more_body"]:
+                    break
+            assert b"".join(m["body"] for m in messages) == body
+            assert all(m["type"] == "http.request" and len(m["body"]) <= 65536 for m in messages)
+            assert sum(not m["more_body"] for m in messages) == 1
+            pending = asyncio.create_task(replay())
+            await asyncio.wait_for(waiting.wait(), 5)
+            assert not pending.done()
+            disconnect.set()
+            assert await pending == {"type": "http.disconnect"}
+
+        async def send(message):
+            raise AssertionError("unexpected response")
+
+        scope = {"type": "http", "method": "POST", "path": "/api/write", "headers": []}
+        await asyncio.wait_for(ApiRequestBodyLimitMiddleware(endpoint)(scope, receive, send), 5)
+        assert reads == 2
+
+    asyncio.run(run())
+
+
+def test_replay_forwards_unexpected_post_terminal_event() -> None:
+    async def run() -> None:
+        unexpected = {"type": "http.request", "body": b"late", "more_body": True}
+        messages = iter([{"type": "http.request", "body": b"", "more_body": False}, unexpected])
+
+        async def receive():
+            return next(messages)
+
+        async def endpoint(scope, replay, send):
+            assert (await replay())["more_body"] is False
+            # A conforming server does not send request events after the terminal one.
+            assert await replay() is unexpected
+
+        async def send(message):
+            raise AssertionError("unexpected response")
+
+        await ApiRequestBodyLimitMiddleware(endpoint)(
+            {"type": "http", "method": "POST", "path": "/api/write", "headers": []}, receive, send
+        )
+
+    asyncio.run(run())
+
+
+def test_file_response_disconnect_closes_spool(monkeypatch, tmp_path: Path) -> None:
+    import tempfile
+    from ciao.web import request_limits
+
+    file = tmp_path / "guide.txt"
+    file.write_bytes(b"file contents")
+    opened = []
+    real_spool = tempfile.SpooledTemporaryFile
+
+    def tracked_spool(*args, **kwargs):
+        spool = real_spool(*args, **kwargs)
+        opened.append(spool)
+        return spool
+
+    monkeypatch.setattr(request_limits.tempfile, "SpooledTemporaryFile", tracked_spool)
+
+    async def run() -> None:
+        reads = 0
+        body_send = asyncio.Event()
+        disconnect = asyncio.Event()
+        never = asyncio.Event()
+        started = False
+
+        async def receive():
+            nonlocal reads
+            reads += 1
+            if reads == 1:
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await disconnect.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            elif message["type"] == "http.response.body":
+                body_send.set()
+                await never.wait()
+
+        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+                 "method": "GET", "path": "/api/guide", "headers": []}
+        task = asyncio.create_task(ApiRequestBodyLimitMiddleware(FileResponse(file))(scope, receive, send))
+        try:
+            await asyncio.wait_for(body_send.wait(), 5)
+            assert started and not opened[0].closed
+            disconnect.set()
+            await asyncio.wait_for(task, 5)
+            assert reads == 2 and opened[0].closed
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_file_response_asgi23_repeated_requests_keep_loop_responsive(tmp_path: Path) -> None:
+    file = tmp_path / "guide.txt"
+    content = b"guide contents"
+    file.write_bytes(content)
+
+    async def run() -> None:
+        ticks = 0
+        done = False
+
+        async def heartbeat():
+            nonlocal ticks
+            while not done:
+                ticks += 1
+                await asyncio.sleep(0)
+
+        async def requests():
+            for _ in range(20):
+                reads = 0
+                sent = []
+                never = asyncio.Event()
+
+                async def receive():
+                    nonlocal reads
+                    reads += 1
+                    if reads == 1:
+                        return {"type": "http.request", "body": b"", "more_body": False}
+                    await never.wait()
+                    raise AssertionError("disconnect was not emitted")
+
+                async def send(message):
+                    sent.append(message)
+
+                async def endpoint(scope, replay, send):
+                    calls = 0
+                    async def guarded_receive():
+                        nonlocal calls
+                        calls += 1
+                        assert calls <= 1000, "EOF replay busy-loop"
+                        return await replay()
+                    await FileResponse(file)(scope, guarded_receive, send)
+
+                scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+                         "method": "GET", "path": "/api/guide", "headers": []}
+                before = ticks
+                await ApiRequestBodyLimitMiddleware(endpoint)(scope, receive, send)
+                assert ticks > before
+                assert b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body") == content
+                assert reads == 2
+
+        task = asyncio.create_task(heartbeat())
+        try:
+            await asyncio.wait_for(requests(), 10)
+        finally:
+            done = True
+            await task
+
+    asyncio.run(run())
 
 
 def _config(tmp_path: Path):
@@ -42,7 +266,7 @@ def _app() -> Starlette:
 
     return Starlette(routes=[
         Route("/api/write", receive_body, methods=["POST"]),
-        Route("/api/projects/{project_id}/files", receive_body, methods=["POST"]),
+        Route("/api/chats/{chat_id}/attachments", receive_body, methods=["POST"]),
         Route("/api/skills/import", receive_body, methods=["POST"]),
         Route("/api/workspace-file", receive_body, methods=["POST"]),
         Route("/api/echo", echo_body, methods=["POST"]),
@@ -121,16 +345,157 @@ def test_false_small_content_length_does_not_bypass_limit() -> None:
 
 def test_large_upload_route_gets_exception_but_generic_multipart_does_not() -> None:
     client = TestClient(ApiRequestBodyLimitMiddleware(_app()))
-    admitted = client.post("/api/projects/p/files", content=b"x" * (DEFAULT_BODY_LIMIT + 1))
+    admitted = client.post("/api/chats/c/attachments", content=b"x" * (DEFAULT_BODY_LIMIT + 1))
     refused = client.post("/api/write", content=b"x" * (DEFAULT_BODY_LIMIT + 1), headers={"content-type": "multipart/form-data; boundary=x"})
     assert admitted.status_code == 200
     assert refused.status_code == 413
 
 
+def _nested(depth: int) -> bytes:
+    return b'{"x":' * depth + b"0" + b"}" * depth
+
+
+def _post_json(app, body: bytes, content_type: str = "application/json"):
+    return TestClient(ApiRequestBodyLimitMiddleware(app)).post(
+        "/api/write", content=body, headers={"content-type": content_type}
+    )
+
+
+def _counting_app() -> tuple[Starlette, list[bytes]]:
+    seen: list[bytes] = []
+
+    async def handler(request):
+        seen.append(await request.body())
+        return Response("ok")
+
+    return Starlette(routes=[Route("/api/write", handler, methods=["POST"])]), seen
+
+
 def test_deep_json_is_rejected_before_handler() -> None:
-    client = TestClient(ApiRequestBodyLimitMiddleware(_app()))
-    response = client.post("/api/write", content=b'{"x":' * 20000 + b"0" + b"}" * 20000, headers={"content-type": "application/json"})
+    # 20,000 levels parses fine on Python 3.14's json module, so this must be
+    # refused by the explicit depth limit rather than by a RecursionError.
+    app, seen = _counting_app()
+    response = _post_json(app, _nested(20000))
     assert response.status_code == 400
+    assert response.json() == {"error": "bad json"}
+    assert seen == []
+
+
+def test_json_one_level_over_the_depth_limit_is_rejected() -> None:
+    app, seen = _counting_app()
+    response = _post_json(app, b"[" * (MAX_JSON_DEPTH + 1) + b"]" * (MAX_JSON_DEPTH + 1))
+    assert response.status_code == 400
+    assert response.json() == {"error": "bad json"}
+    assert seen == []
+
+
+def test_json_at_the_depth_limit_reaches_the_handler() -> None:
+    app, seen = _counting_app()
+    body = b'{"a":[' * (MAX_JSON_DEPTH // 2) + b"1" + b"]}" * (MAX_JSON_DEPTH // 2)
+    response = _post_json(app, body)
+    assert response.status_code == 200
+    assert seen == [body]
+
+
+def test_brackets_and_escaped_quotes_inside_strings_do_not_count_toward_depth() -> None:
+    app, seen = _counting_app()
+    noise = "[{" * (MAX_JSON_DEPTH * 4) + '\\" [[[ {{{ \\\\'
+    body = json.dumps({"text": noise, "list": [noise, {"inner": noise}]}).encode()
+    response = _post_json(app, body)
+    assert response.status_code == 200
+    assert seen == [body]
+
+
+def test_depth_limit_applies_to_utf16_json() -> None:
+    app, seen = _counting_app()
+    shallow = json.dumps({"k": "\u225b\u227b"}).encode("utf-16")
+    deep = ("[" * (MAX_JSON_DEPTH + 1) + "]" * (MAX_JSON_DEPTH + 1)).encode("utf-16")
+    assert _post_json(app, shallow).status_code == 200
+    assert _post_json(app, deep).status_code == 400
+    assert seen == [shallow]
+
+
+def test_unterminated_string_full_of_escaped_quotes_is_rejected_in_linear_time() -> None:
+    # Requiring a closing quote made every escaped quote start a new match that
+    # failed at the end of the body: quadratic, 128 KB took about 45 s on the
+    # event loop. Linear scanning answers this in milliseconds.
+    app, seen = _counting_app()
+    body = b'"' + b'\\"' * (128 * 1024)
+    started = time.monotonic()
+    response = _post_json(app, body)
+    elapsed = time.monotonic() - started
+    assert response.status_code == 400
+    assert seen == []
+    assert elapsed < 5, elapsed
+
+
+def test_deep_body_is_rejected_whatever_its_declared_content_type() -> None:
+    # Handlers parse with `request.json()`, which ignores Content-Type.
+    app, seen = _counting_app()
+    for content_type in ("text/plain", "application/x-www-form-urlencoded", ""):
+        response = _post_json(app, _nested(20000), content_type)
+        assert response.status_code == 400, content_type
+        assert response.json() == {"error": "bad json"}
+    assert seen == []
+
+
+def test_unmatched_closers_do_not_buy_extra_depth() -> None:
+    app, seen = _counting_app()
+    body = b"]" * 1000 + b"[" * (MAX_JSON_DEPTH + 1)
+    assert _post_json(app, body, "text/plain").status_code == 400
+    assert seen == []
+
+
+def test_shallow_non_json_bodies_reach_the_handler_unparsed() -> None:
+    app, seen = _counting_app()
+    bodies = [
+        (b"plain text with a [bracket and a { brace", "text/plain"),
+        (b"a=1&b=%5B%7B&c=" + b"%5B" * 200, "application/x-www-form-urlencoded"),
+    ]
+    for body, content_type in bodies:
+        assert _post_json(app, body, content_type).status_code == 200, content_type
+    assert seen == [body for body, _ in bodies]
+
+
+def _multipart(payload: bytes) -> bytes:
+    return b'--b\r\nContent-Disposition: form-data; name="f"\r\n\r\n' + payload + b"\r\n--b--\r\n"
+
+
+def test_a_deep_body_labelled_multipart_on_a_json_route_is_still_scanned() -> None:
+    # The route's policy decides whether a body is multipart, never the
+    # caller's header: the handler of a JSON route still reads it as JSON.
+    app, seen = _counting_app()
+    for content_type in ("multipart/form-data; boundary=b", "Multipart/Form-Data", "multipart/mixed"):
+        response = _post_json(app, _multipart(b"[" * (MAX_JSON_DEPTH + 1)), content_type)
+        assert response.status_code == 400, content_type
+        assert response.json() == {"error": "bad json"}
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    "path", ["/api/chats/c/attachments", "/api/chats/c/images", "/api/skills/import"]
+)
+def test_upload_routes_take_random_binary_unscanned(path: str) -> None:
+    # Random bytes trip the bracket-depth scan more often the longer they are
+    # (rarely at a few KB, most bodies at 1 MiB), which is why a body is
+    # scanned only when its route has no multipart policy; the leading
+    # brackets make this payload trip it every time. A route taking a raw binary body would need a
+    # policy of its own.
+    seen: list[bytes] = []
+
+    async def handler(request):
+        seen.append(await request.body())
+        return Response("ok")
+
+    app = Starlette(routes=[Route(path.replace("/p/", "/{project_id}/").replace("/c/", "/{chat_id}/"), handler, methods=["POST"])])
+    rng = random.Random(2745)
+    payload = b"[" * (MAX_JSON_DEPTH + 1) + rng.randbytes(64 * 1024)
+    body = _multipart(payload)
+    response = TestClient(ApiRequestBodyLimitMiddleware(app)).post(
+        path, content=body, headers={"content-type": "multipart/form-data; boundary=b"}
+    )
+    assert response.status_code == 200
+    assert seen == [body]
 
 
 def test_oversized_json_integer_is_rejected_before_handler() -> None:
@@ -192,7 +557,7 @@ def test_starlette_middleware_topology_matches_route_exceptions_and_default() ->
     client = TestClient(app, raise_server_exceptions=False)
     client.cookies.set("ciao_session", serializer.dumps({"user": "owner"}))
     oversized_upload = client.post(
-        "/api/projects/p/files", content=b"x" * (DEFAULT_BODY_LIMIT + 1)
+        "/api/chats/c/attachments", content=b"x" * (DEFAULT_BODY_LIMIT + 1)
     )
     oversized_default = client.post("/api/write", content=b"x" * (DEFAULT_BODY_LIMIT + 1))
     assert oversized_upload.status_code == 200
@@ -213,8 +578,6 @@ def _setup_finish_asgi_app(peer: tuple[str, int], origin: str | None = None) -> 
         ],
     )
     app.state.config = config
-    app.state.installer_bootstrap = False
-    app.state.installer_run_id = None
     request_headers = {"host": "localhost:8543", "content-type": "application/json"}
     if origin is not None:
         request_headers["origin"] = origin
@@ -315,7 +678,6 @@ def test_create_app_registers_limit_middleware_and_matches_real_routes(tmp_path:
     middleware = ApiRequestBodyLimitMiddleware(app)
     for method, path, limit in (
         ("POST", "/api/chats/c/attachments", UPLOAD_BODY_LIMIT),
-        ("POST", "/api/projects/p/files", UPLOAD_BODY_LIMIT),
         ("POST", "/api/chats/c/images", IMAGE_BODY_LIMIT),
         ("POST", "/api/workspace-file", WORKSPACE_WRITE_BODY_LIMIT),
         ("POST", "/api/chats/c/attachments/near-miss", DEFAULT_BODY_LIMIT),
@@ -363,7 +725,6 @@ def test_exact_route_limits_are_admitted_without_allocating_the_body(tmp_path: P
 
     for path, cap in (
         ("/api/chats/c/attachments", 513 * 1024 * 1024),
-        ("/api/projects/p/files", 513 * 1024 * 1024),
         ("/api/chats/c/images", 1001 * 1024 * 1024),
         ("/api/workspace-file", 13 * 1024 * 1024),
         ("/api/skills/import", 10 * 1024 * 1024),
@@ -380,7 +741,6 @@ def test_method_and_path_near_misses_get_default_cap(tmp_path: Path) -> None:
         ("GET", "/api/chats/c/images"),
         ("PUT", "/api/chats/c/attachments"),
         ("POST", "/api/chats/c/images/extra"),
-        ("POST", "/api/projects/p/files/extra"),
         ("POST", "/api/workspace-file/extra"),
     ):
         scope = {"type": "http", "method": method, "path": path, "headers": []}
@@ -405,7 +765,6 @@ def test_documented_limit_plus_one_is_rejected_without_reading(tmp_path: Path) -
 
     for path, cap in (
         ("/api/chats/c/attachments", 513 * 1024 * 1024),
-        ("/api/projects/p/files", 513 * 1024 * 1024),
         ("/api/chats/c/images", 1001 * 1024 * 1024),
         ("/api/workspace-file", 13 * 1024 * 1024),
         ("/api/skills/import", 10 * 1024 * 1024),
@@ -437,7 +796,6 @@ def test_factory_route_ceilings_and_plus_one_are_checked_from_length_only(tmp_pa
 
     for path, cap in (
         ("/api/chats/c/attachments", UPLOAD_BODY_LIMIT),
-        ("/api/projects/p/files", UPLOAD_BODY_LIMIT),
         ("/api/chats/c/images", IMAGE_BODY_LIMIT),
         ("/api/workspace-file", WORKSPACE_WRITE_BODY_LIMIT),
     ):
@@ -723,7 +1081,6 @@ def test_rolled_multipart_is_parsed_by_request_form(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("path", [
-    "/api/projects/p/files",
     "/api/chats/c/attachments",
     "/api/chats/c/images",
 ])
@@ -759,7 +1116,6 @@ def test_multipart_upload_routes_skip_json_preparse_and_replay_rolled_body(
         return Response("ok")
 
     route_path = {
-        "/api/projects/p/files": "/api/projects/{project_id}/files",
         "/api/chats/c/attachments": "/api/chats/{chat_id}/attachments",
         "/api/chats/c/images": "/api/chats/{chat_id}/images",
     }[path]

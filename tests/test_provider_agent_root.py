@@ -56,12 +56,10 @@ def _make_custom_workspace_config(tmp_path: Path) -> CiaoConfig:
             "home": WorkspaceConfig(
                 name="home",
                 vault_root="memory-vault/home",
-                gws_profile="personal",
             ),
             "client": WorkspaceConfig(
                 name="client",
                 vault_root="vaults/client",
-                gws_profile="work",
             ),
         },
     )
@@ -116,10 +114,8 @@ def test_chat_project_workspace_resolves_that_workspaces_agent_root(
 
     manager._get_provider(chat.chat_id)
 
-    # The root that reached the factory is this workspace's agent root, which
-    # today equals workspace_root (the no-behaviour-change guarantee).
+    # The root that reached the factory is this workspace's own agent root.
     assert spy_factory["root"] == config.agent_root("client")
-    assert spy_factory["root"] == config.workspace_root
 
 
 def test_project_without_workspace_falls_back_to_primary_workspace(
@@ -135,7 +131,6 @@ def test_project_without_workspace_falls_back_to_primary_workspace(
     manager._get_provider(chat.chat_id)
 
     assert spy_factory["root"] == cfg.agent_root(cfg.primary_workspace())
-    assert spy_factory["root"] == cfg.workspace_root
 
 
 def test_chat_without_project_resolves_primary_workspace_agent_root(
@@ -149,7 +144,6 @@ def test_chat_without_project_resolves_primary_workspace_agent_root(
     manager._get_provider("chat-null")
 
     assert spy_factory["root"] == cfg.agent_root(cfg.primary_workspace())
-    assert spy_factory["root"] == cfg.workspace_root
 
 
 def test_provider_service_without_agent_root_uses_workspace_root(
@@ -161,33 +155,3 @@ def test_provider_service_without_agent_root_uses_workspace_root(
     service._ensure_provider("claude")
 
     assert spy_factory["root"] == cfg.workspace_root
-
-
-def test_provider_service_threads_the_workspace_for_prune_receipts(
-    tmp_path: Path,
-) -> None:
-    """The service resolves the owning vault so a prune receipt is discoverable."""
-    cfg = _make_custom_workspace_config(tmp_path)
-    service = ProviderService(cfg, provider="claude", workspace="client")
-
-    assert service._prune_vault_root() == cfg.workspace_vault_root("client")
-
-
-def test_provider_service_without_workspace_has_no_prune_vault(tmp_path: Path) -> None:
-    cfg = _make_custom_workspace_config(tmp_path)
-    service = ProviderService(cfg, provider="claude")
-    assert service._prune_vault_root() is None
-
-
-def test_manager_threads_the_chat_workspace_into_the_provider(
-    tmp_path: Path, spy_factory: dict[str, Any]
-) -> None:
-    config = _make_custom_workspace_config(tmp_path)
-    manager = _make_manager(tmp_path, config)
-    project = manager.create_project("Feature", workspace="client")
-    chat = manager.create_chat(project.project_id, provider="claude")
-
-    service = manager._get_provider(chat.chat_id)
-
-    assert service._workspace == "client"
-    assert service._prune_vault_root() == config.workspace_vault_root("client")

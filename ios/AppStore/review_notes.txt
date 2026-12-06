@@ -1,0 +1,13 @@
+Ciaobot is a companion app for Ciaobot, an open-source AI assistant that people run on their own Mac or Linux computer. The app has no service of its own: it connects to the user's server and shows its web interface with native notifications, widgets, a share extension and server switching.
+
+We run a demo server for review:
+
+1. Open the app and tap "Enter Address".
+2. Enter: https://bot.raffaelefarinaro.com and tap Add.
+3. On the sign-in page enter the password below and tap "Log in".
+
+Password: {{REVIEW_PASSWORD}}
+
+The demo server answers with a free AI model, so a reply can take up to a minute. You can open the existing chats, start a new chat from Home and browse Memory. To switch servers, open the sidebar, tap the orange server icon next to the Ciaobot logo and choose Switch server.
+
+The camera is used only to scan the pairing QR code that a Ciaobot server shows in Settings > Devices. The app collects no data.

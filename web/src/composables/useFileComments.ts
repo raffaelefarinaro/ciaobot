@@ -36,6 +36,32 @@ export type FileComment = {
   createdAt: string
 }
 
+/** Where the floating "Comment" button goes for a selection whose end box is
+ *  `endRect` (viewport coordinates): just past the end, relative to
+ *  `container`, clamped so it never spills past the container's right edge (a
+ *  no-op in the wide modal, required in the narrow pinned panel). Shared by
+ *  the Markdown/text selection and the HTML artifact selection, so both put
+ *  the same button in the same place. */
+export function placeCommentTrigger(
+  endRect: { top: number; bottom: number; left: number; right: number },
+  container: HTMLElement,
+): Anchor {
+  const containerRect = container.getBoundingClientRect()
+  const triggerWidth = 110  // approximate; matches the rendered "💬 Comment" pill
+  const panelPad = 8
+  const top = endRect.bottom - containerRect.top + 2
+  const idealLeft = endRect.right - containerRect.left + 6
+  const maxLeft = container.clientWidth - triggerWidth - panelPad
+  const left = Math.max(panelPad, Math.min(idealLeft, maxLeft))
+  return { top, left }
+}
+
+/** True when `node` sits inside a read-only CSV cell (CsvViewer's td.csv-cell-wrap). */
+function isInsideCsvCell(node: Node | null): boolean {
+  const el = node instanceof Element ? node : node?.parentElement
+  return !!el?.closest('.csv-cell-wrap')
+}
+
 export type CommentDraft = {
   selection: string
   text: string
@@ -297,14 +323,7 @@ export function useFileComments(options: UseFileCommentsOptions) {
       return
     }
 
-    const containerRect = container.getBoundingClientRect()
-    const triggerWidth = 110  // approximate; matches the rendered "💬 Comment" pill
-    const panelPad = 8
-    const top = endRect.bottom - containerRect.top + 2
-    const idealLeft = endRect.right - containerRect.left + 6
-    const maxLeft = container.clientWidth - triggerWidth - panelPad
-    const left = Math.max(panelPad, Math.min(idealLeft, maxLeft))
-    selectionAnchor.value = { top, left }
+    selectionAnchor.value = placeCommentTrigger(endRect, container)
   }
 
   // Track the live selection for the floating trigger. Only reacts to
@@ -320,6 +339,10 @@ export function useFileComments(options: UseFileCommentsOptions) {
     }
     if (commentDraft.value) return
     const sel = window.getSelection()
+    // A click on a CSV cell collapses the selection inside that cell. The cell
+    // anchor onCsvCellSelect set for it is the selection, so keep it. A collapse
+    // anywhere else (outside click) still dismisses it below.
+    if (sel && sel.isCollapsed && lastCsvCell && isInsideCsvCell(sel.anchorNode)) return
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
       lastSelectionRange = null
       selectionAnchor.value = null

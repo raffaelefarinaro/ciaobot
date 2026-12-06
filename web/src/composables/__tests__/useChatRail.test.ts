@@ -21,7 +21,6 @@ function seed() {
     { chat_id: 'c', project_id: 'project-1', title: 'c', archived: false, local: true, last_activity_at: at(100), created_at: at(100) },
   ] as unknown as typeof store.chats
   store.projectStreaming = {}
-  store.backgroundAgents = {}
   store.activeWorkspace = 'personal'
   return store
 }
@@ -39,7 +38,7 @@ function makeNeedsYouByQuestion(store: ReturnType<typeof useProjectStore>, id: s
 }
 
 function ids(rail: ReturnType<typeof useChatRail>): string[] {
-  return rail.items.value.map(i => i.chatId)
+  return rail.items.value.map(i => i.id)
 }
 
 describe('useChatRail', () => {
@@ -67,14 +66,13 @@ describe('useChatRail', () => {
       { chat_id: 'gen-1', project_id: 'general', title: 'g', archived: false, local: true, last_activity_at: at(900), created_at: at(900) },
     ] as unknown as typeof store.chats
     store.projectStreaming = {}
-    store.backgroundAgents = {}
     store.activeWorkspace = 'personal'
     // A chat that needs you keeps its sidebar place; only its mark changes.
     makeNeedsYouByQuestion(store, 'late-1')
 
     const rail = useChatRail(() => 'gen-1')
     expect(ids(rail)).toEqual(['gen-1', 'early-new', 'early-old', 'late-1'])
-    expect(rail.items.value.find(i => i.chatId === 'late-1')!.tier).toBe('needsYou')
+    expect(rail.items.value.find(i => i.id === 'late-1')!.mark).toBe('needs')
   })
 
   it('keeps the order fixed after a chat moves in the sidebar', () => {
@@ -90,7 +88,9 @@ describe('useChatRail', () => {
 
   it('a rail select makes the next instance reuse the order', async () => {
     const store = seed()
-    const switchChat = vi.spyOn(store, 'switchChat').mockResolvedValue()
+    const switchChat = vi.spyOn(store, 'switchChat').mockImplementation(async id => {
+      store.activeChatId = id
+    })
     const rail = useChatRail(() => 'b')
     const before = ids(rail)
 

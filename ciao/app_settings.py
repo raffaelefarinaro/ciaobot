@@ -10,12 +10,7 @@ config object so call sites keep reading ``config.*`` and PATCHes take
 effect without a restart. Empty string means "no override, use the
 config/env default".
 
-The server fields (bind address, log level, developer mode and the source
-checkout) used to be workspace `.env` variables. `CiaoConfig.from_env` reads
-them from this file at startup with :func:`read_app_settings`, because the bind
-address and the log level are needed before the server exists; a value found
-in an older `.env` is imported once (:meth:`AppSettingsStore.import_legacy_env`)
-and ignored after that.
+The source checkout is imported once from older workspace `.env` files.
 
 The backup fields are the one part of this file that no env var and no
 `CiaoConfig` attribute backs: the cadence is a named constant, and
@@ -23,12 +18,12 @@ whether a given machine backs up, and what it last managed to push, is
 only knowable at runtime. They are read on every gate check rather than
 cached, which is what lets a pause survive a restart and a resume take
 effect on the next tick.
+
 """
 
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import json
 import math
 import logging
@@ -93,58 +88,22 @@ _NESTED_CLEANERS: dict[str, Callable[[object], dict[str, str]]] = {
 _BOOLEAN_FIELDS = {
     "backup_enabled",
     "backup_paused",
-    "dev_mode",
+    "font_scale_migrated",
     "legacy_env_imported",
-    "resume_after_restart",
 }
 # Bookkeeping the store owns; a PATCH never sets it.
-_INTERNAL_FIELDS = {"legacy_env_imported"}
+_INTERNAL_FIELDS = {"font_scale_migrated", "legacy_env_imported"}
 # Booleans whose default is False and that are only written once true, so a
 # file never grows keys that say nothing.
-_SPARSE_BOOLEANS = {"dev_mode", "legacy_env_imported"}
+_SPARSE_BOOLEANS = {"font_scale_migrated", "legacy_env_imported"}
 
-# The server's bind address when none is set: every interface, so the PWA is
-# reachable over LAN and Tailscale. The password and the login rate limit are
-# the access control. Loopback-only is "127.0.0.1".
-DEFAULT_PWA_HOST = "0.0.0.0"
-LOG_LEVELS = ("debug", "info", "warning", "error")
-DEFAULT_LOG_LEVEL = "info"
 
 # Retired workspace `.env` variables and the setting each one became. Imported
 # once by `import_legacy_env`, then no longer read.
 LEGACY_ENV_SETTINGS: dict[str, str] = {
-    "PWA_HOST": "pwa_host",
-    "CIAO_LOG_LEVEL": "log_level",
-    "CIAO_DEV_MODE": "dev_mode",
     "CIAO_APP_REPO": "app_repo",
 }
-_TRUTHY = {"true", "1", "yes", "y", "on"}
-_HOSTNAME_RE = re.compile(
-    r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
-)
 
-
-def _valid_host(value: str) -> bool:
-    try:
-        ipaddress.ip_address(value)
-    except ValueError:
-        return bool(_HOSTNAME_RE.match(value))
-    return True
-
-
-def _normalize_log_level(raw: str) -> str:
-    """A stored log level name, or "" when ``raw`` names none we accept.
-
-    Numeric values are accepted for the standard levels, because the retired
-    ``CIAO_LOG_LEVEL`` accepted them too.
-    """
-    value = raw.strip().lower()
-    if value.isdigit():
-        value = str(logging.getLevelName(int(value))).lower()
-    if value == "warn":
-        value = "warning"
-    return value if value in LOG_LEVELS else ""
 
 # Apple's on-device model used to be an insights option. It is gone, so a
 # stored sentinel reads as Automatic instead of reaching a provider as a
@@ -211,6 +170,7 @@ class AppSettings:
     # registry entry instead of a field threaded through the settings route and
     # the PWA.
     provider_default_models: dict[str, str] | None = None
+    disabled_providers: tuple[str, ...] = ()
 
     # Per-provider default execution (permission) mode for new chats. Missing
     # entry = the env-backed ``claude_mode`` (auto), for every provider. Same
@@ -227,16 +187,11 @@ class AppSettings:
     # Browser keyboard behavior is engine-owned so a person's clients share it.
     keyboard_shortcuts: dict[str, str] | None = None
     keyboard_send_mode: str = ""
-    # What a message sent while a turn runs does by default: "" = queue (a
-    # follow-up turn), "steer" = injected into the running turn.
-    mid_turn_delivery: str = ""
-    # Whether a chat whose turn a restart or crash cut off gets one "Continue
-    # after restart" turn at the next start (#2128). Settings → General.
-    resume_after_restart: bool = True
 
     # Appearance preferences are engine-wide so every device agrees. "" and
-    # 0.0 mean "never stored": the first browser to load seeds theme and
-    # font_scale from its own local values, after which the engine wins.
+    # 0.0 mean "never stored": the first browser to load seeds theme from its
+    # own local value, after which the engine wins. An unset font_scale is the
+    # PWA's shipped default and is never seeded.
     # text_contrast: "" = normal, "soft" = dimmer body text.
     text_contrast: str = ""
     # body_font: "" = system sans, "serif" or "mono".
@@ -249,17 +204,7 @@ class AppSettings:
     # (WCAG AA) check lives in the PWA's lib/contrast.ts.
     custom_colors: dict[str, dict[str, str]] | None = None
 
-    # The server's bind address; "" = DEFAULT_PWA_HOST. Read at startup only,
-    # so a change takes effect after a restart. Was PWA_HOST.
-    pwa_host: str = ""
-    # Root log level name; "" = DEFAULT_LOG_LEVEL. "debug" also writes
-    # .runtime/server_debug.log. Read at startup. Was CIAO_LOG_LEVEL.
-    log_level: str = ""
-    # Developer controls in Settings, /api/debug/issues and the source-checkout
-    # deploy. Was CIAO_DEV_MODE.
-    dev_mode: bool = False
-    # Absolute path of the Ciaobot source checkout for developer-mode Deploy and
-    # Restart; "" = the checkout the running engine lives in, if any. Was
+    # Absolute path of the Ciaobot source checkout that Restart redeploys from; "" = the checkout the running engine lives in, if any. Was
     # CIAO_APP_REPO.
     app_repo: str = ""
 
@@ -267,6 +212,10 @@ class AppSettings:
     # imported. Set on the first start that runs the import, whatever it found,
     # so a value later cleared in Settings is never brought back from `.env`.
     legacy_env_imported: bool = False
+    # Whether the stored font_scale was written by an engine whose default is
+    # DEFAULT_FONT_SCALE. A 1.2 without it is the pre-#2707 shipped default,
+    # moved once on load by _migrate_legacy_font_scale (#2715).
+    font_scale_migrated: bool = False
 
 
 THEMES = ("dark", "light", "system")
@@ -274,6 +223,10 @@ _BODY_FONTS = ("serif", "mono")
 MIN_FONT_SCALE = 0.8
 MAX_FONT_SCALE = 1.5
 FONT_SCALE_STEP = 0.05
+# Mirrors DEFAULT_FONT_SCALE in web/src/composables/useFontScale.ts.
+DEFAULT_FONT_SCALE = 1.15
+# The shipped default before #2707; stored by every install that loaded the PWA.
+_LEGACY_DEFAULT_FONT_SCALE = 1.2
 
 
 def _valid_font_scale(value: object) -> TypeGuard[int | float]:
@@ -322,7 +275,7 @@ def _parse_settings(raw: object) -> AppSettings:
         for field in fields(AppSettings)
         if field.name not in _NESTED_CLEANERS
         and field.name not in _BOOLEAN_FIELDS
-        and field.name not in {"font_scale", "custom_colors"}
+        and field.name not in {"font_scale", "custom_colors", "disabled_providers"}
     }
     for key, value in raw.items():
         if key in string_fields and isinstance(value, str):
@@ -330,6 +283,9 @@ def _parse_settings(raw: object) -> AppSettings:
     for key in _BOOLEAN_FIELDS:
         if isinstance(raw.get(key), bool):
             setattr(settings, key, raw[key])
+    disabled = raw.get("disabled_providers")
+    if isinstance(disabled, list):
+        settings.disabled_providers = tuple(p for p in provider_registry.provider_ids() if p in disabled)
     for key, cleaner in _NESTED_CLEANERS.items():
         cleaned = cleaner(raw.get(key))
         if cleaned:
@@ -346,8 +302,6 @@ def _parse_settings(raw: object) -> AppSettings:
         "", "modifier", "enter"
     }:
         settings.keyboard_send_mode = ""
-    if settings.mid_turn_delivery != "steer":
-        settings.mid_turn_delivery = ""
     if settings.text_contrast != "soft":
         settings.text_contrast = ""
     if settings.body_font not in _BODY_FONTS:
@@ -358,11 +312,6 @@ def _parse_settings(raw: object) -> AppSettings:
     raw_scale = raw.get("font_scale")
     if _valid_font_scale(raw_scale):
         settings.font_scale = round(float(raw_scale), 2)
-    # A hand-edited file must not hand uvicorn or the root logger garbage.
-    if settings.pwa_host and not _valid_host(settings.pwa_host):
-        logger.warning("Ignoring invalid pwa_host %r in app settings", settings.pwa_host)
-        settings.pwa_host = ""
-    settings.log_level = _normalize_log_level(settings.log_level)
     _drop_retired_models(settings)
     return settings
 
@@ -408,6 +357,20 @@ def _migrate_global_insights_model(raw: dict, settings: AppSettings) -> bool:
     return True
 
 
+def _migrate_legacy_font_scale(settings: AppSettings) -> bool:
+    """Move a stored pre-#2707 default (1.2) to DEFAULT_FONT_SCALE, once.
+
+    A user who deliberately chose 1.2 is moved too: 1.2 was every install's
+    default until then, so the two cannot be told apart. Returns whether the
+    file needs rewriting.
+    """
+    if settings.font_scale_migrated or settings.font_scale != _LEGACY_DEFAULT_FONT_SCALE:
+        return False
+    settings.font_scale = DEFAULT_FONT_SCALE
+    settings.font_scale_migrated = True
+    return True
+
+
 def needs_new_install_backup_seed(path: Path) -> bool:
     """Whether ``path`` still has no explicit backup decision.
 
@@ -440,6 +403,8 @@ class AppSettingsStore:
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
         except FileNotFoundError:
+            # Absent is healthy: a new install has no choices yet, and the
+            # documented defaults are the answer.
             return AppSettings()
         except (OSError, ValueError):
             logger.warning("Unreadable app settings at %s; using defaults", self._path)
@@ -449,7 +414,9 @@ class AppSettingsStore:
                 key for key in _BOOLEAN_FIELDS if isinstance(raw.get(key), bool)
             )
         settings = _parse_settings(raw)
-        if isinstance(raw, dict) and _migrate_global_insights_model(raw, settings):
+        migrated = isinstance(raw, dict) and _migrate_global_insights_model(raw, settings)
+        migrated = _migrate_legacy_font_scale(settings) or migrated
+        if migrated:
             self.settings = settings
             try:
                 self._save()
@@ -481,6 +448,13 @@ class AppSettingsStore:
         explicit: set[str] = set()
         for key, value in changes.items():
             if key not in known:
+                continue
+            if key == "disabled_providers":
+                if not isinstance(value, list) or any(
+                    not isinstance(p, str) or not provider_registry.is_provider(p) for p in value
+                ):
+                    raise ValueError("disabled_providers must be a list of provider ids")
+                updated.disabled_providers = tuple(p for p in provider_registry.provider_ids() if p in value)
                 continue
             if key in _BOOLEAN_FIELDS:
                 if not isinstance(value, bool):
@@ -529,11 +503,6 @@ class AppSettingsStore:
                     raise ValueError("keyboard_send_mode must be modifier or enter")
                 updated.keyboard_send_mode = "enter" if value == "enter" else ""
                 continue
-            if key == "mid_turn_delivery":
-                if not isinstance(value, str) or value not in {"queue", "steer"}:
-                    raise ValueError("mid_turn_delivery must be queue or steer")
-                updated.mid_turn_delivery = "steer" if value == "steer" else ""
-                continue
             if key == "text_contrast":
                 if not isinstance(value, str) or value not in {"normal", "soft"}:
                     raise ValueError("text_contrast must be normal or soft")
@@ -567,16 +536,11 @@ class AppSettingsStore:
                         f"between {MIN_FONT_SCALE} and {MAX_FONT_SCALE}"
                     )
                 updated.font_scale = round(float(value), 2)
+                updated.font_scale_migrated = True
                 continue
             if not isinstance(value, str):
                 raise ValueError(f"{key} must be a string")
             value = value.strip()
-            if key == "pwa_host" and value and not _valid_host(value):
-                raise ValueError("pwa_host must be an IP address or a host name")
-            if key == "log_level" and value:
-                if _normalize_log_level(value) != value.lower():
-                    raise ValueError(f"log_level must be one of {', '.join(LOG_LEVELS)}")
-                value = value.lower()
             if key == "app_repo" and value and not Path(value).expanduser().is_absolute():
                 raise ValueError("app_repo must be an absolute path")
             setattr(updated, key, value)
@@ -609,8 +573,9 @@ class AppSettingsStore:
     def appearance_payload(self) -> dict[str, object]:
         """The engine-wide appearance preferences plus a content revision.
 
-        ``theme`` and ``font_scale`` are ``None`` until a browser first stores
-        one, which is the signal for that browser to seed them.
+        ``theme`` is ``None`` until a browser first stores one, which is the
+        signal for that browser to seed it. ``font_scale`` is ``None`` while it
+        is the PWA's shipped default; a browser never seeds it.
         """
         body: dict[str, object] = {
             "text_contrast": self.settings.text_contrast or "normal",
@@ -636,27 +601,11 @@ class AppSettingsStore:
         if self.settings.legacy_env_imported:
             return []
         imported: list[str] = []
-        for name, key in LEGACY_ENV_SETTINGS.items():
+        for name in LEGACY_ENV_SETTINGS:
             raw = str(legacy.get(name, "") or "").strip()
             if not raw:
                 continue
-            if key == "dev_mode":
-                self.settings.dev_mode = raw.lower() in _TRUTHY
-            elif key == "log_level":
-                level = _normalize_log_level(raw)
-                if not level:
-                    logger.warning("Not importing unrecognized CIAO_LOG_LEVEL %r", raw)
-                    continue
-                self.settings.log_level = level
-            elif key == "pwa_host":
-                if not _valid_host(raw):
-                    logger.warning("Not importing invalid PWA_HOST %r", raw)
-                    continue
-                self.settings.pwa_host = raw
-            else:
-                # Resolved now, as the retired variable was at startup: the
-                # setting only accepts an absolute path.
-                self.settings.app_repo = str(Path(raw).expanduser().resolve())
+            self.settings.app_repo = str(Path(raw).expanduser().resolve())
             imported.append(name)
         self.settings.legacy_env_imported = True
         self._explicit_fields.add("legacy_env_imported")
@@ -677,12 +626,6 @@ class AppSettingsStore:
         instead of keeping a stale override.
         """
         if self._defaults is None:
-            # The bind address and the log level are startup-only: overlaid on
-            # the first call (server startup, after any legacy import), and
-            # left alone by later PATCHes so the config keeps saying what the
-            # running server actually uses.
-            config.pwa_host = self.settings.pwa_host or DEFAULT_PWA_HOST
-            config.log_level = self.settings.log_level or DEFAULT_LOG_LEVEL
             self._defaults = {}
             for descriptor in provider_registry.descriptors():
                 # A config object that predates this provider (or a duck-typed
@@ -695,11 +638,11 @@ class AppSettingsStore:
                 )
         d = self._defaults
         s = self.settings
-        config.dev_mode = s.dev_mode
         config.app_repo = Path(s.app_repo).expanduser().resolve() if s.app_repo else None
         # Per-provider default models / thinking / routine models have no
         # env-backed default; absence means "use the provider's own default".
         config.provider_default_models = dict(s.provider_default_models or {})
+        config.disabled_providers = s.disabled_providers
         config.provider_default_thinking = dict(s.provider_default_thinking or {})
         config.provider_insights_models = dict(s.provider_insights_models or {})
         # Modes carry the PWA-facing "manual" through as the BridgeMode

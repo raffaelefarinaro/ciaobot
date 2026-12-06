@@ -10,7 +10,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h, nextTick } from 'vue'
 import { modelDisplayName } from '../../lib/modelLabels'
 import { sectionsFromModelsResponse } from '../../lib/modelSections'
-import type { ModelsResponse } from '../../lib/types'
+import type { ModelsResponse, ProviderDescriptor } from '../../lib/types'
 
 // A namespaced id, the shape opencode's catalog carries.
 const NAMESPACED = 'openai/gpt-5.6-luna'
@@ -21,6 +21,7 @@ const DEFAULT_SELECTION = '__ciao_default_model__'
 const state = vi.hoisted(() => ({
   models: null as unknown,
   routines: null as unknown,
+  codexDisabled: false,
 }))
 
 vi.mock('../../lib/api', () => {
@@ -32,10 +33,15 @@ vi.mock('../../lib/api', () => {
     if (path === '/api/settings/providers') {
       return Promise.resolve({
         connections: {
+          codex: {
+            name: 'codex', label: 'Codex', ok: false, command: '',
+            auth: 'unknown', state: state.codexDisabled ? 'disabled' : 'not_installed',
+          },
           claude: {
             name: 'claude',
             ok: true,
             auth: 'oauth',
+            state: 'ready',
             command: 'claude auth login',
             version: '2.1.205 (Claude Code)',
             label: 'Claude Code',
@@ -44,6 +50,7 @@ vi.mock('../../lib/api', () => {
             name: 'opencode',
             ok: true,
             auth: 'oauth',
+            state: 'ready',
             command: 'opencode auth login',
             version: '2.0.16',
             label: 'opencode',
@@ -69,6 +76,11 @@ vi.mock('../../lib/api', () => {
 const MODELS: ModelsResponse = {
   models: ['haiku', 'sonnet', 'opus'],
   default: 'sonnet',
+  // The registry rows /api/models serves, in its order.
+  providers: [
+    { id: 'claude', label: 'Anthropic (via Claude Code)', short_label: 'Claude Code', capabilities: {} },
+    { id: 'opencode', label: 'OpenCode', short_label: 'OpenCode', capabilities: {} },
+  ] as ProviderDescriptor[],
   provider_models: { claude: ['haiku', 'sonnet', 'opus'], opencode: [NAMESPACED] },
   provider_defaults: { claude: 'sonnet', opencode: NAMESPACED },
   opencode_models: [NAMESPACED],
@@ -87,6 +99,7 @@ beforeEach(() => {
   setActivePinia(createPinia())
   state.models = MODELS
   state.routines = ROUTINES
+  state.codexDisabled = false
   vi.stubGlobal('IntersectionObserver', class {
     observe() {}
     unobserve() {}
@@ -112,7 +125,7 @@ async function mountModelsTab(): Promise<VueWrapper> {
   const { default: SettingsView } = await import('../SettingsView.vue')
   const wrapper = mount(SettingsView, {
     attachTo: document.body,
-    global: { plugins: [router], stubs: { Teleport: true, UpdateProgressView: Stub } },
+    global: { plugins: [router], stubs: { Teleport: true } },
   })
   await flushPromises()
   await nextTick()
@@ -160,6 +173,26 @@ function triggerNameParts(trigger: ReturnType<VueWrapper['get']>): string[] {
 }
 
 describe('Settings → Providers picker names', () => {
+  it('can disable a missing CLI and re-enable it from its inactive row', async () => {
+    const { api } = await import('../../lib/api')
+    const wrapper = await mountModelsTab()
+    try {
+      const row = providerRow(wrapper, 'Codex')
+      for (const action of ['disable', 'enable']) {
+        vi.mocked(api.post).mockImplementationOnce(async () => {
+          state.codexDisabled = action === 'disable'
+          return { name: 'codex', label: 'Codex', state: state.codexDisabled ? 'disabled' : 'not_installed' }
+        })
+        await row.get(`[aria-label="${action === 'disable' ? 'Disable' : 'Enable'} Codex"]`).trigger('click')
+        await flushPromises()
+        expect(api.post).toHaveBeenCalledWith(`/api/settings/providers/codex/${action}`)
+        expect(row.get('.provider-state').text()).toBe(state.codexDisabled ? 'Disabled' : 'Not installed')
+        expect(row.text().includes('Verify')).toBe(!state.codexDisabled)
+      }
+    } finally {
+      wrapper.unmount()
+    }
+  })
   it('names each picker trigger after its row label and the current value', async () => {
     const wrapper = await mountModelsTab()
     try {

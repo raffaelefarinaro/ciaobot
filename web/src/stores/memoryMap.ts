@@ -6,7 +6,7 @@ import { useProjectStore } from './projects'
 
 /** Starting position for a new node, derived from its id so the same notes
  * settle into the same layout on every load. */
-function seededOffset(id: string, axis: string): number {
+export function seededOffset(id: string, axis: string): number {
   let h = 2166136261
   for (const ch of `${axis}:${id}`) h = Math.imul(h ^ ch.charCodeAt(0), 16777619)
   return (((h >>> 0) / 4294967296) - 0.5) * 800
@@ -37,20 +37,6 @@ export interface MemoryGraphNode {
    * null when the note has no usable date or the server is older. */
   thresholdDays?: number | null
   /**
-   * What the managed verification pass concluded about this note's CURRENT
-   * revision, or null when nobody has checked it.
-   *
-   * A check inside its cooldown clears `stale` even though the note's own
-   * `updated:` is old: the question has been asked, and asking it again is what
-   * the cooldown exists to prevent. So the map has to be able to say *why* a
-   * note dropped off the "unchecked" count rather than leaving the operator to
-   * wonder whether the note was quietly forgotten.
-   *
-   * `pending` is the state that matters most to show: a proposal is filed and
-   * waiting for a person, which is not the same as a note nobody looked at.
-   */
-  check?: MemoryGraphCheck | null
-  /**
    * What the entry-level detector found inside this note's own list items, or
    * null for a node whose body could not be read (and for a note the review
    * queue would never show, which the map has always left unflagged).
@@ -61,7 +47,7 @@ export interface MemoryGraphNode {
    * answer the file-level question would show that note as clean.
    *
    * It never *raises* `stale` — the flag is the whole-note verdict, and the
-   * nightly `stale_entry` worklist is where an overdue bullet becomes a plan.
+   * care run's `stale_entry` worklist is where an overdue bullet becomes a plan.
    * It reports beside it, so a mixed note is visibly mixed.
    */
   entryCoverage?: MemoryGraphEntryCoverage | null
@@ -133,31 +119,6 @@ export interface MemoryGraphEntryFinding {
   own_date: boolean
 }
 
-/** One note's last verification, as the memory map reports it. */
-export interface MemoryGraphCheck {
-  /** `still_valid` | `update` | `retire` | `unverified`. */
-  outcome: string
-  /** `YYYY-MM-DD`: when the check ran. */
-  checked_at: string
-  /** `YYYY-MM-DD`: the end of the cooldown. */
-  retry_after: string
-  /** `complete` | `partial`: how much of the note the check covered. */
-  coverage: string
-  reason: string
-  /** How many citations the verdict rested on. */
-  citations: number
-  /** The note receipt an applied verdict wrote, or '' for one that wrote none. */
-  receipt_id: string
-  /** The check answers this revision: in cooldown, or waiting on a proposal. */
-  settled: boolean
-  /** Settled AND waiting on a `note_edit` proposal — asked, not yet answered. */
-  pending: boolean
-  /** The queue row to link to, when `pending`. */
-  proposal_id: string
-  /** A proposal is pinned to a revision this note has left, so it is dead. */
-  conflicted: boolean
-}
-
 export interface MemoryGraphEdge { source: string; target: string }
 
 export const MEMORY_TYPE_META: Record<string, { label: string; color: string }> = {
@@ -224,7 +185,7 @@ function matchesSearch(n: MemoryGraphNode, term: string): boolean {
  * component triggered it.
  */
 /** The memory page's sections, in sidebar order. */
-export const MEMORY_SECTIONS = ['review', 'map', 'categories', 'import', 'retired', 'history'] as const
+export const MEMORY_SECTIONS = ['map', 'categories', 'queue', 'unsure', 'skills', 'changes', 'care'] as const
 export type MemorySection = typeof MEMORY_SECTIONS[number]
 export function isMemorySection(value: unknown): value is MemorySection {
   return typeof value === 'string' && (MEMORY_SECTIONS as readonly string[]).includes(value)
@@ -233,24 +194,10 @@ export function isMemorySection(value: unknown): value is MemorySection {
 export function memorySectionPath(section: MemorySection): string {
   return `/memory/${section}`
 }
-/**
- * The two queues To decide shows, and the filter that narrows it to one. The
- * suggestions and the notes to revisit are the same job — a list of routine
- * choices — so they share one page with a filter instead of one page each.
- */
-export const REVIEW_FILTERS = ['all', 'suggested', 'revisit'] as const
-export type ReviewFilter = typeof REVIEW_FILTERS[number]
-export function isReviewFilter(value: unknown): value is ReviewFilter {
-  return typeof value === 'string' && (REVIEW_FILTERS as readonly string[]).includes(value)
-}
-/** To decide, narrowed to one queue. The filter rides in `?show=` so Home's
- * and the map's links land on the queue they name. */
-export function reviewPath(filter: ReviewFilter = 'all'): string {
-  return filter === 'all' ? memorySectionPath('review') : `${memorySectionPath('review')}?show=${filter}`
-}
-
 export const useMemoryMapStore = defineStore('memoryMap', () => {
   const nodes = ref<MemoryGraphNode[]>([])
+  const sharedMapNodes = ref<MemoryGraphNode[]>([])
+  const sharedCitationDegrees = ref(new Map<string, number>())
   const edges = ref<MemoryGraphEdge[]>([])
   const loading = ref(false)
   const loadError = ref('')
@@ -271,11 +218,18 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
     set: (v: boolean) => { orphanFilter.value = v ? 'hide' : 'all' },
   })
   /**
+   * The toolbar's "unchecked" figure is the door to the notes behind it: on,
+   * the drawing and the list keep only notes past their type's review
+   * horizon. Off by default, and the count itself is computed before this
+   * filter so the button keeps saying how many there are while it is on.
+   */
+  const staleFilter = ref(false)
+  /**
    * Which surface the memory page shows. The switcher itself lives in the
    * sidebar next to the workspace toggle, so this state is shared between
    * `ProjectSidebar` (the buttons) and `MemoryMapView` (the surfaces).
    */
-  const view = ref<'graph' | 'list' | 'review'>('review')
+  const view = ref<'graph' | 'list' | 'page'>('graph')
   /**
    * Which rendering the map surface uses. Graph and list are two drawings of
    * one thing — the same notes, the same workspace, the same filters — so the
@@ -285,17 +239,15 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
    */
   const mapView = ref<'graph' | 'list'>('graph')
   /**
-   * Which of the memory page's five sections is on screen. The sidebar lists
+   * Which of the memory page's sections is on screen. The sidebar lists
    * them the way it lists Settings' tabs, and each one is a route
    * (`/memory/<section>`), so back/forward and deep links land on the same
    * place. `view` stays as the map's own state; `setSection` keeps it in step.
    */
-  const section = ref<MemorySection>('review')
-  /** Which queue To decide shows; the route's `?show=` owns it. */
-  const reviewFilter = ref<ReviewFilter>('all')
+  const section = ref<MemorySection>('map')
   function setSection(next: MemorySection) {
     section.value = next
-    view.value = next === 'map' ? mapView.value : 'review'
+    view.value = next === 'map' ? mapView.value : 'page'
   }
   // Bumped whenever something outside the canvas (the sidebar's "most
   // connected" list, a neighbor link) asks the canvas to pan/zoom onto a
@@ -327,10 +279,10 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
 
   const categoryList = computed(() => {
     const counts = new Map<string, number>()
-    nodes.value.forEach(n => {
+    for (const n of [...nodes.value, ...sharedMapNodes.value]) {
       const key = catKeyFor(n)
       counts.set(key, (counts.get(key) || 0) + 1)
-    })
+    }
     return [...counts.entries()]
       .map(([key, count]) => ({ key, count, label: MEMORY_TYPE_META[key]?.label || key, color: categoryColorFor(key) }))
       .sort((a, b) => b.count - a.count)
@@ -339,17 +291,38 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
   function passesFilters(n: MemoryGraphNode): boolean {
     if (!activeCats.has(catKeyFor(n))) return false
     if (search.value.trim() && !matchesSearch(n, search.value)) return false
-    if (orphanFilter.value === 'hide' && n.degree === 0) return false
-    if (orphanFilter.value === 'only' && n.degree !== 0) return false
+    const linked = mapDegreeOf(n) > 0
+    if (orphanFilter.value === 'hide' && !linked) return false
+    if (orphanFilter.value === 'only' && linked) return false
+    if (staleFilter.value && !n.stale) return false
     return true
   }
 
   const visibleNodes = computed(() => nodes.value.filter(passesFilters))
+  const visibleSharedNodes = computed(() => sharedMapNodes.value.filter(passesFilters))
+  function mapDegreeOf(n: MemoryGraphNode) {
+    return n.degree + (sharedCitationDegrees.value.get(n.id) ?? 0)
+  }
+  function setSharedMapNodes(incoming: MemoryGraphNode[], citations: MemoryGraphEdge[] = []) {
+    const known = new Set(categoryList.value.map(c => c.key))
+    const degrees = new Map<string, number>()
+    for (const { source, target } of citations) {
+      degrees.set(source, (degrees.get(source) ?? 0) + 1)
+      degrees.set(target, (degrees.get(target) ?? 0) + 1)
+    }
+    sharedCitationDegrees.value = degrees
+    sharedMapNodes.value = incoming
+    for (const category of categoryList.value) {
+      if (!known.has(category.key)) activeCats.add(category.key)
+    }
+  }
   const visibleIds = computed(() => new Set(visibleNodes.value.map(n => n.id)))
   const visibleEdgeCount = computed(
     () => edges.value.filter(e => visibleIds.value.has(e.source) && visibleIds.value.has(e.target)).length,
   )
-  const orphanCount = computed(() => visibleNodes.value.filter(n => n.degree === 0).length)
+  const mapUnlinkedCount = computed(() =>
+    [...nodes.value, ...sharedMapNodes.value].filter(n => mapDegreeOf(n) === 0).length,
+  )
   const mostConnected = computed(() =>
     [...visibleNodes.value].sort((a, b) => b.degree - a.degree).slice(0, 6).filter(n => n.degree > 0),
   )
@@ -360,11 +333,11 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
    */
   const orphanNotes = computed(() =>
     nodes.value
-      .filter(n => n.degree === 0 && activeCats.has(catKeyFor(n)))
+      .filter(n => mapDegreeOf(n) === 0 && activeCats.has(catKeyFor(n)))
       .sort((a, b) => b.mtime - a.mtime),
   )
   /**
-   * Notes whose facts have gone unverified past their type's horizon. Same
+   * Notes whose facts have gone unverified past the review horizon. Same
    * to-do-list shape as orphans: each one is worth re-checking, correcting,
    * or deleting — and the daily curation routine works from the same list,
    * so what shows here is exactly what that run will touch.
@@ -374,6 +347,10 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
       .filter(n => n.stale && activeCats.has(catKeyFor(n)))
       .sort((a, b) => (b.ageDays ?? 0) - (a.ageDays ?? 0)),
   )
+  // The button that turns the filter off only exists while some note is
+  // unchecked; with none left (categories removed, another workspace loaded)
+  // an on filter would hide every note with nothing on screen to clear it.
+  watch(() => staleNotes.value.length, (n) => { if (n === 0) staleFilter.value = false }, { flush: 'sync' })
   /**
    * Notes holding at least one *fact* nobody has re-checked, which is not the
    * same list and is the reason this view cannot stop at `staleNotes`.
@@ -381,7 +358,7 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
    * A person note re-stamped last week is absent from `staleNotes` and belongs
    * here with a fact from 2019 in it. Listed rather than counted for the same
    * reason orphans are: each one is a bullet somebody has to go and decide
-   * about, and the nightly `stale_entry` worklist is built from exactly these
+   * about, and the care run's `stale_entry` worklist is built from exactly these
    * entries.
    */
   const entryStaleNotes = computed(() =>
@@ -514,11 +491,7 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
         stale: n.stale === true,
         ageDays: typeof n.age_days === 'number' ? n.age_days : null,
         thresholdDays: typeof n.threshold_days === 'number' ? n.threshold_days : null,
-        // `null` rather than a default object, so "nobody checked this" and "the
-        // server is older than this client" both read as absence and neither
-        // puts a "checked" claim on a note nothing checked.
-        check: (n.check && typeof n.check === 'object') ? n.check : null,
-        // Same contract as `check`: absent means absent. A node whose body could
+        // Absent means absent. A node whose body could
         // not be read carries no coverage, and a default object of zeroes would
         // render as "read nothing, found nothing wrong" — a claim about the note
         // rather than about this client's ability to see it.
@@ -531,6 +504,13 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
         vy: 0,
       }))
       const incomingEdges = (data.edges || []).filter(e => e.source !== e.target)
+      // Only an accepted local snapshot can decide a local note is missing,
+      // including when nothing changed and we keep the cached layout.
+      const id = selectedId.value
+      if (id && !incoming.some(n => n.id === id)
+          && !sharedMapNodes.value.some(n => n.workspace === workspace && n.id === id)) {
+        selectNode(null)
+      }
       const signature = signatureOf(incoming, incomingEdges)
       const previous = graphCache.get(workspace)
       // Nothing changed on disk: keep the layout the user is looking at rather
@@ -567,12 +547,6 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
       graphIsWarm.value = snap.warm
       activeCats.clear()
       categoryList.value.forEach(c => activeCats.add(c.key))
-      // A background revalidation may finish after Open-in-map has already
-      // selected a node. Preserve that selection when the node still exists.
-      const previousSelection = selectedId.value
-      selectedId.value = previousSelection && incoming.some(n => n.id === previousSelection)
-        ? previousSelection
-        : null
     } catch (err) {
       // A silent background refresh must not replace the graph on screen with
       // an error card; the data we are showing is still the data we had. Nor
@@ -593,7 +567,10 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
   // requiring every consumer to remember to watch it, is what keeps the
   // graph from going stale/blank on a workspace switch.
   const projectStore = useProjectStore()
-  watch(() => projectStore.activeWorkspace, (ws) => { void ensureGraph(ws) })
+  watch(() => projectStore.activeWorkspace, (ws) => {
+    selectNode(null)
+    void ensureGraph(ws)
+  })
 
   function toggleHideOrphans() {
     orphanFilter.value = orphanFilter.value === 'hide' ? 'all' : 'hide'
@@ -603,6 +580,9 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
   }
   function setOrphanFilter(v: 'all' | 'hide' | 'only') {
     orphanFilter.value = v
+  }
+  function toggleStaleFilter() {
+    staleFilter.value = !staleFilter.value
   }
   function toggleCategory(key: string) {
     if (activeCats.has(key)) activeCats.delete(key)
@@ -615,6 +595,7 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
   function resetCategories() {
     activeCats.clear()
     categoryList.value.forEach(c => activeCats.add(c.key))
+    staleFilter.value = false
   }
   function selectNode(id: string | null) {
     selectedId.value = id
@@ -712,12 +693,12 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
   return {
     nodes, edges, loading, loadError, search, activeCats, selectedId, focusSignal, loadedWorkspace,
     pendingFocus,
-    hideOrphans, orphanFilter, view, mapView, section, reviewFilter, setSection,
-    nodesById, adjacency, categoryList, visibleNodes, visibleIds, visibleEdgeCount, orphanCount,
-    mostConnected, selectedNode,
+    hideOrphans, orphanFilter, view, mapView, section, setSection,
+    nodesById, adjacency, categoryList, visibleNodes, visibleIds, visibleEdgeCount, mapUnlinkedCount,
+    mostConnected, selectedNode, visibleSharedNodes, setSharedMapNodes, mapDegreeOf,
     orphanNotes, recentNotes, staleNotes, entryStaleNotes, ageLabelOf,
     neighborsOf, loadGraph, toggleCategory, isolateCategory, resetCategories,
-    toggleHideOrphans, toggleOnlyOrphans, setOrphanFilter,
+    toggleHideOrphans, toggleOnlyOrphans, setOrphanFilter, staleFilter, toggleStaleFilter,
     selectNode, requestFocus, requestFocusOnOpen, consumePendingFocus, resolveNodeId,
     handleNodeClick, deleteNote,
     graphIsWarm, markGraphWarm, ensureGraph,

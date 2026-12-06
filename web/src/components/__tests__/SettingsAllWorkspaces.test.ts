@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-// Settings > All workspaces (the last card of /settings/workspace): every
+// Settings > Workspaces: every
 // workspace as a boxed row, the short New workspace form and the Archived list.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -18,33 +18,6 @@ vi.mock('../../lib/api', () => {
     if (path === '/api/workspaces') return Promise.resolve(state.workspaces)
     if (path === '/api/workspaces/archived') return Promise.resolve({ archived: [] })
     if (path === '/api/settings/routines') return Promise.resolve({ model_options: { anthropic: [] } })
-    if (path === '/api/integrations/gws') {
-      return Promise.resolve({
-        installed: true,
-        binary_path: '/usr/bin/gws',
-        cli_available: true,
-        profiles: [{
-          name: 'p', label: 'Personal', purpose: '', examples: [], configured: true,
-          credentials_present: true, client_secret_present: true, config_dir: '/x',
-          workspaces: ['personal'], setup_command: '', headless_auth_command: '',
-          email: 'p@example.com', token_valid: true, token_error: '', needs_relogin: false,
-          loopback_eligible: true,
-        }],
-      })
-    }
-    if (path.startsWith('/api/proposals/handover')) {
-      return Promise.resolve({
-        workspace: 'personal',
-        handover: 'off',
-        acting_available: true,
-        agreement: {
-          decided: 0, matched: 0, rate: null, window: 50, min_decisions: 20, threshold: 0.9,
-          predicted_accept: 0, accept_matched: 0, predicted_dismiss: 0, dismiss_matched: 0,
-          suggest_handover: false,
-        },
-      })
-    }
-    if (path.startsWith('/api/update-tasks')) return Promise.resolve({ tasks: [] })
     return Promise.resolve({})
   })
   return {
@@ -72,13 +45,10 @@ function registry(names: string[]): WorkspacesResponse {
       name,
       vault_root: `${name}/memory-vault`,
       default_provider: 'claude',
-      gws_profile: name === 'personal' ? 'p' : '',
       color: 'pink',
-      agent_fs_scope: name === 'work' ? 'machine' : null,
     })),
     active: names[0] ?? null,
     primary: 'personal',
-    default_agent_fs_scope: 'workspace',
     provider_options: [{ value: 'claude', label: 'Anthropic (via Claude Code)' }],
   } as WorkspacesResponse
 }
@@ -94,7 +64,7 @@ async function mountManage(path = '/settings/workspace') {
   const { default: SettingsView } = await import('../SettingsView.vue')
   const wrapper = mount(SettingsView, {
     attachTo: document.body,
-    global: { plugins: [router], stubs: { Teleport: true, UpdateProgressView: Stub } },
+    global: { plugins: [router], stubs: { Teleport: true } },
   })
   await flushPromises()
   await nextTick()
@@ -131,6 +101,110 @@ describe('Settings > All workspaces', () => {
     vi.mocked(api.post).mockImplementation(() => Promise.resolve({}))
   })
 
+  it('preserves a dirty active workspace while creating another and asks before switching', async () => {
+    const { api } = await import('../../lib/api')
+    const { pendingConfirm } = await import('../../lib/confirm')
+    const { wrapper, router, store } = await mountManage('/settings/workspace')
+    try {
+      await wrapper.get('[role="radio"][aria-label="Emerald Mint"]').trigger('click')
+      await router.push('/settings/workspace')
+      await flushPromises()
+      vi.mocked(api.post).mockImplementation((path: string) => {
+        if (path === '/api/workspaces') state.workspaces = registry(['personal', 'work', 'side'])
+        return Promise.resolve({})
+      })
+      await wrapper.findAll('button').find(b => b.text() === 'New workspace')!.trigger('click')
+      await wrapper.get('#new-workspace input').setValue('side')
+      await wrapper.findAll('button').find(b => b.text() === 'Create and open')!.trigger('click')
+      await flushPromises()
+      expect(pendingConfirm.value?.message).toBe('Discard unsaved changes to personal?')
+      pendingConfirm.value!.resolve(false)
+      await flushPromises()
+      expect(store.activeWorkspace).toBe('personal')
+      await router.push('/settings/workspace')
+      await flushPromises()
+      expect(wrapper.get('[role="radio"][aria-label="Emerald Mint"]').attributes('aria-checked')).toBe('true')
+      expect(wrapper.find('.workspace-save').exists()).toBe(true)
+      expect(wrapper.get('.workspace-save').attributes('disabled')).toBeUndefined()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps a dirty active workspace when another workspace is archived', async () => {
+    const { api } = await import('../../lib/api')
+    const { pendingConfirm } = await import('../../lib/confirm')
+    const { wrapper, router } = await mountManage('/settings/workspace')
+    try {
+      await wrapper.get('[role="radio"][aria-label="Emerald Mint"]').trigger('click')
+      await router.push('/settings/workspace')
+      await flushPromises()
+      vi.mocked(api.post).mockImplementation((path: string) => {
+        if (path === '/api/workspaces/work/archive') {
+          state.workspaces = registry(['personal'])
+          return Promise.resolve({ ...state.workspaces as object, archived: { path: 'archived/work' } })
+        }
+        return Promise.resolve({})
+      })
+      const archive = (await openMenu(rowFor(wrapper, 'work'))).find(b => b.text() === 'Archive')!
+      await archive.trigger('click')
+      await nextTick()
+      pendingConfirm.value!.resolve(true)
+      await flushPromises()
+      expect(rows(wrapper)).toHaveLength(1)
+      await router.push('/settings/workspace')
+      await flushPromises()
+      expect(wrapper.get('[role="radio"][aria-label="Emerald Mint"]').attributes('aria-checked')).toBe('true')
+      expect(wrapper.find('.workspace-save').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('shows registry errors and retries the load', async () => {
+    const { api } = await import('../../lib/api')
+    let fail = true
+    const original = vi.mocked(api.get).getMockImplementation()!
+    vi.mocked(api.get).mockImplementation((path: string) => {
+      if (path === '/api/workspaces' && fail) {
+        fail = false
+        return Promise.reject(new Error('offline'))
+      }
+      return original(path)
+    })
+    const { wrapper } = await mountManage()
+    try {
+      expect(wrapper.get('[role="alert"]').text()).toContain('offline')
+      await wrapper.findAll('button').find(b => b.text() === 'Retry workspaces')!.trigger('click')
+      await flushPromises()
+      expect(rows(wrapper)).toHaveLength(2)
+    } finally {
+      wrapper.unmount()
+      vi.mocked(api.get).mockImplementation(original)
+    }
+  })
+
+  it('shows a loading status while the registry request is pending', async () => {
+    const { api } = await import('../../lib/api')
+    const original = vi.mocked(api.get).getMockImplementation()!
+    let release!: (value: unknown) => void
+    const held = new Promise(resolve => { release = resolve })
+    vi.mocked(api.get).mockImplementation((path: string) =>
+      path === '/api/workspaces' ? held : original(path))
+    const { wrapper } = await mountManage()
+    try {
+      expect(wrapper.find('[role="status"][aria-label="Loading workspaces"]').exists()).toBe(true)
+      expect(rows(wrapper)).toHaveLength(0)
+      release(state.workspaces)
+      await flushPromises()
+      expect(rows(wrapper)).toHaveLength(2)
+    } finally {
+      release(state.workspaces)
+      wrapper.unmount()
+      vi.mocked(api.get).mockImplementation(original)
+    }
+  })
+
   it('each workspace is a boxed row with tile, name and summary', async () => {
     const { wrapper } = await mountManage()
     try {
@@ -139,10 +213,10 @@ describe('Settings > All workspaces', () => {
       expect(first.get('.workspace-tile').text()).toBe('1')
       expect(first.get('.workspace-title').text()).toBe('personal')
       expect(first.get('.set-tag').text()).toBe('Main workspace')
-      expect(first.get('.set-row-sub').text()).toBe('Anthropic (via Claude Code) · Workspace only · p@example.com')
+      expect(first.get('.set-row-sub').text()).toBe('Anthropic (via Claude Code)')
       expect(second.get('.workspace-tile').text()).toBe('2')
       expect(second.find('.set-tag').exists()).toBe(false)
-      expect(second.get('.set-row-sub').text()).toBe('Anthropic (via Claude Code) · Whole machine · no Google')
+      expect(second.get('.set-row-sub').text()).toBe('Anthropic (via Claude Code)')
     } finally {
       wrapper.unmount()
     }
@@ -160,16 +234,14 @@ describe('Settings > All workspaces', () => {
     }
   })
 
-  it("the active workspace's row shows Current and no Settings link", async () => {
+  it("the active workspace's row opens its settings", async () => {
     const { wrapper } = await mountManage()
     try {
       const active = rowFor(wrapper, 'personal')
+      expect(active.get('[aria-label="Settings for current workspace personal"]').text()).toBe('Settings')
       expect(active.get('.workspace-row-current').text()).toBe('Current')
-      expect(active.get('.workspace-row-current').attributes('aria-label')).toBe('Current workspace')
-      expect(active.find('[aria-label="Settings for workspace personal"]').exists()).toBe(false)
       const other = rowFor(wrapper, 'work')
-      expect(other.get('[aria-label="Settings for workspace work"]').text()).toBe('Settings \u2191')
-      expect(other.find('.workspace-row-current').exists()).toBe(false)
+      expect(other.get('[aria-label="Settings for workspace work"]').text()).toBe('Settings')
     } finally {
       wrapper.unmount()
     }
@@ -201,7 +273,7 @@ describe('Settings > All workspaces', () => {
     }
   })
 
-  it("renders the active workspace's cards above the list", async () => {
+  it('shows the active workspace first and every workspace last, on one page', async () => {
     const { wrapper } = await mountManage()
     try {
       const titles = wrapper.findAll('.card .section-title').map(t => t.text())
@@ -265,8 +337,8 @@ describe('Settings > All workspaces', () => {
       await flushPromises()
       const panel = wrapper.get('#new-workspace')
       const labels = panel.findAll('.ws-label').map(l => l.text())
-      expect(labels).toEqual(['Name', 'Accent color', 'Agent CLI/Runtime', 'File access'])
-      expect(panel.text()).toContain('in the cards above, once the new workspace is open')
+      expect(labels).toEqual(['Name', 'Accent color', 'Agent CLI/Runtime'])
+      expect(panel.text()).toContain('Claude context trimming is set afterwards in Settings › Providers')
       expect(panel.findAll('button').map(b => b.text())).toContain('Create and open')
     } finally {
       wrapper.unmount()
@@ -292,8 +364,8 @@ describe('Settings > All workspaces', () => {
 
       const call = vi.mocked(api.post).mock.calls.find(c => c[0] === '/api/workspaces')
       const body = call?.[1] as Record<string, unknown>
-      expect(body).toMatchObject({ name: 'side', vault_root: 'side', gws_profile: '' })
-      expect(body).not.toHaveProperty('agent_fs_scope')
+      expect(body).toMatchObject({ name: 'side', vault_root: 'side' })
+      expect(body).not.toHaveProperty('gws_profile')
       expect(store.activeWorkspace).toBe('side')
       expect(router.currentRoute.value.path).toBe('/settings/workspace')
     } finally {
@@ -320,7 +392,10 @@ describe('Settings > All workspaces', () => {
       expect(router.currentRoute.value.path).toBe('/settings/workspace')
       expect(wrapper.get('.workspace-link-status').text())
         .toBe('Created "side"; your unsaved changes to "personal" were kept.')
-      expect(wrapper.find('.action-result--error').exists()).toBe(false)
+      // The active workspace's cards share this page; only the registry's own
+      // errors count here (this test's engine stub has no shared brains).
+      const registryCard = wrapper.findAll('.card').find(card => card.find('.section-title').exists() && card.get('.section-title').text() === 'All workspaces')!
+      expect(registryCard.find('.action-result--error').exists()).toBe(false)
     } finally {
       wrapper.unmount()
     }
@@ -356,15 +431,23 @@ describe('Settings > All workspaces', () => {
     }
   })
 
-  it('has no Google Workspace card but keeps the Google email in each row summary', async () => {
+  it('has no Google provider option or section, keeps cloud guidance, and each row summary is the provider label only', async () => {
     const { wrapper } = await mountManage()
     try {
-      expect(wrapper.findAll('.section-title').map(t => t.text())).not.toContain('Google Workspace')
-      expect(wrapper.text()).not.toContain('Upload client_secret.json')
-      expect(wrapper.text()).not.toContain('Add a Google account')
-      const [first, second] = rows(wrapper)
-      expect(first.get('.set-row-sub').text()).toContain('p@example.com')
-      expect(second.get('.set-row-sub').text()).toContain('no Google')
+      // Provider regression protection stays scoped to provider surfaces: no
+      // Google section and no Google option in the new-workspace provider select.
+      expect(wrapper.findAll('.section-title').map(t => t.text()).filter(t => /Google/i.test(t))).toEqual([])
+      await wrapper.findAll('button').find(b => b.text() === 'New workspace')!.trigger('click')
+      await flushPromises()
+      const options = wrapper.findAll('.workspace-select option').map(o => o.text())
+      expect(options).toEqual(['Anthropic (via Claude Code)'])
+      expect(options.filter(t => /Google/i.test(t))).toEqual([])
+
+      for (const row of rows(wrapper)) {
+        expect(row.get('.set-row-sub').text()).toBe('Anthropic (via Claude Code)')
+        expect(row.text()).not.toMatch(/Google/)
+      }
+
     } finally {
       wrapper.unmount()
     }
@@ -377,6 +460,16 @@ describe('Settings > All workspaces', () => {
       await nextTick()
       const form = wrapper.get('.workspace-card--new')
       expect(document.activeElement).toBe(form.get('input').element)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('opens the new-workspace form from its deep link', async () => {
+    const { wrapper, router } = await mountManage('/settings/workspace#new-workspace')
+    try {
+      expect(router.currentRoute.value.fullPath).toBe('/settings/workspace#new-workspace')
+      expect(document.activeElement).toBe(wrapper.get('.workspace-card--new input').element)
     } finally {
       wrapper.unmount()
     }

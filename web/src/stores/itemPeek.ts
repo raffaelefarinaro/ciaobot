@@ -6,7 +6,10 @@ import { useProjectStore } from './projects'
  * What a peek shows. A union, so a later kind (a schedule, a chat) adds a member
  * and its own surface, not a second overlay.
  */
-export type PeekTarget = { kind: 'task'; id: string; workspace: string }
+export type TaskDeleteReview = { revision: string; workspace: string }
+export type PeekTarget = {
+  kind: 'task' | 'schedule' | 'schedule-draft'; id: string; workspace: string; deleteReview?: TaskDeleteReview
+}
 
 /**
  * The target a link opened over the current view.
@@ -26,15 +29,35 @@ export const useItemPeekStore = defineStore('itemPeek', () => {
   const target = ref<PeekTarget | null>(null)
   const isOpen = computed(() => target.value !== null)
 
-  function openTask(id: string): void {
+  let closeGuard: (() => Promise<boolean>) | null = null
+  let opening = 0
+  function setCloseGuard(guard: (() => Promise<boolean>) | null): void {
+    closeGuard = guard
+  }
+
+  function open(kind: PeekTarget['kind'], id: string, deleteReview?: TaskDeleteReview): void | Promise<void> {
     const current = target.value
+    const workspace = projectStore.activeWorkspace
     // A task that links to itself, or a second click on its own link, must not
     // reset the editor the user is typing in: the surface already shows it and
     // replacing the target would remount the form.
-    if (current && current.kind === 'task' && current.id === id) return
-    target.value = { kind: 'task', id, workspace: projectStore.activeWorkspace }
+    if (current && current.kind === kind && current.id === id && current.workspace === workspace) {
+      if (deleteReview) current.deleteReview = { ...deleteReview }
+      return
+    }
+    const next = { kind, id, workspace, ...(deleteReview ? { deleteReview } : {}) }
+    const sequence = ++opening
+    if (current && closeGuard) {
+      return closeGuard().then(ok => {
+        if (ok && sequence === opening && projectStore.activeWorkspace === workspace) target.value = next
+      })
+    }
+    target.value = next
   }
 
+  function openTask(id: string, deleteReview?: TaskDeleteReview) { return open('task', id, deleteReview) }
+  function openSchedule(id: string) { return open('schedule', id) }
+  function openScheduleDraft(id: string) { return open('schedule-draft', id) }
   function close(): void {
     target.value = null
   }
@@ -49,6 +72,9 @@ export const useItemPeekStore = defineStore('itemPeek', () => {
     target,
     isOpen,
     openTask,
+    openSchedule,
+    openScheduleDraft,
+    setCloseGuard,
     close,
   }
 })

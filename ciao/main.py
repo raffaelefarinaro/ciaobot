@@ -5,35 +5,33 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import subprocess
+import signal
 import sys
 import threading
 import time
 from dataclasses import asdict, dataclass, field
+from functools import partial
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Literal
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal, Mapping
 
+from ciao import shared_brain
 from ciao.config import RESTART_EXIT_CODE, CiaoConfig
-from ciao.execution_modes import cap_schedule_mode
-from ciao.legacy_node_state import (
-    LegacyNodeState,
-    STATE_FILENAME as LEGACY_STATE_FILENAME,
-)
-from ciao.legacy_node_state import detect as detect_legacy_node_state
-from ciao.legacy_node_state import writers_armed
+from ciao.models import BridgeMode
 from ciao.schedules import (
+    ScheduleEntry,
     ScheduleManager,
     ScheduleStore,
     dispatch_is_current,
     migrate_loops,
+    publish_automations_changed,
 )
 from ciao.sessions import StateStore
 from ciao.signals import RestartRequested
 from ciao.transcripts import TranscriptStore
 from ciao.upgrade import update_skills
 from ciao.web.app import create_app
-from ciao.error_log import install_asyncio_noise_filter, setup_error_logging
+from ciao.error_log import cap_service_logs, install_asyncio_noise_filter, setup_error_logging
 from ciao.os_support.limits import raise_file_descriptor_limit
 from ciao.port_in_use import (
     BIND_PHASE,
@@ -46,18 +44,21 @@ from ciao.port_in_use import (
 )
 from ciao.web.project_chats import ProjectChatManager
 from ciao.web.push import PushManager
+from ciao.setup_status import (
+    PROVIDER_STATE_ADAPTER_MISSING,
+    PROVIDER_STATE_NOT_INSTALLED,
+    startup_phase_detail,
+)
 
 if TYPE_CHECKING:
     import uvicorn
 
-    from ciao.native_installer import NativeBootstrapContext
     from ciao.provider_service import ProviderService
 
 logger = logging.getLogger(__name__)
 
 
-_PhaseStatus = Literal["pending", "in_progress", "done", "failed"]
-
+_PhaseStatus = Literal["pending", "in_progress", "done", "failed", "skipped"]
 
 @dataclass
 class StartupPhase:
@@ -106,6 +107,18 @@ class StartupTracker:
         self._emit(p)
         self._update_ready()
 
+    def skip(self, name: str, message: str = "") -> None:
+        """Settle a phase that does not apply here (a provider CLI the user never installed).
+
+        Neither done nor failed: the startup view shows it neutrally, and it is
+        not recorded as a job run, since nothing ran and nothing broke.
+        """
+        p = self.phase(name)
+        p.status = "skipped"
+        p.message = message
+        p.finished_at = datetime.now(UTC).isoformat()
+        self._update_ready()
+
     def _emit(self, p: StartupPhase) -> None:
         if self.on_finish is None:
             return
@@ -116,7 +129,7 @@ class StartupTracker:
 
     def _update_ready(self) -> None:
         self.overall_ready = all(
-            p.status in ("done", "failed") for p in self._phases.values()
+            p.status in ("done", "failed", "skipped") for p in self._phases.values()
         )
 
     def to_dict(self) -> dict:
@@ -127,63 +140,101 @@ class StartupTracker:
 
 
 def schedule_run_mode(
-    config: CiaoConfig, saved: str, provider: str, workspace: str | None
-) -> str:
-    """The permission mode one schedule run uses.
+    config: CiaoConfig, entry: ScheduleEntry, provider: str, workspace: str | None
+) -> BridgeMode:
+    """The permission mode a schedule run's chat starts in.
 
-    The default is the operator's pin for the provider the run resolves to, with
-    the workspace's override of that pin winning. A saved mode (an agent-made
-    routine) is an upper limit, not a pin: see ``cap_schedule_mode``.
+    A user routine takes the provider default for its workspace, exactly like a
+    new chat. A system routine (the packaged care routines) runs unattended with
+    nobody to approve anything, so it runs in bypass whatever the default is.
     """
-    return cap_schedule_mode(saved, config.default_mode_for_provider(provider, workspace))
+    if getattr(entry, "scope", "user") == "system":
+        return "bypass"
+    return config.default_mode_for_provider(provider, workspace)
 
 
 def _refresh_vault_index(
     workspace: Path,
     vault_root: Path | None = None,
     targets: list[tuple[Path, str, Path]] | None = None,
+    runtime_dir: Path | None = None,
+    ciao_owned_roots: set[Path] | None = None,
+    preserve_index_roots: set[Path] | None = None,
+    source_roots: frozenset[Path] = frozenset(),
+    authorize_root: Callable[[Path], bool] | None = None,
 ) -> bool:
     """Regenerate each vault's INDEX.md from frontmatter. Non-fatal on failure.
 
-    ``targets`` comes from ``CiaoConfig.vault_scan_targets()``: one shared vault
-    before the re-rooting and one per agent root after it. Without it this wrote
-    a single index at ``config.vault_root``, which on a migrated install is a
-    directory that no longer exists — so every root's index went stale and the
-    startup log said only "does not exist yet; skipping".
+    ``targets`` comes from ``CiaoConfig.vault_scan_targets()``: one vault per
+    agent root.
     """
     try:
         from ciao import vault_index
 
-        if targets:
-            written = 0
-            for root, workspace_name, _prefix in targets:
-                if not Path(root).is_dir():
-                    logger.info("Vault root %s does not exist yet; skipping", root)
+        complete = True
+        for root, name, _prefix in targets or [(vault_root or workspace / "memory-vault", "", Path())]:
+            root = Path(root)
+            try:
+                if not root.is_dir():
+                    logger.info("Vault root %s does not exist; skipping index refresh", root)
+                    complete = False
                     continue
-                # Each root owns exactly one vault, so its index carries no
-                # workspace prefix; the stamp keeps `Entry.workspace` correct for
-                # anything reading the index back.
-                entries = vault_index.scan_vault(root, workspace=workspace_name)
-                vault_index.write_index_file(entries, Path(root) / "INDEX.md")
-                written += 1
-            if not written:
-                return False
-            logger.info("Vault index refreshed for %d root(s).", written)
-            return True
+                managed = root in (ciao_owned_roots or set()) and root not in (preserve_index_roots or set())
+                runtime = runtime_dir or workspace / ".runtime"
+                if managed:
+                    entries = vault_index.scan_vault(root, workspace=name, strict=True)
+                    vault_index.write_index_file(
+                        entries, root / "INDEX.md", replace_existing=True,
+                        authorize=(
+                            partial(authorize_root, root)
+                            if authorize_root is not None else None
+                        ),
+                        ownership_runtime=runtime,
+                        registration_runtime=runtime,
+                    )
+                else:
+                    from ciao.fts_search import lookup_connected_entries
 
-        root = vault_root or (workspace / "memory-vault")
-        if not root.is_dir():
-            # Bootstrap mode has no vault yet (the setup wizard creates it);
-            # never scaffold one preemptively.
-            logger.info("Vault root %s does not exist yet; skipping index refresh", root)
-            return False
-        entries = vault_index.scan_vault(root)
-        vault_index.write_index_file(entries, root / "INDEX.md")
-        logger.info("Vault index refreshed.")
-        return True
+                    lookup_connected_entries(root, name or "personal", runtime, workspace,
+                                             refresh=True, source_roots=source_roots, vault_base=vault_root)
+                    logger.info("Keeping unmanaged vault INDEX.md unchanged at %s", root)
+            except Exception:
+                complete = False
+                logger.warning("Vault index refresh failed for %s", root, exc_info=True)
+        return complete
     except Exception:
         logger.warning("Vault index refresh failed", exc_info=True)
         return False
+
+
+def _refresh_configured_vault_index(config: CiaoConfig) -> bool:
+    """Refresh every configured vault's index with one ownership decision per root.
+
+    The managed set and the publication recheck must classify a root the same
+    way: both name the workspace, so a registered local workspace root that
+    setup never recorded (one created later through the API) is Ciao-owned in
+    both, not only in the first.
+    """
+    targets = config.vault_scan_targets()
+    names = {Path(root): name for root, name, _prefix in targets}
+    return _refresh_vault_index(
+        config.workspace_root,
+        config.vault_root,
+        targets,
+        config.state_path.parent,
+        {
+            Path(root)
+            for root, name, _prefix in targets
+            if config.ciao_owned_vault_index(name or None)
+        },
+        {
+            Path(root)
+            for root, name, _prefix in targets
+            if config.adopted_workspace_vault(name)
+        },
+        config.index_source_roots(),
+        lambda root: config.vault_index_ownership(names.get(Path(root)) or None, root) == "ciao",
+    )
 
 
 # The removed `ciao run` runner kept its registry and logs in
@@ -211,46 +262,6 @@ def remove_legacy_background_state(runtime_root: Path) -> bool:
     return True
 
 
-# Fail-closed legacy node-state gate (#636). A Mac that was a client of
-# another host, or whose `node_state.json` cannot be understood, must not come
-# up as a local writer: node mode's own refusal is what kept two writers off
-# one runtime root, and #577 removes the proxy that used to carry the rest of
-# that behavior. The verdict comes from `ciao.legacy_node_state`, a leaf module
-# that reads the file raw and imports nothing from `ciao`, so it outlives the
-# `NodeStateManager` that is now gone.
-def guard_legacy_writers(runtime_root: Path) -> tuple[LegacyNodeState, bool]:
-    """Classify `runtime_root` once and say whether the writers may arm.
-
-    Returns the classification (also published as `app.state.legacy_node_state`
-    so routes and tests can read the same verdict) and whether this boot is
-    allowed to run schedules and the backup push. Refusing is not failing: an
-    existing client Mac still starts and still serves, it just does not write,
-    which is exactly what client mode did before the proxy.
-    """
-    legacy = detect_legacy_node_state(runtime_root)
-    if writers_armed(legacy):
-        return legacy, True
-    if legacy.kind == "client":
-        logger.warning(
-            "Legacy node state: %s was a client of %s, so Ciaobot will not run "
-            "its writers (schedules, backup push) on this boot. Serve the PWA "
-            "from the host, or remove %s to make this Mac a host again.",
-            runtime_root,
-            legacy.host_url,
-            Path(runtime_root) / LEGACY_STATE_FILENAME,
-        )
-    else:
-        logger.warning(
-            "Legacy node state: %s is invalid — it could not be read as a host "
-            "or a client, so Ciaobot will not run its writers (schedules, backup "
-            "push) on this boot rather than guess. Fix or remove %s to arm "
-            "them again.",
-            runtime_root,
-            Path(runtime_root) / LEGACY_STATE_FILENAME,
-        )
-    return legacy, False
-
-
 # Web Push (RFC 8292) requires a VAPID "sub" contact URI. No push service
 # contacts it, but Apple's (web.push.apple.com, Safari and iOS PWAs) rejects a
 # `localhost` domain with 403 BadJwtToken, so the placeholder uses a real one.
@@ -262,8 +273,7 @@ def _uvicorn_config_kwargs(config: Any) -> dict[str, Any]:
 
     uvicorn always runs at "info": it hands ``uvicorn.error`` to the websockets
     protocol, which at DEBUG logs every handshake header, session cookie
-    included. Ciaobot's own debug records reach ``server_debug.log`` through
-    ``setup_debug_logging`` regardless.
+    included.
     """
     return {
         "host": config.pwa_host,
@@ -343,7 +353,6 @@ async def _mark_bound_when_serving(
     tracker: StartupTracker,
     *,
     poll_interval: float = 0.05,
-    on_bound: Callable[[], None] | None = None,
 ) -> None:
     """Finish the bind phase once uvicorn is serving, not when it stops.
 
@@ -353,14 +362,10 @@ async def _mark_bound_when_serving(
     ``serve()`` ends before that (a bind failure), the caller cancels this
     watcher and the phase stays in progress.
 
-    ``on_bound`` runs after the phase is recorded done, so a native bootstrap
-    can report the loopback port only once the bind fact exists in the tracker.
     """
     while not server.started:
         await asyncio.sleep(max(0.0, poll_interval))
     tracker.done(BIND_PHASE)
-    if on_bound is not None:
-        on_bound()
 
 
 def _open_browser_when_ready(url: str) -> None:
@@ -401,41 +406,6 @@ def _open_browser_when_ready(url: str) -> None:
     ).start()
 
 
-def _report_native_bound(
-    native_bootstrap: NativeBootstrapContext, port: int, server: uvicorn.Server
-) -> bool:
-    """Tell the native parent the loopback port, or stop serving invisibly.
-
-    Any failure (a closed pipe, a refused record, an unexpected error) makes the
-    server exit rather than serve a wizard nobody can see. The log line is fixed
-    text: no descriptor, path or OS detail. Returns False on that failure; the
-    caller turns it into a nonzero exit.
-    """
-    try:
-        native_bootstrap.notify_bound(port)
-    except Exception:
-        logger.error(
-            "The native bootstrap could not report its bound port; stopping "
-            "instead of serving invisibly."
-        )
-        server.should_exit = True
-        return False
-    return True
-
-
-def _open_wizard_browser(
-    url: str, native_bootstrap: NativeBootstrapContext | None
-) -> None:
-    """Open the wizard tab for a legacy bootstrap, never for a native one.
-
-    The native installer's client owns its own window and its own handover, so
-    the bootstrap child must not race it with an OS-level browser launch.
-    """
-    if native_bootstrap is not None:
-        return
-    _open_browser_when_ready(url)
-
-
 async def _wait_for_chat_drain(
     pcm: ProjectChatManager,
     *,
@@ -445,7 +415,7 @@ async def _wait_for_chat_drain(
     """Wait until chat work stays idle across consecutive observations.
 
     The stable-idle window closes the handoff race between a parent stream
-    ending and its background-subagent watcher or its follow-up turn starting.
+    ending and its between-turns drain or follow-up turn starting.
     ``begin_restart_drain`` prevents unrelated new turns from extending the
     wait after a restart has already been requested.
     """
@@ -477,21 +447,18 @@ def _ensure_tool_dirs_on_path() -> None:
     notably nvm's ``node/*/bin``, the most common way node is installed.
     """
     from ciao.os_support.tool_path import dedupe_path
+    from ciao.package_version import app_engine_root, ensure_ciao_shim
     from ciao.tool_path import common_tool_dirs
 
     parts = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d]
     seen = set(parts)
     missing = [d for d in common_tool_dirs() if d not in seen]
-    if os.environ.get("CIAO_BUNDLED_APP") == "1":
-        # The bundled launcher puts its own bin first on purpose, so child
-        # `ciao` commands resolve to the interpreter that owns the bundled
-        # site-packages, and stay on the same engine and version as the app.
-        # Appending still finds npm/node/git. This is no longer load-bearing
-        # for importability - the bundled interpreter attaches its own
-        # dependency tree via its ciao_bundled_site hook rather than through an
-        # exported PYTHONPATH, so a child on a different CPython is merely a
-        # different install now, not a crash.
-        composed = [*parts, *missing]
+    engine_root = app_engine_root()
+    if engine_root is not None:
+        # A shim directory holding only `ciao` goes first, so child `ciao`
+        # commands run the bundled engine and stay on the app's version. The
+        # engine's own bin is not exposed: it would shadow `python3`.
+        composed = [str(ensure_ciao_shim(engine_root)), *parts, *missing]
     else:
         composed = [*missing, *parts]
     # Deduped even when nothing was missing: an inherited PATH that already
@@ -535,7 +502,7 @@ def _restart_watchdog(
     restart_code: int,
     *,
     supervised: bool,
-    native_bootstrap: bool = False,
+    app_engine_ready_fd: int | None = None,
     sleep: Callable[[float], None] = time.sleep,
     execv: Callable[[str, list[str]], object] = os.execv,
     exit_now: Callable[[int], object] = os._exit,
@@ -544,13 +511,9 @@ def _restart_watchdog(
 
     A clean-exit request (``restart_code == 0``) just exits. Under ``ciao supervise``
     the supervisor owns the relaunch, so the process exits with the restart code and
-    never execs (an exec would bypass the supervisor's loop and backoff, and on
-    Windows would end the child with no relaunch). A native bootstrap is the
-    same: its parent owns the lifetime and reads the child's exit code, so a
-    relaunch would detach the outcome it is waiting for. Only that flag takes
-    this branch; the legacy installer bootstrap re-execs like any unsupervised
-    run. Otherwise re-exec a fresh interpreter, as before, so launchd keeps
-    tracking the same pid and the relaunch picks up the current environment.
+    never execs (an exec would bypass the supervisor's loop and backoff).
+    Otherwise re-exec a fresh interpreter, so launchd keeps tracking the same
+    pid and the relaunch picks up the current environment.
     """
     sleep(RESTART_WATCHDOG_GRACE_S)
     if restart_code == 0:
@@ -562,18 +525,21 @@ def _restart_watchdog(
         logger.info("Cleanup did not finish; exiting for the supervisor to relaunch")
         exit_now(restart_code)
         return
-    if native_bootstrap:
-        logger.info("Native bootstrap did not finish cleanup; exiting for its parent")
-        exit_now(restart_code)
-        return
     logger.info("Cleanup did not finish; re-execing for the requested restart")
     try:
         # Same as ciao.cli._run_server: let the fresh process
         # reload the workspace .env instead of inheriting it.
         from ciao.config import reset_exported_dotenv
+        from ciao.os_support.processes import python_isolation_flags
 
         reset_exported_dotenv()
-        execv(sys.executable, [sys.executable, "-m", "ciao.cli", *sys.argv[1:]])
+        argv = [sys.executable, *python_isolation_flags(), "-m", "ciao.cli", *sys.argv[1:]]
+        if app_engine_ready_fd is not None:
+            from ciao.app_engine import exec_with_ready_fd
+
+            exec_with_ready_fd(app_engine_ready_fd, sys.executable, argv, execv)
+        else:
+            execv(sys.executable, argv)
     except OSError:
         exit_now(restart_code)
 
@@ -581,32 +547,16 @@ def _restart_watchdog(
 async def _async_main(
     *,
     supervised: bool = False,
-    installer_bootstrap: bool = False,
-    installer_run_id: str | None = None,
-    installer_suggest_workspace: str | None = None,
-    installer_native_fd: int | None = None,
-    installer_native_workspace: str | None = None,
+    app_engine: bool = False,
+    app_engine_port: int | None = None,
+    app_engine_ready_fd: int | None = None,
 ) -> int:
-    if installer_bootstrap:
-        # Before anything is created: refuse to bootstrap over an install, then
-        # isolate this process from any inherited destination.
-        from ciao.install_discovery import InstallerEntryRefused, require_fresh_installer_entry
-
-        try:
-            require_fresh_installer_entry(environ=os.environ, cwd=Path.cwd())
-        except InstallerEntryRefused as exc:
-            print(f"Ciaobot installer bootstrap refused: {exc}", file=sys.stderr)
-            return 64
-        _enter_installer_bootstrap_environment(config_root=Path.home() / ".ciao" / "installer-bootstrap")
     _ensure_tool_dirs_on_path()
-    os.environ.setdefault("GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND", "file")
-    # Ordinary startup keeps its exact call shape; only the installer mode asks
-    # for the scratch branch.
-    config = (
-        CiaoConfig.from_env(installer_bootstrap=True, installer_suggest_workspace=installer_suggest_workspace)
-        if installer_bootstrap
-        else CiaoConfig.from_env()
-    )
+    config = CiaoConfig.from_env()
+    if app_engine_port is not None:
+        # The app's `--port`: this process only, ahead of the instance lock
+        # and the ready record so both carry the port actually served.
+        config.pwa_port = app_engine_port
 
     from ciao.instance_lock import WorkspaceInstanceLock
 
@@ -626,28 +576,35 @@ async def _async_main(
         # One-time import of the retired CIAO_WORKSPACES variable; it writes
         # the registry, so it runs under the lock like the persist below.
         config.import_legacy_workspaces_env()
-        config.import_legacy_gws_profile_env()
-        if config._workspace_registry_changed:
+        if config._workspace_registry_changed or (
+            config._workspace_registry_bytes is not None
+            and any(not workspace._lifetime_persisted for workspace in config.workspaces.values())
+        ):
             config.persist_workspace_registry()
-        if installer_bootstrap and installer_native_fd is None:
-            return await _run_server_locked(
-                config,
-                supervised=supervised,
-                startup_id=lock.startup_id,
-                engine_pid=os.getpid(),
-                installer_bootstrap=True,
-                installer_run_id=installer_run_id,
+        if app_engine:
+            # App mode: publish the readiness record for the app's probe and
+            # hand the engine's lifetime to the parent watcher, which SIGTERMs
+            # this process when the app dies (the engine's graceful shutdown
+            # then runs; no engine-owned LaunchAgent exists in app mode).
+            from ciao import app_engine as app_engine_module
+
+            app_engine_module.write_ready_record(
+                pid=os.getpid(),
+                port=config.pwa_port,
+                startup_id=lock.startup_id or "",
+                workspace=config.workspace_root,
+                bootstrap=config.bootstrap_mode,
+                tls_port=app_engine_module.remembered_tls_port(),
             )
-        if installer_bootstrap:
+            app_engine_module.watch_parent(lambda: os.kill(os.getpid(), signal.SIGTERM))
+        if app_engine:
             return await _run_server_locked(
                 config,
                 supervised=supervised,
                 startup_id=lock.startup_id,
                 engine_pid=os.getpid(),
-                installer_bootstrap=True,
-                installer_run_id=installer_run_id,
-                installer_native_fd=installer_native_fd,
-                installer_native_workspace=installer_native_workspace,
+                app_engine=True,
+                app_engine_ready_fd=app_engine_ready_fd,
             )
         return await _run_server_locked(
             config,
@@ -657,21 +614,149 @@ async def _async_main(
         )
 
 
-def _enter_installer_bootstrap_environment(*, config_root: Path) -> None:
-    """Isolate an installer bootstrap child from anything inherited.
+def _start_workspace_move_verify(
+    app: Any, config: CiaoConfig, tracker: StartupTracker, request_restart: Any
+) -> None:
+    """The booted app-mode engine confirms its workspace move.
 
-    The environment is sanitised in place, not just the mapping handed to the
-    config: several downstream readers hit ``os.environ`` directly. The working
-    directory moves to a neutral launcher folder so cwd discovery cannot see the
-    runtime root, and the no-browser preference survives.
+    In Ciaobot for Mac a move's record says ``verifying`` after the pre-boot
+    pass moved the folder: this task marks it ``done`` once this engine really
+    is ready (never before — an ordinary restart must find a finished move
+    finished), and on a timeout records ``rolling_back`` plus the restart
+    whose pre-boot pass rolls the move back. The reference stays on
+    ``app.state`` so the task cannot be collected while it polls.
     """
-    keep = {"CIAO_NO_BROWSER"}
-    for key in [key for key in os.environ if key.startswith(("CIAO_", "PWA_")) and key not in keep]:
-        os.environ.pop(key, None)
-    os.environ.pop("GWS_PROFILE", None)
-    launcher = config_root / "launcher"
-    launcher.mkdir(parents=True, exist_ok=True)
-    os.chdir(launcher)
+    from ciao import package_version
+
+    if not package_version.running_from_app_bundle():
+        return
+    from ciao import workspace_move_app
+
+    app.state.workspace_move_verify = asyncio.create_task(
+        workspace_move_app.verify_after_boot(
+            config.workspace_root, tracker, request_restart
+        )
+    )
+
+
+def _pin_app_engine_bootstrap_host(config: CiaoConfig, *, app_engine: bool) -> None:
+    """Keep the pre-setup wizard of the app's engine on loopback.
+
+    The app engine's bootstrap (no configured workspace yet) must not be a
+    setup wizard reachable on the LAN. Once a workspace is configured the engine
+    listens on every interface as always. This process only, never saved.
+    """
+    if app_engine and config.bootstrap_mode:
+        config.pwa_host = "127.0.0.1"
+
+
+PERMISSION_REFIRE_DELAY_S = 30.0
+PERMISSION_REFIRE_TRIES = 3
+
+
+async def _refire_permission_push(
+    payload: dict[str, Any],
+    *,
+    chat_id: str,
+    request_id: str,
+    providers: Mapping[str, Any],
+    focused_chats: Mapping[str, int],
+    dispatch: Callable[[dict[str, Any]], object],
+    sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
+) -> None:
+    """Re-send a permission push while its request is still pending and nobody is watching.
+
+    Up to ``PERMISSION_REFIRE_TRIES`` re-sends, ``PERMISSION_REFIRE_DELAY_S`` apart. Stops as
+    soon as the request is answered, the chat's provider is gone, or the chat is focused.
+    """
+    for _ in range(PERMISSION_REFIRE_TRIES):
+        await sleep(PERMISSION_REFIRE_DELAY_S)
+        provider_service = providers.get(chat_id)
+        if provider_service is None or provider_service.provider is None:
+            break
+        provider = provider_service.provider
+        if provider is None or not provider.has_permission_request(request_id):
+            break
+        if focused_chats.get(chat_id, 0) > 0:
+            break
+        try:
+            dispatch(payload)
+        except Exception:
+            logger.exception("Permission re-fire failed for %s", chat_id)
+
+
+# Startup phase ids for providers whose id predates the registry phase naming.
+_STARTUP_PHASE_IDS = {"claude": "connect_claude_code"}
+
+
+def provider_startup_phase(provider_id: str) -> str:
+    """The startup phase that reports one registry provider's readiness."""
+    return _STARTUP_PHASE_IDS.get(provider_id, f"connect_{provider_id}")
+
+
+async def _discard_staged_engine_update() -> None:
+    """Discard a never-applied 1.x staged update, on a worker thread, never raising."""
+    try:
+        from ciao.engine_update import retire_staged
+
+        await asyncio.to_thread(retire_staged)
+    except Exception:
+        logger.exception("Staged engine update cleanup failed")
+
+
+async def check_provider_startup(tracker: StartupTracker, phase: str, descriptor) -> None:
+    """Start the provider's pinned ACP adapter install when its CLI is present, then settle the phase.
+
+    ``adapter_install`` never installs for an absent CLI, and its startup install runs on its own
+    thread, so the phase does not wait on npm. A started install settles the phase as done with the
+    install note; a failed or unavailable one reports through the probe.
+    """
+    from ciao import adapter_install
+
+    installing = False
+    if (adapter := adapter_install.PROVIDER_ADAPTERS.get(descriptor.id)) is not None:
+        try:
+            started = await asyncio.to_thread(adapter_install.start_install_in_background, adapter)
+        except Exception:  # the probe below still reports the adapter's state
+            logger.warning("Could not start the %s adapter install", adapter, exc_info=True)
+        else:
+            installing = started is None
+    await run_provider_startup_check(
+        tracker,
+        phase,
+        partial(descriptor.status_probe, os.environ, startup=True),
+        installing=installing,
+    )
+
+
+async def run_provider_startup_check(
+    tracker: StartupTracker,
+    phase: str,
+    probe: Callable[[], Mapping[str, Any]],
+    *,
+    installing: bool = False,
+) -> None:
+    """Settle one provider's startup phase from its status probe.
+
+    A CLI the user never installed is skipped, not failed: it is a choice, not
+    a fault. A probe that raises fails the phase with its exception type when
+    the message is empty (a timeout has none), so the phase never reads "not
+    found: " with nothing after it. A missing adapter while its install runs in
+    the background is done, not failed.
+    """
+    try:
+        status = await asyncio.to_thread(probe)
+    except Exception as exc:  # a probe must never block startup
+        tracker.fail(phase, f"check failed: {str(exc) or type(exc).__name__}")
+        return
+    detail = startup_phase_detail(status, installing=installing)
+    state = status.get("state")
+    if state == PROVIDER_STATE_NOT_INSTALLED:
+        tracker.skip(phase, detail or "not installed")
+    elif status.get("ok") or (installing and state == PROVIDER_STATE_ADAPTER_MISSING):
+        tracker.done(phase, detail or "connected")
+    else:
+        tracker.fail(phase, detail or "not connected")
 
 
 async def _run_server_locked(
@@ -680,46 +765,20 @@ async def _run_server_locked(
     supervised: bool = False,
     startup_id: str | None = None,
     engine_pid: int | None = None,
-    installer_bootstrap: bool = False,
-    installer_run_id: str | None = None,
-    installer_native_fd: int | None = None,
-    installer_native_workspace: str | None = None,
+    app_engine: bool = False,
+    app_engine_ready_fd: int | None = None,
 ) -> int:
     """Server implementation; caller owns the workspace instance lock."""
 
-    if installer_native_fd is not None:
-        # Mark the private channel non-inheritable before this process starts
-        # any provider task or child. capture() validates it again, but doing
-        # it here closes the window before the first create_task.
-        from ciao.native_installer import NATIVE_BOOTSTRAP_REFUSED_EXIT_CODE
-
-        try:
-            os.set_inheritable(installer_native_fd, False)
-        except OSError:
-            print(
-                "Ciaobot native bootstrap refused: the private installer "
-                "descriptor is not usable.",
-                file=sys.stderr,
-            )
-            return NATIVE_BOOTSTRAP_REFUSED_EXIT_CODE
-
     # Runtime-mutable settings overlay (PWA Settings). Applied on top of the
     # env-backed config so PATCHes take effect without a restart and survive
-    # one via .runtime/app_settings.json. Loaded first: the log level and the
-    # bind address below come from it, and the one-time import of their
-    # retired `.env` variables has to land before either is used.
+    # one via .runtime/app_settings.json. Import the legacy source checkout once.
     from ciao.app_settings import AppSettingsStore
 
     app_settings = AppSettingsStore(config.state_path.parent / "app_settings.json")
     app_settings.import_legacy_env(getattr(config, "legacy_env_settings", {}))
     app_settings.apply_to_config(config)
-    if installer_bootstrap:
-        # Stored settings must not move an installer bootstrap off loopback or
-        # into dev mode; this applies to this process only and is never saved.
-        config.pwa_host = "127.0.0.1"
-        config.pwa_port = 8443
-        config.dev_mode = False
-        config.app_repo = None
+    _pin_app_engine_bootstrap_host(config, app_engine=app_engine)
 
     setup_error_logging(config.workspace_root)
     # The engine holds a descriptor per accepted connection. A service manager
@@ -729,19 +788,7 @@ async def _run_server_locked(
     # covers `ciao run`/`ciao supervise` and an upgrade that did not rewrite
     # the unit. Best-effort: the engine must still start if the call fails.
     raise_file_descriptor_limit()
-    # At the debug log level (Settings), also capture DEBUG+ records into a
-    # rotating server_debug.log so verbose runtime detail is inspectable after
-    # the fact (surfaced through the debug issue report). No-op at INFO.
-    from ciao.error_log import (
-        quiet_third_party_debug_loggers,
-        resolve_log_level,
-        setup_debug_logging,
-    )
-
-    log_level = resolve_log_level(config.log_level)
-    logging.getLogger().setLevel(log_level)
-    setup_debug_logging(config.workspace_root, level=log_level)
-    quiet_third_party_debug_loggers()
+    logging.getLogger().setLevel(logging.INFO)
     # Keep the SDK's benign closed-transport control-task errors out of the
     # error log (asyncio would otherwise log them at ERROR). See issue #163.
     install_asyncio_noise_filter()
@@ -762,176 +809,41 @@ async def _run_server_locked(
         engine_pid=engine_pid,
     )
 
-    # Start provider checks in the background
-    tracker.start("connect_claude_code")
-
-    async def check_claude_code():
-        try:
-            # Prefer the SDK's bundled Claude CLI when present; otherwise fall
-            # back to an external ``claude`` resolved against the login-shell
-            # PATH, since launchd omits ~/.local/bin and other tool dirs.
-            from ciao.providers.claude import get_bundled_claude_path
-            from ciao.tool_path import resolve_tool
-            cli = get_bundled_claude_path() or resolve_tool("claude")
-            if not cli:
-                tracker.fail(
-                    "connect_claude_code",
-                    "claude CLI not found (no bundled binary and not on PATH)",
-                )
-                return
-            proc = await asyncio.create_subprocess_exec(
-                cli, "--version",
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE
-            )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=3.0)
-            if proc.returncode == 0:
-                version = stdout.decode().strip()
-                tracker.done("connect_claude_code", f"connected: {version}")
-            else:
-                tracker.fail("connect_claude_code", f"failed: exit {proc.returncode}")
-        except Exception as e:
-            tracker.fail("connect_claude_code", f"not found: {e}")
-
-    asyncio.create_task(check_claude_code())
-
-    # Every other runtime provider reports readiness through its registry
-    # status probe, so a new provider gets a startup phase for free. Claude
-    # keeps the hand-written check above because its phase id
-    # (`connect_claude_code`) predates the registry and is a UI contract.
+    # Every runtime provider reports readiness through its registry status
+    # probe, the same probe its Settings card renders, so the startup phase and
+    # the card cannot disagree. Claude's phase id predates the registry and is a
+    # UI contract (StartupView.vue), hence the explicit id.
     from ciao import provider_registry
 
-    def _start_provider_check(descriptor) -> None:
-        phase = f"connect_{descriptor.id}"
-        tracker.start(phase)
-
-        async def check() -> None:
-            try:
-                status = await asyncio.to_thread(
-                    descriptor.status_probe, os.environ
-                )
-                detail = str(status.get("detail") or "")
-                if status.get("ok"):
-                    tracker.done(phase, detail or "connected")
-                else:
-                    tracker.fail(phase, detail or "not connected")
-            except Exception as exc:  # a probe must never block startup
-                tracker.fail(phase, f"not found: {exc}")
-
-        asyncio.create_task(check())
-
     for descriptor in provider_registry.descriptors():
-        if descriptor.id == "claude" or not descriptor.status_probe_path:
+        if not descriptor.status_probe_path or not provider_registry.is_enabled(config, descriptor.id):
             continue
-        _start_provider_check(descriptor)
-
-    # Rename each root's legacy CLAUDE.md onto AGENTS.md, once. Both providers
-    # discover AGENTS.md natively now, but Claude Code only falls back to it
-    # when no CLAUDE.md is present, so the old name has to go for the new one
-    # to take effect (ciao/workspace_guide.py). It runs before the re-root so
-    # the guide has its final name when the re-root moves and splits it, and it
-    # never raises — a guide it cannot move is still read through the legacy
-    # fallback in `guide_path`.
-    try:
-        from ciao.workspace_guide import migrate_if_needed as migrate_guides
-
-        guide_moves = await asyncio.to_thread(migrate_guides, config)
-        moved = {r: a for r, a in guide_moves.items() if a not in ("noop", "failed")}
-        if moved:
-            logger.info("workspace guide migrated in %d root(s)", len(moved))
-    except Exception:  # noqa: BLE001 — never block startup on the guide rename
-        logger.exception("workspace guide migration failed")
-
-    # Re-root the install, once, before anything reads the vault. After the git
-    # sync so the clean-tree gate judges the real tree; before the index refresh
-    # so the indexes are rebuilt for the layout that now exists; and before the
-    # server binds, so no chat is holding a session in a directory that moves.
-    tracker.start("reroot_workspaces")
-    try:
-        from ciao.workspace_reroot import migrate_if_needed
-
-        reroot = await asyncio.to_thread(migrate_if_needed, config)
-        status = str(reroot.get("status", ""))
-        if status == "migrated":
-            tracker.done("reroot_workspaces", f"{len(reroot.get('applied') or [])} moves")
-            # This `config` was loaded before the move, so every per-workspace
-            # vault path it holds now points at a directory that has gone —
-            # `workspace_vault_root("personal")` still says `memory-vault/personal`.
-            # Patching the object in place would leave anything already derived
-            # from it stale, so restart into a process that reads the new
-            # registry from disk. Receipt-gated, so the next boot is a no-op and
-            # this happens exactly once in an install's life.
-            logger.info("re-root: restarting to pick up the new layout")
-            # Returned, not raised: the `except RestartRequested` handler wraps
-            # only `server.serve()`, and this happens long before that. The exit
-            # code is the same one that path returns, so the supervisor restarts
-            # us identically.
-            return RESTART_EXIT_CODE
-        elif status == "refused":
-            # Surfaced by the `workspace-unmigrated` action, which reads the
-            # refusal back out of the receipt and offers the retry.
-            tracker.fail("reroot_workspaces", "refused; see the housekeeping strip")
-        else:
-            tracker.done("reroot_workspaces", status or "skipped")
-    except Exception:
-        tracker.fail("reroot_workspaces", "re-root check failed")
-        logger.exception("Workspace re-root check failed")
-
-    # Move each registered chat's archive from the shared Logs/Chats into its
-    # workspace's own Logs/Chats, once (ciao/logs_split.py). After the re-root,
-    # whose receipt gates it, and before the transcript store and the project
-    # manager read the archive. Never raises: a split that cannot finish is
-    # retried on the next boot.
-    tracker.start("split_chat_logs")
-    try:
-        from ciao.logs_split import migrate_if_needed as split_chat_logs
-
-        split = await asyncio.to_thread(split_chat_logs, config)
-        split_status = str(split.get("status", ""))
-        if split_status == "error":
-            tracker.fail("split_chat_logs", "chat log split failed")
-        else:
-            tracker.done("split_chat_logs", split_status)
-    except Exception:
-        tracker.fail("split_chat_logs", "chat log split failed")
-        logger.exception("Chat log split failed")
+        phase = provider_startup_phase(descriptor.id)
+        tracker.start(phase)
+        asyncio.create_task(check_provider_startup(tracker, phase, descriptor))
 
     # Refresh vault index so INDEX.md reflects the current tree
     tracker.start("refresh_vault_index")
     try:
-        await asyncio.to_thread(
-            _refresh_vault_index,
-            config.workspace_root,
-            config.vault_root,
-            config.vault_scan_targets(),
-        )
-        tracker.done("refresh_vault_index")
+        refreshed = await asyncio.to_thread(_refresh_configured_vault_index, config)
+        if refreshed:
+            tracker.done("refresh_vault_index")
+        else:
+            tracker.fail("refresh_vault_index", "one or more vault roots were unavailable")
     except Exception:
         tracker.fail("refresh_vault_index", "index refresh failed")
         logger.exception("Vault index refresh failed")
 
-    # Reconcile any memory receipt interrupted between its prepared row and its
-    # terminal state. Runs after the re-rooting so the journals it reads are the
-    # ones beside each workspace's vault, and before the server binds so no chat
-    # can resolve a queue while its earlier operation is still ambiguous.
-    tracker.start("recover_memory_receipts")
-    try:
-        from ciao.memory_receipts import recover_memory_journals
-
-        recovery = await asyncio.to_thread(recover_memory_journals, config)
-        tracker.done(
-            "recover_memory_receipts",
-            f"{len(recovery.get('reconciled') or [])} reconciled, "
-            f"{len(recovery.get('conflicts') or [])} conflict(s)",
-        )
-    except Exception:
-        tracker.fail("recover_memory_receipts", "receipt recovery failed")
-        logger.exception("Memory receipt recovery failed")
+    # A 1.x staged update that was never applied is discarded off the loop and
+    # not awaited: removing a whole staged env can take a while, and binding must
+    # not wait for it. Recovery ignores `staged`, so the two never race on a record.
+    asyncio.create_task(_discard_staged_engine_update())
 
     # An engine update interrupted by a reboot, a logout or a killed updater job
     # leaves its record in a post-move phase with the env moved aside and
     # nothing resuming it: the `ciao` shim and the LaunchAgent can point into a
     # half-installed env, and launchd's `KeepAlive` on `com.ciao.server` will
-    # start it anyway. `apply_update` installs a durable `com.ciao.recover`
+    # start it anyway. The 1.x apply installs a durable `com.ciao.recover`
     # LaunchAgent for exactly that reason, which is the half that works when
     # this step cannot run at all — the crash window where the live env is
     # renamed aside leaves the engine's own program missing, so launchd cannot
@@ -942,10 +854,8 @@ async def _run_server_locked(
     # rollback — this process cannot: it is the engine being booted out, and
     # moving the env it is running out of from under itself is how a recovery
     # turns into a second outage. So this never waits on the recovery, only on
-    # the job launch. On Windows the same step starts `\Ciaobot\Updater` in
-    # `run-recover` mode, beside the once-a-minute `\Ciaobot\Recover` task
-    # (#857). A platform with no update host has no swap to recover, so the step
-    # is skipped there.
+    # the job launch. A platform with no update host has no swap to recover, so
+    # the step is skipped there.
     from ciao.update_host import UnsupportedPlatformError, current_update_host
 
     try:
@@ -985,14 +895,10 @@ async def _run_server_locked(
     # Update skills in the background, startup should not wait on npm.
     def _skills_task():
         try:
-            # Every AGENT ROOT, not the install root. After the re-rooting the
-            # install root is not one: syncing it there seeded a stock CLAUDE.md
-            # beside the real per-root guides and pruned the install root's now
-            # stale `.agents/skills` links, reporting 17 tracked deletions for
-            # mirrors nothing reads any more.
+            # Every AGENT ROOT, not the install root, which is not one.
             targets = config.agent_root_targets()
-            for root, name in targets:
-                update_skills(str(root), workspace_name=name)
+            for root, _name in targets:
+                update_skills(str(root))
             tracker.done("update_skills")
         except Exception:
             tracker.fail("update_skills", "skill install failed")
@@ -1035,15 +941,21 @@ async def _run_server_locked(
         state_store=state,
         transcript_store=transcripts,
         path=config.state_path.parent / "web_projects.json",
+        schedule_store=schedule_store,
     )
     # Each chat archives under its own workspace's agent root (config.chats_root).
     transcripts.set_archive_root_resolver(pcm.chat_archive_root)
-    # Dispatch failures stamp last_status on the stored schedule row so the
-    # Automations sidebar flags them for attention instead of leaving an
-    # endless string of invisible `stream error` job records (issue #407).
-    # The manager cannot hold a store reference in its constructor without
-    # reshuffling init order, so it is attached right after both exist.
-    pcm.schedule_store = schedule_store
+
+    def _update_admission_closed() -> bool:
+        """Whether a restart drain holds admission closed.
+
+        A late-bound accessor rather than a captured value: the scheduler and
+        the backup service are constructed once, but the drain they must defer
+        to is requested at any time afterwards, and ``pcm`` is the one object
+        that owns it. Asking per dispatch is also what makes the answer true — a
+        value captured here would be the flag as it was at boot (always open).
+        """
+        return pcm.restart_draining
 
     # Schedule manager with web-only dispatch
     async def _dispatch_to_web(entry, model, mode, provider, *, target_chat_id=None):
@@ -1055,7 +967,7 @@ async def _run_server_locked(
             entry.last_run_chat_id = result["chat_id"]
             # Persist only if the entry still exists: a "once" schedule may have
             # been consumed (replace-then-delete) before this background task
-            # resolves, and replace() upserts — writing here would resurrect it.
+            # resolves, and update_fields never resurrects a deleted row.
             #
             # Write only the field this function owns, onto a freshly read row.
             # `entry` is the snapshot taken when the run started, and a run can
@@ -1068,36 +980,26 @@ async def _run_server_locked(
             # And only while the row still names this dispatch: a superseded
             # run writing its own (older) chat here would re-point the
             # "last run" link away from the run the entry now describes.
-            latest = schedule_store.get(entry.schedule_id)
-            if latest is not None and dispatch_is_current(
-                latest, getattr(entry, "last_dispatch_id", "") or ""
-            ):
-                latest.last_run_chat_id = result["chat_id"]
-                schedule_store.replace(latest)
+            dispatch_id = getattr(entry, "last_dispatch_id", "") or ""
+            schedule_store.update_fields(
+                entry.schedule_id,
+                {"last_run_chat_id": result["chat_id"]},
+                only_if=lambda latest: dispatch_is_current(latest, dispatch_id),
+            )
         return result
 
     def _prepare_chat(entry, prompt, model, mode, provider):
         return pcm.prepare_schedule_chat(entry, prompt, model, mode, provider)
 
     def _resolve_schedule_target(entry):
-        # Empty entry.model / entry.mode means "use the current default".
-        # The mode default is the operator's pin for the provider this run
-        # actually resolves to (Settings -> Models & providers -> permission mode), so a
-        # routine obeys the same setting a hand-opened chat on that provider
-        # does, with this workspace's override of that pin winning. It used to
-        # fall back to the Telegram context's mode, which is a different
-        # surface's state and belongs to no workspace.
+        # Empty entry.model means "use the current default". A schedule stores no
+        # permission mode: its chat takes the default for the provider this run
+        # actually resolves to (Settings -> Models & providers -> permission mode),
+        # with this workspace's override of that pin winning, exactly as a new
+        # chat does.
         provider, model, workspace = pcm.schedule_effective_routing(entry)
-        mode = schedule_run_mode(config, entry.mode, provider, workspace)
+        mode = schedule_run_mode(config, entry, provider, workspace)
         return ("claude", model, mode, provider)
-
-    # Classified before anything else touches the runtime root, because the
-    # detector reads the file raw and never writes it: "no state yet" has to
-    # stay "no state yet". The verdict is the boot's answer, published as
-    # `app.state.legacy_node_state`, and both writer sites ask it.
-    legacy_node_state, legacy_writers_armed = guard_legacy_writers(
-        config.state_path.parent
-    )
 
     # An interval schedule bound to an existing chat can only dispatch into a
     # live, non-archived one. Treat an archived (or deleted) target as
@@ -1107,6 +1009,9 @@ async def _run_server_locked(
     # messages to an archived chat" (issue #126).
     def _interval_target_dispatchable(entry) -> bool:
         chat_id = getattr(entry, "web_chat_id", "") or ""
+        if getattr(entry, "owner_chat_id", ""):
+            # A chat-owned loop never re-homes: it runs only while its owner does.
+            return pcm.loop_owner_alive(entry.owner_chat_id) is True
         if not chat_id:
             return True  # project-bound: a fresh chat is created per run
         chat = pcm.get_chat(chat_id)
@@ -1119,10 +1024,14 @@ async def _run_server_locked(
         resolve_target=_resolve_schedule_target,
         dispatch_to_web=_dispatch_to_web,
         prepare_chat=_prepare_chat,
-        is_node_active=lambda: legacy_writers_armed,
         chat_busy=pcm.chat_stream_active,
+        chat_awaiting_answer=pcm.chat_awaiting_answer,
         chat_dispatchable=_interval_target_dispatchable,
         target_refusal=pcm.schedule_target_refusal,
+        admission_closed=_update_admission_closed,
+        on_change=lambda: publish_automations_changed(pcm),
+        owner_alive=pcm.loop_owner_alive,
+        on_loop_stopped=lambda entry, tool: pcm.note_loop_stopped(entry, tool),
     )
 
     # Create and wire up web app. The MCP control plane is mandatory for chat;
@@ -1135,58 +1044,12 @@ async def _run_server_locked(
     if not getattr(config, "bootstrap_mode", False):
         mcp_service = CiaoMcpService(config)
 
-    native_bootstrap: NativeBootstrapContext | None = None
-    if installer_native_fd is not None:
-        from ciao.native_installer import (
-            NATIVE_BOOTSTRAP_REFUSED_EXIT_CODE,
-            NativeBootstrapContext,
-            NativeBootstrapError,
-        )
-
-        if not installer_bootstrap:
-            return NATIVE_BOOTSTRAP_REFUSED_EXIT_CODE
-        try:
-            # The owned-host check runs codesign/stat reads; keep it off the
-            # event loop. This is the only place the child binds itself to the
-            # parent's host snapshot, scratch chain, absent definition and
-            # absent handoff result.
-            native_bootstrap = await asyncio.to_thread(
-                NativeBootstrapContext.capture,
-                run_id=installer_run_id or "",
-                startup_id=tracker.startup_id or "",
-                notification_fd=installer_native_fd,
-                config_root=config.workspace_root,
-                runtime_root=config.state_path.parent,
-                bootstrap_host=config.pwa_host,
-                bootstrap_port=config.pwa_port,
-                expected_workspace=(
-                    Path(installer_native_workspace)
-                    if installer_native_workspace is not None
-                    else None
-                ),
-                engine_python=Path(sys.executable),
-            )
-        except NativeBootstrapError:
-            # Fixed text: no path, descriptor or platform detail.
-            print(
-                "Ciaobot native bootstrap refused: the installer state is not "
-                "the one this run prepared.",
-                file=sys.stderr,
-            )
-            return NATIVE_BOOTSTRAP_REFUSED_EXIT_CODE
-
     app = create_app(
         config,
         app_settings=app_settings,
         mcp_service=mcp_service,
-        installer_bootstrap=installer_bootstrap,
-        installer_run_id=installer_run_id,
-        native_bootstrap=native_bootstrap,
     )
     app.state.startup_tracker = tracker
-    # The startup gate's own verdict, so routes and tests read the same answer
-    # the writers were armed from instead of re-deriving it from the state file.
-    app.state.legacy_node_state = legacy_node_state
     # Stamp the target project's name on schedules that only recorded its id,
     # while those ids still resolve. After a fresh init they would not, and the
     # run would fall back to General with the user's choice lost.
@@ -1208,7 +1071,7 @@ async def _run_server_locked(
     app.state.state_store = state
     app.state.transcript_store = transcripts
     app.state.project_chat_manager = pcm
-    # Needs-you handlers reach app singletons (terminal sessions, the gws re-login manager) through this.
+    # Needs-you handlers reach app singletons (terminal sessions) through this.
     pcm.actions_runtime.bind_app_state(app.state)
 
     from ciao.web.connection_tracker import ConnectionTracker
@@ -1262,19 +1125,6 @@ async def _run_server_locked(
 
     pcm.clear_notifications_cb = _clear_notifications
 
-    # Google Workspace token health + server-managed re-login (issue #145).
-    from ciao.gws_auth import GwsHealthMonitor, GwsReloginManager, ManualPkceStore
-
-    app.state.gws_health_monitor = GwsHealthMonitor(
-        config,
-        push_manager=app.state.push_manager,
-        events_hub=pcm.events,
-        runtime_root=config.state_path.parent,
-    )
-    app.state.gws_relogin_manager = GwsReloginManager(config)
-    # PKCE verifier store for the manual/paste OAuth flow (issue #354).
-    app.state.gws_manual_pkce_store = ManualPkceStore()
-
     # Wire push delivery into the broker drive task so a successful turn
     # notifies subscribed devices even when no WebSocket client is connected.
     def _notify_result(chat_id: str, title: str, snippet: str) -> None:
@@ -1323,25 +1173,17 @@ async def _run_server_locked(
             logger.exception("Failed scheduling permission push for %s", chat_id)
             return
 
-        async def _refire() -> None:
-            for _ in range(3):
-                await asyncio.sleep(30)
-                # Check if the request is still pending in the gate.
-                provider_service = pcm._providers.get(chat_id)
-                if provider_service is None or provider_service.provider is None:
-                    break
-                gate = getattr(provider_service.provider, "permission_gate", None)
-                if gate is None or not gate.has_pending(request_id):
-                    break
-                if app.state.focused_chats.get(chat_id, 0) > 0:
-                    break
-                try:
-                    loop.run_in_executor(None, pm.send, payload)
-                except Exception:
-                    logger.exception("Permission re-fire failed for %s", chat_id)
-
         try:
-            loop.create_task(_refire())
+            loop.create_task(
+                _refire_permission_push(
+                    payload,
+                    chat_id=chat_id,
+                    request_id=request_id,
+                    providers=pcm._providers,
+                    focused_chats=app.state.focused_chats,
+                    dispatch=lambda p: loop.run_in_executor(None, pm.send, p),
+                )
+            )
         except Exception:
             logger.exception("Failed to schedule permission re-fire for %s", chat_id)
 
@@ -1388,34 +1230,9 @@ async def _run_server_locked(
         # because replaying intervals missed during downtime is worthless.
         schedule_manager.start()
 
-        # Import batch retention (C6, #1032): drop terminal batches past the
-        # 30-day snapshot window, keeping accepted fact evidence. Once per
-        # boot is plenty for a 30-day window, and the sweep is fail-soft
-        # (a prune error is logged inside, never blocks startup).
-        from ciao.import_store import sweep_import_batches
-
-        pruned_imports = sweep_import_batches(config)
-        if pruned_imports:
-            logger.info("Pruned %d expired import batch(es)", pruned_imports)
-
-        # Wake chats whose CLI-owned tasks (Monitor / background Bash) were
-        # still running when the old server died: no completion watcher
-        # survives a restart, so the wake must be armed here.
-        swept = pcm.sweep_orphaned_cli_tasks()
-        if swept:
-            logger.warning("Woke %d chat(s) with CLI tasks orphaned by the restart", swept)
-        interrupted = pcm.sweep_interrupted_background_work()
-        if interrupted:
-            logger.warning(
-                "Woke %d chat(s) with OpenCode background work interrupted by the restart",
-                interrupted,
-            )
-
         # Resume chats whose turn the previous process never finished (#2128).
         try:
-            resumed = pcm.resume_interrupted_turns(
-                enabled=app_settings.settings.resume_after_restart
-            )
+            resumed = pcm.resume_interrupted_turns()
             if resumed:
                 logger.warning("Resuming %d chat(s) whose turn the restart interrupted", resumed)
         except Exception:
@@ -1503,10 +1320,7 @@ async def _run_server_locked(
     # a non-git root (a fresh `ciao setup` with no remote yet) simply reports
     # `not_configured` and is re-checked.
     #
-    # It also refuses to run on a Mac that is not the host — the same startup
-    # verdict the scheduler asks, published as `app.state.legacy_node_state` —
-    # because a second writer on the same runtime root is exactly the failure
-    # that gate exists to prevent. The `stop` event is what the service's loop
+    # The `stop` event is what the service's loop
     # waits on instead of a bare sleep, so a shutdown never sits out the
     # interval (or the hour a backoff buys).
     from ciao.backup_service import BackupService
@@ -1515,48 +1329,43 @@ async def _run_server_locked(
     app.state.backup_service = BackupService(
         config,
         app_settings,
-        node_state=lambda: legacy_node_state,
+        admission_closed=_update_admission_closed,
     )
     app.state.backup_stop = backup_stop
     asyncio.create_task(app.state.backup_service.backup_loop(stop=backup_stop))
 
-    # ── Google Workspace token health ────────────────────────
-    # Cheap periodic `auth status` ping per configured GWS profile. When a
-    # refresh token is revoked/expired the monitor fires ONE PWA notification
-    # plus an in-app status event (debounced until the token recovers), so
-    # GWS-dependent schedules don't fail silently (issue #145). The credential
-    # files are never read into logs; only the boolean validity is surfaced.
-    _gws_health_interval = 900
-
-    async def _gws_health_loop() -> None:
-        monitor = app.state.gws_health_monitor
-        # Small initial delay so a fresh boot settles before the first probe.
-        await asyncio.sleep(30)
-        while True:
-            try:
-                async with job_runs.track(
-                    "gws_health", "Google Workspace token health", category="system",
-                ) as run:
-                    summary = await asyncio.to_thread(monitor.check_once)
-                    run.extra["checked"] = summary.get("checked", [])
-                    if summary.get("invalid"):
-                        run.extra["invalid"] = summary["invalid"]
-                    if summary.get("notified"):
-                        run.extra["notified"] = summary["notified"]
-            except asyncio.CancelledError:
-                break
-            except Exception:
-                logger.exception("GWS token health check failed")
-            await asyncio.sleep(_gws_health_interval)
-
-    if not getattr(config, "bootstrap_mode", False):
-        asyncio.create_task(_gws_health_loop())
-
-
     import uvicorn
 
     uvi_config = uvicorn.Config(app, **_uvicorn_config_kwargs(config))
-    server = uvicorn.Server(uvi_config)
+    server: uvicorn.Server
+    if app_engine:
+        from ciao.app_engine import (
+            AppEngineServer,
+            LocalTLSEndpoint,
+            publish_tls_endpoint,
+            remembered_tls_port,
+            write_ready_record,
+        )
+
+        if app_engine_ready_fd is None or startup_id is None:
+            raise RuntimeError("The app engine requires a readiness pipe and startup ID")
+        ready_fd = app_engine_ready_fd
+        ready_startup_id = startup_id
+
+        def publish(endpoint: LocalTLSEndpoint) -> None:
+            write_ready_record(
+                pid=os.getpid(),
+                port=config.pwa_port,
+                startup_id=ready_startup_id,
+                workspace=config.workspace_root,
+                bootstrap=config.bootstrap_mode,
+                tls_port=endpoint.port,
+            )
+            publish_tls_endpoint(ready_fd, ready_startup_id, endpoint)
+
+        server = AppEngineServer(uvi_config, app, publish, preferred_port=remembered_tls_port())
+    else:
+        server = uvicorn.Server(uvi_config)
     tracker.start(BIND_PHASE)
     logger.info("Starting Ciaobot server on %s:%d", config.pwa_host, config.pwa_port)
     if getattr(config, "bootstrap_mode", False):
@@ -1572,9 +1381,7 @@ async def _run_server_locked(
             file=sys.stderr,
             flush=True,
         )
-        # The native installer's client owns the window and its own handover;
-        # a bootstrap child must never open a browser tab behind it.
-        _open_wizard_browser(setup_url, native_bootstrap)
+        _open_browser_when_ready(setup_url)
 
     # The port is checked before the server starts, so a port that is already
     # taken fails here — with the errno the reason can be read out of — and
@@ -1623,10 +1430,7 @@ async def _run_server_locked(
             threading.Thread(
                 target=_restart_watchdog,
                 args=(restart_code,),
-                kwargs={
-                    "supervised": supervised,
-                    "native_bootstrap": native_bootstrap is not None,
-                },
+                kwargs={"supervised": supervised, "app_engine_ready_fd": app_engine_ready_fd},
                 daemon=True,
                 name="ciao-restart-watchdog",
             ).start()
@@ -1636,22 +1440,10 @@ async def _run_server_locked(
 
     app.state.request_restart = request_restart
 
-    # ── Startup error triage ─────────────────────────────────
-    # Cap the append-only launchd service logs, then — when the error log
-    # or recent job runs contain failures — dispatch a triage chat through
-    # the schedule pipeline ({{ISSUE_REPORT}} substitution clears the error
-    # log after a clean run). Errors found at boot become a fix-it chat
-    # instead of silently accumulating.
-    async def _startup_error_triage() -> None:
-        try:
-            from ciao.startup_triage import cap_service_logs, run_startup_triage
+    _start_workspace_move_verify(app, config, tracker, request_restart)
 
-            await asyncio.to_thread(cap_service_logs, config.state_path.parent)
-            await run_startup_triage(pcm, config, _resolve_schedule_target)
-        except Exception:
-            logger.exception("Startup error triage failed")
-
-    asyncio.create_task(_startup_error_triage())
+    # launchd's append-only stdout/stderr still need size maintenance.
+    asyncio.create_task(asyncio.to_thread(cap_service_logs, config.state_path.parent))
 
     # ── Stale-install self-heal ──────────────────────────────
     # Production updates replace the complete app bundle atomically and then
@@ -1691,8 +1483,6 @@ async def _run_server_locked(
         # own, and a sweep racing this teardown would disconnect a service
         # already being torn down here.
         await pcm.stop_provider_reaper()
-        # The providers still hold their background sets here, and disconnect clears them.
-        pcm.record_interrupted_background_work()
         services = list(pcm._providers.values())
         pcm._providers.clear()
         pcm._provider_last_used.clear()
@@ -1700,16 +1490,6 @@ async def _run_server_locked(
             await asyncio.gather(
                 *(_disconnect_for_shutdown(s) for s in services), return_exceptions=True
             )
-
-    async def _shutdown_links_scan() -> None:
-        # Cancel a Home wikilink scan still in flight and wait for it to
-        # acknowledge, before the read executor below is closed. The walk itself
-        # is not interruptible — `run_read`'s worker finishes and stays joinable —
-        # but leaving a task pending on a closing loop is the part a restart
-        # notices.
-        from ciao.migration_notices import shutdown_links_scan
-
-        await shutdown_links_scan(app.state)
 
     async def _shutdown_vault_reads() -> None:
         # Discard vault reads still queued for the off-loop executor (bounded,
@@ -1736,69 +1516,77 @@ async def _run_server_locked(
 
     app.state.shutdown_callbacks = [
         _shutdown_children,
-        # Before the read executor: the scan is waiting on a worker, and closing
-        # the pool out from under a pending task is the leak worth avoiding.
-        _shutdown_links_scan,
         _shutdown_vault_reads,
         _shutdown_backup,
     ]
 
-    native_notify_failed: list[bool] = [False]
+    async def on_bound() -> None:
+        await _mark_bound_when_serving(server, tracker)
+        if not config.bootstrap_mode and config.pwa_auth_token and config.pwa_host == "0.0.0.0":
+            from ciao.network_addresses import maintain_tailnet_https
 
-    def _on_native_bound() -> None:
-        assert native_bootstrap is not None
-        if not _report_native_bound(native_bootstrap, config.pwa_port, server):
-            native_notify_failed[0] = True
+            await maintain_tailnet_https(config.pwa_port)
 
-    native_bound_callback = (
-        _on_native_bound if native_bootstrap is not None else None
-    )
-    bind_watch = asyncio.create_task(_mark_bound_when_serving(server, tracker, on_bound=native_bound_callback))
+    bind_watch = asyncio.create_task(on_bound())
     try:
-        await server.serve()
+        from ciao.memory_queue_maintenance import queue_maintenance
+
+        async with queue_maintenance(
+            config.state_path.parent, enabled=not getattr(config, "bootstrap_mode", False), active_config=config,
+        ):
+            await _serve_with_shared_brain(server, config)
     except RestartRequested as exc:
         return int(exc.args[0]) if exc.args else RESTART_EXIT_CODE
+    except OSError as exc:
+        if not app_engine:
+            raise
+        from ciao.app_engine import TLS_PORT_IN_USE_EXIT_CODE, LocalTLSPortInUse
+
+        if not isinstance(exc, LocalTLSPortInUse):
+            raise
+        logger.error("%s", exc)
+        return TLS_PORT_IN_USE_EXIT_CODE
     finally:
         bind_watch.cancel()
-    if native_notify_failed[0]:
-        return 1
+        await asyncio.gather(bind_watch, return_exceptions=True)
     if restart_flag[0] is not None:
         return restart_flag[0]
     return 0
 
 
+async def _serve_with_shared_brain(server: Any, config: Any) -> None:
+    """Own shared brain update tasks for exactly one server serving lifetime."""
+    try:
+        # This runs after the engine's early bind check. Bootstrap accepts
+        # scheduled updates but has no periodic updater, matching existing boot.
+        shared_brain.begin_update_lifecycle()
+        if not getattr(config, "bootstrap_mode", False):
+            shared_brain.start_update_loop(config)
+        await server.serve()
+    finally:
+        await shared_brain.shutdown_updates()
+
+
 def main(
     *,
     supervised: bool = False,
-    installer_bootstrap: bool = False,
-    installer_run_id: str | None = None,
-    installer_suggest_workspace: str | None = None,
-    installer_native_fd: int | None = None,
-    installer_native_workspace: str | None = None,
+    app_engine: bool = False,
+    app_engine_port: int | None = None,
+    app_engine_ready_fd: int | None = None,
 ) -> None:
     """CLI entrypoint."""
-    # INFO until the workspace's own log level (Settings) is known, which
-    # `_run_server_locked` applies.
     logging.basicConfig(level=logging.INFO)
     from ciao.instance_lock import WorkspaceAlreadyRunningError
 
     try:
-        if installer_native_fd is None:
-            code = asyncio.run(_async_main(
+        code = asyncio.run(
+            _async_main(
                 supervised=supervised,
-                installer_bootstrap=installer_bootstrap,
-                installer_run_id=installer_run_id,
-                installer_suggest_workspace=installer_suggest_workspace,
-            ))
-        else:
-            code = asyncio.run(_async_main(
-                supervised=supervised,
-                installer_bootstrap=installer_bootstrap,
-                installer_run_id=installer_run_id,
-                installer_suggest_workspace=installer_suggest_workspace,
-                installer_native_fd=installer_native_fd,
-                installer_native_workspace=installer_native_workspace,
-            ))
+                app_engine=app_engine,
+                app_engine_port=app_engine_port,
+                app_engine_ready_fd=app_engine_ready_fd,
+            )
+        )
     except WorkspaceAlreadyRunningError as exc:
         print(f"Ciaobot did not start: {exc}", file=sys.stderr)
         code = 2

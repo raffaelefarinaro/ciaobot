@@ -7,7 +7,7 @@ description: "Build a self-contained interactive HTML page (an artifact) that Ci
 
 An artifact is one self-contained `.html` file in the workspace. Ciaobot renders it in the pinned panel next to the chat, with a Preview/Code toggle, and the user can open it full-window in a real browser.
 
-Write the file, then run `ciao file surface <path>` on it. Writing alone paints an inline card; only `ciao file surface` opens the panel. If the reply has `"dismissed": true`, the user closed this artifact's panel earlier and it stays closed: tell them, and that they can pin it from the file viewer's ⋯ menu.
+Write the file, then call `file_surface` with the workspace-relative path. Writing alone paints an inline card; surfacing requests the panel. Inspect the reply rather than assuming it opened. If it has `"dismissed": true`, the user closed this artifact's panel earlier and it stays closed: tell them, and that they can pin it from the file viewer's ⋯ menu.
 
 ## Use an artifact when
 
@@ -43,6 +43,15 @@ The page is served under a strict Content Security Policy in a sandboxed frame. 
 - **No animation loops.** No `setInterval` redraw, no `requestAnimationFrame` loop, no long-running computation. The frame shares a process with the app, so a page that keeps computing slows the whole chat. Respond to clicks, then be still.
 - **Under 2 MB.** That is the render cap, the source-view cap, and the snapshot cap. Over it the panel shows a 413 and the page has to be opened in a browser instead. Data URIs for raster images are what blow this; prefer SVG.
 
+## Framework bundles
+
+A page that bundles a framework (Vue, React, a component library) breaks in two places the plain-JS page does not.
+
+- **No runtime code evaluation.** `script-src` has `'unsafe-inline'` but no `'unsafe-eval'`, so `eval`, `new Function` and runtime template compilers fail. Vue's full build compiles templates at runtime and renders blank. Precompile templates at build time, and bundle the runtime-only build of the framework.
+- **No browser storage.** The frame is an opaque origin, so `localStorage` and `sessionStorage` throw. Libraries that touch them at import time fail before the page paints. Remove the storage calls, or install a small in-memory replacement on `window` before the library loads. A replacement is not a guarantee: check that the library works with it and say so if it does not.
+
+Before surfacing a framework bundle, load it in a page that carries the artifact's CSP (the `_ARTIFACT_CSP` value in `ciao/web/routes_api.py`) inside `<iframe sandbox="allow-scripts">` in a headless browser, and check the console for errors and that the page is not blank. A `<meta http-equiv>` CSP cannot carry the `sandbox` directive, so the iframe attribute is what enforces it.
+
 ## Make it fit the panel
 
 - Include `<meta name="viewport" content="width=device-width, initial-scale=1">`. The panel is narrow and there is a phone viewer.
@@ -66,7 +75,7 @@ Static SVG diagrams follow the same rules plus the anti-machine-made ones above:
 
 ## Iterating
 
-Editing the file and running `ciao file surface` again is enough; the panel reloads the frame when the turn ends. The user can comment on the rendered page (select text, or Alt+Click an element) and the comment rides on the next chat message. After a revision the frame reloads and old comment highlights are re-applied by quoted text where they still match; an Alt+Click comment on a textless node (an SVG shape, a chart bar) re-appears as an outline on that element. The user can also edit the source directly from the panel's Code view, and every write is snapshotted, so History and Diff work like any other file.
+Edit the file and surface it again using the same transport; the panel reloads the frame when the turn ends. The user can comment on the rendered page (select text, or Alt+Click an element) and the comment rides on the next chat message. After a revision the frame reloads and old comment highlights are re-applied by quoted text where they still match; an Alt+Click comment on a textless node (an SVG shape, a chart bar) re-appears as an outline on that element. The user can also edit the source directly from the panel's Code view, and every write is snapshotted, so History and Diff work like any other file.
 
 ## Checklist before surfacing
 
@@ -75,7 +84,7 @@ Editing the file and running `ciao file surface` again is enough; the panel relo
 3. Viewport meta, dark-mode media query, works at 420px
 4. Under 2 MB
 5. Every number labelled
-6. `ciao file surface` called
+6. Surface called using the current transport
 
 ## More
 

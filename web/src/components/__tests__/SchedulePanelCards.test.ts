@@ -11,7 +11,7 @@ import { useProjectStore } from '../../stores/projects'
 import { useWebhookStore } from '../../stores/webhooks'
 
 const confirmMock = vi.fn(async (_message: string) => true)
-vi.mock('../../lib/confirm', () => ({ askConfirm: (message: string) => confirmMock(message) }))
+vi.mock('../../lib/confirm', () => ({ askConfirm: (message: string) => confirmMock(message), pendingConfirm: { value: null } }))
 
 const Stub = defineComponent({ render: () => h('div') })
 const ModelSelectorStub = defineComponent({
@@ -49,6 +49,24 @@ function makeSchedule(overrides: Partial<Schedule> = {}): Schedule {
   } as Schedule
 }
 
+/** A chat-owned loop: interval cadence bound to, and owned by, one chat. */
+function loopSchedule(overrides: Partial<Schedule> = {}): Schedule {
+  return makeSchedule({
+    title: 'Watch the build',
+    frequency: 'interval',
+    interval_minutes: 5,
+    daily_time_utc: '',
+    web_project_id: null,
+    web_chat_id: 'chat-a',
+    owner_chat_id: 'chat-a',
+    expires_at: '2099-01-01T00:00:00Z',
+    max_runs: 10,
+    run_count: 3,
+    context_label: 'Build chat',
+    ...overrides,
+  })
+}
+
 /** Cards are addressed by their uppercase heading, e.g. "Schedule". */
 function card(wrapper: VueWrapper, name: string) {
   const found = wrapper.findAll('.prop-card').find(
@@ -62,7 +80,7 @@ function card(wrapper: VueWrapper, name: string) {
 // keep reacting to key events fired by later tests.
 const mounted: VueWrapper[] = []
 
-async function mountPanel(schedule = makeSchedule()): Promise<VueWrapper> {
+async function mountPanel(schedule = makeSchedule(), peek = false): Promise<VueWrapper> {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -79,7 +97,7 @@ async function mountPanel(schedule = makeSchedule()): Promise<VueWrapper> {
   store.schedulesLoaded = true
   store.scheduleLoadError = ''
   store.fetchSchedules = vi.fn(async () => {})
-  store.fetchModels = vi.fn(async () => {})
+  store.fetchModels = vi.fn(async () => ({ status: 'success' as const, workspace: 'work', generation: 0 }))
   store.updateSchedule = vi.fn(async () => schedule)
 
   const projectStore = useProjectStore()
@@ -87,6 +105,7 @@ async function mountPanel(schedule = makeSchedule()): Promise<VueWrapper> {
 
   const { default: SchedulePanel } = await import('../SchedulePanel.vue')
   const wrapper = mount(SchedulePanel, {
+    props: peek ? { peekTarget: { id: schedule.schedule_id, workspace: 'work' } } : {},
     global: { plugins: [router], stubs: { ModelSelector: ModelSelectorStub, PaneHeader: false } },
   })
   await flushPromises()
@@ -103,6 +122,74 @@ describe('SchedulePanel property cards', () => {
 
   afterEach(() => {
     while (mounted.length) mounted.pop()?.unmount()
+  })
+
+  it('uses the revision at edit start even after a refresh', async () => {
+    const wrapper = await mountPanel(makeSchedule({ revision: 'r1' }))
+    await card(wrapper, 'When').find('.card-edit').trigger('click')
+    useTaskStore().schedules = [makeSchedule({ revision: 'r2' })]
+    await card(wrapper, 'When').find('input[type="time"]').setValue('10:00')
+    await card(wrapper, 'When').find('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(useTaskStore().updateSchedule).toHaveBeenCalledWith('sched-1', expect.objectContaining({ revision: 'r1' }))
+  })
+
+  it('edits a one-off date in the When card', async () => {
+    const wrapper = await mountPanel()
+    await card(wrapper, 'When').find('.card-edit').trigger('click')
+    await card(wrapper, 'When').find('select').setValue('once')
+    await card(wrapper, 'When').find('input[type="date"]').setValue('2999-01-01')
+    await card(wrapper, 'When').find('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(useTaskStore().updateSchedule).toHaveBeenCalledWith('sched-1', expect.objectContaining({ frequency: 'once', run_at_date: '2999-01-01' }))
+  })
+
+  it('keeps a conflicting draft and requires restarting the edit', async () => {
+    const wrapper = await mountPanel(makeSchedule({ revision: 'r1' }), true)
+    const store = useTaskStore()
+    vi.mocked(store.updateSchedule).mockRejectedValueOnce({ status: 409 })
+    await card(wrapper, 'When').find('.card-edit').trigger('click')
+    await card(wrapper, 'When').find('input[type="time"]').setValue('10:00')
+    await card(wrapper, 'When').find('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(card(wrapper, 'When').find<HTMLInputElement>('input[type="time"]').element.value).toBe('10:00')
+    expect(wrapper.text()).toContain('This automation changed')
+    expect(card(wrapper, 'When').find('.btn-primary').attributes('disabled')).toBeDefined()
+  })
+
+  it('refuses to close a dirty peek and does not switch workspaces for a foreign row', async () => {
+    const wrapper = await mountPanel(makeSchedule(), true)
+    await card(wrapper, 'When').find('.card-edit').trigger('click')
+    await card(wrapper, 'When').find('input[type="time"]').setValue('10:00')
+    confirmMock.mockResolvedValueOnce(false)
+    expect(await (wrapper.vm as unknown as { requestClose(): Promise<boolean> }).requestClose()).toBe(false)
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(useProjectStore().activeWorkspace).toBe('work')
+    useTaskStore().schedules = [makeSchedule({ workspace: 'other' })]
+    await flushPromises()
+    expect(wrapper.text()).toContain('unavailable in this workspace')
+    expect(useProjectStore().activeWorkspace).toBe('work')
+  })
+
+  it('moves delivery from a peek without switching the chat workspace', async () => {
+    const wrapper = await mountPanel(makeSchedule({ revision: 'r1', model: '', provider: '' }), true)
+    const projects = useProjectStore()
+    projects.workspaces = [{ name: 'work' }, { name: 'personal' }] as typeof projects.workspaces
+    projects.workspaceRegistryStatus = 'ready'
+    const store = useTaskStore()
+    vi.mocked(store.updateSchedule).mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(makeSchedule({ workspace: 'personal', revision: 'r2' }))
+    await card(wrapper, 'Where it runs').find('.card-edit').trigger('click')
+    await card(wrapper, 'Where it runs').find('select').setValue('personal')
+    await card(wrapper, 'Where it runs').find('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(projects.activeWorkspace).toBe('work')
+    await card(wrapper, 'Where it runs').find('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(store.updateSchedule).toHaveBeenLastCalledWith('sched-1', expect.objectContaining({ workspace: 'personal', revision: 'r1' }), expect.any(Symbol))
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(projects.activeWorkspace).toBe('work')
   })
 
   it('shows the schedule command in the read view', async () => {
@@ -254,6 +341,107 @@ describe('SchedulePanel property cards', () => {
     expect(card(wrapper, 'Where it runs').find('.system-workspace-control').exists()).toBe(true)
   })
 
+  it('does not save a system routine move when the workspace guard declines', async () => {
+    const wrapper = await mountPanel(makeSchedule({ scope: 'system', workspace: 'work' }))
+    const projects = useProjectStore()
+    projects.workspaces = [{ name: 'work' }, { name: 'personal' }] as typeof projects.workspaces
+    projects.workspaceRegistryStatus = 'ready'
+    projects.registerWorkspaceSwitchGuard(async () => false)
+    const select = wrapper.get<HTMLSelectElement>('.system-workspace-control select')
+    await select.setValue('personal')
+    await flushPromises()
+    expect(useTaskStore().updateSchedule).not.toHaveBeenCalled()
+    expect(projects.activeWorkspace).toBe('work')
+    expect(select.element.value).toBe('work')
+    expect(useTaskStore().schedules[0]).toMatchObject({ workspace: 'work', model: 'opus', provider: 'claude' })
+  })
+
+  it('does not save a system routine without an override when the workspace guard declines', async () => {
+    const wrapper = await mountPanel(makeSchedule({ scope: 'system', model: '', provider: '' }))
+    const projects = useProjectStore()
+    projects.workspaces = [{ name: 'work' }, { name: 'personal' }] as typeof projects.workspaces
+    projects.workspaceRegistryStatus = 'ready'
+    projects.registerWorkspaceSwitchGuard(async () => false)
+    const select = wrapper.get<HTMLSelectElement>('.system-workspace-control select')
+    await select.setValue('personal')
+    await flushPromises()
+    expect(useTaskStore().updateSchedule).not.toHaveBeenCalled()
+    expect(select.element.value).toBe('work')
+    expect(projects.activeWorkspace).toBe('work')
+    expect(confirmMock).not.toHaveBeenCalled()
+  })
+
+  it('reports a failed system routine save after switching without changing the saved routine', async () => {
+    const wrapper = await mountPanel(makeSchedule({ scope: 'system', workspace: 'work' }))
+    const projects = useProjectStore()
+    projects.workspaces = [{ name: 'work' }, { name: 'personal' }] as typeof projects.workspaces
+    projects.workspaceRegistryStatus = 'ready'
+    let reject!: (error: Error) => void
+    vi.mocked(useTaskStore().updateSchedule).mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+    const select = wrapper.get<HTMLSelectElement>('.system-workspace-control select')
+    await select.setValue('personal')
+    await flushPromises()
+    expect(projects.activeWorkspace).toBe('personal')
+    expect(select.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[role="status"]').text()).toContain('Moving routine')
+    expect(useTaskStore().updateSchedule).toHaveBeenCalledWith('sched-1', { workspace: 'personal', model: '', provider: '' }, expect.any(Symbol))
+    reject(new Error('offline'))
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('offline')
+    expect(select.element.value).toBe('work')
+    expect(useTaskStore().schedules[0]).toMatchObject({ workspace: 'work', model: 'opus', provider: 'claude' })
+  })
+
+  it('switches before saving a system routine without a model override', async () => {
+    const schedule = makeSchedule({ scope: 'system', workspace: 'work', model: '', provider: '' })
+    const wrapper = await mountPanel(schedule)
+    const projects = useProjectStore()
+    projects.workspaces = [{ name: 'work' }, { name: 'personal' }] as typeof projects.workspaces
+    projects.workspaceRegistryStatus = 'ready'
+    const store = useTaskStore()
+    vi.mocked(store.updateSchedule).mockImplementationOnce(async (_id, updates) => {
+      expect(projects.activeWorkspace).toBe('personal')
+      const saved = { ...schedule, ...updates } as Schedule
+      store.schedules = [saved]
+      return saved
+    })
+    await wrapper.get('.system-workspace-control select').setValue('personal')
+    await flushPromises()
+    expect(store.updateSchedule).toHaveBeenCalledWith('sched-1', { workspace: 'personal' }, expect.any(Symbol))
+    expect(projects.activeWorkspace).toBe('personal')
+    expect(confirmMock).not.toHaveBeenCalled()
+  })
+
+  it('does not save if the workspace changes while a system routine guard is pending', async () => {
+    const wrapper = await mountPanel(makeSchedule({ scope: 'system', workspace: 'work' }))
+    const projects = useProjectStore()
+    projects.workspaces = [{ name: 'work' }, { name: 'personal' }] as typeof projects.workspaces
+    projects.workspaceRegistryStatus = 'ready'
+    let allow!: (value: boolean) => void
+    projects.registerWorkspaceSwitchGuard(() => new Promise(resolve => { allow = resolve }))
+    const select = wrapper.get<HTMLSelectElement>('.system-workspace-control select')
+    await select.setValue('personal')
+    await flushPromises()
+    expect(select.attributes('disabled')).toBeDefined()
+    projects.activeWorkspace = 'personal'
+    projects.activeWorkspace = 'work'
+    allow(true)
+    await flushPromises()
+    expect(useTaskStore().updateSchedule).not.toHaveBeenCalled()
+    expect(select.element.value).toBe('work')
+  })
+
+  it.each(['system', 'user'] as const)('does not force the workspace back when the same %s schedule is refreshed', async scope => {
+    const wrapper = await mountPanel(makeSchedule({ scope, workspace: 'work' }))
+    const projects = useProjectStore()
+    projects.activeWorkspace = 'personal'
+    const store = useTaskStore()
+    store.schedules = [{ ...store.schedules[0], title: 'Refreshed' }]
+    await flushPromises()
+    expect(projects.activeWorkspace).toBe('personal')
+    expect(wrapper.text()).toContain('Refreshed')
+  })
+
   it('loads a cold model catalog when editing a system routine and gives it to the picker', async () => {
     const wrapper = await mountPanel(makeSchedule({ scope: 'system' }))
     const store = useTaskStore()
@@ -263,7 +451,10 @@ describe('SchedulePanel property cards', () => {
       provider_models: { claude: ['claude-sonnet-4-5'] },
       provider_defaults: { claude: 'claude-sonnet-4-5' },
     }
-    store.fetchModels = vi.fn(async () => { store.models = models })
+    store.fetchModels = vi.fn(async () => {
+      store.models = models
+      return { status: 'success' as const, workspace: 'work', generation: 0 }
+    })
 
     await card(wrapper, 'Model').find('.card-edit').trigger('click')
     await flushPromises()
@@ -279,7 +470,7 @@ describe('SchedulePanel property cards', () => {
   it('fetches a cold model catalog for an ordinary schedule Model edit', async () => {
     const wrapper = await mountPanel()
     const store = useTaskStore()
-    store.fetchModels = vi.fn(async () => {})
+    store.fetchModels = vi.fn(async () => ({ status: 'success' as const, workspace: 'work', generation: 0 }))
 
     await card(wrapper, 'Model').find('.card-edit').trigger('click')
 
@@ -295,7 +486,7 @@ describe('SchedulePanel property cards', () => {
       provider_models: { claude: ['claude-sonnet-4-5'] },
       provider_defaults: { claude: 'claude-sonnet-4-5' },
     }
-    store.fetchModels = vi.fn(async () => {})
+    store.fetchModels = vi.fn(async () => ({ status: 'success' as const, workspace: 'work', generation: 0 }))
 
     await card(wrapper, 'Model').find('.card-edit').trigger('click')
 
@@ -310,7 +501,7 @@ describe('SchedulePanel property cards', () => {
       web_project_id: null,
     }))
     const store = useTaskStore()
-    store.fetchModels = vi.fn(async () => {})
+    store.fetchModels = vi.fn(async () => ({ status: 'success' as const, workspace: 'work', generation: 0 }))
 
     await card(wrapper, 'Model').find('.card-edit').trigger('click')
 
@@ -467,38 +658,204 @@ describe('SchedulePanel property cards', () => {
   it('keeps Delete out of the header and behind the actions menu', async () => {
     const wrapper = await mountPanel()
     const store = useTaskStore()
+    const push = vi.spyOn(wrapper.vm.$router, 'push')
     store.deleteSchedule = vi.fn(async () => {})
     const headerText = wrapper.findAll('.btn-small').map(b => b.text()).join(' ')
     expect(headerText).not.toContain('Delete')
 
     await wrapper.get('button[aria-label="More automation actions"]').trigger('click')
     await flushPromises()
-    const del = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.schedule-actions-menu button'))
+    const del = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.item-header-menu button'))
       .find(button => button.textContent?.includes('Delete'))
     expect(del).toBeTruthy()
     del!.click()
     await flushPromises()
 
     expect(confirmMock).toHaveBeenCalledWith('Delete this automation? It will stop running.')
+    expect(store.deleteSchedule).toHaveBeenCalledWith('sched-1', null)
+    expect(push).toHaveBeenCalledWith('/schedules')
+  })
+
+  it('deletes a clean peek and closes it without routing away', async () => {
+    const wrapper = await mountPanel(makeSchedule(), true)
+    const store = useTaskStore()
+    store.deleteSchedule = vi.fn(async () => {})
+    const push = vi.spyOn(wrapper.vm.$router, 'push')
+    await wrapper.get('button[aria-label="More automation actions"]').trigger('click')
+    await flushPromises()
+    const del = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.item-header-menu button'))
+      .find(button => button.textContent?.includes('Delete'))!
+    del.click()
+    await flushPromises()
+    expect(store.deleteSchedule).toHaveBeenCalledWith('sched-1', null)
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it('does not delete a dirty peek when discard is refused', async () => {
+    const wrapper = await mountPanel(makeSchedule(), true)
+    const store = useTaskStore()
+    store.deleteSchedule = vi.fn(async () => {})
+    const push = vi.spyOn(wrapper.vm.$router, 'push')
+    await card(wrapper, 'When').find('.card-edit').trigger('click')
+    await card(wrapper, 'When').find('input[type="time"]').setValue('10:00')
+    confirmMock.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    await wrapper.get('button[aria-label="More automation actions"]').trigger('click')
+    await flushPromises()
+    Array.from(document.body.querySelectorAll<HTMLButtonElement>('.item-header-menu button'))
+      .find(button => button.textContent?.includes('Delete'))!.click()
+    await flushPromises()
+    expect(confirmMock).toHaveBeenCalledWith('Discard your unsaved changes?')
+    expect(store.deleteSchedule).not.toHaveBeenCalled()
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(card(wrapper, 'When').find<HTMLInputElement>('input[type="time"]').element.value).toBe('10:00')
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it('deletes a dirty peek only after discard is accepted', async () => {
+    const wrapper = await mountPanel(makeSchedule(), true)
+    const store = useTaskStore()
+    store.deleteSchedule = vi.fn(async () => {})
+    const push = vi.spyOn(wrapper.vm.$router, 'push')
+    await card(wrapper, 'When').find('.card-edit').trigger('click')
+    await card(wrapper, 'When').find('input[type="time"]').setValue('10:00')
+    await wrapper.get('button[aria-label="More automation actions"]').trigger('click')
+    await flushPromises()
+    Array.from(document.body.querySelectorAll<HTMLButtonElement>('.item-header-menu button'))
+      .find(button => button.textContent?.includes('Delete'))!.click()
+    await flushPromises()
+    expect(confirmMock).toHaveBeenCalledWith('Discard your unsaved changes?')
+    expect(store.deleteSchedule).toHaveBeenCalledOnce()
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it('keeps a peek open while its deletion is in flight', async () => {
+    const wrapper = await mountPanel(makeSchedule(), true)
+    let finish!: () => void
+    useTaskStore().deleteSchedule = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+    await wrapper.get('button[aria-label="More automation actions"]').trigger('click')
+    await flushPromises()
+    Array.from(document.body.querySelectorAll<HTMLButtonElement>('.item-header-menu button'))
+      .find(button => button.textContent?.includes('Delete'))!.click()
+    await flushPromises()
+    expect(await (wrapper.vm as unknown as { requestClose(): Promise<boolean> }).requestClose()).toBe(false)
+    expect(wrapper.emitted('close')).toBeUndefined()
+    finish()
+    await flushPromises()
+    expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
+  it('keeps a dirty peek on a stale delete and retries only after review', async () => {
+    const wrapper = await mountPanel(makeSchedule({ revision: 'r1' }), true)
+    const store = useTaskStore()
+    const push = vi.spyOn(wrapper.vm.$router, 'push')
+    let confirmDelete!: (answer: boolean) => void
+    confirmMock.mockImplementationOnce(() => new Promise(resolve => { confirmDelete = resolve }))
+    store.deleteSchedule = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('changed'), { status: 409 }))
+      .mockResolvedValueOnce(undefined)
+    await card(wrapper, 'When').find('.card-edit').trigger('click')
+    await card(wrapper, 'When').find('input[type="time"]').setValue('10:00')
+    await wrapper.get('button[aria-label="More automation actions"]').trigger('click')
+    await flushPromises()
+    Array.from(document.body.querySelectorAll<HTMLButtonElement>('.item-header-menu button'))
+      .find(button => button.textContent?.includes('Delete'))!.click()
+    await flushPromises()
+    store.schedules = [makeSchedule({ revision: 'r2', daily_time_utc: '11:00' })]
+    confirmDelete(true)
+    await flushPromises()
+    expect(store.deleteSchedule).toHaveBeenCalledWith('sched-1', 'r1')
+    expect(wrapper.text()).toContain('changed')
+    expect(card(wrapper, 'When').find<HTMLInputElement>('input[type="time"]').element.value).toBe('10:00')
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(push).not.toHaveBeenCalled()
+    await wrapper.get('button[aria-label="More automation actions"]').trigger('click')
+    await flushPromises()
+    Array.from(document.body.querySelectorAll<HTMLButtonElement>('.item-header-menu button'))
+      .find(button => button.textContent?.includes('Delete'))!.click()
+    await flushPromises()
+    expect(store.deleteSchedule).toHaveBeenLastCalledWith('sched-1', 'r2')
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it('draws a chat loop with its own rows, no edit, run or pause controls, and one Stop', async () => {
+    const wrapper = await mountPanel(loopSchedule())
+    for (const name of ['When', 'Where it runs', 'Model']) {
+      expect(card(wrapper, name).find('.card-edit').exists()).toBe(false)
+    }
+    expect(wrapper.find('.header-run').exists()).toBe(false)
+    expect(wrapper.find('.desktop-only').exists()).toBe(false)
+    expect(wrapper.get('a[href="/chat/chat-a"]').text()).toContain('Build chat')
+    const when = card(wrapper, 'When').text()
+    expect(when).toContain('Runs left')
+    expect(when).toContain('7')
+    expect(when).toContain('Ends')
+
+    // The prompt is still editable: a loop's prompt is not fixed like its lifetime.
+    expect(wrapper.findAll('.text-link').some(b => b.text() === 'Edit')).toBe(true)
+
+    // No ⋯ menu for a loop: its only actions are Stop and the prompt. Delete is Stop.
+    expect(wrapper.find('button[aria-label="More automation actions"]').exists()).toBe(false)
+
+    const stop = wrapper.findAll('button').find(b => b.text() === 'Stop loop')
+    expect(stop).toBeTruthy()
+    const store = useTaskStore()
+    store.deleteSchedule = vi.fn(async () => {})
+    await stop!.trigger('click')
+    await flushPromises()
+    expect(confirmMock).toHaveBeenCalledWith('Stop this loop? It won\'t run again.')
+    expect(store.deleteSchedule).toHaveBeenCalledTimes(1)
     expect(store.deleteSchedule).toHaveBeenCalledWith('sched-1')
   })
 
-  it('shows the automation\'s own state in the rail, and flags a failed run', async () => {
+  it('does not delete a loop when the Stop confirm is declined', async () => {
+    confirmMock.mockResolvedValue(false)
+    const wrapper = await mountPanel(loopSchedule())
+    const store = useTaskStore()
+    store.deleteSchedule = vi.fn(async () => {})
+    await wrapper.findAll('button').find(b => b.text() === 'Stop loop')!.trigger('click')
+    await flushPromises()
+    expect(store.deleteSchedule).not.toHaveBeenCalled()
+  })
+
+  it('shows the automation\'s own state in a docked status window, and flags a failed run', async () => {
     const wrapper = await mountPanel(makeSchedule({
       last_status: 'error',
       last_dispatched_at: '2026-08-14T00:30:00Z',
       last_run_chat_id: 'chat-9',
     }))
-    const rail = wrapper.get('.page-rail')
-    expect(rail.text()).toContain('Status')
-    expect(rail.get('.rail-attention').text()).toBe('Last run failed')
-    expect(rail.find('a[href="/chat/chat-9"]').exists()).toBe(true)
+    const rail = wrapper.get('.page-rail .docked-window')
+    expect(rail.get('.docked-window-head .rail-title').text()).toBe('Status')
+    expect(rail.get('.docked-attention').text()).toBe('Last run failed')
+    const result = rail.get('a[href="/chat/chat-9"]')
+    expect(result.classes()).toContain('docked-row')
+    expect(result.get('.docked-row-title').text()).toBe('Open last result')
+    expect(rail.findAll('.docked-fact')).toHaveLength(3)
     // No per-routine totals: the run log does not record routine runs.
     expect(rail.text()).not.toContain('Success rate')
   })
+
+  it('marks paused and never-run states without an ambiguous dash or a result link', async () => {
+    const wrapper = await mountPanel(makeSchedule({
+      enabled: false,
+      next_run: null,
+      last_dispatched_at: undefined,
+      last_triggered_on: '',
+      last_run_chat_id: undefined,
+    }))
+    const rail = wrapper.get('.page-rail .docked-window')
+    expect(rail.text()).toContain('Paused')
+    expect(rail.text()).toContain('Never')
+    expect(rail.text()).toContain('No runs yet')
+    expect(rail.text()).not.toContain('Next run')
+    expect(rail.text()).not.toContain('—')
+    expect(rail.find('.docked-row').exists()).toBe(false)
+  })
 })
 
-describe('SchedulePanel overview', () => {
+describe('SchedulePanel Automations pages', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
   })
@@ -507,90 +864,171 @@ describe('SchedulePanel overview', () => {
     while (mounted.length) mounted.pop()?.unmount()
   })
 
-  async function mountOverview(schedules: Schedule[]): Promise<VueWrapper> {
+  async function mountPage(schedules: Schedule[], path = '/schedules', opts: { loaded?: boolean } = {}) {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
         { path: '/', component: Stub },
         { path: '/chat/:chatId?', component: Stub },
         { path: '/schedules/:scheduleId?', component: Stub },
+        { path: '/automations/loops', component: Stub },
+        { path: '/automations/webhooks', component: Stub },
       ],
     })
-    await router.push('/schedules')
+    await router.push(path)
     await router.isReady()
     const store = useTaskStore()
     store.schedules = schedules
-    store.schedulesLoaded = true
+    store.schedulesLoaded = opts.loaded ?? true
     store.scheduleLoadError = ''
     store.fetchSchedules = vi.fn(async () => {})
-    store.fetchModels = vi.fn(async () => {})
+    store.fetchModels = vi.fn(async () => ({ status: 'success' as const, workspace: 'work', generation: 0 }))
     useProjectStore().activeWorkspace = 'work'
     // The webhook section reads its own store on mount. Seeded as already read so
     // this file never reaches the network for it: the section's five load states
-    // are pinned in `WebhookTriggers.test.ts`, and what is asserted here is that
-    // this pane draws the section at all.
+    // are pinned in `WebhookTriggers.test.ts`.
     const webhooks = useWebhookStore()
     webhooks.loadedWorkspace = 'work'
     webhooks.triggers = []
     const { default: SchedulePanel } = await import('../SchedulePanel.vue')
     const wrapper = mount(SchedulePanel, {
+      attachTo: document.body,
       global: { plugins: [router], stubs: { ModelSelector: Stub, PaneHeader: false } },
     })
     await flushPromises()
     mounted.push(wrapper)
-    return wrapper
+    return { wrapper, router }
   }
 
-  it('splits next up, paused and system routines, and counts them in the rail', async () => {
-    const wrapper = await mountOverview([
-      makeSchedule({ schedule_id: 'a', title: 'Morning brief' }),
-      makeSchedule({ schedule_id: 'b', title: 'Old sweep', enabled: false, next_run: null }),
-      makeSchedule({ schedule_id: 'c', title: 'Workspace care', scope: 'system' }),
-      makeSchedule({ schedule_id: 'd', title: 'Flaky one', last_status: 'error' }),
-    ])
-    const section = (id: string) => wrapper.get(`[aria-labelledby="${id}"]`)
-    expect(section('ov-next-title').text()).toContain('Morning brief')
-    expect(section('ov-next-title').text()).not.toContain('Workspace care')
-    expect(section('ov-paused-title').text()).toContain('Old sweep')
-    expect(section('ov-system-title').text()).toContain('Workspace care')
+  const rowTitles = (section: ReturnType<VueWrapper['get']>) =>
+    section.findAll('.automation-row .list-row-title').map(t => t.text())
 
-    const rail = wrapper.get('.page-rail')
-    const kv = rail.findAll('.rail-kv').map(row => row.text())
-    expect(kv).toContain('Active3')
-    expect(kv).toContain('Paused1')
-    expect(rail.text()).toContain('Needs a look')
-    expect(rail.text()).toContain('Flaky one')
+  it('lists system routines first, then the user\'s by next run with one-offs among them and paused ones last; loops elsewhere', async () => {
+    useProjectStore().chats = [{ chat_id: 'chat-a', title: 'Build chat' }] as never
+    const { wrapper } = await mountPage([
+      makeSchedule({ schedule_id: 'late', title: 'Late brief', next_run: '2026-08-15T10:00:00Z' }),
+      makeSchedule({ schedule_id: 'old', title: 'Old sweep', enabled: false, next_run: null }),
+      makeSchedule({ schedule_id: 'care', title: 'Workspace care', scope: 'system' }),
+      makeSchedule({ schedule_id: 'once', title: 'Call the bank', frequency: 'once', run_at_date: '2026-08-15', next_run: '2026-08-15T08:00:00Z' }),
+      makeSchedule({ schedule_id: 'soon', title: 'Morning brief', next_run: '2026-08-15T07:00:00Z' }),
+      loopSchedule({ schedule_id: 'l' }),
+    ])
+    const sections = wrapper.findAll('section.ov-section').map(s => s.attributes('aria-labelledby'))
+    expect(sections).toEqual(['ov-system-title', 'ov-routines-title'])
+    expect(wrapper.get('#ov-system-title').text()).toBe('System routines')
+    const system = wrapper.get('[aria-labelledby="ov-system-title"]')
+    expect(system.text()).toContain("Ciaobot's own upkeep. They run on their own and never need you.")
+    expect(rowTitles(system)).toEqual(['Workspace care'])
+    const yours = wrapper.get('[aria-labelledby="ov-routines-title"]')
+    expect(rowTitles(yours)).toEqual(['Morning brief', 'Call the bank', 'Late brief', 'Old sweep'])
+    const rows = yours.findAll('.automation-row')
+    expect(rows[1].get('.automation-tag').text()).toBe('once')
+    expect(rows[3].classes()).toContain('automation-row--paused')
+    expect(rows[3].get('.list-row-end').text()).toBe('paused')
+    expect(rows[0].attributes('href')).toBe('/schedules/soon')
+    // No loop on this page, and none of the old overview's sections or counts.
+    expect(wrapper.text()).not.toContain('Watch the build')
+    expect(wrapper.text()).not.toContain('In this workspace')
+    expect(wrapper.text()).not.toContain('Next up')
   })
 
-  it('shows next runs in the browser zone, not the automation\'s UTC clock', async () => {
+  it('marks a missed routine on its row and keeps a short Missed notice with Run all', async () => {
+    const { wrapper } = await mountPage([
+      makeSchedule({ schedule_id: 'm', title: 'Morning brief', missed: true, last_expected_run: '2026-08-14T07:00:00Z' }),
+      makeSchedule({ schedule_id: 'ok', title: 'Quiet one', last_status: 'ok', last_dispatched_at: '2026-08-14T06:00:00Z' }),
+    ])
+    const notice = wrapper.get('[aria-labelledby="ov-missed-title"]')
+    expect(notice.text()).toContain('Morning brief did not run when it was due.')
+    expect(notice.get('button').text()).toBe('Run all')
+    const row = wrapper.findAll('.automation-row').find(r => r.text().includes('Morning brief'))!
+    expect(row.find('.activity-glyph--alert').exists()).toBe(true)
+    expect(row.get('.automation-state-word').text()).toBe('missed')
+    expect(row.get('.automation-state .sr-only').text()).toBe('Missed a run.')
+    const quiet = wrapper.findAll('.automation-row').find(r => r.text().includes('Quiet one'))!
+    expect(quiet.find('.care-glyph--done').exists()).toBe(true)
+    expect(quiet.find('.automation-state-word').exists()).toBe(false)
+  })
+
+  it('shows a run in progress as the working glyph, and a failed run as the alert and a word', async () => {
+    const { wrapper } = await mountPage([
+      makeSchedule({ schedule_id: 'r', title: 'Running one', last_status: 'running', last_dispatched_at: '2026-08-14T06:00:00Z', last_run_chat_id: 'chat-run' }),
+      makeSchedule({ schedule_id: 'e', title: 'Flaky one', last_status: 'error', last_dispatched_at: '2026-08-14T05:00:00Z' }),
+    ])
+    const row = (title: string) => wrapper.findAll('.automation-row').find(r => r.text().includes(title))!
+    expect(row('Running one').find('.activity-glyph--working').exists()).toBe(true)
+    expect(row('Running one').get('.automation-state').attributes('title')).toBe('Running now')
+    expect(row('Flaky one').find('.activity-glyph--alert').exists()).toBe(true)
+    expect(row('Flaky one').get('.automation-state-word').text()).toBe('failed')
+  })
+
+  it('shows a routine whose chat was deleted as paused and "chat deleted", above the plain paused ones', async () => {
+    const { wrapper } = await mountPage([
+      makeSchedule({ schedule_id: 'p', title: 'Old sweep', enabled: false, next_run: null }),
+      makeSchedule({ schedule_id: 'o', title: 'Orphaned brief', enabled: false, next_run: null, last_status: 'missing-chat', last_dispatched_at: '2026-08-14T06:00:00Z' }),
+      makeSchedule({ schedule_id: 'q', title: 'Asks first', last_status: 'skipped', last_dispatched_at: '2026-08-14T06:00:00Z' }),
+    ])
+    const yours = wrapper.get('[aria-labelledby="ov-routines-title"]')
+    expect(rowTitles(yours)).toEqual(['Asks first', 'Orphaned brief', 'Old sweep'])
+    const orphan = yours.findAll('.automation-row')[1]
+    expect(orphan.get('.automation-tag').text()).toBe('paused')
+    expect(orphan.find('.activity-glyph--alert').exists()).toBe(true)
+    expect(orphan.get('.automation-state-word').text()).toBe('chat deleted')
+    // A plain paused row is the tag alone.
+    expect(yours.findAll('.automation-row')[2].get('.list-row-end').text()).toBe('paused')
+    // A run that stopped on a question is not an alert here (its chat says so).
+    expect(yours.findAll('.automation-row')[0].find('.activity-glyph--alert').exists()).toBe(false)
+  })
+
+  it('says a loop whose next run has passed is due', async () => {
+    const { wrapper } = await mountPage([loopSchedule({ schedule_id: 'l', next_run: '2020-01-01T00:00:00Z' })], '/automations/loops')
+    expect(wrapper.get('.automation-row .list-row-end').text()).toContain('next run due')
+  })
+
+  it('docks Recent runs on the right: newest first, five at most, each opening its chat', async () => {
+    const runs = Array.from({ length: 6 }, (_, i) => makeSchedule({
+      schedule_id: `s${i}`,
+      title: `Routine ${i}`,
+      last_dispatched_at: `2026-08-1${i}T08:00:00Z`,
+      last_run_chat_id: `chat-${i}`,
+    }))
+    const { wrapper } = await mountPage(runs)
+    const rail = wrapper.get('.page-rail .docked-window')
+    expect(rail.get('.docked-window-head h2').text()).toBe('Recent runs')
+    const links = rail.findAll('a.docked-row')
+    expect(links.map(l => l.get('.docked-row-title').text())).toEqual(['Routine 5', 'Routine 4', 'Routine 3', 'Routine 2', 'Routine 1'])
+    expect(links[0].attributes('href')).toBe('/chat/chat-5')
+  })
+
+  it('shows the last run in the browser zone, not the automation\'s UTC clock', async () => {
     // Pinned so the expected clock is the same on every machine: 00:01 UTC on a
     // Saturday is 09:01 in Tokyo, which has no DST.
     const previousTz = process.env.TZ
     process.env.TZ = 'Asia/Tokyo'
     try {
-      const wrapper = await mountOverview([
+      const { wrapper } = await mountPage([
         makeSchedule({
           schedule_id: 'utc',
           title: 'Early sweep',
           timezone_name: 'UTC',
           daily_time_utc: '00:01',
-          next_run: '2026-12-05T00:01:00Z',
+          last_dispatched_at: '2026-12-05T00:01:00Z',
+          next_run: '2026-12-06T00:01:00Z',
         }),
       ])
-      const row = wrapper.get('.ov-item .ov-when').text()
-      expect(row).toContain('Sat 09:01')
-      expect(row).not.toContain('00:01')
+      const end = wrapper.get('.automation-row .list-row-end').text()
+      expect(end).toContain('Sat 09:01')
+      expect(end).not.toContain('00:01')
     } finally {
       if (previousTz === undefined) delete process.env.TZ
       else process.env.TZ = previousTz
     }
   })
 
-  it('states the cadence in browser time, matching the next-run time', async () => {
+  it('states the cadence in browser time, and where it runs', async () => {
     const previousTz = process.env.TZ
     process.env.TZ = 'Europe/Rome'
     try {
-      const wrapper = await mountOverview([
+      const { wrapper } = await mountPage([
         makeSchedule({
           schedule_id: 'utc',
           title: 'Early sweep',
@@ -601,60 +1039,76 @@ describe('SchedulePanel overview', () => {
           next_run: '2026-12-05T00:01:00Z',
         }),
       ])
-      const row = wrapper.get('.ov-item')
-      expect(row.get('.ov-sub').text()).toContain('Every day at 01:01')
-      expect(row.get('.ov-sub').text()).not.toContain('00:01')
-      expect(row.get('.ov-when').text()).toContain('Sat 01:01')
+      const sub = wrapper.get('.automation-row .list-row-sub').text()
+      expect(sub).toContain('Every day at 01:01')
+      expect(sub).not.toContain('00:01')
+      expect(sub).toContain('new chat in General')
     } finally {
       if (previousTz === undefined) delete process.env.TZ
       else process.env.TZ = previousTz
     }
   })
 
-  it('sends a "check the chat" row to the run chat, and other rows to the automation', async () => {
-    const wrapper = await mountOverview([
-      makeSchedule({ schedule_id: 'q', title: 'Asks first', last_status: 'skipped', last_run_chat_id: 'chat-q' }),
-      makeSchedule({ schedule_id: 'u', title: 'Subagent sweep', last_status: 'unfinished', last_run_chat_id: 'chat-u' }),
-      makeSchedule({ schedule_id: 'e', title: 'Flaky one', last_status: 'error', last_run_chat_id: 'chat-e' }),
+  it('teaches with an empty state and asks ChatLayout for the form from New routine', async () => {
+    const { wrapper } = await mountPage([
+      makeSchedule({ schedule_id: 'care', title: 'Workspace care', scope: 'system' }),
     ])
-    const rows = wrapper.get('.page-rail').findAll('a.rail-item')
-    const row = (title: string) => rows.find(r => r.text().includes(title))!
-    expect(row('Asks first').attributes('href')).toBe('/chat/chat-q')
-    expect(row('Asks first').text()).toContain('needs you — check the chat')
-    // Unsettled subagents leave nothing to answer, so the label must not say so.
-    expect(row('Subagent sweep').attributes('href')).toBe('/chat/chat-u')
-    expect(row('Subagent sweep').text()).toContain('subagent results never summarised')
-    expect(row('Subagent sweep').text()).not.toContain('needs you')
-    expect(row('Flaky one').attributes('href')).toBe('/schedules/e')
+    const yours = wrapper.get('[aria-labelledby="ov-routines-title"]')
+    expect(yours.text()).toContain('No routines yet')
+    await yours.get('button.automations-new').trigger('click')
+    expect(wrapper.emitted('new')).toHaveLength(1)
   })
 
-  it('keeps a retrying run out of Needs a look', async () => {
-    const wrapper = await mountOverview([
-      makeSchedule({ schedule_id: 'r', title: 'Morning brief', last_status: 'retrying' }),
-    ])
-    const rows = wrapper.get('.page-rail').findAll('a.rail-item')
-    expect(rows.some(r => r.text().includes('Morning brief'))).toBe(false)
-  })
-
-  it('draws the webhook section under the overview', async () => {
-    const wrapper = await mountOverview([
+  it('draws the Loops page with each loop\'s chat, cadence, end and next run, and teaches when empty', async () => {
+    useProjectStore().chats = [{ chat_id: 'chat-a', title: 'Build chat' }] as never
+    const { wrapper } = await mountPage([
       makeSchedule({ schedule_id: 'a', title: 'Morning brief' }),
-    ])
-    const webhooks = wrapper.get('[aria-labelledby="wh-section-title"]')
-    expect(webhooks.text()).toContain('Webhook triggers')
-    expect(webhooks.text()).toContain('New trigger')
+      loopSchedule({ schedule_id: 'l', next_run: new Date(Date.now() + 2.5 * 60_000).toISOString() }),
+    ], '/automations/loops')
+    const section = wrapper.get('[aria-labelledby="ov-loops-title"]')
+    expect(section.text()).toContain('A loop runs inside one chat and ends on its own.')
+    expect(rowTitles(section)).toEqual(['Watch the build'])
+    const row = section.get('.automation-row')
+    expect(row.get('.list-row-sub').text()).toMatch(/^In “Build chat” · every 5 min · ends /)
+    expect(row.get('.list-row-end').text()).toContain('next in 2m')
+    expect(wrapper.text()).not.toContain('Morning brief')
+
+    const empty = await mountPage([makeSchedule({ schedule_id: 'a' })], '/automations/loops')
+    expect(empty.wrapper.text()).toContain('No loops running')
   })
 
-  it('draws the webhook section on the empty state, where a first-run workspace lands', async () => {
-    // With no routines the panel drew a bare "No automations yet" note instead,
-    // and the section went with the overview branch above it: the first run of a
-    // workspace had no way to create a trigger at all. A trigger needs no routine
-    // to exist first.
-    const wrapper = await mountOverview([])
-    expect(wrapper.text()).toContain('No automations yet')
-
+  it('draws the Webhooks page without waiting on the automation list', async () => {
+    const { wrapper } = await mountPage([], '/automations/webhooks', { loaded: false })
     const webhooks = wrapper.get('[aria-labelledby="wh-section-title"]')
-    expect(webhooks.text()).toContain('Webhook triggers')
+    expect(webhooks.get('h2').text()).toBe('Webhooks')
     expect(webhooks.text()).toContain('New trigger')
+    expect(wrapper.find('[aria-label="Loading automations"]').exists()).toBe(false)
+  })
+
+  it('starts each page with the three-segment switcher, the current one marked', async () => {
+    const { wrapper } = await mountPage([], '/automations/loops')
+    const links = wrapper.findAll('.automations-switcher a')
+    expect(links.map(l => l.text())).toEqual(['Schedules', 'Loops', 'Webhooks'])
+    expect(links.map(l => l.attributes('href'))).toEqual(['/schedules', '/automations/loops', '/automations/webhooks'])
+    expect(links.map(l => l.attributes('aria-current') ?? '')).toEqual(['', 'page', ''])
+  })
+
+  it('moves focus to the new page\'s heading on a page change, but leaves it on a switcher segment', async () => {
+    const { wrapper, router } = await mountPage([makeSchedule({ schedule_id: 'a' })])
+    await router.push('/automations/loops')
+    await flushPromises()
+    expect(document.activeElement?.id).toBe('ov-loops-title')
+
+    wrapper.get<HTMLAnchorElement>('.automations-switcher a[href="/schedules"]').element.focus()
+    await router.push('/schedules')
+    await flushPromises()
+    expect(document.activeElement?.getAttribute('href')).toBe('/schedules')
+  })
+
+  it('shows the rows\' own list skeleton, not cards, while the list first loads, with the switcher', async () => {
+    const { wrapper } = await mountPage([], '/schedules', { loaded: false })
+    expect(wrapper.find('.skeleton--custom').exists()).toBe(true)
+    expect(wrapper.findAll('[data-sk-automation-row]')).toHaveLength(5)
+    expect(wrapper.find('.automations-switcher').exists()).toBe(true)
   })
 })

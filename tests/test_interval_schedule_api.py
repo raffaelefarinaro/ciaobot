@@ -150,6 +150,24 @@ def test_create_interval_needs_no_time_of_day(client: TestClient) -> None:
     assert entry["last_expected_run"] is None
 
 
+def test_patch_validates_changed_one_off_timing(client: TestClient) -> None:
+    entry = _create_interval(client)
+    url = f"/api/schedules/{entry['schedule_id']}"
+    assert client.patch(url, json={"frequency": "once", "time": "09:00"}).status_code == 400
+    assert client.patch(url, json={
+        "frequency": "once", "time": "09:00", "run_at_date": "2000-01-01",
+        "timezone": "Pacific/Auckland",
+    }).status_code == 400
+    assert client.patch(url, json={
+        "frequency": "once", "time": "09:00", "run_at_date": "2999-01-01",
+        "timezone": "Pacific/Auckland",
+    }).status_code == 200
+    stored = client.app.state.schedule_manager._store.get(entry["schedule_id"])
+    stored.run_at_date = "2000-01-01"
+    client.app.state.schedule_manager.replace(stored)
+    assert client.patch(url, json={"title": "New title"}).status_code == 200
+
+
 def test_create_interval_validates_cadence_and_target(client: TestClient) -> None:
     for bad in (0, -1, "x"):
         resp = client.post("/api/schedules", json={
@@ -434,6 +452,24 @@ def test_converting_to_project_bound_clears_the_fallback(client: TestClient) -> 
     assert stored.fallback_project_id == ""
 
 
+def test_prompt_only_update_preserves_existing_fallback_project(client: TestClient) -> None:
+    schedule_id = _create_interval(client)["schedule_id"]
+    schedules = client.app.state.schedule_manager
+    entry = schedules._store.get(schedule_id)
+    entry.fallback_project_id = "proj-2"
+    schedules._store.replace(entry)
+    _, revision = schedules.get_with_revision(schedule_id)
+
+    response = client.patch(f"/api/schedules/{schedule_id}", json={
+        "prompt": "Revised instructions", "revision": revision,
+    })
+
+    assert response.status_code == 200
+    saved = schedules._store.get(schedule_id)
+    assert saved.prompt == "Revised instructions"
+    assert saved.fallback_project_id == "proj-2"
+
+
 def test_auto_archive_is_normalised_away_on_a_fixed_chat_interval(
     client: TestClient,
 ) -> None:
@@ -553,3 +589,75 @@ def test_patch_stores_a_full_day_name_as_three_letters(client: TestClient) -> No
     stored = client.app.state.schedule_manager._store.get(created["schedule_id"])
     assert stored is not None
     assert stored.days_of_week == ["sat", "sun"]
+
+
+# ── revision precondition (#3068) ────────────────────────────────────────
+
+
+def test_responses_carry_a_revision_and_stale_patch_conflicts(client: TestClient) -> None:
+    created = _create_interval(client)
+    sid, first = created["schedule_id"], created["revision"]
+    assert first
+    assert {s["schedule_id"]: s["revision"] for s in client.get("/api/schedules").json()}[sid] == first
+    ok = client.patch(f"/api/schedules/{sid}", json={"title": "one", "revision": first})
+    assert ok.status_code == 200
+    second = ok.json()["revision"]
+    assert second != first
+    stale = client.patch(f"/api/schedules/{sid}", json={"title": "two", "revision": first})
+    assert stale.status_code == 409
+    assert stale.json()["code"] == "schedule_conflict"
+    assert "title" not in stale.json()
+    after = client.get("/api/schedules").json()
+    assert next(s for s in after if s["schedule_id"] == sid)["title"] == "one"
+
+
+def test_patch_without_revision_stays_compatible(client: TestClient) -> None:
+    sid = _create_interval(client)["schedule_id"]
+    assert client.patch(f"/api/schedules/{sid}", json={"title": "x"}).status_code == 200
+
+
+def test_patch_rejects_a_non_string_revision(client: TestClient) -> None:
+    sid = _create_interval(client)["schedule_id"]
+    resp = client.patch(f"/api/schedules/{sid}", json={"title": "x", "revision": 3})
+    assert resp.status_code == 400
+
+
+def test_delete_with_stale_revision_conflicts_and_keeps_the_row(client: TestClient) -> None:
+    created = _create_interval(client)
+    sid, first = created["schedule_id"], created["revision"]
+    client.patch(f"/api/schedules/{sid}", json={"title": "moved on"})
+    assert client.delete(f"/api/schedules/{sid}?revision={first}").status_code == 409
+    assert any(s["schedule_id"] == sid for s in client.get("/api/schedules").json())
+    current = next(s for s in client.get("/api/schedules").json() if s["schedule_id"] == sid)["revision"]
+    assert client.delete(f"/api/schedules/{sid}?revision={current}").json() == {"ok": True}
+
+
+def test_create_on_an_unreadable_store_answers_503_and_keeps_the_file(
+    client: TestClient, tmp_path: Path
+) -> None:
+    store_file = tmp_path / ".runtime" / "schedules.json"
+    store_file.write_text("{bad", encoding="utf-8")
+    resp = client.post("/api/schedules", json={
+        "prompt": "x", "frequency": INTERVAL_FREQUENCY, "interval_minutes": 5, "web_chat_id": "chat-idle",
+    })
+    assert resp.status_code == 503
+    assert store_file.read_text(encoding="utf-8") == "{bad"
+
+
+# ── Chat-owned loops: the REST write door cannot change one ─────────────
+
+
+def test_patch_cannot_retarget_or_pause_a_loop(client: TestClient) -> None:
+    manager = client.app.state.schedule_manager
+    loop = manager.create_owned_loop(
+        owner_chat_id="chat-idle", prompt="watch the queue", interval_minutes=5
+    )
+    retarget = client.patch(
+        f"/api/schedules/{loop.schedule_id}", json={"web_chat_id": "chat-busy"}
+    )
+    assert retarget.status_code == 400
+    pause = client.patch(f"/api/schedules/{loop.schedule_id}", json={"enabled": False})
+    assert pause.status_code == 400
+    stored = next(e for e in manager.list_entries() if e.schedule_id == loop.schedule_id)
+    assert stored.web_chat_id == "chat-idle"
+    assert stored.enabled is True

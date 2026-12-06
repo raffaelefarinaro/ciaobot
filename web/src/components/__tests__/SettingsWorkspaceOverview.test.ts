@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-// Settings > Workspace > Overview: the page for the active workspace. It draws
+// Settings > Workspace: the page for the active workspace. It draws
 // the editor useWorkspaceAdmin owns, follows the sidebar's active workspace and
 // drops a draft when the workspace changes.
 
@@ -19,23 +19,6 @@ vi.mock('../../lib/api', () => {
   const get = vi.fn((path: string) => {
     if (path === '/api/workspaces') return Promise.resolve(state.workspaces)
     if (path === '/api/workspaces/archived') return Promise.resolve({ archived: [] })
-    if (path === '/api/integrations/gws') {
-      return Promise.resolve({ installed: false, binary_path: '', cli_available: false, profiles: [] })
-    }
-    if (path.startsWith('/api/proposals/handover')) {
-      const workspace = decodeURIComponent(path.split('workspace=')[1] ?? '')
-      return Promise.resolve({
-        workspace,
-        handover: 'off',
-        acting_available: true,
-        agreement: {
-          decided: 0, matched: 0, rate: null, window: 50, min_decisions: 20, threshold: 0.9,
-          predicted_accept: 0, accept_matched: 0, predicted_dismiss: 0, dismiss_matched: 0,
-          suggest_handover: false,
-        },
-      })
-    }
-    if (path.startsWith('/api/update-tasks')) return Promise.resolve({ tasks: [] })
     // The Overview's Chats and models card reads the engine defaults.
     if (path === '/api/settings/routines') return Promise.resolve({ model_options: { anthropic: [] } })
     return Promise.resolve({})
@@ -65,12 +48,10 @@ function workspaces(names: string[], primary = 'personal'): WorkspacesResponse {
       name,
       vault_root: `${name}/memory-vault`,
       default_provider: 'claude',
-      gws_profile: '',
       color: 'pink',
     })),
     active: names[0] ?? null,
     primary,
-    default_agent_fs_scope: 'workspace',
     provider_options: [{ value: 'claude', label: 'Claude' }],
   }
 }
@@ -87,7 +68,7 @@ async function mountOverview(active = 'work', path = '/settings/workspace') {
   const { default: SettingsView } = await import('../SettingsView.vue')
   const wrapper = mount(SettingsView, {
     attachTo: document.body,
-    global: { plugins: [router], stubs: { Teleport: true, UpdateProgressView: Stub } },
+    global: { plugins: [router], stubs: { Teleport: true } },
   })
   await flushPromises()
   await nextTick()
@@ -109,17 +90,17 @@ describe('Settings > Workspace Overview', () => {
     vi.mocked(api.patch).mockClear()
   })
 
-  it('shows the active workspace and its cards in order', async () => {
+  it('shows the active workspace and its cards in order, then every workspace', async () => {
     const { wrapper } = await mountOverview('work')
     try {
       const titles = wrapper.findAll('.section-title').map(el => el.text())
       expect(titles).toEqual([
         'Workspace',
         'Chats and models',
-        'Google account',
-        'Memory handover',
-        'Update task history',
+        'Shared brains',
         'Archive this workspace',
+        'Workspace health',
+        'Memory backup',
         'All workspaces',
       ])
       expect(nameValue(wrapper)).toBe('work')
@@ -141,7 +122,6 @@ describe('Settings > Workspace Overview', () => {
   })
 
   it('follows a workspace switch', async () => {
-    const { api } = await import('../../lib/api')
     const { wrapper, store } = await mountOverview('work')
     try {
       store.activeWorkspace = 'personal'
@@ -149,7 +129,6 @@ describe('Settings > Workspace Overview', () => {
       await nextTick()
 
       expect(nameValue(wrapper)).toBe('personal')
-      expect(vi.mocked(api.get)).toHaveBeenCalledWith('/api/proposals/handover?workspace=personal')
       // personal is the primary workspace: it cannot be archived.
       expect(wrapper.findAll('.section-title').map(el => el.text())).not.toContain('Archive this workspace')
     } finally {
@@ -204,10 +183,29 @@ describe('Settings > Workspace Overview', () => {
     }
   })
 
-  it('pane header reads "<Workspace> · Overview"', async () => {
+  it('does not archive the active workspace when its dirty draft is kept', async () => {
+    const { api } = await import('../../lib/api')
+    const { pendingConfirm } = await import('../../lib/confirm')
+    const { wrapper, store } = await mountOverview('work')
+    try {
+      await wrapper.get('[role="radio"][aria-label="Emerald Mint"]').trigger('click')
+      await wrapper.get('[aria-label="Archive workspace work"]').trigger('click')
+      await flushPromises()
+      expect(pendingConfirm.value?.message).toBe('Discard unsaved changes to work?')
+      pendingConfirm.value!.resolve(false)
+      await flushPromises()
+      expect(store.activeWorkspace).toBe('work')
+      expect(wrapper.get('[role="radio"][aria-label="Emerald Mint"]').attributes('aria-checked')).toBe('true')
+      expect(api.post).not.toHaveBeenCalledWith('/api/workspaces/work/archive')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('pane header reads "<Workspace> · Workspace"', async () => {
     const { wrapper } = await mountOverview('work')
     try {
-      expect(wrapper.get('.page-tag').text()).toBe(`${workspaceLabel('work')} · Overview`)
+      expect(wrapper.get('.page-tag').text()).toBe(`${workspaceLabel('work')} · Workspace`)
     } finally {
       wrapper.unmount()
     }
@@ -231,14 +229,12 @@ describe('Settings > Workspace Overview', () => {
     }
   })
 
-  it('the Google account card is one row, and Save sits in the Chats and models card', async () => {
+  it('Save sits in the Chats and models card', async () => {
     const { wrapper } = await mountOverview('work')
     try {
       const cards = wrapper.findAll('.card')
       const card = (title: string) => cards.find(c => c.find('.section-title').text() === title)!
-      const google = card('Google account')
-      expect(google.find('.gws-account').exists()).toBe(true)
-      expect(google.find('select').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('Google account')
       expect(card('Workspace').text()).not.toContain('both cards')
       expect(card('Workspace').find('.workspace-save').exists()).toBe(false)
 
@@ -248,7 +244,6 @@ describe('Settings > Workspace Overview', () => {
       expect(wrapper.findAll('.workspace-save')).toHaveLength(1)
       expect(card('Workspace').find('.workspace-save').exists()).toBe(false)
       expect(card('Chats and models').find('.workspace-save').exists()).toBe(true)
-      expect(google.find('.workspace-save').exists()).toBe(false)
     } finally {
       wrapper.unmount()
     }

@@ -20,6 +20,8 @@ export interface ModalFocusOptions {
   onEscape: () => void
   /** Disable when the surface already owns a more specific focus-return path. */
   restoreFocus?: boolean
+  canEscape?: () => boolean
+  synchronous?: boolean
 }
 
 /**
@@ -33,6 +35,7 @@ export function useModalFocus(
   options: ModalFocusOptions,
 ) {
   let opener: HTMLElement | null = null
+  let generation = 0
   const backgroundState = new Map<HTMLElement, ElementState>()
 
   function focusableElements(): HTMLElement[] {
@@ -77,8 +80,9 @@ export function useModalFocus(
   }
 
   function onKeydown(event: KeyboardEvent) {
-    if (!active.value) return
+    if (!active.value || event.isComposing || event.keyCode === 229) return
     if (event.key === 'Escape') {
+      if (options.canEscape && !options.canEscape()) return
       event.preventDefault()
       event.stopImmediatePropagation()
       options.onEscape()
@@ -105,9 +109,14 @@ export function useModalFocus(
   }
 
   watch(active, async (open) => {
+    const current = ++generation
     if (open) {
       opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
       await nextTick()
+      // A nested dialog can still be releasing its own aria-hidden boundary
+      // during this tick. Do not capture that temporary state as our baseline.
+      if (options.synchronous) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+      if (current !== generation || !active.value || !container.value) return
       setBackgroundInert()
       focusDialog()
       return
@@ -117,10 +126,11 @@ export function useModalFocus(
     opener = null
     await nextTick()
     if (options.restoreFocus !== false && target?.isConnected) target.focus()
-  }, { immediate: true })
+  }, { immediate: true, flush: options.synchronous ? 'sync' : 'pre' })
 
   onMounted(() => window.addEventListener('keydown', onKeydown, true))
   onBeforeUnmount(() => {
+    generation++
     window.removeEventListener('keydown', onKeydown, true)
     restoreBackground()
   })

@@ -9,6 +9,8 @@ import { applyKeyboardSettings } from '../../composables/useKeyboardSettings'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
 import type { ChatInfo } from '../../lib/types'
+import { api } from '../../lib/api'
+import { readChatDraft } from '../../lib/chatDrafts'
 
 const openPicker = vi.hoisted(() => vi.fn())
 const shared = vi.hoisted(() => ({ read: vi.fn(), remove: vi.fn() }))
@@ -31,7 +33,24 @@ describe('HomeIntake', () => {
     shared.read.mockReset()
     shared.remove.mockReset().mockResolvedValue(undefined)
     vi.restoreAllMocks()
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:home-preview')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
     window.history.replaceState({}, '', '/')
+  })
+
+  it('protects the mounted Home prompt and staged files from search-draft navigation', async () => {
+    const store = useProjectStore()
+    const wrapper = mount(HomeIntake)
+    expect(store.hasHomeDraft()).toBe(false)
+    await wrapper.get('#home-intake-prompt').setValue('Keep this')
+    expect(store.hasHomeDraft()).toBe(true)
+    await wrapper.get('#home-intake-prompt').setValue('')
+    const input = wrapper.get<HTMLInputElement>('input[type=file]')
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [new File(['x'], 'notes.txt')] })
+    await input.trigger('change')
+    expect(store.hasHomeDraft()).toBe(true)
+    wrapper.unmount()
+    expect(store.hasHomeDraft()).toBe(false)
   })
 
   it('stages an OS-shared file and text only after the user accepts, without sending', async () => {
@@ -51,10 +70,34 @@ describe('HomeIntake', () => {
     await wrapper.get('.home-intake-share button').trigger('click')
     await flushPromises()
     expect(wrapper.get<HTMLTextAreaElement>('#home-intake-prompt').element.value).toBe('Notes\n\nRead this\n\nhttps://example.org')
-    expect(wrapper.get('.home-intake-attachment-name').text()).toBe('notes.txt')
+    await vi.waitFor(() => expect(wrapper.get('.file-chip-name').text()).toBe('notes.txt'))
     expect(shared.remove).toHaveBeenCalledWith('share-1')
     expect(window.location.search).toBe('')
     expect(send).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('marks the project chip with the code glyph only for a linked repository, named in its label', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    store.projects = [{
+      project_id: 'general', name: 'General', workspace: 'personal', order: 0,
+      repo: { path: '/r/app', branch: 'main', dirty: false, missing: false },
+    }] as typeof store.projects
+    const wrapper = mount(HomeIntake)
+    await flushPromises()
+    const chip = wrapper.get('.home-intake-project')
+    expect(chip.get('.code-mark').text()).toBe('›_')
+    expect(chip.get('.code-mark').attributes('aria-hidden')).toBe('true')
+    expect(chip.attributes('aria-label')).toBe(
+      'Choose a project for the new chat — default General, Linked to a repository: app',
+    )
+
+    store.projects[0].repo = null
+    await flushPromises()
+    expect(wrapper.find('.home-intake-project .code-mark').exists()).toBe(false)
+    expect(wrapper.get('.home-intake-project').attributes('aria-label'))
+      .toBe('Choose a project for the new chat — default General')
     wrapper.unmount()
   })
 
@@ -292,14 +335,75 @@ describe('HomeIntake', () => {
     wrapper.unmount()
   })
 
+  it('highlights the workspace default, keeps following it when its row is picked, and offers the way back after a pin', async () => {
+    const store = useProjectStore()
+    store.workspaces = [
+      { name: 'personal', vault_root: '', default_provider: 'claude' },
+    ] as unknown as typeof store.workspaces
+    store.workspaceRegistryStatus = 'ready'
+    store.projects = [
+      { project_id: 'general', name: 'General', workspace: 'personal', order: 0 },
+    ] as unknown as typeof store.projects
+    store.activeWorkspace = 'personal'
+    const tasks = useTaskStore()
+    tasks.models = {
+      models: ['default', 'opus'], default: 'default',
+      provider_models: { claude: ['default', 'opus', 'sonnet'] },
+      provider_defaults: { claude: 'default' },
+      providers: [{ id: 'claude', label: 'Anthropic (via Claude Code)', short_label: 'Claude Code', capabilities: {} }],
+      provider_catalog_evidence: { claude: { status: 'observed', source: null, reason: null, models: [
+        { id: 'default', label: 'Default (recommended)', description: 'Opus 4.5' },
+        { id: 'opus', label: 'Opus' },
+        { id: 'sonnet', label: 'Sonnet' },
+      ] } },
+    } as unknown as typeof tasks.models
+    const create = vi.spyOn(store, 'newChatInProject').mockResolvedValue({ chat_id: 'x' } as ChatInfo)
+    vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+    const wrapper = mount(HomeIntake, { attachTo: document.body })
+    const trigger = wrapper.get('.home-intake-model-trigger')
+    expect(trigger.text()).toBe('Claude Code · Opus 4.5')
+
+    const options = () => Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+    await trigger.trigger('click')
+    await vi.dynamicImportSettled()
+    await flushPromises()
+    expect(document.body.textContent).not.toMatch(/\bdefault\b/i)
+    const current = options().find(option => option.dataset.model === 'default')!
+    expect(current.textContent).toContain('Opus 4.5')
+    expect(current.getAttribute('aria-selected')).toBe('true')
+    // Picking the default's own row keeps following the workspace default.
+    current.click()
+    await flushPromises()
+    await wrapper.get<HTMLTextAreaElement>('#home-intake-prompt').setValue('One')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(create).toHaveBeenLastCalledWith('general')
+
+    // A pin offers one way back, which follows the default again.
+    await trigger.trigger('click')
+    await flushPromises()
+    options().find(option => option.dataset.model === 'sonnet')!.click()
+    await flushPromises()
+    expect(trigger.text()).toBe('Claude Code · Sonnet')
+    await trigger.trigger('click')
+    await flushPromises()
+    const back = options().find(option => option.textContent?.includes('Use workspace default'))!
+    expect(back.textContent).toContain('Use workspace default (Claude Code · Opus 4.5)')
+    back.click()
+    await flushPromises()
+    expect(trigger.text()).toBe('Claude Code · Opus 4.5')
+    wrapper.unmount()
+  })
+
   it('starts the chat on a picked model instead of the workspace default', async () => {
     const store = useProjectStore()
     store.workspaces = [
-      { name: 'personal', vault_root: '', default_provider: 'opencode', gws_profile: '' },
+      { name: 'personal', vault_root: '', default_provider: 'opencode' },
     ] as unknown as typeof store.workspaces
+    store.workspaceRegistryStatus = 'ready'
     store.workspaceProviderOptions = [
       { value: 'claude', label: 'Claude' },
-      { value: 'opencode', label: 'opencode' },
+      { value: 'opencode', label: 'OpenCode' },
     ] as unknown as typeof store.workspaceProviderOptions
     store.projects = [
       { project_id: 'general', name: 'General', workspace: 'personal', order: 0 },
@@ -311,23 +415,29 @@ describe('HomeIntake', () => {
       provider_models: { claude: ['opus', 'sonnet'], opencode: ['openai/gpt-5.2'] },
       provider_defaults: { claude: 'opus', opencode: 'openai/gpt-5.2' },
       opencode_models: ['openai/gpt-5.2'],
-    }
+      providers: [
+        { id: 'claude', label: 'Anthropic (via Claude Code)', short_label: 'Claude Code', capabilities: {} },
+        { id: 'opencode', label: 'OpenCode', short_label: 'OpenCode', capabilities: {} },
+      ],
+    } as unknown as typeof tasks.models
     const create = vi.spyOn(store, 'newChatInProject').mockResolvedValue({ chat_id: 'x' } as ChatInfo)
     vi.spyOn(store, 'sendMessage').mockReturnValue(true)
 
     const wrapper = mount(HomeIntake, { attachTo: document.body })
     const trigger = wrapper.get('.home-intake-model-trigger')
-    expect(trigger.text()).toContain('opencode default')
+    // The workspace default, named concretely: never "default".
+    expect(trigger.text()).toBe('OpenCode · GPT-5.2')
     expect(wrapper.get('button[type="submit"]').attributes('aria-label')).toBe('New chat')
 
     await trigger.trigger('click')
+    await vi.dynamicImportSettled()
     await flushPromises()
     const sonnet = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
       .find(option => option.dataset.model === 'sonnet')
     expect(sonnet).toBeTruthy()
     sonnet!.click()
     await flushPromises()
-    expect(trigger.text()).toContain('sonnet')
+    expect(trigger.text()).toBe('Claude Code · Sonnet')
 
     await wrapper.get<HTMLTextAreaElement>('#home-intake-prompt').setValue('Plan the week')
     await wrapper.get('form').trigger('submit')
@@ -348,7 +458,7 @@ describe('HomeIntake', () => {
       { project_id: 'general', name: 'General', workspace: 'personal', order: 0, vault_folder: 'Projects/General' },
     ] as unknown as typeof store.projects
     store.activeWorkspace = 'personal'
-    vi.spyOn(store, 'newChatInProject').mockResolvedValue({ chat_id: 'fresh' } as ChatInfo)
+    vi.spyOn(api, 'post').mockResolvedValue({ chat_id: 'fresh', project_id: 'general' })
     const uploadImages = vi.spyOn(store, 'uploadImages').mockResolvedValue(['img_1'])
     const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
     const xhrUrls: string[] = []
@@ -372,8 +482,10 @@ describe('HomeIntake', () => {
     const doc = new File(['x'], 'brief.pdf', { type: 'application/pdf' })
     const shot = new File(['y'], 'shot.png', { type: 'image/png' })
     await wrapper.get('form').trigger('drop', { dataTransfer: { items: [], files: [doc, shot] } })
-    const chips = wrapper.findAll('.home-intake-attachment-name').map(chip => chip.text())
-    expect(chips).toEqual(['brief.pdf', 'shot.png'])
+    await vi.waitFor(() => {
+      expect(wrapper.get('.file-chip-name').text()).toBe('brief.pdf')
+      expect(wrapper.get('.image-preview').attributes('title')).toBe('shot.png')
+    })
     // Nothing is uploaded before the chat exists.
     expect(xhrUrls).toHaveLength(0)
 
@@ -381,12 +493,66 @@ describe('HomeIntake', () => {
     await wrapper.get('form').trigger('submit')
     await flushPromises()
 
-    expect(uploadImages).toHaveBeenCalledWith('fresh', [shot])
+    expect(uploadImages).toHaveBeenCalledWith('fresh', [shot], expect.any(Function))
     expect(xhrUrls[0]).toContain('/api/chats/fresh/attachments')
     expect(send).toHaveBeenCalledWith('fresh', 'Summarise these')
     expect(store.pendingFilesFor('fresh')).toEqual([{ ref: 'drop_' + 'a'.repeat(32), name: 'brief.pdf' }])
     expect(wrapper.findAll('.home-intake-attachment')).toHaveLength(0)
     vi.unstubAllGlobals()
+    wrapper.unmount()
+  })
+
+  it('sends Home text and attachments only to its own chat when search creation is pending', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    store.projects = [{ project_id: 'general', name: 'General', workspace: 'personal', order: 0 }] as typeof store.projects
+    let finish!: (value: unknown) => void
+    const post = vi.spyOn(api, 'post').mockImplementation((url: string) => {
+      if (url === '/api/projects/general/chats') {
+        if (!finish) return new Promise(resolve => { finish = resolve }) as never
+        return Promise.resolve({ chat_id: 'home', project_id: 'general', title: 'New Chat' }) as never
+      }
+      return Promise.resolve({}) as never
+    })
+    store.registerWorkspaceSwitchGuard(async () => false)
+    const upload = vi.spyOn(store, 'uploadImages').mockResolvedValue(['image'])
+    const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+    const search = store.createChat('general', 'Find saved chats', 'search draft', undefined, { requireNew: true, shouldOpen: () => false })
+    const wrapper = mount(HomeIntake)
+    const shot = new File(['image'], 'shot.png', { type: 'image/png' })
+    await wrapper.get('form').trigger('drop', { dataTransfer: { items: [], files: [shot] } })
+    await wrapper.get('#home-intake-prompt').setValue('Home message')
+    await wrapper.get('form').trigger('submit')
+    expect(send).not.toHaveBeenCalled()
+    finish({ chat_id: 'search', project_id: 'general', title: 'Find saved chats' })
+    await search
+    await vi.waitFor(() => expect(send).toHaveBeenCalledWith('home', 'Home message'))
+    expect(upload).toHaveBeenCalledWith('home', [shot], expect.any(Function))
+    expect(readChatDraft('search')).toBe('search draft')
+    expect(post.mock.calls.filter(([url]) => url === '/api/projects/general/chats')).toHaveLength(2)
+    wrapper.unmount()
+  })
+
+  it('opens the new chat with unsent text when a staged image does not land', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    store.projects = [{ project_id: 'general', workspace: 'personal', order: 0 }] as typeof store.projects
+    vi.spyOn(api, 'post').mockResolvedValue({ chat_id: 'attachment-recovery', project_id: 'general' })
+    vi.spyOn(store, 'uploadImages').mockResolvedValue([])
+    const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+    const switchChat = vi.spyOn(store, 'switchChat').mockImplementation(async chatId => {
+      expect(readChatDraft(chatId)).toBe('Read this screenshot')
+    })
+    const wrapper = mount(HomeIntake)
+    const shot = new File(['image'], 'shot.png', { type: 'image/png' })
+    await wrapper.get('form').trigger('drop', { dataTransfer: { items: [], files: [shot] } })
+    await wrapper.get('#home-intake-prompt').setValue('Read this screenshot')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(send).not.toHaveBeenCalled()
+    expect(switchChat).toHaveBeenCalledWith('attachment-recovery', expect.objectContaining({ skipHistory: true }))
+    expect(readChatDraft('attachment-recovery')).toBe('Read this screenshot')
     wrapper.unmount()
   })
 

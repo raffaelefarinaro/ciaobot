@@ -5,12 +5,16 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from ciao import provider_registry
+
+if TYPE_CHECKING:
+    from ciao.mcp_server import AgentSessionRegistry
 
 BridgeMode = Literal["normal", "plan", "auto", "bypass"]
 MessagePhase = Literal["commentary", "final_answer"]
@@ -83,11 +87,14 @@ class ImageAttachment:
     mime_type: str
     original_filename: str
     caption: str | None = None
+    # The upload as received when ``path`` is a converted copy (a HEIC photo
+    # sent as JPEG); the prompt names both.
+    original_path: Path | None = None
 
 
 # Native thinking/reasoning levels per provider, surfaced as-is in the PWA
 # model picker. Empty string = provider default: no flag/option is sent.
-# Claude's maps to ``ClaudeAgentOptions.effort``.
+# Claude's is sent to the claude-agent-acp adapter as its effort config option.
 #
 # Sourced from ``ciao.provider_registry`` so the level ladders live beside the
 # rest of each provider's static facts. Kept as a module-level dict because
@@ -97,6 +104,37 @@ THINKING_LEVELS: dict[str, tuple[str, ...]] = provider_registry.thinking_levels(
 # The slash command a Claude session compacts on. The SDK compacts only when
 # the prompt is exactly this text, so nothing may precede it.
 COMPACT_COMMAND = "/compact"
+
+
+PromptParts = tuple[tuple[str, str], ...]
+
+
+def verified_prompt_parts(parts: object, prompt: str) -> PromptParts:
+    """Read engine-recorded (origin, text) parts only if they reconstruct the input."""
+    if not isinstance(parts, (list, tuple)):
+        return ()
+    result: list[tuple[str, str]] = []
+    for part in parts:
+        if (
+            not isinstance(part, (list, tuple)) or len(part) != 2
+            or not isinstance(part[0], str) or not isinstance(part[1], str) or not part[1]
+        ):
+            return ()
+        result.append((part[0], part[1]))
+    return tuple(result) if "\n\n".join(text for _, text in result) == prompt else ()
+
+
+@dataclass(frozen=True, slots=True)
+class ManagedMcpAttachment:
+    """Engine-issued MCP endpoint and credential; generation changes on rotation."""
+
+    url: str
+    generation: str
+    bearer: str = field(repr=False)
+    registry: AgentSessionRegistry | None = field(default=None, repr=False, compare=False)
+    on_turn_end: Callable[[bool], None] | None = field(default=None, repr=False, compare=False)
+    # Engine-side workspace registration at issuance; never sent to providers.
+    workspace_lifetime: str = ""
 
 
 @dataclass(slots=True)
@@ -119,15 +157,16 @@ class AgentRequest:
     fork_session: bool = False
     images: list[ImageAttachment] = field(default_factory=list)
     extra_env: dict[str, str] = field(default_factory=dict)
-    # Tools the spawned CLI must refuse to call. Forwarded to the SDK's
-    # ``ClaudeAgentOptions.disallowed_tools``. Lets per-workspace policy
-    # (e.g. the default harness set or ``Bash``) reach the subprocess
+    managed_mcp: ManagedMcpAttachment | None = None
+    # Last host-side ownership check before a managed provider enters a queued prompt.
+    prompt_entry_check: Callable[[], PromptNotStartedEvent | None] | None = None
+    # Tools the spawned CLI must refuse to call. Forwarded to the Claude adapter as
+    # ``_meta.claudeCode.options.disallowedTools``. Lets per-workspace policy
+    # (the trim catalog denies plus workspace extras, e.g. ``Bash``) reach the subprocess
     # without leaking through ``extra_env``.
     disallowed_tools: list[str] = field(default_factory=list)
-    # True for the end-of-conversation memory pass. Providers that have their
-    # own ruleset (opencode) select a stricter one; Claude already receives the
-    # extra denies through ``disallowed_tools``.
-    memory_pass: bool = False
+    # Claude CLI inline settings layer (skillOverrides + disable* keys) from the workspace's claude_trim; None = catalog defaults. Claude only.
+    claude_settings: dict[str, Any] | None = None
     # Provider-native thinking/reasoning level (see THINKING_LEVELS).
     # Empty = provider default, nothing is forwarded.
     thinking_level: str = ""
@@ -153,31 +192,26 @@ class AgentRequest:
     # inferred from ``[CIAO_CONTEXT_BEGIN]`` delimiters in user text: a provider
     # may strip or re-route this prefix, and nothing else.
     injected_context_prefix: str = ""
+    # Private archive provenance for coalesced parked sends; never a provider field.
+    archive_prompt_parts: PromptParts = ()
     # A manual context compaction (the chat's Compact button). The turn carries
     # no user prompt, context capsule, file references or images: Claude sends
     # the bare ``/compact`` command, and opencode calls its compact endpoint.
     compact: bool = False
-    # Filesystem scope of the owning workspace ("machine" or "workspace", see
-    # ``ciao.fs_sandbox``). ``agent_roots`` are the resolved directories a
-    # workspace-scoped turn may read and write: the agent root first, then the
-    # workspace vault root, de-duplicated. Machine scope ignores both.
-    # ``agent_read_only`` are files a workspace-scoped turn may read but never
-    # write: the runtime's re-rooting receipt and workspace registry, so the
-    # agent's own `ciao` CLI resolves the same paths as the engine (#1945).
-    # Machine scope ignores it.
-    agent_fs_scope: str = "machine"
-    agent_roots: tuple[str, ...] = ()
-    agent_read_only: tuple[str, ...] = ()
-    # Workspace scope only (#1968): ``agent_denied`` is the resolved ``secrets``
-    # directory when it lies inside a granted root, hidden from the agent;
-    # ``agent_denied_except`` is the linked account's directory inside it,
-    # re-allowed read-write. Empty when ``secrets`` is not covered by a root.
-    agent_denied: tuple[str, ...] = ()
-    agent_denied_except: tuple[str, ...] = ()
+    # Automation-driven turn: the ACP layer rejects permission requests instead of raising a card.
+    unattended: bool = False
     # Resolved path of the project's linked git repository ("" = none). Both
-    # providers load its skills and allow it in every filesystem scope; it is
-    # fixed when the provider process starts.
+    # providers load its skills; it is fixed when the provider process starts.
     linked_repo: str = ""
+    # An intentionally empty display prompt must not fall back to provider
+    # text when the engine supplied a private context attachment.
+    exact_display_prompt: bool = False
+    # The unchanged engine-authored starter stays visible but is not evidence.
+    exclude_queue_evidence: bool = False
+
+    @property
+    def visible_prompt(self) -> str:
+        return self.display_prompt if self.exact_display_prompt else self.display_prompt or self.prompt
 
     @property
     def control_token(self) -> str:
@@ -209,7 +243,8 @@ def provider_reuse_key(request: object) -> str:
     ``new_session``, handover) must respawn the process. Empty when the turn
     carries no capability at all.
     """
-    return agent_control_token(request)
+    attachment = getattr(request, "managed_mcp", None)
+    return attachment.generation if attachment is not None else agent_control_token(request)
 
 
 @dataclass(slots=True)
@@ -217,6 +252,14 @@ class StreamEvent:
     """Base normalized stream event."""
 
     type: str
+
+
+@dataclass(slots=True)
+class ChildRoundEvent(StreamEvent):
+    """Live provider lifecycle, independent of the child card and its tool aliases."""
+
+    round_id: str
+    status: str
 
 
 @dataclass(slots=True)
@@ -271,12 +314,26 @@ class ToolUseEvent(StreamEvent):
     # raw input, which ``tool_input`` (a summary) does not carry.
     input_chars: int | None = None
     control_surface: str = ""
-    # True when the provider can move this call to the background while it
-    # runs (OpenCode's shell and subagent tools; see
-    # OpencodeProvider.move_to_background). Only set on a call, never a result.
-    backgroundable: bool = False
     # On a ``tool_result`` event: whether the call failed. ``None`` = unknown.
     is_error: bool | None = None
+    # A live subagent launch: an ACP child node without a matching call, or a
+    # ``tool_result`` that only acknowledges an Agent call. Completion comes later.
+    background: bool = False
+    # On a ``tool_result`` that closes an OpenCode subagent: its terminal child status
+    # (``completed``, ``failed`` or ``interrupted``). Empty otherwise.
+    subagent_status: str = ""
+    # On a ``tool_use`` for a shell call (ACP ``execute`` kind): the call is a shell, and
+    # ``shell_background`` says it was started in the background. ``tool_input`` is its command.
+    shell: bool = False
+    shell_background: bool = False
+    # On a ``tool_result`` for a shell call: the shell's id and pid from its launch
+    # acknowledgement, the validated output path it writes to (never read by Ciaobot), the
+    # foreground exit code (None when the agent sends none), and a bounded output tail.
+    shell_id: str = ""
+    shell_pid: int | None = None
+    output_path: str = ""
+    exit_code: int | None = None
+    output_tail: str = ""
 
 
 _SHELL_TOOL_NAMES = frozenset({"Bash", "bash", "shell"})
@@ -347,9 +404,25 @@ class ThinkingEvent(StreamEvent):
 
 @dataclass(slots=True)
 class SystemStatusEvent(StreamEvent):
-    """System status event."""
+    """System status event.
+
+    ``denied_tool`` is set only on the broker's denial of an unattended approval
+    request, naming the tool, so a scheduled run can fail on it.
+    """
 
     status: str | None = None
+    denied_tool: str = ""
+
+
+@dataclass(slots=True)
+class SessionTitleEvent(StreamEvent):
+    """The agent's own session title (ACP ``session_info_update``).
+
+    Provisional: an agent may send several, and the host applies one only while the chat
+    still has a default or adapter-written title. A user rename is never replaced.
+    """
+
+    title: str = ""
 
 
 @dataclass(slots=True)
@@ -379,19 +452,60 @@ class TokenUsageEvent(StreamEvent):
 
 
 @dataclass(slots=True)
-class SteerDeliveredEvent(StreamEvent):
-    """A message sent with ``steer_turn`` reached the running turn."""
-
-    delivery_id: str = ""
-
-
-@dataclass(slots=True)
 class PromptCancelledEvent(StreamEvent):
     """Stop cancelled the turn's prompt before the provider ran it.
 
     Host bookkeeping: the drive loop puts the turn's prompt back in the
     chat's waiting queue so the user can resend it.
     """
+
+
+@dataclass(slots=True)
+class PromptNotStartedEvent(PromptCancelledEvent):
+    """The host or provider can prove it did not enter the prompt."""
+
+    reason: Literal["native_work_resumed", "scope_changed", "missing_image"]
+
+
+@dataclass(slots=True)
+class ContextCompactedEvent(StreamEvent):
+    """The agent compacted its session; the next prompt must carry the stable context again."""
+
+
+# The wake notice a provider's own continuation carries when nothing else names the turn.
+LATE_WAKE_NOTICE = "The agent continued after background work finished."
+
+
+@dataclass(slots=True)
+class WakeNoticeEvent(StreamEvent):
+    """A claimed shell notice, sent ahead of the continuation's reply. Host bookkeeping: never sent as is.
+
+    The session has already journaled the notice; the drain publishes the same card to the live stream.
+    """
+
+    text: str = ""
+
+
+@dataclass(slots=True)
+class ShellFinishedEvent(StreamEvent):
+    """A background shell's process ended. Host bookkeeping: it wakes the chat, it is never shown.
+
+    ``exit_code`` is the real code when the provider sent one (Claude's ``terminal_exit``), and None
+    when it did not (a poll of the process table cannot tell how the shell ended).
+    ``output_tail`` holds the last lines of the shell's output file, already checked and cleaned.
+    """
+
+    tool_use_id: str = ""
+    command: str = ""
+    output_path: str = ""
+    duration_s: float = 0.0
+    exit_code: int | None = None
+    # When the end was observed (``time.monotonic``): a continuation that started after it is its answer.
+    ended_at: float = 0.0
+    # None when the output file could not be read safely; an empty list when it had no output.
+    output_tail: list[str] | None = None
+    # A background subagent ended, not a shell: ``command`` is then its description.
+    subagent: bool = False
 
 
 @dataclass(slots=True)
@@ -404,6 +518,10 @@ class ResultEvent(StreamEvent):
     effective_model: str = ""
     usage: dict[str, str] = field(default_factory=dict)
     quota: dict[str, str] = field(default_factory=dict)
+    # Internal prompt failure metadata. These fields are deliberately omitted
+    # from chat stream and journal serialization.
+    quota_limited: bool = False
+    quota_reset_at: datetime | None = None
     cost_usd: float | None = None
     # True when the turn ended because the user pressed Stop and the provider's
     # terminal frame carried no answer. It is a cancellation, not a failure:
@@ -413,7 +531,7 @@ class ResultEvent(StreamEvent):
     # True when the provider completed without a separate final-answer item
     # and the last substantive commentary was promoted as a visible fallback.
     fallback_final: bool = False
-    # True when this turn's degraded recovery (an SSE drop after the prompt was
+    # True when this turn's degraded recovery (a stream drop after the prompt was
     # accepted) re-emitted a permission or question request that is still
     # unanswered. The result is then published over a live card, so a watcher
     # reading it must not treat the attempt as finished work (#1111).
@@ -439,14 +557,23 @@ class PermissionRequestEvent(StreamEvent):
     """Emitted when the provider subprocess needs permission approval.
 
     ``request_id`` correlates this prompt to the client's eventual
-    ``permission_response`` reply. Set to the SDK's ``tool_use_id`` when
-    available (stable across retries) and falls back to a freshly-minted
-    UUID for synthetic prompts.
+    ``permission_response`` reply. It is host-generated per prompt so a
+    provider reusing a tool-call id cannot make an old card answer a new one.
     """
 
     message: str = ""
     tool_name: str = ""
     tool_input: str = ""
+    request_id: str = ""
+    session_id: str = ""
+    shell_command: bool = False
+    shell_cwd: str = ""
+
+
+@dataclass(slots=True)
+class PermissionResolvedEvent(StreamEvent):
+    """An in-memory pending permission was replaced or otherwise retracted."""
+
     request_id: str = ""
     session_id: str = ""
 

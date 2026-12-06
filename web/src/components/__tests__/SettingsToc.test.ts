@@ -27,38 +27,24 @@ async function mountSettings(routines?: unknown, tab = '') {
   await router.isReady()
   vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
     if (url === '/api/settings/routines' && routines) return routines as never
+    if (url === '/api/package/status') {
+      return { current_version: '2.0.0', update_available: false } as never
+    }
     if (url === '/api/workspaces') {
       return {
         workspaces: ['personal', 'work'].map(name => ({
-          name, vault_root: name, default_provider: 'claude', gws_profile: '', color: 'pink',
+          name, vault_root: name, default_provider: 'claude', color: 'pink',
         })),
         active: 'work',
         primary: 'personal',
-        default_agent_fs_scope: 'workspace',
         provider_options: [{ value: 'claude', label: 'Claude' }],
       } as never
     }
-    if (url === '/api/integrations/gws') {
-      return { installed: false, binary_path: '', cli_available: false, profiles: [] } as never
-    }
-    if (url.startsWith('/api/proposals/handover')) {
-      return {
-        workspace: 'work',
-        handover: 'off',
-        acting_available: true,
-        agreement: {
-          decided: 0, matched: 0, rate: null, window: 50, min_decisions: 20, threshold: 0.9,
-          predicted_accept: 0, accept_matched: 0, predicted_dismiss: 0, dismiss_matched: 0,
-          suggest_handover: false,
-        },
-      } as never
-    }
-    if (url.startsWith('/api/update-tasks')) return { tasks: [] } as never
     throw new Error('Unrelated settings data unavailable in this test')
   })
   const wrapper = mount(SettingsView, {
     attachTo: document.body,
-    global: { plugins: [router], stubs: { Teleport: true, UpdateProgressView: stub } },
+    global: { plugins: [router], stubs: { Teleport: true } },
   })
   await flushPromises()
   await nextTick()
@@ -72,8 +58,7 @@ it('lists the rendered sections of the tab in the On this page rail', async () =
     const labels = wrapper.findAll('.settings-toc-item').map(item => item.text())
     // Built from the page itself, in page order, headings in sentence case.
     // Updates leads, then the capability help, then the everyday device
-    // sections, then everything else in its existing order. The workspace's own
-    // Memory handover and Update task history live on Overview.
+    // sections, then everything else in its existing order.
     expect(labels.slice(0, 5)).toEqual([
       'Updates',
       'What can Ciaobot do?',
@@ -81,11 +66,12 @@ it('lists the rendered sections of the tab in the On this page rail', async () =
       'Notifications',
       'Keyboard shortcuts',
     ])
-    expect(labels.slice(5)).toEqual(['Resume after restart', 'Start at sign-in', 'Open source'])
-    expect(labels).not.toContain('Memory handover')
-    expect(labels).not.toContain('Update task history')
+    expect(labels.slice(5)).toEqual(['Start at sign-in', 'Appearance', 'Open source'])
+    expect(wrapper.text()).not.toContain('Resume after restart')
+    expect(labels).not.toContain('Check vault answers')
+    expect(wrapper.findAll('.settings-main .section-title').map(heading => heading.text()))
+      .not.toContain('Check vault answers')
     expect(labels).not.toContain('Session insights')
-    expect(labels).not.toContain('Appearance')
     expect(labels).not.toContain('This host')
     expect(labels.indexOf('Open source')).toBeGreaterThan(labels.indexOf('Keyboard shortcuts'))
     // The client/role callout is a notice, not a section to jump to.
@@ -99,17 +85,36 @@ it('lists the rendered sections of the tab in the On this page rail', async () =
   }
 })
 
-it('lists Overview cards on the rail', async () => {
+it('uses the shared docked-window and row grammar for General context and navigation', async () => {
+  const { wrapper } = await mountSettings()
+  try {
+    const rail = wrapper.get('.settings-rail')
+    expect(rail.findAll('.docked-window-head .rail-title').map(title => title.text())).toEqual([
+      'On this page',
+      'This install',
+    ])
+    expect(rail.find('.settings-toc').classes()).toContain('docked-list')
+    expect(rail.find('.settings-toc').classes()).toContain('docked-list--end')
+    expect(rail.findAll('.settings-toc-item').every(item => item.classes().includes('docked-row'))).toBe(true)
+    const facts = rail.get('.docked-window dl.docked-facts')
+    expect(facts.findAll('dd').map(value => value.text())).toEqual(['2.0.0', 'Up to date'])
+    expect(rail.find(':scope > .rail-section').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('lists the Workspace page cards on the rail, the registry last', async () => {
   const { wrapper } = await mountSettings(undefined, 'workspace')
   try {
     const labels = wrapper.findAll('.settings-toc-item').map(item => item.text())
     expect(labels).toEqual([
       'Workspace',
       'Chats and models',
-      'Google account',
-      'Memory handover',
-      'Update task history',
+      'Shared brains',
       'Archive this workspace',
+      'Workspace health',
+      'Memory backup',
       'All workspaces',
     ])
   } finally {
@@ -128,9 +133,32 @@ it('lists Ciaobot folder on the rail, in page order, once its routines load', as
     const at = labels.indexOf('Ciaobot folder')
     expect(at).toBeGreaterThan(-1)
     expect(labels).not.toContain('Session insights')
-    expect(labels[at - 1]).toBe('Memory backup')
-    expect(labels[at + 1]).toBe('Workspace health')
+    expect(labels).not.toContain('Memory backup')
+    expect(labels).not.toContain('Workspace health')
     expect(wrapper.find('#settings-ciaobot-folder').exists()).toBe(true)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('links the Ciaobot folder rail entry to the stable card anchor onboarding also opens', async () => {
+  const { wrapper } = await mountSettings({
+    workspace_context: { workspace_root: '/srv/ciao' },
+  }, 'advanced')
+  try {
+    const entry = wrapper.findAll('.settings-toc-item').find(item => item.text() === 'Ciaobot folder')
+    expect(entry).toBeTruthy()
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll
+    await entry!.trigger('click')
+
+    const section = document.getElementById('settings-ciaobot-folder')
+    expect(section).not.toBeNull()
+    expect(scroll.mock.contexts).toContain(section)
+    expect(document.activeElement).toBe(section)
+    // The card keeps one stable anchor; there is no second alias for the
+    // onboarding link to drift from.
+    expect(wrapper.find('#workspace-move').exists()).toBe(false)
   } finally {
     wrapper.unmount()
   }

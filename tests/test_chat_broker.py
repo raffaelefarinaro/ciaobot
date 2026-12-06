@@ -11,6 +11,7 @@ from ciao.models import (
     AssistantTextDelta,
     PermissionRequestEvent,
     ResultEvent,
+    SystemStatusEvent,
     ThinkingEvent,
     ToolUseEvent,
 )
@@ -19,6 +20,41 @@ from ciao.web.chat_broker import (
     ChatStreamBroker,
     event_to_json,
 )
+
+
+def test_event_to_json_carries_the_denied_tool_on_a_status() -> None:
+    """The schedule dispatcher reads denied_tool off the payload; dropping it here
+    would turn a denied approval back into a silent success."""
+    payload = event_to_json(SystemStatusEvent(type="system", status="Denied X", denied_tool="execute"))
+    assert payload == {"type": "status", "message": "Denied X", "denied_tool": "execute"}
+    plain = event_to_json(SystemStatusEvent(type="system", status="Compacted context"))
+    assert plain == {"type": "status", "message": "Compacted context"}
+
+
+def test_dispatch_watch_is_owned_bounded_and_never_replays_into_next_dispatch() -> None:
+    broker = ChatStreamBroker()
+    watch = broker.watch_dispatch("chat-1")
+    assert watch is not None
+    assert broker.watch_dispatch("chat-1") is None
+    broker.register("chat-2", ChatStream(background=True))
+    assert watch.settled
+
+    for index in range(32):
+        stream = ChatStream(background=index % 2 == 0)
+        broker.register("chat-1", stream)
+        stream.finish()
+        broker.clear("chat-1", stream)
+    assert watch.ambiguous and watch.take() is None
+    broker.release_dispatch_watch("chat-1", watch)
+
+    successor = broker.watch_dispatch("chat-1")
+    assert successor is not None and successor.settled
+    broker.release_dispatch_watch("chat-1", watch)
+    assert broker.watch_dispatch("chat-1") is None  # stale release cannot detach the new owner
+    broker.register("chat-1", ChatStream(background=True))
+    broker.register("chat-1", ChatStream())
+    assert successor.ambiguous and successor.take() is None
+    broker.release_dispatch_watch("chat-1", successor)
 
 
 def test_event_to_json_text_delta() -> None:
@@ -81,20 +117,6 @@ def test_event_to_json_tool_result_omits_absent_fields_and_touches() -> None:
         "tool_name": "Write",
         "tool_use_id": "c2",
     }
-
-
-def test_event_to_json_marks_backgroundable_calls() -> None:
-    marked = event_to_json(ToolUseEvent(
-        type="tool_use", tool_name="shell", tool_use_id="c1", backgroundable=True,
-    ))
-    assert marked["backgroundable"] is True
-    plain = event_to_json(ToolUseEvent(type="tool_use", tool_name="read"))
-    assert "backgroundable" not in plain
-    result = event_to_json(ToolUseEvent(
-        type="tool_result", tool_name="shell", tool_use_id="c1", backgroundable=True,
-    ))
-    assert result["type"] == "tool_result"
-    assert "backgroundable" not in result
 
 
 def test_event_to_json_tool_use_tags_file_writes() -> None:
@@ -313,6 +335,23 @@ def test_event_to_json_permission_request_includes_request_id() -> None:
     }
 
 
+def test_event_to_json_marks_an_exact_shell_command() -> None:
+    command = 'printf "{\\"x\\":1}"\n' + "# " + "x" * 300 + " tail-unique"
+    payload = event_to_json(PermissionRequestEvent(
+        type="permission_request",
+        tool_name="shell",
+        tool_input=command,
+        shell_command=True,
+        shell_cwd="/workspace/project",
+        message="Approve shell?",
+        request_id="shell-1",
+    ))
+    assert payload is not None
+    assert payload["tool_input"] == command
+    assert payload["shell_command"] is True
+    assert payload["shell_cwd"] == "/workspace/project"
+
+
 def test_event_to_json_result_includes_session_id() -> None:
     assert event_to_json(
         ResultEvent(
@@ -481,11 +520,13 @@ def test_resolve_permission_strips_event_from_replay_buffer() -> None:
     stream.publish({"type": "text_delta", "text": "thinking..."})
     stream.publish({
         "type": "permission_request",
-        "tool_name": "Bash",
-        "tool_input": "ls",
-        "message": "Approve use of Bash?",
+        "tool_name": "Shell",
+        "tool_input": 'printf "{\\"x\\":1}"\n' + "# " + "x" * 300 + " unique-tail",
+        "shell_command": True,
+        "message": "Shell command needs approval",
         "request_id": "req-A",
     })
+    assert stream.buffered_events()[1]["tool_input"].endswith("unique-tail")
     stream.publish({"type": "text_delta", "text": "more"})
 
     removed = stream.resolve_permission("req-A")

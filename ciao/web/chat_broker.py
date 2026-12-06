@@ -12,23 +12,31 @@ import asyncio
 import logging
 import re
 import shlex
+import threading
 import uuid
+from collections import deque
 from pathlib import Path
-from typing import AsyncIterator, Callable
+from typing import Any, AsyncIterator, Callable, Coroutine, NamedTuple
 
 from ciao.models import (
+    ManagedMcpAttachment,
     AssistantTextDelta,
+    ChildRoundEvent,
+    ContextCompactedEvent,
     ModelCapabilityQuestionEvent,
+    ShellFinishedEvent,
+    WakeNoticeEvent,
     ModelChangedEvent,
     PermissionRequestEvent,
+    PromptParts,
     PromptCancelledEvent,
     ResultEvent,
-    SteerDeliveredEvent,
     StreamEvent,
     SystemStatusEvent,
     ThinkingEvent,
     TokenUsageEvent,
     ToolUseEvent,
+    verified_prompt_parts,
 )
 
 logger = logging.getLogger(__name__)
@@ -67,9 +75,13 @@ def edit_pending_list(
     """Update text and images of the entry with ``entry_id`` in ``items``."""
     for item in items:
         if item.get("id") == entry_id:
+            # An edited wake may still contain its original text. Clearing its
+            # display origin must not promote it to human archive evidence.
+            item["evidence_excluded"] = excludes_queue_evidence(item)
             item["text"] = text
             item["images"] = list(images or [])
             item.pop("origin", None)
+            item.pop("prompt_parts", None)
             return True
     return False
 
@@ -91,28 +103,19 @@ def take_pending_list(items: list[dict], entry_id: str) -> dict | None:
     return None
 
 
-QUEUE_DELIVERIES = frozenset({"queue", "steer"})
 #: An engine-injected turn's source, or ``retry`` for a user-requested retry.
 #: Recorded per turn in ``ChatInfo.user_turn_origin`` and sent on
 #: ``user_echo`` / ``/messages`` so the PWA draws a notice card instead of a
 #: user bubble. Empty string = typed by the person. ``restart_resume`` is the
 #: one turn the engine sends into a chat whose turn a restart cut off (#2128).
-#: ``chat_action`` is the wake a Needs-you card's Continue sends.
+#: ``chat_action`` is the wake a Needs-you card's Continue sends. ``loop_stop``
+#: is the note the engine leaves when it stops a loop after failed runs (#3509).
 TURN_ORIGINS = frozenset({
-    "background_run", "chat_action", "cli_task_wake", "retry", "restart_resume", "schedule",
-    "task_delegation", "task_resume", "webhook", "update_task",
+    "background_run", "chat_action", "cli_task_wake", "loop", "loop_stop", "retry",
+    "restart_resume", "schedule", "task_delegation", "task_resume", "webhook",
 })
-# ``steer_id`` of an entry handed to ``steer_turn`` whose delivery id is not
-# known yet. It locks the entry (no edit, remove or re-dispatch) meanwhile.
-STEER_DISPATCHING = "dispatching"
-
-
 def _flushed_entry(entry: dict) -> dict:
-    """A drained entry as it flushes or parks: delivery state is queue-only.
-
-    Anything leaving the live queue is a plain follow-up. In-flight steer state
-    never outlives the live queue (``_fallback_steers`` reverts it first).
-    """
+    """A drained entry as it flushes or parks."""
     flushed = {
         "id": entry.get("id", ""),
         "text": entry.get("text", ""),
@@ -120,6 +123,10 @@ def _flushed_entry(entry: dict) -> dict:
     }
     if entry.get("origin"):
         flushed["origin"] = str(entry["origin"])
+    if isinstance(entry.get("evidence_excluded"), bool):
+        flushed["evidence_excluded"] = entry["evidence_excluded"]
+    if parts := verified_prompt_parts(entry.get("prompt_parts"), str(flushed["text"]).strip()):
+        flushed["prompt_parts"] = parts
     if entry.get("send_id"):
         flushed["send_id"] = str(entry["send_id"])
     if entry.get("send_ids"):
@@ -127,10 +134,35 @@ def _flushed_entry(entry: dict) -> dict:
     return flushed
 
 
+def excludes_queue_evidence(entry: dict) -> bool:
+    """Only a current, explicitly human queue entry is eligible as evidence."""
+    return bool(entry.get("origin")) or entry.get("evidence_excluded") is not False
+
+
+def transcript_input_origin(origin: str, *, excluded: bool) -> str:
+    """A Retry card describes delivery, not who authored the saved input."""
+    if origin == "retry":
+        return "excluded"
+    return origin or ("excluded" if excluded else "")
+
+
+def queued_prompt_parts(entries: list[dict]) -> PromptParts:
+    """Preserve the exact parked send boundaries, including unknown legacy entries."""
+    parts: list[tuple[str, str]] = []
+    for entry in entries:
+        text = str(entry.get("text", "")).strip()
+        if not text:
+            continue
+        stored = verified_prompt_parts(entry.get("prompt_parts"), text)
+        origin = str(entry.get("origin") or ("excluded" if excludes_queue_evidence(entry) else ""))
+        parts.extend(stored or ((origin, text),))
+    return tuple(parts)
+
+
 def shared_origin(entries: list[dict]) -> str:
     """The origin every entry carries, or "" if any entry lacks it or they differ.
 
-    A steered or combined message retains an engine origin or user-requested
+    A combined message retains an engine origin or user-requested
     retry tag only when every entry shares it. Mixed-in ordinary typed words
     must stay a visible bubble.
     """
@@ -141,21 +173,17 @@ def shared_origin(entries: list[dict]) -> str:
 
 
 def public_queue(entries: list[dict], waiting: list[dict] | None = None) -> list[dict]:
-    """The ``queue_state`` shape of queue entries: no internal steer id.
+    """The ``queue_state`` shape of queue entries.
 
-    ``steering`` is true while an entry has been handed to the provider and is
-    waiting for its delivery confirmation. ``waiting`` entries are parked on the
-    chat (Stop, an error, a question pause): they come first and carry
-    ``waiting: true``, so a client never has to infer which chips are held.
-    Parked entries never carry a steer id and may predate the ``delivery`` field.
+    ``waiting`` entries are parked on the chat (Stop, an error, a question
+    pause): they come first and carry ``waiting: true``, so a client never has
+    to infer which chips are held.
     """
     return [
         {
             "id": entry.get("id", ""),
             "text": entry.get("text", ""),
             "images": list(entry.get("images") or []),
-            "delivery": entry.get("delivery") or "queue",
-            "steering": bool(entry.get("steer_id")),
             "waiting": is_waiting,
         }
         for is_waiting, group in ((True, waiting or []), (False, entries))
@@ -381,7 +409,7 @@ def extract_file_touches(tool_name: str, tool_input: object) -> list[dict]:
       the path out of ``file_path``, ``path``, or ``notebook_path``
       (NotebookEdit). For shell tools we parse ``command``.
     - ``str``: the live stream summary produced by
-      ``_summarize_tool_input`` in ``ciao/providers/claude.py``. For the
+      ``summarize_claude_tool_input`` in ``ciao/tool_summary.py``. For the
       dedicated file-touch tools it already collapses the dict into the path
       string itself. For Bash the summary is often a description, so callers
       that have the raw input should prefer
@@ -557,9 +585,11 @@ def event_to_json(event: StreamEvent) -> dict | None:
         # Host bookkeeping only: the drive loop parks the prompt in the
         # chat's waiting queue.
         return None
-    if isinstance(event, SteerDeliveredEvent):
-        # Host bookkeeping only: the drive loop turns it into a ``steered``
-        # event once the queue entries are matched to it.
+    if isinstance(event, ContextCompactedEvent):
+        # Host bookkeeping only: the drive loop clears the stable-context marker.
+        return None
+    if isinstance(event, (ShellFinishedEvent, WakeNoticeEvent)):
+        # Host bookkeeping only: the drive loop wakes the chat with one notice (not journaled).
         return None
     if isinstance(event, AssistantTextDelta):
         payload: dict = {"type": "text_delta", "text": event.text}
@@ -568,6 +598,8 @@ def event_to_json(event: StreamEvent) -> dict | None:
         if event.phase:
             payload["phase"] = event.phase
         return payload
+    if isinstance(event, ChildRoundEvent):
+        return {"type": "child_round", "round_id": event.round_id, "status": event.status}
     if isinstance(event, ToolUseEvent):
         if event.type == "tool_result":
             # A call's completion is its own frame (#1416). OpenCode sends
@@ -580,6 +612,21 @@ def event_to_json(event: StreamEvent) -> dict | None:
                 payload["tool_use_id"] = event.tool_use_id
             if event.is_error:
                 payload["is_error"] = True
+            if event.background:
+                payload["background"] = True
+            if event.subagent_status:
+                payload["subagent_status"] = event.subagent_status
+            # A shell call's facts: each key only when set, so older rows and frames are unchanged.
+            if event.shell_id:
+                payload["shell_id"] = event.shell_id
+            if event.shell_pid is not None:
+                payload["shell_pid"] = event.shell_pid
+            if event.output_path:
+                payload["output_path"] = event.output_path
+            if event.exit_code is not None:
+                payload["exit_code"] = event.exit_code
+            if event.output_tail:
+                payload["output_tail"] = event.output_tail
             if event.tool_input:
                 payload["detail"] = event.tool_input
             if event.parent_tool_use_id:
@@ -588,18 +635,22 @@ def event_to_json(event: StreamEvent) -> dict | None:
                 payload["session_id"] = event.session_id
             return payload
         payload = {"type": "tool_use", "tool_name": event.tool_name}
+        if event.background:
+            payload["background"] = True
         if event.tool_input:
             payload["tool_input"] = event.tool_input
         if event.tool_use_id:
             payload["tool_use_id"] = event.tool_use_id
+        if event.shell:
+            payload["shell"] = True
+            if event.shell_background:
+                payload["shell_background"] = True
         if event.parent_tool_use_id:
             payload["parent_tool_use_id"] = event.parent_tool_use_id
         if event.request_id:
             payload["request_id"] = event.request_id
         if event.session_id:
             payload["session_id"] = event.session_id
-        if event.backgroundable:
-            payload["backgroundable"] = True
         touches: list[dict] = []
         if event.file_touches:
             touches = [
@@ -619,7 +670,10 @@ def event_to_json(event: StreamEvent) -> dict | None:
             payload["parent_tool_use_id"] = event.parent_tool_use_id
         return payload
     if isinstance(event, SystemStatusEvent):
-        return {"type": "status", "message": event.status or ""}
+        payload = {"type": "status", "message": event.status or ""}
+        if event.denied_tool:
+            payload["denied_tool"] = event.denied_tool
+        return payload
     if isinstance(event, ModelChangedEvent):
         return {"type": "model_changed", "model": event.model}
     if isinstance(event, TokenUsageEvent):
@@ -654,6 +708,10 @@ def event_to_json(event: StreamEvent) -> dict | None:
             "message": event.message,
             "request_id": event.request_id,
         }
+        if event.shell_command:
+            payload["shell_command"] = True
+            if event.shell_cwd:
+                payload["shell_cwd"] = event.shell_cwd
         if event.session_id:
             payload["session_id"] = event.session_id
         return payload
@@ -669,6 +727,55 @@ def event_to_json(event: StreamEvent) -> dict | None:
     return None
 
 
+TurnReference = tuple[int, str]
+
+
+class BackgroundFollowupScope(NamedTuple):
+    chat_identity: int
+    project_identity: int
+    workspace: str
+    workspace_lifetime: str | None
+    provider: str
+    session_id: str
+    mode: str
+    model: str
+    thinking_level: str
+    memory_draft: tuple[str, str] | None
+    stop_count: int
+
+
+class ExecutionIdentity(NamedTuple):
+    sequence: int
+    turn: TurnReference | None
+
+
+class _ExecutionFrame(dict):
+    """Private provenance carried through buffering without changing the wire payload."""
+
+    __slots__ = ("execution",)
+
+    def __init__(self, payload: dict, execution: ExecutionIdentity) -> None:
+        super().__init__(payload)
+        self.execution = execution
+
+
+def frame_execution(payload: dict) -> ExecutionIdentity | None:
+    return payload.execution if isinstance(payload, _ExecutionFrame) else None
+
+
+FIRST_EXECUTION = 1
+
+
+class CareDispatchToken(NamedTuple):
+    """Engine-owned provenance captured before the canonical Care admission."""
+
+    workspace: str
+    workspace_lifetime: str
+    owner: object
+    turn_index: int
+    stops: int
+
+
 class ChatStream:
     """A single in-flight chat response, buffered for replay."""
 
@@ -680,27 +787,32 @@ class ChatStream:
         "_pending",
         "_draining",
         "_pending_id_seq",
-        # Turn indexes of steers delivered into this turn; the drive loop
-        # stamps them with the turn's completion time at the ResultEvent.
-        "steered_turn_indexes",
-        # Delivery ids confirmed before ``steer_queue`` recorded them on the
-        # entries (the echo can beat ``steer_turn``'s return).
-        "early_steer_deliveries",
-        # True only while ``steer_turn`` is being awaited: a delivery id that
-        # arrives then may belong to the dispatch in flight.
-        "steer_inflight",
-        # The user-turn index of the turn now running, so a steer delivered
-        # into it can inherit its unattended flag.
+        # The user-turn index of the turn now running.
         "running_turn_index",
+        # Serializes the human Stop/stream-finish transition with a managed
+        # proposal's final queue replacement. Held only across os.replace.
+        "publish_lock",
+        "publish_generation",
+        "publish_turn_index",
+        "publish_active",
         # Returns the chat's waiting (parked) entries, which stay visible in
         # this stream's ``queue_state`` but are never flushed by it.
         "waiting",
         "user_stopped",
-        "moved_to_background",
-        "move_epoch",
-        "move_in_flight",
-        "move_succeeded",
         "background",
+        "foreground_origin",
+        "archive_prompt_parts",
+        "include_memory_draft",
+        "followup_scope",
+        "followup_entry",
+        "followup_position",
+        "exclude_queue_starter",
+        "care_dispatch_token",
+        "loop_dispatch",
+        "admitted_turn",
+        "execution",
+        "completed_execution",
+        "_managed_mcp",
         # The asyncio.Task currently iterating this stream's turn events.
         # Set by the drive loop before awaiting the turn; cleared when the
         # turn ends. `stop_chat` cancels it after the provider-level stop
@@ -719,13 +831,16 @@ class ChatStream:
         # {"event": asyncio.Event(), "answer": None}. Populated by the
         # image-capability pre-flight, resolved via `resolve_capability`.
         "pending_capability",
-        "code_mode_continue",
         "reload_continue",
         "network_retry_turn",
         "network_retry_armed",
+        "retry_generation",
     )
 
     def __init__(self, prompt_text: str = "", *, background: bool = False) -> None:
+        self._managed_mcp: ManagedMcpAttachment | None = None
+        self.loop_dispatch: tuple[str, str] | None = None
+        self.retry_generation: int = 0
         self._events: list[dict] = []
         self._subs: set[asyncio.Queue[dict | None]] = set()
         self._done: bool = False
@@ -741,37 +856,38 @@ class ChatStream:
         # the drive loop awaits work such as a provider reload.
         self._draining: list[dict] = []
         self._pending_id_seq = 0
-        self.steered_turn_indexes: list[int] = []
-        self.early_steer_deliveries: set[str] = set()
-        self.steer_inflight: bool = False
         self.running_turn_index: int | None = None
+        self.publish_lock = threading.Lock()
+        self.publish_generation = 0
+        self.publish_turn_index: int | None = None
+        self.publish_active = False
         self.waiting: Callable[[], list[dict]] | None = None
         # Set by `stop_chat()` when the user hits the Stop button. Stop holds
         # the whole queue: the drive loop parks every queued message on the
         # chat (chips stay) instead of flushing it, so nothing is sent after
         # the user said stop. A queued message goes out only when the user
-        # sends it (Steer / Send now) or sends a new message.
+        # sends it (Send now) or sends a new message.
         self.user_stopped: bool = False
-        # Marked at request time by move_chat_to_background, so this turn's
-        # reply is interim and its announce waits for the wake. Marking before
-        # the provider is awaited means the turn-end read can never be too
-        # early, and a slow response can never land on a later turn (#1413).
-        self.moved_to_background: bool = False
-        # Bumped when a queued follow-up turn begins. A move request that
-        # resolves afterwards must not touch the turn that replaced its own
-        # (#1413 review round 2).
-        self.move_epoch: int = 0
-        # Move requests of the current epoch still awaiting an answer, and
-        # whether one of them moved something. Together they let an
-        # unsuccessful request undo its own mark without erasing a successful
-        # one (#1413 review round 3).
-        self.move_in_flight: int = 0
-        self.move_succeeded: bool = False
         # True for streams carrying between-turns background-subagent events
         # (no user prompt drove them). A background stream must never absorb
         # queued user messages — a user send while one is active
         # starts a real turn instead (the drain is cancelled first).
         self.background: bool = background
+        # The foreground driver carries this through persistence and parked
+        # prompts, including mixed-origin sends whose public echo is untagged.
+        self.foreground_origin = ""
+        self.archive_prompt_parts: PromptParts = ()
+        self.include_memory_draft = False
+        self.followup_scope: BackgroundFollowupScope | None = None
+        self.followup_entry: dict | None = None
+        self.followup_position: int | None = None
+        self.exclude_queue_starter = False
+        # Set only on new admission. A reused broker stream cannot take credit
+        # for another Workspace Care dispatch.
+        self.care_dispatch_token: object | None = None
+        self.admitted_turn: TurnReference | None = None
+        self.execution: ExecutionIdentity | None = None
+        self.completed_execution: ExecutionIdentity | None = None
         self.turn_task: asyncio.Task | None = None
         self.force_closing: bool = False
         # Cleared by the drive loop the moment it decides this stream is over.
@@ -783,9 +899,6 @@ class ChatStream:
         # with no reader.
         self.accepting_queue: bool = True
         self.pending_capability: dict[str, dict] | None = None
-        # Set by `arm_code_mode_continuation` when the agent switched this chat
-        # into code mode mid-turn; the drive loop consumes it once at turn end.
-        self.code_mode_continue: bool = False
         self.reload_continue: bool = False
         # True when this turn began with a network retry pending on the chat: the
         # retried turn itself, or a user turn that just cleared it. Its end settles
@@ -800,9 +913,10 @@ class ChatStream:
         text: str,
         images: list[str] | None = None,
         entry_id: str | None = None,
-        delivery: str = "queue",
         origin: str = "",
         send_id: str = "",
+        *,
+        evidence_excluded: bool = False,
     ) -> str:
         """Queue a user message to flush after this stream finishes.
 
@@ -810,9 +924,6 @@ class ChatStream:
         use it so the frontend and backend can reference the same item for
         reorder/edit/remove. Otherwise generate one.
 
-        ``delivery`` is ``"queue"`` (a follow-up turn) or ``"steer"`` (handed
-        to the running turn by ``ProjectChatManager.steer_queue``).
-        ``steer_id`` stays empty until that dispatch.
         ``send_id`` is the client send id, so a repeated frame for the same
         logical send is recognised instead of queued twice.
         """
@@ -822,11 +933,10 @@ class ChatStream:
             "id": resolved_id,
             "text": text,
             "images": list(images or []),
-            "delivery": delivery,
-            "steer_id": "",
         }
         if origin:
             entry["origin"] = origin
+        entry["evidence_excluded"] = evidence_excluded
         if send_id:
             entry["send_id"] = send_id
         self._pending.append(entry)
@@ -874,129 +984,24 @@ class ChatStream:
         return reorder_pending_list(self._pending, entry_id, before_id)
 
     def edit_pending(self, entry_id: str, text: str, images: list[str] | None = None) -> bool:
-        """Update text and images of the queued entry with ``entry_id``.
-
-        Refused for an entry already handed to the provider as a steer.
-        """
-        if self._is_steering(entry_id):
-            return False
+        """Update text and images of the queued entry with ``entry_id``."""
         return edit_pending_list(self._pending, entry_id, text, images)
 
     def remove_pending(self, entry_id: str) -> bool:
-        """Remove the queued entry with ``entry_id`` (not one in flight)."""
-        if self._is_steering(entry_id):
-            return False
+        """Remove the queued entry with ``entry_id``."""
         return remove_pending_list(self._pending, entry_id)
 
     def take_pending(self, entry_id: str) -> dict | None:
-        """Take an entry only if it has not been handed to a provider."""
-        if self._is_steering(entry_id):
-            return None
+        """Remove and return a queued entry by id."""
         return take_pending_list(self._pending, entry_id)
 
-    def _is_steering(self, entry_id: str) -> bool:
-        return any(p.get("id") == entry_id and p.get("steer_id") for p in self._pending)
-
-    def adopt_waiting(self, entries: list[dict], delivery: str) -> None:
+    def adopt_waiting(self, entries: list[dict]) -> None:
         """Take waiting (parked) entries into this live queue, ahead of its own.
 
         They were queued earlier, so list order puts them first.
         """
-        adopted: list[dict] = []
-        for entry in entries:
-            d: dict = {
-                "id": entry.get("id", ""),
-                "text": entry.get("text", ""),
-                "images": list(entry.get("images") or []),
-                "delivery": delivery,
-                "steer_id": "",
-            }
-            if entry.get("origin"):
-                d["origin"] = entry["origin"]
-            if entry.get("send_id"):
-                d["send_id"] = str(entry["send_id"])
-            if entry.get("send_ids"):
-                d["send_ids"] = list(entry["send_ids"])
-            adopted.append(d)
+        adopted = [_flushed_entry(entry) for entry in entries]
         self._pending = [*adopted, *self._pending]
-
-    def set_delivery(self, entry_ids: list[str], delivery: str) -> bool:
-        """Switch entries between ``"queue"`` and ``"steer"``.
-
-        An entry already handed to the provider is locked: it is skipped (and
-        never moved back to ``"queue"``). Returns True if any named entry
-        exists and is not locked.
-        """
-        wanted = set(entry_ids)
-        changed = False
-        for entry in self._pending:
-            if entry.get("id") in wanted and not entry.get("steer_id"):
-                entry["delivery"] = delivery
-                changed = True
-        return changed
-
-    def steer_candidates(self) -> list[dict]:
-        """Steer-mode entries not yet handed to the provider, in list order.
-
-        An entry with neither text nor images has nothing to send.
-        """
-        return [
-            dict(entry)
-            for entry in self._pending
-            if entry.get("delivery") == "steer"
-            and not entry.get("steer_id")
-            and (str(entry.get("text", "")).strip() or entry.get("images"))
-        ]
-
-    def revert_blank_steers(self) -> list[str]:
-        """Revert steer-mode entries with nothing to send; return their ids."""
-        reverted: list[str] = []
-        for entry in self._pending:
-            if (
-                entry.get("delivery") == "steer"
-                and not entry.get("steer_id")
-                and not str(entry.get("text", "")).strip()
-                and not entry.get("images")
-            ):
-                entry["delivery"] = "queue"
-                reverted.append(str(entry.get("id", "")))
-        return reverted
-
-    def mark_steering(self, entry_ids: list[str], steer_id: str) -> None:
-        """Record that ``entry_ids`` were handed to the provider as ``steer_id``."""
-        wanted = set(entry_ids)
-        for entry in self._pending:
-            if entry.get("id") in wanted:
-                entry["steer_id"] = steer_id
-
-    def confirm_steering(self, steer_id: str) -> bool:
-        """Swap the dispatch placeholder for the provider's delivery id.
-
-        False when no entry is still waiting on it (a Stop or turn end already
-        reverted them), so the caller does not resurrect them.
-        """
-        confirmed = False
-        for entry in self._pending:
-            if entry.get("steer_id") == STEER_DISPATCHING:
-                entry["steer_id"] = steer_id
-                confirmed = True
-        return confirmed
-
-    def take_steered(self, steer_id: str) -> list[dict]:
-        """Remove and return the entries dispatched as ``steer_id``."""
-        taken = [p for p in self._pending if p.get("steer_id") == steer_id]
-        self._pending = [p for p in self._pending if p.get("steer_id") != steer_id]
-        return taken
-
-    def revert_steers(self) -> list[str]:
-        """Put every steer-mode entry back in queue mode; return their ids."""
-        reverted: list[str] = []
-        for entry in self._pending:
-            if entry.get("delivery") == "steer":
-                entry["delivery"] = "queue"
-                entry["steer_id"] = ""
-                reverted.append(str(entry.get("id", "")))
-        return reverted
 
     @property
     def pending(self) -> list[dict]:
@@ -1037,8 +1042,16 @@ class ChatStream:
         """Return a shallow copy of currently buffered events."""
         return list(self._events)
 
-    def publish(self, payload: dict) -> None:
+    def start_execution(self, turn: TurnReference | None = None) -> ExecutionIdentity:
+        """Identify one foreground or background execution on this stream."""
+        sequence = self.execution.sequence + 1 if self.execution is not None else FIRST_EXECUTION
+        self.execution = ExecutionIdentity(sequence, turn)
+        return self.execution
+
+    def publish(self, payload: dict, *, execution: ExecutionIdentity | None = None) -> None:
         """Record an event and fan-out to subscribers."""
+        if execution is not None:
+            payload = _ExecutionFrame(payload, execution)
         self._events.append(payload)
         for queue in list(self._subs):
             try:
@@ -1184,16 +1197,82 @@ class ChatStream:
         entry["event"].set()
         return True
 
+    @property
+    def managed_mcp(self) -> ManagedMcpAttachment | None:
+        return self._managed_mcp
+
+    @managed_mcp.setter
+    def managed_mcp(self, attachment: ManagedMcpAttachment | None) -> None:
+        if self._managed_mcp is not attachment:
+            self.invalidate_note_effects()
+        self._managed_mcp = attachment
+
+    def invalidate_note_effects(self) -> None:
+        attachment = self._managed_mcp
+        if attachment is not None and attachment.registry is not None:
+            attachment.registry.invalidate_note(attachment.bearer)
+
     def finish(self) -> None:
         """Mark the stream complete and notify subscribers."""
-        if self._done:
-            return
-        self._done = True
+        with self.publish_lock:
+            if self._done:
+                return
+            self.invalidate_note_effects()
+            self._done = True
+            self.publish_generation += 1
+            self.publish_active = False
+            self.publish_turn_index = None
+            self.running_turn_index = None
         for queue in list(self._subs):
             try:
                 queue.put_nowait(None)  # sentinel
             except asyncio.QueueFull:
                 pass
+
+    def begin_publish_turn(self, turn_index: int | None) -> int:
+        """Publish a new active-turn generation while holding the Stop fence."""
+        with self.publish_lock:
+            self.publish_generation += 1
+            self.publish_turn_index = turn_index
+            self.publish_active = turn_index is not None
+            self.running_turn_index = turn_index
+            return self.publish_generation
+
+    def end_publish_turn(self, generation: int) -> None:
+        """Invalidate only the turn generation that is actually ending."""
+        with self.publish_lock:
+            if generation != self.publish_generation:
+                return
+            self.publish_generation += 1
+            self.publish_active = False
+            self.publish_turn_index = None
+            self.running_turn_index = None
+
+    def create_turn_task(
+        self,
+        coroutine_factory: Callable[[], Coroutine[Any, Any, Any]],
+        *,
+        generation: int,
+        name: str,
+    ) -> asyncio.Task[Any]:
+        """Run a turn with lifecycle invalidation before its Task is complete."""
+
+        async def run() -> Any:
+            try:
+                return await coroutine_factory()
+            finally:
+                self.end_publish_turn(generation)
+
+        return asyncio.create_task(run(), name=name)
+
+    def stop_publish_turn(self) -> None:
+        """Fence active share publication before a stop cancels the turn."""
+        with self.publish_lock:
+            self.user_stopped = True
+            self.publish_generation += 1
+            self.publish_active = False
+            self.publish_turn_index = None
+            self.running_turn_index = None
 
     async def subscribe(self) -> AsyncIterator[dict]:
         """Iterate buffered + future events until the stream finishes."""
@@ -1223,11 +1302,65 @@ class ChatStream:
             self._subs.discard(queue)
 
 
+_MAX_RETAINED_DISPATCH_STREAMS = 8
+
+
+class DispatchStreamWatch:
+    """Retain ordered admissions until the owning dispatch reads them."""
+
+    def __init__(self) -> None:
+        self._pending: deque[ChatStream] = deque()
+        self._last: ChatStream | None = None
+        self.ambiguous = False
+
+    def add(self, stream: ChatStream) -> None:
+        if self.ambiguous:
+            return
+        if (
+            len(self._pending) >= _MAX_RETAINED_DISPATCH_STREAMS
+            or (self._last is not None and not self._last.done)
+        ):
+            self.ambiguous = True
+            self.clear()
+        else:
+            self._last = stream
+            self._pending.append(stream)
+
+    def discard_initial(self, stream: ChatStream) -> None:
+        if self._pending and self._pending[0] is stream:
+            self._pending.popleft()
+
+    def take(self) -> ChatStream | None:
+        return self._pending.popleft() if self._pending else None
+
+    def clear(self) -> None:
+        self._pending.clear()
+        self._last = None
+
+    @property
+    def settled(self) -> bool:
+        return not self.ambiguous and not self._pending
+
+
 class ChatStreamBroker:
     """Tracks one ChatStream per chat_id."""
 
     def __init__(self) -> None:
         self._streams: dict[str, ChatStream] = {}
+        self._dispatch_watches: dict[str, DispatchStreamWatch] = {}
+
+    def watch_dispatch(self, chat_id: str) -> DispatchStreamWatch | None:
+        """Watch future registrations, with at most one owner per chat."""
+        if chat_id in self._dispatch_watches:
+            return None
+        watch = DispatchStreamWatch()
+        self._dispatch_watches[chat_id] = watch
+        return watch
+
+    def release_dispatch_watch(self, chat_id: str, watch: DispatchStreamWatch) -> None:
+        if self._dispatch_watches.get(chat_id) is watch:
+            del self._dispatch_watches[chat_id]
+            watch.clear()
 
     def get(self, chat_id: str) -> ChatStream | None:
         """Return the active (not-yet-done) stream for this chat, if any."""
@@ -1253,6 +1386,12 @@ class ChatStreamBroker:
         call, so cleanup normally lands a tick later — a race window, not a
         guarantee.
         """
+        previous = self._streams.get(chat_id)
+        if previous is not None and previous is not stream:
+            previous.invalidate_note_effects()
+        watch = self._dispatch_watches.get(chat_id)
+        if watch is not None and self._streams.get(chat_id) is not stream:
+            watch.add(stream)
         self._streams[chat_id] = stream
 
     def clear(self, chat_id: str, stream: ChatStream | None = None) -> None:
@@ -1265,6 +1404,7 @@ class ChatStreamBroker:
             return
         if stream is not None and current is not stream:
             return
+        current.invalidate_note_effects()
         self._streams.pop(chat_id, None)
 
 

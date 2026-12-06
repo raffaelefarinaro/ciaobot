@@ -20,7 +20,16 @@ export async function isolate(page: Page, id: string): Promise<void> {
 export const BOOTED = 'text=alpha first conversation'
 
 /** The chat composer; the readiness signal for a `/chat/...` route. */
-export const COMPOSER = 'textarea.chat-input'
+export const COMPOSER = '.chat-panel textarea.chat-input'
+
+/** Select a copy through the browser composer's visible Attach files action. */
+export async function attachComposerFile(page: Page, file: { name: string; mimeType: string; buffer: Buffer }): Promise<void> {
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Attach files', exact: true }).click(),
+  ])
+  await chooser.setFiles(file)
+}
 
 export interface BootOptions {
   /** Awaited before navigation, so a test can set up state for this load. */
@@ -56,6 +65,17 @@ export async function boot(
   await expect(page.locator(ready).first())
     .toBeVisible(options.readyTimeout === undefined ? undefined : { timeout: options.readyTimeout })
 }
+
+/** The touch-target minimum from DESIGN.md, in CSS px. */
+export const TOUCH_MIN = 44
+
+/**
+ * What a measured box must reach to count as a `TOUCH_MIN` target. A box is
+ * laid out in fractional pixels (a zoomed or scaled layout reports 43.999999
+ * for a 44px rule), so an exact >= 44 on a measured size fails by rounding. Half
+ * a pixel is far below any real shortfall: a control built 43px tall still fails.
+ */
+export const TOUCH_FLOOR = TOUCH_MIN - 0.5
 
 /** The current workspace scope control at the top of the sidebar. */
 export function activeWorkspaceButton(page: Page) {
@@ -193,6 +213,19 @@ export const HEADER_BELL = '.header-trail .notif-bell'
 export const INBOX_DIALOG = '[role="dialog"][aria-label="Notifications"]'
 /** One inbox row. */
 export const ROWS = '.notif-row'
+
+/**
+ * Open Chat details the way the viewport offers it: from the ⋯ menu below
+ * 768px, where the header trigger is hidden, and from the header button above.
+ */
+export async function openChatDetails(page: Page): Promise<void> {
+  if (page.viewportSize()!.width < 768) {
+    await page.getByRole('button', { name: /^More chat actions/ }).click()
+    await page.getByRole('menuitem', { name: 'Chat details' }).click()
+    return
+  }
+  await page.getByRole('button', { name: 'Show chat details' }).click()
+}
 
 /**
  * Open the inbox from the bell the viewport shows, and wait for its dialog.

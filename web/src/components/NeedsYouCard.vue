@@ -1,27 +1,22 @@
 <script setup lang="ts">
 /**
  * A needs-you card: something this chat is blocked on until the user acts
- * (for now, signing in to an MCP server that needs OAuth).
+ * (a device-code sign-in, a command to run, a setting to change).
  *
  * The engine owns the action and sends it; the card holds a copy and is keyed
  * by the action id in ChatPanel, so a replaced action is a new card. The card
  * owns the generic controls, Not now and Continue the chat / Done, and the
  * copy. The kind's body owns the primary control and its steps.
  */
-import { computed, nextTick, onBeforeUnmount, ref, useId, watch, type Component } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import ActivityGlyph from './ActivityGlyph.vue'
 import AppIcon from './AppIcon.vue'
-import type { AppIconName } from './AppIcon.vue'
-import McpAuthBody from './needs-you/McpAuthBody.vue'
-import PermissionModeBody from './needs-you/PermissionModeBody.vue'
+import { NEEDS_YOU_BODIES, NEEDS_YOU_ICONS } from './needs-you/registry'
 import { actionCopy } from '../lib/chatActions'
-import { shouldRestoreFocus } from '../lib/moveToBackground'
+import { shouldRestoreFocus } from '../lib/focusRestore'
 import { useProjectStore } from '../stores/projects'
 import type { ChatAction, ChatActionKind } from '../lib/types'
 
-/** One body per kind; each later child registers its own here. */
-const BODIES: Partial<Record<ChatActionKind, Component>> = { mcp_auth: McpAuthBody, permission_mode: PermissionModeBody }
-const ICONS: Partial<Record<ChatActionKind, AppIconName>> = { mcp_auth: 'shield', permission_mode: 'shield' }
 /** Kinds whose card has no Not now: the body owns the way out. */
 const HIDE_DISMISS: Partial<Record<ChatActionKind, true>> = {}
 
@@ -36,6 +31,7 @@ const dismissEl = ref<HTMLButtonElement | null>(null)
 
 /** A request is out: Not now or Continue is disabled until it answers. */
 const pending = ref(false)
+const bodyPending = ref(false)
 /** A retryable failure, in the user's words. */
 const errorMessage = ref('')
 /** The action changed under the request, so a newer state is on screen. */
@@ -44,7 +40,7 @@ const notice = ref('')
 let disposed = false
 
 const copy = computed(() => actionCopy(props.action))
-const body = computed(() => BODIES[props.action.kind] ?? null)
+const body = computed(() => NEEDS_YOU_BODIES[props.action.kind] ?? null)
 const busy = computed(() => props.action.state === 'working' || props.action.state === 'waiting')
 /** Empty on mount, so the first render is not announced; then the new title and reason. */
 const liveText = ref('')
@@ -93,7 +89,9 @@ async function continueChat(): Promise<void> {
   try {
     const result = await store.continueChatAction(props.chatId, props.action.id)
     if (disposed) return
-    if (result === 'conflict') notice.value = 'This card changed. The newer state is shown.'
+    if (result === 'conflict') notice.value = ['provider_settings', 'mail_draft_handoff'].includes(props.action.kind)
+      ? 'The chat may be busy or this request changed. Check the current card before trying again.'
+      : 'This card changed. The newer state is shown.'
   } catch {
     if (disposed) return
     errorMessage.value = 'The chat could not be continued. Try again.'
@@ -127,7 +125,7 @@ onBeforeUnmount(() => {
         <ActivityGlyph v-else-if="action.state === 'failed'" kind="alert" />
         <AppIcon
           v-else
-          :name="action.state === 'done' ? 'check' : (ICONS[action.kind] ?? 'activity')"
+          :name="action.state === 'done' ? 'check' : (NEEDS_YOU_ICONS[action.kind] ?? 'activity')"
           :size="16"
         />
       </span>
@@ -141,18 +139,21 @@ onBeforeUnmount(() => {
       <component
         :is="body"
         v-if="body"
+        :key="`${action.id}:${action.revision ?? ''}`"
         :chat-id="chatId"
         :action="action"
+        :disabled="pending"
+        @pending="(value: boolean) => (bodyPending = value)"
         @error="(m: string) => (errorMessage = m)"
         @notice="(m: string) => (notice = m)"
       />
 
       <div class="needs-you-card-actions">
         <button
-          v-if="action.state === 'done'"
+          v-if="(action.state === 'done' && action.kind !== 'request_input') || (['provider_settings', 'mail_draft_handoff'].includes(action.kind) && action.state === 'open')"
           type="button"
           class="needs-you-btn needs-you-btn--primary"
-          :disabled="pending"
+          :disabled="pending || bodyPending"
           @click="continueChat"
         >{{ copy.primaryLabel }}</button>
         <button
@@ -160,9 +161,9 @@ onBeforeUnmount(() => {
           ref="dismissEl"
           type="button"
           class="needs-you-btn needs-you-btn--quiet"
-          :disabled="pending"
+          :disabled="pending || bodyPending"
           @click="dismiss"
-        >{{ action.state === 'done' ? 'Done' : 'Not now' }}</button>
+        >{{ action.kind === 'request_input' || action.kind === 'provider_settings' ? 'Dismiss' : action.state === 'done' ? 'Done' : 'Not now' }}</button>
         <span class="needs-you-card-meta">{{ copy.meta }}</span>
       </div>
     </div>

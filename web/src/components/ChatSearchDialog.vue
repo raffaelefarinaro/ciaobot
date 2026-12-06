@@ -1,0 +1,237 @@
+<template>
+  <DialogRoot :open="open" @update:open="value => !value && close()">
+    <DialogPortal>
+      <DialogOverlay class="chat-search-backdrop" />
+      <DialogContent class="chat-search" @open-auto-focus="focusSearch" @close-auto-focus="preventDialogRestore">
+        <div class="chat-search-header">
+          <DialogTitle class="chat-search-title">Search chats</DialogTitle>
+          <button type="button" class="btn-icon chat-search-close" aria-label="Close" @click="close"><AppIcon name="close" :size="18" /></button>
+        </div>
+        <DialogDescription class="chat-search-help">Search saved conversations in {{ workspace }}.</DialogDescription>
+        <label class="sr-only" for="chat-search-input">Title or conversation text</label>
+        <div class="chat-search-field">
+          <svg class="chat-search-glyph" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></svg>
+          <input
+            id="chat-search-input" ref="input" v-model="query" type="search" autocomplete="off" class="chat-search-input"
+            placeholder="Title or conversation text" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" :disabled="askBusy"
+            :aria-expanded="items.length > 0" :aria-controls="items.length ? 'chat-search-results' : undefined"
+            :aria-activedescendant="activeIndex >= 0 ? optionId(activeIndex) : undefined"
+            @keydown.down="onArrow($event, 1)" @keydown.up="onArrow($event, -1)" @keydown.enter="onEnter"
+          />
+          <button v-if="query" type="button" class="btn-icon chat-search-clear" aria-label="Clear search" :disabled="askBusy" @click="clearSearch"><AppIcon name="close" /></button>
+        </div>
+        <div class="chat-search-body">
+        <p v-if="status" class="chat-search-status" role="status" aria-live="polite">{{ status }}</p>
+        <p v-if="askError" class="chat-search-status" role="alert">{{ askError }}</p>
+        <button v-if="retryAction" type="button" class="chat-search-more chat-search-retry" @click="retry">Try again</button>
+        <ul v-if="items.length" id="chat-search-results" class="chat-search-results" role="listbox" aria-label="Matching chats">
+          <li
+            v-for="(item, index) in items" :id="optionId(index)" :key="item.chat_id" role="option" class="chat-search-result"
+            :class="{ 'chat-search-result--active': index === activeIndex }" :aria-selected="index === activeIndex"
+            @click="select(item.chat_id)" @mousemove="activeIndex = index"
+          >
+            <span class="chat-search-result-title"><template v-for="(part, i) in highlight(item.title)" :key="i"><mark v-if="part.match" class="chat-search-mark">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
+            <span v-if="item.project_title || item.archived" class="chat-search-meta">
+              <span v-if="item.project_title" class="chat-search-project">{{ item.project_title }}</span>
+              <span v-if="item.archived" class="chat-search-chip">Archived</span>
+            </span>
+            <span v-if="item.snippet" class="chat-search-snippet"><template v-for="(part, i) in highlight(plainText(item.snippet))" :key="i"><mark v-if="part.match" class="chat-search-mark">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
+          </li>
+        </ul>
+        <button v-if="shownQuery && !items.length && !loading && !retryAction" class="chat-search-more chat-search-ask" type="button" :disabled="askBusy" @click="ask">{{ askBusy ? 'Opening draft…' : 'Ask Ciaobot to look' }}</button>
+        <p v-if="skippedLarge" class="chat-search-help">Some large transcripts were skipped. A title match may still appear.</p>
+        </div>
+      </DialogContent>
+    </DialogPortal>
+  </DialogRoot>
+</template>
+
+<script setup lang="ts">
+import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { api } from '../lib/api'
+import { highlightSegments, plainText } from '../lib/searchText'
+import AppIcon from './AppIcon.vue'
+
+type SearchItem = { chat_id: string; title: string; project_title: string; archived: boolean; snippet: string }
+type SearchPage = { items: SearchItem[]; next_cursor: string | null; skipped_large_transcripts: boolean }
+const props = defineProps<{ open: boolean; workspace: string; askBusy?: boolean; askError?: string }>()
+const emit = defineEmits<{ close: []; select: [chatId: string]; ask: [query: string, workspace: string] }>()
+const input = ref<HTMLInputElement | null>(null)
+const query = ref('')
+const items = ref<SearchItem[]>([])
+const skippedLarge = ref(false)
+const loading = ref(false)
+const status = ref('')
+const activeIndex = ref(-1)
+const shownQuery = ref('')
+let generation = 0
+let timer: ReturnType<typeof setTimeout> | undefined
+const retryAction = ref<{ cursor: string | null } | null>(null)
+let invokingElement: HTMLElement | null = null
+
+function reset() {
+  generation += 1
+  clearTimeout(timer)
+  items.value = []
+  skippedLarge.value = false
+  loading.value = false
+  retryAction.value = null
+  status.value = ''
+  query.value = ''
+  activeIndex.value = -1
+  shownQuery.value = ''
+}
+function optionId(index: number) { return `chat-search-option-${index}` }
+function highlight(text: string) { return highlightSegments(text, shownQuery.value) }
+function composing(event: KeyboardEvent) { return event.isComposing || event.keyCode === 229 }
+function onArrow(event: KeyboardEvent, step: 1 | -1) {
+  if (composing(event)) return
+  event.preventDefault()
+  moveActive(step)
+}
+function onEnter(event: KeyboardEvent) {
+  if (composing(event)) return
+  event.preventDefault()
+  submit()
+}
+function moveActive(step: 1 | -1) {
+  if (!items.value.length) return
+  activeIndex.value = Math.max(-1, Math.min(items.value.length - 1, activeIndex.value + step))
+  if (activeIndex.value >= 0) void nextTick(() => document.getElementById(optionId(activeIndex.value))?.scrollIntoView({ block: 'nearest' }))
+}
+function focusSearch(event: Event) {
+  event.preventDefault()
+  requestAnimationFrame(() => input.value?.focus())
+}
+function preventDialogRestore(event: Event) { event.preventDefault() }
+function close() { reset(); emit('close') }
+function clearSearch() {
+  query.value = ''
+  input.value?.focus()
+}
+function ask() {
+  emit('ask', shownQuery.value, props.workspace)
+}
+async function run(cursor: string | null = null) {
+  const q = query.value.trim()
+  if (q.length < 2 || loading.value) return
+  const workspace = props.workspace
+  const token = ++generation
+  if (!cursor) {
+    items.value = []
+    shownQuery.value = ''
+    activeIndex.value = -1
+    skippedLarge.value = false
+  }
+  retryAction.value = null
+  loading.value = true
+  status.value = 'Searching…'
+  const seenCursors = new Set<string>()
+  try {
+    do {
+      if (cursor) seenCursors.add(cursor)
+      const result: SearchPage = await api.post('/api/chats/search', { workspace, q, ...(cursor ? { cursor } : {}) })
+      if (token !== generation || !props.open) return
+      if (result.next_cursor && seenCursors.has(result.next_cursor)) throw new Error('Search cursor repeated')
+      items.value.push(...result.items)
+      shownQuery.value = q
+      skippedLarge.value ||= result.skipped_large_transcripts
+      cursor = result.next_cursor
+    } while (cursor)
+    if (items.value.length) {
+      status.value = items.value.length === 1 ? '1 result' : `${items.value.length} results`
+    } else {
+      status.value = skippedLarge.value
+        ? 'No literal matches in the chats searched. Ask Ciaobot to look for related conversations using your workspace’s model.'
+        : 'No literal matches. Ask Ciaobot to look for related conversations using your workspace’s model.'
+    }
+  } catch {
+    if (token === generation) {
+      retryAction.value = { cursor }
+      status.value = cursor ? 'Search could not finish. Try again.' : 'Search failed. Try again.'
+    }
+  } finally {
+    if (token === generation) loading.value = false
+  }
+}
+function submit() {
+  const chosen = items.value[activeIndex.value]
+  if (chosen) { select(chosen.chat_id); return }
+  clearTimeout(timer)
+  if (retryAction.value) retry()
+  else void run()
+}
+function retry() {
+  if (retryAction.value) void run(retryAction.value.cursor)
+}
+function select(chatId: string) { reset(); emit('select', chatId) }
+watch(() => [props.open, props.workspace, query.value] as const, ([open], previous) => {
+  generation += 1
+  clearTimeout(timer)
+  if (!open) return
+  if (previous && (previous[1] !== props.workspace || previous[2] !== query.value)) {
+    items.value = []
+    shownQuery.value = ''
+    skippedLarge.value = false
+    loading.value = false
+    retryAction.value = null
+    status.value = ''
+    activeIndex.value = -1
+  }
+  if (query.value.trim().length >= 2) timer = setTimeout(() => void run(), 250)
+  else { items.value = []; status.value = ''; activeIndex.value = -1 }
+})
+onBeforeUnmount(() => {
+  generation += 1
+  clearTimeout(timer)
+})
+watch(() => props.open, (open) => {
+  if (open) {
+    const active = document.activeElement
+    invokingElement = active instanceof HTMLElement && active !== document.body ? active : null
+    return
+  }
+  const target = invokingElement
+  const focusedAtClose = document.activeElement
+  const focusWasInDialog = focusedAtClose instanceof Element && !!focusedAtClose.closest('.chat-search')
+  invokingElement = null
+  reset()
+  if (target) void nextTick(() => {
+    const focused = document.activeElement
+    if (target.isConnected && (focused === document.body || (focusWasInDialog && focused === focusedAtClose))) target.focus()
+  })
+}, { flush: 'sync', immediate: true })
+</script>
+
+<style scoped>
+.chat-search-backdrop { position: fixed; inset: 0; z-index: 1000; background: rgb(0 0 0 / 55%); }
+.chat-search { display: flex; flex-direction: column; position: fixed; z-index: 1001; inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: min(560px, calc(100vw - 32px)); max-height: min(80vh, 720px); overflow: hidden; padding: var(--space-5); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); color: var(--fg); }
+.chat-search-title { margin: 0; font-size: 1.1rem; }
+.chat-search-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.chat-search-close, .chat-search-clear { flex: none; color: var(--fg3); }
+.chat-search-close:hover, .chat-search-clear:hover { color: var(--fg); }
+.chat-search-help { margin: var(--space-1) 0 0; color: var(--fg2); font-size: var(--text-base); }
+.chat-search-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.chat-search-field { position: relative; margin-top: var(--space-4); }
+.chat-search-glyph { position: absolute; top: 50%; left: var(--space-3); transform: translateY(-50%); color: var(--fg3); pointer-events: none; }
+.chat-search-input { box-sizing: border-box; width: 100%; min-height: 44px; padding: var(--space-2) var(--space-3) var(--space-2) calc(var(--space-3) + 18px + var(--space-2)); color: var(--fg); background: var(--bg2); border: 1px solid var(--border-strong); border-radius: var(--radius); font: inherit; }
+.chat-search-input:not(:placeholder-shown) { padding-inline-end: calc(var(--touch) + 1px); }
+.chat-search-input::-webkit-search-cancel-button { appearance: none; }
+.chat-search-clear { position: absolute; inset: calc(50% - var(--touch) / 2) 1px auto auto; }
+.chat-search-input::placeholder { color: var(--fg3); }
+.chat-search-status { margin: var(--space-4) 0 var(--space-2); color: var(--fg2); font-size: var(--text-base); }
+.chat-search-results { list-style: none; margin: var(--space-2) 0 var(--space-3); padding: 0; border-top: 1px solid var(--border); }
+.chat-search-result { display: grid; gap: var(--space-1); min-height: 64px; padding: var(--space-4) var(--space-3); border-bottom: 1px solid var(--border); text-align: left; cursor: pointer; }
+.chat-search-result--active { background: var(--bg3); outline: 1px solid var(--accent); outline-offset: -1px; }
+@media (forced-colors: active) { .chat-search-result--active { outline: 2px solid Highlight; outline-offset: -2px; } }
+.chat-search-result-title { font-weight: 600; overflow-wrap: anywhere; }
+.chat-search-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); color: var(--fg2); font-size: var(--text-sm); }
+.chat-search-chip { padding: 0 var(--space-1); color: var(--fg2); border: 1px solid var(--border-strong); border-radius: var(--radius-xs); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 16px; }
+.chat-search-snippet { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; color: var(--fg2); font-size: var(--text-base); line-height: 1.45; }
+.chat-search-mark { padding: 0 1px; color: var(--fg); background: color-mix(in srgb, var(--accent) 30%, transparent); border-radius: 2px; }
+.chat-search-more { min-height: 44px; padding: 0 var(--space-3); color: inherit; background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius); }
+.chat-search-ask { margin: var(--space-2) var(--space-2) 0 0; }
+.chat-search :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 600px) { .chat-search { inset: auto 0 0; transform: none; width: auto; max-height: 90dvh; border-radius: var(--radius) var(--radius) 0 0; padding: var(--space-4) max(var(--space-4), var(--safe-left)) max(var(--space-4), env(safe-area-inset-bottom)) max(var(--space-4), var(--safe-right)); } }
+</style>

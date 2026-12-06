@@ -12,6 +12,7 @@ const props = withDefaults(
     label?: string
     ariaLabel?: string
     variant?: 'link' | 'small'
+    safeErrors?: boolean
   }>(),
   { variant: 'link' },
 )
@@ -31,6 +32,17 @@ const resolvedLabel = computed(() => props.label ?? (props.action ? 'Run in Term
 
 onMounted(ensureCapabilities)
 
+function safeTerminalError(reason: unknown): string {
+  switch (reason) {
+    case 'not_on_host': return 'Opening a terminal is only available on the computer running Ciaobot.'
+    case 'unavailable_headless': return 'Ciaobot cannot open a terminal without a desktop session.'
+    case 'no_terminal_found': return 'No supported terminal app was found on the computer running Ciaobot.'
+    case 'unsupported_platform': return 'Opening a terminal is not supported on this operating system.'
+    case 'not_applicable': return 'This update is no longer needed.'
+    default: return 'Could not open a terminal. Please try again.'
+  }
+}
+
 async function launch() {
   error.value = ''
   done.value = ''
@@ -41,8 +53,9 @@ async function launch() {
       : await openFolder({ chatId: props.chatId, projectId: props.projectId })
     done.value = result.launched
   } catch (e) {
-    error.value = apiErrorMessage(e, 'Could not open a terminal.')
-    if (errorPayload(e)?.reason === 'not_applicable') emit('not-applicable')
+    const reason = errorPayload(e)?.reason
+    error.value = props.safeErrors ? safeTerminalError(reason) : apiErrorMessage(e, 'Could not open a terminal.')
+    if (reason === 'not_applicable') emit('not-applicable')
   } finally {
     pending.value = false
   }
@@ -79,10 +92,11 @@ async function launch() {
 }
 .host-terminal-link:hover { text-decoration-color: currentColor; }
 .host-terminal-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+.host-terminal { display: inline-flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); }
 .host-terminal-status,
-.host-terminal-error { display: block; margin-left: var(--space-2); font-size: var(--text-sm); }
+.host-terminal-error { display: block; font-size: var(--text-sm); line-height: 1.4; }
 .host-terminal-status { color: var(--fg3); }
-.host-terminal-error { color: var(--error); }
+.host-terminal-error { color: var(--error-text); }
 @media (pointer: coarse) {
   .host-terminal button { min-height: var(--touch); min-width: var(--touch); }
 }

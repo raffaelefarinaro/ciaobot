@@ -21,8 +21,6 @@ from ciao.os_support.links import (
     link_source,
     link_target,
     points_to,
-    preserve_divergent_mirror,
-    prune_orphan_sidecars,
     remove_link,
 )
 from ciao.workspace_guide import GUIDE_NAME, guide_path
@@ -54,37 +52,26 @@ class SyncSkillsResult:
     opencode_agents_pruned: int = 0
     opencode_commands_installed: int = 0
     opencode_commands_pruned: int = 0
-    stock_commands_seeded: int = 0
-    stock_commands_refreshed: int = 0
-    stock_commands_customised: int = 0
-    stock_commands_pruned: int = 0
+    stock_commands_retired: int = 0
     # Set when the memory-region ensure/migrate step raised. Skill sync
     # still ran to completion; `ciao setup` and `ciao sync-skills` report
     # it and exit non-zero.
     memory_error: str | None = None
 
 
-@dataclass(frozen=True)
-class StockCommandSync:
-    """Outcome of one `_seed_stock_commands` pass."""
-
-    seeded: int = 0
-    refreshed: int = 0
-    customised: int = 0
-    pruned: int = 0
-
-
 # Marker dropped into skills copied from ciao.stock so stale copies can be
 # pruned when the packaged set changes or a workspace skill overrides them.
 STOCK_SKILL_MARKER = ".ciao-stock-skill"
+# Existing workspace entries under this retired name are always user-owned.
+RETIRED_CIAO_CLI = "ciao-cli"
 STOCK_AGENT_MARKER_SUFFIX = ".ciao-stock-agent"
 STOCK_COMMAND_MARKER_SUFFIX = ".ciao-stock-command"
-# sha256 of every revision of each stock command ever shipped. An unmarked
-# workspace copy whose digest is listed here is a pristine older revision, so
-# it is adopted and refreshed rather than treated as user-authored. When you
-# edit a stock command, append the digest of the NEW text here too;
-# test_stock_command_revision_registry_is_current enforces that.
-SHIPPED_STOCK_COMMAND_DIGESTS: dict[str, frozenset[str]] = {
+# Stock commands Ciaobot used to seed into `commands/`, with the sha256 of
+# every revision it shipped. Sync removes a copy that is still unmodified (its
+# bytes match its marker, or, unmarked, one of these revisions); an edited copy
+# stays. Commands retired before this list existed (`/remember`) are left to the
+# workspace owner.
+RETIRED_STOCK_COMMAND_DIGESTS: dict[str, frozenset[str]] = {
     "interrogation.md": frozenset({
         "d5bc95ee0fdcaf0e89be1b3c6a48d603cbea3b1fda0868adaa9a548ace6c38f9",
         "11d35c9c49bffe7b37a01b7097a2b59f13ffa9c55cbd3911303a19ba063ecbfb",
@@ -92,26 +79,8 @@ SHIPPED_STOCK_COMMAND_DIGESTS: dict[str, frozenset[str]] = {
         "39fe04830f698d88980d2e90b564c2ebbb0f0cd0809ea68ceb299f1ed883c3f3",
         "d21a3788354ffa84ef7178e5e3ff9dd5b159bda518eb210cb4ba2fe6e2e4faa9",
         "efcc5d781e3d4fb04657ba6505b833c56bb07851bac28d7d34f634a745fe7408",
-    }),
-    "remember.md": frozenset({
-        "11c15259ef073e84101bbe41d1dfa480cb625711551e1b2b1b25e04e3831a62b",
-        "015aee7694fcd85eb27475e84b030c6f871c9da217f7bbaf04cd4caabf8770e0",
-        "3d56ae540d634af504816743fd8725db5aa7cea152d29bcf0918c80fcb4ef94b",
-        "524564ef06129f6f59af473851fc738dbc9aa72013dd0cef2f637a2170930ebb",
-        "5bbbc47cc694ee6499e9189a8f571b4135890df451b48d279b1d8e65d43d790d",
-        "d2d0301801b2281d22019c464dd6f967f6c4a738af6021f872c5ce7ea0bb0d51",
-        "7aaca3b9e0c94e8d5cf7c2b0afd802fdc91c3569fba9d2f63bf344e1e17c5096",
-        "7d4b0175e15e55dad8201b98a58ef743419afbbbe472f5c89a0f3931465b658a",
-        "86f6854b33701e02518cec19160fb0e2b466c31d48819678088af4c27a9560d5",
-        "98950dfedb6db9dc0f2c0e8c39c2164369e3f591d4c1928dd4d18e18a6665fd3",
-        "98bf1b2cda1b97d9ae7caf43357d002580b038645737b895a42267f08cf4c7ec",
-        "acdfae91dc5d3ba91803b0c2c854e0ab7a615c2800ecb79310a8b9690fd0868d",
-        "d7d8eb94dd11a6f84b9bb329c4f7ed6c5050d79a6fd2fa20fd1e7369c361ce6c",
-        "e89dbfdda0580280fdced71cabf50fad529c9824fb275104f60969b000ebb012",
-        "f0124b04d973b243b87f63cea957132deefd3022c1018637b71ca702208b1e2e",
-        "b8c7661aed39132e0695763e387e3d25f29663a4041f42af3b5516cd82aa23a9",
-        "cedf37b07894a9f16c5ed7d34f82e2961d4b5c4c49bab42d92a4d57fde010a5f",
-        "6aa41918b80e9c579e17d745743856b24f348b3947ab9b15e060d3bbf1fa47fb",
+        "ab8f5fab8a049d9b9930cb2e699be76d68ebe4f9197c4ef07d492c5a878bfb53",
+        "efba6a8eb3deb2df5c2374d08bc383063c2ab364cf72c26a5434f28e03a59f5c",
     }),
 }
 CODEX_WRAPPER_MARKER = ".ciao-codex-wrapper"
@@ -168,14 +137,6 @@ def _ensure_symlink(source: Path, link: Path, *, relative_to: Path | None = None
     source = source.resolve()
     if link.exists() and points_to(link, source):
         return True
-    kept = preserve_divergent_mirror(link)
-    if kept is not None:
-        # An editor saved the mirror by replacing it: the edit is in the
-        # mirror, not the source. Never discard it.
-        print(
-            f"WARN: {link} had edits that are not in {source}; kept them as {kept}",
-            file=sys.stderr,
-        )
     if is_link(link):
         remove_link(link)
     elif link.exists():
@@ -189,38 +150,28 @@ def _ensure_symlink(source: Path, link: Path, *, relative_to: Path | None = None
     return True
 
 
+def _link_retired_skill_if_absent(source: Path, target: Path, catalog: Path) -> bool:
+    """Create a retired-name link without ever replacing an existing entry."""
+    try:
+        link_dir(source.resolve(), target, relative_to=catalog)
+    except FileExistsError:
+        return False
+    return True
+
+
 def _iter_entries(path: Path) -> list[Path]:
     if not path.is_dir():
         return []
     return sorted(path.iterdir(), key=lambda entry: entry.name)
 
 
-#: Stock skills held back from workspace sync until their surface is the
-#: default (see ``ciao/agent_surface.py`` and the MCP-to-CLI plan, slice S5).
-TRANSITIONAL_SKILLS: frozenset[str] = frozenset({"ciao-cli"})
-
-
-def _install_stock_skills(
-    workspace: Path,
-    *,
-    gws_profile: str | None = None,
-) -> tuple[int, int]:
+def _install_stock_skills(workspace: Path) -> tuple[int, int]:
     """Copy packaged ``ciao.stock/skills`` into ``.claude/skills``.
 
     A workspace ``skills/<name>`` always wins over the packaged skill of the
     same name.  Copies carry ``STOCK_SKILL_MARKER`` so they are refreshed on
     every sync and pruned once they disappear from the package (or become
     shadowed by a workspace skill).
-
-    The ``gws-*`` skills are Google-Workspace integrations and are only
-    installed when the workspace has a GWS profile to use them against (see
-    ``gws_auth.workspace_gws_profile``). A workspace with no profile connected
-    gets the generic skills only — shipping GWS wrappers that name a credential
-    directory nobody created just produces auth errors and wasted catalog
-    surface. ``gws_profile`` carries the resolved account name: ``None`` (the
-    default) installs them unconditionally for callers that predate the profile
-    check, ``""`` skips them (no account linked), and a non-empty slug installs
-    them.
     """
     from importlib import resources
 
@@ -241,20 +192,6 @@ def _install_stock_skills(
             continue
         if (custom_dir / entry.name / "SKILL.md").is_file():
             continue  # workspace skill shadows the packaged one
-        # Google-account skills are gated on an actual profile for this
-        # workspace. `gws_profile` is deliberately passed through as a resolved
-        # value rather than recomputed here, so callers who already know the
-        # workspace's effective profile do not read it twice.
-        if entry.name.startswith("gws-") and gws_profile == "":
-            continue
-        if entry.name in TRANSITIONAL_SKILLS:
-            # Skills for a surface that is not yet the default. `ciao-cli`
-            # tells the model to run `ciao …`; in an MCP-surface chat those
-            # commands answer `no_agent_session`, so the skill would steer the
-            # model into a dead end. The CLI surface reaches the reference
-            # through `ciao help` and the CLI core prompt until the switch
-            # (plan S5), when this set empties.
-            continue
         target = claude_skills / entry.name
         if is_link(target):
             continue  # user-managed link, leave it alone
@@ -266,6 +203,8 @@ def _install_stock_skills(
 
     pruned = 0
     for existing in _iter_entries(claude_skills):
+        if existing.name == RETIRED_CIAO_CLI:
+            continue
         if existing.name in live or is_link(existing) or not existing.is_dir():
             continue
         if not (existing / STOCK_SKILL_MARKER).exists():
@@ -288,11 +227,17 @@ def _rebuild_custom_skill_links(workspace: Path) -> tuple[int, int]:
             if not (skill_dir / "SKILL.md").is_file() or (skill_dir / "SKILL.md").stat().st_size == 0:
                 continue
             target = claude_skills / skill_dir.name
-            _ensure_symlink(skill_dir, target, relative_to=claude_skills)
+            if skill_dir.name == RETIRED_CIAO_CLI:
+                if not _link_retired_skill_if_absent(skill_dir, target, claude_skills):
+                    continue
+            else:
+                _ensure_symlink(skill_dir, target, relative_to=claude_skills)
             installed += 1
 
     pruned = 0
     for target in _iter_entries(claude_skills):
+        if target.name == RETIRED_CIAO_CLI:
+            continue
         if not is_link(target) or target.exists():
             continue
         try:
@@ -341,12 +286,18 @@ def mirror_shared_skill_sources(workspace: Path, shared_root: Path) -> tuple[int
                 continue
             if (own / entry.name / "SKILL.md").is_file():
                 continue  # the root's own copy wins
+            if entry.name == RETIRED_CIAO_CLI:
+                if not _link_retired_skill_if_absent(entry, claude_skills / entry.name, claude_skills):
+                    continue
+            else:
+                _ensure_symlink(entry, claude_skills / entry.name, relative_to=claude_skills)
             live.add(entry.name)
-            _ensure_symlink(entry, claude_skills / entry.name, relative_to=claude_skills)
             linked += 1
 
     pruned = 0
     for target in _iter_entries(claude_skills):
+        if target.name == RETIRED_CIAO_CLI:
+            continue
         if target.name in live or not is_link(target) or target.exists():
             continue
         try:
@@ -379,27 +330,6 @@ def _read_stock_command_marker(command_path: Path) -> str | None:
     if not marker.is_file():
         return None
     return marker.read_text(encoding="utf-8").strip()
-
-
-def _write_stock_command_marker(command_path: Path, digest: str) -> None:
-    marker = _stock_command_marker(command_path)
-    if is_link(marker):
-        # Belt and braces: the seed loop never reaches a symlinked marker.
-        print(
-            f"WARN: refusing to write symlinked stock-command marker {marker} "
-            f"-> {link_target(marker)}",
-            file=sys.stderr,
-        )
-        return
-    # Atomic replace so a crash mid-write can never leave a truncated digest
-    # behind (the digest is the managed copy's integrity check).
-    tmp = marker.with_name(marker.name + ".tmp")
-    tmp.write_text(digest, encoding="utf-8", newline="")
-    os.replace(tmp, marker)
-
-
-def _unmark_stock_command(command_path: Path) -> None:
-    _stock_command_marker(command_path).unlink(missing_ok=True)
 
 
 def _digest(data: bytes) -> str:
@@ -484,125 +414,33 @@ def _install_stock_agents(workspace: Path) -> tuple[int, int]:
     return installed, pruned
 
 
-def _seed_stock_commands(workspace: Path) -> StockCommandSync:
-    """Ensure packaged commands live in canonical ``commands/``.
+def _retire_stock_commands(workspace: Path) -> int:
+    """Remove unmodified copies of the stock commands Ciaobot no longer ships.
 
-    Fresh installs seed from ``ciao.stock/commands``. Older workspaces whose
-    canonical copy is missing reach the same state through that plain seed
-    path, so ``.claude/commands/`` is never consulted: the mirror there is
-    rebuilt from ``commands/`` afterwards like any other.
-
-    A seeded copy carries a sibling ``*.ciao-stock-command`` marker whose
-    content is the sha256 hex digest of the exact bytes last written. On
-    every sync an unmodified marked copy is refreshed from the package, so
-    content fixes reach existing installs. A marked copy whose bytes no
-    longer match the marker hash was edited by the user: its marker is
-    removed and it is never touched again. A pre-existing copy without a
-    marker is adopted when it is byte-identical to the packaged text or
-    matches a previously shipped revision listed in
-    ``SHIPPED_STOCK_COMMAND_DIGESTS`` (an upgrade's pristine older copy);
-    anything else is treated as user-authored and left alone. Marked copies
-    whose stock source disappeared from the package are pruned when still
-    unmodified; their markers are dropped when the file was edited or is a
-    user-managed symlink.
+    A copy in ``commands/`` and its ``*.ciao-stock-command`` marker are
+    removed only when the copy's bytes still match the marker's digest or,
+    without a marker, a revision listed in ``RETIRED_STOCK_COMMAND_DIGESTS``.
+    An edited copy, a link, and a copy behind a symlinked marker are left to
+    the workspace owner. The mirror passes that run afterwards prune the
+    ``.claude/commands`` link and the opencode projection of a removed copy.
     """
-    from importlib import resources
-
+    retired = 0
     commands_dir = workspace / "commands"
-    commands_dir.mkdir(parents=True, exist_ok=True)
-
-    try:
-        stock_commands = resources.files("ciao.stock").joinpath("commands")
-        stock_files = sorted(
-            (entry for entry in stock_commands.iterdir() if entry.name.endswith(".md")),
-            key=lambda item: item.name,
-        )
-    except (ModuleNotFoundError, FileNotFoundError, OSError):
-        # An unreadable package must not look like "every stock command was
-        # removed": that would prune each managed copy on the next sync.
-        return StockCommandSync()
-
-    seeded = 0
-    refreshed = 0
-    customised = 0
-    live: set[str] = set()
-    for stock_entry in stock_files:
-        name = stock_entry.name
+    for name, shipped in RETIRED_STOCK_COMMAND_DIGESTS.items():
         canonical = commands_dir / name
-        if is_link(canonical):
-            continue  # user-managed link, leave it alone
+        if is_link(canonical) or not canonical.is_file():
+            continue
         if not _stock_command_marker_is_safe(canonical):
-            marker = _stock_command_marker(canonical)
-            print(
-                f"WARN: skipping {name}; stock-command marker {marker} is a "
-                f"symlink to {link_target(marker)}",
-                file=sys.stderr,
-            )
-            continue  # never follow or replace a symlinked marker
-        live.add(name)
-        with resources.as_file(stock_entry) as stock_path:
-            stock_bytes = stock_path.read_bytes()
-            if not canonical.exists():
-                # Fresh seed, or migrate a legacy stock copy that lived only
-                # under .claude/commands/ and was not editable in Settings.
-                canonical.write_bytes(stock_bytes)
-                _write_stock_command_marker(canonical, _digest(stock_bytes))
-                seeded += 1
-                continue
-            stock_digest = _digest(stock_bytes)
-            marker_digest = _read_stock_command_marker(canonical)
-            if marker_digest is None:
-                # Pre-existing install from before markers: adopt an identical
-                # copy, adopt a pristine older shipped revision, treat
-                # anything else as user-authored.
-                existing_digest = _digest(canonical.read_bytes())
-                if existing_digest == stock_digest:
-                    _write_stock_command_marker(canonical, stock_digest)
-                elif existing_digest in SHIPPED_STOCK_COMMAND_DIGESTS.get(name, frozenset()):
-                    # An unmarked copy whose bytes match a previously shipped
-                    # revision is a pristine older revision, not a user edit:
-                    # refresh it to the packaged text and adopt it.
-                    canonical.write_bytes(stock_bytes)
-                    _write_stock_command_marker(canonical, stock_digest)
-                    refreshed += 1
-                else:
-                    customised += 1
-                continue
-            if _digest(canonical.read_bytes()) != marker_digest:
-                # The user edited our copy: unmark it and never touch it again.
-                _unmark_stock_command(canonical)
-                customised += 1
-                continue
-            if stock_digest != marker_digest:
-                # Managed and unmodified: refresh to the packaged revision.
-                canonical.write_bytes(stock_bytes)
-                _write_stock_command_marker(canonical, stock_digest)
-                refreshed += 1
-
-    pruned = 0
-    for marker in commands_dir.glob(f"*{STOCK_COMMAND_MARKER_SUFFIX}"):
-        command_path = marker.with_name(marker.name[: -len(STOCK_COMMAND_MARKER_SUFFIX)])
-        if is_link(marker):
-            # Never unlink or read a symlinked marker: the link itself is not
-            # ours and its target must stay untouched.
+            continue  # never follow or remove a symlinked marker
+        digest = _digest(canonical.read_bytes())
+        marker_digest = _read_stock_command_marker(canonical)
+        pristine = digest == marker_digest if marker_digest is not None else digest in shipped
+        if not pristine:
             continue
-        if command_path.name in live:
-            continue
-        if command_path.is_file() and not is_link(command_path):
-            marker_digest = _read_stock_command_marker(command_path)
-            if marker_digest is not None and _digest(command_path.read_bytes()) == marker_digest:
-                _remove_path(command_path)
-                _unmark_stock_command(command_path)
-                pruned += 1
-                continue
-        _unmark_stock_command(command_path)
-
-    return StockCommandSync(
-        seeded=seeded,
-        refreshed=refreshed,
-        customised=customised,
-        pruned=pruned,
-    )
+        canonical.unlink()
+        _stock_command_marker(canonical).unlink(missing_ok=True)
+        retired += 1
+    return retired
 
 
 def _mirror_dir_symlinks(
@@ -636,7 +474,6 @@ def _mirror_dir_symlinks(
             continue
         _remove_path(entry)
         pruned += 1
-    prune_orphan_sidecars(dest_dir)
     return linked, pruned
 
 
@@ -699,6 +536,8 @@ def _cleanup_legacy_codex_projections(workspace: Path) -> int:
     pruned = 0
     wrapper_root = workspace / ".agents" / "skills"
     for entry in _iter_entries(wrapper_root):
+        if entry.name == RETIRED_CIAO_CLI:
+            continue
         if entry.is_dir() and not is_link(entry) and (entry / CODEX_WRAPPER_MARKER).is_file():
             _remove_path(entry)
             pruned += 1
@@ -906,167 +745,11 @@ def _resolve_runtime_root(workspace: Path) -> Path:
     return root if root.is_absolute() else workspace / root
 
 
-def _any_workspace_has_gws_profile(config) -> bool:
-    """Whether any registered workspace has a usable Google account.
-
-    Used for the shared pre-re-root catalog, which one set of ``gws-*`` skills
-    serves for every workspace. That catalog must stay populated if any
-    workspace has a profile (the chats there set the linked ``GWS_PROFILE``),
-    and only be gated off when none do.
-    """
-    try:
-        from ciao.gws_auth import workspace_gws_profile  # noqa: PLC0415
-
-        return any(
-            workspace_gws_profile(config, name) != ""
-            for name in config.workspace_names()
-        )
-    except Exception:
-        return True
-
-
-def _config_for_root(root: Path):
-    """``CiaoConfig`` for the install that owns ``root``, or ``None``.
-
-    Derives the install root from the supplied agent root rather than the
-    ambient ``CIAO_WORKSPACE``/cwd, so a manual ``ciao sync-skills
-    --workspace /path/to/install/workspace`` run from anywhere resolves the
-    right registry. A post-re-root agent root is a child of the install root;
-    a pre-re-root root IS the install root. The config is only accepted when
-    it actually names ``root`` among its agent roots, so an unrelated install
-    is never matched.
-
-    The owning install is found with the side-effect-free ``agent_roots_for``
-    probe first: ``CiaoConfig.from_env`` writes a session secret when
-    ``PWA_AUTH_TOKEN`` is absent, so constructing it for a candidate that does
-    not own ``root`` would create stray ``.runtime/session-secret`` files under
-    both candidate roots before either is shown to be the owner. Only the
-    confirmed owner gets a config built.
-    """
-    from ciao.config import agent_roots_for  # noqa: PLC0415
-
-    candidates = [root.parent, root] if root.parent != root else [root]
-    owner: Path | None = None
-    for candidate in candidates:
-        runtime = candidate / ".runtime"
-        if not runtime.is_dir():
-            continue
-        try:
-            targets = agent_roots_for(candidate, runtime)
-        except Exception:
-            continue
-        if any(Path(r).resolve() == root.resolve() for r, _ in targets):
-            # Prefer the re-rooted owner (root.parent) over the single-root
-            # owner (root itself) when both name it.
-            owner = candidate
-            break
-    if owner is None:
-        return None
-
-    env: dict[str, str] = {k: v for k, v in os.environ.items()}
-    env["CIAO_WORKSPACE"] = str(owner)
-    dotenv_path = owner / ".env"
-    if dotenv_path.is_file():
-        try:
-            from dotenv import dotenv_values
-
-            from ciao.config import without_ignored_dotenv_keys
-
-            for key, value in without_ignored_dotenv_keys(
-                dotenv_values(dotenv_path) or {}
-            ).items():
-                if key not in env:
-                    env[key] = value
-        except Exception:  # noqa: BLE001 — env loading must not block sync
-            logger.debug("sync: could not load %s", dotenv_path, exc_info=True)
-    from ciao.config import CiaoConfig  # noqa: PLC0415
-
-    try:
-        return CiaoConfig.from_env(env)
-    except Exception:
-        return None
-
-
-def resolve_workspace_skills_gws_gate(config, root: Path, workspace_name: str) -> str | None:
-    """The ``gws-*`` gate for a sync target, aggregating when the root is shared.
-
-    ``None`` means "no gate" (install the GWS skills), ``""`` means "no profile
-    connected, skip them", and a non-empty slug installs them. On a pre-re-root
-    install every workspace's ``agent_root`` resolves to the same install root,
-    so the gate must consider ALL workspaces: unlinking one must not prune the
-    shared catalog while another still links an account. On a re-rooted install
-    each root is its own workspace and the gate is that workspace's profile.
-    """
-    try:
-        if config.agent_root(workspace_name) == config.workspace_root:
-            return "" if not _any_workspace_has_gws_profile(config) else None
-    except Exception:
-        pass
-    from ciao.gws_auth import workspace_gws_profile  # noqa: PLC0415
-
-    return workspace_gws_profile(config, workspace_name)
-
-
-def _resolve_workspace_gws_profile(
-    root: Path, workspace_name: str | None, gws_profile: str | None
-) -> str | None:
-    """The GWS profile to gate ``gws-*`` stock skills on, or ``None``.
-
-    ``None`` means "no gate" (the caller predates the profile check, or this
-    root cannot be tied to a registered workspace, or it is the shared
-    pre-re-root catalog that any workspace may use), ``""`` means "no profile
-    connected, skip GWS skills", and a non-empty slug installs them. Callers
-    with a ``CiaoConfig`` pass ``workspace_name``/``gws_profile`` explicitly;
-    the fallback here derives the config from ``root`` so CLI/startup sync
-    still applies the rule from a root path alone.
-    """
-    if gws_profile is not None:
-        return gws_profile
-    config = _config_for_root(root)
-    if config is None:
-        return None
-    if workspace_name is None:
-        workspace_name = _resolve_root_workspace(root, config)
-    if not workspace_name:
-        # An empty name is the pre-re-root SHARED catalog, one skill set served
-        # to every workspace. Gating it on a single (empty) name would prune the
-        # gws-* skills even though a linked workspace relies on them, so the
-        # whole catalog is kept unless no registered workspace has a profile.
-        return "" if not _any_workspace_has_gws_profile(config) else None
-    from ciao.gws_auth import workspace_gws_profile  # noqa: PLC0415
-
-    return workspace_gws_profile(config, workspace_name)
-
-
-def _resolve_root_workspace(root: Path, config=None) -> str | None:
-    """Map an agent root back to its registered workspace name, if any.
-
-    ``root`` is an agent root (``<install>/<name>`` after the re-rooting, or the
-    install root itself before it). Reads the registry through ``CiaoConfig``
-    derived from ``root``, which owns the pre-/post-re-rooting layout decision,
-    so a re-rooted install resolves each named root and a single-root or
-    unregistered install resolves to ``None``.
-    """
-    if config is None:
-        config = _config_for_root(root)
-    if config is None:
-        return None
-    try:
-        for candidate, name in config.agent_root_targets():
-            if Path(candidate).resolve() == root.resolve():
-                return str(name) if name else None
-    except Exception:
-        return None
-    return None
-
-
 def sync_workspace_skills(
     workspace: Path | str,
     *,
     refresh_upstream: bool = True,
     runner=subprocess.run,
-    gws_profile: str | None = None,
-    workspace_name: str | None = None,
 ) -> SyncSkillsResult:
     root = Path(workspace).expanduser().resolve()
     _ensure_workspace_guide(root)
@@ -1111,73 +794,11 @@ def sync_workspace_skills(
             root,
         )
 
-    try:
-        from ciao import job_runs
-        from ciao.vault_migration import migrate_if_needed, read_receipt
-
-        vault_root = _resolve_vault_root(root)
-        runtime_root = _resolve_runtime_root(root)
-        # Receipt-gated so an existing install pays for the vault scan once, not
-        # on every boot. `vault-lint` starts reporting non-canonical types on
-        # upgrade, so without this an existing vault would hand the user a
-        # permanently failing `os-audit`.
-        if read_receipt(runtime_root) is None:
-            with job_runs.track_sync(
-                "vault_vocabulary_migration", "Vault vocabulary migration"
-            ) as run:
-                summary = migrate_if_needed(vault_root, runtime_root)
-                renamed = summary.get("renamed") or []
-                unresolved = summary.get("unresolved") or {}
-                run.extra["renamed"] = len(renamed)
-                run.extra["unresolved"] = sorted(unresolved)
-                if summary.get("skipped"):
-                    run.skip(str(summary["skipped"]))
-                elif not renamed and not unresolved:
-                    run.skip("vault types already canonical")
-    except Exception:  # noqa: BLE001 — never block skill sync on the vault
-        logger.exception(
-            "vault vocabulary migration failed for %s; continuing skill sync",
-            root,
-        )
-
-    try:
-        from ciao import job_runs
-        from ciao.vault_migration import (
-            retain_retired_stock_types_if_needed,
-            retired_receipt_path,
-        )
-
-        vault_root = _resolve_vault_root(root)
-        runtime_root = _resolve_runtime_root(root)
-        # Receipt-gated, like the vocabulary migration above: the check scans
-        # the whole vault, so it runs once per vault, not on every boot.
-        if not retired_receipt_path(runtime_root, vault_root).is_file():
-            with job_runs.track_sync(
-                "retired_stock_categories", "Keep retired stock categories"
-            ) as run:
-                summary = retain_retired_stock_types_if_needed(vault_root, runtime_root)
-                run.extra["retained"] = summary.get("retained") or []
-                if summary.get("failed"):
-                    logger.warning(
-                        "retired stock categories not kept for %s: %s; "
-                        "fix entity-types.yaml and run `ciao vault-migrate --apply`",
-                        vault_root,
-                        summary["failed"],
-                    )
-                elif not summary.get("retained"):
-                    run.skip("no note uses a retired stock category")
-    except Exception:  # noqa: BLE001 — never block skill sync on the vault
-        logger.exception(
-            "keeping retired stock categories failed for %s; continuing skill sync",
-            root,
-        )
-
     upstream_updated = 0
     upstream_pruned = 0
 
     legacy_codex_pruned = _cleanup_legacy_codex_projections(root)
-    gws = _resolve_workspace_gws_profile(root, workspace_name, gws_profile)
-    stock_installed, stock_pruned = _install_stock_skills(root, gws_profile=gws)
+    stock_installed, stock_pruned = _install_stock_skills(root)
     custom_installed, custom_pruned = _rebuild_custom_skill_links(root)
     stock_agents_installed, stock_agents_pruned = _install_stock_agents(root)
     print(
@@ -1196,21 +817,9 @@ def sync_workspace_skills(
         glob_pattern="*.md",
         prune_regular=False,
     )
-    stock_command_sync = _seed_stock_commands(root)
-    if any(
-        (
-            stock_command_sync.seeded,
-            stock_command_sync.refreshed,
-            stock_command_sync.customised,
-            stock_command_sync.pruned,
-        )
-    ):
-        print(
-            f"Skills: {stock_command_sync.seeded} stock command(s) seeded, "
-            f"{stock_command_sync.refreshed} refreshed, "
-            f"{stock_command_sync.customised} customised (left as-is), "
-            f"{stock_command_sync.pruned} stale pruned."
-        )
+    stock_commands_retired = _retire_stock_commands(root)
+    if stock_commands_retired:
+        print(f"Skills: {stock_commands_retired} retired stock command(s) removed.")
     commands_installed, commands_pruned = _mirror_dir_symlinks(
         root / "commands",
         root / ".claude" / "commands",
@@ -1250,10 +859,7 @@ def sync_workspace_skills(
         stock_pruned=stock_pruned,
         stock_agents_installed=stock_agents_installed,
         stock_agents_pruned=stock_agents_pruned,
-        stock_commands_seeded=stock_command_sync.seeded,
-        stock_commands_refreshed=stock_command_sync.refreshed,
-        stock_commands_customised=stock_command_sync.customised,
-        stock_commands_pruned=stock_command_sync.pruned,
+        stock_commands_retired=stock_commands_retired,
         legacy_codex_pruned=legacy_codex_pruned,
         opencode_agents_installed=opencode_agents_installed,
         opencode_agents_pruned=opencode_agents_pruned,

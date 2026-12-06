@@ -7,7 +7,6 @@ from pathlib import Path
 
 from ciao.cli_envelopes import RELOAD_CONTINUE_PROMPT
 from ciao.models import ResultEvent
-from tests.test_code_mode_continuation import _switch_on
 from tests.test_project_chats_queue import _make_manager
 
 
@@ -25,6 +24,7 @@ def _result(chat, *, is_error: bool = False) -> ResultEvent:
 
 
 class _FakeProvider:
+    provider = None  # ProviderService.provider before a provider exists
     background_work_outstanding = False
     background_activity_age = 0.0
 
@@ -62,7 +62,11 @@ async def _run(tmp_path: Path, first_turn, *, queue_during_first: str | None = N
             captured.append(ev)
 
     stream = pcm.start_stream(chat.chat_id, "initial")
+    drive = pcm._streaming.drive_task(chat.chat_id, stream)
+    assert drive is not None
     await asyncio.wait_for(asyncio.create_task(consume(stream)), timeout=5.0)
+    # The stream ends before drive()'s post-turn tail; await the tail too.
+    await asyncio.wait_for(drive, timeout=5.0)
     return pcm, chat, provider, turn_calls, seen_at_turn, captured
 
 
@@ -101,24 +105,14 @@ async def test_no_reload_after_a_user_stop(tmp_path: Path) -> None:
     assert provider.disconnected is False
 
 
-async def test_reload_skipped_while_background_agents_run(tmp_path: Path) -> None:
+async def test_reload_skipped_while_background_work_outstanding(tmp_path: Path) -> None:
     def first(pcm, cid):
         _arm(pcm, cid)
-        pcm._subagents._background_agents_last[cid] = 1
+        pcm._providers[cid].background_work_outstanding = True
 
     pcm, _, provider, turn_calls, _, _ = await _run(tmp_path, first)
     assert turn_calls == ["initial"]
     assert provider.disconnected is False
-
-
-async def test_code_mode_and_reload_together_run_one_hidden_turn(tmp_path: Path) -> None:
-    def first(pcm, cid):
-        _switch_on(pcm, cid)
-        _arm(pcm, cid)
-
-    _, _, _, turn_calls, _, _ = await _run(tmp_path, first)
-    assert len(turn_calls) == 2
-    assert RELOAD_CONTINUE_PROMPT not in turn_calls
 
 
 async def test_a_stop_during_the_reload_runs_no_hidden_turn(tmp_path: Path) -> None:

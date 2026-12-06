@@ -1,6 +1,27 @@
-import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { createRouter, createWebHistory, type NavigationGuard, type RouteRecordRaw } from 'vue-router'
+import { isProposalPath } from './lib/careReport'
 
 export const routes: RouteRecordRaw[] = [
+  {
+    path: '/proposals',
+    redirect: to => ({ path: '/memory/queue', query: { ...to.query, section: 'skills' }, hash: to.hash }),
+  },
+  {
+    path: '/memory/review',
+    redirect: to => to.query.proposal === undefined
+      ? { path: '/memory/queue', query: { ...to.query, section: 'skills' }, hash: to.hash }
+      : { name: 'memory', params: { section: 'review' }, query: to.query, hash: to.hash },
+  },
+  {
+    path: '/memory/care',
+    redirect: to => typeof to.query.proposal === 'string' && isProposalPath(to.query.proposal)
+      ? { path: '/memory/queue', query: { ...to.query, section: 'skills' }, hash: to.hash }
+      : { name: 'memory', params: { section: 'care' }, query: to.query, hash: to.hash },
+  },
+  {
+    path: '/memory/:legacy(unsure|skills)',
+    redirect: to => ({ path: '/memory/queue', query: { ...to.query, section: to.query.section ?? String(to.params.legacy).toLowerCase() }, hash: to.hash }),
+  },
   {
     path: '/onboarding',
     name: 'onboarding',
@@ -25,25 +46,30 @@ export const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true },
   },
   {
-    // Read-only view of one subagent's own conversation. Nested under the chat
-    // that spawned it because that is the only place the transcript exists —
-    // a Claude Code subagent is a transcript file, not a resumable session.
-    path: '/chat/:chatId/subagent/:agentId',
-    name: 'chat-subagent',
-    component: () => import('./components/ChatLayout.vue'),
-    meta: { requiresAuth: true },
-  },
-  {
     path: '/project/:projectId',
     name: 'project',
     component: () => import('./components/ChatLayout.vue'),
     meta: { requiresAuth: true },
   },
   {
-    // The Schedules page grew into "Automations" (schedules + loops); keep
-    // the /schedules paths as canonical and alias /automations onto them.
+    // The Automations destination: Schedules keeps /schedules (and an open
+    // automation /schedules/:scheduleId); Loops and Webhooks are their own
+    // pages under /automations/, where no schedule id can collide with them
+    // (lib/automationsNav.ts). Bare /automations lands on Schedules.
     path: '/automations',
     redirect: '/schedules',
+  },
+  {
+    path: '/automations/loops',
+    name: 'automations-loops',
+    component: () => import('./components/ChatLayout.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/automations/webhooks',
+    name: 'automations-webhooks',
+    component: () => import('./components/ChatLayout.vue'),
+    meta: { requiresAuth: true },
   },
   {
     path: '/schedules',
@@ -54,7 +80,7 @@ export const routes: RouteRecordRaw[] = [
   {
     // One route per memory section, listed in the sidebar like Settings'
     // tabs. Bare /memory lands on the last section visited (MemoryMapView).
-    path: '/memory/:section(review|map|categories|import|retired|history)?',
+    path: '/memory/:section(map|categories|queue|changes|care|review)?',
     name: 'memory',
     component: () => import('./components/ChatLayout.vue'),
     meta: { requiresAuth: true },
@@ -63,8 +89,33 @@ export const routes: RouteRecordRaw[] = [
     // The workspace task board. Its pane is a `viewMode` branch in
     // ChatLayout like every other destination; this record only names the
     // address and the auth gate.
+    path: '/widget/tasks/new',
+    redirect: to => typeof to.query.workspace === 'string' && to.query.workspace
+      ? { name: 'tasks', query: { workspace: to.query.workspace, compose: '1' } }
+      : { name: 'widget-workspace-unavailable' },
+  },
+  {
+    path: '/widget/tasks/:taskId([0-9a-f]{32})?',
+    redirect: to => typeof to.query.workspace === 'string' && to.query.workspace
+      ? { name: to.params.taskId ? 'task-detail' : 'tasks', params: to.params.taskId ? { taskId: to.params.taskId } : {}, query: to.query }
+      : { name: 'widget-workspace-unavailable' },
+  },
+  {
+    path: '/widget/workspace-unavailable',
+    name: 'widget-workspace-unavailable',
+    component: () => import('./components/WidgetWorkspaceUnavailable.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
     path: '/tasks',
     name: 'tasks',
+    component: () => import('./components/ChatLayout.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
+    // The Usage page: a read-only look back; reached from the sidebar's Usage entry and Home's At a glance.
+    path: '/stats',
+    name: 'stats',
     component: () => import('./components/ChatLayout.vue'),
     meta: { requiresAuth: true },
   },
@@ -77,9 +128,10 @@ export const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true },
   },
   {
-    // The proposal queue's old address; To decide is where it lives now.
-    path: '/proposals',
-    redirect: '/memory/review?show=suggested',
+    path: '/automations/drafts/:draftId([0-9a-f]{32})',
+    name: 'schedule-draft',
+    component: () => import('./components/ChatLayout.vue'),
+    meta: { requiresAuth: true },
   },
   {
     path: '/schedules/:scheduleId',
@@ -99,10 +151,38 @@ export const routes: RouteRecordRaw[] = [
     redirect: to => ({ path: '/settings/providers', query: to.query, hash: to.hash }),
   },
   {
+    // Settings went from eleven pages to six. Old links and bookmarks land on
+    // the page, and the section, that holds what they used to show.
+    path: '/settings/appearance',
+    redirect: to => ({ path: '/settings', query: to.query, hash: '#appearance' }),
+  },
+  {
+    path: '/settings/access',
+    redirect: to => ({ path: '/settings/devices', query: to.query, hash: to.hash }),
+  },
+  {
+    path: '/settings/workspaces',
+    redirect: to => ({ path: '/settings/workspace', query: to.query, hash: to.hash }),
+  },
+  {
+    path: '/settings/:section(skills|subagents|commands|mcp)',
+    redirect: to => ({ path: '/settings/extensions', query: to.query, hash: `#${String(to.params.section)}` }),
+  },
+  {
+    path: '/settings/keyboard',
+    redirect: to => ({ path: '/settings', query: to.query, hash: '#settings-keyboard-shortcuts' }),
+  },
+  {
     path: '/settings/:tab',
     name: 'settings-tab',
     component: () => import('./components/ChatLayout.vue'),
     meta: { requiresAuth: true },
+  },
+  {
+    // An address no view owns (an old link, a typo such as /usage) lands on
+    // Home instead of rendering an empty shell.
+    path: '/:pathMatch(.*)*',
+    redirect: '/',
   },
 ]
 
@@ -111,7 +191,7 @@ export const router = createRouter({
   routes,
 })
 
-router.beforeEach(async (to) => {
+export const authGuard: NavigationGuard = async (to) => {
   if (to.meta.requiresAuth) {
     const { useAuthStore } = await import('./stores/auth')
     const auth = useAuthStore()
@@ -122,4 +202,37 @@ router.beforeEach(async (to) => {
       return { name: 'login', query: { ...to.query, returnTo: to.fullPath } }
     }
   }
+}
+const movedSettingsSections: Record<string, [string, string]> = {
+  '/settings#restart-host': ['/settings/advanced', '#restart-host'],
+  '/settings#settings-ciaobot-folder': ['/settings/advanced', '#settings-ciaobot-folder'],
+  '/settings/advanced#settings-workspace-health': ['/settings/workspace', '#workspace-health'],
+  '/settings/advanced#settings-memory-backup': ['/settings/workspace', '#settings-memory-backup'],
+}
+export const settingsSectionGuard: NavigationGuard = to => {
+  const destination = movedSettingsSections[to.path + to.hash]
+  if (destination) return { path: destination[0], hash: destination[1], query: to.query }
+}
+router.beforeEach(settingsSectionGuard)
+router.beforeEach(authGuard)
+// Widget task links carry the board they came from. Never open a same-ID task
+// on the previously selected board if switching is refused or the board is gone.
+router.beforeEach(async to => {
+  if ((to.name !== 'tasks' && to.name !== 'task-detail') || to.query.workspace === undefined) return
+  const workspace = to.query.workspace
+  if (typeof workspace !== 'string' || !workspace) return { name: 'widget-workspace-unavailable' }
+  const { useProjectStore } = await import('./stores/projects')
+  const store = useProjectStore()
+  try {
+    if (store.bootstrapped) await store.fetchWorkspaces()
+    else await store.fetchAll()
+  } catch {
+    return { name: 'widget-workspace-unavailable' }
+  }
+  if (store.workspaceRegistryStatus !== 'ready' || !store.workspaces.some(option => option.name === workspace)) {
+    return { name: 'widget-workspace-unavailable' }
+  }
+  if (!await store.switchWorkspace(workspace, { transition: false })) return false
+  const { workspace: _scope, ...query } = to.query
+  return { name: to.name, params: to.params, query, replace: true }
 })

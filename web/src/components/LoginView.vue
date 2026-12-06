@@ -1,52 +1,108 @@
 <template>
   <div class="login-page">
     <div class="login-shell">
-      <div class="login-shell-bar">
-        <span class="dot dot--r"></span>
-        <span class="dot dot--y"></span>
-        <span class="dot dot--g"></span>
-        <span class="login-shell-title">
-          {{ isRestarting ? 'ciaobot@local · restarting' : (isBootstrap ? 'ciaobot@local · first-run setup' : 'ciaobot@local · log in') }}
-        </span>
-      </div>
-
       <!-- RESTARTING SCREEN -->
       <div v-if="isRestarting" class="login-body restarting-body">
         <p class="line line--banner">
-          <span class="wordmark wordmark--md">restarting</span>
+          <Wordmark size="md" />
           <span class="banner-meta">// ciaobot is loading config ...</span>
         </p>
-        <p class="line line--sys">
-          Ciaobot is finishing setup and moving to the background service. Keep the terminal that started it open until it says setup is complete, then you can close it.
-        </p>
-        <p class="line line--sys">
-          When it comes back, log in with the password you just set.
-        </p>
-        <div class="spinner-container">
+        <h2
+          v-if="restartPortChange"
+          ref="restartHeading"
+          tabindex="-1"
+          class="restart-heading"
+        >Ciaobot is restarting on port {{ restartPortChange.port }}</h2>
+        <h2
+          v-else-if="restartUnknown"
+          ref="restartHeading"
+          tabindex="-1"
+          class="restart-heading"
+        >Ciaobot is restarting</h2>
+
+        <template v-if="restartPortChange || restartUnknown">
+          <p v-if="restartLoopback" class="line line--sys">
+            If Ciaobot runs directly on this computer, open the local address on port {{ restartLoopback.port }}. If this page goes through a proxy or SSH tunnel, forward that to port {{ restartLoopback.port }} instead.
+          </p>
+          <p v-else-if="restartMediated" class="line line--sys">
+            This page is served through {{ restartMediated.origin }}. If you use a proxy or SSH tunnel, point it at port {{ restartMediated.port }}, then reload this page.
+          </p>
+          <p v-else-if="restartDesktop" class="line line--sys">
+            This app reconnects when the engine is ready.
+          </p>
+          <p v-else-if="restartUnknown && desktopClient" class="line line--sys">
+            This app reconnects when the engine is ready.
+          </p>
+          <p v-else class="line line--sys">
+            Open Ciaobot at its usual address. If you changed the port, use the new port; if this page goes through a proxy or SSH tunnel, forward it to the port you chose.
+          </p>
+          <p class="line line--sys">When it starts, log in with the password you just set.</p>
+          <p v-if="!desktopClient" class="line line--sys">
+            If it does not start, check the engine log in your Ciaobot workspace or start Ciaobot from a terminal.
+          </p>
+        </template>
+        <template v-else>
+          <p v-if="desktopClient" class="line line--sys">
+            Setup saved. Ciaobot is starting in this app.
+          </p>
+          <p v-else class="line line--sys">
+            Ciaobot is finishing setup and moving to the background service. Keep the terminal that started it open until it says setup is complete, then you can close it.
+          </p>
+          <p class="line line--sys">
+            When it comes back, log in with the password you just set.
+          </p>
+        </template>
+
+        <div v-if="!restartSlow && (restartDesktop || (!restartPortChange && !restartUnknown))" class="spinner-container">
           <span class="caret"></span>
+        </div>
+        <div v-if="restartLoopback" class="restart-changed" role="status">
+          <a class="restart-open" :href="restartLoopback.href">Open local address on port {{ restartLoopback.port }}</a>
+        </div>
+        <div v-else-if="restartMediated" class="restart-changed" role="status">
+          <div class="restart-actions">
+            <button type="button" class="restart-reload" @click="reloadPage">Reload page</button>
+          </div>
+        </div>
+        <div v-else-if="restartUnknown && !desktopClient" class="restart-changed" role="status">
+          <div class="restart-actions">
+            <button type="button" class="restart-reload" @click="reloadPage">Reload this page</button>
+          </div>
+        </div>
+        <div v-if="restartSlow" class="restart-recovery" role="status">
+          <p>Ciaobot has not come back yet. It may still be starting.</p>
+          <div class="restart-actions">
+            <button
+              type="button"
+              class="restart-recheck"
+              :aria-disabled="restartChecking ? 'true' : undefined"
+              @click="retryRestart"
+            >{{ restartChecking ? 'Checking…' : 'Check again' }}</button>
+            <button type="button" class="restart-reload" @click="reloadPage">Reload page</button>
+          </div>
         </div>
       </div>
 
       <!-- SETUP WIZARD SCREEN -->
       <form v-else-if="isBootstrap" class="login-body setup-wizard" @submit.prevent="doFinish">
         <p class="line line--banner">
-          <span class="wordmark wordmark--md">ciaobot setup</span>
-          <span class="banner-meta">// tour + local setup</span>
+          <Wordmark size="md" />
+          <span class="banner-meta">{{ desktopClient ? '// local setup' : '// tour + local setup' }}</span>
         </p>
 
-        <section class="setup-run-note" aria-label="First launch instructions">
+        <section v-if="!desktopClient" class="setup-run-note" aria-label="First launch instructions">
           <span class="run-note-kicker">First launch from Terminal</span>
           <p>
             Keep the terminal that started Ciaobot open while you finish this setup. When setup completes, Ciaobot moves to the background service: you can close the terminal and keep using this tab.
           </p>
         </section>
 
-        <section class="setup-tour" aria-label="Ciaobot setup tour">
+        <section v-if="!desktopClient" class="setup-tour" aria-label="Ciaobot setup tour">
           <p class="tour-title">Your coding-agent subscription, with a real interface and memory.</p>
           <ul class="tour-list">
             <li>
               <strong>Bring your own backend.</strong>
-              <span>Use Claude Code or opencode, which reaches everything else, including local models.</span>
+              <span>Use Claude Code, Codex or opencode — opencode also reaches everything else, including local models.</span>
             </li>
             <li>
               <strong>Split your life into workspaces.</strong>
@@ -62,7 +118,7 @@
             </li>
             <li>
               <strong>Archive into a second brain.</strong>
-              <span>Archive a chat and it remembers what should be: your preferences, the people and projects you mention. Notes are sorted by category, and you can change those categories any time after setup. Past Claude Code and OpenCode conversations are not imported on their own — after setup, Memory → Import is where you choose which ones Ciaobot may read, and every fact waits for you to accept.</span>
+              <span>Archive a chat and it remembers what should be: your preferences, the people and projects you mention. Notes are sorted by category, and you can change those categories any time after setup. Past Claude Code, OpenCode and Codex conversations are not imported on their own; ask Ciaobot to import them when you want them filed. Confident facts go into your notes, and anything uncertain waits on the Unsure list for you to accept.</span>
             </li>
             <li>
               <strong>Files, with history.</strong>
@@ -79,7 +135,7 @@
               v-model="workspace"
               type="text"
               class="form-input"
-              placeholder="~/ciaobot"
+              placeholder="~/Ciaobot"
               required
               :disabled="loading"
             />
@@ -93,9 +149,8 @@
           </div>
           <span class="hint">Type a path, or press <strong>Browse…</strong> to pick an existing folder or
             create a new one. Either a brand-new folder or the notes folder you already have works —
-            Ciaobot detects what's inside and adjusts automatically: an empty folder gets a fresh
-            second brain; existing notes are preserved, then an initial curation chat adapts clear
-            material into its structure.</span>
+            Ciaobot detects what's inside and keeps it safe: an empty folder gets a fresh second
+            brain; existing notes stay where they are, and setup does not move or upload them.</span>
           <span
             v-if="cloudSyncWarning"
             id="setup-workspace-cloud-warning"
@@ -108,6 +163,17 @@
             class="hint"
             role="note"
           >{{ macosAccessNote }}</span>
+        </div>
+
+        <div class="form-group">
+          <label class="notes-choice"><input v-model="separateNotes" type="checkbox" :disabled="loading"> Use a separate existing notes folder</label>
+          <template v-if="separateNotes">
+            <label for="setup-notes-folder">Notes folder on the Ciaobot computer</label>
+            <input id="setup-notes-folder" v-model="notesFolder" class="form-input" autocomplete="off" :disabled="loading" @change="inspectNotesFolder">
+            <span class="hint">Application data and credentials stay in the Ciaobot folder. Notes stay in this existing folder; your cloud client manages any synchronization.</span>
+            <span v-if="notesError" class="hint hint--warn" role="alert">{{ notesError }}</span>
+            <span v-else-if="notesResolved" class="hint">Notes: {{ notesResolved }} · Ciaobot data: {{ workspace }}</span>
+          </template>
         </div>
 
         <div class="form-group">
@@ -129,7 +195,7 @@
               >{{ name }}</li>
             </ul>
             <p class="hint hint--muted">
-              You can rename or add more in Settings → Overview → All workspaces after setup.
+              You can rename or add more in Settings → Workspace after setup.
             </p>
           </div>
           <template v-else>
@@ -143,7 +209,7 @@
               :disabled="loading"
             />
             <span class="hint">Choose the logical name for this folder — for example personal, work,
-              journal, or a client. You can add more later in Settings → Overview → All workspaces.</span>
+              journal, or a client. You can add more later in Settings → Workspace.</span>
           </template>
         </div>
 
@@ -174,36 +240,36 @@
           />
           <span class="hint">Ciaobot is password-protected: this is what you type to open it
             in a browser, and what another device needs to connect as a client. At least
-            {{ minPasswordLength }} characters — you can change it later in Settings → Access & devices → PWA password.</span>
+            {{ minPasswordLength }} characters — you can change it later in Settings → Devices → Password.</span>
           <span v-if="passwordProblem" class="hint hint--warn">{{ passwordProblem }}</span>
         </div>
 
         <div class="form-group">
           <label>AI Provider Choice</label>
-             <span class="hint">Pick one to get started — you can add more providers later in Settings.</span>
+             <span class="hint">Choose the provider Ciaobot should use. You can add or switch providers later in Settings.</span>
           <div class="provider-choices">
-            <label class="choice-label">
-              <input type="radio" v-model="provider" value="claude" :disabled="loading" /> Claude Code
-            </label>
-            <label class="choice-label">
-              <input type="radio" v-model="provider" value="opencode" :disabled="loading" /> opencode
+            <label v-for="choice in providerChoices" :key="choice.value" class="choice-label">
+              <input type="radio" v-model="provider" :value="choice.value" :disabled="loading" /> {{ choice.label }}
             </label>
           </div>
         </div>
 
-        <!-- PROVIDER STATUS INFO -->
         <div v-if="setupStatus?.providers?.[provider]" class="provider-status-card">
           <div class="status-header">
             <span
               class="badge"
-              :class="setupStatus.providers[provider].ok ? 'badge--success' : 'badge--error'"
+              :class="providerInstalling ? 'badge--progress' : setupStatus.providers[provider].ok ? 'badge--success' : 'badge--error'"
             >
               {{ providerBadgeLabel }}
             </span>
             <span class="provider-detail">{{ setupStatus.providers[provider].detail }}</span>
           </div>
 
-          <div v-if="!setupStatus.providers[provider].ok" class="command-box">
+          <p v-if="providerInstalling" class="hint">
+            Ciaobot is setting up this provider's adapter in the background. The badge turns green
+            when it is ready; this check refreshes on its own.
+          </p>
+          <div v-else-if="!setupStatus.providers[provider].ok" class="command-box">
             <p class="hint">{{ providerInstruction }}</p>
             <div class="command-row">
               <code>{{ setupStatus.providers[provider].command }}</code>
@@ -255,6 +321,22 @@
           </div>
         </div>
 
+        <div v-if="!setupStatus?.providers?.[provider]?.ok" class="form-group defer-provider">
+          <label class="choice-label">
+            <input
+              id="setup-defer-provider"
+              type="checkbox"
+              v-model="deferProvider"
+              :disabled="loading"
+            />
+            Set up a provider later in Settings
+          </label>
+          <span class="hint">
+            Ciaobot cannot answer chats until a provider is connected. Finishing now does not
+            install or sign in to one.
+          </span>
+        </div>
+
         <div class="advanced-section">
           <button
             id="setup-advanced-toggle"
@@ -277,8 +359,20 @@
                   class="form-input"
                   placeholder="8443"
                   required
+                  min="1"
+                  max="65535"
+                  step="1"
+                  inputmode="numeric"
+                  :aria-invalid="!portReady ? 'true' : undefined"
+                  aria-describedby="setup-port-hint"
                   :disabled="loading"
+                  @input="portEdited = true"
                 />
+                <span
+                  id="setup-port-hint"
+                  class="hint"
+                  :class="{ 'hint--warn': !portReady }"
+                >{{ portProblem || 'Ports 1–1023 usually need administrator rights. Choose 1024–65535 unless Ciaobot can bind the lower port.' }}</span>
               </div>
               <div class="form-group">
                 <label for="setup-python">Python Path (Optional)</label>
@@ -291,17 +385,6 @@
                   :disabled="loading"
                 />
               </div>
-            </div>
-            <div class="checkbox-row">
-              <label class="choice-label">
-                <input
-                  id="setup-api-fallback"
-                  type="checkbox"
-                  v-model="apiFallback"
-                  :disabled="loading"
-                />
-                I will set provider keys manually in .env later
-              </label>
             </div>
           </div>
         </div>
@@ -403,7 +486,7 @@
            the password, and people could not tell where to type. -->
       <form v-else class="login-body login-form" @submit.prevent="doLogin">
         <p class="line line--banner">
-          <span class="wordmark wordmark--md">ciaobot</span>
+          <Wordmark size="md" />
         </p>
         <h1 class="login-title">Enter your password</h1>
         <p class="login-lede">Enter your Ciaobot password. The installer picks one for you; you can change it in Settings.</p>
@@ -445,12 +528,15 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import Wordmark from './Wordmark.vue'
+import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useAuthStore } from '../stores/auth'
 import type { SetupStatus } from '../lib/types'
 import { errorMessage } from '../lib/errorMessage'
 import { api } from '../lib/api'
 import { isHostOrigin } from '../lib/hostOrigin'
+import { isDesktopClient } from '../lib/pwaPlatform'
+import { setupPortDestination, isValidSetupPort, type SetupPortDestination } from '../lib/setupRestart'
 import { writeClipboard } from '../lib/codeCopy'
 import HostTerminalButton from './HostTerminalButton.vue'
 
@@ -458,21 +544,33 @@ const auth = useAuthStore()
 const token = ref('')
 const error = ref('')
 const loading = ref(false)
+const desktopClient = isDesktopClient()
 
 // Setup Wizard states
 const isBootstrap = ref(false)
 const bootstrapLoading = ref(true)
 const setupStatus = ref<SetupStatus | null>(null)
-const workspace = ref('~/ciaobot')
-const workspaceEdited = ref(false)
-watch(workspace, () => { workspaceEdited.value = true })
-watch(setupStatus, (status) => {
-  if (status?.suggested_workspace && !workspaceEdited.value) workspace.value = status.suggested_workspace
-}, { immediate: true })
+const workspace = ref('~/Ciaobot')
 const port = ref(8443)
+const portEdited = ref(false)
+// The last valid engine port a setup-status answer reported. A malformed later
+// answer must not erase it: without a port the restart screen can only give
+// generic guidance, never pretend the old origin is still the engine.
+const enginePort = ref<number | null>(null)
+const chosenPort = computed(() => Number(port.value))
+const portReady = computed(() => isValidSetupPort(chosenPort.value))
+const portProblem = computed(() => portReady.value ? '' : 'Use a whole number from 1 to 65535.')
+function applySetupStatus(status: SetupStatus) {
+  setupStatus.value = status
+  if (!isValidSetupPort(status.port)) return
+  enginePort.value = status.port
+  // Only prefill the field until the person edits it; a later probe must not
+  // overwrite their choice.
+  if (!portEdited.value) port.value = status.port
+}
 const python = ref('')
 const provider = ref('claude')
-const apiFallback = ref(false)
+const deferProvider = ref(false)
 // Password protection is not optional (server-side too: /api/setup/finish
 // rejects a setup without one), so the wizard asks for it up front instead of
 // hiding a toggle under Advanced.
@@ -481,7 +579,7 @@ const minPasswordLength = 4
 // The website's answer to "where is my password": it lives in the host's
 // workspace .env. The login page links here because the person locked out is
 // exactly the one who cannot ask Ciaobot.
-const PASSWORD_HELP_URL = 'https://www.raffaelefarinaro.com/ciaobot/guide.html#password'
+const PASSWORD_HELP_URL = 'https://www.raffaelefarinaro.com/ciaobot/#password'
 
 // The server answers a wrong password with a bare "invalid token"; say what
 // happened in the words the page uses.
@@ -508,6 +606,43 @@ const passwordReady = computed(
   () => password.value.length >= minPasswordLength && passwordConfirm.value === password.value,
 )
 const isRestarting = ref(false)
+const restartSlow = ref(false)
+const restartChecking = ref(false)
+const restartDestination = ref<SetupPortDestination | null>(null)
+const restartHeading = ref<HTMLElement | null>(null)
+const restartUnknown = computed(() => {
+  const destination = restartDestination.value
+  return destination?.kind === 'unknown' ? destination : null
+})
+const restartPortChange = computed(() => {
+  const destination = restartDestination.value
+  return destination && (destination.kind === 'loopback' || destination.kind === 'mediated' || destination.kind === 'desktop')
+    ? destination
+    : null
+})
+const restartLoopback = computed(() => {
+  const destination = restartDestination.value
+  return destination?.kind === 'loopback' ? destination : null
+})
+const restartMediated = computed(() => {
+  const destination = restartDestination.value
+  return destination?.kind === 'mediated' ? destination : null
+})
+const restartDesktop = computed(() => {
+  const destination = restartDestination.value
+  return destination?.kind === 'desktop' ? destination : null
+})
+// A restart check never stacks: one bounded request at a time, and it is
+// abandoned when the screen leaves. The setup status endpoint is public and
+// same-origin, so the check survives the engine restarting under it.
+const SETUP_RESTART_POLL_MS = 2000
+const SETUP_RESTART_RECOVERY_MS = 20_000
+const SETUP_RESTART_PROBE_TIMEOUT_MS = 5000
+let restartTimer: ReturnType<typeof setTimeout> | null = null
+let restartProbe: AbortController | null = null
+let restartStartedAt = 0
+let restartActive = false
+let restartGeneration = 0
 const workspaceName = ref('personal')
 const copyStatus = ref('')
 // Which command the status belongs to: the install step can show two copy
@@ -515,6 +650,32 @@ const copyStatus = ref('')
 const copiedCommand = ref('')
 let copyTimer: ReturnType<typeof setTimeout> | null = null
 const advancedOpen = ref(false)
+const separateNotes = ref(false)
+const notesFolder = ref('')
+const notesResolved = ref('')
+const notesIdentity = ref('')
+const notesError = ref('')
+let notesInspection = 0
+
+async function inspectNotesFolder() {
+  const requested = notesFolder.value.trim()
+  const root = workspace.value.trim()
+  const id = ++notesInspection
+  notesResolved.value = ''
+  notesIdentity.value = ''
+  notesError.value = ''
+  if (!requested || !root) return
+  try {
+    const data = await api.get<{ notes_resolved: string; notes_identity: string }>(`/api/setup/inspect-folder?path=${encodeURIComponent(root)}&notes_folder=${encodeURIComponent(requested)}`)
+    if (id === notesInspection && requested === notesFolder.value.trim() && root === workspace.value.trim()) {
+      notesResolved.value = data.notes_resolved
+      notesIdentity.value = data.notes_identity
+    }
+  } catch (e) {
+    if (id === notesInspection) notesError.value = errorMessage(e, 'Could not inspect the notes folder.')
+  }
+}
+watch([notesFolder, workspace, separateNotes], () => { notesInspection++; notesResolved.value = ''; notesIdentity.value = ''; notesError.value = '' })
 
 // Folder inspection: when the chosen workspace folder already contains
 // nested workspace directories (e.g. memory-vault/personal/, memory-vault/work/),
@@ -683,8 +844,37 @@ const providerInstruction = computed(() => {
   return 'To authorize, run this command in your Terminal:'
 })
 
+// Claude Code and opencode are always offered. Codex joins them only when the
+// server reports an existing CLI (anything but `not_installed`) for it, so the
+// wizard never sends someone to install a runtime they do not have.
+const providerChoices = computed(() => {
+  const choices = [
+    { value: 'claude', label: 'Claude Code' },
+    { value: 'opencode', label: 'opencode' },
+  ]
+  const codex = setupStatus.value?.providers?.codex
+  if (codex?.state && codex.state !== 'not_installed') {
+    choices.push({ value: 'codex', label: 'Codex' })
+  }
+  return choices
+})
+
+const providerInstalling = computed(
+  () => !!setupStatus.value?.providers?.[provider.value]?.installing,
+)
+
+// A poll can report a provider that was offered a moment ago as absent. Never
+// keep a selection the current status does not describe; the wizard would
+// otherwise send a provider the server no longer reports.
+watch(providerChoices, (choices) => {
+  if (!choices.some((choice) => choice.value === provider.value)) {
+    provider.value = 'claude'
+  }
+})
+
 const providerBadgeLabel = computed(() => {
   const status = setupStatus.value?.providers?.[provider.value]
+  if (status?.installing) return '[..] Setting up'
   if (status?.ok) return '[ok] Ready'
   if (status?.auth === 'not_installed') return '[!] Not Installed'
   return '[!] Not Configured'
@@ -733,7 +923,7 @@ async function hostSignIn() {
   try {
     await api.post('/api/auth/host-sign-in')
     hostSignInStatus.value =
-      'A signed-in Ciaobot tab is opening in your default browser. Then choose a new password in Settings → Access & devices → PWA password.'
+      'A signed-in Ciaobot tab is opening in your default browser. Then choose a new password in Settings → Devices → Password.'
     startHostSignInPoll()
   } catch (e) {
     const { status, payload } = e as { status?: number; payload?: { reason?: string } }
@@ -744,6 +934,8 @@ async function hostSignIn() {
       hostSignInStatus.value = 'This only works in a browser on the computer running Ciaobot.'
     } else if (reason === 'setup_required') {
       hostSignInStatus.value = 'Finish setting up Ciaobot first, then sign in.'
+    } else if (reason === 'no_loopback_http') {
+      hostSignInStatus.value = 'Browser sign-in is unavailable. Sign in here with your password.'
     } else if (reason === 'no_desktop' || reason === 'open_failed' || reason === 'no_workspace') {
       hostSignInFallback.value = true
       hostSignInStatus.value =
@@ -771,7 +963,7 @@ async function doLogin() {
 async function fetchSetupStatus() {
   try {
     const status = await api.get<SetupStatus>('/api/setup-status')
-    setupStatus.value = status
+    applySetupStatus(status)
     isBootstrap.value = !!status.bootstrap
   } catch {
     isBootstrap.value = false
@@ -782,12 +974,16 @@ const canFinish = computed(() => {
   if (!workspace.value.trim()) {
     return false
   }
+  if (!portReady.value) {
+    return false
+  }
   if (!passwordReady.value) {
     return false
   }
+  if (separateNotes.value && (!notesResolved.value || !notesIdentity.value)) return false
   const currentProvider = provider.value
   const providerOk = setupStatus.value?.providers?.[currentProvider]?.ok
-  if (!providerOk && !apiFallback.value) {
+  if (!providerOk && !deferProvider.value) {
     return false
   }
   return true
@@ -812,6 +1008,7 @@ function copyLabel(text: string) {
 }
 
 async function doFinish() {
+  if (loading.value || !canFinish.value) return
   loading.value = true
   error.value = ''
   try {
@@ -819,33 +1016,171 @@ async function doFinish() {
     // the server adopts them via detect_nested_workspaces. The text field is
     // hidden in that case, so skip sending workspace_name to avoid clobbering
     // the discovered set.
-    const sendName = detectedWorkspaces.value.length === 0
+    const sendName = separateNotes.value || detectedWorkspaces.value.length === 0
     const finishBody: Record<string, unknown> = {
       workspace: workspace.value,
       // vault_root and vault_mode are intentionally omitted: the server
       // inspects the chosen folder — empty scaffolds a fresh vault at
       // memory-vault/, existing notes are adapted in place by the
       // onboarding agent.
-      port: Number(port.value),
       python: python.value || undefined,
       password: password.value,
       provider: provider.value,
       restart: true,
     }
+    // Never post the visible default as a silent port change. Omit `port`
+    // when setup status never supplied a valid engine port and the person did
+    // not edit the field; the server then keeps `config.pwa_port`. A known
+    // engine port or an explicit edit is sent as the chosen port.
+    if (portEdited.value || enginePort.value !== null) {
+      finishBody.port = chosenPort.value
+    }
     if (sendName) {
       finishBody.workspace_name = workspaceName.value.trim() || 'personal'
     }
+    if (separateNotes.value) {
+      finishBody.notes_folder = notesFolder.value.trim()
+      finishBody.notes_resolved = notesResolved.value
+      finishBody.notes_identity = notesIdentity.value
+    }
+    const destination = setupPortDestination({
+      desktop: desktopClient,
+      origin: window.location.origin,
+      enginePort: enginePort.value,
+      selectedPort: chosenPort.value,
+    })
     await api.post('/api/setup/finish', finishBody)
+    stopRestartPoll()
+    restartDestination.value = destination
     isRestarting.value = true
     if (pollInterval) {
       clearInterval(pollInterval)
       pollInterval = null
+    }
+    // A changed port moves the engine to an origin this page cannot probe
+    // cross-origin. Loopback and desktop get an explicit destination; a
+    // mediated (proxy/tunnel) page gets the port to forward and a reload.
+    if (destination.kind === 'unchanged') {
+      startRestartPoll()
+    } else {
+      await nextTick()
+      restartHeading.value?.focus()
     }
   } catch (e) {
     error.value = errorMessage(e, 'setup finish failed')
   } finally {
     loading.value = false
   }
+}
+
+// The finish response only says the write landed. The engine may be about to
+// restart (or may have handed off to the service), so wait for the public
+// setup status to stop reporting bootstrap. One bounded request at a time;
+// the loop stops on success, at the visible recovery, and on unmount. It never
+// posts setup again: a recovery check cannot restart the engine.
+function stopRestartPoll(): void {
+  restartActive = false
+  restartGeneration += 1
+  if (restartTimer !== null) {
+    clearTimeout(restartTimer)
+    restartTimer = null
+  }
+  restartProbe?.abort()
+  restartProbe = null
+  restartChecking.value = false
+}
+
+async function setupRestartReady(): Promise<boolean> {
+  const controller = new AbortController()
+  restartProbe = controller
+  const timer = setTimeout(() => controller.abort(), SETUP_RESTART_PROBE_TIMEOUT_MS)
+  try {
+    const response = await fetch('/api/setup-status', {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      redirect: 'manual',
+      signal: controller.signal,
+    })
+    if (!response.ok) return false
+    const payload = await response.json() as { bootstrap?: unknown }
+    return payload?.bootstrap === false
+  } catch {
+    // A refused request, a timeout, or HTML from a proxy all mean the same
+    // thing here: setup has not answered yet.
+    return false
+  } finally {
+    clearTimeout(timer)
+    if (restartProbe === controller) restartProbe = null
+  }
+}
+
+function scheduleRestartCheck(): void {
+  if (!restartActive || restartTimer !== null) return
+  restartTimer = setTimeout(() => {
+    restartTimer = null
+    void checkSetupRestart()
+  }, SETUP_RESTART_POLL_MS)
+}
+
+async function checkSetupRestart(): Promise<void> {
+  if (!restartActive || restartChecking.value) return
+  const generation = restartGeneration
+  restartChecking.value = true
+  let ready = false
+  try {
+    ready = await setupRestartReady()
+  } finally {
+    restartChecking.value = false
+  }
+  if (!restartActive || generation !== restartGeneration) return
+  if (ready) {
+    stopRestartPoll()
+    isBootstrap.value = false
+    setupStatus.value = null
+    isRestarting.value = false
+    return
+  }
+  if (Date.now() - restartStartedAt >= SETUP_RESTART_RECOVERY_MS) {
+    stopRestartPoll()
+    restartSlow.value = true
+    return
+  }
+  scheduleRestartCheck()
+}
+
+function startRestartPoll(): void {
+  stopRestartPoll()
+  restartActive = true
+  restartSlow.value = false
+  restartStartedAt = Date.now()
+  void checkSetupRestart()
+}
+
+async function retryRestart(): Promise<void> {
+  if (restartChecking.value) return
+  // The recovery stays mounted while this one check runs, so the button keeps
+  // its focus and its "Checking…" state instead of the screen disappearing.
+  restartActive = false
+  restartGeneration += 1
+  if (restartTimer !== null) {
+    clearTimeout(restartTimer)
+    restartTimer = null
+  }
+  restartChecking.value = true
+  try {
+    const ready = await setupRestartReady()
+    if (!ready) return
+    stopRestartPoll()
+    isBootstrap.value = false
+    setupStatus.value = null
+    isRestarting.value = false
+  } finally {
+    restartChecking.value = false
+  }
+}
+
+function reloadPage(): void {
+  window.location.reload()
 }
 
 let pollInterval: ReturnType<typeof setInterval> | null = null
@@ -856,7 +1191,7 @@ watch(isBootstrap, (newVal) => {
       pollInterval = setInterval(async () => {
         try {
           const status = await api.get<SetupStatus>('/api/setup-status')
-          setupStatus.value = status
+          applySetupStatus(status)
           isBootstrap.value = !!status.bootstrap
         } catch {
           // ignore transient poll errors
@@ -891,6 +1226,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   stopHostSignInPoll()
+  stopRestartPoll()
   if (pollInterval) {
     clearInterval(pollInterval)
     pollInterval = null
@@ -923,30 +1259,6 @@ onUnmounted(() => {
   box-shadow:
     0 24px 48px rgba(0, 0, 0, 0.45),
     0 0 0 1px rgba(255, 77, 109, 0.08);
-}
-
-.login-shell-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 12px;
-  background: var(--bg-elev);
-  border-bottom: 1px solid var(--border);
-}
-.dot {
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  display: inline-block;
-}
-.dot--r { background: var(--error); }
-.dot--y { background: var(--warning); }
-.dot--g { background: var(--success); }
-.login-shell-title {
-  margin-left: 8px;
-  font-size: var(--text-xs);
-  color: var(--fg3);
-  letter-spacing: 0.5px;
 }
 
 .login-body {
@@ -1056,7 +1368,7 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 .prompt--err {
-  color: var(--error);
+  color: var(--error-text);
 }
 
 
@@ -1159,7 +1471,7 @@ onUnmounted(() => {
 }
 .login-error {
   margin: 10px 0 0;
-  color: var(--error);
+  color: var(--error-text);
   font-size: var(--text-sm);
 }
 .login-help {
@@ -1203,7 +1515,7 @@ onUnmounted(() => {
 .login-help:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 2px; }
 
 .line--error {
-  color: var(--error);
+  color: var(--error-text);
   font-size: var(--text-sm);
 }
 
@@ -1218,6 +1530,9 @@ onUnmounted(() => {
   font-size: var(--text-sm);
   font-weight: 600;
 }
+.notes-choice { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
+#setup-notes-folder { min-height: 44px; }
+.notes-choice input:focus-visible, #setup-notes-folder:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .form-input {
   background: var(--bg);
   border: 1px solid var(--border);
@@ -1522,8 +1837,13 @@ onUnmounted(() => {
 }
 .badge--error {
   background: rgba(231, 76, 60, 0.15);
-  color: var(--error);
+  color: var(--error-text);
   border: 1px solid rgba(231, 76, 60, 0.3);
+}
+.badge--progress {
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
 .provider-detail {
@@ -1604,6 +1924,82 @@ onUnmounted(() => {
   text-align: center;
   gap: 16px;
 }
+.restart-heading {
+  margin: 0;
+  color: var(--fg);
+  font: 600 calc(18px * var(--font-scale)) var(--font);
+  text-align: center;
+}
+.restart-heading:focus,
+.restart-heading:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.restart-recovery {
+  display: grid;
+  gap: 10px;
+  margin-top: 4px;
+}
+.restart-recovery p {
+  margin: 0;
+  color: var(--fg3);
+  font-size: var(--text-sm);
+}
+.restart-changed {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  margin-top: 4px;
+}
+.restart-changed p {
+  margin: 0;
+  color: var(--fg3);
+  font-size: var(--text-sm);
+}
+.restart-open {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--touch, 44px);
+  padding: 8px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--fg);
+  font: inherit;
+  text-decoration: none;
+}
+.restart-open:hover {
+  border-color: var(--fg2);
+}
+.restart-open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.restart-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.restart-actions button {
+  min-height: var(--touch, 44px);
+  padding: 8px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+.restart-actions button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.restart-actions button:disabled,
+.restart-actions button[aria-disabled="true"] {
+  color: var(--fg3);
+  cursor: progress;
+}
 .spinner-container {
   display: flex;
   align-items: center;
@@ -1616,7 +2012,6 @@ onUnmounted(() => {
 }
 
 @media (max-width: 600px) {
-  .login-shell-title { font-size: 10px; }
   .login-body { padding: 16px; }
   .tour-list {
     grid-template-columns: 1fr;

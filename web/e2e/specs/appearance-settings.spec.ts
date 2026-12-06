@@ -1,5 +1,5 @@
 import { devices, expect, test, type Page } from '@playwright/test'
-import { boot, horizontalOverflow, isolate } from '../support/app'
+import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
 
 /**
  * Appearance is engine-wide: the engine holds the value, the browser keeps a
@@ -30,7 +30,7 @@ test.describe('Settings › Appearance', () => {
 
   test('soft text contrast changes the body colour in both themes', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('ciao-theme', 'dark'))
-    await boot(page, '/settings/appearance', SETTINGS)
+    await boot(page, '/settings', SETTINGS)
     expect(await fg(page)).toBe('#e8e8f0')
 
     await contrastGroup(page).getByRole('radio', { name: 'Soft' }).click()
@@ -47,8 +47,24 @@ test.describe('Settings › Appearance', () => {
     await expect.poll(() => fg(page)).toBe('#e8e8f0')
   })
 
+  test('shows the vector brand mark with theme ink and accent dots', async ({ page }) => {
+    await boot(page, '/settings', SETTINGS)
+    const brand = page.locator('button.sidebar-brand')
+    for (const [theme, color] of [['Light', 'rgb(26, 26, 46)'], ['Dark', 'rgb(232, 232, 240)']]) {
+      await page.getByRole('radio', { name: theme, exact: true }).click()
+      await expect(brand).toBeVisible()
+      await expect(brand).toHaveAttribute('aria-label', 'Reload Ciaobot')
+      await expect(brand.locator('svg')).toHaveCSS('width', '27px')
+      await expect(brand.locator('svg')).toHaveCSS('height', '27px')
+      await expect(brand.locator('svg path')).toHaveAttribute('stroke', 'currentColor')
+      await expect(brand).toHaveCSS('color', color)
+      await expect(brand.locator('svg circle').first()).toHaveAttribute('fill', 'var(--accent)')
+      await expect(brand.locator('svg circle').last()).toHaveAttribute('fill', 'var(--accent)')
+    }
+  })
+
   test('body font follows the choice and code stays monospace', async ({ page }) => {
-    await boot(page, '/settings/appearance', SETTINGS)
+    await boot(page, '/settings', SETTINGS)
     const family = (selector: string) =>
       page.evaluate((sel) => getComputedStyle(document.querySelector(sel) as Element).fontFamily, selector)
     const token = (name: string) =>
@@ -70,13 +86,11 @@ test.describe('Settings › Appearance', () => {
       return {
         probe: make('', 'font-family: var(--font-mono)'),
         badge: make('badge'),
-        wordmark: getComputedStyle(document.querySelector('.wordmark') as Element).fontFamily,
       }
     })
     const expectMonoSurfaces = async () => {
       const found = await monoSurfaces()
       expect(found.badge).toBe(found.probe)
-      expect(found.wordmark).toBe(found.probe)
     }
 
     await group.getByRole('radio', { name: 'Serif' }).click()
@@ -99,7 +113,7 @@ test.describe('Settings › Appearance', () => {
   })
 
   test('body font survives a reload from the engine', async ({ page }) => {
-    await boot(page, '/settings/appearance', SETTINGS)
+    await boot(page, '/settings', SETTINGS)
     await page.getByRole('radiogroup', { name: 'Body font' }).getByRole('radio', { name: 'Serif' }).click()
     await expect(page.locator('html')).toHaveAttribute('data-body-font', 'serif')
     await page.evaluate(() => localStorage.removeItem('ciao-appearance'))
@@ -109,7 +123,7 @@ test.describe('Settings › Appearance', () => {
   })
 
   test('settings persist across reload from the engine', async ({ page }) => {
-    await boot(page, '/settings/appearance', SETTINGS)
+    await boot(page, '/settings', SETTINGS)
     await contrastGroup(page).getByRole('radio', { name: 'Soft' }).click()
     await expect(page.locator('html')).toHaveAttribute('data-text-contrast', 'soft')
 
@@ -123,7 +137,7 @@ test.describe('Settings › Appearance', () => {
 
   test('a refused custom pair keeps Apply disabled and says why, a passing one applies and Reset clears it', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('ciao-theme', 'dark'))
-    await boot(page, '/settings/appearance', SETTINGS)
+    await boot(page, '/settings', SETTINGS)
     await openCustomise(page)
     await hexInput(page, 'Dark theme text hex').fill('#5a5a70')
     await expect(dialog(page).getByRole('status').first()).toHaveText(/4\.5:1/)
@@ -152,7 +166,7 @@ test.describe('Settings › Appearance', () => {
 
   test('the dialog in the light theme', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('ciao-theme', 'light'))
-    await boot(page, '/settings/appearance', SETTINGS)
+    await boot(page, '/settings', SETTINGS)
     await openCustomise(page)
     await expect(hexInput(page, 'Light theme background hex')).toHaveValue('#f4f4fa')
     await dialog(page).getByRole('button', { name: 'Cancel' }).click()
@@ -160,7 +174,7 @@ test.describe('Settings › Appearance', () => {
   })
 
   test('theme is engine-wide: a browser with no local choice follows it', async ({ page }) => {
-    await boot(page, '/settings/appearance', SETTINGS)
+    await boot(page, '/settings', SETTINGS)
     await page.getByRole('radio', { name: 'Light', exact: true }).click()
     await expect(page.locator('html')).toHaveClass(/theme-light/)
 
@@ -170,6 +184,15 @@ test.describe('Settings › Appearance', () => {
     await expect(page.locator(SETTINGS)).toBeVisible()
     await expect(page.locator('html')).toHaveClass(/theme-light/)
   })
+
+  test('an upgraded browser with a stale 1.2 cache follows the default and Settings shows 100%', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('ciao-font-scale', '1.2'))
+    await boot(page, '/settings', SETTINGS)
+    await expect.poll(() => token(page, '--font-scale')).toBe('1.15')
+    await expect(page.locator('.font-scale-display')).toHaveText('100%')
+    await page.getByRole('button', { name: 'Increase', exact: true }).click()
+    await expect(page.locator('.font-scale-display')).toHaveText('104%')
+  })
 })
 
 test('on a touch device every control is at least 44px and the page does not scroll sideways', async ({ browser }, testInfo) => {
@@ -177,7 +200,7 @@ test('on a touch device every control is at least 44px and the page does not scr
   const page = await context.newPage()
   try {
     await isolate(page, `appearance-touch-${testInfo.workerIndex}`)
-    await boot(page, '/settings/appearance', SETTINGS)
+    await boot(page, '/settings', SETTINGS)
     await expect(contrastGroup(page)).toBeVisible()
     const small = await page.evaluate((min) => {
       const card = document.querySelector('.settings-main .card')
@@ -221,7 +244,7 @@ test('on a touch device every control is at least 44px and the page does not scr
 
 test('the more-colours swatch reveals the extra accent presets', async ({ page }, testInfo) => {
   await isolate(page, `accent-more-${testInfo.workerIndex}`)
-  await boot(page, '/settings/workspace', '.settings-main .section-title')
+  await boot(page, '/settings/workspace', '.workspace-row')
   await page.getByRole('button', { name: 'New workspace' }).click()
   const swatches = page.locator('#new-workspace .workspace-color-swatch[role=radio]')
   await expect(swatches).toHaveCount(5)
@@ -237,7 +260,7 @@ test('on a touch device every accent swatch, including the plus, is at least 44p
   const page = await context.newPage()
   try {
     await isolate(page, `accent-touch-${testInfo.workerIndex}`)
-    await boot(page, '/settings/workspace', '.settings-main .section-title')
+    await boot(page, '/settings/workspace', '.workspace-row')
     await page.getByRole('button', { name: 'New workspace' }).click()
     await page.locator('#new-workspace').getByRole('button', { name: 'More colours' }).click()
     const sizes = await page.$$eval('#new-workspace .workspace-color-swatch', (els) =>
@@ -245,8 +268,8 @@ test('on a touch device every accent swatch, including the plus, is at least 44p
     )
     expect(sizes).toHaveLength(10)
     for (const [w, h] of sizes) {
-      expect(w).toBeGreaterThanOrEqual(TOUCH_MIN)
-      expect(h).toBeGreaterThanOrEqual(TOUCH_MIN)
+      expect(w).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+      expect(h).toBeGreaterThanOrEqual(TOUCH_FLOOR)
     }
     expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
   } finally {

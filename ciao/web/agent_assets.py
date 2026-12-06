@@ -113,8 +113,7 @@ def _mirror_vault_root(config: Any, workspace: str = "") -> Path:
     Scoped to the workspace whose agent root the asset is written into, so the
     mirror note lands in the same vault the agent reads. An empty or
     unregistered `workspace` falls back to the PRIMARY root, the same choice
-    P10.4 and P10.5 made for the shared guide and the skill catalog. Before the
-    re-rooting `agent_vault_root` returns the shared vault, so nothing changes.
+    P10.4 and P10.5 made for the shared guide and the skill catalog.
     """
     resolver = getattr(config, "agent_vault_root", None)
     if callable(resolver):
@@ -273,15 +272,15 @@ def _memory_proposal_paths(config: Any, vault: Path, root: Path) -> list[tuple[P
             ws_dir = vault / name
             if name == "personal" or ws_dir.is_dir():
                 paths.append((
-                    ws_dir / "Workspace" / "Memory-Proposals.md",
-                    f"Memory proposals ({name})" if (vault / "work").is_dir() else "Memory proposals",
+                    ws_dir / "Workspace" / "Unsure.md",
+                    f"Unsure list ({name})" if (vault / "work").is_dir() else "Unsure list",
                 ))
         return paths
 
     for name in ws_names:
         ws_vault_root = config.workspace_vault_root(name)
-        title = f"Memory proposals ({name})" if len(ws_names) > 1 else "Memory proposals"
-        paths.append((ws_vault_root / "Workspace" / "Memory-Proposals.md", title))
+        title = f"Unsure list ({name})" if len(ws_names) > 1 else "Unsure list"
+        paths.append((ws_vault_root / "Workspace" / "Unsure.md", title))
     return paths
 
 
@@ -338,10 +337,8 @@ def workspace_health(config: Any) -> dict:
 
     add("workspace-root", "Workspace root", "ok" if root.is_dir() else "error", "Workspace root exists." if root.is_dir() else "Workspace root is missing.", root)
     add("workspace-writable", "Workspace writable", "ok" if os.access(root, os.W_OK) else "error", "Workspace is writable." if os.access(root, os.W_OK) else "Workspace is not writable.", root)
-    # One vault before the re-rooting, one per agent root after it. Checking
-    # `config.vault_root` alone reported "Vault root is missing" and "Vault is
-    # not writable" on a CORRECTLY migrated install, because that path is exactly
-    # what the migration empties.
+    # One vault per agent root. Checking `config.vault_root` alone would report
+    # "Vault root is missing" on a healthy install.
     vault_targets: list[tuple[Path, str]] = []
     getter = getattr(config, "vault_scan_targets", None)
     if callable(getter):
@@ -370,11 +367,7 @@ def workspace_health(config: Any) -> dict:
             target,
         )
 
-    # Every agent root, which is the install root before the re-rooting and
-    # one per workspace after it. Checking only `workspace_root` found the
-    # install root's stale `.claude/`, whose links point at a catalog that
-    # moved, so a correctly migrated install reported every custom skill as a
-    # broken generated link.
+    # Every agent root: one per workspace. The install root is not one.
     root_targets: list[tuple[Path, str]] = []
     targets_getter = getattr(config, "agent_root_targets", None)
     if callable(targets_getter):
@@ -543,27 +536,6 @@ def list_subagents(config: Any, workspace: str = "") -> list[AgentAsset]:
     return sorted(_dedupe_by_name(items), key=lambda item: item.name)
 
 
-def _stock_command_sources() -> dict[str, str]:
-    """Packaged ``ciao.stock/commands`` text, keyed by command name.
-
-    Stock commands are seeded straight into the canonical, editable
-    ``commands/`` directory (see ``_seed_stock_commands``) so they stay
-    covered by weekly-review hygiene checks. That means the only way to
-    tell a still-stock command apart from a user-authored one is to diff
-    its content against the packaged source.
-    """
-    try:
-        stock_commands = resources.files("ciao.stock").joinpath("commands")
-        entries = [entry for entry in stock_commands.iterdir() if entry.name.endswith(".md")]
-    except (ModuleNotFoundError, FileNotFoundError, OSError):
-        return {}
-    out: dict[str, str] = {}
-    for entry in entries:
-        with resources.as_file(entry) as stock_path:
-            out[stock_path.stem] = stock_path.read_text(encoding="utf-8")
-    return out
-
-
 def list_command_assets(config: Any, workspace: str = "") -> list[CommandAsset]:
     """Slash commands in one workspace's agent root, plus global ones.
 
@@ -572,17 +544,10 @@ def list_command_assets(config: Any, workspace: str = "") -> list[CommandAsset]:
     root = agent_root_for(config, workspace)
     vault_root = _mirror_vault_root(config, workspace)
     items: list[CommandAsset] = []
-    stock_sources = _stock_command_sources()
 
     for path in _iter_markdown_files(root / "commands"):
-        is_stock = stock_sources.get(path.stem) == _read_text(path)
         items.append(_command_asset_from_file(
-            path,
-            root=root,
-            source="ciaobot" if is_stock else "workspace",
-            scope="built-in" if is_stock else "custom",
-            editable=True,
-            vault_root=vault_root,
+            path, root=root, source="workspace", scope="custom", editable=True, vault_root=vault_root,
         ))
     for path in _iter_markdown_files(root / ".claude" / "commands"):
         if (root / "commands" / path.name).exists():
@@ -933,13 +898,7 @@ def repair_workspace_health(config: Any) -> dict:
         # ever copying, so the bounded memory regions travel with the file.
         if migrate_root(root) in ("relinked", "renamed", "merged"):
             merged_agents_guide = True
-        from ciao.gws_auth import workspace_gws_profile  # noqa: PLC0415
-
-        sync_workspace_skills(
-            root,
-            refresh_upstream=False,
-            gws_profile=workspace_gws_profile(config, ws_name),
-        )
+        sync_workspace_skills(root, refresh_upstream=False)
     health = workspace_health(config)
     if merged_agents_guide:
         health["merged_agents_guide"] = True

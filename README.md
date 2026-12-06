@@ -1,66 +1,50 @@
 # Ciaobot
 
 <p align="center">
-  <img src="site/assets/img/hero.png" alt="Ciaobot mascot saying Ciao!" width="100%">
+  <img src="site/assets/img/hero.png" alt="Ciaobot" width="100%">
 </p>
 
-Ciaobot is your **second brain and personal assistant**: a persistent personal workspace for the agents you already use, [Claude Code](https://github.com/anthropics/claude-code) and [OpenCode](https://opencode.ai).
+Ciaobot is your **second brain and personal assistant**: a persistent personal workspace for the agents you already use, [Claude Code](https://github.com/anthropics/claude-code), [Codex](https://github.com/openai/codex) and [OpenCode](https://opencode.ai).
 
-**Your agents do the work. Ciaobot keeps the context.** Claude Code and OpenCode handle models and tools; Ciaobot adds projects, durable memory, files, and recurring tasks so each conversation can build on what came before.
+**Your agents do the work. Ciaobot remembers.** Claude Code, Codex and OpenCode handle models and tools; Ciaobot adds projects, durable memory, files, and recurring tasks so each conversation can build on what came before.
 
-**Change your AI, not your second brain.** Use Claude or OpenCode with a cloud or local model. Your notes, project context, and remembered preferences stay in a folder you own. Durable Markdown knowledge remains useful outside Ciaobot; provider sessions, tools, and permissions are not interchangeable.
+**Change your AI, not your second brain.** Use Claude, Codex or OpenCode with a cloud or local model. Your notes, project context, and remembered preferences stay in a folder you own. Durable Markdown knowledge remains useful outside Ciaobot; provider sessions, tools, and permissions are not interchangeable.
 
 ## Install
 
-**macOS 13+ on Apple Silicon (M1 or newer):**
+**macOS 14+ on Apple Silicon (M1 or newer):** download the [Ciaobot app](https://github.com/raffaelefarinaro/ciaobot/releases/latest) (DMG). The app includes the engine: open it and follow its first-use steps, and on a machine updating from an older install Home shows where to get it. Your workspace defaults to `~/Ciaobot`, and Ciaobot uses Claude Code as the AI tool unless you change it.
+
+**Linux (Ubuntu 24.04 or similar):** run this as the account that will own Ciaobot. It installs the engine in your account with uv and asks once for `sudo` to install and start the systemd service, then prints the one-time login link for opening Ciaobot in a browser.
 
 ```bash
 curl -fsSL https://github.com/raffaelefarinaro/ciaobot/releases/latest/download/install.sh | sh
 ```
 
-Installs the engine with uv, starts it as a LaunchAgent, and opens Ciaobot in your browser already signed in, through a one-time link it also prints. There is nothing to fill in: the installer puts your workspace in `~/Ciaobot`, generates a password and uses Claude Code as the AI tool. The first time you open Ciaobot, Home shows the folder and the password on the computer running it (the password is also `PWA_AUTH_TOKEN` in the folder's `.env`). Change the AI tool in **Settings → Overview** and the password in **Settings → General**.
+On the Mac, to use a notes folder you already have, choose it in the app's first-run setup: tick **Use a separate existing notes folder** and enter it in **Notes folder on the Ciaobot computer**. Ciaobot's own data stays in the workspace folder.
 
-To use another folder, such as a notes folder you already have, pass `--workspace`:
+On Linux, to use another folder, such as a notes folder you already have, pass `--workspace`:
 
 ```bash
 curl -fsSL https://github.com/raffaelefarinaro/ciaobot/releases/latest/download/install.sh | sh -s -- --workspace ~/MyNotes
 ```
 
-The folder stays yours, in plain Markdown, usable with any other tool. Keep it out of iCloud Drive, Dropbox, Google Drive and OneDrive; [Before you start](https://www.raffaelefarinaro.com/ciaobot/guide.html#before-you-start) explains why, and what Ciaobot does with Git in it.
+Your notes stay yours, in plain Markdown, usable with any other tool. Keep the notes and workspace folders out of iCloud Drive, Dropbox, Google Drive and OneDrive: sync conflicts damage files and Git history. Use Ciaobot's [private Git backup](https://www.raffaelefarinaro.com/ciaobot/memory.html#backup) instead.
 
-**Windows 11 (x64 or ARM64), preview:**
+The first time you open Ciaobot, Home shows your workspace folder and lets you reveal the password on the computer running it (the password is also `PWA_AUTH_TOKEN` in the folder's `.env`). Change the active workspace's default AI tool and manage workspaces in **Settings → Workspace**, and change the password in **Settings → Devices → Password**.
 
-```powershell
-irm https://github.com/raffaelefarinaro/ciaobot/releases/latest/download/install.ps1 | iex
-```
-
-No administrator rights needed. It opens Ciaobot signed in, with your workspace in `%USERPROFILE%\Ciaobot` (`-Workspace` picks another folder). See the [Windows guide](docs/WINDOWS.md) for requirements, install options, updates, uninstalling, and troubleshooting.
-
-### Connect your agent
-
-Ciaobot has no model account of its own. It drives a CLI you have already signed in to:
-
-- **Claude:** install [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview) (`curl -fsSL https://claude.ai/install.sh | bash`) and run `claude auth login`. If its installer says `~/.local/bin` is not in your `PATH`, Ciaobot still finds Claude Code; for the login, run the command it prints or use `~/.local/bin/claude auth login`. On Windows, install it with `irm https://claude.ai/install.ps1 | iex` instead.
-- **OpenAI, OpenRouter, Ollama and others:** install [OpenCode 2.0.16+](https://opencode.ai/v2/docs/) (`npm install -g @opencode/cli`; see [INTEGRATIONS.md](INTEGRATIONS.md#opencode) for other routes) and authenticate the provider there. Its models appear in Ciaobot's model picker.
-
-See [INTEGRATIONS.md](INTEGRATIONS.md) for current commands. Contributors running from a git checkout: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+Ciaobot does not run a model of its own. It drives the Claude Code, OpenCode or Codex CLI already installed on the computer running Ciaobot, signed in with your own account, so your login and the models you can pick come from that CLI. MCP servers, plugins and skills you set up in Claude Code or OpenCode are picked up by their Ciaobot chats, with project-level ones read from the workspace folder; Ciaobot can still hide some of Claude Code's built-in tools per workspace. Codex chats use your installed, signed-in `codex` CLI.
 
 ### Existing installs
 
-- **Upgrading from the retired macOS app:** follow the [migration guide](INTEGRATIONS.md#upgrading-from-the-macos-app) to keep your workspace, password, chats, and schedules.
-- **Updates:** use **Settings → General** in the PWA. See the [macOS update instructions](INTEGRATIONS.md#upgrading-from-the-macos-app) or [Windows update guide](docs/WINDOWS.md#update-and-rollback).
-- **Stop or start the engine:** run `ciao service stop` or `ciao service start`. Your workspace is kept. [Windows service details](docs/WINDOWS.md#how-the-engine-runs).
-- **Uninstall on Windows:** follow the [uninstall guide](docs/WINDOWS.md#uninstall). For a leftover legacy macOS app, see the [migration guide](INTEGRATIONS.md#upgrading-from-the-macos-app).
+- **Moving from 1.x to 2.0:** see [Moving from 1.x to 2.0](https://www.raffaelefarinaro.com/ciaobot/migrate.html) for the Mac, Linux and Windows paths and what changed.
+- **Updates:** on macOS, Ciaobot for Mac updates itself (Sparkle). On Linux, see [Linux hosting](docs/LINUX.md).
+- **Stop or start the engine on Linux:** see the [systemd service guide](docs/LINUX.md#service).
 
 ## How it works
 
 Work is organised as **workspace → project → chat**. A workspace is a big area of your life (personal, work, a client) with its own memory; a project holds the background for a topic; a chat is one task. When you finish a chat, archive it and Ciaobot files what is worth keeping into your notes, as plain Markdown in the folder you chose.
 
-<p align="center">
-  <img src="site/assets/img/home.webp" alt="The Ciaobot Home page with a box to start a task and the chats that need attention" width="100%">
-</p>
-
-A project can also be linked to a git repository on your machine. Each chat then has a **code mode**, off by default: switched on (by you, or by the agent when you ask to work on the code), the chat follows the repository's `AGENTS.md`, loads its skills and can write in it, while notes and decisions stay in Ciaobot.
+A project can also be linked to a git repository on your machine. Chats in a project with a linked repository work in **code mode** automatically: the chat follows the repository's `AGENTS.md`, loads its skills and can write in it, while notes and decisions stay in Ciaobot. Put a chat in a project without a repository to keep it out.
 
 Everything you can click, you can also ask for in a chat.
 
@@ -88,10 +72,10 @@ They are excellent agents. Ciaobot gives them a persistent personal workspace: s
 
 ### See what it remembered. Decide what stays.
 
-Archiving a chat can file confident facts automatically; uncertain ones become proposals. Review proposals and recorded decisions in Memory, with Undo where a reversible receipt is available. Nightly curation consolidates existing core memory rather than adding new core facts unattended. Old or unused notes are flagged for your decision, not automatically deleted; retired notes remain restorable until you permanently delete them.
+Archiving a chat can file confident facts automatically; uncertain ones go on the Unsure list, one Markdown file you can read in Memory → Unsure. Every change to a note is in the workspace's Git history, so it can be reverted. Daily curation consolidates existing core memory. Old or unused notes are never deleted automatically.
 
 The user-facing product is **Ciaobot**. The CLI is installed as both `ciaobot` and `ciao`; the Python package and many environment variables still use `ciao`/`CIAO_*` for compatibility.
 
 ## Built on
 
-Ciaobot builds a persistent personal workspace on excellent open tools: Claude Code, the Claude Agent SDK, OpenCode, Starlette, Vue, and more. See [docs/CREDITS.md](docs/CREDITS.md) for the full list.
+Ciaobot builds a persistent personal workspace on excellent open tools: Claude Code (through claude-agent-acp), OpenCode, Starlette, Vue, and more. See [docs/CREDITS.md](docs/CREDITS.md) for the full list.

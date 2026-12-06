@@ -40,9 +40,8 @@ Confirmed product capabilities include:
 - persistent workspaces, projects, chats, conversation forks, model/provider selection, and visible background-agent or command activity;
 - direct work with workspace and vault files, including previews, editing, pinned context, line and cell annotations, attachments, and document conversion;
 - recurring, interval-based, and one-off automations that dispatch prompts into new or existing chats;
-- archived-conversation insights, scoped durable-memory routing, proposal review, reversible managed changes, nightly curation, vault search, the Memory Map, and deterministic vault review;
+- archived-conversation insights, scoped durable-memory routing, proposal review, reversible managed changes, daily curation, vault search, the Memory Map, and deterministic vault review;
 - per-workspace extensions such as skills, subagents, commands, and permitted MCP servers;
-- optional Google Workspace workflows through the `gws` CLI;
 - an installable browser/PWA surface that is the only client: status, notifications, navigation, and engine maintenance are its own Settings surfaces;
 - host/client access from phones, tablets, and other computers without splitting the source of truth.
 
@@ -60,9 +59,9 @@ Durable constraints:
 
 - The user-facing product name is **Ciaobot**.
 - The installed CLI is available as both `ciaobot` and the shorter compatibility name `ciao`; backend package and environment-variable compatibility names may continue to use `ciao`/`CIAO_*`.
-- The project is open source under the Apache 2.0 License and is maintained by Raffaele Farinaro.
+- The project is open source under the MIT License and is maintained by Raffaele Farinaro.
 - Product communication should remain concrete, capable, and privacy-aware. It may describe verified functionality but must not imply that local-first storage means the model provider never receives data.
-- Existing identity assets include the Ciaobot mascot and product imagery and interface captures in `site/assets/img/`.
+- The Ciaobot mark and wordmark are rendered by shared UI components; the supplied app-icon artwork remains in `web/brand/ciaobot-icon-source.png`. Product imagery and interface captures live in `site/assets/img/`.
 
 ## Evidence on Hand
 

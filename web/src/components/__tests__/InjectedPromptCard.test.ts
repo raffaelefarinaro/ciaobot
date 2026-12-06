@@ -53,6 +53,14 @@ describe('InjectedPromptCard', () => {
     expect(toggle.attributes('aria-controls')).toBe(body.attributes('id'))
   })
 
+  it('does not show a background verdict badge or an unknown verdict in details', async () => {
+    const prompt: InjectedPrompt = { kind: 'background_run', count: 1, runs: [{ ...runPrompt.runs[0], verdict: 'unknown', exitCode: null, error: '' }] }
+    const wrapper = mountCard({ prompt, raw: '' })
+    expect(wrapper.find('.injected-card-toggle .injected-pill').exists()).toBe(false)
+    await wrapper.get('.injected-card-toggle').trigger('click')
+    expect(wrapper.get('.injected-card-body').text()).not.toContain('unknown')
+  })
+
   it('shows why a run failed while collapsed, and drops the line once open', async () => {
     const wrapper = mountCard({ prompt: runPrompt, raw: '=== raw' })
     // runPrompt's error only repeats the exit code, so the line is its last tail line.
@@ -73,8 +81,10 @@ describe('InjectedPromptCard', () => {
 
   it("shows each run's status pill, log link and tail", async () => {
     const wrapper = mountCard({ prompt: runPrompt, raw: '=== raw' })
+    expect(wrapper.find('.injected-card-toggle .injected-pill').exists()).toBe(false)
     await wrapper.get('.injected-card-toggle').trigger('click')
     expect(wrapper.get('.injected-card-body .injected-pill--failed').text()).toBe('failed')
+    expect(wrapper.get('.injected-card-body').text()).toContain('exit 3')
     expect(wrapper.get('a.file-link').attributes('data-file-path')).toBe('/logs/bg-1.log')
     const tail = wrapper.get('pre.injected-card-tail')
     expect(tail.text()).toBe('one\ntwo')
@@ -191,6 +201,16 @@ describe('InjectedPromptCard', () => {
     expect(wrapper.get('.injected-card-note').text()).toContain('You finished what this chat was waiting for')
   })
 
+  it('draws a loop_stop note as a notice with its fixed text', async () => {
+    const text = 'Loop stopped after 2 failed runs: denied Bash. Allow it and start it again if you want.'
+    const wrapper = mountCard({ prompt: { kind: 'loop_stop', text }, raw: text })
+    const card = wrapper.get('.injected-card')
+    expect(card.classes()).toContain('injected-card--loop_stop')
+    expect(card.attributes('aria-label')).toBe('Loop stopped')
+    await wrapper.get('.injected-card-toggle').trigger('click')
+    expect(wrapper.get('.injected-card-note').text()).toBe(text)
+  })
+
   it('draws a retry as a collapsed notice with the request behind a disclosure', async () => {
     const wrapper = mountCard({ prompt: { kind: 'retry' }, raw: 'Check the video' })
     const card = wrapper.get('.injected-card')
@@ -277,6 +297,35 @@ describe('InjectedPromptCard', () => {
     expect(output.attributes('aria-label')).toBe('Command output')
   })
 
+  it('draws a loop wake collapsed with its run and end, and the prompt when open', async () => {
+    const wrapper = mountCard({
+      prompt: { kind: 'loop', run: 3, of: 12, ends: '14:30 (Europe/Zurich)', prompt: 'Check the open PRs.' },
+      raw: '[Ciaobot] Loop wake, run 3 of 12 ...',
+    })
+    expect(wrapper.attributes('aria-label')).toBe('Loop wake')
+    expect(wrapper.get('.injected-card-head').text()).toContain('Loop wake')
+    expect(wrapper.get('.injected-card-head').text()).toContain('run 3 of 12 · ends 14:30 (Europe/Zurich)')
+    expect(wrapper.find('.injected-card-prose').exists()).toBe(false)
+    await wrapper.get('.injected-card-toggle').trigger('click')
+    const prose = wrapper.get('.injected-card-prose')
+    expect(prose.attributes('role')).toBe('region')
+    expect(prose.attributes('aria-label')).toBe('Loop prompt')
+    expect(prose.text()).toContain('Check the open PRs.')
+    expect(wrapper.get('.injected-card-raw-toggle').text()).toBe('Show full prompt')
+  })
+
+  it('links a loop card to the Loops page, not to a fake entry', async () => {
+    const wrapper = mountCard({
+      prompt: { kind: 'loop', run: 1, of: 2, ends: '14:30 (Europe/Zurich)', prompt: 'x' },
+      raw: 'raw',
+      schedule: { id: 'sched-1', title: 'Nightly' },
+    })
+    await wrapper.get('.injected-card-toggle').trigger('click')
+    const link = wrapper.getComponent(RouterLinkStub)
+    expect(link.props('to')).toBe('/automations/loops')
+    expect(link.text()).toBe('Open Loops')
+  })
+
   it('keeps a webhook instruction reachable and named', async () => {
     const wrapper = mountCard({
       prompt: { kind: 'webhook', instructions: longText, event: 'build failed' },
@@ -307,15 +356,6 @@ describe('InjectedPromptCard', () => {
     await wrapper.get('.injected-card-toggle').trigger('click')
     expect(wrapper.get('.injected-card-body > p').text())
       .toBe('The previous attempt ended as failed.')
-    const prose = wrapper.get('.injected-card-prose')
-    expect(prose.attributes('tabindex')).toBe('0')
-    expect(prose.attributes('role')).toBe('region')
-    expect(prose.attributes('aria-label')).toBe('Injected request')
-  })
-
-  it('keeps an update task request reachable and named', async () => {
-    const wrapper = mountCard({ prompt: { kind: 'update_task' }, raw: longText })
-    await wrapper.get('.injected-card-toggle').trigger('click')
     const prose = wrapper.get('.injected-card-prose')
     expect(prose.attributes('tabindex')).toBe('0')
     expect(prose.attributes('role')).toBe('region')

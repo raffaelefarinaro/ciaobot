@@ -689,10 +689,14 @@ class TaskAttemptStore:
         a caller that forgets it.
         """
         with _workspace_lock(self._workspace, self._runtime_dir):
-            records = change(self._read())
-            records = self._trim(records)
-            self._write(records)
-            return records
+            return self._mutate_locked(change)
+
+    def _mutate_locked(self, change: Callable[[dict[str, TaskAttempt]], dict[str, TaskAttempt]]) -> dict[str, TaskAttempt]:
+        """Mutate while the caller holds this workspace's attempt lock."""
+        records = change(self._read())
+        records = self._trim(records)
+        self._write(records)
+        return records
 
     # -- reads --------------------------------------------------------
 
@@ -775,6 +779,17 @@ class TaskAttemptStore:
         # (settled, age) would put settled rows ahead of the running one.
         rows.sort(key=_age_key, reverse=True)
         rows.sort(key=lambda record: not record.is_live)
+        return tuple(rows)
+
+    def attempts_for_chat(self, chat_id: str) -> tuple[TaskAttempt, ...]:
+        """Every attempt that ran in *chat_id*, newest first; ``()`` when none did.
+
+        Raises :class:`TaskAttemptError` when the document is unreadable, exactly as
+        :meth:`_read` does: a caller that must know whether a chat has attempts (the
+        task-decision context, #3239-a) must not mistake a broken store for none.
+        """
+        rows = [record for record in self._read().values() if record.chat_id == chat_id]
+        rows.sort(key=_age_key, reverse=True)
         return tuple(rows)
 
     def recover_interrupted(self) -> tuple[TaskAttempt, ...]:
@@ -889,6 +904,13 @@ class TaskAttemptStore:
         progress note), so the binding follows the engine's own writes and never a
         user edit.
         """
+        return self._bind_revision(attempt_id, task_revision, locked=False)
+
+    def _bind_revision_locked(self, attempt_id: str, task_revision: str) -> TaskAttempt:
+        """Bind a revision while the caller holds the attempt workspace lock."""
+        return self._bind_revision(attempt_id, task_revision, locked=True)
+
+    def _bind_revision(self, attempt_id: str, task_revision: str, *, locked: bool) -> TaskAttempt:
         clean = _check_revision(task_revision)
         now = self._now()
 
@@ -903,7 +925,7 @@ class TaskAttemptStore:
             return records
 
         rebound_attempts: list[TaskAttempt] = []
-        self._mutate(change)
+        (self._mutate_locked if locked else self._mutate)(change)
         return rebound_attempts[0]
 
     def continue_turn(self, attempt_id: str) -> TaskAttempt:
@@ -1342,10 +1364,19 @@ MAX_PROGRESS_PROMPT_CHARS = 20000
 REPORT_COMMAND = (
     "ciao task report {task_id} --outcome done|blocked|needs_input --summary-file <file.md>"
 )
+MCP_REPORT_COMMAND = (
+    "the ciaobot MCP task_report tool with task_id `{task_id}`, outcome "
+    "`done`, `blocked`, or `needs_input`, and a Markdown summary"
+)
 PROGRESS_COMMAND = (
     "ciao task get {task_id}\n"
     "  ciao task add-update {task_id} --revision <the revision that get returned> "
     "--text-file <file.md>"
+)
+MCP_PROGRESS_COMMAND = (
+    "call the ciaobot MCP task_get tool with task_id `{task_id}`, then call "
+    "task_add_update with that task_id, the returned revision as expected_revision, "
+    "and the progress note as inline Markdown text"
 )
 
 #: The instruction, in full. Explicit about the two things a finishing agent gets
@@ -1436,6 +1467,7 @@ def build_prompt(
     instructions: str = "",
     updates: tuple[TaskUpdate, ...] = (),
     task_rules: str = "",
+    managed_mcp: bool = False,
 ) -> str:
     """The user prompt for one delegated task.
 
@@ -1462,10 +1494,13 @@ def build_prompt(
     *task_rules* is the pre-fenced standing guidance from ``Task-Rules.md``. It is
     not part of the work, and the description and instructions outrank it.
     """
+    instruction = DELEGATION_INSTRUCTION
+    if managed_mcp:
+        instruction = instruction.replace("The summary file is Markdown:", "The summary is Markdown:")
     header = [
-        DELEGATION_INSTRUCTION.format(
-            report=REPORT_COMMAND.format(task_id=task_id),
-            progress=PROGRESS_COMMAND.format(task_id=task_id),
+        instruction.format(
+            report=(MCP_REPORT_COMMAND if managed_mcp else REPORT_COMMAND).format(task_id=task_id),
+            progress=(MCP_PROGRESS_COMMAND if managed_mcp else PROGRESS_COMMAND).format(task_id=task_id),
         ),
         "",
         f"Title: {title}",
@@ -1577,6 +1612,7 @@ def build_resume_prompt(
     task_id: str,
     detail: str = "",
     updates: tuple[TaskUpdate, ...] = (),
+    managed_mcp: bool = False,
 ) -> str:
     """The continuation prompt for resuming one attempt in its own chat.
 
@@ -1598,9 +1634,16 @@ def build_resume_prompt(
         "the task done — the user reviews the result and closes it themselves.",
         "",
         "Before you end your turn, report how far you got with "
-        + REPORT_COMMAND.format(task_id=task_id)
+        + (MCP_REPORT_COMMAND if managed_mcp else REPORT_COMMAND).format(task_id=task_id)
         + ". A turn that ends without a report is shown as unfinished.",
     ]
+    if managed_mcp:
+        lines += [
+            "",
+            "When you reach a milestone, hit a blocker, or finish a distinct step, "
+            "record one short progress note: " + MCP_PROGRESS_COMMAND.format(task_id=task_id)
+            + ". A progress note does not complete the task.",
+        ]
     if updates:
         lines += ["", *_progress_lines(updates)]
     return "\n".join(lines)

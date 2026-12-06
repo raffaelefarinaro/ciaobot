@@ -1,0 +1,93 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, useId, watch } from 'vue'
+import { useProjectStore } from '../../stores/projects'
+import type { ChatAction, InputAnswers } from '../../lib/types'
+
+const props = defineProps<{ chatId: string; action: ChatAction; disabled?: boolean }>()
+const emit = defineEmits<{ error: [string]; notice: [string]; pending: [boolean] }>()
+const store = useProjectStore()
+const streaming = computed(() => store.isChatStreaming(props.chatId))
+const statusId = useId()
+const answers = ref<InputAnswers>(Object.create(null))
+const pending = ref(false)
+const formEl = ref<HTMLFormElement | null>(null)
+const submitEl = ref<HTMLButtonElement | null>(null)
+watch(() => props.action.revision, () => {
+  const initial: InputAnswers = Object.create(null)
+  for (const field of props.action.input?.fields ?? []) {
+    if (field.kind === 'multi') initial[field.id] = []
+  }
+  answers.value = initial
+}, { immediate: true })
+
+async function submit() {
+  if (pending.value || props.disabled || streaming.value || !props.action.input || !props.action.revision) return
+  const normalized: InputAnswers = Object.create(null)
+  for (const field of props.action.input.fields) {
+    const value = answers.value[field.id]
+    if (field.kind === 'multi') {
+      const selected = Array.isArray(value) ? value : []
+      const ordered = (field.choices ?? []).filter(c => selected.includes(c.id)).map(c => c.id)
+      const min = field.min ?? (field.required ? 1 : 0)
+      if (ordered.length < min || ordered.length > (field.max ?? field.choices?.length ?? 0)) {
+        emit('error', `Choose the required number of options for ${field.label}.`)
+        return
+      }
+      if (ordered.length) normalized[field.id] = ordered
+    } else {
+      const text = typeof value === 'string' ? value.trim() : ''
+      if (field.required && !text) { emit('error', `Complete ${field.label}.`); return }
+      if (text) normalized[field.id] = text
+    }
+  }
+  emit('error', '')
+  emit('notice', '')
+  if (formEl.value?.contains(document.activeElement)) formEl.value.focus()
+  pending.value = true
+  emit('pending', true)
+  try {
+    await store.answerChatAction(props.chatId, props.action.id, props.action.revision, normalized)
+  } catch (e) {
+    const status = (e as { status?: number })?.status
+    emit('error', status === 409
+      ? 'This request may have changed or the chat is busy. Check the current request and try again.'
+      : 'Your answer could not be submitted. Check your answers and try again.')
+  } finally {
+    pending.value = false
+    emit('pending', false)
+    await nextTick()
+    if (document.activeElement === formEl.value) submitEl.value?.focus()
+  }
+}
+</script>
+
+<template>
+  <form v-if="action.input" ref="formEl" class="input-request" tabindex="-1" @submit.prevent="submit">
+    <fieldset v-for="field in action.input.fields" :key="field.id" :disabled="pending || disabled">
+      <template v-if="field.kind === 'text'">
+        <label :for="`${action.id}-${field.id}`">{{ field.label }}<span v-if="field.required"> (required)</span></label>
+        <input :id="`${action.id}-${field.id}`" v-model="answers[field.id]" type="text" maxlength="2000" :required="field.required">
+      </template>
+      <template v-else>
+        <legend>{{ field.label }}<span v-if="field.required"> (required)</span></legend>
+        <label v-for="choice in field.choices" :key="choice.id" class="input-choice">
+          <input v-if="field.kind === 'single'" v-model="answers[field.id]" type="radio" :name="`${action.id}-${field.id}`" :value="choice.id">
+          <input v-else v-model="answers[field.id]" type="checkbox" :value="choice.id">
+          {{ choice.label }}
+        </label>
+      </template>
+    </fieldset>
+    <p v-if="streaming" :id="statusId" class="input-request-status" role="status">You can submit when this turn finishes.</p>
+    <button ref="submitEl" class="needs-you-btn needs-you-btn--primary" type="submit" :disabled="pending || disabled || streaming" :aria-describedby="streaming ? statusId : undefined">{{ pending ? 'Submitting…' : 'Submit answer' }}</button>
+  </form>
+</template>
+
+<style scoped>
+.input-request { display: grid; gap: 12px; flex: 1 1 100%; min-width: 0; }
+fieldset { display: grid; gap: 8px; border: 0; padding: 0; margin: 0; min-width: 0; }
+legend, label { color: var(--fg); overflow-wrap: anywhere; }
+.input-choice { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+input[type="text"] { width: 100%; min-height: 44px; padding: 8px; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); font: inherit; }
+.input-request button { justify-self: start; }
+.input-request-status { margin: 0; color: var(--fg2); line-height: 1.5; }
+</style>

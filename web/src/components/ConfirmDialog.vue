@@ -35,6 +35,7 @@
               </button>
             </DialogClose>
             <button
+              ref="confirmButton"
               class="confirm-action"
               :class="request?.destructive ? 'confirm-action--danger' : 'confirm-action--primary'"
               type="button"
@@ -58,19 +59,21 @@ import {
   DialogRoot,
   DialogTitle,
 } from 'reka-ui'
-import { onKeyStroke } from '@vueuse/core'
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { pendingConfirm } from '../lib/confirm'
+import { nativeHaptic } from '../lib/pwaPlatform'
 import DecisionReason from './DecisionReason.vue'
 
 const request = pendingConfirm
 const cancelButton = ref<HTMLButtonElement | null>(null)
+const confirmButton = ref<HTMLButtonElement | null>(null)
 
 const reasonText = ref('')
 watch(request, () => { reasonText.value = '' })
 
 function accept() {
   if (request.value) request.value.reason = reasonText.value
+  if (request.value) nativeHaptic(request.value.destructive ? 'warning' : 'success')
   request.value?.resolve(true)
 }
 
@@ -85,7 +88,11 @@ function onOpenChange(open: boolean) {
 function onOpenAutoFocus(event: Event) {
   event.preventDefault()
   nextTick(() => {
-    if (request.value) cancelButton.value?.focus()
+    if (request.value) {
+      const target = request.value.initialFocus === 'confirm' && !request.value.destructive
+        ? confirmButton : cancelButton
+      target.value?.focus()
+    }
   })
 }
 
@@ -93,18 +100,6 @@ function onEscapeKeyDown(event: KeyboardEvent) {
   event.preventDefault()
   cancel()
 }
-
-function onEnter(event: KeyboardEvent) {
-  if (!request.value) return
-  // Enter in the reason field is a newline, and on a chip it toggles the chip.
-  const target = event.target
-  if (target instanceof HTMLTextAreaElement) return
-  if (target instanceof Element && target.closest('.decision-reason')) return
-  event.preventDefault()
-  accept()
-}
-
-onKeyStroke('Enter', onEnter)
 
 onBeforeUnmount(() => {
   request.value?.resolve(false)

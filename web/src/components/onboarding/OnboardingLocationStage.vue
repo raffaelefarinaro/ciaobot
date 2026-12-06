@@ -3,13 +3,32 @@ import { computed, onMounted, ref, watch } from 'vue'
 import type { OnboardingStageContext, StageState } from '../../lib/onboarding'
 import type { SetupStatus } from '../../lib/types'
 import { api } from '../../lib/api'
+import { apiErrorMessage } from '../../lib/errorMessage'
 import { isHostOrigin } from '../../lib/hostOrigin'
+import { useProjectStore } from '../../stores/projects'
+import OnboardingStack from './OnboardingStack.vue'
+import OnboardingField from './OnboardingField.vue'
+import OnboardingButton from './OnboardingButton.vue'
 
 const props = defineProps<{ context: OnboardingStageContext; busy: boolean }>()
-const emit = defineEmits<{ state: [state: StageState]; continue: []; back: []; refresh: [] }>()
+const emit = defineEmits<{ state: [state: StageState]; renamed: [name: string] }>()
+const projectStore = useProjectStore()
 const folder = ref(props.context.workspace)
-const name = ref('')
+// The installer already registered the workspace; it is shown as set and only
+// asked again when the person chooses to change it.
+const initialName = props.context.provisioned ? props.context.workspace : ''
+const name = ref(initialName)
+// The name the engine knows. A rename moves the identity the rest of setup
+// reads, so it is kept apart from the draft.
+const savedName = ref(props.context.workspace)
+const editingName = ref(false)
+const nameSet = computed(() => !!initialName && !editingName.value)
 const folderError = ref('')
+const renameError = ref('')
+// Set when a rename could not be confirmed. It blocks further writes until the
+// identity is re-read, so a lost response is never resolved by guessing.
+const renameUnconfirmed = ref(false)
+const savingName = ref(false)
 const provisionedPath = ref('')
 const existingNotes = ref(false)
 const onHost = isHostOrigin()
@@ -19,25 +38,28 @@ const onHost = isHostOrigin()
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 const nameTouched = ref(false)
 const validName = computed(() => NAME_PATTERN.test(name.value.trim()))
-const nameError = computed(() =>
-  nameTouched.value && name.value.trim() && !validName.value
-    ? 'Use letters, numbers, dashes or underscores; start with a letter or number.'
-    : '',
-)
+const nameError = computed(() => {
+  if (renameError.value) return renameError.value
+  if (!nameTouched.value) return ''
+  if (!name.value.trim()) return 'Enter a workspace name.'
+  return validName.value ? '' : 'Use letters, numbers, dashes or underscores; start with a letter or number.'
+})
 // A path is only usable once the engine has inspected it, so a typo or an
 // unreadable folder cannot be carried into setup.
 const inspected = ref(false)
 const inspecting = ref(false)
 const chosenFolder = computed(() => (props.context.provisioned ? provisionedPath.value : folder.value.trim()))
 const canContinue = computed(() =>
-  Boolean(chosenFolder.value && validName.value && inspected.value && !folderError.value && !inspecting.value),
+  Boolean(chosenFolder.value && validName.value && inspected.value && !folderError.value && !inspecting.value && !savingName.value && !renameUnconfirmed.value),
 )
 
 watch(
-  [folder, name, canContinue, folderError, nameError, inspecting, () => props.busy],
+  [folder, name, canContinue, folderError, nameError, inspecting, savingName, renameUnconfirmed, () => props.busy],
   () => emit('state', {
-    dirty: folder.value !== props.context.workspace || !!name.value,
-    pending: inspecting.value,
+    dirty: props.context.provisioned
+      ? name.value !== savedName.value
+      : folder.value !== props.context.workspace || name.value !== initialName,
+    pending: inspecting.value || savingName.value,
     canContinue: canContinue.value,
     error: folderError.value || nameError.value || null,
   }),
@@ -51,7 +73,26 @@ watch(folder, () => {
   existingNotes.value = false
   folderError.value = ''
 })
-watch(() => props.context.workspace, value => { folder.value = value })
+// A different provisioned workspace is a different identity: a draft, a
+// refusal or an unconfirmed rename from the previous name never carries
+// across. A fresh stage's folder and name are a candidate, not an identity, so
+// its draft survives a reload.
+watch(() => props.context.workspace, value => {
+  if (!props.context.provisioned) return
+  folder.value = value
+  savedName.value = value
+  name.value = value
+  editingName.value = false
+  nameTouched.value = false
+  renameError.value = ''
+  renameUnconfirmed.value = false
+})
+// A rename refusal belongs to the name that failed; editing it makes the
+// refusal stale. An unconfirmed rename keeps its reload instruction until the
+// identity is re-read.
+watch(name, () => {
+  if (!renameUnconfirmed.value) renameError.value = ''
+})
 
 let inspectorId = 0
 async function inspect() {
@@ -83,6 +124,54 @@ async function inspect() {
     if (id === inspectorId) inspecting.value = false
   }
 }
+async function save(): Promise<boolean> {
+  renameError.value = ''
+  if (savingName.value || inspecting.value || renameUnconfirmed.value) return false
+  name.value = name.value.trim()
+  nameTouched.value = true
+  if (!validName.value) return false
+  // Before provisioning there is no registered workspace to rename; the typed
+  // name is the candidate this stage validates.
+  if (!props.context.provisioned) return true
+  const current = savedName.value
+  const target = name.value
+  if (!current || target === current) {
+    editingName.value = false
+    return true
+  }
+  savingName.value = true
+  try {
+    // The canonical workspace action moves the registry key, follows the
+    // selection and refreshes the sidebar's registry in one place.
+    await projectStore.updateWorkspace(current, { name: target })
+    savedName.value = target
+    editingName.value = false
+    emit('renamed', target)
+    return true
+  } catch (reason) {
+    if (serverRefused(reason)) {
+      renameError.value = apiErrorMessage(reason, 'The workspace name could not be saved.')
+      return false
+    }
+    // A network failure or a 5xx cannot tell us whether the engine committed
+    // the rename. Fail closed: never infer an identity from the registry, and
+    // make a fresh read the only way forward. The canonical store reconciliation
+    // still runs on its own; nothing here adopts what it reports.
+    renameUnconfirmed.value = true
+    renameError.value = `${apiErrorMessage(reason, 'The workspace name could not be confirmed.')} Reload setup to check the current workspace name before trying again.`
+    return false
+  } finally {
+    savingName.value = false
+  }
+}
+
+// A 4xx answer is the engine's own refusal and is safe to retry after an edit.
+// Anything else leaves the outcome unknown.
+function serverRefused(reason: unknown): boolean {
+  const status = (reason as { status?: unknown })?.status
+  return typeof status === 'number' && status >= 400 && status < 500
+}
+
 onMounted(async () => {
   if (props.context.provisioned) {
     try {
@@ -95,47 +184,60 @@ onMounted(async () => {
     } catch { folderError.value = 'Could not load the current Ciaobot folder.' }
   }
 })
-function submit() { if (canContinue.value && !props.busy) emit('continue') }
+defineExpose({ save })
 </script>
 
 <template>
-  <form class="location-stage" @submit.prevent="submit">
-    <div class="field">
-      <label for="onboarding-folder">Main Ciaobot folder</label>
-      <input id="onboarding-folder" v-model="folder" name="folder" autocomplete="off" :readonly="context.provisioned" :aria-describedby="folderError ? 'folder-help folder-error' : 'folder-help'" @change="inspect">
-      <p id="folder-help" class="help">Holds application data, workspaces, notes, chats and settings. Choose an empty folder or one with existing notes.</p>
-      <p v-if="context.provisioned" class="help">This folder is already in use. To change it, use the <a href="/settings/advanced#workspace-move">guarded move flow</a>.</p>
-      <p v-if="!onHost" class="help">The Ciaobot folder lives on the computer running Ciaobot. This browser cannot access folders on that computer.</p>
-      <p v-if="existingNotes" class="help">Existing notes found: Ciaobot keeps files where they are and adapts around them. It will not reorganise or upload anything.</p>
-      <p v-if="folderError" id="folder-error" class="error" role="alert">{{ folderError }}</p>
+  <OnboardingStack as="form" gap="xl" class="location-stage" @submit.prevent>
+    <div v-if="context.provisioned" class="set-row">
+      <div class="set-text">
+        <span class="set-label">Ciaobot folder</span>
+        <span class="set-value">{{ chosenFolder || 'Loading…' }}</span>
+        <span v-if="folderError" class="error" role="alert">{{ folderError }}</span>
+      </div>
+      <a class="change" href="/settings/advanced#settings-ciaobot-folder">Change</a>
     </div>
-    <div class="field">
-      <label for="onboarding-name">Workspace name</label>
-      <input
-        id="onboarding-name"
-        v-model="name"
-        name="name"
-        autocomplete="off"
-        :aria-invalid="!!nameError"
-        :aria-describedby="nameError ? 'name-help name-error' : 'name-help'"
-        @blur="nameTouched = true; name = name.trim()"
-      >
-      <p id="name-help" class="help">You can add more workspaces later.</p>
-      <p v-if="nameError" id="name-error" class="error" role="alert">{{ nameError }}</p>
+    <OnboardingField v-else id="onboarding-folder" label="Main Ciaobot folder" :error="folderError">
+      <template #default="{ describedby }">
+        <input id="onboarding-folder" v-model="folder" name="folder" autocomplete="off" :aria-describedby="describedby" @change="inspect">
+      </template>
+      <template #help>
+        <p>Holds application data, workspaces, notes, chats and settings. Choose an empty folder or one with existing notes.</p>
+        <p v-if="!onHost">The Ciaobot folder lives on the computer running Ciaobot. This browser cannot access folders on that computer.</p>
+        <p v-if="existingNotes">Existing notes found: Ciaobot keeps files where they are and adapts around them. It will not reorganise or upload anything.</p>
+      </template>
+    </OnboardingField>
+
+    <div v-if="nameSet" class="set-row">
+      <div class="set-text">
+        <span class="set-label">Workspace</span>
+        <span class="set-value">{{ name }}</span>
+      </div>
+      <OnboardingButton variant="link" class="change-name" :disabled="savingName || renameUnconfirmed" @click="editingName = true">Change</OnboardingButton>
     </div>
-    <button class="continue" type="submit" :disabled="busy || !canContinue">Continue</button>
-  </form>
+    <OnboardingField v-else id="onboarding-name" label="Workspace name" help="You can add more workspaces later." :error="nameError">
+      <template #default="{ describedby, invalid }">
+        <input
+          id="onboarding-name"
+          v-model="name"
+          name="name"
+          autocomplete="off"
+          :aria-invalid="invalid"
+          :aria-describedby="describedby"
+          :disabled="savingName || renameUnconfirmed"
+          @blur="nameTouched = true; name = name.trim()"
+        >
+      </template>
+    </OnboardingField>
+  </OnboardingStack>
 </template>
 
 <style scoped>
-.location-stage { display: grid; gap: 20px; }
-.field { display: grid; gap: 8px; }
-label { font-weight: 600; }
-input { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm, 6px); background: var(--bg); color: var(--fg); font: inherit; }
-input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.help { margin: 0; color: var(--fg2); line-height: 1.5; }
-.help a { color: var(--accent); }
-.error { margin: 0; color: var(--error); }
-.continue { min-height: 44px; justify-self: end; padding: 8px 16px; border: 1px solid var(--accent); border-radius: var(--radius-sm, 6px); background: var(--accent); color: var(--on-accent); font: inherit; cursor: pointer; }
-.continue:disabled { opacity: .55; cursor: not-allowed; }
+.set-row { display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: var(--space-3, 12px); padding: var(--space-3, 12px) var(--space-4, 16px); border: 1px solid var(--border); border-radius: var(--radius-sm, 6px); background: var(--bg); }
+.set-text { flex: 1; display: grid; gap: var(--space-1, 4px); min-width: 0; }
+.set-label { color: var(--fg2); }
+.set-value { overflow-wrap: anywhere; }
+.change { display: inline-flex; align-items: center; min-height: var(--touch, 44px); padding: 0 var(--space-4, 16px); border: 1px solid transparent; color: var(--accent); text-decoration: none; }
+.change:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.error { color: var(--error-text); }
 </style>

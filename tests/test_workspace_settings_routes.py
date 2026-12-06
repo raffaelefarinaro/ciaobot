@@ -1,45 +1,189 @@
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
-from urllib.parse import urlparse
 
 import pytest
 from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
+from ciao.claude_trim import trim_tool_denies
 from ciao.config import CiaoConfig
-from ciao.execution_modes import credential_path_deny_rules
 from ciao.web.routes_api import (
     archive_workspace_setting,
-    gws_integration_settings,
-    gws_save_client_secret,
-    gws_auth_url,
-    gws_exchange_code,
-    gws_add_profile,
-    gws_remove_profile,
     list_workspaces,
     provider_config_settings,
     reorder_workspaces,
     upsert_workspace_setting,
+    workspace_shared_brain_folders,
+    workspace_shared_brain_preview,
+    workspace_shared_brains,
 )
-from ciao.os_support.private import is_private
 
 
-def _policy_denies(config: CiaoConfig, tools: list[str]) -> list[str]:
-    """The workspace-policy part of a denylist, without the credential denies.
+@pytest.fixture(autouse=True)
+def _stub_auth_list(monkeypatch):
+    monkeypatch.setattr("ciao.opencode_cli.bounded_output", lambda *a, **k: (0, b"[]"))
 
-    ``credential_path_deny_rules`` is prepended unconditionally to every
-    workspace (covered by tests/test_credential_denies.py), so these
-    assertions strip it to keep testing what they are about: the harness
-    defaults, the per-workspace extras, and the derived ``mcp__<server>``
-    denies. The config is needed because the rules include patterns derived
-    from its resolved runtime root, not just the static names.
-    """
-    fixed = set(credential_path_deny_rules(config.state_path.parent))
-    return [tool for tool in tools if tool not in fixed]
+
+def test_settings_and_verify_expose_safe_opencode_inventory(tmp_path, monkeypatch):
+    from itsdangerous import URLSafeTimedSerializer
+    from starlette.middleware import Middleware
+    from types import SimpleNamespace
+    from ciao.web import routes_api
+    from ciao.web.auth import AuthMiddleware, SESSION_COOKIE
+
+    monkeypatch.setattr(routes_api, "_provider_config_payload", lambda config: {
+        "connections": {"opencode": {"ready": True}, "claude": {"ready": False}}
+    })
+    monkeypatch.setattr("ciao.opencode_cli.resolve_opencode_binary", lambda: "fake")
+    rows = [{"id": "ollama", "name": "Ollama", "connections": [
+        {"type": "credential", "method": "key", "token": "hidden-sentinel"}]}]
+    calls = []
+    monkeypatch.setattr("ciao.opencode_cli.bounded_output",
+                        lambda *a, **k: (calls.append(1) or (0, json.dumps(rows).encode())))
+    serializer = URLSafeTimedSerializer("test-secret")
+    app = Starlette(routes=[
+        Route("/api/settings/providers", routes_api.provider_config_settings),
+        Route("/api/settings/providers/{provider}/{action}", routes_api.provider_connection_action, methods=["POST"]),
+    ], middleware=[Middleware(AuthMiddleware, serializer=serializer)])
+    app.state.config = SimpleNamespace(workspace_root=tmp_path, state_path=tmp_path / "state.json")
+    client = TestClient(app, base_url="http://localhost:8443", client=("127.0.0.1", 50000))
+    path = "/api/settings/providers"
+    assert client.get(path).status_code == 401
+    assert client.post(path + "/opencode/verify", headers={"Origin": "http://localhost:8443"}).status_code == 401
+    assert calls == []
+    headers = {"Cookie": f"{SESSION_COOKIE}={serializer.dumps({'user': 'owner'})}",
+               "Origin": "http://localhost:8443"}
+    get = client.get(path, headers=headers)
+    verify = client.post(path + "/opencode/verify", headers=headers)
+    assert get.status_code == verify.status_code == 200
+    assert get.headers["cache-control"] == verify.headers["cache-control"] == "no-store"
+    assert get.json()["connections"]["claude"] == {"ready": False}
+    inventory = get.json()["connections"]["opencode"]["credential_inventory"]
+    assert inventory == verify.json()["credential_inventory"]
+    assert inventory["providers"][0]["auth_types"] == ["api_key"]
+    assert "hidden-sentinel" not in get.text + verify.text
+    assert len(calls) == 2
+
+
+def test_verify_inventory_is_fresh_during_older_inflight_get(tmp_path, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+    from itsdangerous import URLSafeTimedSerializer
+    from starlette.middleware import Middleware
+    from ciao.web import routes_api
+    from ciao.web.auth import AuthMiddleware, SESSION_COOKIE
+
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    def collector(*args, **kwargs):
+        number = len(calls)
+        calls.append(number)
+        if number == 0:
+            entered.set()
+            assert release.wait(5)
+        name = "old" if number == 0 else "new"
+        return 0, json.dumps([{"id": name, "name": name, "connections": [{"type": "env"}]}]).encode()
+
+    monkeypatch.setattr(routes_api, "_provider_config_payload", lambda config: {"connections": {"opencode": {}}})
+    monkeypatch.setattr("ciao.opencode_cli.resolve_opencode_binary", lambda: "fake")
+    monkeypatch.setattr("ciao.opencode_cli.bounded_output", collector)
+    serializer = URLSafeTimedSerializer("test-secret")
+    app = Starlette(routes=[
+        Route("/api/settings/providers", routes_api.provider_config_settings),
+        Route("/api/settings/providers/{provider}/{action}", routes_api.provider_connection_action, methods=["POST"]),
+    ], middleware=[Middleware(AuthMiddleware, serializer=serializer)])
+    app.state.config = SimpleNamespace(workspace_root=tmp_path, state_path=tmp_path / "state.json")
+    headers = {"Cookie": f"{SESSION_COOKIE}={serializer.dumps({'user': 'owner'})}",
+               "Origin": "http://localhost:8443"}
+    path = "/api/settings/providers"
+    responses = []
+    errors = []
+
+    def old_get():
+        try:
+            with TestClient(app, base_url="http://localhost:8443", client=("127.0.0.1", 50000)) as client:
+                responses.append(client.get(path, headers=headers))
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=old_get)
+    thread.start()
+    try:
+        assert entered.wait(5)
+        with TestClient(app, base_url="http://localhost:8443", client=("127.0.0.1", 50000)) as client:
+            verify = client.post(path + "/opencode/verify", headers=headers)
+            release.set()
+            thread.join(5)
+            fresh = client.get(path, headers=headers)
+    finally:
+        release.set()
+        thread.join(5)
+    assert not thread.is_alive() and not errors
+    assert responses[0].json()["connections"]["opencode"]["credential_inventory"]["providers"][0]["id"] == "old"
+    assert verify.json()["credential_inventory"]["providers"][0]["id"] == "new"
+    assert fresh.json()["connections"]["opencode"]["credential_inventory"]["providers"][0]["id"] == "new"
+
+
+def test_opencode_verify_refreshes_models_for_default_and_named_workspaces(tmp_path, monkeypatch):
+    """Verify drops the ACP catalog cache, so the next /api/models probes each workspace again."""
+    from types import SimpleNamespace
+    from itsdangerous import URLSafeTimedSerializer
+    from starlette.middleware import Middleware
+    from ciao.providers.acp.agents import OpencodeAcpProvider
+    from ciao.providers.acp.provider import invalidate_acp_catalog as acp_invalidate
+    from ciao.web import routes_api
+    from ciao.web.auth import AuthMiddleware, SESSION_COOKIE
+    import ciao.opencode_cli as mod
+
+    roots = [tmp_path / "default", tmp_path / "named"]
+    versions = {root: "old" for root in roots}
+    counts = {root: 0 for root in roots}
+
+    async def fake_probe(cls, workspace_root):
+        # The real model_catalog cache sits in front of this probe.
+        assert workspace_root in roots
+        counts[workspace_root] += 1
+        return [{"model": f"opencode/{workspace_root.name}-{versions[workspace_root]}",
+                 "label": "m", "variants": []}]
+
+    monkeypatch.setattr(OpencodeAcpProvider, "_probe_catalog", classmethod(fake_probe))
+    config = SimpleNamespace(
+        workspace_root=roots[0], state_path=tmp_path / "state.json",
+        workspace=lambda name: object() if name == "named" else None,
+        agent_root=lambda name: roots[1],
+        default_model_for_provider=lambda provider: "",
+        claude_default_model="",
+    )
+    monkeypatch.setattr(routes_api, "_provider_config_payload", lambda config: {"connections": {"opencode": {}}})
+    monkeypatch.setattr(mod, "opencode_credential_inventory", lambda: {"status": "complete", "providers": []})
+    serializer = URLSafeTimedSerializer("test-secret")
+    app = Starlette(routes=[
+        Route("/api/models", routes_api.list_models),
+        Route("/api/settings/providers/{provider}/{action}", routes_api.provider_connection_action, methods=["POST"]),
+    ], middleware=[Middleware(AuthMiddleware, serializer=serializer)])
+    app.state.config = config
+    headers = {"Cookie": f"{SESSION_COOKIE}={serializer.dumps({'user': 'owner'})}",
+               "Origin": "http://localhost:8443"}
+    urls = ["/api/models", "/api/models?workspace=named"]
+    try:
+        with TestClient(app, base_url="http://localhost:8443", client=("127.0.0.1", 50000)) as client:
+            for url, root in zip(urls, roots):
+                body = client.get(url, headers=headers).json()
+                assert body["provider_models"]["opencode"] == [f"opencode/{root.name}-old"]
+            for root in roots:
+                versions[root] = "new"
+            assert client.post("/api/settings/providers/opencode/verify", headers=headers).status_code == 200
+            for url, root in zip(urls, roots):
+                body = client.get(url, headers=headers).json()
+                expected = [f"opencode/{root.name}-new"]
+                assert body["provider_models"]["opencode"] == expected
+        assert counts == {roots[0]: 2, roots[1]: 2}
+    finally:
+        acp_invalidate("opencode")
 
 
 class _PCM:
@@ -56,9 +200,17 @@ class _PCM:
     def workspace_busy_chat_ids(self, workspace: str) -> list[str]:
         return []
 
+    def refuse_workspace_teardown(self, workspace: str) -> None:
+        return None
+
     def archive_workspace_projects(self, workspace: str) -> dict[str, int]:
         self.archived.append(workspace)
         return {"projects": 2, "chats": 1}
+
+    def list_projects(self, workspace: str) -> list:
+        from types import SimpleNamespace
+
+        return [SimpleNamespace(project_id=p, workspace=workspace) for p in ("p1", "p2")]
 
 
 def _client(
@@ -91,6 +243,13 @@ def _client(
                 methods=["PATCH"],
             ),
             Route(
+                "/api/workspaces/{name}/shared-brains",
+                workspace_shared_brains,
+                methods=["GET"],
+            ),
+            Route("/api/workspaces/{name}/shared-brains/preview", workspace_shared_brain_preview, methods=["GET"]),
+            Route("/api/shared-brain-folders", workspace_shared_brain_folders, methods=["GET"]),
+            Route(
                 "/api/workspaces/{name}",
                 archive_workspace_setting,
                 methods=["DELETE"],
@@ -99,36 +258,6 @@ def _client(
                 "/api/settings/providers",
                 provider_config_settings,
                 methods=["GET"],
-            ),
-            Route(
-                "/api/integrations/gws",
-                gws_integration_settings,
-                methods=["GET"],
-            ),
-            Route(
-                "/api/integrations/gws/client-secret",
-                gws_save_client_secret,
-                methods=["POST"],
-            ),
-            Route(
-                "/api/integrations/gws/auth-url",
-                gws_auth_url,
-                methods=["POST"],
-            ),
-            Route(
-                "/api/integrations/gws/exchange",
-                gws_exchange_code,
-                methods=["POST"],
-            ),
-            Route(
-                "/api/integrations/gws/profiles/add",
-                gws_add_profile,
-                methods=["POST"],
-            ),
-            Route(
-                "/api/integrations/gws/profiles/remove",
-                gws_remove_profile,
-                methods=["POST"],
             ),
         ]
     )
@@ -159,28 +288,30 @@ def test_post_workspace_persists_runtime_registry_and_updates_live_config(tmp_pa
     # The workspace no longer pins a model; new chats inherit the provider
     # default (claude_default_model).
     assert config.default_model_for_workspace("client-a") == "opus"
-    assert _policy_denies(config, config.disallowed_tools_for_workspace("client-a")) == [
+    # extras are added on top of the trim defaults
+    assert config.disallowed_tools_for_workspace("client-a") == [
+        *trim_tool_denies({}),
         "mcp__claude_ai_Slack",
         "Bash",
     ]
     assert pcm.refresh_count == 1
     assert data["provider_options"] == [
-        {"value": "claude", "label": "Anthropic (via Claude Code)"},
-        {"value": "opencode", "label": "opencode"},
+        {"value": "claude", "label": "Anthropic (via Claude Code)", "short_label": "Claude Code"},
+        {"value": "opencode", "label": "OpenCode", "short_label": "OpenCode"},
+        {"value": "codex", "label": "OpenAI (via Codex)", "short_label": "Codex"},
     ]
 
     stored = json.loads((tmp_path / ".runtime" / "workspaces.json").read_text())
     client_workspace = next(item for item in stored if item["name"] == "client-a")
     assert client_workspace == {
         "name": "client-a",
-        "vault_root": "memory-vault/client-a",
+        "vault_root": "client-a/memory-vault",
+        "lifetime_id": client_workspace["lifetime_id"],
         "default_provider": "claude",
         "disallowed_tools": ["mcp__claude_ai_Slack", "Bash"],
-        "claude_ai_connectors": True,
-        "gws_profile": "work",
         "color": "amber",
-        "memory_handover": "all",
     }
+    assert client_workspace["lifetime_id"]
 
 
 def test_patch_and_delete_workspace_update_runtime_registry(tmp_path):
@@ -195,9 +326,7 @@ def test_patch_and_delete_workspace_update_runtime_registry(tmp_path):
         json={"disallowed_tools": "mcp__example,Bash"},
     )
     assert patch.status_code == 200
-    assert _policy_denies(
-        config, config.disallowed_tools_for_workspace("client-a")
-    ) == ["mcp__example", "Bash"]
+    assert config.disallowed_tools_for_workspace("client-a") == [*trim_tool_denies({}), "mcp__example", "Bash"]
 
     delete = client.delete("/api/workspaces/client-a")
     assert delete.status_code == 200
@@ -209,36 +338,29 @@ def test_patch_and_delete_workspace_update_runtime_registry(tmp_path):
     assert json.loads((tmp_path / ".runtime" / "workspaces.json").read_text()) == [
         {
             "name": "personal",
-            "vault_root": "memory-vault/personal",
+            "vault_root": "personal/memory-vault",
+            "lifetime_id": json.loads((tmp_path / ".runtime" / "workspaces.json").read_text())[0]["lifetime_id"],
             "default_provider": "claude",
             "disallowed_tools": None,
-            "claude_ai_connectors": True,
-            "gws_profile": "personal",
             "color": "amber",
         },
     ]
     assert pcm.refresh_count == 3
 
 
-def test_workspace_gws_profile_must_be_a_profile_id(tmp_path):
-    client, config, _pcm = _client(tmp_path)
+def test_workspace_patch_ignores_a_gws_profile_field(tmp_path):
+    client, _, _pcm = _client(tmp_path)
     client.post("/api/workspaces", json={"name": "client-a"})
+    registry = tmp_path / ".runtime" / "workspaces.json"
+    before = next(w for w in json.loads(registry.read_text()) if w["name"] == "client-a")
 
-    bad = client.patch("/api/workspaces/client-a", json={"gws_profile": "x\ncurl"})
-    assert bad.status_code == 400
-    assert "gws_profile must be a profile id" in bad.json()["error"]
-    assert config.workspace("client-a").gws_profile != "x\ncurl"
+    patched = client.patch("/api/workspaces/client-a", json={"gws_profile": "x\ncurl"})
 
-    ok = client.patch("/api/workspaces/client-a", json={"gws_profile": "acme"})
-    assert ok.status_code == 200
-    assert config.workspace("client-a").gws_profile == "acme"
-
-    # A save that leaves the key out keeps the stored link; an empty one unlinks.
-    client.patch("/api/workspaces/client-a", json={"color": "cyan"})
-    assert config.workspace("client-a").gws_profile == "acme"
-    cleared = client.patch("/api/workspaces/client-a", json={"gws_profile": ""})
-    assert cleared.status_code == 200
-    assert config.workspace("client-a").gws_profile == ""
+    assert patched.status_code == 200
+    stored = next(w for w in json.loads(registry.read_text()) if w["name"] == "client-a")
+    assert stored["color"] == before["color"]
+    assert stored["default_provider"] == before["default_provider"]
+    assert "gws_profile" not in stored
 
 
 def test_workspace_save_never_accepts_a_request_body_vault_path(tmp_path):
@@ -251,7 +373,7 @@ def test_workspace_save_never_accepts_a_request_body_vault_path(tmp_path):
     assert created.status_code == 201
     assert (
         config.workspace_vault_root("research")
-        == tmp_path / "memory-vault" / "research"
+        == tmp_path / "research" / "memory-vault"
     )
 
     existing = config.workspace("research")
@@ -265,60 +387,6 @@ def test_workspace_save_never_accepts_a_request_body_vault_path(tmp_path):
     assert config.workspace("research").vault_root == str(
         tmp_path / "external-vault"
     )
-
-
-def test_workspace_creation_rejects_a_symlinked_vault_folder(tmp_path):
-    target = tmp_path / "outside"
-    target.mkdir()
-    vault = tmp_path / "memory-vault"
-    vault.mkdir()
-    (vault / "research").symlink_to(target, target_is_directory=True)
-    client, config, pcm = _client(tmp_path)
-
-    response = client.post("/api/workspaces", json={"name": "research"})
-
-    assert response.status_code == 400
-    assert "symlink" in response.json()["error"]
-    assert config.workspace("research") is None
-    assert pcm.refresh_count == 0
-
-
-def test_workspace_creation_persists_or_refuses_memory_handover(tmp_path):
-    client, config, _pcm = _client(tmp_path)
-    registry = tmp_path / ".runtime" / "workspaces.json"
-
-    created = client.post("/api/workspaces", json={"name": "research", "memory_handover": "dismiss"})
-    assert created.status_code == 201
-    assert config.workspace("research").memory_handover == "dismiss"
-    stored = next(w for w in json.loads(registry.read_text()) if w["name"] == "research")
-    assert stored["memory_handover"] == "dismiss"
-
-    before = registry.read_bytes()
-    refused = client.post("/api/workspaces", json={"name": "other", "memory_handover": "everything"})
-    assert refused.status_code == 400
-    assert config.workspace("other") is None
-    assert registry.read_bytes() == before
-
-
-def test_new_workspace_defaults_to_all_memory_handover_without_changing_existing(tmp_path):
-    client, config, _pcm = _client(tmp_path)
-    registry = tmp_path / ".runtime" / "workspaces.json"
-
-    created = client.post("/api/workspaces", json={"name": "research"})
-
-    assert created.status_code == 201
-    assert config.workspace("personal").memory_handover == "off"
-    assert config.workspace("research").memory_handover == "all"
-    stored = {w["name"]: w for w in json.loads(registry.read_text())}
-    assert stored["research"]["memory_handover"] == "all"
-    listed = client.get("/api/workspaces").json()
-    assert next(w for w in listed["workspaces"] if w["name"] == "research")["memory_handover"] == "all"
-
-    disabled = client.patch("/api/workspaces/research", json={"memory_handover": "off"})
-    assert disabled.status_code == 200
-    assert config.workspace("research").memory_handover == "off"
-    stored = {w["name"]: w for w in json.loads(registry.read_text())}
-    assert "memory_handover" not in stored["research"]
 
 
 def test_workspace_creation_rejects_case_and_vault_owner_collisions(tmp_path):
@@ -337,7 +405,7 @@ def test_workspace_creation_rejects_case_and_vault_owner_collisions(tmp_path):
     # workspace serves here — the point is that its vault folder is already owned.
     existing = config.workspace("personal")
     assert existing is not None
-    existing.vault_root = str(tmp_path / "memory-vault" / "client")
+    existing.vault_root = str(tmp_path / "client" / "memory-vault")
     root_collision = client.post(
         "/api/workspaces",
         json={"name": "client"},
@@ -367,8 +435,9 @@ def test_workspace_provider_options_are_the_runtime_providers(tmp_path):
 
     data = client.get("/api/workspaces").json()
     assert data["provider_options"] == [
-        {"value": "claude", "label": "Anthropic (via Claude Code)"},
-        {"value": "opencode", "label": "opencode"},
+        {"value": "claude", "label": "Anthropic (via Claude Code)", "short_label": "Claude Code"},
+        {"value": "opencode", "label": "OpenCode", "short_label": "OpenCode"},
+        {"value": "codex", "label": "OpenAI (via Codex)", "short_label": "Codex"},
     ]
 
     resp = client.post(
@@ -391,16 +460,14 @@ def test_stale_stored_provider_serializes_coerced_and_saves(tmp_path):
             [
                 {
                     "name": "personal",
-                    "vault_root": "memory-vault/personal",
+                    "vault_root": "personal/memory-vault",
                     "default_provider": "ollama",
                     "model_bucket": "big",
-                    "gws_profile": "personal",
                 },
                 {
                     "name": "work",
-                    "vault_root": "memory-vault/work",
+                    "vault_root": "work/memory-vault",
                     "default_provider": "claude",
-                    "gws_profile": "work",
                 },
             ]
         )
@@ -420,7 +487,7 @@ def test_stale_stored_provider_serializes_coerced_and_saves(tmp_path):
     # A save that omits the provider keeps working despite the stale record.
     untouched = client.patch(
         "/api/workspaces/personal",
-        json={"gws_profile": "personal"},
+        json={"color": "amber"},
     )
     assert untouched.status_code == 200
 
@@ -452,7 +519,7 @@ def test_persist_workspace_registry_normalizes_stale_provider(tmp_path):
     (runtime / "workspaces.json").write_text(
         json.dumps([{
             "name": "personal",
-            "vault_root": "memory-vault/personal",
+            "vault_root": "personal/memory-vault",
             "default_provider": "ollama",
         }]) + "\n",
         encoding="utf-8",
@@ -473,7 +540,8 @@ def test_persist_workspace_registry_normalizes_stale_provider(tmp_path):
 
 def test_connectors_always_allowed_and_extras_honored(tmp_path):
     """claude.ai connectors are always allowed; harness tools blocked by
-    default; an explicit per-workspace extras list replaces the defaults."""
+    default; an explicit per-workspace extras list is added on top of the
+    trim defaults."""
     client, config, _pcm = _client(tmp_path)
 
     # Default: connectors allowed, harness tools blocked.
@@ -481,7 +549,7 @@ def test_connectors_always_allowed_and_extras_honored(tmp_path):
     assert "mcp__claude_ai_Airtable" not in personal
     assert "EnterPlanMode" in personal
 
-    # Explicit extras replace the default harness set, and never include the
+    # Extras are added on top of the trim defaults, and never include the
     # connectors.
     resp = client.patch(
         "/api/workspaces/personal",
@@ -489,7 +557,7 @@ def test_connectors_always_allowed_and_extras_honored(tmp_path):
     )
     assert resp.status_code == 200
     effective = config.disallowed_tools_for_workspace("personal")
-    assert _policy_denies(config, effective) == ["mcp__n8n_mcp"]
+    assert effective == [*trim_tool_denies({}), "mcp__n8n_mcp"]
     assert "mcp__claude_ai_Airtable" not in effective
 
     # Persisted to disk without the (removed) claude_ai_mcps field.
@@ -499,32 +567,89 @@ def test_connectors_always_allowed_and_extras_honored(tmp_path):
     assert personal_stored["disallowed_tools"] == ["mcp__n8n_mcp"]
 
 
-def test_claude_ai_connectors_switch_saves_persists_and_validates(tmp_path):
+def test_retired_connectors_field_is_not_read_on_save(tmp_path):
+    """A PATCH that still sends the old field does not trim connectors or persist it."""
     client, config, _pcm = _client(tmp_path)
     client.post("/api/workspaces", json={"name": "client-a", "vault_root": "client-a"})
-    assert config.workspace("client-a").claude_ai_connectors is True
 
-    off = client.patch("/api/workspaces/client-a", json={"claude_ai_connectors": False})
-    assert off.status_code == 200
-    assert any(
-        w["name"] == "client-a" and w["claude_ai_connectors"] is False
-        for w in off.json()["workspaces"]
+    ignored = client.patch("/api/workspaces/client-a", json={"claude_ai_connectors": False})
+    assert ignored.status_code == 200
+    assert "setting:claude_ai_connectors" not in config.workspace("client-a").claude_trim
+    assert all(
+        "claude_ai_connectors" not in w for w in ignored.json()["workspaces"]
     )
-    assert config.workspace("client-a").claude_ai_connectors is False
-
-    # A save that leaves the switch out keeps it.
-    kept = client.patch("/api/workspaces/client-a", json={"color": "cyan"})
-    assert kept.status_code == 200
-    assert config.workspace("client-a").claude_ai_connectors is False
 
     stored = json.loads((tmp_path / ".runtime" / "workspaces.json").read_text())
-    assert next(w for w in stored if w["name"] == "client-a")["claude_ai_connectors"] is False
+    row = next(w for w in stored if w["name"] == "client-a")
+    assert "claude_ai_connectors" not in row
+    assert "setting:claude_ai_connectors" not in row.get("claude_trim", {})
 
-    # Only a real boolean is accepted; a string would otherwise be read as truthy.
-    bad = client.patch("/api/workspaces/client-a", json={"claude_ai_connectors": "false"})
-    assert bad.status_code == 400
-    assert "claude_ai_connectors" in bad.json()["error"]
-    assert config.workspace("client-a").claude_ai_connectors is False
+
+def test_claude_trim_saves_persists_and_validates(tmp_path):
+    client, config, _pcm = _client(tmp_path)
+    client.post("/api/workspaces", json={"name": "client-a", "vault_root": "client-a"})
+
+    on = client.patch(
+        "/api/workspaces/client-a",
+        json={"claude_trim": {"tool:ReportFindings": True}},
+    )
+    assert on.status_code == 200
+    listed = client.get("/api/workspaces").json()
+    assert next(w for w in listed["workspaces"] if w["name"] == "client-a")["claude_trim"] == {
+        "tool:ReportFindings": True
+    }
+    assert config.workspace("client-a").claude_trim == {"tool:ReportFindings": True}
+
+    # Routine triggers are trimmed by default, and the user can un-trim them.
+    assert "RemoteTrigger" in config.disallowed_tools_for_workspace("client-a")
+    untrimmed = client.patch(
+        "/api/workspaces/client-a",
+        json={"claude_trim": {"tool:RemoteTrigger": False}},
+    )
+    assert untrimmed.status_code == 200
+    assert config.workspace("client-a").claude_trim == {"tool:RemoteTrigger": False}
+    assert "RemoteTrigger" not in config.disallowed_tools_for_workspace("client-a")
+
+    # The loop family has no switch: a stale client's retired key is ignored, the valid
+    # toggle in the same map still applies, and the loop family stays denied.
+    stale = client.patch(
+        "/api/workspaces/client-a",
+        json={"claude_trim": {"tool:CronCreate": False, "tool:RemoteTrigger": False, "skill:loop": False}},
+    )
+    assert stale.status_code == 200
+    assert config.workspace("client-a").claude_trim == {"tool:RemoteTrigger": False}
+    assert "CronCreate" in config.disallowed_tools_for_workspace("client-a")
+    assert "CronDelete" in config.disallowed_tools_for_workspace("client-a")
+
+    # A key the catalog never had is still a 400.
+    unknown = client.patch(
+        "/api/workspaces/client-a",
+        json={"claude_trim": {"tool:Nope": False}},
+    )
+    assert unknown.status_code == 400
+    assert config.workspace("client-a").claude_trim == {"tool:RemoteTrigger": False}
+
+    # An empty object resets to the catalog defaults.
+    reset = client.patch("/api/workspaces/client-a", json={"claude_trim": {}})
+    assert reset.status_code == 200
+    assert config.workspace("client-a").claude_trim == {}
+
+    # A save that leaves claude_trim out keeps the stored map.
+    client.patch("/api/workspaces/client-a", json={"claude_trim": {"tool:ReportFindings": True}})
+    kept = client.patch("/api/workspaces/client-a", json={"color": "cyan"})
+    assert kept.status_code == 200
+    assert config.workspace("client-a").claude_trim == {"tool:ReportFindings": True}
+
+
+def test_workspaces_payload_includes_trim_catalog(tmp_path):
+    client, _config, _pcm = _client(tmp_path)
+
+    data = client.get("/api/workspaces").json()
+    options = {option["key"]: option for option in data["claude_trim_options"]}
+    assert options["tool:NotebookEdit"]["default_trimmed"] is True
+    assert options["tool:RemoteTrigger"]["default_trimmed"] is True
+    assert not ({"tool:CronCreate", "tool:ScheduleWakeup", "skill:loop"} & set(options))
+    assert all("locked" not in option for option in options.values())
 
 
 def test_workspace_color_defaults_persists_and_validates(tmp_path):
@@ -559,7 +684,7 @@ def test_workspace_color_defaults_persists_and_validates(tmp_path):
     # Other fields can update without resetting color.
     keep = client.patch(
         "/api/workspaces/client-a",
-        json={"gws_profile": "work"},
+        json={"disallowed_tools": "Bash"},
     )
     assert keep.status_code == 200
     assert config.workspace("client-a").color == "emerald"
@@ -597,762 +722,8 @@ def test_provider_config_offers_no_api_keys(tmp_path, monkeypatch):
     # CLI, so there are no API keys to report or edit.
     assert set(data) == {"connections"}
     assert "sk-anthropic" not in json.dumps(data)
-    assert set(data["connections"]) == {"claude", "opencode"}
+    assert set(data["connections"]) == {"claude", "opencode", "codex"}
     assert client.patch("/api/settings/providers", json={}).status_code == 405
-
-
-def test_gws_integration_reports_profile_status_and_usage(tmp_path, monkeypatch):
-    from ciao.web import routes_api
-
-    monkeypatch.setattr(
-        routes_api,
-        "resolve_command",
-        lambda name: ["/usr/local/bin/gws"] if name == "gws" else [],
-    )
-    personal_dir = tmp_path / "secrets" / "gws-personal"
-    personal_dir.mkdir(parents=True)
-    (personal_dir / "credentials.json").write_text("{}", encoding="utf-8")
-    (personal_dir / "client_secret.json").write_text("{}", encoding="utf-8")
-
-    client, _config, _pcm = _client(tmp_path)
-
-    data = client.get("/api/integrations/gws").json()
-    assert data["installed"] is True
-    assert data["binary_path"] == "/usr/local/bin/gws"
-    assert "default_profile" not in data
-
-    profiles = {profile["name"]: profile for profile in data["profiles"]}
-    assert profiles["personal"]["configured"] is True
-    assert profiles["personal"]["client_secret_present"] is True
-    assert profiles["personal"]["workspaces"] == ["personal"]
-    assert profiles["personal"]["setup_command"] == "ciao gws personal auth login --full"
-
-    assert str(personal_dir) in profiles["personal"]["config_dir"]
-    # Accounts are the user's: only the connected one is listed. "work" has no
-    # credentials on disk and was never added, so it is not invented here.
-    assert "work" not in profiles
-
-
-def test_gws_integration_starts_with_no_google_accounts(tmp_path, monkeypatch):
-    """A fresh install shows an empty account list, not a personal/work pair."""
-    from ciao.web import routes_api
-
-    monkeypatch.setattr(routes_api, "resolve_command", lambda name: [])
-    client, _config, _pcm = _client(tmp_path)
-
-    data = client.get("/api/integrations/gws").json()
-
-    assert data["profiles"] == []
-
-
-def test_gws_profile_add_and_remove_round_trip(tmp_path, monkeypatch):
-    from ciao.web import routes_api
-
-    monkeypatch.setattr(routes_api, "resolve_command", lambda name: [])
-    client, config, _pcm = _client(tmp_path)
-
-    added = client.post(
-        "/api/integrations/gws/profiles/add",
-        json={"name": "Acme Corp", "label": "Acme (work)"},
-    )
-    assert added.status_code == 200
-    profiles = {profile["name"]: profile for profile in added.json()["profiles"]}
-    assert list(profiles) == ["acme-corp"]
-    assert profiles["acme-corp"]["label"] == "Acme (work)"
-    assert profiles["acme-corp"]["configured"] is False
-    assert (
-        profiles["acme-corp"]["setup_command"]
-        == "ciao gws acme-corp auth login --full"
-    )
-
-    # Adding the same account twice is a user error, not a silent duplicate.
-    duplicate = client.post("/api/integrations/gws/profiles/add", json={"name": "acme-corp"})
-    assert duplicate.status_code == 400
-
-    # Credentials written by the OAuth flow are deleted along with the account.
-    config_dir = tmp_path / "secrets" / "gws-acme-corp"
-    config_dir.mkdir(parents=True)
-    (config_dir / "credentials.json").write_text("{}", encoding="utf-8")
-
-    removed = client.post(
-        "/api/integrations/gws/profiles/remove", json={"profile": "acme-corp"}
-    )
-    assert removed.status_code == 200
-    assert removed.json()["profiles"] == []
-    assert not config_dir.exists()
-
-
-def test_gws_profile_remove_unlinks_workspaces(tmp_path, monkeypatch):
-    from ciao.web import routes_api
-
-    monkeypatch.setattr(routes_api, "resolve_command", lambda name: [])
-    client, config, _pcm = _client(tmp_path)
-    client.post("/api/integrations/gws/profiles/add", json={"name": "acme"})
-    workspace = next(iter(config.workspaces.values()))
-    workspace.gws_profile = "acme"
-
-    body = client.post(
-        "/api/integrations/gws/profiles/remove", json={"profile": "acme"}
-    ).json()
-
-    assert body["profiles"] == []
-    assert config.workspaces[workspace.name].gws_profile == ""
-
-
-def test_gws_profile_add_rejects_an_unusable_name(tmp_path, monkeypatch):
-    from ciao.web import routes_api
-
-    monkeypatch.setattr(routes_api, "resolve_command", lambda name: [])
-    client, _config, _pcm = _client(tmp_path)
-
-    resp = client.post("/api/integrations/gws/profiles/add", json={"name": "///"})
-
-    assert resp.status_code == 400
-
-
-def test_gws_profile_add_rejects_gws_service_names(tmp_path, monkeypatch):
-    from ciao.web import routes_api
-
-    monkeypatch.setattr(routes_api, "resolve_command", lambda name: [])
-    client, _config, _pcm = _client(tmp_path)
-
-    service_names = (
-        "Gmail",
-        "calendar",
-        "Drive",
-        "docs",
-        "sheets",
-        "slides",
-        "tasks",
-        "contacts",
-        "forms",
-        "auth",
-    )
-    for name in service_names:
-        resp = client.post("/api/integrations/gws/profiles/add", json={"name": name})
-
-        assert resp.status_code == 400
-        assert "reserved" in resp.json()["error"]
-
-
-def test_gws_setup_endpoints(tmp_path, monkeypatch):
-    import json
-
-    client, _config, _pcm = _client(tmp_path)
-
-    # 1. Test save client secret
-    valid_secret = {
-        "installed": {
-            "client_id": "test-client-id",
-            "client_secret": "test-client-secret",
-            "redirect_uris": ["http://localhost"]
-        }
-    }
-    resp = client.post(
-        "/api/integrations/gws/client-secret",
-        json={"profile": "personal", "client_secret": json.dumps(valid_secret)}
-    )
-    assert resp.status_code == 200
-    data = resp.json()
-    profiles = {p["name"]: p for p in data["profiles"]}
-    assert profiles["personal"]["client_secret_present"] is True
-    assert profiles["personal"]["configured"] is False
-
-    # The uploaded file carries the Google client secret, so both it and its
-    # containing profile dir must be owner-only.
-    secret_path = tmp_path / "secrets" / "gws-personal" / "client_secret.json"
-    assert is_private(secret_path)
-    assert is_private(secret_path.parent)
-
-    # Check validation error
-    resp = client.post(
-        "/api/integrations/gws/client-secret",
-        json={"profile": "personal", "client_secret": "{invalid json"}
-    )
-    assert resp.status_code == 400
-
-    resp = client.post(
-        "/api/integrations/gws/client-secret",
-        json={"profile": "personal", "client_secret": json.dumps({"wrong": "format"})}
-    )
-    assert resp.status_code == 400
-
-    # 2. Test get auth URL
-    resp = client.post(
-        "/api/integrations/gws/auth-url",
-        json={"profile": "personal"}
-    )
-    assert resp.status_code == 200
-    assert "accounts.google.com/o/oauth2/auth" in resp.json()["auth_url"]
-    assert "client_id=test-client-id" in resp.json()["auth_url"]
-    flow_id = resp.json()["flow_id"]
-    assert flow_id
-
-    # PKCE (issue #354): the manual/paste flow cannot validate `state` on
-    # paste-back, so the auth URL must carry a code_challenge, and the
-    # verifier that produced it must be the one sent at exchange time below.
-    from urllib.parse import parse_qs, urlparse
-
-    from ciao import gws_auth
-
-    auth_query = parse_qs(urlparse(resp.json()["auth_url"]).query)
-    assert auth_query["code_challenge_method"] == ["S256"]
-    challenge = auth_query["code_challenge"][0]
-
-    # 3. Test exchange code
-    # Mock urllib.request.urlopen to return tokens
-    class MockResponse:
-        def read(self):
-            import base64
-            payload = base64.urlsafe_b64encode(b'{"email": "test-email@example.com"}').decode("utf-8")
-            id_token_val = f"header.{payload}.signature"
-            return f'{{"refresh_token": "mock-refresh-token", "id_token": "{id_token_val}"}}'.encode("utf-8")
-        def __enter__(self):
-            return self
-        def __exit__(self, exc_type, exc_val, exc_tb):
-            pass
-
-    mock_called = False
-    captured_body = {}
-    def mock_urlopen(req, *args, **kwargs):
-        nonlocal mock_called
-        mock_called = True
-        assert req.full_url == "https://oauth2.googleapis.com/token"
-        captured_body["data"] = req.data.decode("utf-8")
-        return MockResponse()
-
-    import urllib.request
-    monkeypatch.setattr(urllib.request, "urlopen", mock_urlopen)
-
-    # Use a redirect URL as input
-    resp = client.post(
-        "/api/integrations/gws/exchange",
-        json={"profile": "personal", "code": "http://localhost/?code=test-code", "flow_id": flow_id}
-    )
-    assert resp.status_code == 200
-    assert mock_called is True
-
-    # The verifier generated for the auth-url call above must be the one
-    # actually sent to the token endpoint, and it must derive the same
-    # challenge that was on the auth URL.
-    sent_verifier = parse_qs(captured_body["data"])["code_verifier"][0]
-    assert gws_auth.code_challenge_s256(sent_verifier) == challenge
-
-    data = resp.json()
-    profiles = {p["name"]: p for p in data["profiles"]}
-    assert profiles["personal"]["configured"] is True
-    assert profiles["personal"]["email"] == "test-email@example.com"
-
-
-def test_gws_exchange_refreshes_health_monitor(tmp_path, monkeypatch):
-    """A successful code exchange must trigger GwsHealthMonitor.check_once
-    so the Settings UI clears the 'Login expired' banner immediately
-    instead of waiting for the next periodic check.
-    """
-    from ciao.web import routes_api
-
-    client, _config, _pcm = _client(tmp_path)
-
-    # Seed a client_secret so load_client_secret succeeds.
-    config_dir = routes_api._gws_profile_config_dir(_config, "personal")
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "client_secret.json").write_text(
-        json.dumps(
-            {
-                "installed": {
-                    "client_id": "cid",
-                    "client_secret": "csecret",
-                    "redirect_uris": ["http://localhost"],
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    # Replace the network-bound exchange with a no-op so the test stays offline.
-    import ciao.gws_auth
-    monkeypatch.setattr(
-        ciao.gws_auth, "exchange_and_store",
-        lambda config, profile, *, code, redirect_uri, code_verifier=None: {"ok": True, "email": "x@y"},
-    )
-
-    class _FakeMonitor:
-        def __init__(self) -> None:
-            self.calls = 0
-
-        def check_once(self) -> None:
-            self.calls += 1
-
-    monitor = _FakeMonitor()
-    client.app.state.gws_health_monitor = monitor
-
-    resp = client.post(
-        "/api/integrations/gws/exchange",
-        json={"profile": "personal", "code": "test-code"},
-    )
-
-    assert resp.status_code == 200, resp.text
-    assert monitor.calls == 1
-
-    # If the exchange itself raises, the health monitor must NOT be called.
-    def boom(*args, **kwargs):
-        raise ValueError("simulated exchange failure")
-
-    monkeypatch.setattr(
-        ciao.gws_auth, "exchange_and_store", boom
-    )
-
-    resp = client.post(
-        "/api/integrations/gws/exchange",
-        json={"profile": "personal", "code": "test-code"},
-    )
-    assert resp.status_code == 400
-    assert monitor.calls == 1  # unchanged after failed exchange
-
-    # If the health monitor itself raises, the exchange still succeeds and
-    # the response is returned (best-effort refresh, never blocks the user).
-    def loud(_self) -> None:
-        raise RuntimeError("monitor blew up")
-
-    monitor_cls = type(monitor)
-    monkeypatch.setattr(monitor_cls, "check_once", loud)
-    monkeypatch.setattr(
-        ciao.gws_auth, "exchange_and_store",
-        lambda config, profile, *, code, redirect_uri, code_verifier=None: {"ok": True, "email": "x@y"},
-    )
-
-    resp = client.post(
-        "/api/integrations/gws/exchange",
-        json={"profile": "personal", "code": "test-code"},
-    )
-    assert resp.status_code == 200
-
-
-def test_gws_exchange_rejects_expired_pkce_flow_with_actionable_error(tmp_path, monkeypatch):
-    """A verifier that expired between auth-url and paste-back must fail
-    loudly with a "restart the flow" message (issue #354 code review) —
-    Google is still holding a code_challenge for this profile, so silently
-    omitting code_verifier would surface a confusing invalid_grant instead.
-    """
-    from ciao import gws_auth
-    from ciao.web import routes_api
-
-    client, _config, _pcm = _client(tmp_path)
-    config_dir = routes_api._gws_profile_config_dir(_config, "personal")
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "client_secret.json").write_text(
-        json.dumps(
-            {
-                "installed": {
-                    "client_id": "cid",
-                    "client_secret": "csecret",
-                    "redirect_uris": ["http://localhost"],
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    resp = client.post("/api/integrations/gws/auth-url", json={"profile": "personal"})
-    assert resp.status_code == 200
-    flow_id = resp.json()["flow_id"]
-
-    # Simulate the TTL elapsing before the user pastes the code back.
-    store = client.app.state.gws_manual_pkce_store
-    for flow_id, (profile, verifier, _expires_at, _status) in list(store._pending.items()):
-        store._pending[flow_id] = (profile, verifier, 0.0, "active")
-
-    exchange_called = False
-
-    def unexpected_exchange(*args, **kwargs):
-        nonlocal exchange_called
-        exchange_called = True
-        return {"ok": True, "email": "should-not-be-reached@example.com"}
-
-    monkeypatch.setattr(gws_auth, "exchange_and_store", unexpected_exchange)
-
-    resp = client.post(
-        "/api/integrations/gws/exchange",
-        json={
-            "profile": "personal",
-            "code": "http://localhost/?code=stale-code",
-            "flow_id": flow_id,
-        },
-    )
-    assert resp.status_code == 400
-    assert "expired" in resp.json()["error"].lower()
-    assert exchange_called is False
-
-
-def test_a_successful_exchange_retires_its_pkce_flow(tmp_path, monkeypatch):
-    """`peek` is non-destructive so a mistyped paste can be retried, which
-    means nothing retired a flow that actually succeeded — it stayed "active"
-    for the rest of its TTL. That held a spent secret, and because
-    `status_for_profile` still reported "active" it also refused any later
-    flow-ID-less exchange for the profile (the cached pre-PKCE client path).
-    """
-    from ciao import gws_auth
-    from ciao.web import routes_api
-
-    client, _config, _pcm = _client(tmp_path)
-    config_dir = routes_api._gws_profile_config_dir(_config, "personal")
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "client_secret.json").write_text(
-        json.dumps(
-            {
-                "installed": {
-                    "client_id": "cid",
-                    "client_secret": "csecret",
-                    "redirect_uris": ["http://localhost"],
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    monkeypatch.setattr(
-        gws_auth, "exchange_and_store",
-        lambda config, profile, *, code, redirect_uri, code_verifier=None: {
-            "ok": True, "email": "x@y"
-        },
-    )
-
-    flow_id = client.post(
-        "/api/integrations/gws/auth-url", json={"profile": "personal"}
-    ).json()["flow_id"]
-    store = client.app.state.gws_manual_pkce_store
-    assert store.status_for_profile("personal") == "active"
-
-    resp = client.post(
-        "/api/integrations/gws/exchange",
-        json={
-            "profile": "personal",
-            "code": "http://localhost/?code=good",
-            "flow_id": flow_id,
-        },
-    )
-    assert resp.status_code == 200
-
-    # Spent: verifier gone, and no longer blocking the profile.
-    assert store.peek(flow_id, "personal") is None
-    assert store.status_for_profile("personal") != "active"
-    # A legacy client with no flow_id can exchange again straight away.
-    assert client.post(
-        "/api/integrations/gws/exchange",
-        json={"profile": "personal", "code": "http://localhost/?code=legacy"},
-    ).status_code == 200
-
-
-def test_a_failed_exchange_keeps_its_pkce_flow_for_a_retry(tmp_path, monkeypatch):
-    """The other half: only success retires the flow."""
-    from ciao import gws_auth
-    from ciao.web import routes_api
-
-    client, _config, _pcm = _client(tmp_path)
-    config_dir = routes_api._gws_profile_config_dir(_config, "personal")
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "client_secret.json").write_text(
-        json.dumps(
-            {
-                "installed": {
-                    "client_id": "cid",
-                    "client_secret": "csecret",
-                    "redirect_uris": ["http://localhost"],
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    def _boom(config, profile, *, code, redirect_uri, code_verifier=None):
-        raise ValueError("wrong code")
-
-    monkeypatch.setattr(gws_auth, "exchange_and_store", _boom)
-
-    flow_id = client.post(
-        "/api/integrations/gws/auth-url", json={"profile": "personal"}
-    ).json()["flow_id"]
-    store = client.app.state.gws_manual_pkce_store
-    verifier = store.peek(flow_id, "personal")
-
-    resp = client.post(
-        "/api/integrations/gws/exchange",
-        json={
-            "profile": "personal",
-            "code": "http://localhost/?code=typo",
-            "flow_id": flow_id,
-        },
-    )
-    assert resp.status_code == 400
-    assert store.peek(flow_id, "personal") == verifier
-
-
-def test_gws_exchange_rejects_an_explicit_but_unknown_flow_id(tmp_path, monkeypatch):
-    """A restart between auth-url and paste-back must not exchange blindly.
-
-    The client only holds a flow_id because the auth URL it came from carried
-    a PKCE challenge, so an id the store no longer knows cannot mean "this flow
-    never used PKCE" — that reading is only safe when no id was sent at all.
-    Exchanging anyway sends a challenged code with no verifier, which Google
-    must reject, and the user sees `invalid_grant` instead of what to do next.
-    """
-    from ciao import gws_auth
-    from ciao.web import routes_api
-
-    client, _config, _pcm = _client(tmp_path)
-    config_dir = routes_api._gws_profile_config_dir(_config, "personal")
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "client_secret.json").write_text(
-        json.dumps(
-            {
-                "installed": {
-                    "client_id": "cid",
-                    "client_secret": "csecret",
-                    "redirect_uris": ["http://localhost"],
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    resp = client.post("/api/integrations/gws/auth-url", json={"profile": "personal"})
-    flow_id = resp.json()["flow_id"]
-
-    # What a server restart looks like to the next request: the browser still
-    # has its flow_id, the new in-memory store has nothing.
-    client.app.state.gws_manual_pkce_store._pending.clear()
-
-    exchange_called = False
-
-    def unexpected_exchange(*args, **kwargs):
-        nonlocal exchange_called
-        exchange_called = True
-        return {"ok": True, "email": "should-not-be-reached@example.com"}
-
-    monkeypatch.setattr(gws_auth, "exchange_and_store", unexpected_exchange)
-
-    resp = client.post(
-        "/api/integrations/gws/exchange",
-        json={
-            "profile": "personal",
-            "code": "http://localhost/?code=challenged-code",
-            "flow_id": flow_id,
-        },
-    )
-
-    assert resp.status_code == 400
-    assert "start manual connect again" in resp.json()["error"].lower()
-    assert exchange_called is False
-
-
-def test_gws_exchange_without_a_pending_pkce_flow_omits_verifier(tmp_path, monkeypatch):
-    """A profile that never called auth-url through this store (legacy
-    client, or a flow superseded by a later start) must still exchange
-    normally, with no code_verifier sent — the same behavior as before PKCE
-    existed."""
-    from ciao import gws_auth
-    from ciao.web import routes_api
-
-    client, _config, _pcm = _client(tmp_path)
-    config_dir = routes_api._gws_profile_config_dir(_config, "personal")
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "client_secret.json").write_text(
-        json.dumps(
-            {
-                "installed": {
-                    "client_id": "cid",
-                    "client_secret": "csecret",
-                    "redirect_uris": ["http://localhost"],
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    captured: dict = {}
-
-    def fake_exchange(config, profile, *, code, redirect_uri, code_verifier=None):
-        captured["code_verifier"] = code_verifier
-        return {"ok": True, "email": "x@example.com"}
-
-    monkeypatch.setattr(gws_auth, "exchange_and_store", fake_exchange)
-
-    # No prior call to /auth-url for this profile.
-    resp = client.post(
-        "/api/integrations/gws/exchange",
-        json={"profile": "personal", "code": "http://localhost/?code=some-code"},
-    )
-    assert resp.status_code == 200
-    assert captured["code_verifier"] is None
-
-
-def test_gws_profile_payload_uses_granted_scopes_for_chips_and_purpose(tmp_path):
-    client, config, _ = _client(tmp_path)
-    config_dir = config.workspace_root / "secrets" / "gws-personal"
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "credentials.json").write_text(
-        json.dumps(
-            {
-                "client_id": "cid",
-                "client_secret": "csecret",
-                "refresh_token": "rtok",
-                "type": "authorized_user",
-                "email": "me@example.com",
-                "scopes": [
-                    "https://www.googleapis.com/auth/gmail.modify",
-                    "https://www.googleapis.com/auth/calendar",
-                    "https://www.googleapis.com/auth/drive",
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    resp = client.get("/api/integrations/gws")
-    assert resp.status_code == 200
-    payload = resp.json()
-    personal = next(p for p in payload["profiles"] if p["name"] == "personal")
-    assert personal["examples"] == ["Gmail", "Calendar", "Drive"]
-    assert "Gmail" in personal["purpose"]
-    assert "Calendar" in personal["purpose"]
-    assert "Drive" in personal["purpose"]
-    # Singular list of one scope collapses to a single-clause sentence.
-    (config_dir / "credentials.json").write_text(
-        json.dumps(
-            {
-                "client_id": "cid",
-                "client_secret": "csecret",
-                "refresh_token": "rtok",
-                "type": "authorized_user",
-                "scopes": ["https://www.googleapis.com/auth/tasks"],
-            }
-        ),
-        encoding="utf-8",
-    )
-    resp = client.get("/api/integrations/gws")
-    personal = next(p for p in resp.json()["profiles"] if p["name"] == "personal")
-    assert personal["examples"] == ["Tasks"]
-    assert personal["purpose"].endswith("Connected to Tasks.")
-
-
-def test_gws_profile_payload_never_shows_a_raw_scope_url(tmp_path):
-    """Feed the payload the scopes production actually requests.
-
-    The other scope tests hand-pick URLs that happen to be in the label
-    catalogue, so they pass whether or not the catalogue is complete. Every
-    profile also requests `openid` and the two `userinfo.*` scopes, which had
-    no labels and fell through as verbatim googleapis.com URLs in the sentence
-    shown under the account name. Drive this from `scopes_for_profile` so
-    adding a scope without naming it fails here.
-    """
-    from ciao.gws_auth import scopes_for_profile
-
-    client, config, _ = _client(tmp_path)
-    config_dir = config.workspace_root / "secrets" / "gws-personal"
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "credentials.json").write_text(
-        json.dumps(
-            {
-                "client_id": "cid",
-                "client_secret": "csecret",
-                "refresh_token": "rtok",
-                "type": "authorized_user",
-                "scopes": scopes_for_profile("personal"),
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    resp = client.get("/api/integrations/gws")
-    assert resp.status_code == 200
-    personal = next(p for p in resp.json()["profiles"] if p["name"] == "personal")
-
-    # Chips must render as human labels: no chip may parse as a URL at all,
-    # which is stricter than the old "googleapis.com appears nowhere" check
-    # that a hostile URL could satisfy by hiding the host in a query param.
-    for chip in personal["examples"]:
-        parsed_chip = urlparse(chip)
-        assert parsed_chip.scheme not in ("http", "https"), chip
-    assert "googleapis.com" not in personal["purpose"]
-    assert "openid" not in personal["purpose"]
-    # The services the user actually recognises still appear.
-    assert "Gmail" in personal["examples"]
-    assert "Forms" in personal["examples"]
-
-
-def test_gws_profile_payload_falls_back_to_static_meta_when_no_scopes(tmp_path):
-    client, config, _ = _client(tmp_path)
-    client.post("/api/integrations/gws/profiles/add", json={"name": "personal"})
-    # No credentials.json on disk -> configured is false, but the static
-    # purpose should still be sent so the user sees something before connecting.
-    resp = client.get("/api/integrations/gws")
-    payload = resp.json()
-    personal = next(p for p in payload["profiles"] if p["name"] == "personal")
-    assert personal["configured"] is False
-    # The curated chips describe what the profile is for, before there is any
-    # connection to report.
-    assert personal["examples"] == ["Gmail", "Calendar", "Tasks"]
-    assert "Private Google account" in personal["purpose"]
-
-
-def test_gws_profile_payload_keeps_chips_for_a_connection_predating_scopes(tmp_path):
-    """An account connected before scopes were recorded must not lose its chips.
-
-    credentials.json written by an older release has no `scopes` key, and
-    re-running OAuth consent is the only way to add one. Deriving chips purely
-    from granted scopes therefore blanked the card for every already-connected
-    user on upgrade.
-    """
-    client, config, _ = _client(tmp_path)
-    # `work` maps to secrets/gws, not secrets/gws-work (gws_auth.profile_config_dir).
-    config_dir = config.workspace_root / "secrets" / "gws"
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "credentials.json").write_text(
-        json.dumps(
-            {
-                "client_id": "cid",
-                "client_secret": "csecret",
-                "refresh_token": "rtok",
-                "type": "authorized_user",
-                "email": "me@work.example",
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    resp = client.get("/api/integrations/gws")
-    work = next(p for p in resp.json()["profiles"] if p["name"] == "work")
-    assert work["configured"] is True
-    assert work["examples"] == ["Drive", "Docs", "Sheets", "Slides", "Gmail", "Calendar"]
-    assert "Company Google account" in work["purpose"]
-
-
-def test_gws_personal_purpose_keeps_the_separation_warning_once_connected(tmp_path):
-    """The "keep this separate" guidance matters most after connecting.
-
-    Recomposing the sentence from the label alone dropped it exactly when the
-    account went live, which is the only moment it is actionable.
-    """
-    client, config, _ = _client(tmp_path)
-    config_dir = config.workspace_root / "secrets" / "gws-personal"
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "credentials.json").write_text(
-        json.dumps(
-            {
-                "client_id": "cid",
-                "client_secret": "csecret",
-                "refresh_token": "rtok",
-                "type": "authorized_user",
-                "scopes": ["https://www.googleapis.com/auth/gmail.modify"],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    resp = client.get("/api/integrations/gws")
-    personal = next(p for p in resp.json()["profiles"] if p["name"] == "personal")
-    assert "Keep this separate from company systems." in personal["purpose"]
-    assert personal["purpose"].endswith("Connected to Gmail.")
 
 
 def test_creating_a_workspace_seeds_its_agent_root(tmp_path, monkeypatch):
@@ -1382,37 +753,6 @@ def test_creating_a_workspace_seeds_its_agent_root(tmp_path, monkeypatch):
     assert seeded == [(Path(config.agent_root("client-b")), False)]
 
 
-def test_updating_gws_profile_resyncs_the_agent_root(tmp_path, monkeypatch):
-    """Linking/unlinking a workspace's account re-syncs its gws-* skills.
-
-    Skill sync otherwise runs only at startup or explicit repair, so changing a
-    workspace's Google account would leave the GWS skills absent (first link) or
-    installed (unlink) until a restart. The update must resync that root. This
-    fixture is a pre-re-root install (one shared root), so the gate aggregates
-    all workspaces: once `personal` links a profile, the shared catalog is kept
-    (gate None).
-    """
-    client, config, _pcm = _client(tmp_path)
-    seeded: list[tuple[Path, str | None]] = []
-
-    def fake_sync(workspace, *, gws_profile=None, **_kw):
-        seeded.append((Path(workspace), gws_profile))
-        return None
-
-    monkeypatch.setattr("ciao.sync_skills.sync_workspace_skills", fake_sync)
-
-    # personal exists in the bootstrap registry; flip its profile.
-    patched = client.patch(
-        "/api/workspaces/personal",
-        json={"gws_profile": "acme"},
-    )
-    assert patched.status_code == 200
-    assert config.workspace("personal").gws_profile == "acme"
-    # No real `acme` account exists in this fixture, so the effective profile is
-    # "" and the shared-root gate skips the gws-* skills.
-    assert seeded == [(Path(config.agent_root("personal")), "")]
-
-
 def test_seeding_failure_does_not_undo_the_created_workspace(tmp_path, monkeypatch):
     """Creation already succeeded, so a sync failure is reported, not unwound."""
     client, config, _pcm = _client(tmp_path)
@@ -1429,51 +769,6 @@ def test_seeding_failure_does_not_undo_the_created_workspace(tmp_path, monkeypat
     assert created.status_code == 201
     assert created.json()["bootstrapped"] is False
     assert config.workspace("client-c") is not None
-
-
-def test_proposal_action_rejects_an_unknown_action_before_touching_the_queue(tmp_path):
-    """An unrecognised action must never discard a queued fact.
-
-    `POST /api/proposals/{id}/{action}` did not validate `action`: anything that
-    was not `accept` skipped the promotion block but still fell through to the
-    bullet removal and returned the dismiss-shaped success payload, so a typo or
-    a stale client silently threw away a fact nobody had asked to dismiss. The
-    batch endpoint already validates; this follows its shape.
-    """
-    from ciao.web.routes_api import list_proposals, proposal_action
-
-    env = {
-        "PWA_AUTH_TOKEN": "t",
-        "CIAO_WORKSPACE": str(tmp_path),
-        "CIAO_RUNTIME_ROOT": str(tmp_path / ".runtime"),
-    }
-    config = CiaoConfig.from_env(env)
-    queue = config.workspace_vault_root("personal") / "Workspace" / "Memory-Proposals.md"
-    queue.parent.mkdir(parents=True, exist_ok=True)
-    bullet = "- [memory] Remember the lesson about check-first.  _(from: Decisions)_"
-    queue.write_text(
-        f"# Memory Proposals\n\n## 2026-08-19 curation pass\n\n{bullet}\n",
-        encoding="utf-8",
-    )
-    app = Starlette(
-        routes=[
-            Route("/api/proposals", list_proposals, methods=["GET"]),
-            Route("/api/proposals/{id}/{action}", proposal_action, methods=["POST"]),
-        ]
-    )
-    app.state.config = config
-    client = TestClient(app)
-
-    listed = client.get("/api/proposals")
-    assert listed.status_code == 200, listed.text
-    pid = listed.json()["rows"][0]["id"]
-
-    resp = client.post(f"/api/proposals/{pid}/accpet")
-
-    assert resp.status_code == 400, resp.json()
-    assert "accept|dismiss" in resp.json()["error"]
-    # The fact is still queued.
-    assert bullet in queue.read_text(encoding="utf-8")
 
 
 # ---- vault ownership overlap ------------------------------------------------
@@ -1570,7 +865,7 @@ class _RenamePCM:
         return None
 
 
-def test_patch_rename_returns_renamed_and_publishes_from_to(tmp_path):
+def test_patch_rename_returns_renamed_and_publishes_from_to(tmp_path, monkeypatch):
     """PATCH with a different name renames the workspace and reports the pair.
 
     The response carries ``renamed`` as ``{from, to}``, every reference
@@ -1582,7 +877,7 @@ def test_patch_rename_returns_renamed_and_publishes_from_to(tmp_path):
     from starlette.testclient import TestClient
 
     from ciao.config import CiaoConfig, WorkspaceConfig
-    from ciao.import_store import ImportStore, engine_store_path
+    from ciao.config import SharedBrainLink
     from ciao.schedules import ScheduleStore
     from ciao.webhooks import WebhookStore
 
@@ -1593,14 +888,28 @@ def test_patch_rename_returns_renamed_and_publishes_from_to(tmp_path):
         media_root=tmp_path / ".runtime" / "media",
         workspaces={
             "alpha": WorkspaceConfig(
-                name="alpha", vault_root="memory-vault/alpha"
+                name="alpha", vault_root="alpha/memory-vault"
             ),
             "work": WorkspaceConfig(
-                name="work", vault_root="memory-vault/work"
+                name="work", vault_root="work/memory-vault"
             ),
         },
     )
     config.persist_workspace_registry()
+    link = SharedBrainLink(
+        name="notes", path=str(tmp_path.parent / f"rename-brain-{tmp_path.name}"),
+        identity="github.com/acme/notes",
+    )
+    config.workspaces["alpha"].shared_brains = [link]
+    from ciao import shared_brain, workspace_rename
+    original_rename = workspace_rename.rename_workspace
+    claimed: list[bool] = []
+
+    def assert_claim(*args, **kwargs):
+        claimed.append(shared_brain._checkout_lock(link.path).locked())
+        return original_rename(*args, **kwargs)
+
+    monkeypatch.setattr(workspace_rename, "rename_workspace", assert_claim)
     runtime = tmp_path / ".runtime"
 
     schedules = ScheduleStore(runtime)
@@ -1608,7 +917,6 @@ def test_patch_rename_returns_renamed_and_publishes_from_to(tmp_path):
         daily_time_utc="10:00",
         prompt="morning brief",
         model="",
-        mode="auto",
         chat_id=0,
         workspace="alpha",
         title="Brief",
@@ -1616,11 +924,6 @@ def test_patch_rename_returns_renamed_and_publishes_from_to(tmp_path):
     webhooks = WebhookStore(runtime / "webhooks.json")
     trigger, secret = webhooks.create(
         name="hook", workspace="alpha", instructions="do the thing"
-    )
-    imports = ImportStore(engine_store_path(config))
-    batch = imports.create(
-        workspace="alpha",
-        sources=[{"provider": "claude_code", "source_id": "sess-1"}],
     )
     pcm = _RenamePCM()
     app = Starlette(
@@ -1656,7 +959,8 @@ def test_patch_rename_returns_renamed_and_publishes_from_to(tmp_path):
     assert schedules.get(user.schedule_id) is not None
     assert schedules.get(user.schedule_id).workspace == "beta"  # type: ignore[union-attr]
     assert webhooks.get(trigger.trigger_id).workspace == "beta"
-    assert imports.get(batch.batch_id).workspace == "beta"
+    assert claimed == [True]
+    assert config.workspaces["beta"].shared_brains[0].lifetime_id == link.lifetime_id
 
 
 def test_patch_rename_without_the_key_keeps_provider_overrides(tmp_path):
@@ -1675,9 +979,9 @@ def test_patch_rename_without_the_key_keeps_provider_overrides(tmp_path):
         media_root=tmp_path / ".runtime" / "media",
         workspaces={
             "alpha": WorkspaceConfig(
-                name="alpha", vault_root="memory-vault/alpha", provider_overrides=overrides
+                name="alpha", vault_root="alpha/memory-vault", provider_overrides=overrides
             ),
-            "work": WorkspaceConfig(name="work", vault_root="memory-vault/work"),
+            "work": WorkspaceConfig(name="work", vault_root="work/memory-vault"),
         },
     )
     config.persist_workspace_registry()
@@ -1704,7 +1008,7 @@ def test_patch_rename_without_the_key_keeps_provider_overrides(tmp_path):
         {"default_provider": "invalid"},
         {"color": "chartreuse"},
         {"disallowed_tools": 123},
-        {"provider_overrides": {"claude": {"model": "gpt-9"}}},
+        {"provider_overrides": {"opencode": {"model": 7}}},
     ],
 )
 def test_patch_rename_with_invalid_setting_writes_nothing(tmp_path, extra):
@@ -1719,7 +1023,6 @@ def test_patch_rename_with_invalid_setting_writes_nothing(tmp_path, extra):
     from starlette.testclient import TestClient
 
     from ciao.config import CiaoConfig, WorkspaceConfig
-    from ciao.import_store import ImportStore, engine_store_path
     from ciao.schedules import ScheduleStore
     from ciao.webhooks import WebhookStore
 
@@ -1730,10 +1033,10 @@ def test_patch_rename_with_invalid_setting_writes_nothing(tmp_path, extra):
         media_root=tmp_path / ".runtime" / "media",
         workspaces={
             "alpha": WorkspaceConfig(
-                name="alpha", vault_root="memory-vault/alpha"
+                name="alpha", vault_root="alpha/memory-vault"
             ),
             "work": WorkspaceConfig(
-                name="work", vault_root="memory-vault/work"
+                name="work", vault_root="work/memory-vault"
             ),
         },
     )
@@ -1745,7 +1048,6 @@ def test_patch_rename_with_invalid_setting_writes_nothing(tmp_path, extra):
         daily_time_utc="10:00",
         prompt="morning brief",
         model="",
-        mode="auto",
         chat_id=0,
         workspace="alpha",
         title="Brief",
@@ -1756,11 +1058,6 @@ def test_patch_rename_with_invalid_setting_writes_nothing(tmp_path, extra):
     )
     trigger = webhooks.update(
         trigger.trigger_id, expected_revision=trigger.revision, enabled=True
-    )
-    imports = ImportStore(engine_store_path(config))
-    batch = imports.create(
-        workspace="alpha",
-        sources=[{"provider": "claude_code", "source_id": "sess-1"}],
     )
     pcm = _RenamePCM()
     app = Starlette(
@@ -1782,7 +1079,6 @@ def test_patch_rename_with_invalid_setting_writes_nothing(tmp_path, extra):
             runtime / "workspaces.json",
             runtime / "schedules.json",
             runtime / "webhooks.json",
-            engine_store_path(config),
         )
     }
 
@@ -1795,7 +1091,6 @@ def test_patch_rename_with_invalid_setting_writes_nothing(tmp_path, extra):
         runtime / "workspaces.json",
         runtime / "schedules.json",
         runtime / "webhooks.json",
-        engine_store_path(config),
     ):
         assert path.read_bytes() == before[path.name]
     assert pcm.events.published == []
@@ -1803,92 +1098,7 @@ def test_patch_rename_with_invalid_setting_writes_nothing(tmp_path, extra):
     assert schedules.get(user.schedule_id).workspace == "alpha"  # type: ignore[union-attr]
     assert webhooks.get(trigger.trigger_id).workspace == "alpha"
     assert webhooks.authenticate(trigger.trigger_id, secret) is not None
-    assert imports.get(batch.batch_id).workspace == "alpha"
     assert not (tmp_path / "beta").exists()
-
-
-def test_agent_fs_scope_round_trips_and_rejects_unknown(tmp_path, monkeypatch):
-    """The workspace filesystem scope persists, rejects unknowns, and defaults."""
-    monkeypatch.setattr(sys, "platform", "linux")
-    client, config, _pcm = _client(tmp_path)
-
-    assert config.workspace("personal").agent_fs_scope is None
-    assert config.workspace("personal").effective_agent_fs_scope() == "workspace"
-    listed = client.get("/api/workspaces").json()
-    personal = next(w for w in listed["workspaces"] if w["name"] == "personal")
-    assert personal["agent_fs_scope"] is None
-
-    patched = client.patch(
-        "/api/workspaces/personal",
-        json={"agent_fs_scope": "workspace"},
-    )
-    assert patched.status_code == 200
-    updated = next(
-        w for w in patched.json()["workspaces"] if w["name"] == "personal"
-    )
-    assert updated["agent_fs_scope"] == "workspace"
-    assert config.workspace("personal").agent_fs_scope == "workspace"
-
-    stored = json.loads((tmp_path / ".runtime" / "workspaces.json").read_text())
-    assert next(w for w in stored if w["name"] == "personal")["agent_fs_scope"] == "workspace"
-
-    bad = client.patch(
-        "/api/workspaces/personal",
-        json={"agent_fs_scope": "telepathy"},
-    )
-    assert bad.status_code == 400
-
-    runtime = tmp_path / ".runtime"
-    (runtime / "workspaces.json").write_text(
-        json.dumps(
-            [{"name": "personal", "vault_root": "memory-vault/personal"}]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    fresh = CiaoConfig.from_env(
-        {
-            "PWA_AUTH_TOKEN": "t",
-            "CIAO_WORKSPACE": str(tmp_path),
-            "CIAO_RUNTIME_ROOT": str(runtime),
-        }
-    )
-    assert fresh.workspace("personal").agent_fs_scope is None
-    assert fresh.workspace("personal").effective_agent_fs_scope() == "workspace"
-
-
-def test_workspace_memory_handover_defaults_off_persists_and_validates(tmp_path):
-    """The handover is operator-set per workspace, stored only when not off."""
-    client, config, _pcm = _client(tmp_path)
-    registry = tmp_path / ".runtime" / "workspaces.json"
-
-    def stored_row() -> dict:
-        return next(w for w in json.loads(registry.read_text()) if w["name"] == "personal")
-
-    assert config.workspace("personal").memory_handover == "off"
-    listed = client.get("/api/workspaces").json()
-    assert next(w for w in listed["workspaces"] if w["name"] == "personal")["memory_handover"] == "off"
-
-    patched = client.patch("/api/workspaces/personal", json={"memory_handover": "dismiss"})
-    assert patched.status_code == 200
-    updated = next(w for w in patched.json()["workspaces"] if w["name"] == "personal")
-    assert updated["memory_handover"] == "dismiss"
-    assert stored_row()["memory_handover"] == "dismiss"
-
-    # A save that does not mention it keeps it.
-    kept = client.patch("/api/workspaces/personal", json={"color": "cyan"})
-    assert kept.status_code == 200
-    assert config.workspace("personal").memory_handover == "dismiss"
-    assert stored_row()["memory_handover"] == "dismiss"
-
-    # Back to off removes the key from the file.
-    off = client.patch("/api/workspaces/personal", json={"memory_handover": "off"})
-    assert off.status_code == 200
-    assert "memory_handover" not in stored_row()
-
-    bad = client.patch("/api/workspaces/personal", json={"memory_handover": "everything"})
-    assert bad.status_code == 400
-    assert config.workspace("personal").memory_handover == "off"
 
 
 def test_workspace_provider_overrides_persist_validate_and_clear(tmp_path):
@@ -1934,8 +1144,6 @@ def test_workspace_provider_overrides_persist_validate_and_clear(tmp_path):
         {"claude": {"default_model": "sonnet"}},
         {"claude": {"permission_mode": "plan"}},
         {"claude": {"thinking": "extreme"}},
-        {"claude": {"model": "gpt-9"}},
-        {"claude": {"insights_model": "gpt-9"}},
         [],
     ):
         refused = client.patch("/api/workspaces/personal", json={"provider_overrides": bad})
@@ -1961,106 +1169,6 @@ def test_workspace_provider_overrides_persist_validate_and_clear(tmp_path):
     assert config.workspace("fresh").provider_overrides == {"claude": {"thinking": "low"}}
 
 
-def test_missing_agent_fs_scope_loads_as_workspace(tmp_path, monkeypatch):
-    """A registry row with no agent_fs_scope loads unset (workspace here); a stored machine stays machine."""
-    monkeypatch.setattr(sys, "platform", "linux")
-    runtime = tmp_path / ".runtime"
-    runtime.mkdir(parents=True, exist_ok=True)
-    (runtime / "workspaces.json").write_text(
-        json.dumps(
-            [
-                {"name": "personal", "vault_root": "memory-vault/personal"},
-                {
-                    "name": "work",
-                    "vault_root": "memory-vault/work",
-                    "agent_fs_scope": "machine",
-                },
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    config = CiaoConfig.from_env(
-        {
-            "PWA_AUTH_TOKEN": "t",
-            "CIAO_WORKSPACE": str(tmp_path),
-            "CIAO_RUNTIME_ROOT": str(runtime),
-        }
-    )
-    assert config.workspace("personal").agent_fs_scope is None
-    assert config.workspace("personal").effective_agent_fs_scope() == "workspace"
-    assert config.workspace("work").agent_fs_scope == "machine"
-
-
-@pytest.mark.parametrize("platform", ["linux", "darwin"])
-def test_missing_agent_fs_scope_defaults_to_workspace_off_windows(tmp_path, monkeypatch, platform):
-    """Off Windows the sandbox exists, so a workspace with no stored scope is workspace-only."""
-    monkeypatch.setattr(sys, "platform", platform)
-    runtime = tmp_path / ".runtime"
-    runtime.mkdir(parents=True, exist_ok=True)
-    (runtime / "workspaces.json").write_text(
-        json.dumps([{"name": "personal", "vault_root": "memory-vault/personal"}]) + "\n",
-        encoding="utf-8",
-    )
-    config = CiaoConfig.from_env(
-        {
-            "PWA_AUTH_TOKEN": "t",
-            "CIAO_WORKSPACE": str(tmp_path),
-            "CIAO_RUNTIME_ROOT": str(runtime),
-        }
-    )
-    assert config.workspace("personal").agent_fs_scope is None
-    assert config.workspace("personal").effective_agent_fs_scope() == "workspace"
-
-
-def test_missing_agent_fs_scope_defaults_to_machine_on_windows(tmp_path, monkeypatch):
-    """Windows has no sandbox, so a missing scope loads as whole machine, not a refusing workspace scope."""
-    monkeypatch.setattr(sys, "platform", "win32")
-    runtime = tmp_path / ".runtime"
-    runtime.mkdir(parents=True, exist_ok=True)
-    (runtime / "workspaces.json").write_text(
-        json.dumps([{"name": "personal", "vault_root": "memory-vault/personal"}]) + "\n",
-        encoding="utf-8",
-    )
-    config = CiaoConfig.from_env(
-        {
-            "PWA_AUTH_TOKEN": "t",
-            "CIAO_WORKSPACE": str(tmp_path),
-            "CIAO_RUNTIME_ROOT": str(runtime),
-        }
-    )
-    assert config.workspace("personal").agent_fs_scope is None
-    assert config.workspace("personal").effective_agent_fs_scope() == "machine"
-
-
-def test_stored_agent_fs_scope_is_kept_on_windows(tmp_path, monkeypatch):
-    """An explicit stored workspace scope survives the Windows default."""
-    monkeypatch.setattr(sys, "platform", "win32")
-    runtime = tmp_path / ".runtime"
-    runtime.mkdir(parents=True, exist_ok=True)
-    (runtime / "workspaces.json").write_text(
-        json.dumps(
-            [
-                {
-                    "name": "personal",
-                    "vault_root": "memory-vault/personal",
-                    "agent_fs_scope": "workspace",
-                }
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    config = CiaoConfig.from_env(
-        {
-            "PWA_AUTH_TOKEN": "t",
-            "CIAO_WORKSPACE": str(tmp_path),
-            "CIAO_RUNTIME_ROOT": str(runtime),
-        }
-    )
-    assert config.workspace("personal").agent_fs_scope == "workspace"
-
-
 def _stored_workspace(tmp_path: Path, name: str) -> dict:
     stored = json.loads((tmp_path / ".runtime" / "workspaces.json").read_text())
     return next(w for w in stored if w["name"] == name)
@@ -2076,93 +1184,34 @@ def _reload_config(tmp_path: Path) -> CiaoConfig:
     )
 
 
-def test_workspace_create_without_fs_scope_stores_no_scope_on_windows(tmp_path, monkeypatch):
-    """A create with no agent_fs_scope key stores no scope; Windows then reads it as whole machine."""
-    monkeypatch.setattr(sys, "platform", "win32")
-    client, _config, _pcm = _client(tmp_path)
-
-    response = client.post("/api/workspaces", json={"name": "Research"})
-
-    assert response.status_code == 201
-    created = next(w for w in response.json()["workspaces"] if w["name"] == "Research")
-    assert created["agent_fs_scope"] is None
-    assert "agent_fs_scope" not in _stored_workspace(tmp_path, "Research")
-
-
-@pytest.mark.parametrize(("platform", "expected"), [("win32", "machine"), ("darwin", "workspace")])
-def test_unset_agent_fs_scope_is_not_frozen_by_saves(tmp_path, monkeypatch, platform, expected):
-    """A workspace that never chose keeps no stored key through later saves and reloads as the platform default."""
-    monkeypatch.setattr(sys, "platform", "darwin")
-    client, _config, _pcm = _client(tmp_path)
-    assert client.post("/api/workspaces", json={"name": "research"}).status_code == 201
-    patch = client.patch("/api/workspaces/research", json={"disallowed_tools": "Bash"})
-    assert patch.status_code == 200
-
-    assert "agent_fs_scope" not in _stored_workspace(tmp_path, "research")
-    monkeypatch.setattr(sys, "platform", platform)
-    reloaded = _reload_config(tmp_path)
-    assert reloaded.workspace("research").agent_fs_scope is None
-    assert reloaded.workspace("research").effective_agent_fs_scope() == expected
-
-
-def test_explicit_agent_fs_scope_is_persisted(tmp_path, monkeypatch):
-    """A scope the user picked is stored and wins over the platform default on reload."""
-    monkeypatch.setattr(sys, "platform", "win32")
-    client, _config, _pcm = _client(tmp_path)
-
-    response = client.post(
-        "/api/workspaces",
-        json={"name": "research", "agent_fs_scope": "workspace"},
-    )
-
-    assert response.status_code == 201
-    assert _stored_workspace(tmp_path, "research")["agent_fs_scope"] == "workspace"
-    assert _reload_config(tmp_path).workspace("research").effective_agent_fs_scope() == "workspace"
-
-
-def test_choosing_default_clears_an_explicit_scope(tmp_path, monkeypatch):
-    """Sending null for File access returns the workspace to the platform default and drops the stored key."""
-    monkeypatch.setattr(sys, "platform", "linux")
-    client, config, _pcm = _client(tmp_path)
-    assert client.patch("/api/workspaces/personal", json={"agent_fs_scope": "machine"}).status_code == 200
-    assert _stored_workspace(tmp_path, "personal")["agent_fs_scope"] == "machine"
-
-    cleared = client.patch("/api/workspaces/personal", json={"agent_fs_scope": None})
-
-    assert cleared.status_code == 200
-    assert config.workspace("personal").agent_fs_scope is None
-    assert "agent_fs_scope" not in _stored_workspace(tmp_path, "personal")
-
-
-def test_stored_agent_fs_scope_survives_unrelated_saves(tmp_path, monkeypatch):
-    """A scope stored by an earlier version is an explicit choice: saving another field keeps it."""
-    monkeypatch.setattr(sys, "platform", "linux")
+def test_a_stored_scope_is_ignored_and_dropped_on_save(tmp_path: Path) -> None:
+    """A stored file-access scope is not a setting: load ignores it and the next save drops it."""
     runtime = tmp_path / ".runtime"
-    runtime.mkdir(parents=True, exist_ok=True)
+    runtime.mkdir()
     (runtime / "workspaces.json").write_text(
-        json.dumps([{"name": "personal", "vault_root": "memory-vault/personal", "agent_fs_scope": "machine"}])
-        + "\n",
+        json.dumps([{
+            "name": "personal",
+            "vault_root": "personal/memory-vault",
+            "agent_fs_scope": "workspace",
+        }]),
         encoding="utf-8",
     )
     client, _config, _pcm = _client(tmp_path)
+    listed = client.get("/api/workspaces")
+    assert listed.status_code == 200
+    payload = listed.json()
+    assert "default_agent_fs_scope" not in payload
+    assert "agent_fs_scope" not in payload["workspaces"][0]
 
-    assert client.patch("/api/workspaces/personal", json={"disallowed_tools": "Bash"}).status_code == 200
+    color = client.patch("/api/workspaces/personal", json={"color": "cyan"})
+    assert color.status_code == 200
+    assert "agent_fs_scope" not in _stored_workspace(tmp_path, "personal")
 
-    assert _stored_workspace(tmp_path, "personal")["agent_fs_scope"] == "machine"
-    assert _reload_config(tmp_path).workspace("personal").agent_fs_scope == "machine"
-
-
-@pytest.mark.parametrize(("platform", "expected"), [("win32", "machine"), ("linux", "workspace")])
-def test_workspaces_payload_carries_engine_default(tmp_path, monkeypatch, platform, expected):
-    """/api/workspaces reports the default a workspace with no choice runs under, for the PWA to label."""
-    monkeypatch.setattr(sys, "platform", platform)
-    client, _config, _pcm = _client(tmp_path)
-
-    listed = client.get("/api/workspaces").json()
-
-    assert listed["default_agent_fs_scope"] == expected
-    personal = next(w for w in listed["workspaces"] if w["name"] == "personal")
-    assert personal["agent_fs_scope"] is None
+    bogus = client.patch("/api/workspaces/personal", json={"agent_fs_scope": "bogus"})
+    assert bogus.status_code == 200
+    stored = _stored_workspace(tmp_path, "personal")
+    assert "agent_fs_scope" not in stored
+    assert stored.get("agent_fs_scope") is None
 
 
 def test_workspace_color_saved_as_pink_stays_pink():
@@ -2311,7 +1360,7 @@ def test_reorder_workspaces_rolls_back_when_persist_fails(tmp_path, monkeypatch)
     current = list(config.workspaces)
     stored = _registry_file(tmp_path).read_text()
 
-    def boom(_config):
+    def boom(_config, *args, **kwargs):
         raise OSError("disk full")
 
     monkeypatch.setattr("ciao.web.routes_api.persist_workspaces", boom)
@@ -2332,6 +1381,21 @@ def test_reorder_workspaces_publishes_workspaces_changed(tmp_path):
     )
     assert resp.status_code == 200
     assert pcm.events.published == [{"type": "workspaces_changed"}]
+
+
+def test_shared_registration_changes_publish_workspace_event(tmp_path):
+    client, _, pcm = _client(tmp_path)
+    pcm.events = _ReorderEvents()
+    folder = _away(tmp_path) / "notes"
+    folder.mkdir(parents=True)
+    link = {"path": str(folder), "kind": "folder"}
+    url = "/api/workspaces/personal"
+    for links in ([link], [{**link, "enabled": False}], []):
+        assert client.patch(url, json={"shared_brains": links}).status_code == 200
+    assert client.patch(url, json={"shared_brains": []}).status_code == 200
+    assert pcm.events.published == [
+        {"type": "workspaces_changed", "workspace": "personal"}
+    ] * 3
 
 
 def test_rename_keeps_position_after_reorder(tmp_path):
@@ -2356,7 +1420,7 @@ def _no_personal_client(tmp_path: Path, names=("work", "clientA", "other")):
     client, config, pcm = _client(tmp_path)
     config.workspaces.clear()
     for name in names:
-        config.workspaces[name] = WorkspaceConfig(name=name, vault_root=f"memory-vault/{name}")
+        config.workspaces[name] = WorkspaceConfig(name=name, vault_root=f"{name}/memory-vault")
     config.persist_workspace_registry()
     pcm.events = _ReorderEvents()
     return client, config, pcm
@@ -2437,3 +1501,483 @@ def test_reorder_workspaces_waits_for_the_registry_lock(tmp_path):
         assert list(config.workspaces) == wanted
 
     asyncio.run(scenario())
+
+
+def _away(tmp_path: Path) -> Path:
+    """A folder outside the test install (its root is tmp_path), where a shared brain may live."""
+    return tmp_path.parent / f"away-{tmp_path.name}"
+
+
+def _checkout(path: Path, origin: str) -> Path:
+    import subprocess
+
+    path.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True)
+    subprocess.run(["git", "-C", str(path), "remote", "add", "origin", origin], check=True)
+    return path
+
+
+def test_shared_brain_folder_paths_preserve_a_trailing_space(tmp_path):
+    """Two existing siblings must stay distinct; trim must not link the wrong one."""
+    client, config, _pcm = _client(tmp_path)
+    parent = _away(tmp_path) / "trailing-space"
+    plain = parent / "notes"
+    spaced = parent / "notes "
+    plain.mkdir(parents=True)
+    spaced.mkdir()
+
+    saved = client.patch(
+        "/api/workspaces/personal",
+        json={"shared_brains": [
+            {"path": str(plain), "kind": "folder"},
+            {"path": str(spaced), "kind": "folder"},
+        ]},
+    )
+    assert saved.status_code == 200, saved.text
+    assert [link.path for link in config.workspace("personal").shared_brains] == [str(plain), str(spaced)]
+
+    states = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"]
+    assert [state["path"] for state in states] == [str(plain), str(spaced)]
+    assert {state["identity"] for state in states} == {f"folder:{plain}", f"folder:{spaced}"}
+    assert plain.is_dir() and spaced.is_dir()
+
+
+def test_saving_a_new_path_schedules_one_update(tmp_path, monkeypatch):
+    from ciao import shared_brain
+
+    scheduled: list[str] = []
+    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: scheduled.append(link.path))
+    client, _config, _pcm = _client(tmp_path)
+    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
+    revision = client.get("/api/workspaces/personal/shared-brains").json()["revision"]
+    preview = client.get(
+        "/api/workspaces/personal/shared-brains/preview", params={"path": str(acme), "revision": revision},
+    )
+    assert preview.status_code == 200 and preview.json()["sync"]["origin"] == "https://github.com/acme/notes"
+    assert scheduled == []
+    body = {"shared_brains_if": revision, "shared_brains": [{
+        "path": str(acme), "kind": "git", "sync_approval": preview.json()["sync"]["approval"],
+    }]}
+
+    assert client.patch("/api/workspaces/personal", json=body).status_code == 200
+    assert scheduled == [str(acme.resolve())]
+    assert client.patch("/api/workspaces/personal", json=body).status_code == 409
+    assert scheduled == [str(acme.resolve())]
+    assert client.patch("/api/workspaces/personal", json={"shared_brains": []}).status_code == 200
+    assert scheduled == [str(acme.resolve())]
+
+
+def test_shared_brain_picker_keeps_exact_path_and_a_stale_save_cannot_overwrite(tmp_path, monkeypatch):
+    from ciao import shared_brain
+
+    scheduled: list[str] = []
+    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: scheduled.append(link.path))
+    client, config, _pcm = _client(tmp_path)
+    checkout = _checkout(_away(tmp_path) / "Team Notes ", "https://github.com/acme/notes")
+    other = checkout.parent / "Other Notes"
+    other.mkdir()
+    listing = client.get("/api/shared-brain-folders", params={"path": str(checkout)})
+    assert listing.status_code == 200 and listing.json()["path"] == str(checkout)
+    endpoint = "/api/workspaces/personal"
+    revision = client.get(endpoint + "/shared-brains").json()["revision"]
+    assert client.patch(endpoint, json={
+        "shared_brains_if": revision, "shared_brains": [{"path": str(checkout)}],
+    }).status_code == 200
+    assert client.patch(endpoint, json={
+        "shared_brains_if": revision, "shared_brains": [{"path": str(other)}],
+    }).status_code == 409
+    assert [(link.path, link.kind) for link in config.workspace("personal").shared_brains] == [(str(checkout), "folder")]
+    assert scheduled == []
+
+
+def test_shared_brain_revision_prevents_rename_recreate_and_identical_relink(tmp_path):
+    client, config, pcm = _client(tmp_path)
+    folder = _away(tmp_path) / "team"
+    folder.mkdir(parents=True)
+    assert client.post("/api/workspaces", json={"name": "team"}).status_code == 201
+    endpoint = "/api/workspaces/team"
+    listing = endpoint + "/shared-brains"
+    rows = [{"path": str(folder), "kind": "folder"}]
+    assert client.patch(endpoint, json={"shared_brains": rows}).status_code == 200
+    first_list = client.get(listing).json()
+    assert client.patch(endpoint, json={"shared_brains": []}).status_code == 200
+    assert client.patch(endpoint, json={"shared_brains": rows}).status_code == 200
+    second_list = client.get(listing).json()
+    assert second_list["shared_brains"] == first_list["shared_brains"]
+    assert second_list["revision"] != first_list["revision"]
+    assert client.patch(endpoint, json={
+        "shared_brains_if": first_list["revision"], "shared_brains": [],
+    }).status_code == 409
+    client.app.state.project_chat_manager = None
+    assert client.patch(endpoint, json={"name": "renamed"}).status_code == 200
+    stale = {"shared_brains_if": second_list["revision"], "shared_brains": rows}
+    assert client.patch(endpoint, json=stale).status_code == 409
+    assert config.workspace("team") is None
+    assert client.post("/api/workspaces", json={"name": "team"}).status_code == 201
+    assert client.patch(endpoint, json=stale).status_code == 409
+    assert config.workspace("team").shared_brains == []
+    before_archive = client.get(listing).json()["revision"]
+    client.app.state.project_chat_manager = pcm
+    assert client.delete(endpoint).status_code == 200
+    assert client.patch(endpoint, json={"shared_brains_if": before_archive, "shared_brains": rows}).status_code == 409
+    assert config.workspace("team") is None
+
+
+def test_shared_brain_picker_requires_auth_and_same_origin_for_saves(tmp_path):
+    from itsdangerous import URLSafeTimedSerializer
+    from starlette.middleware import Middleware
+    from ciao.web.auth import AuthMiddleware, SESSION_COOKIE
+
+    client, config, _ = _client(tmp_path)
+    serializer = URLSafeTimedSerializer("test-secret")
+    endpoint = "/api/workspaces/personal"
+    paths = ("/api/shared-brain-folders", endpoint + "/shared-brains", endpoint + "/shared-brains/preview")
+    app = Starlette(routes=client.app.routes, middleware=[Middleware(AuthMiddleware, serializer=serializer)])
+    app.state.config = config
+    folder = _away(tmp_path) / ".private-notes"
+    folder.mkdir(parents=True)
+    with TestClient(app, base_url="https://ciao.example") as signed:
+        for path in paths:
+            assert signed.get(path, params={"path": str(folder)}).status_code == 401
+        signed.cookies.set(SESSION_COOKIE, serializer.dumps({"user": "owner"}))
+        revision = signed.get(paths[1]).json()["revision"]
+        for path in (paths[0], paths[2]):
+            assert signed.get(path, params={"path": str(folder), "revision": revision}).status_code == 200
+        body = {"shared_brains_if": revision, "shared_brains": [{"path": str(folder), "kind": "folder"}]}
+        assert signed.patch(endpoint, json=body, headers={"Origin": "https://other.example"}).status_code == 403
+        assert signed.patch(endpoint, json=body, headers={"Origin": "https://ciao.example"}).status_code == 200
+
+
+def test_workspace_save_retries_when_registry_changes_while_claims_wait(tmp_path, monkeypatch):
+    from contextlib import asynccontextmanager
+    from dataclasses import replace
+
+    from ciao import shared_brain
+    from ciao.workspaces import workspace_registry_lock
+
+    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
+    client, config, _pcm = _client(tmp_path)
+    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
+    other = _checkout(_away(tmp_path) / "other", "https://github.com/other/notes")
+    link_response = client.patch(
+        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme), "kind": "git"}]}
+    )
+    assert link_response.status_code == 200
+    original_link = config.workspace("personal").shared_brains[0]
+    original_claim = shared_brain._checkout_claim
+    claim_paths: list[str] = []
+    unlinked = False
+
+    @asynccontextmanager
+    async def interleaved_claim(path: str, claim_config):
+        nonlocal unlinked
+        claim_paths.append(path)
+        if path == str(acme.resolve()) and not unlinked:
+            # The other process owns the file claim first. Its process-local
+            # asyncio lock is independent of the requesting server's lock.
+            async with original_claim(path, claim_config):
+                with workspace_registry_lock(claim_config):
+                    current = claim_config.workspace("personal")
+                    claim_config.workspaces["personal"] = replace(current, shared_brains=[])
+                    claim_config.persist_workspace_registry()
+            unlinked = True
+        async with original_claim(path, claim_config):
+            yield
+
+    monkeypatch.setattr(shared_brain, "_checkout_claim", interleaved_claim)
+    saved = client.patch(
+        "/api/workspaces/personal",
+        json={"shared_brains": [{"path": str(acme), "kind": "git"}, {"path": str(other), "kind": "git"}]},
+    )
+
+    assert saved.status_code == 200, saved.text
+    links = config.workspace("personal").shared_brains
+    assert {link.path for link in links} == {str(acme.resolve()), str(other.resolve())}
+    refreshed_link = next(link for link in links if link.path == str(acme.resolve()))
+    assert refreshed_link.lifetime_id != original_link.lifetime_id
+    assert claim_paths.count(str(acme.resolve())) >= 1
+    assert claim_paths.count(str(other.resolve())) >= 2
+    registry = json.loads((tmp_path / ".runtime" / "workspaces.json").read_text())
+    saved_links = next(row for row in registry if row["name"] == "personal")["shared_brains"]
+    assert next(link for link in saved_links if link["path"] == refreshed_link.path)["lifetime_id"] == refreshed_link.lifetime_id
+
+
+def test_workspace_shared_brains_route_lists_states_empty_and_404(tmp_path, monkeypatch):
+    from ciao import shared_brain
+
+    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: None)
+    client, _config, _pcm = _client(tmp_path)
+    empty = client.get("/api/workspaces/personal/shared-brains")
+    assert empty.status_code == 200 and empty.json()["shared_brains"] == [] and empty.json()["revision"]
+    assert client.get("/api/workspaces/nope/shared-brains").status_code == 404
+
+    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
+    assert client.patch(
+        "/api/workspaces/personal", json={"shared_brains": [{"path": str(acme), "kind": "git"}]}
+    ).status_code == 200
+    states = client.get("/api/workspaces/personal/shared-brains").json()["shared_brains"]
+    assert [s["name"] for s in states] == ["notes"]
+    assert states[0]["identity"] == "github.com/acme/notes"
+    assert states[0]["missing"] is False and states[0]["last_update"] is None
+
+
+
+def _link_folder_in_peer(install, folder):
+    client, _, _ = _client(install)
+    response = client.patch("/api/workspaces/personal", json={
+        "shared_brains": [{"name": "team", "kind": "folder", "path": str(folder)}],
+    })
+    assert response.status_code == 200, response.text
+
+
+def test_git_validation_claims_canonical_path_before_checking_peer_folder(tmp_path, monkeypatch):
+    import multiprocessing
+    from contextlib import asynccontextmanager
+    from ciao import shared_brain
+
+    stale, _, _ = _client(tmp_path)
+    folder = _away(tmp_path)
+    folder.mkdir()
+    alias = tmp_path.parent / f"alias-{tmp_path.name}"
+    alias.symlink_to(folder, target_is_directory=True)
+    peer = multiprocessing.get_context("spawn").Process(target=_link_folder_in_peer, args=(tmp_path, folder))
+    original_claim = shared_brain._checkout_claim
+    claimed = []
+
+    @asynccontextmanager
+    async def after_peer_commit(path, config):
+        claimed.append(path)
+        if peer.pid is None:
+            peer.start()
+            peer.join(10)
+            assert peer.exitcode == 0
+        async with original_claim(path, config):
+            yield
+
+    def unexpected_git(*args, **kwargs):
+        pytest.fail("Git validation ran on an ordinary folder")
+
+    monkeypatch.setattr(shared_brain, "_checkout_claim", after_peer_commit)
+    monkeypatch.setattr(shared_brain, "_checkout_origin", unexpected_git)
+
+    payload = {"shared_brains": [{"path": str(alias), "kind": "git"}]}
+    response = stale.patch("/api/workspaces/work", json=payload)
+    assert response.status_code == 409, response.text
+    current, _, _ = _client(tmp_path)
+    refused = current.patch("/api/workspaces/work", json=payload)
+    assert refused.status_code == 400, refused.text
+    assert claimed == [str(folder.resolve())] * 2
+
+
+def test_git_discovery_runs_under_checkout_and_registry_ownership(tmp_path, monkeypatch):
+    from ciao import shared_brain
+    from ciao.workspaces import WorkspaceRegistryBusy, acquire_workspace_registry
+
+    monkeypatch.setattr(shared_brain, "schedule_update", lambda *_: None)
+    client, config, _ = _client(tmp_path)
+    checkout = _checkout(_away(tmp_path) / "git", "https://github.com/team/notes")
+    original = shared_brain._checkout_origin
+    observed = []
+
+    def discovery(path):
+        observed.append(Path(path))
+        with pytest.raises(WorkspaceRegistryBusy), shared_brain.checkout_claims_nowait([path], config):
+            pytest.fail("checkout claim was free at Git discovery")
+        with pytest.raises(WorkspaceRegistryBusy):
+            owner = acquire_workspace_registry(config)
+            owner.close()
+            pytest.fail("registry claim was free at Git discovery")
+        return original(path)
+
+    monkeypatch.setattr(shared_brain, "_checkout_origin", discovery)
+    response = client.patch("/api/workspaces/personal", json={"shared_brains": [{"path": str(checkout), "kind": "git"}]})
+    assert response.status_code == 200, response.text
+    assert observed == [checkout.resolve()]
+
+
+def test_unstubbed_brain_update_is_refused_on_a_request_portal(tmp_path):
+    """Linking a checkout must not start a real git update on the request's loop.
+
+    The portal is torn down right after the response, mid-spawn; see
+    `no_brain_update_on_a_request_portal` in conftest for the CPython hang.
+    """
+    from ciao import shared_brain
+    from tests.conftest import BackgroundUpdateOnRequestLoop
+
+    client, _, _ = _client(tmp_path)
+    checkout = _checkout(_away(tmp_path) / "git", "https://github.com/team/notes")
+    with pytest.raises(BackgroundUpdateOnRequestLoop):
+        client.patch("/api/workspaces/personal", json={"shared_brains": [{"path": str(checkout), "kind": "git"}]})
+    assert shared_brain._pending == {}
+
+
+def test_status_refuses_git_after_independent_folder_relink(tmp_path, monkeypatch):
+    import concurrent.futures
+    import threading
+    from contextlib import contextmanager
+
+    from ciao import repo_link, shared_brain
+
+    reader, stale, _ = _client(tmp_path)
+    checkout = _checkout(_away(tmp_path) / "git", "https://github.com/team/notes")
+    monkeypatch.setattr(shared_brain, "schedule_update", lambda *_: None)
+    settings = "/api/workspaces/personal"
+    assert reader.patch(settings, json={"shared_brains": [{"path": str(checkout), "kind": "git"}]}).status_code == 200
+    link = stale.workspace("personal").shared_brains[0]
+    peer, _, _ = _client(tmp_path)
+    waiting, proceed = threading.Event(), threading.Event()
+    original = shared_brain.checkout_claims_nowait
+
+    @contextmanager
+    def interleave(paths, config):
+        waiting.set()
+        assert proceed.wait(5)
+        with original(paths, config):
+            yield
+
+    monkeypatch.setattr(shared_brain, "checkout_claims_nowait", interleave)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Git ran after the checkout was relinked as a folder")
+
+    for module, seam in ((repo_link, "_git"), (shared_brain, "validate_repo_path"),
+                         (shared_brain, "_link_origin"), (shared_brain, "_git"),
+                         (shared_brain, "_git_async"), (shared_brain, "run_git"),
+                         (shared_brain, "fetched_at")):
+        monkeypatch.setattr(module, seam, unexpected)
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        future = pool.submit(reader.get, settings + "/shared-brains")
+        try:
+            assert waiting.wait(5)
+            assert peer.patch(settings, json={"shared_brains": []}).status_code == 200
+            assert peer.patch(settings, json={"shared_brains": [
+                {"path": str(checkout), "kind": "folder"}
+            ]}).status_code == 200
+        finally:
+            proceed.set()
+        result = future.result(timeout=5)
+    assert result.status_code == 200
+    assert result.json()["shared_brains"][0]["problem"] == "registry_unavailable"
+
+
+def test_status_holds_checkout_and_registry_during_git(tmp_path, monkeypatch):
+    from ciao import shared_brain
+    from ciao.workspaces import WorkspaceRegistryBusy, workspace_registry_claim
+
+    client, _, _ = _client(tmp_path)
+    checkout = _checkout(_away(tmp_path) / "git", "https://github.com/team/notes")
+    monkeypatch.setattr(shared_brain, "schedule_update", lambda *_: None)
+    url = "/api/workspaces/personal"
+    assert client.patch(url, json={"shared_brains": [{"path": str(checkout), "kind": "git"}]}).status_code == 200
+    _, peer, _ = _client(tmp_path)
+    git = shared_brain._git
+    observed = []
+
+    def check_claims(path, *args):
+        with pytest.raises(WorkspaceRegistryBusy), shared_brain.checkout_claims_nowait([path], peer):
+            pytest.fail("checkout was free during status")
+        with pytest.raises(WorkspaceRegistryBusy), workspace_registry_claim(peer):
+            pytest.fail("registry was free during status")
+        observed.append(args)
+        return git(path, *args)
+
+    monkeypatch.setattr(shared_brain, "_git", check_claims)
+    response = client.get(url + "/shared-brains")
+    assert response.status_code == 200
+    assert response.json()["shared_brains"][0]["problem"] == ""
+    assert observed
+
+
+def test_workspace_lifetime_persists_and_recreate_gets_a_fresh_one(tmp_path):
+    client, config, _pcm = _client(tmp_path)
+    assert client.post("/api/workspaces", json={"name": "client-a"}).status_code == 201
+    lifetime = config.workspace("client-a").lifetime_id
+    assert lifetime
+
+    env = {
+        "PWA_AUTH_TOKEN": "t",
+        "CIAO_WORKSPACE": str(tmp_path),
+        "CIAO_RUNTIME_ROOT": str(tmp_path / ".runtime"),
+    }
+    reloaded = CiaoConfig.from_env(env)
+    assert reloaded.workspace("client-a").lifetime_id == lifetime
+
+    assert client.delete("/api/workspaces/client-a").status_code == 200
+    assert client.post("/api/workspaces", json={"name": "client-a"}).status_code == 201
+    assert config.workspace("client-a").lifetime_id
+    assert config.workspace("client-a").lifetime_id != lifetime
+
+# --- #3615 grant scope and generation binding -------------------------------
+
+
+def test_workspace_shared_brains_default_empty_persist_validate_and_unlink(tmp_path, monkeypatch):
+    """The list is operator-set per workspace, whole-list, stored sparsely and validated."""
+    from ciao.web import routes_api  # noqa: F401  (route module loaded by the helper)
+    from ciao import shared_brain
+
+    scheduled: list[str] = []
+    monkeypatch.setattr(shared_brain, "schedule_update", lambda link, config: scheduled.append(link.path))
+    client, config, _pcm = _client(tmp_path)
+    registry = tmp_path / ".runtime" / "workspaces.json"
+    acme = _checkout(_away(tmp_path) / "acme", "https://github.com/acme/notes")
+    other = _checkout(_away(tmp_path) / "other", "https://github.com/other/notes")
+
+    assert config.workspace("personal").shared_brains == []
+    listed = client.get("/api/workspaces").json()
+    assert next(w for w in listed["workspaces"] if w["name"] == "personal")["shared_brains"] == []
+
+    saved = client.patch(
+        "/api/workspaces/personal",
+        json={"shared_brains": [
+            {"path": str(acme), "kind": "git", "lifetime_id": "browser-forgery"},
+            {"path": str(other), "kind": "git", "name": "team"},
+        ]},
+    )
+    assert saved.status_code == 200, saved.text
+    assert all(link.enabled for link in config.workspace("personal").shared_brains)
+    rows = next(w for w in json.loads(registry.read_text()) if w["name"] == "personal")["shared_brains"]
+    assert [(r["name"], r["identity"]) for r in rows] == [
+        ("notes", "github.com/acme/notes"),
+        ("team", "github.com/other/notes"),
+    ]
+    first_lifetime = rows[0]["lifetime_id"]
+    assert first_lifetime != "browser-forgery"
+    public_brains = next(w for w in saved.json()["workspaces"] if w["name"] == "personal")["shared_brains"]
+    assert all("lifetime_id" not in link for link in public_brains)
+    assert len(scheduled) == 2
+
+    reloaded = _client(tmp_path)[1]
+    assert [link.name for link in reloaded.workspace("personal").shared_brains] == ["notes", "team"]
+    assert reloaded.workspace("personal").shared_brains[0].lifetime_id == first_lifetime
+
+    original_persist = routes_api.persist_workspaces
+    saved_registry = registry.read_text()
+    def fail_persist(_config, *_args, **_kwargs):
+        raise OSError("disk full")
+    monkeypatch.setattr(routes_api, "persist_workspaces", fail_persist)
+    with pytest.raises(OSError, match="disk full"):
+        client.patch("/api/workspaces/personal", json={"shared_brains": []})
+    assert config.workspace("personal").shared_brains[0].lifetime_id == first_lifetime
+    assert registry.read_text() == saved_registry
+    monkeypatch.setattr(routes_api, "persist_workspaces", original_persist)
+
+    bad = client.patch(
+        "/api/workspaces/personal",
+        json={"shared_brains": [{"path": str(acme), "kind": "git"}, {"path": str(tmp_path / "missing")}]},
+    )
+    assert bad.status_code == 400
+    assert [link.name for link in config.workspace("personal").shared_brains] == ["notes", "team"]
+
+    removed_one = client.patch("/api/workspaces/personal", json={"shared_brains": [{"path": str(other), "kind": "git"}]})
+    assert removed_one.status_code == 200
+    assert [link.name for link in config.workspace("personal").shared_brains] == ["team"]
+    assert acme.is_dir() and (acme / ".git").is_dir()
+
+    cleared = client.patch("/api/workspaces/personal", json={"shared_brains": []})
+    assert cleared.status_code == 200
+    assert config.workspace("personal").shared_brains == []
+    row = next(w for w in json.loads(registry.read_text()) if w["name"] == "personal")
+    assert "shared_brains" not in row
+    relinked = client.patch("/api/workspaces/personal", json={"shared_brains": [{"path": str(acme), "kind": "git"}]})
+    assert relinked.status_code == 200
+    assert config.workspace("personal").shared_brains[0].lifetime_id != first_lifetime

@@ -14,7 +14,7 @@ or to claim a backup that did not happen:
   ready without a restart, and a pause survives a restart;
 - the cadence is five minutes, overdue-aware at startup, and backs off boundedly
   for a failure that cannot self-heal;
-- a Mac that is not the host never runs it, and a manual run and a scheduled
+- a manual run and a scheduled
   tick cannot overlap.
 
 Everything runs on temporary directories and a local bare remote: no real user
@@ -43,10 +43,8 @@ from ciao.backup_service import (
     BackupService,
     sanitize_remote,
 )
-from ciao.config import CiaoConfig, reset_reroot_cache
+from ciao.config import CiaoConfig
 from ciao.git_proc import GIT_TIMEOUT_DETAIL
-from ciao.legacy_node_state import LegacyNodeState
-from ciao.workspace_reroot import mark_born_per_root
 
 
 # ── a temporary install ──────────────────────────────────────────────────────
@@ -148,20 +146,15 @@ def _service(
     world: _World,
     *,
     clock: _Clock | None = None,
-    kind: str = "host",
     store: AppSettingsStore | None = None,
 ) -> BackupService:
     """A service over the world's install, as ``main`` builds one.
 
-    ``kind`` is the boot's legacy node-state verdict; a service can only be
-    built with one, because whether this Mac may write at all is never a
-    question the service is allowed to answer for itself.
     """
     resolved = store or AppSettingsStore(world.config.state_path.parent / "app_settings.json")
     return BackupService(
         world.config,
         resolved,
-        node_state=lambda: LegacyNodeState(kind=kind),
         now=clock,
     )
 
@@ -363,6 +356,26 @@ async def test_the_automation_store_is_committed_and_pushed(tmp_path: Path) -> N
     assert world.remote_head() == world.head()
 
 
+async def test_an_info_exclude_rule_that_ignores_the_store_is_a_coverage_gap(tmp_path: Path) -> None:
+    world = _world(tmp_path)
+    exclude = world.workspace / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    with exclude.open("a", encoding="utf-8") as fh:
+        fh.write(".runtime/\n")
+    _schedules(world, json.dumps({"schedules": [{"name": "weekly"}]}))
+    world.note("day-2.md", "x\n")
+
+    report = await local_session.preflight_scoped(world.config, world.workspace)
+    assert report["ignored_in_scope"] == [".runtime/schedules.json"]
+
+    status = await _service(world).run_backup()
+    assert status.state == backup_service.STATE_READY, status.reason
+    assert status.coverage_gap == 0
+    assert "ignored by git" in status.reason
+    assert ".runtime/schedules.json" in status.reason
+    assert world.head() == world.remote_head()
+
+
 async def test_a_credential_in_the_automation_store_stops_the_run_before_it_stages(
     tmp_path: Path,
 ) -> None:
@@ -425,9 +438,9 @@ async def test_a_data_repo_that_ignores_the_runtime_root_does_not_back_it_up(
     (``cli._WORKSPACE_GITIGNORE_ENTRIES``), and a repository that ignores a
     file never reports it: ``git status --porcelain`` does not list it, so the
     preflight never sees it at all. On such an install the carve-out changes
-    nothing — the automations are still not backed up, and unlike an
-    ignored-but-pending path there is not even a coverage gap to report,
-    because there is no pending work to report as uncovered.
+    nothing — the automations are still not backed up. The ignored store is
+    now reported as ``ignored_in_scope`` and named in the status reason, though
+    it is not counted as a coverage gap.
 
     The remedy belongs to the operator's own ignore rules (negate
     ``.runtime/schedules.json`` back out, as the issue's reporter has) rather
@@ -446,6 +459,7 @@ async def test_a_data_repo_that_ignores_the_runtime_root_does_not_back_it_up(
     assert backup_scope.is_eligible(".runtime/schedules.json", world.config) is True
     report = await local_session.preflight_scoped(world.config, world.workspace)
     assert ".runtime/schedules.json" not in report["eligible"]
+    assert report["ignored_in_scope"] == [".runtime/schedules.json"]
     assert _git(world.workspace, "status", "--porcelain", "--ignored").splitlines() == [
         "!! .runtime/"
     ]
@@ -839,23 +853,6 @@ async def test_a_turned_off_service_does_not_run(tmp_path: Path) -> None:
     assert _git(world.workspace, "status", "--porcelain") != ""
 
 
-async def test_a_client_mac_never_runs_the_backup(tmp_path: Path) -> None:
-    """A former client of another host must not become a second writer on the
-    same runtime root — the same verdict the scheduler asks."""
-    for kind in ("client", "invalid"):
-        world = _world(tmp_path / kind)
-        service = _service(world, kind=kind)
-        world.note("day-2.md", "day two\n")
-
-        status = await service.run_backup()
-
-        assert status.state == backup_service.STATE_PAUSED, kind
-        assert "not the host" in status.reason
-        assert kind in status.reason
-        assert _git(world.workspace, "status", "--porcelain") != ""
-        assert world.head() == world.remote_head()
-
-
 # ── cadence ──────────────────────────────────────────────────────────────────
 
 
@@ -963,15 +960,15 @@ async def test_the_loop_stops_when_asked(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "gate",
-    [{"enabled": False}, {"paused": True}, {"kind": "client"}],
-    ids=["turned-off", "paused", "not-the-host"],
+    [{"enabled": False}, {"paused": True}],
+    ids=["turned-off", "paused"],
 )
 async def test_a_refused_tick_waits_a_full_interval_instead_of_spinning(
     tmp_path: Path, gate: dict
 ) -> None:
     """A boot that will not back up has to idle at the cadence, not spin.
 
-    All three gate shapes answer the same way — a ``paused`` status with no
+    Both gate shapes answer the same way — a ``paused`` status with no
     attempt stamped — so they are driven as one. The stamp is what
     ``_next_delay`` derives the wait from, so a refused tick leaves nothing to
     wait against and the delay comes back zero; since a refused tick stays
@@ -982,7 +979,7 @@ async def test_a_refused_tick_waits_a_full_interval_instead_of_spinning(
     """
     world = _world(tmp_path)
     clock = _Clock()
-    service = _service(world, clock=clock, kind=gate.get("kind", "host"))
+    service = _service(world, clock=clock)
     if "enabled" in gate:
         service.set_flags(enabled=bool(gate["enabled"]))
     if "paused" in gate:
@@ -1182,11 +1179,11 @@ async def test_the_status_reports_the_scope_and_the_interval(tmp_path: Path) -> 
     assert status.enabled is True
     # The scope is rendered from the scope itself, so it cannot describe
     # something other than what `commit_scoped` enforces: the durable trees, the
-    # workspace guide, the container holding archived agent roots, and the one
+    # workspace guide, and the one
     # file carved out of a refused directory (#734).
     assert status.scope == (
-        "memory-vault, skills, subagents, commands, .archived-workspaces, AGENTS.md, "
-        ".runtime/schedules.json"
+        "memory-vault, skills, subagents, commands, AGENTS.md, "
+        ".runtime/schedules.json; not a top-level skills/ or subagents/ or commands/ folder"
     )
     assert status.remote.endswith("origin.git")
     assert status.as_dict()["state"] == backup_service.STATE_READY
@@ -1207,8 +1204,6 @@ async def test_the_scope_says_bare_top_level_roots_are_not_covered(
     (workspace / ".runtime").mkdir(parents=True)
     (workspace / "personal" / "memory-vault").mkdir(parents=True)
     _git(workspace, "init", "-q", "-b", "main")
-    mark_born_per_root(workspace, workspace / ".runtime", ["personal"])
-    reset_reroot_cache()
     world = _World(
         workspace,
         CiaoConfig(
@@ -1227,9 +1222,6 @@ async def test_the_scope_says_bare_top_level_roots_are_not_covered(
     # The trees that *are* covered are still named, so the note narrows the
     # scope rather than replacing it.
     assert "memory-vault" in status.scope
-    # The default shared-vault layout has the data root itself as an agent root,
-    # so a bare `commands/` there is in scope and the note would be a lie.
-    assert "not a top-level" not in (await _service(_world(tmp_path / "shared")).status()).scope
 
 
 def test_a_remote_is_never_reported_with_a_credential_in_it() -> None:
@@ -1410,9 +1402,8 @@ def test_the_prompt_does_not_put_one_path_in_both_lists(tmp_path: Path) -> None:
 def test_the_setup_prompt_says_what_to_do_when_the_data_folder_is_refused(
     tmp_path: Path,
 ) -> None:
-    """A setup chat has to say why it stopped. If the sandbox refuses a write
-    to the data folder, the agent reports the missing access and the owner's way
-    to grant it, instead of failing silently."""
+    """A setup chat has to say why it stopped. If a command in the data folder
+    is refused, the agent tells the owner what was refused."""
     world = _world_in(tmp_path / "ciao install")
     prompt = backup_service.render_setup_prompt(world.config)
 
@@ -1420,11 +1411,7 @@ def test_the_setup_prompt_says_what_to_do_when_the_data_folder_is_refused(
     assert prompt.index("What that means") < prompt.index("The work happens in the data folder")
     assert prompt.index("The work happens in the data folder") < prompt.index("\n1. Look before")
     rejoined = " ".join(prompt.split())
-    assert '(for example with "Operation not permitted")' in rejoined
-    assert "stop and tell the owner" in rejoined
-    assert (
-        "Settings → Overview → File access → Whole machine" in rejoined
-    )
+    assert "If a command there is refused, stop and tell the owner what was refused." in rejoined
 
 
 def test_a_folder_with_spaces_stays_one_path(tmp_path: Path) -> None:
@@ -1715,3 +1702,61 @@ async def test_a_pause_taken_during_a_setup_is_respected(tmp_path: Path) -> None
     assert status.state == backup_service.STATE_PAUSED
     assert status.reason == "backup is paused"
     assert service._store.settings.backup_enabled is False
+
+
+# ── Admission closed: an update claim defers the whole run ──────────────────
+#
+# An unattended update closes admission before it restarts the engine. A backup
+# that starts now would be interrupted mid-commit, so both entry paths defer
+# before the lock and before any git read, and the run is still owed afterwards.
+
+
+async def test_admission_closed_defers_backup_without_running_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _world(tmp_path)
+    closed = {"value": True}
+    store = AppSettingsStore(world.config.state_path.parent / "app_settings.json")
+    service = BackupService(
+        world.config,
+        store,
+        now=_Clock(),
+        admission_closed=lambda: closed["value"],
+    )
+    world.note("day-1.md", "one\n")
+
+    # Every git read a run does goes through `_target` first (branch and
+    # origin); reaching it would mean the gate let the run through.
+    targets: list[str] = []
+    real_target = service._target  # noqa: SLF001
+
+    async def recording_target(root: Path) -> tuple[str, str]:
+        targets.append(str(root))
+        return await real_target(root)
+
+    monkeypatch.setattr(service, "_target", recording_target)
+    git_calls: list[tuple[str, ...]] = []
+    real_run_git = local_session.run_git
+
+    async def recording_run_git(workspace, *args, timeout=None):
+        git_calls.append(tuple(args))
+        return await real_run_git(workspace, *args, timeout=timeout)
+
+    monkeypatch.setattr(local_session, "run_git", recording_run_git)
+
+    status = await service.run_backup()
+
+    assert status.state == backup_service.STATE_DEFERRED
+    assert "update" in status.reason
+    assert targets == []
+    assert git_calls == []
+    # Not an attempt: the stamp is untouched, so the overdue check still owes
+    # this run the moment the claim is released.
+    assert store.settings.backup_last_attempt_at == ""
+
+    closed["value"] = False
+    ran = await service.run_backup()
+
+    assert ran.state == backup_service.STATE_READY, ran.reason
+    assert git_calls != []
+    assert store.settings.backup_last_attempt_at != ""

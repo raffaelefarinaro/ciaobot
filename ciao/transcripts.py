@@ -12,16 +12,18 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
-
-from claude_agent_sdk import (
-    SessionMessage,
-    delete_session,
-    get_session_messages,
-    get_session_messages as _sdk_get_session_messages,
-)
+from typing import Any
 
 from ciao.agent_paths import claude_projects_dir
+from ciao.claude_sessions import (
+    SessionMessage,
+    get_session_messages,
+    is_visible_message,
+    parse_transcript_entries,
+    read_session_file,
+    to_session_message,
+    validate_uuid,
+)
 from ciao.frontmatter import yaml_scalar
 from ciao.jsonio import read_json_dict
 from ciao.memory_policy import is_unattended_turn
@@ -30,12 +32,15 @@ from ciao.models import (
     AgentRequest,
     AssistantTextDelta,
     ChatContext,
+    PromptParts,
     ThinkingEvent,
     ToolUseEvent,
+    verified_prompt_parts,
 )
 
 
 logger = logging.getLogger(__name__)
+_MAX_QUEUE_CHAT_EVIDENCE_CHARS = 12_000
 
 # The SDK's slash-command / auto-activation marker, injected into an
 # assistant's text when a skill is loaded without a tool call. Either plain
@@ -417,6 +422,7 @@ class TranscriptStore:
         is_error: bool = False,
         is_partial: bool = False,
         origin: str = "",
+        foreground_origin: str = "",
     ) -> None:
         transcript = self._load_current(ctx, provider)
         if not transcript:
@@ -438,11 +444,34 @@ class TranscriptStore:
         transcript["selected_model"] = request.model
         if session_id:
             transcript["session_id"] = session_id
+        # Record where the human display text starts, without copying it. An
+        # injected delimiter or file expansion must never become Queue evidence.
+        prompt = request.visible_prompt
+        human_start: int | None = None
+        if not (origin or foreground_origin or request.unattended or request.compact or request.exclude_queue_evidence):
+            prefix = request.injected_context_prefix
+            if prefix and request.display_prompt.startswith(prefix):
+                human_start = len(prefix)
+            elif not prefix and not prompt.startswith("[CIAO_CONTEXT_BEGIN]"):
+                human_start = 0
+        parts: PromptParts = ()
+        if foreground_origin == "excluded" and not (origin or request.unattended or request.compact or request.exclude_queue_evidence):
+            parts = verified_prompt_parts(
+                request.archive_prompt_parts, prompt.removeprefix(request.injected_context_prefix)
+            )
+            if parts:
+                prompt = "\n\n".join(text for _, text in parts)
         transcript.setdefault("turns", []).append(
             {
                 "timestamp": _now_iso(),
                 "input_kind": input_kind,
-                "prompt": request.display_prompt or request.prompt,
+                "prompt": prompt,
+                # Foreground notices still own the turn index recorded by the
+                # chat registry. Keep their provenance separate from native
+                # background notices, which do not own a foreground index.
+                "foreground_origin": foreground_origin,
+                "queue_human_start": human_start,
+                **({"prompt_parts": parts} if parts else {}),
                 "mode": request.mode,
                 "resume_session": request.resume_session or "",
                 "image_count": len(request.images),
@@ -477,6 +506,8 @@ class TranscriptStore:
         tool_events: list[dict[str, Any]] | None = None,
         started_at: str = "",
         journal_path: Path | None = None,
+        foreground_origin: str = "",
+        prompt_parts: PromptParts = (),
     ) -> bool:
         """Append an ``is_partial`` turn recovered from a crash journal.
 
@@ -519,6 +550,8 @@ class TranscriptStore:
                 "timestamp": started_at or _now_iso(),
                 "input_kind": "recovered",
                 "prompt": prompt,
+                **({"foreground_origin": foreground_origin} if foreground_origin else {}),
+                **({"prompt_parts": prompt_parts} if prompt_parts else {}),
                 "mode": "",
                 "resume_session": "",
                 "image_count": 0,
@@ -561,6 +594,8 @@ class TranscriptStore:
             try:
                 provider = "claude"
                 prompt = ""
+                foreground_origin = ""
+                prompt_parts: PromptParts = ()
                 started_at = ""
                 committed = False
                 steps = TextStepJoiner()
@@ -578,6 +613,8 @@ class TranscriptStore:
                         if kind == "begin":
                             provider = str(record.get("provider") or "claude")
                             prompt = str(record.get("prompt") or "")
+                            foreground_origin = str(record.get("foreground_origin") or "")
+                            prompt_parts = verified_prompt_parts(record.get("prompt_parts"), prompt)
                             started_at = str(record.get("started_at") or "")
                         elif kind == "text":
                             steps.add(str(record.get("text") or ""))
@@ -607,6 +644,8 @@ class TranscriptStore:
                     tool_events=tool_events,
                     started_at=started_at,
                     journal_path=journal_file,
+                    foreground_origin=foreground_origin,
+                    prompt_parts=prompt_parts,
                 )
                 # Only a real append counts: a journal that outlived its own
                 # unlink is dropped, not recovered, and reporting it would
@@ -626,6 +665,9 @@ class TranscriptStore:
         last_effective_model: str,
         session_id: str,
         provider: str = "claude",
+        queue_evidence: Callable[[str], None] | None = None,
+        consume_current: bool = True,
+        staging_directory: Path | None = None,
     ) -> Path | None:
         transcript = self._load_current(ctx, provider)
         if not transcript or not transcript.get("turns"):
@@ -636,13 +678,18 @@ class TranscriptStore:
         transcript["last_effective_model"] = last_effective_model or active_model
         transcript["session_id"] = transcript.get("session_id") or session_id
         body = self._render_markdown(transcript)
-        archive_dir = self._archive_dir(ctx, provider)
-        archive_dir.mkdir(parents=True, exist_ok=True)
+        archive_dir = staging_directory
+        if archive_dir is None:
+            archive_dir = self._archive_dir(ctx, provider)
+            archive_dir.mkdir(parents=True, exist_ok=True)
         started_at = str(transcript.get("started_at") or ended_at).replace(":", "-")
         session_slug = _safe_slug(str(transcript.get("session_id") or "no-session-id"))
         path = archive_dir / f"{started_at}-{session_slug}.md"
         path.write_text(body, encoding="utf-8", newline="")
-        self._delete_current(ctx, provider)
+        if consume_current:
+            self._delete_current(ctx, provider)
+        if queue_evidence is not None:
+            queue_evidence(self._queue_human_evidence(transcript))
         return path
 
     def current_path(self, ctx: ChatContext, provider: str = "claude") -> Path:
@@ -666,11 +713,48 @@ class TranscriptStore:
         turns = transcript.get("turns") if isinstance(transcript, dict) else None
         return len(turns) if isinstance(turns, list) else 0
 
+    @staticmethod
+    def _queue_human_evidence(transcript: dict[str, Any]) -> str:
+        """Select bounded user text from the exact input to this archive."""
+        turns = transcript.get("turns")
+        remaining = _MAX_QUEUE_CHAT_EVIDENCE_CHARS
+        prompts: list[str] = []
+        for turn in turns if isinstance(turns, list) else ():
+            if not isinstance(turn, dict) or turn.get("origin"):
+                continue
+            # Older transcripts do not prove whether an attended prompt came
+            # from a person or from the engine, even without a capsule.
+            prompt = turn.get("prompt")
+            if not isinstance(prompt, str):
+                continue
+            if turn.get("foreground_origin") == "excluded" and not turn.get("recovered_from"):
+                parts = verified_prompt_parts(turn.get("prompt_parts"), prompt)
+                human = "\n\n".join(text for origin, text in parts if not origin)
+            elif turn.get("foreground_origin") == "":
+                start = turn.get("queue_human_start")
+                if type(start) is not int or not 0 <= start <= len(prompt):
+                    continue
+                human = prompt[start:]
+            else:
+                continue
+            prompt = human.strip()[:remaining]
+            if prompt:
+                prompts.append(prompt)
+                remaining -= len(prompt) + 2
+                if remaining <= 0:
+                    break
+        return "\n\n".join(prompts)
+
     def current_messages(
         self, ctx: ChatContext, provider: str = "claude"
     ) -> list[dict[str, Any]]:
         """Render the durable in-progress transcript as PWA message rows."""
         transcript = self._load_current(ctx, provider)
+        return self.current_messages_from_data(transcript)
+
+    @staticmethod
+    def current_messages_from_data(transcript: object) -> list[dict[str, Any]]:
+        """Render already-decoded durable transcript data as PWA message rows."""
         turns = transcript.get("turns") if isinstance(transcript, dict) else None
         if not isinstance(turns, list):
             return []
@@ -728,26 +812,6 @@ class TranscriptStore:
                     row["effective_model"] = effective
                 rows.append(row)
         return rows
-
-    @staticmethod
-    def delete_sdk_session_blob(workspace_root: Path, session_id: str) -> bool:
-        """Delete the Claude Code SDK session JSONL blob for a session_id.
-
-        Thin wrapper over :func:`claude_agent_sdk.delete_session` kept for
-        call-site stability. Returns True if a session was deleted, False
-        when the id is empty, the session was not found, or the SDK
-        rejected the id (e.g., non-UUID).
-        """
-        if not session_id:
-            return False
-        try:
-            delete_session(session_id, directory=str(workspace_root))
-            return True
-        except (FileNotFoundError, ValueError):
-            return False
-        except Exception:  # noqa: BLE001 — SDK may raise I/O errors
-            logger.exception("delete_session failed for %s", session_id)
-            return False
 
     # ── Global reads (for curation / weekly review) ───────────────────────
 
@@ -886,19 +950,25 @@ class TranscriptStore:
             used = turn_skills(turn)
             if used:
                 meta.append(f"- Skills: {_SKILL_LIST_SEP.join(used)}")
+            foreground_origin = str(turn.get("foreground_origin") or "")
+            foreground_notice = foreground_origin in _ARCHIVE_FOREGROUND_NOTICES
+            if foreground_notice:
+                meta.append(f"{_ARCHIVE_FOREGROUND_ORIGIN}{foreground_origin}")
+            prompt = str(turn.get("prompt", ""))
+            parts = verified_prompt_parts(turn.get("prompt_parts"), prompt) if foreground_origin == "excluded" else ()
+            if not parts:
+                notice = foreground_origin if foreground_notice else str(turn.get("origin") or "")
+                parts = ((notice, prompt),)
+            inputs = []
+            for origin, body in parts:
+                inputs.extend(["### Notice" if origin else "### User", "", *_text_block(body), ""])
             lines.extend(
                 [
                     f"## Turn {index}",
                     "",
                     *meta,
                     "",
-                    # A turn the engine ran on its own (a background wake) holds
-                    # a notice, not something the person typed: a distinct
-                    # heading keeps it out of the user rows an archive reads back.
-                    "### Notice" if turn.get("origin") else "### User",
-                    "",
-                    *_text_block(str(turn.get("prompt", ""))),
-                    "",
+                    *inputs,
                     "### Assistant",
                     "",
                     *_text_block(str(turn.get("response", ""))),
@@ -1017,7 +1087,6 @@ _ARCHIVE_META_KEYS = (
 #: The sub-heading the renderer writes immediately after a turn's metadata
 #: block, so the block is bound to a turn as a whole: a paste that happens to
 #: carry the keys does not also carry the line the renderer writes next.
-_ARCHIVE_USER_RE = re.compile(r"^### User\s*$")
 
 
 def turn_skills(turn: dict[str, Any]) -> tuple[str, ...]:
@@ -1100,7 +1169,7 @@ def _rendered_turn_skills(lines: list[str], start: int) -> list[str] | None:
     ``lines[start]`` is the line after a ``## Turn N`` heading. What the
     renderer writes there is the metadata block — one blank line under the
     heading, the keys of :data:`_ARCHIVE_META_KEYS` in order, the evidence line
-    when the turn used a skill — and then its own ``### User`` sub-heading,
+    when the turn used a skill — and then its own ``### User`` or ``### Notice`` sub-heading,
     which is the only line in the file that may follow the block. A block that
     is not all of that is not a turn's.
 
@@ -1127,8 +1196,9 @@ def _rendered_turn_skills(lines: list[str], start: int) -> list[str] | None:
         return None
     names: list[str] = []
     for row in meta[len(_ARCHIVE_META_KEYS) :]:
-        # One evidence line follows the keys the renderer always writes, or
-        # none. Anything else there is prose quoting the format.
+        # Optional renderer-owned metadata follows the fixed keys.
+        if row.removeprefix(_ARCHIVE_FOREGROUND_ORIGIN) in _ARCHIVE_FOREGROUND_NOTICES:
+            continue
         match = _ARCHIVE_SKILLS_RE.match(row)
         if match is None:
             return None
@@ -1138,7 +1208,7 @@ def _rendered_turn_skills(lines: list[str], start: int) -> list[str] | None:
                 names.append(name)
     if index < len(lines) and not lines[index].strip():
         index += 1
-    if index >= len(lines) or _ARCHIVE_USER_RE.match(lines[index]) is None:
+    if index >= len(lines) or lines[index].rstrip() not in ("### User", "### Notice"):
         return None
     return names
 
@@ -1159,6 +1229,13 @@ _ARCHIVE_MESSAGE_HEADING_RE = re.compile(r"^### (?:User|Notice|Assistant)\s*$")
 _ARCHIVE_TURN_LINE_RE = re.compile(r"^## Turn \d+\s*$")
 _ARCHIVE_TIME_RE = re.compile(r"^- Time:\s*(.+)$")
 _ARCHIVE_EFFECTIVE_MODEL_RE = re.compile(r"^- Effective model:\s*(.*)$")
+_ARCHIVE_FOREGROUND_ORIGIN = "- Foreground origin: "
+# Engine-authored wakes and inputs with no provable human provenance.
+# An excluded turn can still carry separately verified human parts.
+_ARCHIVE_FOREGROUND_NOTICES = frozenset({
+    "background_run", "chat_action", "cli_task_wake", "loop_stop", "restart_resume", "reload",
+    "retry", "excluded",
+})
 
 
 def _text_block(body: str) -> list[str]:
@@ -1287,8 +1364,10 @@ def _section_at_any(
 def parse_archive_turns(text: str) -> list[dict[str, Any]]:
     """The turns of an archived transcript, in order, read fence-aware.
 
-    Each turn is ``{"timestamp", "effective_model", "user", "assistant",
-    "trailer"}``: ``effective_model`` is the header's ``- Effective model:``
+    Each turn contains ``timestamp``, ``effective_model``, ``user``,
+    ``notice``, ordered ``inputs``, ``foreground_origin``, ``assistant``
+    and ``trailer``.
+    ``effective_model`` is the header's ``- Effective model:``
     value (``""`` when the line is missing, empty or ``-``), read from the
     header lines only, never from a user body; ``user``
     and ``assistant`` are the raw message bodies (``None`` when absent), and
@@ -1305,14 +1384,12 @@ def parse_archive_turns(text: str) -> list[dict[str, Any]]:
             continue
         index += 1
         meta_start = index
-        heading, user, index = _section_at_any(
+        heading, body, index = _section_at_any(
             lines, index, ("### User", "### Notice")
         )
-        notice = user if heading == "### Notice" else None
-        if notice is not None:
-            user = None
         timestamp = ""
         effective_model = ""
+        foreground_origin = ""
         for row in lines[meta_start:index]:
             if row.rstrip() in ("### User", "### Notice") or _ARCHIVE_TURN_LINE_RE.match(row):
                 break
@@ -1324,6 +1401,26 @@ def parse_archive_turns(text: str) -> list[dict[str, Any]]:
             if match is not None and not effective_model:
                 value = match.group(1).strip()
                 effective_model = "" if value == "-" else value
+            value = row.removeprefix(_ARCHIVE_FOREGROUND_ORIGIN)
+            if value in _ARCHIVE_FOREGROUND_NOTICES:
+                foreground_origin = value
+        inputs: list[tuple[str, str]] = []
+        while heading is not None and body is not None:
+            inputs.append(("user" if heading == "### User" else "system", body))
+            if foreground_origin != "excluded":
+                break
+            # Coalesced sections are consecutive and fenced independently.
+            while index < len(lines) and not lines[index].strip():
+                index += 1
+            if index == len(lines) or lines[index].rstrip() not in ("### User", "### Notice"):
+                break
+            heading = lines[index].rstrip()
+            block = _read_text_block(lines, index + 1)
+            if block is None:
+                break
+            body, index = block
+        users = [body for role, body in inputs if role == "user"]
+        notices = [body for role, body in inputs if role == "system"]
         assistant, index = _section_at(lines, index, "### Assistant")
         trailer_start = index
         while index < len(lines) and not _ARCHIVE_TURN_LINE_RE.match(lines[index]):
@@ -1331,8 +1428,10 @@ def parse_archive_turns(text: str) -> list[dict[str, Any]]:
         turns.append({
             "timestamp": timestamp,
             "effective_model": effective_model,
-            "user": user,
-            "notice": notice,
+            "user": "\n\n".join(users) if users else None,
+            "notice": "\n\n".join(notices) if notices else None,
+            "inputs": inputs,
+            "foreground_origin": foreground_origin,
             "assistant": assistant,
             "trailer": "\n".join(lines[trailer_start:index]),
         })
@@ -1342,8 +1441,8 @@ def parse_archive_turns(text: str) -> list[dict[str, Any]]:
 def transcript_has_human_turn(path: Path | str) -> bool:
     """Whether an archived transcript holds a turn a person typed.
 
-    False only when the archive parses and every user turn carries the
-    unattended marker (:func:`ciao.memory_policy.is_unattended_turn`): an
+    False only when the archive parses and every turn is a notice or carries
+    the unattended marker (:func:`ciao.memory_policy.is_unattended_turn`): an
     all-automation transcript has nothing the memory pass may record. An
     archive that cannot be read, has no parseable turns, or has a turn whose
     user body cannot be read answers True. Unknown means do not skip.
@@ -1356,10 +1455,12 @@ def transcript_has_human_turn(path: Path | str) -> bool:
     if not turns:
         return True
     for turn in turns:
-        if turn["notice"] is not None:
-            continue
-        user = turn["user"]
-        if user is None or not is_unattended_turn(user):
+        users = [body for role, body in turn["inputs"] if role == "user"]
+        if not turn["inputs"]:
+            return True
+        if turn["foreground_origin"] == "excluded" and users:
+            return True  # The writer already separated these trusted human parts.
+        if any(not is_unattended_turn(user) for user in users):
             return True
     return False
 
@@ -1414,6 +1515,33 @@ def read_archive_skills(path: Path | str) -> dict[str, tuple[int, ...]]:
         for name in names:
             used.setdefault(name, []).append(turn)
     return {name: tuple(turns) for name, turns in used.items()}
+
+
+def archive_turn_line(text: str, turn: int) -> int | None:
+    """The 1-based line of one turn's ``## Turn N`` heading, or ``None``.
+
+    A filed fact names the turn it came from, and the file viewer jumps by
+    line. Without this, "from this archive" opens a transcript that may hold
+    hundreds of turns at its first line, which shows a reader the source
+    without showing them the source.
+
+    A ``## Turn N`` counts only when the block under it is the one the renderer
+    writes (:func:`_rendered_turn_skills`), for the reason that function gives:
+    user and assistant text is written raw inside a ``text`` fence, so a
+    document, note or pasted snippet can carry a heading that looks identical.
+    Returning a line for that would point a reader at the wrong place and call
+    it evidence, which is worse than returning nothing and opening the file at
+    the top.
+    """
+    lines = text.split("\n")
+    for index, line in enumerate(lines):
+        match = _ARCHIVE_TURN_RE.match(line)
+        if match is None or int(match.group(1)) != turn:
+            continue
+        if _rendered_turn_skills(lines, index + 1) is None:
+            continue
+        return index + 1
+    return None
 
 
 # ── CLI JSONL transcript extraction ──────────────────────────────────────
@@ -1602,15 +1730,8 @@ def _lift_compact_summary_flags(
 ) -> list[SessionMessage]:
     if not messages:
         return messages
-    lines: list[str] | None = None
-    try:
-        from claude_agent_sdk._internal.sessions import _read_session_file
-
-        raw = _read_session_file(session_id, directory)
-        if raw:
-            lines = raw.splitlines()
-    except (ImportError, AttributeError, OSError, TypeError, ValueError, RuntimeError):
-        pass
+    raw = read_session_file(session_id, directory)
+    lines: list[str] | None = raw.splitlines() if raw else None
     if lines is None:
         root = Path(directory) if directory is not None else Path.cwd()
         try:
@@ -1693,6 +1814,14 @@ def _steered_user_entry(entry: dict) -> dict | None:
     }
 
 
+def _page(messages: list[SessionMessage], limit: int | None, offset: int) -> list[SessionMessage]:
+    if limit is not None and limit > 0:
+        return messages[offset : offset + limit]
+    if offset > 0:
+        return messages[offset:]
+    return messages
+
+
 def get_session_messages_full(
     session_id: str,
     directory: str | None = None,
@@ -1703,54 +1832,24 @@ def get_session_messages_full(
     stitching history across autocompact / compact_boundary entries by following
     both `parentUuid` and `logicalParentUuid`.
     """
-    import sys
 
-    def _fallback(gsm: Any | None = None) -> list[SessionMessage]:
-        if gsm is None:
-            gsm = get_session_messages
-        if limit is None and offset == 0:
-            result = cast("list[SessionMessage]", gsm(session_id, directory=directory))
-        else:
-            try:
-                result = cast(
-                    "list[SessionMessage]",
-                    gsm(session_id, directory=directory, limit=limit, offset=offset),
-                )
-            except TypeError:
-                result = cast("list[SessionMessage]", gsm(session_id, directory=directory))
-        return _lift_compact_summary_flags(result, session_id, directory)
+    def _fallback() -> list[SessionMessage]:
+        messages = get_session_messages(session_id, directory=directory)
+        return _page(_lift_compact_summary_flags(messages, session_id, directory), limit, offset)
 
-    if get_session_messages is not _sdk_get_session_messages:
-        return _fallback()
-
-    sdk = sys.modules.get("claude_agent_sdk")
-    if sdk and hasattr(sdk, "get_session_messages") and not hasattr(sdk, "_internal"):
-        return _fallback(sdk.get_session_messages)
-
-    try:
-        from claude_agent_sdk._internal.sessions import (
-            _is_visible_message,
-            _parse_transcript_entries,
-            _read_session_file,
-            _to_session_message,
-            _validate_uuid,
-        )
-    except (ImportError, AttributeError):
-        return _fallback(get_session_messages)
-
-    if not _validate_uuid(session_id):
+    if not validate_uuid(session_id):
         return []
 
     try:
-        content = _read_session_file(session_id, directory)
+        content = read_session_file(session_id, directory)
     except Exception:
         content = None
 
     if not content:
-        return _fallback(get_session_messages)
+        return _fallback()
 
     try:
-        entries = _parse_transcript_entries(content)
+        entries = parse_transcript_entries(content)
         if not entries:
             return []
 
@@ -1824,20 +1923,16 @@ def get_session_messages_full(
             steered = _steered_user_entry(e)
             if steered is not None:
                 visible.append(steered)
-            elif _is_visible_message(e):
+            elif is_visible_message(e):
                 visible.append(e)
         messages: list[SessionMessage] = []
         for e in visible:
-            msg = _to_session_message(e)
+            msg = to_session_message(e)
             if e.get("isCompactSummary") and isinstance(msg.message, dict):
                 msg.message["isCompactSummary"] = True
             messages.append(msg)
 
-        if limit is not None and limit > 0:
-            return messages[offset : offset + limit]
-        if offset > 0:
-            return messages[offset:]
-        return messages
+        return _page(messages, limit, offset)
     except Exception:
         logger.exception("get_session_messages_full custom chain failed for %s; falling back", session_id)
-        return _fallback(get_session_messages)
+        return _fallback()

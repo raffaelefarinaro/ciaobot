@@ -40,8 +40,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from ciao.control_plane import ControlPlaneError
+from ciao.model_tiers import MAX_MODEL_ID_CHARS
 from ciao.provider_service import supported_providers
 from ciao.task_decisions import MAX_REASON
+from ciao.web.project_chats import UnknownModelError, validate_configured_model
 
 #: One status per application error the task service can raise. The codes are
 #: the contract; this table is the only place one becomes a status, so a new
@@ -92,8 +94,6 @@ _WRITE_KEYS = ("workspace", "expected_revision", "body")
 #: prompt is built server-side from the record; ``instructions`` is the user's
 #: note for this hand-over, quoted after the description in its own fence, so it
 #: can shape how the task is done but cannot replace the task.
-#: Longest model id a delegation accepts; real ids are far shorter.
-MAX_DELEGATE_MODEL = 200
 
 _DELEGATE_KEYS = (
     "workspace",
@@ -399,8 +399,8 @@ async def task_delegate(request: Request) -> JSONResponse:
     that is already running, never a second chat.
 
     Deliberately not ``asyncio.to_thread``: ``start_stream`` creates an asyncio
-    task and is only legal on the event loop, exactly as ``start_update_task``
-    notes. The store writes it makes are short, locked file operations.
+    task and is only legal on the event loop, as every
+    stream start here. The store writes it makes are short, locked file operations.
 
     A task already in *Done* is ``invalid_task`` — a 400. Delegation hands a task
     over as ``in_progress``/``agent``, so delegating a finished one would reopen
@@ -442,12 +442,20 @@ async def task_delegate(request: Request) -> JSONResponse:
         not isinstance(provider, str) or provider not in supported_providers()
     ):
         return _refusal("invalid_task_field", "Unknown provider for this delegation.", 400)
-    if model is not None and (not isinstance(model, str) or len(model) > MAX_DELEGATE_MODEL):
+    if model is not None and (not isinstance(model, str) or len(model) > MAX_MODEL_ID_CHARS):
         return _refusal(
             "invalid_task_field",
-            f"The delegation model must be text of at most {MAX_DELEGATE_MODEL} characters.",
+            f"The delegation model must be text of at most {MAX_MODEL_ID_CHARS} characters.",
             400,
         )
+    if model is not None:
+        resolved_provider = (
+            provider or plane.config.default_provider_for_workspace(workspace)
+        )
+        try:
+            validate_configured_model(model, resolved_provider)
+        except UnknownModelError as exc:
+            return _refusal("invalid_task_field", str(exc), 400)
     try:
         outcome = plane.workspace_task_delegate(
             workspace,
@@ -593,13 +601,7 @@ async def task_complete(request: Request) -> JSONResponse:
 
 
 async def task_resolution_review(request: Request) -> JSONResponse:
-    """Ask for a learning pass over one task's saved resolution (#1154).
-
-    An edit to a resolution never queues a pass; this route is the explicit ask.
-    The same text on the same completion is not extracted twice. A resolution
-    holding the closing fence token is refused with a 400, and a task with no
-    resolution to review is a 400 too.
-    """
+    """Check the saved resolution and direct the reader to the Memory Queue."""
     plane = _control_plane(request)
     if plane is None:
         return _unavailable()

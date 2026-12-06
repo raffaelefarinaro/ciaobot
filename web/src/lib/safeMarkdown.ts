@@ -2,13 +2,22 @@ import DOMPurify from 'dompurify'
 import { Marked, Renderer, type Tokens } from 'marked'
 
 import { isAppRouteHref } from './appLinks'
+import { isImageFilePath } from './chatActivity'
 import { CODE_BLOCK_CLASS, codeCopyButtonHtml } from './codeCopy'
 import { linkifyChatIds } from './chatLinks'
 import { COMMENT_TAGS } from './commentContext'
-import { hasKnownFileExtension, isPlausibleFilePath, linkifyHtml } from './filePaths'
+import {
+  type FileMentionTargets,
+  findFileMentionSpans,
+  hasKnownFileExtension,
+  isFolderLinkPath,
+  isPlausibleFilePath,
+  linkifyHtml,
+  runMentionSpans,
+} from './filePaths'
 import { isLoopbackPage } from './loopback'
 import { DEAD_LINK_OPENABLE_CLASS, DEAD_LINK_PATH_ATTR } from './openWorkspaceFile'
-import { buildMarkdownIndex, resolveVaultLinkTarget, vaultNoteRefFromHref } from './vaultLinks'
+import { buildMarkdownIndex, joinRelative, resolveVaultLinkTarget, vaultNoteRefFromHref } from './vaultLinks'
 
 type FileMarkdownOptions = {
   resolveImageSrc: (href: string) => string
@@ -17,9 +26,18 @@ type FileMarkdownOptions = {
   openLocal?: boolean
 }
 
-/** Per-render opt-in: may a refused `file:` link become an openable button? */
+/** Per-render options for a transcript render. */
 type RenderOptions = {
+  /** May a refused `file:` link become an openable button? */
   openLocal?: boolean
+  /** The chat the message belongs to: its workspace resolves relative image paths. */
+  chatId?: string
+  /**
+   * Confirmed mentions to link (see `collectAssistantFileMentions`). Undefined
+   * keeps the legacy inference; a map, even an empty one, links only known
+   * touched paths plus the mentions it names exactly.
+   */
+  fileMentionTargets?: FileMentionTargets
 }
 
 const MARKDOWN_OPTIONS = { breaks: true }
@@ -40,6 +58,13 @@ const DEAD_LINK_CLASS = 'markdown-dead-link'
  * another one's opt-in.
  */
 let openLocalFiles = false
+
+/**
+ * The chat whose message is being rendered, for the duration of one render
+ * (same lifetime and reasoning as `openLocalFiles`). '' when the caller named
+ * none.
+ */
+let renderChatId = ''
 
 /**
  * Whether a link target can be followed. The sanitizer's own URI policy
@@ -150,7 +175,8 @@ chatMarkdownRenderer.code = function code(token: Tokens.Code): string {
  *
  * Both halves have to look like a file: the href so `../notes.md` and
  * `Workspace/notes.md` qualify, and its basename so a relative *web* link
- * ("example.com/page") is left alone.
+ * ("example.com/page") is left alone. A folder (`exports/sloth-v5`, `exports/`)
+ * is a workspace link too; the click asks the engine whether it is one.
  */
 function chatFileHref(href: string): string {
   const raw = (href || '').trim()
@@ -167,6 +193,9 @@ function chatFileHref(href: string): string {
   } catch {
     decoded = path
   }
+  // Left to the default renderer a folder became a relative anchor that
+  // withExternalLinkAttrs opened in a new window on the PWA's own URL.
+  if (isFolderLinkPath(decoded)) return decoded.replace(/[/\\]+$/, '')
   const base = decoded.replace(/[/\\]+$/, '').split(/[/\\]/).pop() || ''
   if (!isPlausibleFilePath(decoded) || !isPlausibleFilePath(base)) return ''
   // `[docs](anthropic.com)` is a schemeless site link, not a file: one segment
@@ -178,6 +207,29 @@ function chatFileHref(href: string): string {
   const dotted = base.includes('.') && !base.startsWith('.')
   if (dotted && !/[/\\]/.test(decoded) && !hasKnownFileExtension(base)) return ''
   return decoded
+}
+
+/**
+ * A note's folder link, resolved against the note's own folder. null when the
+ * link is not a folder; '' when it is a folder that cannot be named from here.
+ */
+function folderLinkTarget(href: string, notePath: string): string | null {
+  const raw = (href || '').trim().split('#')[0].split('?')[0]
+  let decoded = raw
+  try {
+    decoded = decodeURIComponent(raw)
+  } catch {
+    decoded = raw
+  }
+  if (!isFolderLinkPath(decoded)) return null
+  const rel = decoded.replace(/[/\\]+$/, '')
+  const note = notePath.replace(/:\d+$/, '')
+  const slash = note.lastIndexOf('/')
+  if (slash < 0) return rel
+  const joined = joinRelative(note.slice(0, slash + 1), rel)
+  // `../..` out of a shallow note collapses to '': not a folder we can name.
+  if (!joined) return ''
+  return note.startsWith('/') ? `/${joined}` : joined
 }
 
 // Emit the same `a.file-link` shape the path linkifier and the note viewer
@@ -228,6 +280,18 @@ chatMarkdownRenderer.codespan = function codespan(this: Renderer, token: Tokens.
   return `<a href="${escapeAttr(url)}">${code}</a>`
 }
 
+// A workspace-relative image (`![shot](memory-vault/x.png)`) left as written
+// is a src relative to the /chat/... route: the browser loads the app shell
+// and shows a broken image. The chat's own workspace resolves it, the same
+// way a file link in the message resolves on click (/api/chats/{id}/file-path).
+chatMarkdownRenderer.image = function image(this: Renderer, token: Tokens.Image): string {
+  const target = renderChatId ? chatFileHref(token.href) : ''
+  if (!target || !isImageFilePath(target)) return Renderer.prototype.image.call(this, token)
+  const src = `/api/workspace-image?path=${encodeURIComponent(target)}&chat_id=${encodeURIComponent(renderChatId)}`
+  const title = token.title ? ` title="${escapeAttr(token.title)}"` : ''
+  return `<img src="${escapeAttr(src)}" alt="${escapeAttr(token.text)}"${title} loading="lazy">`
+}
+
 const chatMarkdownParser = new Marked({
   ...MARKDOWN_OPTIONS,
   renderer: chatMarkdownRenderer,
@@ -267,7 +331,10 @@ function withExternalLinkAttrs(html: string): string {
     // So is a link into the app (lib/appLinks.ts): a new tab would open a
     // second copy of the app instead of the task.
     const href = /\bhref\s*=\s*"([^"]*)"/i.exec(attrs)?.[1] ?? ''
-    if (isAppRouteHref(href)) return match
+    // Marked HTML-escapes ampersands in query strings (`&amp;`). Decode only
+    // that serialization detail for route classification; keep the escaped
+    // href in the rendered HTML for the browser and sanitizer.
+    if (isAppRouteHref(href.replace(/&amp;/gi, '&'))) return match
     return `<a ${attrs} target="_blank" rel="noopener noreferrer">`
   })
 }
@@ -411,17 +478,86 @@ export function renderMarkdown(
   opts: RenderOptions = {},
 ): string {
   openLocalFiles = !!opts.openLocal
+  renderChatId = opts.chatId || ''
   try {
     const lifted = liftCommentReferences(text)
     const html = lifted.restore(chatMarkdownParser.parse(lifted.text) as string)
     const linked = linkifyChatIds(html, knownChats)
     return neutralizeDeadAnchors(
-      linkifyHtml(sanitizeHtml(withExternalLinkAttrs(linked)), knownPaths),
+      linkifyHtml(sanitizeHtml(withExternalLinkAttrs(linked)), knownPaths, opts.fileMentionTargets),
     )
   } catch {
     return neutralizeDeadAnchors(sanitizeHtml(text))
   } finally {
     openLocalFiles = false
+    renderChatId = ''
+  }
+}
+
+// The chat renderer's markup with raw HTML dropped. Raw HTML is removed before
+// the DOM parse, where the token it came from is no longer visible.
+const mentionRenderer = new Renderer()
+Object.assign(mentionRenderer, {
+  table: chatMarkdownRenderer.table,
+  code: chatMarkdownRenderer.code,
+  codespan: chatMarkdownRenderer.codespan,
+  link: chatMarkdownRenderer.link,
+  image: chatMarkdownRenderer.image,
+})
+mentionRenderer.html = () => ''
+
+const mentionParser = new Marked({ ...MARKDOWN_OPTIONS, renderer: mentionRenderer })
+
+const MENTION_TEXT_LIMIT = 32768
+const MENTION_LIMIT = 200
+// Elements whose text is never a candidate: existing anchors and buttons,
+// images, scripts, styles, fenced code, and the quoted-comment cards.
+const MENTION_SKIP_TAGS = new Set(['a', 'button', 'img', 'script', 'style', 'pre', ...COMMENT_TAGS])
+
+function collectMentions(parent: Node, found: Set<string>): void {
+  for (const child of Array.from(parent.childNodes)) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      for (const span of runMentionSpans(child.textContent ?? '', false, child.previousSibling, child.nextSibling)) {
+        found.add(span.input)
+      }
+      continue
+    }
+    if (child.nodeType !== Node.ELEMENT_NODE) continue
+    const el = child as Element
+    if (MENTION_SKIP_TAGS.has(el.localName)) continue
+    // An inline code span holding only text is one candidate: its whole text.
+    if (el.localName === 'code' && Array.from(el.childNodes).every(n => n.nodeType === Node.TEXT_NODE)) {
+      for (const span of findFileMentionSpans(el.textContent ?? '', true)) found.add(span.input)
+      continue
+    }
+    collectMentions(el, found)
+  }
+}
+
+/**
+ * The file paths in an assistant message that could be linked, each exactly
+ * as it is displayed (with a valid `:line`). Pure and request-free: the caller
+ * confirms them with the engine and passes the answer to `renderMarkdown` as
+ * `fileMentionTargets`. Empty for a message over the length cap, so a cut
+ * path is never offered; at most `MENTION_LIMIT` unique entries, in order.
+ */
+export function collectAssistantFileMentions(text: string): string[] {
+  if (text.length > MENTION_TEXT_LIMIT) return []
+  openLocalFiles = false
+  renderChatId = ''
+  try {
+    const lifted = liftCommentReferences(text)
+    const html = lifted.restore(mentionParser.parse(lifted.text) as string)
+    const template = document.createElement('template')
+    template.innerHTML = sanitizeHtml(html)
+    const found = new Set<string>()
+    collectMentions(template.content, found)
+    return [...found].slice(0, MENTION_LIMIT)
+  } catch {
+    return []
+  } finally {
+    openLocalFiles = false
+    renderChatId = ''
   }
 }
 
@@ -495,6 +631,16 @@ export function renderFileMarkdown(text: string, options: FileMarkdownOptions): 
     link(this: Renderer, token: Tokens.Link): string {
       // A target the sanitizer drops is inert text, not a link.
       if (!isUsableHref(token.href)) return deadLinkHtml(this, token)
+      // A folder opens in the folder browser, not in a new window (fileViewer.openLink).
+      const folder = folderLinkTarget(token.href, filePath)
+      if (folder === '') {
+        // Nothing to open, and a plain anchor would open a new window on the PWA's own URL.
+        return `<span class="${DEAD_LINK_CLASS}">${this.parser.parseInline(token.tokens)}</span>`
+      }
+      if (folder) {
+        const label = this.parser.parseInline(token.tokens)
+        return `<a class="file-link" href="#" data-file-path="${escapeAttr(folder)}">${label}</a>`
+      }
       if (!linkIndex || !linkPathSet) return Renderer.prototype.link.call(this, token)
       const ref = vaultNoteRefFromHref(token.href)
       // External URLs, absolute paths, in-page anchors and non-note targets

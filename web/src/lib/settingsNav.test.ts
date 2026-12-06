@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SETTINGS_NAV, SETTINGS_NAV_GROUPS, settingsTabLabel } from './settingsNav'
+import { EXTENSION_SECTIONS, SETTINGS_NAV, SETTINGS_NAV_GROUPS, settingsTabLabel } from './settingsNav'
 
 describe('settingsTabLabel', () => {
   it('names every settings tab by its sidebar label', () => {
@@ -8,44 +8,51 @@ describe('settingsTabLabel', () => {
     }
     expect(settingsTabLabel('/settings')).toBe('General')
     expect(settingsTabLabel('/settings/providers')).toBe('Providers')
-    expect(settingsTabLabel('/settings/workspace')).toBe('Overview')
+    expect(settingsTabLabel('/settings/workspace')).toBe('Workspace')
   })
 
-  it('falls back to Settings for an unknown tab', () => {
+  it('falls back to Settings for an unknown or retired tab', () => {
     expect(settingsTabLabel('/settings/nope')).toBe('Settings')
-  })
-})
-
-describe('the workspace pages', () => {
-  it('has one Overview page and no separate Manage workspaces page', () => {
-    expect(SETTINGS_NAV_GROUPS[0].items.map(i => i.label)).toEqual(['General', 'Appearance', 'Access & devices', 'Providers', 'Advanced'])
-    expect(settingsTabLabel('/settings/workspace')).toBe('Overview')
-    expect(SETTINGS_NAV.some(i => i.to === '/settings/workspaces')).toBe(false)
-    expect(settingsTabLabel('/settings/workspaces')).toBe('Settings')
+    expect(settingsTabLabel('/settings/appearance')).toBe('Settings')
   })
 })
 
 describe('SETTINGS_NAV_GROUPS', () => {
-  it('puts Overview first in the workspace group', () => {
+  it('has six pages: four for Ciaobot, two for the active workspace', () => {
     expect(SETTINGS_NAV_GROUPS.map(g => g.id)).toEqual(['engine', 'workspace'])
     const [engine, workspace] = SETTINGS_NAV_GROUPS
     expect(engine.label).toBe('Ciaobot')
-    expect(engine.items.map(i => i.label)).toEqual(['General', 'Appearance', 'Access & devices', 'Providers', 'Advanced'])
-    expect(workspace.label).toBeNull()
-    expect(workspace.items.map(i => i.label)).toEqual(['Overview', 'Skills', 'Subagents', 'Commands', 'MCP servers'])
-    expect(SETTINGS_NAV).toEqual([...engine.items, ...workspace.items])
-    const targets = SETTINGS_NAV.map(i => i.to)
-    expect(new Set(targets).size).toBe(targets.length)
-  })
-  it('lists the final engine order', () => {
-    const engine = SETTINGS_NAV_GROUPS[0]
     expect(engine.items.map(i => [i.label, i.to])).toEqual([
       ['General', '/settings'],
-      ['Appearance', '/settings/appearance'],
-      ['Access & devices', '/settings/access'],
+      ['Devices', '/settings/devices'],
       ['Providers', '/settings/providers'],
       ['Advanced', '/settings/advanced'],
     ])
-    expect(settingsTabLabel('/settings/access')).toBe('Access & devices')
+    expect(workspace.label).toBeNull()
+    expect(workspace.items.map(i => [i.label, i.to])).toEqual([
+      ['Workspace', '/settings/workspace'],
+      ['Extensions', '/settings/extensions'],
+    ])
+    expect(SETTINGS_NAV).toHaveLength(6)
+    const targets = SETTINGS_NAV.map(i => i.to)
+    expect(new Set(targets).size).toBe(targets.length)
+  })
+
+  it('no longer lists a separate Workspaces page or the per-kind extension pages', () => {
+    const targets = SETTINGS_NAV.map(i => i.to)
+    for (const retired of ['/settings/appearance', '/settings/access', '/settings/workspaces', '/settings/skills', '/settings/subagents', '/settings/commands', '/settings/mcp']) {
+      expect(targets).not.toContain(retired)
+    }
+  })
+})
+
+describe('EXTENSION_SECTIONS', () => {
+  it('orders the Extensions sections and names their anchors', () => {
+    expect(EXTENSION_SECTIONS.map(s => [s.id, s.label])).toEqual([
+      ['skills', 'Skills'],
+      ['subagents', 'Subagents'],
+      ['commands', 'Commands'],
+      ['mcp', 'MCP servers'],
+    ])
   })
 })

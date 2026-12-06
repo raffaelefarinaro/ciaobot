@@ -1,5 +1,21 @@
 <template>
-  <div id="install-app" class="card">
+  <div v-if="nativeApp === 'ios'" id="install-app" class="card">
+    <div class="settings-card-header">
+      <h2 class="section-title">Get the iPhone app</h2>
+      <p class="hint">Notifications, widgets and sharing from any app. Pair it with the QR code in Settings, Devices on the computer running Ciaobot.</p>
+    </div>
+    <a class="btn-primary btn-small install-native-link" :href="IOS_APP_STORE_URL" target="_blank" rel="noopener noreferrer">Download on the App Store</a>
+  </div>
+
+  <div v-else-if="nativeApp === 'mac'" id="install-app" class="card">
+    <div class="settings-card-header">
+      <h2 class="section-title">Get Ciaobot for Mac</h2>
+      <p class="hint">Runs the engine for you, lives in the menu bar and sends native notifications.</p>
+    </div>
+    <a class="btn-primary btn-small install-native-link" :href="MAC_DOWNLOAD_URL" target="_blank" rel="noopener noreferrer">Download for Mac</a>
+  </div>
+
+  <div v-else id="install-app" class="card">
     <div class="settings-card-header">
       <h2 class="section-title">Use Ciaobot as an app</h2>
       <p class="hint">
@@ -55,21 +71,12 @@
 import { computed } from 'vue'
 import { installedOnDevice } from '../../lib/installPrompt'
 import { isLoopbackPage } from '../../lib/loopback'
-import {
-  isAndroid,
-  isEdge,
-  isGoogleChrome,
-  isIos,
-  isIpadDesktopMode,
-  isMacDesktop,
-  isSafari,
-  isStandalone,
-  isWindows,
-} from '../../lib/pwaPlatform'
+import { IOS_APP_STORE_URL, MAC_DOWNLOAD_URL, REMOTE_GUIDE_URL, nativeAppForDevice } from '../../lib/nativeApps'
+import { isAndroid, isEdge, isGoogleChrome, isStandalone, isWindows } from '../../lib/pwaPlatform'
 
-/** The one page that shows how to put HTTPS in front of a host, which is what
- *  the plain-HTTP case below needs. */
-const REMOTE_GUIDE_URL = 'https://www.raffaelefarinaro.com/ciaobot/remote.html'
+/** An iPhone or an iPad gets the iPhone app instead of Add to Home Screen, and
+ *  a Mac gets Ciaobot for Mac instead of the browser's install prompt. */
+const nativeApp = nativeAppForDevice()
 
 interface InstallRoute {
   id: string
@@ -80,20 +87,20 @@ interface InstallRoute {
 }
 
 /** One row per route a user can install by, with the vendor's own illustrated
- *  page linked from it. Every row ships on every device: a phone is the place
- *  the Home Screen app matters, and the reader is often setting up the other
- *  one from here. */
+ *  page linked from it. Every row ships on every device: the reader is often
+ *  setting up the other one from here. A Mac and an iPhone or iPad get the
+ *  native app rather than the web app, so their rows link to it. */
 const INSTALL_ROUTES: InstallRoute[] = [
   {
-    id: 'safari-mac',
-    name: 'Safari on a Mac (macOS Sonoma 14 or newer)',
-    steps: 'Choose Share, or File, then "Add to Dock".',
-    helpUrl: 'https://support.apple.com/en-us/104996',
-    helpLabel: 'Apple: add a website to the Dock',
+    id: 'mac-app',
+    name: 'Mac',
+    steps: 'Get Ciaobot for Mac. It runs the engine for you, lives in the menu bar and sends native notifications.',
+    helpUrl: MAC_DOWNLOAD_URL,
+    helpLabel: 'Download Ciaobot for Mac',
   },
   {
     id: 'chrome-desktop',
-    name: 'Chrome on Mac or Windows',
+    name: 'Chrome on Windows',
     steps: 'Use Install in the address bar, or the menu: Cast, save, and share, then "Install page as app".',
     helpUrl: 'https://support.google.com/chrome/answer/9658361?hl=en&co=GENIE.Platform%3DDesktop',
     helpLabel: 'Google: install a website as an app in Chrome',
@@ -106,11 +113,11 @@ const INSTALL_ROUTES: InstallRoute[] = [
     helpLabel: 'Microsoft: install, manage or uninstall apps in Edge',
   },
   {
-    id: 'safari-ios',
-    name: 'Safari on iPhone or iPad',
-    steps: 'Tap Share, then "Add to Home Screen". If the sheet offers "Open as Web App", turn it on, then Add. iPhone and iPad only send notifications from the installed app, and only after you allow them.',
-    helpUrl: 'https://support.apple.com/guide/iphone/iphea86e5236/ios',
-    helpLabel: 'Apple: add a website to the Home Screen on iPhone',
+    id: 'ios-app',
+    name: 'iPhone or iPad',
+    steps: 'Get the Ciaobot iPhone app, then scan the QR code in Settings, Devices on the computer running Ciaobot.',
+    helpUrl: IOS_APP_STORE_URL,
+    helpLabel: 'Ciaobot on the App Store',
   },
   {
     id: 'chrome-android',
@@ -121,29 +128,18 @@ const INSTALL_ROUTES: InstallRoute[] = [
   },
 ]
 
-/** Which of the five routes this browser is actually on, or null when it is not
- *  on any of them. A badge names a browser and an OS, so it has to hold for
- *  both: Firefox on Android is not Chrome on Android, Edge on a Mac is not Edge
- *  on Windows, Chrome on Linux is not Chrome on Mac or Windows, and another
- *  Chromium browser is not Chrome. Those readers get no badge rather than a
- *  wrong one, which is why this checks the platform first and the brand second
- *  instead of accepting whichever probe fires. A highlight, never a filter:
- *  the other rows stay exactly as they are. */
+/** Which of the routes this browser is actually on, or null when it is not on
+ *  any of them. Only the web-app card shows the routes, so a Mac, an iPhone or
+ *  an iPad never reaches here. A badge names a browser and an OS, so it has to
+ *  hold for both: Firefox on Android is not Chrome on Android, Chrome on Linux
+ *  is not Chrome on Windows, and another Chromium browser is not Chrome. Those
+ *  readers get no badge rather than a wrong one, which is why this checks the
+ *  platform first and the brand second. A highlight, never a filter: the
+ *  other rows stay exactly as they are. */
 function currentInstallRoute(): string | null {
-  // An iPad left in its default desktop browsing mode answers to none of the
-  // platform probes but one: a Macintosh Safari user agent with touch. It goes
-  // to the iPhone/iPad row because the Share sheet's Add to Home Screen is the
-  // route that works there, and never to the Mac row, which would send it
-  // looking for a Dock that this device does not have.
-  if (isIpadDesktopMode()) return 'safari-ios'
-  if (isIos()) return isSafari() ? 'safari-ios' : null
   if (isAndroid()) return isGoogleChrome() ? 'chrome-android' : null
   if (isWindows()) {
     if (isEdge()) return 'edge-windows'
-    return isGoogleChrome() ? 'chrome-desktop' : null
-  }
-  if (isMacDesktop()) {
-    if (isSafari()) return 'safari-mac'
     return isGoogleChrome() ? 'chrome-desktop' : null
   }
   return null
@@ -300,6 +296,9 @@ const originDetail = secureOrigin
   max-width: 100%;
   overflow-wrap: anywhere;
 }
+/* The native app's download: the card's one action, under its copy. */
+.install-native-link { margin-top: var(--space-1); }
+
 /* A pane can be narrow while the window is wide (an expanded sidebar, page
    zoom), so this follows the pane the way the shared settings sheet does
    rather than the viewport. */

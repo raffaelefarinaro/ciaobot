@@ -27,7 +27,7 @@ def test_pyproject_declares_public_license_and_python_floor() -> None:
 
     project = data["project"]
     assert project["requires-python"] == ">=3.12"
-    assert project["license"] == "Apache-2.0"
+    assert project["license"] == "MIT"
     assert data["project"]["scripts"]["ciao"] == "ciao.cli:main"
 
 
@@ -35,7 +35,7 @@ def test_public_metadata_files_exist() -> None:
     repo = Path(__file__).parents[1]
 
     assert (repo / "LICENSE").is_file()
-    assert "Apache License" in (repo / "LICENSE").read_text(encoding="utf-8")
+    assert "MIT License" in (repo / "LICENSE").read_text(encoding="utf-8")
     assert (repo / "SECURITY.md").is_file()
 
 
@@ -76,3 +76,19 @@ def test_runtime_security_pins_are_published_and_locked() -> None:
     versions = {pkg["name"].lower(): pkg["version"] for pkg in lock["package"]}
     assert versions["pyjwt"] == "2.15.1"
     assert versions["urllib3"] == "2.8.0"
+
+
+def test_third_party_notices_carry_the_sdk_license_and_ship_in_the_wheel() -> None:
+    # claude_sessions.py ports code from claude-agent-sdk (MIT). The MIT terms need the
+    # copyright line and the permission notice with substantial copies; the SDK is no
+    # longer installed, so the notices file itself carries both.
+    import ciao.claude_sessions as claude_sessions
+
+    repo = Path(__file__).parents[1]
+    notices = (repo / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    assert "Copyright (c) 2025 Anthropic, PBC" in notices
+    assert "Permission is hereby granted, free of charge" in notices
+
+    assert "THIRD_PARTY_NOTICES.md" in (claude_sessions.__doc__ or "")
+    project = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert "THIRD_PARTY_NOTICES.md" in project["license-files"]

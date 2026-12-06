@@ -1,21 +1,45 @@
 import { defineStore } from 'pinia'
-import { ref, computed, onScopeDispose, watch, toRaw } from 'vue'
+import { ref, shallowRef, computed, onScopeDispose, watch, toRaw } from 'vue'
 import { api } from '../lib/api'
-import { postFormWithProgress, type UploadProgressHandler } from '../lib/chatAttachments'
+import {
+  parseImageUploadResults,
+  postFormWithProgress,
+  type ImageUploadResult,
+  type UploadNotice,
+  type UploadProgressHandler,
+} from '../lib/chatAttachments'
 import { buildFixPrompt } from '../lib/fixError'
+import { isCareChat } from '../lib/automationWorkspace'
 import { isPlausibleFilePath } from '../lib/filePaths'
 import { activityLines, permissionActivityLine } from '../lib/chatActivity'
+import {
+  SUBAGENT_STEP_LIMIT,
+  addSubagentStep,
+  isSubagentCallName,
+  newSubagentCard,
+  rememberSubagentCall,
+  settleSubagentCard,
+  subagentTitle,
+  type SubagentCard,
+} from '../lib/subagentCard'
+import {
+  newShellCard,
+  rememberShellCall,
+  settleShellCard,
+  shellTitle,
+  type ShellCard,
+} from '../lib/shellCard'
 import { useTaskSignalsStore } from './taskSignals'
 import { isRateLimitTelemetry } from '../lib/rateLimit'
-import { parseCompactedStatus, type CompactTokens } from '../lib/contextUsage'
+import { isCompactedStatus, stampAfter, type LiveContextReport } from '../lib/contextUsage'
 import {
   isRestartDrainMessage,
   reloadWhenServerReady,
   restartMessageForDisplay,
 } from '../lib/serverRestart'
 import { apiErrorMessage, errorMessage, errorPayload } from '../lib/errorMessage'
-import { nextBackgroundableCalls, type BackgroundableCalls } from '../lib/moveToBackground'
-import { applyKeyboardSettings, useKeyboardSettings } from '../composables/useKeyboardSettings'
+import { nativeHaptic } from '../lib/pwaPlatform'
+import { applyKeyboardSettings } from '../composables/useKeyboardSettings'
 import { applyAppearanceSettings } from '../composables/useAppearanceSettings'
 import { clearChatDraft, readChatDraft, readOrphanCandidates, writeChatDraft, type OrphanDraft } from '../lib/chatDrafts'
 import { isMemoryProject, isMemoryPassChat, memoryPassNeedsAttention as memoryPassNeedsAttentionFor } from '../lib/memoryPass'
@@ -31,25 +55,19 @@ import type {
   ChatPinState,
   ChatPostprocess,
   ChatMessage,
-  RunningSubagent,
-  RunningSubagentsResponse,
-  MoveToBackgroundResponse,
-  SubagentTranscript,
-  TerminalOffer,
   WsEvent,
-  QueueDelivery,
-  SteerFallbackReason,
   EventsWsMessage,
   InAppToast,
   PackageStatus,
   PendingPermission,
   RuntimeProvider,
+  ClaudeTrimOption,
   WorkspaceInfo,
+  WorkspacePatch,
   WorkspaceName,
   WorkspaceProviderOption,
   WorkspacesResponse,
 } from '../lib/types'
-import { bareAgentId, isShellRow, sameAgent, shellTaskId } from '../lib/subagentIds'
 import { isChatAction, normalizeChatActions } from '../lib/chatActions'
 import { checkingHealth, failedHealth, readyHealth, type SourceHealth } from '../lib/sourceHealth'
 
@@ -146,10 +164,109 @@ export const useProjectStore = defineStore('projects', () => {
   const projects = ref<ProjectInfo[]>([])
   const chats = ref<ChatInfo[]>([])
   const workspaces = ref<WorkspaceInfo[]>([])
+  const workspaceRegistryStatus = ref<'loading' | 'ready' | 'error'>('loading')
+  const workspaceRegistryError = ref('')
+  let workspaceRegistryEpoch = 0
+  let workspaceMutationsPending = 0
+  let deferredWorkspaceRead: {
+    promise: Promise<WorkspacesResponse>
+    resolve: (value: WorkspacesResponse | PromiseLike<WorkspacesResponse>) => void
+    reject: (reason: unknown) => void
+  } | undefined
+
+  function invalidateWorkspaceRegistry(): number {
+    const epoch = ++workspaceRegistryEpoch
+    workspaceRegistryStatus.value = 'loading'
+    if (epoch === workspaceRegistryEpoch) workspaceRegistryError.value = ''
+    return epoch
+  }
+
+  function validWorkspaceRegistry(value: unknown): value is WorkspaceInfo[] {
+    if (!Array.isArray(value)) return false
+    const names = new Set<string>()
+    return value.every(item => {
+      if (!item || typeof item !== 'object' || typeof item.name !== 'string' || !item.name.trim() || names.has(item.name)) return false
+      names.add(item.name)
+      return true
+    })
+  }
+
+  function legacyWorkspaceList(value: unknown): WorkspaceInfo[] {
+    return Array.isArray(value) && value.every(item => item && typeof item === 'object') ? value : []
+  }
+
+  function workspaceRegistryFailure(epoch: number): void {
+    if (epoch !== workspaceRegistryEpoch || workspaceMutationsPending) return
+    workspaceRegistryError.value = 'Could not load workspaces.'
+    if (epoch === workspaceRegistryEpoch && !workspaceMutationsPending) workspaceRegistryStatus.value = 'error'
+  }
+
+  function beginWorkspaceMutation(): number {
+    workspaceMutationsPending++
+    return invalidateWorkspaceRegistry()
+  }
+
+  function endWorkspaceMutation(): void {
+    workspaceMutationsPending--
+    if (!workspaceMutationsPending) {
+      const deferred = deferredWorkspaceRead
+      deferredWorkspaceRead = undefined
+      const read = readWorkspaceRegistry(false, !deferred)
+      if (deferred) read.then(deferred.resolve, deferred.reject)
+      else void read.catch(() => {})
+    }
+  }
+
+  async function readWorkspaceRegistry(bootstrap = false, preserveOnMalformed = false): Promise<WorkspacesResponse> {
+    if (workspaceMutationsPending) {
+      if (!deferredWorkspaceRead) {
+        let resolve!: (value: WorkspacesResponse | PromiseLike<WorkspacesResponse>) => void
+        let reject!: (reason: unknown) => void
+        const promise = new Promise<WorkspacesResponse>((ok, fail) => { resolve = ok; reject = fail })
+        deferredWorkspaceRead = { promise, resolve, reject }
+      }
+      return deferredWorkspaceRead.promise
+    }
+    const epoch = invalidateWorkspaceRegistry()
+    try {
+      const res = await api.get<WorkspacesResponse>('/api/workspaces')
+      if (epoch !== workspaceRegistryEpoch) return res
+      const valid = validWorkspaceRegistry(res?.workspaces)
+      if (!res || (!valid && preserveOnMalformed)) {
+        workspaceRegistryFailure(epoch)
+        return res
+      }
+      workspaces.value = legacyWorkspaceList(res.workspaces)
+      if (epoch !== workspaceRegistryEpoch) return res
+      workspaceProviderOptions.value = res.provider_options?.length
+        ? res.provider_options
+        : [{ value: 'claude', label: 'Claude', short_label: 'Claude Code' }]
+      claudeTrimOptions.value = res.claude_trim_options ?? claudeTrimOptions.value
+      if (epoch !== workspaceRegistryEpoch) return res
+      const names = (bootstrap ? workspaceOptions.value : workspaces.value).map(w => w.name)
+      if ((!bootstrap || workspaces.value.length > 0) && activeWorkspace.value && !names.includes(activeWorkspace.value)) {
+        activeWorkspace.value = res.active || names[0] || 'personal'
+      }
+      if (!valid) workspaceRegistryFailure(epoch)
+      else if (epoch === workspaceRegistryEpoch && !workspaceMutationsPending) workspaceRegistryStatus.value = 'ready'
+      return res
+    } catch (error) {
+      workspaceRegistryFailure(epoch)
+      throw error
+    }
+  }
   const workspaceProviderOptions = ref<WorkspaceProviderOption[]>([
-    { value: 'claude', label: 'Claude' },
+    { value: 'claude', label: 'Claude', short_label: 'Claude Code' },
   ])
+  // The engine's Claude context-trim catalog (Settings > Workspace card). Kept from the last response that carried it.
+  const claudeTrimOptions = ref<ClaudeTrimOption[]>([])
   const activeWorkspace = ref<WorkspaceName>('personal')
+  const workspaceScopeReady = computed(() => workspaceRegistryStatus.value === 'ready'
+    && workspaces.value.some(workspace => workspace.name === activeWorkspace.value))
+  // Registry reconciliation and restoring saved state are not user navigation.
+  const lastWorkspaceSwitch = ref<{ workspace: WorkspaceName } | null>(null)
+  let workspaceSelectionEpoch = 0
+  watch(activeWorkspace, () => { workspaceSelectionEpoch++ }, { flush: 'sync' })
   const activeChatId = ref<string | null>(null)
   // App-wide read of the active workspace's delegated tasks: the sidebar's
   // review count and Home's "needs you" tier. Re-read on boot, on a workspace
@@ -172,6 +289,28 @@ export const useProjectStore = defineStore('projects', () => {
     if (bootstrapped.value) reloadTaskSignals()
   })
   const messages = ref<Record<string, ChatMessage[]>>({})
+  const unknownRecoveryOutcomes = ref<Record<string, boolean>>({})
+  const recoveryOutcomeStorageUnavailable = ref(false)
+  const recoveryKeyPrefix = 'ciao-unknown-recovery:'
+  function recoveryKeys(chatId?: string) {
+    const prefix = chatId === undefined ? recoveryKeyPrefix : `${recoveryKeyPrefix}${encodeURIComponent(chatId)}:`
+    return Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
+      .filter((key): key is string => key !== null && key.startsWith(prefix))
+  }
+  function refreshRecoveryOutcomes() {
+    const ids = recoveryKeys().map(key => decodeURIComponent(key.slice(recoveryKeyPrefix.length).split(':')[0]))
+    unknownRecoveryOutcomes.value = Object.fromEntries(ids.map(id => [id, true]))
+  }
+  try {
+    refreshRecoveryOutcomes()
+  } catch { recoveryOutcomeStorageUnavailable.value = true }
+  const onRecoveryStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key.startsWith(recoveryKeyPrefix)) {
+      try { refreshRecoveryOutcomes() } catch { recoveryOutcomeStorageUnavailable.value = true }
+    }
+  }
+  window.addEventListener('storage', onRecoveryStorage)
+  onScopeDispose(() => window.removeEventListener('storage', onRecoveryStorage))
   // History is loaded independently after a chat becomes active. Keep this
   // separate from `messages` so cached text can render immediately while the
   // authoritative session history is still on the way.
@@ -186,13 +325,6 @@ export const useProjectStore = defineStore('projects', () => {
   const historyMeta = ref<Record<string, { total: number; hasMore: boolean; nextOffset: number | null; limit: number } | undefined>>({})
   const loadingOlder = ref<Record<string, boolean>>({})
   const partRequests = new Map<string, Promise<void>>()
-  // Subagent transcripts keyed by chat_id. Loaded lazily on chat switch and
-  // after each streaming turn (subagents can be spawned mid-turn).
-  const subagents = ref<Record<string, SubagentTranscript[]>>({})
-  // Live subagents per chat, from /api/subagents/running. Metadata only (no
-  // transcripts), refreshed on a poll while anything is working, so the
-  // sidebar can list what every chat has in flight — not just the open one.
-  const runningSubagents = ref<Record<string, RunningSubagent[]>>({})
   const sockets = ref<Record<string, WebSocket>>({})
   const streaming = ref<Record<string, boolean>>({})
   const streamingText = ref<Record<string, string>>({})
@@ -279,6 +411,11 @@ export const useProjectStore = defineStore('projects', () => {
     | { kind: 'text'; content: string; phase?: ChatMessage['phase'] }
     | { kind: 'filecard'; content: string; file_path: string; action: string; tool: string; tool_use_id?: string }
     | { kind: 'status'; content: string }
+    // One subagent call; its children are in `card.steps`, not in the trace lines.
+    // `started_at` is when the live card was created (epoch ms): the running-work elapsed time.
+    | { kind: 'subagent'; card: SubagentCard; started_at?: number }
+    // One shell call; its output tail and state are on the card, not in the trace lines.
+    | { kind: 'shell'; card: ShellCard; started_at?: number }
   const streamingTimeline = ref<Record<string, StreamEntry[]>>({})  // per-chat interleaved tool/text entries
   // per-chat ids of refused calls this turn; the live label reads them (#1618)
   const deniedToolUseIds = ref<Record<string, string[]>>({})
@@ -310,27 +447,12 @@ export const useProjectStore = defineStore('projects', () => {
   // finished, no user row drove it). The turn before it already settled, so
   // it keeps rendering instead of yielding to the live trace.
   const wakeStreaming = ref<Record<string, boolean>>({})
-  // Per-chat count of background subagents still running *after* the parent
-  // turn's result landed. Driven by `chat_subagents_ready` over /ws/events
-  // (the server's subagent watcher). Powers a persistent "N background agents
-  // running" indicator so the user can see work is ongoing during the quiet
-  // gap between the turn ending and the agents reporting back.
-  const backgroundAgents = ref<Record<string, number>>({})
   // Full-screen restart overlay while the server drains active chats and
   // relaunches. Driven by /ws/events `server_restarting` (and the same
   // signal on the per-chat socket when a send is rejected mid-drain).
   const serverRestarting = ref(false)
   const serverRestartMessage = ref('')
-  // `delivery` is what the message will do; `steering` means it was handed to
-  // the running turn and is locked until the provider confirms delivery.
-  const STEER_FALLBACK_NOTICE: Record<SteerFallbackReason, string> = {
-    finished: 'Steering missed the reply, so it was queued instead.',
-    not_running: 'Nothing was running to steer into, so it was queued instead.',
-    no_turn: 'Nothing was running to steer into, so it was queued instead.',
-    stopped: 'Stopped before it was steered. It stays in the queue.',
-    send_id_limit: 'That steer batch was too large to deduplicate safely; overflow was queued for the next turn.',
-  }
-  type QueuedMessage = { id: string; text: string; images?: string[]; delivery: QueueDelivery; steering?: boolean; waiting?: boolean }
+  type QueuedMessage = { id: string; text: string; images?: string[]; waiting?: boolean }
   function makeQueuedId(): string {
     if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
       return crypto.randomUUID()
@@ -345,46 +467,6 @@ export const useProjectStore = defineStore('projects', () => {
   const queueTakeFailures = ref<Record<string, number>>({})
   const queuedTakeAcks: Record<string, Set<string>> = {}
   const acknowledgedQueueTakes: Record<string, Set<string>> = {}
-  // One-line dock notice per chat after a steer fell back to the queue.
-  const steerNotice = ref<Record<string, string>>({})
-  // The server answers every steer with steered, steer_fallback or a
-  // queue_state; this only guards a lock the server never answers (a race, a
-  // background stream, ids that are gone), so it cannot stick forever.
-  const STEER_LOCK_TIMEOUT_MS = 15000
-  const STEER_NOTICE_MS = 8000
-  const steerLockTimers = new Map<string, ReturnType<typeof setTimeout>>()
-  const steerNoticeTimers = new Map<string, ReturnType<typeof setTimeout>>()
-  function clearSteerLockTimer(chatId: string) {
-    cancelTimer(steerLockTimers.get(chatId))
-    steerLockTimers.delete(chatId)
-  }
-  function setSteerNotice(chatId: string, text: string) {
-    steerNotice.value[chatId] = text
-    cancelTimer(steerNoticeTimers.get(chatId))
-    steerNoticeTimers.set(chatId, scheduleTimer(() => {
-      delete steerNotice.value[chatId]
-      steerNoticeTimers.delete(chatId)
-    }, STEER_NOTICE_MS))
-  }
-  function clearSteerNotice(chatId: string) {
-    cancelTimer(steerNoticeTimers.get(chatId))
-    steerNoticeTimers.delete(chatId)
-    delete steerNotice.value[chatId]
-  }
-  function armSteerLockTimer(chatId: string) {
-    clearSteerLockTimer(chatId)
-    steerLockTimers.set(chatId, scheduleTimer(() => {
-      steerLockTimers.delete(chatId)
-      let reverted = false
-      for (const q of queuedMessages.value[chatId] || []) {
-        if (!q.steering) continue
-        q.delivery = 'queue'
-        q.steering = false
-        reverted = true
-      }
-      if (reverted) setSteerNotice(chatId, 'The steer was not confirmed, so it was queued instead.')
-    }, STEER_LOCK_TIMEOUT_MS))
-  }
   // Pending Auto-mode permission prompts keyed by chat_id. The chat bubble
   // renders Approve/Deny buttons for each entry; clicking sends a
   // `permission_response` on the per-chat WS and waits for the provider ack.
@@ -420,8 +502,8 @@ export const useProjectStore = defineStore('projects', () => {
   // in `archiveChat`, or from a `chat_archived` event — that no `/api/chats`
   // payload has confirmed yet. Every list refresh replaces `chats.value`
   // wholesale, so a GET issued before the archive landed on the server (the 15s
-  // poll, or the refresh the `chat_result_ready` / `chat_subagents_ready`
-  // handlers fire) resolves with `archived: false` and puts the row back in the
+  // poll, or the refresh the `chat_result_ready`
+  // handler fires) resolves with `archived: false` and puts the row back in the
   // sidebar until the next refresh — the archive flicker. `applyPendingArchived`
   // re-applies the local truth to every payload; entries clear as soon as the
   // server agrees (or the chat is gone), and on rollback when the POST fails.
@@ -437,6 +519,40 @@ export const useProjectStore = defineStore('projects', () => {
   // existence right as the panel switched to it. Keying the pending promise
   // by project makes a second call join the first instead of double-posting.
   const pendingChatCreations: Record<string, Promise<ChatInfo>> = {}
+  const isolatedChatCreations = new Set<string>()
+  // A chat created for an attended draft whose local write failed. Only this
+  // browser-created shell is eligible for retry; never overwrite another draft.
+  const unsavedAttendedChats = new Map<string, ChatInfo & { draft_prompt?: string }>()
+  const mountedChats = new Map<string, number>()
+  function registerMountedChat(chatId: string): () => void {
+    mountedChats.set(chatId, (mountedChats.get(chatId) ?? 0) + 1)
+    return () => {
+      const remaining = (mountedChats.get(chatId) ?? 1) - 1
+      if (remaining) mountedChats.set(chatId, remaining)
+      else mountedChats.delete(chatId)
+    }
+  }
+  // Home's unsent prompt and staged files live in its mounted composer.
+  const homeDraftGuards = new Set<() => boolean>()
+  function registerHomeDraftGuard(guard: () => boolean): () => void {
+    homeDraftGuards.add(guard)
+    return () => { homeDraftGuards.delete(guard) }
+  }
+  function hasHomeDraft(): boolean {
+    return [...homeDraftGuards].some(guard => guard())
+  }
+  const chatMutationQueues = new Map<string, Promise<unknown>>()
+  const pendingChatModeWrites = ref<Record<string, number>>({})
+
+  function enqueueChatMutation<T>(chatId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = chatMutationQueues.get(chatId) || Promise.resolve()
+    const current = previous.catch(() => {}).then(operation)
+    chatMutationQueues.set(chatId, current)
+    void current.finally(() => {
+      if (chatMutationQueues.get(chatId) === current) chatMutationQueues.delete(chatId)
+    }).catch(() => {})
+    return current
+  }
   // AskUserQuestion arrives from headless providers with empty answers, so the
   // PWA renders its own picker above the composer. Native V2 forms remain
   // active until an acknowledged reply/cancel; legacy cards without a request
@@ -782,7 +898,7 @@ export const useProjectStore = defineStore('projects', () => {
       }
       return
     }
-    let parsed: { request_id?: string; session_id?: string; tool_name?: string; message?: string; tool_input?: string }
+    let parsed: { request_id?: string; session_id?: string; tool_name?: string; message?: string; tool_input?: string; shell_command?: boolean }
     try {
       parsed = JSON.parse(raw)
     } catch {
@@ -791,6 +907,7 @@ export const useProjectStore = defineStore('projects', () => {
     if (!parsed.request_id) return
     const list = pendingPermissions.value[chatId] || []
     if (list.some(p => p.request_id === parsed.request_id)) return
+    if (parsed.shell_command === true) return
     pendingPermissions.value[chatId] = [
       ...list.filter(p => p.request_id !== parsed.request_id),
       {
@@ -1039,12 +1156,11 @@ export const useProjectStore = defineStore('projects', () => {
         name,
         vault_root: '',
         default_provider: 'claude',
-        gws_profile: '',
       }))
     }
     return [
-      { name: 'personal', vault_root: 'personal', default_provider: 'claude', gws_profile: 'personal' },
-      { name: 'work', vault_root: 'work', default_provider: 'claude', gws_profile: 'work' },
+      { name: 'personal', vault_root: 'personal', default_provider: 'claude' },
+      { name: 'work', vault_root: 'work', default_provider: 'claude' },
     ]
   })
 
@@ -1055,12 +1171,10 @@ export const useProjectStore = defineStore('projects', () => {
   function chatById(chatId: string): ChatInfo | null { return chats.value.find(c => c.chat_id === chatId) || null }
   function messagesFor(chatId: string): ChatMessage[] { return messages.value[chatId] || [] }
   function isMessageHistoryLoading(chatId: string): boolean { return Boolean(loadingMessages.value[chatId]) }
-  function subagentsFor(chatId: string): SubagentTranscript[] { return subagents.value[chatId] || [] }
   function isChatWakeStreaming(chatId: string): boolean { return Boolean(wakeStreaming.value[chatId]) }
   function streamingTextFor(chatId: string): string { return streamingText.value[chatId] || '' }
   function streamingThinkingFor(chatId: string): string { return streamingThinking.value[chatId] || '' }
   function queuedFor(chatId: string): QueuedMessage[] { return queuedMessages.value[chatId] || [] }
-  function backgroundAgentsFor(chatId: string): number { return backgroundAgents.value[chatId] || 0 }
   function timelineFor(chatId: string): StreamEntry[] { return streamingTimeline.value[chatId] || [] }
   function deniedToolUseIdsFor(chatId: string): string[] { return deniedToolUseIds.value[chatId] || [] }
   function streamStartedAtFor(chatId: string): number { return streamStartedAt.value[chatId] || 0 }
@@ -1087,8 +1201,6 @@ export const useProjectStore = defineStore('projects', () => {
 
   const messageHistoryLoading = computed(() => isMessageHistoryLoading(activeChatId.value || ''))
 
-  const activeSubagents = computed<SubagentTranscript[]>(() => subagentsFor(activeChatId.value || ''))
-
   // True while the active chat has a live turn. Includes `projectStreaming`
   // (events-WS server truth) so a mid-turn `/messages` poll that hydrates
   // progress text cannot tear down the Working... Activity and promote a
@@ -1102,67 +1214,6 @@ export const useProjectStore = defineStore('projects', () => {
   const currentStreamingThinking = computed(() => streamingThinkingFor(activeChatId.value || ''))
 
   const currentQueued = computed(() => queuedFor(activeChatId.value || ''))
-
-  const activeBackgroundAgents = computed(() => backgroundAgentsFor(activeChatId.value || ''))
-
-  const backgroundableCalls = ref<Record<string, BackgroundableCalls>>({})
-  function backgroundableCallsFor(chatId: string): BackgroundableCalls { return backgroundableCalls.value[chatId] || {} }
-  const activeBackgroundableCalls = computed<BackgroundableCalls>(() =>
-    backgroundableCallsFor(activeChatId.value || '')
-  )
-
-  // Paused while the read-only subagent view is open for this chat: that
-  // view already polls its single transcript on a 4s timer, so the store's
-  // full-chat poll (every subagent, every transcript, re-parsed) would run
-  // alongside it and defeat the narrowing the dedicated endpoint provides.
-  const subagentViewActiveChatId = ref<string | null>(null)
-  function setSubagentViewActive(chatId: string | null) {
-    subagentViewActiveChatId.value = chatId
-  }
-
-  // Live view while subagents run: refresh the active chat's subagent
-  // transcripts on a short interval so the panel updates as the agents
-  // work. The CLI appends to the transcript files continuously, so polling
-  // the REST endpoint is enough for a near-live feed. Runs while the active
-  // chat has running background agents OR is streaming a turn (agents
-  // dispatched mid-turn nest live inside the Working trace).
-  let subagentPollTimer: ReturnType<typeof setInterval> | null = null
-  // Rows the cheap running list names for the active chat. A separate owner
-  // from the engine count above: the count only exists while a watcher lives,
-  // so a chat whose count is 0 can still have a running child the list found.
-  // Never written back into `backgroundAgents`.
-  const activeRunningSubagentCount = computed(() =>
-    (runningSubagents.value[activeChatId.value || ''] || []).length,
-  )
-  // True while the running-list poll is alive. Independent running rows keep
-  // the full-list poll going only while that poll can still learn they ended,
-  // so a row the server never retires cannot hold a 4s transcript poll forever.
-  const runningPollLive = ref(false)
-  watch(
-    () => [
-      activeChatId.value,
-      activeBackgroundAgents.value,
-      isStreaming.value,
-      subagentViewActiveChatId.value,
-      activeRunningSubagentCount.value > 0 && runningPollLive.value,
-    ] as const,
-    ([chatId, count, streamingNow, viewChatId, runningKnown], previous) => {
-      if (subagentPollTimer !== null) {
-        clearInterval(subagentPollTimer)
-        subagentPollTimer = null
-      }
-      if (!chatId || (count <= 0 && !streamingNow && !runningKnown)) return
-      if (viewChatId !== null && viewChatId === chatId) return
-      // Discovery: running rows appeared for this chat with nothing else
-      // polling it. Paint the full list now instead of after the first tick.
-      if (runningKnown && count <= 0 && !streamingNow && !(previous && previous[0] === chatId && previous[4])) {
-        void loadSubagents(chatId)
-      }
-      subagentPollTimer = setInterval(() => {
-        void loadSubagents(chatId)
-      }, 4000)
-    },
-  )
 
   // Both polls below are owned by a watcher, which means nothing clears them
   // when the store itself goes away — the watcher stops, but an interval it
@@ -1202,108 +1253,10 @@ export const useProjectStore = defineStore('projects', () => {
     disposed = true
     for (const id of storeTimers) clearTimeout(id)
     storeTimers.clear()
-    if (subagentPollTimer !== null) {
-      clearInterval(subagentPollTimer)
-      subagentPollTimer = null
-    }
-    stopRunningSubagentPoll()
     for (const undo of teardowns.splice(0)) {
       try { undo() } catch { /* a disposed store must not throw */ }
     }
   })
-
-  // Anything working anywhere: a streaming turn or background agents. Gates
-  // the running-subagent poll so an idle app makes no requests at all.
-  const anyChatWorking = computed(() =>
-    Object.values(streaming.value).some(Boolean)
-    || Object.values(projectStreaming.value).some(Boolean)
-    || Object.values(backgroundAgents.value).some(n => n > 0),
-  )
-
-  // The UI-facing "is anything happening?" — deliberately NOT `anyChatWorking`,
-  // which is the poll gate above. A native background shell is the assistant
-  // working and must light the nav item, but it is not a subagent.
-  const anyChatBusy = computed(() =>
-    anyChatWorking.value
-    || Object.values(runningSubagents.value).some(rows => rows.some(isShellRow)),
-  )
-
-  // The server keeps a row "running" until the agent's transcript goes idle,
-  // which lags the parent turn by up to FINISHED_AGENT_IDLE_SECONDS (60s). So
-  // one refresh on the falling edge was not enough: whatever it still listed
-  // stayed in the sidebar with a live spinner until the next turn. Drain
-  // instead — keep polling until the rows are gone — but only for a bounded
-  // window, because a row the server can never retire (an interrupted agent
-  // whose transcript has no final record) would otherwise poll forever. The
-  // bound counts interval ticks rather than reading the wall clock: under
-  // vitest's fake timers the two can disagree, and a deadline taken from the
-  // real clock silently never expires (CI run 33378792898).
-  const RUNNING_SUBAGENT_DRAIN_MS = 90_000
-  const RUNNING_SUBAGENT_POLL_MS = 4000
-  const RUNNING_SUBAGENT_DRAIN_TICKS = Math.ceil(RUNNING_SUBAGENT_DRAIN_MS / RUNNING_SUBAGENT_POLL_MS)
-
-  let runningSubagentTimer: ReturnType<typeof setInterval> | null = null
-  let runningSubagentRefreshGeneration = 0
-  function stopRunningSubagentPoll(): void {
-    if (runningSubagentTimer !== null) {
-      clearInterval(runningSubagentTimer)
-      runningSubagentTimer = null
-    }
-    runningPollLive.value = false
-  }
-  // Poll until the rows clear or the drain budget is spent (shell rows never
-  // spend it). Used for the
-  // falling edge of work and for rows discovered while nothing is working.
-  function startRunningSubagentDrain(): void {
-    let drainTicksLeft = RUNNING_SUBAGENT_DRAIN_TICKS
-    runningPollLive.value = true
-    runningSubagentTimer = setInterval(() => {
-      if (Object.keys(runningSubagents.value).length === 0) {
-        stopRunningSubagentPoll()
-        return
-      }
-      // A listed shell or Monitor is retired by the server from provider
-      // state (24 h cap), so it keeps the poll alive without spending the
-      // budget; agent rows stay bounded.
-      const holdsShell = Object.values(runningSubagents.value).some(rows => rows.some(isShellRow))
-      if (!holdsShell) {
-        if (drainTicksLeft <= 0) {
-          stopRunningSubagentPoll()
-          return
-        }
-        drainTicksLeft -= 1
-      }
-      void refreshRunningSubagents()
-    }, RUNNING_SUBAGENT_POLL_MS)
-  }
-  watch(anyChatWorking, (working) => {
-    stopRunningSubagentPoll()
-    // Refresh on both edges: rising paints the rows without waiting a tick,
-    // falling starts the drain that clears the last of them.
-    void refreshRunningSubagents()
-    if (working) {
-      runningPollLive.value = true
-      runningSubagentTimer = setInterval(() => {
-        void refreshRunningSubagents()
-      }, RUNNING_SUBAGENT_POLL_MS)
-      return
-    }
-    startRunningSubagentDrain()
-  })
-  // Rows fetched while nothing is working (page load, reconnect, a child the
-  // engine count never announced) would otherwise be listed once and never
-  // refreshed, so a finished child kept its spinner. Discovery restarts the
-  // bounded drain; a failed request is not completion, only a successful
-  // list without the row is, and `refreshRunningSubagents` keeps the rows
-  // across a failure.
-  watch(
-    () => Object.values(runningSubagents.value).some(rows => rows.length > 0),
-    (any) => {
-      if (any && !anyChatWorking.value && runningSubagentTimer === null) {
-        startRunningSubagentDrain()
-      }
-    },
-  )
 
   function projectChats(projectId: string): ChatInfo[] {
     // Hide remote chats (session lives on another device, not openable here).
@@ -1358,100 +1311,45 @@ export const useProjectStore = defineStore('projects', () => {
     return Boolean(projectStreaming.value[chatId] || streaming.value[chatId])
   }
 
-  // Background subagents outlive the turn that spawned them; this powers the
-  // sidebar/header indicators during the quiet gap where no turn is
-  // streaming but agents are still working.
-  function chatHasBackgroundAgents(chatId: string): boolean {
-    return (backgroundAgents.value[chatId] || 0) > 0
+  // Background shells each chat's live agent session runs now, from the engine only: the
+  // `/ws/events` snapshot (sparse and complete, so a chat it omits runs none) and `chat_shells`.
+  // This is the one per-chat source: the composer's shell chip and every chat row read it.
+  const runningShells = ref<Record<string, number>>({})
+  const runningAgents = ref<Record<string, number>>({})
+
+  function chatRunningAgents(chatId: string): number {
+    return runningAgents.value[chatId] ?? 0
   }
 
-  // Per-task stop state, keyed chat id then bare task id. It lives here, not in
-  // the rows: the composer popover unmounts on close and the Chat details rail
-  // is a second view of the same rows, and both must show a stop still pending.
-  const stoppingTasks = ref<Record<string, Record<string, true>>>({})
-  const stopTaskErrors = ref<Record<string, Record<string, string>>>({})
-  const stopTaskTimers = new Map<string, ReturnType<typeof setTimeout>>()
-  // A task the provider never reports ended must not leave Stop locked for good.
-  const STOP_LOCK_MS = 15_000
-
-  function dropTaskEntry(map: Record<string, Record<string, unknown>>, chatId: string, taskId: string) {
-    const rows = map[chatId]
-    if (!rows || !(taskId in rows)) return
-    delete rows[taskId]
-    if (!Object.keys(rows).length) delete map[chatId]
+  function applyRunningAgents(chatId: string, count: number) {
+    if (Number.isFinite(count) && count > 0) runningAgents.value[chatId] = Math.floor(count)
+    else delete runningAgents.value[chatId]
   }
 
-  function releaseStoppingTask(chatId: string, taskId: string) {
-    const key = `${chatId}\u0000${taskId}`
-    cancelTimer(stopTaskTimers.get(key))
-    stopTaskTimers.delete(key)
-    dropTaskEntry(stoppingTasks.value, chatId, taskId)
+  function chatRunningShells(chatId: string): number {
+    return runningShells.value[chatId] ?? 0
   }
 
-  // Stops one native shell or Monitor from the Processes list. It stays
-  // "stopping" until the row leaves the running list: the engine answers
-  // before the provider has reported the task ended. A failure is recorded
-  // for the row, not thrown.
-  async function stopBackgroundTask(chatId: string, taskId: string): Promise<void> {
-    if (stoppingTasks.value[chatId]?.[taskId]) return
-    dropTaskEntry(stopTaskErrors.value, chatId, taskId)
-    stoppingTasks.value[chatId] = { ...stoppingTasks.value[chatId], [taskId]: true }
-    stopTaskTimers.set(
-      `${chatId}\u0000${taskId}`,
-      scheduleTimer(() => releaseStoppingTask(chatId, taskId), STOP_LOCK_MS),
-    )
-    try {
-      await api.post(
-        `/api/chats/${encodeURIComponent(chatId)}/background-tasks/${encodeURIComponent(taskId)}/stop`,
-        {},
-      )
-    } catch {
-      releaseStoppingTask(chatId, taskId)
-      stopTaskErrors.value[chatId] = {
-        ...stopTaskErrors.value[chatId],
-        [taskId]: 'Could not stop this process. Try again.',
-      }
-    }
+  function applyRunningShells(chatId: string, count: number) {
+    if (Number.isFinite(count) && count > 0) runningShells.value[chatId] = Math.floor(count)
+    else delete runningShells.value[chatId]
   }
 
-  // A row that left the poll has ended: its stopping state and error go too.
-  watch(runningSubagents, (all) => {
-    for (const map of [stoppingTasks.value, stopTaskErrors.value]) {
-      for (const chatId of Object.keys(map)) {
-        const live = new Set((all[chatId] || []).filter(isShellRow).map(r => shellTaskId(r.agent_id)))
-        for (const taskId of Object.keys(map[chatId])) {
-          if (live.has(taskId)) continue
-          if (map === stoppingTasks.value) releaseStoppingTask(chatId, taskId)
-          else dropTaskEntry(map, chatId, taskId)
-        }
-      }
-    }
-  }, { deep: false })
-
-  // Subagents this chat has working right now, from /api/subagents/running.
-  // Sidebar rows and the per-row "working" signal read this; it is deliberately
-  // separate from `subagents` (full transcripts, active chat only) because the
-  // sidebar covers every chat and must stay cheap to keep fresh.
-  function runningSubagentsFor(chatId: string): RunningSubagent[] {
-    return runningSubagents.value[chatId] || []
-  }
-
-  function chatHasRunningSubagents(chatId: string): boolean {
-    return runningSubagentsFor(chatId).length > 0
+  /**
+   * Is this chat alive: a turn streaming, or tracked background work after it?
+   * Home's Working tier uses this; attention (`chatFailed`, needs-you) still reads chatIsWorking.
+   */
+  function chatIsRunning(chatId: string): boolean {
+    return chatIsWorking(chatId) || chatRunningShells(chatId) > 0 || chatRunningAgents(chatId) > 0
   }
 
   /**
    * Is this chat doing anything right now?
    *
-   * One definition for every "working" surface. Each consumer used to OR the
-   * sources by hand, so adding one meant finding them all, and the surfaces
-   * disagreed for a chat whose only activity was a running subagent. Add new
-   * activity sources here, not at the call sites.
+   * One definition for every "working" surface: a turn is streaming.
    */
   function chatIsWorking(chatId: string): boolean {
     return isChatStreaming(chatId)
-      || chatHasBackgroundAgents(chatId)
-      || chatHasRunningSubagents(chatId)
   }
 
   // ── Memory pass record ───────────────────────────────────────────────
@@ -1536,7 +1434,7 @@ export const useProjectStore = defineStore('projects', () => {
   function pushErrorToast(
     title: string,
     errorText: string,
-    opts?: { fixRoute?: string; fixLabel?: string; gwsProfile?: string },
+    opts?: { fixRoute?: string; fixLabel?: string },
   ): InAppToast {
     return pushToast({
       chat_id: '',
@@ -1856,6 +1754,10 @@ export const useProjectStore = defineStore('projects', () => {
     // malformed-helper fallback stays reachable but is never unread mail.
     if (chatIsMemoryPass(chatId)) return 0
     const chat = chats.value.find(c => c.chat_id === chatId)
+    // The Workspace care run's chat is not a Home chat (it has the care page and
+    // the care signal), so its finished reply is not unread mail on any badge.
+    // A run that needs the person still counts, through chatNeedsYou.
+    if (chat && isCareChat(chat)) return 0
     // Invariant: the chat the user is actively looking at is, by definition,
     // read. Suppress the badge regardless of the server's last_read_at. This
     // also closes a race in `chat_result_ready` where api.get('/api/chats')
@@ -1913,7 +1815,6 @@ export const useProjectStore = defineStore('projects', () => {
     if (chatIsMemoryPass(chatId)) return false
     if (chatNeedsInput(chatId)) return true
     if (chatFailed(chatId)) return true
-    // A needs-you card (an MCP sign-in, ...) is waiting on the user.
     if (chatActions.value[chatId]?.length) return true
     const chat = chats.value.find(c => c.chat_id === chatId)
     if (!chat) return false
@@ -2075,9 +1976,9 @@ export const useProjectStore = defineStore('projects', () => {
     const initialHistory = initialChatId
       ? loadMessages(initialChatId, { waitForSettledReply: true })
       : undefined
-    // The offer watermark is captured before the request, not when it lands:
-    // a payload that raced a newer offer change must not roll it back.
-    const initialDetailReadStart = initialChatId ? terminalOfferReadStart() : 0
+    // The chat-state watermark is captured before the request, not when it
+    // lands: a payload that raced a newer chat-state change must not roll it back.
+    const initialDetailReadStart = initialChatId ? chatReadStart() : 0
     const initialDetail = initialChatId
       ? api.get<ChatInfo>(`/api/chats/${encodeURIComponent(initialChatId)}`)
         .then(chat => {
@@ -2094,21 +1995,33 @@ export const useProjectStore = defineStore('projects', () => {
         restoreState()
         restoreUnread()
       }
-      const listReadStart = terminalOfferReadStart()
+      const listReadStart = chatReadStart()
+      const workspaceRead = readWorkspaceRegistry(true)
+      const registryReadEpoch = workspaceRegistryEpoch
       const [workspaceResponse, p, c] = await Promise.all([
-        api.get<WorkspacesResponse>('/api/workspaces'),
+        workspaceRead,
         api.get<ProjectInfo[]>('/api/projects'),
         api.get<ChatInfo[]>('/api/chats?active_only=1'),
       ]).catch((e) => {
         chatsHealth.value = failedHealth(chatsHealth.value, e)
         throw e
       })
-      workspaces.value = workspaceResponse.workspaces || []
-      workspaceProviderOptions.value = workspaceResponse.provider_options?.length
-        ? workspaceResponse.provider_options
-        : [{ value: 'claude', label: 'Claude' }]
       projects.value = p
       bumpProjectOrderEpoch()
+      if (registryReadEpoch === workspaceRegistryEpoch && workspaceRegistryStatus.value !== 'loading') {
+        const names = workspaceOptions.value.map(w => w.name)
+        if (!names.includes(activeWorkspace.value)) {
+          if (workspaceRegistryStatus.value === 'error') {
+            activeWorkspace.value = workspaceResponse.active || names[0] || 'personal'
+          } else {
+            const epoch = invalidateWorkspaceRegistry()
+            if (epoch === workspaceRegistryEpoch) {
+              activeWorkspace.value = workspaceResponse.active || names[0] || 'personal'
+              if (epoch === workspaceRegistryEpoch) workspaceRegistryStatus.value = 'ready'
+            }
+          }
+        }
+      }
       // Keep an archived deep link's prefetched history through reconciliation.
       if (initialDetail) await initialDetail
       reconcileActiveChats(c, listReadStart)
@@ -2120,11 +2033,6 @@ export const useProjectStore = defineStore('projects', () => {
       // restores or dismisses it, so a reload before either happens just
       // re-offers it rather than losing it.
       if (!bootstrapped.value) void offerOrphanDrafts(new Set(chats.value.map(ch => ch.chat_id)))
-      void refreshRunningSubagents()
-      const knownWorkspaceNames = workspaceOptions.value.map(w => w.name)
-      if (!knownWorkspaceNames.includes(activeWorkspace.value)) {
-        activeWorkspace.value = workspaceResponse.active || knownWorkspaceNames[0] || 'personal'
-      }
       reloadTaskSignals()
       if (initialDetail) {
         const detail = await initialDetail
@@ -2208,8 +2116,6 @@ export const useProjectStore = defineStore('projects', () => {
           id: entry.id || makeQueuedId(),
           text: (entry.text || '').trim(),
           images: entry.images?.length ? [...entry.images] : undefined,
-          delivery: 'queue',
-          steering: false,
           waiting: true,
         }))
         if (isChatStreaming(chat.chat_id)) {
@@ -2252,33 +2158,21 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
-  // ── Transient terminal offers ────────────────────────────────────────
-  //
-  // A command the assistant suggested in a chat. The engine owns it; this
-  // map is the browser's transient copy: it lives in memory only (never
-  // persisted). Chat list/detail payloads hydrate it under read-start
-  // watermarks, and the `/ws/events` snapshot replaces the full map. The
-  // command is untrusted text the user reviews and runs; nothing here
-  // executes it.
-  const terminalOffers = ref<Record<string, TerminalOffer>>({})
-
   // Needs-you actions: engine-owned, memory only, the same read-start watermark
-  // rules as the offers, on the same clock.
+  // rules as the chat reads, on the same clock.
   const chatActions = ref<Record<string, ChatAction[]>>({})
   let chatActionsSnapshotClock = 0
   const chatActionsChatClock: Record<string, number> = {}
 
-  // A monotonic counter that orders the offer state against the HTTP reads
-  // that can overwrite it. Every read start and every accepted change takes
-  // the next value, so "did this read start before that change?" is a
-  // comparison of two integers. A wall clock would not do: two events in
-  // the same millisecond would compare equal, and the read that raced them
-  // would be taken as fresh.
-  let terminalOfferClock = 0
-  // The clock value of the last global snapshot, and of the last change for
-  // each chat. A read may only write when neither of them is newer than it.
-  let terminalOfferSnapshotClock = 0
-  const terminalOfferChatClock: Record<string, number> = {}
+  // ── Chat read clock ──────────────────────────────────────────────────
+  //
+  // A monotonic counter that orders transient chat state (a live question
+  // mirror, actions) against the HTTP reads that can overwrite it. Every read
+  // start and every accepted change takes the next value, so "did this read
+  // start before that change?" is a comparison of two integers. A wall clock
+  // would not do: two events in the same millisecond would compare equal, and
+  // the read that raced them would be taken as fresh.
+  let chatReadClock = 0
   // The clock value at which the live stream last mirrored an AskUserQuestion
   // onto a chat's `pending_question`. A chat-list read that started before it
   // carries the pre-question snapshot and must not erase the mirror.
@@ -2290,108 +2184,39 @@ export const useProjectStore = defineStore('projects', () => {
     return local ? { ...next, pending_question: local } : next
   }
 
-  function nextTerminalOfferClock(): number {
-    terminalOfferClock += 1
-    return terminalOfferClock
+  function nextChatReadClock(): number {
+    chatReadClock += 1
+    return chatReadClock
   }
 
   /**
-   * The clock value a read has to reach to be allowed to write. A read that
-   * started before the newest change for that chat is stale: its payload
-   * predates the change and must not roll it back.
-   */
-  function terminalOfferWatermark(chatId: string): number {
-    return Math.max(terminalOfferSnapshotClock, terminalOfferChatClock[chatId] ?? 0)
-  }
-
-  /**
-   * Capture the point in the offer timeline a read starts at. Call this
+   * Capture the point in the chat-state timeline a read starts at. Call this
    * BEFORE the request: an answer is only as fresh as the question that
    * asked for it, so a watermark taken when the response lands would take
    * every stale reply for a fresh one.
    */
-  function terminalOfferReadStart(): number {
-    return nextTerminalOfferClock()
+  function chatReadStart(): number {
+    return nextChatReadClock()
   }
 
   /**
-   * A well-formed offer is a non-empty id and a non-empty command. The
-   * command is never rewritten here — the engine owns its text, and this
-   * client only ever displays it.
+   * Hydrate one chat's needs-you actions from any chat read, under the
+   * read-start watermark. An archived row never hydrates: its actions died
+   * with the chat, and a preserved archived row must not bring them back.
    */
-  function isTerminalOffer(value: unknown): value is TerminalOffer {
-    if (!value || typeof value !== 'object') return false
-    const candidate = value as { id?: unknown; command?: unknown }
-    return typeof candidate.id === 'string' && candidate.id.length > 0
-      && typeof candidate.command === 'string' && candidate.command.trim().length > 0
-  }
-
-  /**
-   * Apply the offer a payload carried. A payload that raced a newer event or
-   * a newer snapshot is stale and changes nothing; a fresh one writes the
-   * offer, or clears it when the payload names none.
-   */
-  function applyTerminalOfferRead(
-    chatId: string,
-    offer: TerminalOffer | null,
-    readStartedAt: number,
-  ): boolean {
-    if (readStartedAt < terminalOfferWatermark(chatId)) return false
-    if (offer) terminalOffers.value[chatId] = { id: offer.id, command: offer.command }
-    else delete terminalOffers.value[chatId]
-    return true
-  }
-
-  /**
-   * Hydrate one chat's offer from a payload row. An archived row never
-   * hydrates: the command died with the chat, and a preserved archived row
-   * must not bring it back.
-   */
-  function applyTerminalOfferFromChatInfo(chat: ChatInfo, readStartedAt: number): void {
+  function applyChatActionsFromChatInfo(chat: ChatInfo, readStartedAt: number): void {
     if (chat.archived) return
-    applyTerminalOfferRead(chat.chat_id, chat.terminal_offer ?? null, readStartedAt)
-    // Needs-you actions ride on the same reads and the same clock.
     applyChatActionsRead(chat.chat_id, normalizeChatActions(chat.actions), readStartedAt)
   }
 
   /**
-   * The complete offer map from the `/ws/events` snapshot. It replaces the
-   * map: the snapshot names every chat that holds an offer, so a chat it
-   * does not name holds none. A chat this client has not listed yet keeps
-   * its row — the snapshot can arrive before the chat list.
+   * The needs-you actions of the chats a set of projects took with them. A
+   * chat that is gone holds no action, and its id is stamped so a read still
+   * in flight cannot bring them back.
    */
-  function applyTerminalOfferSnapshot(offers: Record<string, TerminalOffer>): void {
-    const next: Record<string, TerminalOffer> = {}
-    for (const [chatId, offer] of Object.entries(offers)) {
-      // The engine only ever sends `{id, command}`; an entry that is not
-      // one is left out rather than carried into the map as half an offer.
-      if (!isTerminalOffer(offer)) continue
-      next[chatId] = { id: offer.id, command: offer.command }
-    }
-    terminalOffers.value = next
-    terminalOfferSnapshotClock = nextTerminalOfferClock()
-  }
-
-  /**
-   * Apply a change the engine announced: an offer, or its removal. The chat
-   * is stamped, so a read that was already in flight cannot roll the change
-   * back.
-   */
-  function setTerminalOffer(chatId: string, offer: TerminalOffer | null): void {
-    terminalOfferChatClock[chatId] = nextTerminalOfferClock()
-    if (offer) terminalOffers.value[chatId] = { id: offer.id, command: offer.command }
-    else delete terminalOffers.value[chatId]
-  }
-
-  /**
-   * The offers of the chats a set of projects took with them. A chat that is
-   * gone holds no command, and its id is stamped so a read still in flight
-   * cannot bring the command back.
-   */
-  function clearTerminalOffersForProjects(projectIds: Set<string>): void {
+  function clearChatActionsForProjects(projectIds: Set<string>): void {
     for (const chat of chats.value) {
       if (projectIds.has(chat.project_id)) {
-        setTerminalOffer(chat.chat_id, null)
         setChatActions(chat.chat_id, [])
       }
     }
@@ -2421,11 +2246,11 @@ export const useProjectStore = defineStore('projects', () => {
       }
     }
     chatActions.value = next
-    chatActionsSnapshotClock = nextTerminalOfferClock()
+    chatActionsSnapshotClock = nextChatReadClock()
   }
 
   function setChatActions(chatId: string, actions: ChatAction[]): void {
-    chatActionsChatClock[chatId] = nextTerminalOfferClock()
+    chatActionsChatClock[chatId] = nextChatReadClock()
     writeChatActions(chatId, actions)
   }
 
@@ -2455,20 +2280,36 @@ export const useProjectStore = defineStore('projects', () => {
     if (err?.status !== 409) return false
     if (Array.isArray(payload?.actions)) {
       if (applyChatActionsRead(chatId, normalizeChatActions(payload.actions), readStartedAt)) {
-        chatActionsChatClock[chatId] = nextTerminalOfferClock()
+        chatActionsChatClock[chatId] = nextChatReadClock()
       }
     }
     return true
   }
 
-  function chatActionPath(chatId: string, actionId: string, verb: 'start' | 'dismiss' | 'continue'): string {
+  function chatActionPath(chatId: string, actionId: string, verb: 'start' | 'dismiss' | 'continue' | 'turn-off' | 'answer'): string {
     return `/api/chats/${encodeURIComponent(chatId)}/actions/${encodeURIComponent(actionId)}/${verb}`
+  }
+
+  async function answerChatAction(chatId: string, actionId: string, revision: string, answers: Record<string, string | string[]>): Promise<void> {
+    const readStartedAt = chatReadStart()
+    try {
+      const res = await api.post<{ status: string; action_id: string; revision: string }>(
+        chatActionPath(chatId, actionId, 'answer'), { revision, answers },
+      )
+      if (res.status !== 'submitted' || res.action_id !== actionId || res.revision !== revision) throw new Error('Invalid receipt')
+      if (readStartedAt >= chatActionsWatermark(chatId)) {
+        setChatActions(chatId, (chatActions.value[chatId] ?? []).filter(a => a.id !== actionId || a.revision !== revision))
+      }
+    } catch (e) {
+      adoptChatActionConflict(chatId, e, readStartedAt)
+      throw e
+    }
   }
 
   async function startChatAction(
     chatId: string, actionId: string, body: Record<string, unknown> = {},
   ): Promise<ChatAction | null> {
-    const readStartedAt = terminalOfferReadStart()
+    const readStartedAt = chatReadStart()
     try {
       const res = await api.post<{ action?: unknown }>(chatActionPath(chatId, actionId, 'start'), body)
       const started = res?.action
@@ -2488,11 +2329,11 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   async function dismissChatAction(chatId: string, actionId: string): Promise<'dismissed' | 'conflict'> {
-    const readStartedAt = terminalOfferReadStart()
+    const readStartedAt = chatReadStart()
     try {
       const res = await api.post<{ actions?: unknown }>(chatActionPath(chatId, actionId, 'dismiss'), {})
       if (applyChatActionsRead(chatId, normalizeChatActions(res?.actions), readStartedAt)) {
-        chatActionsChatClock[chatId] = nextTerminalOfferClock()
+        chatActionsChatClock[chatId] = nextChatReadClock()
       }
       return 'dismissed'
     } catch (e) {
@@ -2502,11 +2343,11 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   async function continueChatAction(chatId: string, actionId: string): Promise<'continued' | 'conflict'> {
-    const readStartedAt = terminalOfferReadStart()
+    const readStartedAt = chatReadStart()
     try {
       const res = await api.post<{ actions?: unknown }>(chatActionPath(chatId, actionId, 'continue'), {})
       if (applyChatActionsRead(chatId, normalizeChatActions(res?.actions), readStartedAt)) {
-        chatActionsChatClock[chatId] = nextTerminalOfferClock()
+        chatActionsChatClock[chatId] = nextChatReadClock()
       }
       return 'continued'
     } catch (e) {
@@ -2515,7 +2356,7 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
-  function reconcileChatList(nextChats: ChatInfo[], readStartedAt: number = terminalOfferClock) {
+  function reconcileChatList(nextChats: ChatInfo[], readStartedAt: number = chatReadClock) {
     const applied = applyPendingArchived(nextChats)
     chats.value = applied
     hydrateParkedQueues(applied)
@@ -2525,11 +2366,10 @@ export const useProjectStore = defineStore('projects', () => {
     for (const chat of nextChats) applyChatPinFromChatInfo(chat)
     pruneChatPins(nextChats.map(ch => ch.chat_id))
 
-    // Hydrate the transient offers from the same payload, under the same
-    // watermark: a list that raced a newer offer change must not roll it
-    // back, and a list read after it may clear an offer the engine no
-    // longer holds.
-    for (const chat of applied) applyTerminalOfferFromChatInfo(chat, readStartedAt)
+    // Hydrate the transient needs-you actions from the same payload, under the
+    // same watermark: a list that raced a newer change must not roll it back,
+    // and a list read after it may clear an action the engine no longer holds.
+    for (const chat of applied) applyChatActionsFromChatInfo(chat, readStartedAt)
 
     // Rebase any receipt-time snippet stamps now that the server's real
     // activity times are available (see lastResultSnippetNeedsRebase).
@@ -2578,7 +2418,7 @@ export const useProjectStore = defineStore('projects', () => {
    * preserved from what we already hold locally instead of being dropped by a
    * wholesale array replace. Active rows replace their peers in place.
    */
-  function reconcileActiveChats(activeChats: ChatInfo[], readStartedAt: number = terminalOfferClock) {
+  function reconcileActiveChats(activeChats: ChatInfo[], readStartedAt: number = chatReadClock) {
     chatsHealth.value = readyHealth()
     const merged: ChatInfo[] = []
     const activeById = new Map(activeChats.map(c => [c.chat_id, c]))
@@ -2622,7 +2462,6 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   function clearStreamingState(chatId: string) {
-    delete backgroundableCalls.value[chatId]
     streaming.value[chatId] = false
     streamingText.value[chatId] = ''
     streamingThinking.value[chatId] = ''
@@ -2648,7 +2487,7 @@ export const useProjectStore = defineStore('projects', () => {
       // chats, which this poll never needs — archived rows are held locally.
       // This keeps the every-15s refresh light instead of re-shipping the
       // whole registry to the client on each tick.
-      const listReadStart = terminalOfferReadStart()
+      const listReadStart = chatReadStart()
       let latestChats: ChatInfo[]
       try {
         latestChats = await api.get<ChatInfo[]>('/api/chats?active_only=1')
@@ -2677,7 +2516,6 @@ export const useProjectStore = defineStore('projects', () => {
       ) {
         clearStreamingState(chatId)
       }
-      void loadSubagents(chatId)
 
       if (typeof WebSocket !== 'undefined') {
         const ws = sockets.value[chatId]
@@ -2765,25 +2603,23 @@ export const useProjectStore = defineStore('projects', () => {
 
   // ── Workspace actions ────────────────────────────────────────────────
   async function fetchWorkspaces() {
-    const res = await api.get<WorkspacesResponse>('/api/workspaces')
-    workspaces.value = res.workspaces || []
-    workspaceProviderOptions.value = res.provider_options?.length
-      ? res.provider_options
-      : [{ value: 'claude', label: 'Claude' }]
-    const names = workspaces.value.map(w => w.name)
-    if (activeWorkspace.value && !names.includes(activeWorkspace.value)) {
-      activeWorkspace.value = res.active || names[0] || 'personal'
-    }
-    return res
+    return readWorkspaceRegistry()
   }
 
   async function createWorkspace(payload: Partial<WorkspaceInfo> & { name: string }) {
-    const res = await api.post<WorkspacesResponse>('/api/workspaces', payload)
-    workspaces.value = res.workspaces || []
-    workspaceProviderOptions.value = res.provider_options?.length
-      ? res.provider_options
-      : [{ value: 'claude', label: 'Claude' }]
-    return res
+    const epoch = beginWorkspaceMutation()
+    try {
+      const res = await api.post<WorkspacesResponse>('/api/workspaces', payload)
+      if (epoch === workspaceRegistryEpoch) {
+        workspaces.value = legacyWorkspaceList(res.workspaces)
+        if (epoch !== workspaceRegistryEpoch) return res
+        workspaceProviderOptions.value = res.provider_options?.length
+          ? res.provider_options
+          : [{ value: 'claude', label: 'Claude', short_label: 'Claude Code' }]
+        claudeTrimOptions.value = res.claude_trim_options ?? claudeTrimOptions.value
+      }
+      return res
+    } finally { endWorkspaceMutation() }
   }
 
   // Persist a new workspace order. The list moves at once and snaps back when
@@ -2795,34 +2631,44 @@ export const useProjectStore = defineStore('projects', () => {
     const reordered = names
       .map(name => previous.find(w => w.name === name))
       .filter((w): w is WorkspaceInfo => w !== undefined)
-    if (reordered.length !== previous.length) return null
-    workspaces.value = reordered
+    if (reordered.length !== previous.length || new Set(names).size !== previous.length) return null
+    const epoch = beginWorkspaceMutation()
+    if (epoch === workspaceRegistryEpoch) workspaces.value = reordered
     try {
       const res = await api.post<WorkspacesResponse>('/api/workspaces/reorder', { order: names })
-      workspaces.value = res.workspaces || []
+      if (epoch === workspaceRegistryEpoch) workspaces.value = legacyWorkspaceList(res.workspaces)
       return res
     } catch (err) {
-      workspaces.value = previous
+      if (epoch === workspaceRegistryEpoch) workspaces.value = previous
       throw err
-    }
+    } finally { endWorkspaceMutation() }
   }
 
-  async function updateWorkspace(name: WorkspaceName, payload: Partial<WorkspaceInfo>) {
-    const res = await api.patch<WorkspacesResponse & { renamed?: { from: string; to: string } }>(
-      `/api/workspaces/${encodeURIComponent(name)}`,
-      payload,
-    )
-    workspaces.value = res.workspaces || []
-    workspaceProviderOptions.value = res.provider_options?.length
-      ? res.provider_options
-      : [{ value: 'claude', label: 'Claude' }]
-    if (res.renamed && activeWorkspace.value === res.renamed.from) {
-      followRenamedWorkspace(res.renamed.from, res.renamed.to)
-    }
-    if (activeWorkspace.value && !workspaces.value.some(w => w.name === activeWorkspace.value)) {
-      activeWorkspace.value = res.active || workspaces.value[0]?.name || 'personal'
-    }
-    return res
+  async function updateWorkspace(name: WorkspaceName, payload: WorkspacePatch) {
+    const selectionEpoch = workspaceSelectionEpoch
+    const epoch = beginWorkspaceMutation()
+    try {
+      const res = await api.patch<WorkspacesResponse & { renamed?: { from: string; to: string } }>(
+        `/api/workspaces/${encodeURIComponent(name)}`,
+        payload,
+      )
+      if (res.renamed && res.renamed.from === name && activeWorkspace.value === name && selectionEpoch === workspaceSelectionEpoch) {
+        followRenamedWorkspace(res.renamed.from, res.renamed.to)
+      }
+      if (epoch === workspaceRegistryEpoch) {
+        workspaces.value = legacyWorkspaceList(res.workspaces)
+        if (epoch !== workspaceRegistryEpoch) return res
+        workspaceProviderOptions.value = res.provider_options?.length
+          ? res.provider_options
+          : [{ value: 'claude', label: 'Claude', short_label: 'Claude Code' }]
+        claudeTrimOptions.value = res.claude_trim_options ?? claudeTrimOptions.value
+        if (epoch !== workspaceRegistryEpoch) return res
+        if (epoch === workspaceRegistryEpoch && activeWorkspace.value && !workspaces.value.some(w => w.name === activeWorkspace.value)) {
+          activeWorkspace.value = res.active || workspaces.value[0]?.name || 'personal'
+        }
+      }
+      return res
+    } finally { endWorkspaceMutation() }
   }
 
   // A rename keeps the workspace selected under its new name. Persisted so a
@@ -2838,42 +2684,55 @@ export const useProjectStore = defineStore('projects', () => {
   // projects leave through `project_deleted` events; they and their chats are
   // also dropped here so a missed frame cannot leave them in the sidebar.
   async function archiveWorkspace(name: WorkspaceName) {
-    // Captured before the request: the `project_deleted` frames can land
-    // while it is in flight and remove the projects and chats this needs.
-    const projectIds = new Set(
-      projects.value.filter(p => p.workspace === name).map(p => p.project_id),
-    )
-    const selectedChatId = activeChatId.value
-    const selected = activeChat.value
-    const selectedInWorkspace = !!selected && projectIds.has(selected.project_id)
-    const res = await api.post<WorkspacesResponse & { archived?: { path: string } }>(
-      `/api/workspaces/${encodeURIComponent(name)}/archive`,
-    )
-    workspaces.value = res.workspaces || []
-    workspaceProviderOptions.value = res.provider_options?.length
-      ? res.provider_options
-      : [{ value: 'claude', label: 'Claude' }]
-    if (activeWorkspace.value === name) {
-      activeWorkspace.value = res.active || workspaces.value[0]?.name || 'personal'
-    }
-    projects.value.forEach(p => { if (p.workspace === name) projectIds.add(p.project_id) })
-    projects.value = projects.value.filter(p => !projectIds.has(p.project_id))
-    projectIds.forEach(clearDraftsForProject)
-    // The archived workspace's chats go with it, and so do their commands.
-    clearTerminalOffersForProjects(projectIds)
-    chats.value = chats.value.filter(c => !projectIds.has(c.project_id))
-    if (selectedInWorkspace && selectedChatId) {
-      disconnectWs(selectedChatId)
-      if (activeChatId.value === selectedChatId) activeChatId.value = null
-      persistState()
-      // Leave Settings where it is; only a view of the archived chat itself
-      // has to move somewhere valid.
-      const { router } = await import('../router')
-      if (router.currentRoute.value.params.chatId === selectedChatId) {
-        await transitionToFirstChat()
+    const epoch = beginWorkspaceMutation()
+    let mutationSettled = false
+    try {
+      // Captured before the request: the `project_deleted` frames can land
+      // while it is in flight and remove the projects and chats this needs.
+      const projectIds = new Set(
+        projects.value.filter(p => p.workspace === name).map(p => p.project_id),
+      )
+      const selectedChatId = activeChatId.value
+      const selected = activeChat.value
+      const selectedInWorkspace = !!selected && projectIds.has(selected.project_id)
+      const res = await api.post<WorkspacesResponse & { archived?: { path: string } }>(
+        `/api/workspaces/${encodeURIComponent(name)}/archive`,
+      )
+      if (epoch === workspaceRegistryEpoch) {
+        workspaces.value = legacyWorkspaceList(res.workspaces)
+        if (epoch === workspaceRegistryEpoch) {
+          workspaceProviderOptions.value = res.provider_options?.length
+            ? res.provider_options
+            : [{ value: 'claude', label: 'Claude', short_label: 'Claude Code' }]
+          claudeTrimOptions.value = res.claude_trim_options ?? claudeTrimOptions.value
+          if (epoch === workspaceRegistryEpoch && activeWorkspace.value === name) {
+            activeWorkspace.value = res.active || workspaces.value[0]?.name || 'personal'
+          }
+        }
       }
+      projects.value.forEach(p => { if (p.workspace === name) projectIds.add(p.project_id) })
+      projects.value = projects.value.filter(p => !projectIds.has(p.project_id))
+      projectIds.forEach(clearDraftsForProject)
+      // The archived workspace's chats go with it, and so do their commands.
+      clearChatActionsForProjects(projectIds)
+      chats.value = chats.value.filter(c => !projectIds.has(c.project_id))
+      if (selectedInWorkspace && selectedChatId) {
+        disconnectWs(selectedChatId)
+        if (activeChatId.value === selectedChatId) activeChatId.value = null
+        persistState()
+        // Leave Settings where it is; only a view of the archived chat itself
+        // has to move somewhere valid.
+        mutationSettled = true
+        endWorkspaceMutation()
+        const { router } = await import('../router')
+        if (router.currentRoute.value.params.chatId === selectedChatId) {
+          await transitionToFirstChat()
+        }
+      }
+      return res
+    } finally {
+      if (!mutationSettled) endWorkspaceMutation()
     }
-    return res
   }
 
   async function fetchArchivedWorkspaces(): Promise<ArchivedWorkspace[]> {
@@ -2882,14 +2741,21 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   async function restoreArchivedWorkspace(id: string) {
-    const res = await api.post<WorkspacesResponse & {
-      restored?: { schedules_paused?: number; schedules_dropped?: number }
-    }>('/api/workspaces/archived/restore', { id })
-    workspaces.value = res.workspaces || []
-    workspaceProviderOptions.value = res.provider_options?.length
-      ? res.provider_options
-      : [{ value: 'claude', label: 'Claude' }]
-    return res
+    const epoch = beginWorkspaceMutation()
+    try {
+      const res = await api.post<WorkspacesResponse & {
+        restored?: { schedules_paused?: number; schedules_dropped?: number }
+      }>('/api/workspaces/archived/restore', { id })
+      if (epoch === workspaceRegistryEpoch) {
+        workspaces.value = legacyWorkspaceList(res.workspaces)
+        if (epoch !== workspaceRegistryEpoch) return res
+        workspaceProviderOptions.value = res.provider_options?.length
+          ? res.provider_options
+          : [{ value: 'claude', label: 'Claude', short_label: 'Claude Code' }]
+        claudeTrimOptions.value = res.claude_trim_options ?? claudeTrimOptions.value
+      }
+      return res
+    } finally { endWorkspaceMutation() }
   }
 
   // ── Project actions ─────────────────────────────────────────────────
@@ -2992,8 +2858,8 @@ export const useProjectStore = defineStore('projects', () => {
     projects.value = projects.value.filter(p => p.project_id !== projectId)
     bumpProjectOrderEpoch()
     clearDraftsForProject(projectId)
-    // The project's chats go with it, and so do the commands they offered.
-    clearTerminalOffersForProjects(new Set([projectId]))
+    // The project's chats go with it, and so do their needs-you actions.
+    clearChatActionsForProjects(new Set([projectId]))
     chats.value = chats.value.filter(c => c.project_id !== projectId)
     if (activeChatProject === projectId) {
       if (activeChatId.value) disconnectWs(activeChatId.value)
@@ -3015,7 +2881,7 @@ export const useProjectStore = defineStore('projects', () => {
     bumpProjectOrderEpoch()
     clearDraftsForProject(projectId)
     // The completed project's chats go with it, and so do their commands.
-    clearTerminalOffersForProjects(new Set([projectId]))
+    clearChatActionsForProjects(new Set([projectId]))
     chats.value = chats.value.filter(c => c.project_id !== projectId)
     if (activeChatProject === projectId) {
       if (activeChatId.value) disconnectWs(activeChatId.value)
@@ -3054,40 +2920,101 @@ export const useProjectStore = defineStore('projects', () => {
     title = DEFAULT_CHAT_TITLE,
     seedDraft?: string,
     runtime?: NewChatRuntime,
+    options?: { requireNew?: boolean; shouldOpen?: () => boolean; memoryCaptureId?: string; deferOpen?: boolean; manualApproval?: boolean },
   ) {
     // Join an already-in-flight creation for this project instead of firing
     // a second POST: see the comment on pendingChatCreations above.
     const pending = pendingChatCreations[projectId]
-    if (pending) return pending
+    if (pending) {
+      if (options?.requireNew || options?.shouldOpen) throw new Error('A chat is already opening in this project. Try again.')
+      if (options?.deferOpen || isolatedChatCreations.has(projectId)) {
+        await pending.catch(() => undefined)
+        return createChat(projectId, title, seedDraft, runtime, options)
+      }
+      return pending
+    }
 
+    if (options?.requireNew || options?.shouldOpen || options?.deferOpen) isolatedChatCreations.add(projectId)
     const promise = (async () => {
       creatingChatProjectIds.value[projectId] = true
       try {
         // A runtime override (home's model picker) rides the create call; the
         // server otherwise starts the chat on the workspace default.
-        const readStart = terminalOfferReadStart()
-        const c = await api.post<ChatInfo>(
+        const readStart = chatReadStart()
+        const attendedDraftKey = options?.memoryCaptureId
+          ? JSON.stringify([projectId, options.memoryCaptureId]) : projectId
+        const partial = options?.requireNew ? unsavedAttendedChats.get(attendedDraftKey) : undefined
+        if (partial) {
+          // Check both server and current local state. Never seed a mounted
+          // composer: it has already read its draft and may contain unsaved text.
+          const id = partial.chat_id
+          const matches = (chat: ChatInfo | undefined) => !!chat && !!partial.created_at && partial.title === title
+            && chat.chat_id === id && chat.project_id === projectId
+            && (!options?.manualApproval || chat.mode === 'normal')
+            && chat.created_at === partial.created_at && chat.title === partial.title
+            && chat.archived === false && chat.session_id === '' && partial.session_id === ''
+            && (chat.user_turn_count ?? 0) === 0
+            && (chat.last_activity_at ?? '') === (partial.last_activity_at ?? '')
+          const unchangedLocally = () => matches(chats.value.find(chat => chat.chat_id === id))
+            && activeChatId.value !== id && besideChatId.value !== id && !mountedChats.has(id)
+            && !readChatDraft(id) && !(messages.value[id]?.length)
+            && !annotations.hasStagedAttachments(id)
+            && !streaming.value[id] && !projectStreaming.value[id]
+          const changed = () => new Error('The unfinished chat has changed; its draft was not replaced.')
+          // Yield so finally cannot run before the in-flight entry is installed.
+          await Promise.resolve()
+          if (!unchangedLocally()) throw changed()
+          const encoded = encodeURIComponent(id)
+          const remote = await api.get<ChatInfo>(`/api/chats/${encoded}`)
+          const history = await api.get<unknown>(`/api/chats/${encoded}/messages?limit=1`)
+          const empty = Array.isArray(history) ? history.length === 0
+            : !!history && typeof history === 'object'
+              && Array.isArray((history as { items?: unknown }).items)
+              && (history as { items: unknown[] }).items.length === 0
+              && (history as { total?: unknown }).total === 0
+          if (!matches(remote) || !empty || !unchangedLocally()) throw changed()
+        }
+        const c = partial ?? await api.post<ChatInfo & { draft_prompt?: string }>(
           `/api/projects/${projectId}/chats`,
-          runtime ? { title, model: runtime.model, provider: runtime.provider } : { title },
+          !runtime && options?.memoryCaptureId ? { title, memory_capture_id: options.memoryCaptureId } : {
+            title,
+            ...(runtime ? { model: runtime.model, provider: runtime.provider } : {}),
+            ...(options?.manualApproval ? { mode: 'normal' } : {}),
+          },
         )
+        const initialDraft = options?.memoryCaptureId ? c.draft_prompt : seedDraft
+        if (options?.memoryCaptureId && !initialDraft) throw new Error('The engine did not return the Queue draft.')
         // The server also broadcasts chat_created for this same chat. The
         // broadcast can arrive before the POST response, so reconcile through
         // the ID-aware helper instead of pushing a possible duplicate.
-        replaceChat(c, readStart)
-        messages.value[c.chat_id] = []
+        if (!partial) {
+          replaceChat(c, readStart)
+          messages.value[c.chat_id] = []
+        }
         // Write before switching: ChatPanel reads the draft once at mount, so
         // this must already be in storage before the new panel mounts below.
-        if (seedDraft) {
+        if (initialDraft) {
           const seedWorkspace = projects.value.find(p => p.project_id === projectId)?.workspace
             ?? activeWorkspace.value
-          writeChatDraft(c.chat_id, seedDraft, undefined, { projectId, workspace: seedWorkspace })
+          writeChatDraft(c.chat_id, initialDraft, undefined, { projectId, workspace: seedWorkspace })
+          if (options?.requireNew && readChatDraft(c.chat_id) !== initialDraft) {
+            unsavedAttendedChats.set(attendedDraftKey, { ...c })
+            throw new Error('Could not save the draft on this device. Try again.')
+          }
+          if (partial) unsavedAttendedChats.delete(attendedDraftKey)
         }
-        // We just created it, so there is no history to fetch.
-        switchChat(c.chat_id, { skipHistory: true })
+        // A retried shell may have changed elsewhere; reload its history.
+        if (options?.deferOpen) return c
+        if (options?.shouldOpen) {
+          await switchChat(c.chat_id, { skipHistory: !partial, shouldOpen: options.shouldOpen })
+        } else {
+          void switchChat(c.chat_id, { skipHistory: true })
+        }
         return c
       } finally {
         delete creatingChatProjectIds.value[projectId]
         delete pendingChatCreations[projectId]
+        isolatedChatCreations.delete(projectId)
       }
     })()
     pendingChatCreations[projectId] = promise
@@ -3095,12 +3022,12 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   async function renameChat(chatId: string, title: string) {
-    const readStart = terminalOfferReadStart()
+    const readStart = chatReadStart()
     const c = await api.patch<ChatInfo>(`/api/chats/${chatId}`, { title })
     const idx = chats.value.findIndex(x => x.chat_id === chatId)
     if (idx >= 0) chats.value[idx] = c
     applyChatPinFromChatInfo(c)
-    applyTerminalOfferFromChatInfo(c, readStart)
+    applyChatActionsFromChatInfo(c, readStart)
   }
 
   async function updateChat(
@@ -3110,39 +3037,47 @@ export const useProjectStore = defineStore('projects', () => {
       mode?: string
       provider?: RuntimeProvider
       thinking_level?: string
-      code_mode?: boolean
     },
   ) {
-    const readStart = terminalOfferReadStart()
-    const c = await api.patch<ChatInfo>(`/api/chats/${chatId}`, updates)
-    const idx = chats.value.findIndex(x => x.chat_id === chatId)
-    if (idx >= 0) chats.value[idx] = c
-    applyChatPinFromChatInfo(c)
-    applyTerminalOfferFromChatInfo(c, readStart)
-  }
-
-  /** PATCH a chat's code mode. Throws the ApiError so the chip can show the engine's message. */
-  async function setChatCodeMode(chatId: string, on: boolean): Promise<void> {
-    await updateChat(chatId, { code_mode: on })
+    const tracksMode = updates.mode !== undefined
+    if (tracksMode) pendingChatModeWrites.value[chatId] = (pendingChatModeWrites.value[chatId] || 0) + 1
+    try {
+      return await enqueueChatMutation(chatId, async () => {
+        const readStart = chatReadStart()
+        const c = await api.patch<ChatInfo>(`/api/chats/${chatId}`, updates)
+        const idx = chats.value.findIndex(x => x.chat_id === chatId)
+        if (idx >= 0) chats.value[idx] = c
+        applyChatPinFromChatInfo(c)
+        applyChatActionsFromChatInfo(c, readStart)
+      })
+    } finally {
+      if (tracksMode) {
+        const remaining = (pendingChatModeWrites.value[chatId] || 1) - 1
+        if (remaining) pendingChatModeWrites.value[chatId] = remaining
+        else delete pendingChatModeWrites.value[chatId]
+      }
+    }
   }
 
   async function handoverChat(
     chatId: string,
     updates: { model: string; provider: RuntimeProvider },
   ) {
-    const visibleMessages = normalizeMessages(messages.value[chatId] || [])
-    const readStart = terminalOfferReadStart()
-    const c = await api.post<ChatInfo>(`/api/chats/${chatId}/handover`, {
-      ...updates,
-      messages: visibleMessages,
+    return enqueueChatMutation(chatId, async () => {
+      const visibleMessages = normalizeMessages(messages.value[chatId] || [])
+      const readStart = chatReadStart()
+      const c = await api.post<ChatInfo>(`/api/chats/${chatId}/handover`, {
+        ...updates,
+        messages: visibleMessages,
+      })
+      replaceChat(c, readStart)
+      await loadMessages(chatId)
+      if (isViewedChat(chatId)) {
+        disconnectWs(chatId)
+        connectWs(chatId)
+      }
+      return c
     })
-    replaceChat(c, readStart)
-    await loadMessages(chatId)
-    if (isViewedChat(chatId)) {
-      disconnectWs(chatId)
-      connectWs(chatId)
-    }
-    return c
   }
 
   async function forkChat(
@@ -3151,7 +3086,7 @@ export const useProjectStore = defineStore('projects', () => {
     turnIndex: number,
   ) {
     const snapshot = normalizeMessages(copiedMessages)
-    const readStart = terminalOfferReadStart()
+    const readStart = chatReadStart()
     const fork = await api.post<ChatInfo>(`/api/chats/${chatId}/fork`, {
       messages: snapshot,
       turn_index: turnIndex,
@@ -3166,12 +3101,12 @@ export const useProjectStore = defineStore('projects', () => {
   async function moveChat(chatId: string, targetProjectId: string) {
     // Server validates same-workspace + non-archived + project exists.
     // The chat_moved broadcast on /ws/events also reconciles other tabs.
-    const readStart = terminalOfferReadStart()
+    const readStart = chatReadStart()
     const c = await api.patch<ChatInfo>(`/api/chats/${chatId}`, { project_id: targetProjectId })
     const idx = chats.value.findIndex(x => x.chat_id === chatId)
     if (idx >= 0) chats.value[idx] = c
     applyChatPinFromChatInfo(c)
-    applyTerminalOfferFromChatInfo(c, readStart)
+    applyChatActionsFromChatInfo(c, readStart)
     return c
   }
 
@@ -3179,15 +3114,16 @@ export const useProjectStore = defineStore('projects', () => {
     chatId: string,
     options?: { selectNext?: boolean; onlyIfEmpty?: boolean },
   ): Promise<boolean> {
-    disconnectWs(chatId)
-    dropBesideChat(chatId)
     // `only_if_empty` makes the server apply its own `_is_empty_chat` rule and
     // decline otherwise, so closing a draft can never delete a real chat.
     const query = options?.onlyIfEmpty ? '?only_if_empty=1' : ''
     const result = await api.del<{ deleted?: boolean }>(`/api/chats/${chatId}${query}`)
     if (options?.onlyIfEmpty && result?.deleted === false) return false
-    // The chat is gone for good, and the command it offered went with it.
-    setTerminalOffer(chatId, null)
+    // Only after the server agreed: a refusal (409 while the chat is still
+    // stopping) leaves the socket and the beside pane as they were.
+    disconnectWs(chatId)
+    dropBesideChat(chatId)
+    // The chat is gone for good, and so are its needs-you actions.
     setChatActions(chatId, [])
     // Deliberate delete: the chat is really gone, so any draft riding along
     // with it is by construction never a sweep casualty — clear it now.
@@ -3336,6 +3272,7 @@ export const useProjectStore = defineStore('projects', () => {
     // the server's disk work (the transcript write).
     archivingChats.value[chatId] = true
     pendingArchived.value.add(chatId)
+    nativeHaptic('success')
     if (chatBefore) chatBefore.archived = true
     if (wasActive && options.next && options.next !== chatId) {
       void switchChat(options.next)
@@ -3380,9 +3317,8 @@ export const useProjectStore = defineStore('projects', () => {
       // emitted after the archive request has already cleared this pane.
       if (c) c.postprocess = res.postprocess
     }
-    // The archive committed, so the command the chat offered died with it.
-    // Not before: a refused archive leaves the chat, and its offer, alone.
-    setTerminalOffer(chatId, null)
+    // The archive committed, so the chat's needs-you actions died with it.
+    // Not before: a refused archive leaves the chat, and its actions, alone.
     setChatActions(chatId, [])
     delete archivingChats.value[chatId]
     // Active already cleared optimistically; keep the guard for races where
@@ -3394,41 +3330,173 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   async function continueArchivedChat(chatId: string) {
-    const readStart = terminalOfferReadStart()
+    const readStart = chatReadStart()
     const c = await api.post<ChatInfo>(`/api/chats/${chatId}/continue`)
     chats.value.push(c)
-    // A continued chat starts with no offer: the command belonged to the
-    // archived conversation, and it is not copied into the new one.
-    applyTerminalOfferFromChatInfo(c, readStart)
+    // A continued chat starts with no needs-you actions: they belonged to the
+    // archived conversation, and are not copied into the new one.
+    applyChatActionsFromChatInfo(c, readStart)
     messages.value[c.chat_id] = []
     switchChat(c.chat_id)
     return c
   }
 
+  async function refreshRetryAfterConflict(chatId: string) {
+    try {
+      const observed = chats.value.find(chat => chat.chat_id === chatId)?.retry
+      const fresh = await api.get<ChatInfo>(`/api/chats/${encodeURIComponent(chatId)}`)
+      const current = chats.value.find(chat => chat.chat_id === chatId)
+      if (current && current.retry === observed) current.retry = fresh.retry
+    } catch { /* The failed refresh must not mask the conflict. */ }
+  }
+
   async function setChatRetry(chatId: string, prompt: string, images?: string[]) {
-    const readStart = terminalOfferReadStart()
-    const c = await api.post<ChatInfo>(`/api/chats/${chatId}/retry`, {
-      action: 'set',
-      prompt,
-      images: images || [],
+    const readStart = chatReadStart()
+    try {
+      const c = await api.post<ChatInfo>(`/api/chats/${encodeURIComponent(chatId)}/retry`, {
+        action: 'set', prompt, images: images || [], require_empty: true,
+      })
+      replaceChat(c, readStart)
+      return c
+    } catch (e) {
+      if ((e as { status?: number })?.status === 409) await refreshRetryAfterConflict(chatId)
+      throw e
+    }
+  }
+
+  async function literalRetryAction(chatId: string, scheduleId: string, action: 'stop' | 'try_now') {
+    if (!scheduleId) throw new Error('The saved schedule has no verified identity.')
+    const readStart = chatReadStart()
+    try {
+      const c = await api.post<ChatInfo>(`/api/chats/${encodeURIComponent(chatId)}/retry`, { action, schedule_id: scheduleId })
+      replaceChat(c, readStart)
+      if (action === 'try_now') reattachActiveChatSocket(chatId)
+      return c
+    } catch (e) {
+      if ((e as { status?: number })?.status === 409) {
+        await refreshRetryAfterConflict(chatId)
+      }
+      throw e
+    }
+  }
+
+  async function stopChatRetry(chatId: string, scheduleId: string) { return literalRetryAction(chatId, scheduleId, 'stop') }
+  async function tryChatRetryNow(chatId: string, scheduleId: string) { return literalRetryAction(chatId, scheduleId, 'try_now') }
+
+  async function withRecoveryLock<T>(chatId: string, action: () => Promise<T>): Promise<T> {
+    if (!navigator.locks?.request) throw new Error('Recovery is unavailable because cross-tab coordination is not supported.')
+    return navigator.locks.request(`ciao-recovery:${chatId}`, { ifAvailable: true }, async lock => {
+      if (!lock) throw new Error('A recovery request or reconciliation is already in progress in another tab.')
+      return action()
     })
-    replaceChat(c, readStart)
-    return c
   }
 
-  async function stopChatRetry(chatId: string) {
-    const readStart = terminalOfferReadStart()
-    const c = await api.post<ChatInfo>(`/api/chats/${chatId}/retry`, { action: 'stop' })
-    replaceChat(c, readStart)
-    return c
+  async function continueRecovery(chatId: string, failureId: string, now: boolean) {
+    return withRecoveryLock(chatId, () => continueRecoveryLocked(chatId, failureId, now))
   }
 
-  async function tryChatRetryNow(chatId: string) {
-    const readStart = terminalOfferReadStart()
-    const c = await api.post<ChatInfo>(`/api/chats/${chatId}/retry`, { action: 'try_now' })
-    replaceChat(c, readStart)
-    reattachActiveChatSocket(chatId)
-    return c
+  async function continueRecoveryLocked(chatId: string, failureId: string, now: boolean) {
+    if (recoveryOutcomeStorageUnavailable.value) throw new Error('Recovery outcome is unknown. Check recovery status before trying again.')
+    let marker: string
+    try {
+      refreshRecoveryOutcomes()
+      if (unknownRecoveryOutcomes.value[chatId]) throw new Error('Recovery outcome is unknown. Check recovery status before trying again.')
+    } catch {
+      if (unknownRecoveryOutcomes.value[chatId]) throw new Error('Recovery outcome is unknown. Check recovery status before trying again.')
+      recoveryOutcomeStorageUnavailable.value = true
+      throw new Error('Recovery is unavailable because its safety state cannot be read.')
+    }
+    const receipt = await api.post<{ request_id: string; expires: number }>(`/api/chats/${encodeURIComponent(chatId)}/retry`, {
+      action: 'issue_recovery_request',
+    })
+    const requestId = receipt?.request_id
+    if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(requestId) ||
+        typeof receipt.expires !== 'number' || !Number.isFinite(receipt.expires) || receipt.expires * 1000 <= Date.now()) {
+      throw new Error('The recovery receipt is invalid or expired. No recovery was submitted.')
+    }
+    try {
+      marker = `${recoveryKeyPrefix}${encodeURIComponent(chatId)}:${requestId}`
+      localStorage.setItem(marker, '1')
+      refreshRecoveryOutcomes()
+    } catch {
+      if (unknownRecoveryOutcomes.value[chatId]) throw new Error('Recovery outcome is unknown. Check recovery status before trying again.')
+      recoveryOutcomeStorageUnavailable.value = true
+      throw new Error('Recovery is unavailable because its safety state cannot be saved.')
+    }
+    const readStart = chatReadStart()
+    let completed = false
+    try {
+      const response = await api.post<{ request_id: string; status: string; result?: { http_status?: number } }>(`/api/chats/${encodeURIComponent(chatId)}/retry`, {
+        action: now ? 'continue_recovery_now' : 'continue_recovery',
+        failure_id: failureId,
+        request_id: requestId,
+      })
+      if (response.request_id !== requestId || response.status !== 'completed' || typeof response.result?.http_status !== 'number') {
+        throw new Error('Recovery outcome is unknown. Check recovery status before trying again.')
+      }
+      completed = true
+      if (response.result.http_status < 200 || response.result.http_status >= 300) {
+        throw Object.assign(new Error('Recovery was not accepted; the failure or schedule may have changed.'), { status: response.result.http_status })
+      }
+      const c = await api.get<ChatInfo>(`/api/chats/${encodeURIComponent(chatId)}`)
+      replaceChat(c, readStart)
+      if (now) reattachActiveChatSocket(chatId)
+      return c
+    } catch (e) {
+      if ((e as { status?: number })?.status === 409) {
+        try {
+          const observedRetry = chats.value.find(chat => chat.chat_id === chatId)?.retry
+          const fresh = await api.get<ChatInfo>(`/api/chats/${encodeURIComponent(chatId)}`)
+          const current = chats.value.find(chat => chat.chat_id === chatId)
+          if (current?.failure_id === failureId && current.retry === observedRetry && fresh.failure_id === failureId) current.retry = fresh.retry
+        } catch { /* Preserve the conflict if the follow-up read fails. */ }
+      }
+      throw e
+    } finally {
+      if (completed) {
+        try {
+          localStorage.removeItem(marker)
+          refreshRecoveryOutcomes()
+        } catch { recoveryOutcomeStorageUnavailable.value = true }
+      }
+    }
+  }
+
+  async function checkRecoveryStatus(chatId: string) {
+    return api.post<{ status: string; mode: string; recovery_state?: string; recovery_id?: string; next_at?: string }>(
+      `/api/chats/${chatId}/retry`, { action: 'recovery_status' },
+    )
+  }
+
+  async function stopRecovery(chatId: string, recoveryId: string) {
+    const observed = chats.value.find(chat => chat.chat_id === chatId)?.retry
+    await api.post(`/api/chats/${chatId}/retry`, { action: 'stop_recovery', recovery_id: recoveryId })
+    const chat = chats.value.find(c => c.chat_id === chatId)
+    if (chat && chat.retry === observed) chat.retry = null
+  }
+
+  async function acknowledgeRecoveryReconciled(chatId: string) {
+    return withRecoveryLock(chatId, () => acknowledgeRecoveryReconciledLocked(chatId))
+  }
+
+  async function acknowledgeRecoveryReconciledLocked(chatId: string) {
+    const observedKeys = recoveryKeys(chatId)
+    for (const key of observedKeys) {
+      const requestId = key.slice(`${recoveryKeyPrefix}${encodeURIComponent(chatId)}:`.length)
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(requestId)) throw new Error('Invalid recovery request identity; the warning cannot be cleared.')
+      const request = await api.post<{ request_id: string; status: string }>(`/api/chats/${encodeURIComponent(chatId)}/retry`, {
+        action: 'recovery_request_status', request_id: requestId,
+      })
+      if (request.request_id !== requestId || !['cancelled', 'completed'].includes(request.status)) {
+        throw new Error('The recovery request is still in progress or its outcome is unknown.')
+      }
+    }
+    const status = await checkRecoveryStatus(chatId)
+    if (!['', 'stopped'].includes(status.status) || status.recovery_state !== '') {
+      throw new Error('A recovery is still pending. Inspect and stop it before clearing this warning.')
+    }
+    for (const key of observedKeys) localStorage.removeItem(key)
+    refreshRecoveryOutcomes()
   }
 
   // If this tab is already on the chat, reconnect so the per-chat WS attaches
@@ -3440,13 +3508,13 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
-  function replaceChat(incoming: ChatInfo, readStartedAt: number = terminalOfferClock) {
+  function replaceChat(incoming: ChatInfo, readStartedAt: number = chatReadClock) {
     const chat = keepLivePendingQuestion(incoming, readStartedAt)
     const idx = chats.value.findIndex(x => x.chat_id === chat.chat_id)
     if (idx >= 0) chats.value[idx] = chat
     else chats.value.push(chat)
     applyChatPinFromChatInfo(chat)
-    applyTerminalOfferFromChatInfo(chat, readStartedAt)
+    applyChatActionsFromChatInfo(chat, readStartedAt)
     hydrateParkedQueues([chat])
   }
 
@@ -3478,9 +3546,9 @@ export const useProjectStore = defineStore('projects', () => {
     path: string,
     expectedRevision: number,
   ): Promise<ChatPinState> {
-    // The response is a whole ChatInfo, so it hydrates the transient offer
-    // too: capture the watermark before the request, not when it lands.
-    const readStart = terminalOfferReadStart()
+    // The response is a whole ChatInfo, so it hydrates the transient needs-you
+    // actions too: capture the watermark before the request, not when it lands.
+    const readStart = chatReadStart()
     try {
       const c = await api.patch<ChatInfo>(`/api/chats/${chatId}`, {
         pin: { path, expected_revision: expectedRevision },
@@ -3496,61 +3564,8 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
-  /**
-   * Dismiss the command a chat offered.
-   *
-   * The body is exactly the contract's `{terminal_offer:{expected_id}}`: a
-   * dismissal never carries a pin, a title or anything else, so it can
-   * never race another write on the same chat. A 409 means another offer
-   * took the chat's place: the engine's offer is adopted and the conflict
-   * is reported, so the caller can show what is there now. A malformed
-   * conflict body is never repaired into "no offer" — the caller retries,
-   * and the state on screen stays as it is until the engine says otherwise.
-   */
-  async function dismissTerminalOffer(
-    chatId: string,
-    expectedId: string,
-  ): Promise<'dismissed' | 'conflict'> {
-    // Captured before the request: the answer is only as fresh as the
-    // question that asked for it.
-    const readStartedAt = terminalOfferReadStart()
-    try {
-      await api.patch<ChatInfo>(`/api/chats/${encodeURIComponent(chatId)}`, {
-        terminal_offer: { expected_id: expectedId },
-      })
-    } catch (e) {
-      const err = e as { status?: number; payload?: { error?: string; terminal_offer?: unknown } }
-      if (err?.status !== 409) throw e
-      const payload = err.payload
-      if (payload?.error !== 'terminal_offer_conflict') throw e
-      const current = payload.terminal_offer
-      if (current === null) {
-        // The engine holds no offer any more: adopt that, and report the
-        // conflict so the caller knows the id it presented was stale.
-        if (applyTerminalOfferRead(chatId, null, readStartedAt)) {
-          terminalOfferChatClock[chatId] = nextTerminalOfferClock()
-        }
-        return 'conflict'
-      }
-      if (!isTerminalOffer(current)) {
-        // A malformed conflict body is not turned into "no offer": half an
-        // offer is not a state, and repairing it would silently drop a
-        // command the user never dismissed.
-        throw e
-      }
-      if (applyTerminalOfferRead(chatId, current, readStartedAt)) {
-        terminalOfferChatClock[chatId] = nextTerminalOfferClock()
-      }
-      return 'conflict'
-    }
-    if (applyTerminalOfferRead(chatId, null, readStartedAt)) {
-      terminalOfferChatClock[chatId] = nextTerminalOfferClock()
-    }
-    return 'dismissed'
-  }
-
   async function newSession(chatId: string) {
-    const readStart = terminalOfferReadStart()
+    const readStart = chatReadStart()
     const c = await api.post<ChatInfo>(`/api/chats/${chatId}/new`)
     // A reset clears `archived` server-side on the same chat_id, so any stale
     // local archive intent for it must go with it.
@@ -3558,9 +3573,9 @@ export const useProjectStore = defineStore('projects', () => {
     const idx = chats.value.findIndex(x => x.chat_id === chatId)
     if (idx >= 0) chats.value[idx] = c
     applyChatPinFromChatInfo(c)
-    // A new provider session starts with no offer: the command belonged to
-    // the session that is gone.
-    applyTerminalOfferFromChatInfo(c, readStart)
+    // A new provider session starts with no needs-you actions: they belonged
+    // to the session that is gone.
+    applyChatActionsFromChatInfo(c, readStart)
     messages.value[chatId] = []
     persistMessages()
     // Reconnect WebSocket for fresh session
@@ -4185,7 +4200,6 @@ export const useProjectStore = defineStore('projects', () => {
         // stays empty). Retrying cannot change that: clear the stale spinner
         // instead of running out the retry budget with "Thinking…" on screen.
         clearStreamingState(chatId)
-        void loadSubagents(chatId)
         return
       }
       // Stop once the turn is capped by an answer, an explicit error, or a
@@ -4195,7 +4209,6 @@ export const useProjectStore = defineStore('projects', () => {
       // Activity.
       if (isSettledHistoryRow(last)) {
         clearStreamingState(chatId)
-        void loadSubagents(chatId)
         return
       }
     }
@@ -4206,7 +4219,6 @@ export const useProjectStore = defineStore('projects', () => {
     // next send silently replaced it. The server says this chat is idle, so
     // the turn is over whatever the last row is.
     if (!projectStreaming.value[chatId]) clearStreamingState(chatId)
-    void loadSubagents(chatId)
     // But a missing reply is not proof there is none: a fetch that failed
     // while a resumed phone was still waking its network reads the same as an
     // empty answer here. Keep checking, more slowly, so the user's own bubble
@@ -4232,92 +4244,6 @@ export const useProjectStore = defineStore('projects', () => {
       await loadMessages(chatId, { background: true })
       if (!hasSettledHistory(chatId)) awaitLateReply(chatId, attempt + 1)
     }, LATE_REPLY_DELAYS_MS[attempt])
-  }
-
-  // ── Subagents ───────────────────────────────────────────────────────
-
-  // Both subagent loaders write `subagents.value[chatId]`, on independent 4s
-  // timers, and one replaces the whole array while the other merges a single
-  // row into it. Without ordering, a response that left earlier can land later
-  // and undo the newer one — visibly, as the open transcript losing its newest
-  // messages.
-  //
-  // One monotonic sequence orders every request across both loaders, but each
-  // guards only against *its own* out-of-order responses: a shared
-  // last-writer-wins counter would have let the fast single-agent poll
-  // invalidate a slow full-set fetch outright, so a chat with a large session
-  // file never refreshed its other agents while the subagent view was open.
-  // Cross-loader ordering is handled per row instead: the full set keeps any
-  // row a narrower, newer response already wrote.
-  let subagentSeq = 0
-  const subagentListSeq = new Map<string, number>()
-  const subagentRowSeq = new Map<string, number>()
-  const subagentRowApplied = new Map<string, number>()
-  const rowKey = (chatId: string, agentId: string) =>
-    `${chatId}|${bareAgentId(agentId)}`
-
-  async function loadSubagents(chatId: string): Promise<void> {
-    const seq = ++subagentSeq
-    subagentListSeq.set(chatId, seq)
-    try {
-      const r = await api.get<SubagentTranscript[]>(`/api/chats/${chatId}/subagents`)
-      if (subagentListSeq.get(chatId) !== seq) return
-      const fresh = Array.isArray(r) ? r : []
-      const prior = subagents.value[chatId] || []
-      subagents.value[chatId] = fresh.map((row) => {
-        // A single-agent response that landed after this request was issued is
-        // newer for that row, whatever order the two responses arrived in.
-        if ((subagentRowApplied.get(rowKey(chatId, row.agent_id)) || 0) <= seq) return row
-        return prior.find(s => sameAgent(s.agent_id, row.agent_id)) || row
-      })
-    } catch {
-      // No session locally / SDK error — leave any prior data in place.
-    }
-  }
-
-  // One agent's transcript, for the read-only subagent view. That view polls
-  // while its agent works, and the unfiltered endpoint renders every subagent
-  // the chat ever spawned — so on a chat with a dozen finished agents the
-  // whole set was re-fetched every few seconds to redraw one of them. Merges
-  // into the existing list rather than replacing it, so the in-chat panel's
-  // data for the other agents survives.
-  async function loadSubagent(chatId: string, agentId: string): Promise<void> {
-    if (!agentId) return
-    const key = rowKey(chatId, agentId)
-    const seq = ++subagentSeq
-    subagentRowSeq.set(key, seq)
-    try {
-      const r = await api.get<SubagentTranscript[]>(
-        `/api/chats/${chatId}/subagents?agent_id=${encodeURIComponent(agentId)}`,
-      )
-      if (subagentRowSeq.get(key) !== seq) return
-      const fetched = Array.isArray(r) ? r : []
-      const one = fetched.find(s => sameAgent(s.agent_id, agentId))
-      if (!one) return
-      subagentRowApplied.set(key, seq)
-      const prior = subagents.value[chatId] || []
-      const idx = prior.findIndex(s => sameAgent(s.agent_id, agentId))
-      subagents.value[chatId] = idx === -1
-        ? [...prior, one]
-        : prior.map((s, i) => (i === idx ? one : s))
-    } catch {
-      // No session locally / SDK error — leave any prior data in place.
-    }
-  }
-
-  // Live subagents across every working chat, for the sidebar rows. Replaced
-  // wholesale rather than merged: the server omits chats with nothing running,
-  // and that omission is exactly how a finished subagent's row disappears.
-  async function refreshRunningSubagents(): Promise<void> {
-    const generation = ++runningSubagentRefreshGeneration
-    try {
-      const r = await api.get<RunningSubagentsResponse>('/api/subagents/running')
-      if (generation !== runningSubagentRefreshGeneration) return
-      runningSubagents.value = (r && typeof r === 'object' && r.chats) ? r.chats : {}
-    } catch {
-      // Transient (offline, host proxy down): keep the last known rows rather
-      // than blanking the sidebar on one failed poll.
-    }
   }
 
   // ── Chat switching ──────────────────────────────────────────────────
@@ -4349,8 +4275,7 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   /**
-   * An archived chat is viewable but inert: no socket, no history refetch, no
-   * subagent load. The provider already reclaimed its session, so there is
+   * An archived chat is viewable but inert: no socket, no history refetch. The provider already reclaimed its session, so there is
    * nothing to stream and nothing to reconcile; "Continue in new chat" is how
    * you pick the conversation back up.
    */
@@ -4365,10 +4290,12 @@ export const useProjectStore = defineStore('projects', () => {
    * with a draft that cannot be saved): the caller must not go on to open a
    * chat that belongs to the workspace it was told to stay out of.
    */
-  async function ensureWorkspaceForChat(chatId: string): Promise<boolean> {
+  async function ensureWorkspaceForChat(chatId: string, shouldOpen?: () => boolean): Promise<boolean> {
+    if (shouldOpen && !shouldOpen()) return false
     const project = projectFor(chatId)
     if (!project || project.workspace === activeWorkspace.value) return true
     if (!(await workspaceSwitchAllowed(activeWorkspace.value))) return false
+    if (shouldOpen && !shouldOpen()) return false
     if (activeChatId.value) disconnectWs(activeChatId.value)
     activeWorkspace.value = project.workspace
     persistState()
@@ -4377,7 +4304,7 @@ export const useProjectStore = defineStore('projects', () => {
 
   async function ensureChatInfo(chatId: string): Promise<void> {
     if (canOpenChat(chatId)) return
-    const readStart = terminalOfferReadStart()
+    const readStart = chatReadStart()
     try {
       replaceChat(await api.get<ChatInfo>(`/api/chats/${encodeURIComponent(chatId)}`), readStart)
     } catch {
@@ -4408,10 +4335,7 @@ export const useProjectStore = defineStore('projects', () => {
       await reloadAndReconnectChat(chatId)
       return
     }
-    // Every caller of this function is reacting to a route the browser or the
-    // router has already applied, so a sub-view named in that route is the
-    // destination — not something to navigate out of. See switchChat.
-    await switchChat(chatId, { keepSubView: true })
+    await switchChat(chatId)
   }
 
   /**
@@ -4422,36 +4346,24 @@ export const useProjectStore = defineStore('projects', () => {
    */
   async function switchChat(
     chatId: string,
-    opts?: { skipHistory?: boolean; keepSubView?: boolean },
+    opts?: { skipHistory?: boolean; shouldOpen?: () => boolean },
   ) {
-    if (!(await ensureWorkspaceForChat(chatId))) return
+    if (!(await ensureWorkspaceForChat(chatId, opts?.shouldOpen))) return
+    if (opts?.shouldOpen && !opts.shouldOpen()) return
     // Ask the same guards that veto a workspace switch before anything moves.
     // A guard belongs to a surface holding a draft it cannot save — the task
     // overlay is the first — and refusing here is what keeps that draft's view
     // intact: the URL stays, so the chat under it must stay too.
     if (!(await workspaceSwitchAllowed(activeWorkspace.value))) return
+    if (opts?.shouldOpen && !opts.shouldOpen()) return
     // Always sync URL, even if activeChatId already matches (we may have
     // landed here from /settings or /schedules where the chat route isn't
     // currently active).
     const { router } = await import('../router')
+    if (opts?.shouldOpen && !opts.shouldOpen()) return
     const currentRoute = router.currentRoute.value
     const currentRouteChatId = currentRoute.params.chatId
-    // `/chat/:chatId/subagent/:agentId` carries the same `chatId`, so matching
-    // on that alone made clicking the chat's own sidebar row a no-op while one
-    // of its subagents was open: no push, and the activeChatId guard below
-    // returns early. Any sub-view of the chat still has to navigate back to it.
-    //
-    //
-    // `keepSubView` is the exception, and it is what makes the subagent view
-    // reachable for a chat that is not already active. Opening
-    // `/chat/B/subagent/Y` navigates first and only then reaches here (through
-    // the route watcher / deep-link path), so the `agentId` this would strip is
-    // the one the user just asked for — the view would render for a frame and
-    // bounce to the chat, and a cold reload of that URL would never render it
-    // at all. A direct sidebar click on the chat's own row passes no flag and
-    // still leaves the sub-view, which is what that click means.
-    const keepSubView = Boolean(opts?.keepSubView) && currentRouteChatId === chatId
-    if ((currentRouteChatId !== chatId || currentRoute.params.agentId) && !keepSubView) {
+    if (currentRouteChatId !== chatId) {
       // Fire-and-forget: the route is a consequence of this switch, not a gate
       // on it. The guards above already refused the switch when a surface holds
       // an unsaveable draft, and a `beforeEach` guard still vetoes Browser
@@ -4473,8 +4385,8 @@ export const useProjectStore = defineStore('projects', () => {
     // An archived chat stops after one history fetch. /messages serves the
     // archived vault transcript (the provider already reclaimed the session),
     // and ChatPanel renders it with no composer. Without the fetch a browser
-    // that had not cached the transcript showed an empty chat. The socket and
-    // subagent rows would buy nothing: nothing can stream, the agents are gone.
+    // that had not cached the transcript showed an empty chat. The socket would
+    // buy nothing: nothing can stream.
     if (isArchivedChat(chatId)) {
       if (!opts?.skipHistory) await loadMessages(chatId)
       return
@@ -4482,7 +4394,6 @@ export const useProjectStore = defineStore('projects', () => {
     // Attach the socket before history: an engine-started turn's buffered
     // user_echo must reach the page even while /messages is still pending.
     connectWs(chatId)
-    void loadSubagents(chatId)
     if (!opts?.skipHistory) await loadMessages(chatId, { waitForSettledReply: true })
   }
 
@@ -4506,7 +4417,6 @@ export const useProjectStore = defineStore('projects', () => {
     void markRead(next)
     if (isArchivedChat(next)) { await loadMessages(next); return }
     connectWs(next)
-    void loadSubagents(next)
     await loadMessages(next, { waitForSettledReply: true })
   }
 
@@ -4565,6 +4475,7 @@ export const useProjectStore = defineStore('projects', () => {
     if (activeChatId.value) disconnectWs(activeChatId.value)
     if (besideChatId.value) { disconnectWs(besideChatId.value); besideChatId.value = null }
     activeWorkspace.value = ws
+    lastWorkspaceSwitch.value = { workspace: ws }
     // A workspace switch expresses scope, not a request to open an arbitrary
     // conversation. Selecting the first chat here also made the switch (and
     // cross-workspace "new chat") wait for that chat's complete transcript
@@ -4741,19 +4652,15 @@ export const useProjectStore = defineStore('projects', () => {
     // frozen for the full round-trip on every blip.
     connectWs(chatId)
     void markRead(chatId)
-    try {
-      await loadMessages(chatId, { background: true })
-      if (
-        streaming.value[chatId]
-        && !projectStreaming.value[chatId]
-        && !queuedMessages.value[chatId]?.length
-        && hasSettledHistory(chatId)
-      ) {
-        clearStreamingState(chatId)
-        pendingStreamResync.delete(chatId)
-      }
-    } finally {
-      void loadSubagents(chatId)
+    await loadMessages(chatId, { background: true })
+    if (
+      streaming.value[chatId]
+      && !projectStreaming.value[chatId]
+      && !queuedMessages.value[chatId]?.length
+      && hasSettledHistory(chatId)
+    ) {
+      clearStreamingState(chatId)
+      pendingStreamResync.delete(chatId)
     }
     // History is authoritative now: a send the server never received has no
     // row here. Give the just-reconnected socket a moment to replay any
@@ -5047,6 +4954,7 @@ export const useProjectStore = defineStore('projects', () => {
   // Bumped when another tab or device archived or restored a workspace, so
   // views holding their own copy of the registry (Settings) refetch it too.
   const workspaceRegistryRevision = ref(0)
+  const workspaceRegistryEvent = shallowRef<Extract<EventsWsMessage, { type: 'workspaces_changed' }>>()
   let workspacesRefetchTimer: ReturnType<typeof setTimeout> | null = null
   function scheduleWorkspacesRefetch(): void {
     if (workspacesRefetchTimer !== null) return
@@ -5072,9 +4980,9 @@ export const useProjectStore = defineStore('projects', () => {
       const gone = new Set(dropped)
       dropped.forEach(clearDraftsForProject)
       const selected = activeChat.value
-      // The dropped projects' chats go with them, and so do the commands
-      // they offered.
-      clearTerminalOffersForProjects(gone)
+      // The dropped projects' chats go with them, and so do their needs-you
+      // actions.
+      clearChatActionsForProjects(gone)
       chats.value = chats.value.filter(c => !gone.has(c.project_id))
       if (selected && gone.has(selected.project_id) && activeChatId.value === selected.chat_id) {
         disconnectWs(selected.chat_id)
@@ -5088,11 +4996,10 @@ export const useProjectStore = defineStore('projects', () => {
   function handleEventsMessage(msg: EventsWsMessage) {
     switch (msg.type) {
       case 'snapshot': {
-        if (msg.keyboard_shortcuts || msg.keyboard_send_mode || msg.mid_turn_delivery) {
+        if (msg.keyboard_shortcuts || msg.keyboard_send_mode) {
           applyKeyboardSettings({
             keyboard_shortcuts: msg.keyboard_shortcuts,
             keyboard_send_mode: msg.keyboard_send_mode,
-            mid_turn_delivery: msg.mid_turn_delivery,
             revision: msg.keyboard_revision,
           })
         }
@@ -5107,19 +5014,15 @@ export const useProjectStore = defineStore('projects', () => {
           projectStreaming.value[entry.chat_id] = true
           if (entry.background) wakeStreaming.value[entry.chat_id] = true
         }
-        // Authoritative background-agent counts: replace local state so a
-        // count left stale by a missed event (WS gap, server restart) heals
-        // on reconnect.
-        backgroundAgents.value = { ...(msg.background_agents || {}) }
         // Authoritative per-chat pin state for every persisted chat (including
         // closed/archived), so a client that missed a pin/unpin while its socket
         // was down heals to server truth instead of writing stale browser state.
         applyChatPinsSnapshot(msg.chat_pins)
-        // The transient offer map is complete too: the snapshot replaces it,
-        // so an offer the engine no longer holds is cleared, and one it
-        // holds for a chat this client has not listed yet is kept.
-        applyTerminalOfferSnapshot(msg.chat_terminal_offers)
         applyChatActionsSnapshot(msg.chat_actions)
+        runningShells.value = {}
+        for (const [chatId, count] of Object.entries(msg.running_shells ?? {})) applyRunningShells(chatId, count)
+        runningAgents.value = {}
+        for (const [chatId, count] of Object.entries(msg.running_agents ?? {})) applyRunningAgents(chatId, count)
         if (msg.restarting) {
           beginServerRestart()
         }
@@ -5151,14 +5054,23 @@ export const useProjectStore = defineStore('projects', () => {
       case 'server_restart_cancelled':
         cancelServerRestart()
         break
+      case 'chat_shells':
+        applyRunningShells(msg.chat_id, msg.running_shells)
+        break
+      case 'chat_agents':
+        applyRunningAgents(msg.chat_id, msg.running_agents)
+        break
       case 'chat_streaming_started':
+        {
+          const startedChat = chats.value.find(c => c.chat_id === msg.chat_id)
+          if (startedChat) { startedChat.failure_id = ''; startedChat.recovery_eligible = false }
+        }
+        // A new stream (a wake, a provider's own continuation) starts a new reply: the
+        // previous turn's text must not run on into it in the same bubble.
+        if (streamingText.value[msg.chat_id]) _commitStreamingTextToTimeline(msg.chat_id)
         projectStreaming.value[msg.chat_id] = true
         if (msg.background) wakeStreaming.value[msg.chat_id] = true
         else delete wakeStreaming.value[msg.chat_id]
-        // Note: backgroundAgents is NOT cleared here — agents from a prior
-        // turn keep running across new turns. The server's JSONL watcher
-        // re-announces the count at every turn end (including 0), and the
-        // events snapshot heals stale counts on reconnect.
         if (
           isViewedChat(msg.chat_id) &&
           shouldReconnectActiveChatOnStreamingStarted(sockets.value[msg.chat_id])
@@ -5171,7 +5083,11 @@ export const useProjectStore = defineStore('projects', () => {
         delete projectStreaming.value[msg.chat_id]
         delete wakeStreaming.value[msg.chat_id]
         const doneChat = chats.value.find(c => c.chat_id === msg.chat_id)
-        if (doneChat) doneChat.last_error = msg.last_error || ''
+        if (doneChat) {
+          doneChat.last_error = msg.last_error || ''
+          doneChat.failure_id = msg.failure_id || ''
+          doneChat.recovery_eligible = false
+        }
         if (doneChat && msg.repo_location) doneChat.repo_location = msg.repo_location
         // The per-chat WS may have missed the `result` event for this
         // turn (WS flap mid-stream, or the broker stream finished and
@@ -5249,7 +5165,7 @@ export const useProjectStore = defineStore('projects', () => {
           }
         }
         // Refresh the chats list so last_activity_at + recent ordering update.
-        const listReadStart = terminalOfferReadStart()
+        const listReadStart = chatReadStart()
         api.get<ChatInfo[]>('/api/chats?active_only=1')
           .then(c => reconcileActiveChats(c, listReadStart))
           .catch(() => { /* ignore */ })
@@ -5259,44 +5175,6 @@ export const useProjectStore = defineStore('projects', () => {
         if (isViewedChat(msg.chat_id)) {
           void reconcileAfterResult(msg.chat_id)
         }
-        break
-      }
-      case 'chat_subagents_ready': {
-        // The sidebar's subagent rows come from a poll; this is the same
-        // signal a tick later, so use it to redraw immediately.
-        void refreshRunningSubagents()
-        const prevAgents = backgroundAgents.value[msg.chat_id] || 0
-        if (msg.remaining > 0) {
-          backgroundAgents.value[msg.chat_id] = msg.remaining
-        } else {
-          delete backgroundAgents.value[msg.chat_id]
-        }
-        // A non-decreasing positive count is the initial "N running"
-        // announcement (or a subagent spawning children). It does not warrant
-        // a full history reconcile (no new agent output yet), but we do want
-        // the transcript panel to populate promptly so a freshly dispatched
-        // agent is visible without waiting up to 4s for the poll watcher's
-        // first tick. Pull subagents once (focused only) then return.
-        if (msg.remaining >= prevAgents && msg.remaining > 0) {
-          const focusedNow = isViewedChat(msg.chat_id) &&
-            (typeof document === 'undefined' || document.visibilityState === 'visible')
-          if (focusedNow) void loadSubagents(msg.chat_id)
-          break
-        }
-        const isFocused = isViewedChat(msg.chat_id) &&
-          (typeof document === 'undefined' || document.visibilityState === 'visible')
-        if (isFocused) {
-          // Subagent transcripts land after the parent turn's result. Refresh
-          // history and the subagent panel so the user sees the update without
-          // having to switch chats or wait for the next sync interval.
-          void reconcileAfterResult(msg.chat_id)
-          void loadSubagents(msg.chat_id)
-        }
-        // Keep sidebar ordering and last-activity timestamps in sync.
-        const listReadStart = terminalOfferReadStart()
-        api.get<ChatInfo[]>('/api/chats?active_only=1')
-          .then(c => reconcileActiveChats(c, listReadStart))
-          .catch(() => { /* ignore */ })
         break
       }
       case 'chat_read': {
@@ -5354,6 +5232,10 @@ export const useProjectStore = defineStore('projects', () => {
             last_error: msg.last_error || '',
             attempts: msg.attempts || 0,
             interval_seconds: msg.interval_seconds || 3600,
+            kind: msg.kind,
+            mode: msg.mode,
+            schedule_id: msg.schedule_id,
+            manual_only: msg.manual_only,
           } : null
         }
         break
@@ -5367,8 +5249,6 @@ export const useProjectStore = defineStore('projects', () => {
           if (msg.archive_path) chat.archive_path = msg.archive_path
         }
         if (archivingChats.value[msg.chat_id]) delete archivingChats.value[msg.chat_id]
-        // The command died with the chat.
-        setTerminalOffer(msg.chat_id, null)
         setChatActions(msg.chat_id, [])
         // Hold the local flag until a chat-list payload agrees: a GET that left
         // before the archive committed can still resolve after this event.
@@ -5392,20 +5272,6 @@ export const useProjectStore = defineStore('projects', () => {
         if (c) c.repo_location = msg.repo_location
         break
       }
-      case 'chat_code_mode': {
-        const c = chats.value.find(ch => ch.chat_id === msg.chat_id)
-        if (!c) break
-        c.code_mode = msg.code_mode
-        // A switch made from this client also gets the PATCH response, so this is a
-        // second fetch of the same chat. Harmless; keep it, the agent's switches need it.
-        // The event has no after_turn_index; the server's ChatInfo does. Refetch
-        // rather than guess the anchor (an optimistic user row has no turn_index yet).
-        const readStart = terminalOfferReadStart()
-        void api.get<ChatInfo>(`/api/chats/${encodeURIComponent(msg.chat_id)}`)
-          .then((fresh) => { replaceChat(fresh, readStart) })
-          .catch(() => { /* next chats load heals it */ })
-        break
-      }
       case 'chat_pin_changed': {
         // A pin/replace/unpin happened on another device. Apply server truth and
         // nothing else: this must not select or navigate the chat, mark it read,
@@ -5416,16 +5282,6 @@ export const useProjectStore = defineStore('projects', () => {
           dismissed_paths: msg.dismissed_paths,
           revision: msg.revision,
         }, { source: 'event' })
-        break
-      }
-      case 'chat_terminal_offer_changed': {
-        // The engine offered (or dropped) a command. Nothing else happens
-        // here: an archived chat holds no offer, so a late event cannot give
-        // it one, and the command is never run — only displayed.
-        const chat = chats.value.find(c => c.chat_id === msg.chat_id)
-        if (chat?.archived) break
-        if (msg.terminal_offer !== null && !isTerminalOffer(msg.terminal_offer)) break
-        setTerminalOffer(msg.chat_id, msg.terminal_offer)
         break
       }
       case 'chat_actions_changed': {
@@ -5446,17 +5302,13 @@ export const useProjectStore = defineStore('projects', () => {
           activeChatId.value = null
         }
         dropBesideChat(msg.chat_id)
-        // The chat is gone, and so is the command it offered.
-        setTerminalOffer(msg.chat_id, null)
+        // The chat is gone, and so are its needs-you actions.
         setChatActions(msg.chat_id, [])
         dropChatPinState(msg.chat_id)
         if (messages.value[msg.chat_id]) delete messages.value[msg.chat_id]
-        if (subagents.value[msg.chat_id]) delete subagents.value[msg.chat_id]
         if (streaming.value[msg.chat_id]) delete streaming.value[msg.chat_id]
         if (streamingText.value[msg.chat_id]) delete streamingText.value[msg.chat_id]
         delete streamingTextPhase.value[msg.chat_id]
-        clearSteerLockTimer(msg.chat_id)
-        clearSteerNotice(msg.chat_id)
         if (queuedMessages.value[msg.chat_id]) delete queuedMessages.value[msg.chat_id]
         if (unread.value[msg.chat_id]) {
           delete unread.value[msg.chat_id]
@@ -5482,9 +5334,8 @@ export const useProjectStore = defineStore('projects', () => {
         const selectedChatId = activeChat.value?.project_id === msg.project_id
           ? activeChatId.value
           : null
-        // The project's chats go with it, and so do the commands they
-        // offered.
-        clearTerminalOffersForProjects(new Set([msg.project_id]))
+        // The project's chats go with it, and so do their needs-you actions.
+        clearChatActionsForProjects(new Set([msg.project_id]))
         projects.value = projects.value.filter(p => p.project_id !== msg.project_id)
         bumpProjectOrderEpoch()
         chats.value = chats.value.filter(c => c.project_id !== msg.project_id)
@@ -5509,6 +5360,8 @@ export const useProjectStore = defineStore('projects', () => {
         break
       }
       case 'workspaces_changed': {
+        invalidateWorkspaceRegistry()
+        workspaceRegistryEvent.value = msg
         // A workspace was archived, restored, renamed or reordered in another tab or
         // device. Refetch the registry so the sidebar and pickers stop
         // offering it (or show it again) without a reload. A rename also
@@ -5533,20 +5386,6 @@ export const useProjectStore = defineStore('projects', () => {
         // the chat's automation banner and the sidebar/home markers appear
         // without a manual reload.
         scheduleSchedulesRefetch()
-        break
-      }
-      case 'gws_health': {
-        // A Google Workspace login went dead (revoked/expired token). The
-        // server debounces to one event per breakage; surface it as a
-        // persistent error toast. The fix is re-authentication in
-        // Settings → Overview → Google account, so the Fix action navigates
-        // there rather than seeding a chat. The PWA push banner is the other
-        // channel (see push.py); this is the live in-app signal.
-        pushErrorToast(msg.title || 'Google Workspace login needs attention', msg.body || '', {
-          fixRoute: '/settings/workspace',
-          fixLabel: 'Fix in Settings',
-          gwsProfile: msg.profile,
-        })
         break
       }
     }
@@ -5821,16 +5660,9 @@ export const useProjectStore = defineStore('projects', () => {
       }
       if (!queuedMessages.value[chatId]) queuedMessages.value[chatId] = []
       const queueId = makeQueuedId()
-      // The Settings default decides whether a mid-turn message waits for the
-      // next turn or is steered into the running one. Images steer too.
-      const delivery: QueueDelivery = useKeyboardSettings().settings.value.mid_turn_delivery
-      queuedMessages.value[chatId].push({
-        id: queueId, text: composed, images: imageRefs, delivery, steering: delivery === 'steer',
-      })
-      clearSteerNotice(chatId)
-      if (delivery === 'steer') armSteerLockTimer(chatId)
+      queuedMessages.value[chatId].push({ id: queueId, text: composed, images: imageRefs })
       const payload: Record<string, unknown> = {
-        type: 'message', text: composed, mode: 'queue', delivery, send_id: sendId,
+        type: 'message', text: composed, mode: 'queue', send_id: sendId,
       }
       if (imageRefs) payload.images = imageRefs
       if (origin) payload.origin = origin
@@ -5913,7 +5745,7 @@ export const useProjectStore = defineStore('projects', () => {
 
   function requestQueuedEdit(chatId: string, entryId: string): boolean {
     const ws = sockets.value[chatId]
-    const index = queuedMessages.value[chatId]?.findIndex(q => q.id === entryId && !q.steering) ?? -1
+    const index = queuedMessages.value[chatId]?.findIndex(q => q.id === entryId) ?? -1
     if (index < 0 || ws?.readyState !== WebSocket.OPEN) return false
     ws.send(JSON.stringify({ type: 'queue_take', entry_id: entryId, request_id: makeQueuedId() }))
     return true
@@ -5924,15 +5756,6 @@ export const useProjectStore = defineStore('projects', () => {
     const ws = sockets.value[chatId]
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'queue_take_ack', entry_id: entryId }))
     else (queuedTakeAcks[chatId] ||= new Set()).add(entryId)
-  }
-
-  function removeQueuedByIds(chatId: string, entryIds: string[] | undefined) {
-    const list = queuedMessages.value[chatId]
-    if (!list || !entryIds?.length) return
-    const gone = new Set(entryIds)
-    const remaining = list.filter(q => !gone.has(q.id))
-    if (remaining.length) queuedMessages.value[chatId] = remaining
-    else delete queuedMessages.value[chatId]
   }
 
   function removeQueuedById(chatId: string, entryId: string) {
@@ -5974,44 +5797,25 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   /**
-   * Switch queued entries between Queue and Steer with one frame. Steer sends
-   * them now, combined in list order (the order the ids are sent in). With a
-   * turn running the chips lock as "Steering…" until the server confirms (or a
-   * 15 s timer gives up); with nothing running this is "Send now" on waiting
-   * entries, which starts a turn and removes them through `user_echo`, so
-   * nothing is changed or locked optimistically.
+   * "Send now" on waiting entries: starts a turn from them when nothing runs,
+   * or moves them into the live queue to run after the current reply. The
+   * entries leave through `user_echo` or the next `queue_state`, so nothing
+   * is changed optimistically.
    */
-  function setQueuedDelivery(chatId: string, entryIds: string[], delivery: QueueDelivery) {
-    const list = queuedMessages.value[chatId]
+  function sendQueuedNow(chatId: string, entryIds: string[], interrupt = false): void {
     const ws = sockets.value[chatId]
-    if (!list?.length || ws?.readyState !== WebSocket.OPEN) return
+    if (ws?.readyState !== WebSocket.OPEN) return
     const wanted = new Set(entryIds)
-    const chosen = list.filter(q => wanted.has(q.id) && !q.steering)
-    if (!chosen.length) return
-    // Only while a turn runs is the change optimistic. Idle, "Send now"
-    // starts a turn and the echo removes the entries; a server that does
-    // nothing leaves the chips exactly as they were.
-    if (isChatStreaming(chatId)) {
-      for (const entry of chosen) {
-        entry.delivery = delivery
-        if (delivery === 'steer') {
-          entry.steering = true
-          entry.waiting = false
-        }
-      }
-      if (delivery === 'steer') armSteerLockTimer(chatId)
-    }
-    clearSteerNotice(chatId)
+    const chosen = (queuedMessages.value[chatId] || []).filter(q => wanted.has(q.id))
+    if (!chosen.length || (interrupt && chosen.length !== 1)) return
     ws.send(JSON.stringify({
-      type: 'queue_set_delivery',
+      type: 'queue_send_now',
       entry_ids: chosen.map(q => q.id),
-      delivery,
+      ...(interrupt ? { interrupt: true } : {}),
     }))
   }
 
   function clearQueued(chatId: string) {
-    clearSteerLockTimer(chatId)
-    clearSteerNotice(chatId)
     delete queuedMessages.value[chatId]
   }
 
@@ -6028,29 +5832,17 @@ export const useProjectStore = defineStore('projects', () => {
     void api.post(`/api/chats/${chatId}/stop`, {})
   }
 
-  // OpenCode's Ctrl+B (#1413). Resolves true when something moved.
-  async function moveChatToBackground(chatId: string): Promise<boolean> {
-    try {
-      const r = await api.post<MoveToBackgroundResponse>(`/api/chats/${chatId}/move-to-background`, {})
-      if (!r.moved) {
-        pushToast({ chat_id: chatId, title: 'Nothing to move', body: 'No shell command or subagent is running in the foreground.' })
-      }
-      return r.moved
-    } catch (e) {
-      pushErrorToast('Could not move to background', errorMessage(e))
-      return false
-    }
-  }
-
   // Compact requests in flight, per chat. The Compact button reads this while
   // the POST is out; once the server's stream starts, its own status events
   // and streaming state take over.
   const compactRequests = ref<Record<string, boolean>>({})
 
   // Live compaction per chat, from the stream's status events, so an automatic
-  // compaction also shows on the Compact button. `tokens` are the
-  // compact_boundary pre/post counts once the compaction has finished.
-  const compactState = ref<Record<string, { running: boolean; tokens: CompactTokens | null }>>({})
+  // compaction also shows on the Compact button.
+  const compactState = ref<Record<string, { running: boolean }>>({})
+  // The newest context occupancy the stream reported per chat. A compaction
+  // turn leaves no reply to carry its usage, so the meter reads it from here.
+  const contextReports = ref<Record<string, LiveContextReport>>({})
   // A turn that ends mid-compaction (stop, error) must not leave the button stuck.
   function settleCompactState(chatId: string) {
     const cs = compactState.value[chatId]
@@ -6364,19 +6156,40 @@ export const useProjectStore = defineStore('projects', () => {
 
   // ── Images ──────────────────────────────────────────────────────────
 
+  /** Stage uploaded images on the chat. A HEIC photo the engine could not
+   *  convert comes back as a file: it is staged as one, and the user told. */
   async function uploadImages(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<string[]> {
-    const refs = await uploadImageRefs(chatId, files, onProgress)
-    addPendingImageRefs(chatId, refs)
-    return refs
+    const result = await postImages(chatId, files, onProgress)
+    addPendingImageRefs(chatId, result.refs)
+    if (result.files.length) addPendingFiles(chatId, result.files)
+    for (const notice of result.notices) pushUploadNotice(notice)
+    return result.refs
   }
 
+  /** Upload images for a comment, which takes image refs only: a HEIC photo
+   *  the engine could not convert is not attached there, and the user is told. */
   async function uploadImageRefs(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<string[]> {
+    const result = await postImages(chatId, files, onProgress)
+    for (const notice of result.notices) {
+      pushToast({
+        chat_id: '',
+        title: `${notice.filename} not attached`,
+        body: 'Comments take images only, and this photo could not be converted to one. Attach it to the message instead.',
+      })
+    }
+    return result.refs
+  }
+
+  async function postImages(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<ImageUploadResult> {
     const form = new FormData()
     for (const f of files) form.append(f.name, f)
     const { status, body } = await postFormWithProgress(`/api/chats/${chatId}/images`, form, onProgress)
     if (status < 200 || status >= 300) throw new Error('Image upload failed')
-    const results = Array.isArray(body) ? (body as { ref?: string }[]) : []
-    return results.filter(r => r.ref).map(r => r.ref!)
+    return parseImageUploadResults(body)
+  }
+
+  function pushUploadNotice(notice: UploadNotice): InAppToast {
+    return pushToast({ chat_id: '', title: `${notice.filename} attached as a file`, body: notice.message })
   }
 
   // ── Event handling ──────────────────────────────────────────────────
@@ -6418,6 +6231,22 @@ export const useProjectStore = defineStore('projects', () => {
     if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
     streamingTimeline.value[chatId].push({ kind: 'thinking', content: text })
     streamingThinking.value[chatId] = ''
+  }
+
+  // The open card of a subagent call in this turn's timeline, if there is one.
+  function _findSubagentCard(chatId: string, toolUseId: string): SubagentCard | undefined {
+    for (const entry of streamingTimeline.value[chatId] || []) {
+      if (entry.kind === 'subagent' && entry.card.tool_use_id === toolUseId) return entry.card
+    }
+    return undefined
+  }
+
+  // The open card of a shell call in this turn's timeline, if there is one.
+  function _findShellCard(chatId: string, toolUseId: string): ShellCard | undefined {
+    for (const entry of streamingTimeline.value[chatId] || []) {
+      if (entry.kind === 'shell' && entry.card.tool_use_id === toolUseId) return entry.card
+    }
+    return undefined
   }
 
   function _pushToolLine(chatId: string, line: string, toolUseId?: string) {
@@ -6691,7 +6520,6 @@ export const useProjectStore = defineStore('projects', () => {
           if (existing) {
             existing.text = trimmed
             existing.images = event.images?.length ? event.images : undefined
-            if (event.delivery) existing.delivery = event.delivery
           }
           break
         }
@@ -6700,8 +6528,6 @@ export const useProjectStore = defineStore('projects', () => {
           id: entryId || makeQueuedId(),
           text: trimmed,
           images: event.images?.length ? event.images : undefined,
-          delivery: event.delivery === 'steer' ? 'steer' : 'queue',
-          steering: false,
           waiting: Boolean(event.waiting),
         })
         queuedMessages.value[chatId] = list
@@ -6725,7 +6551,6 @@ export const useProjectStore = defineStore('projects', () => {
         // Authoritative queue order from the backend (e.g. after a reorder/edit
         // from another client, or on reconnect). Rebuild local chips to match.
         const incoming = event.queue || []
-        clearSteerLockTimer(chatId)
         if (!incoming.length) {
           delete queuedMessages.value[chatId]
           break
@@ -6734,36 +6559,8 @@ export const useProjectStore = defineStore('projects', () => {
           id: q.id || makeQueuedId(),
           text: (q.text || '').trim(),
           images: q.images?.length ? q.images : undefined,
-          delivery: q.delivery === 'steer' ? 'steer' : 'queue',
-          steering: Boolean(q.steering),
-          waiting: Boolean(q.waiting) && !q.steering,
+          waiting: Boolean(q.waiting),
         }))
-        break
-      }
-
-      case 'steered': {
-        // The provider took the steer: the entries leave the queue and the
-        // message is its own user turn. Replays dedup by turn_index.
-        _commitStreamingTextToTimeline(chatId)
-        clearSteerLockTimer(chatId)
-        removeQueuedByIds(chatId, event.entry_ids)
-        const trimmed = (event.text || '').trim()
-        if (!trimmed) break
-        const turnIndex = event.turn_index
-        if (turnIndex != null && msgs.some(m => m.role === 'user' && m.turn_index === turnIndex)) break
-        const last = msgs[msgs.length - 1]
-        if (turnIndex == null && last && last.role === 'user' && last.content === trimmed) break
-        msgs.push({
-          role: 'user',
-          content: trimmed,
-          timestamp: event.sent_at || new Date().toISOString(),
-          images: event.images?.length ? event.images : undefined,
-          turn_index: turnIndex,
-          steered: true,
-          origin: event.origin || undefined,
-        })
-        messages.value[chatId] = normalizeMessages([...msgs])
-        persistMessages()
         break
       }
 
@@ -6782,22 +6579,10 @@ export const useProjectStore = defineStore('projects', () => {
         break
       }
 
-      case 'steer_fallback': {
-        // A steer could not be delivered: the entries are plain queued
-        // messages again. Say so, because nothing else on screen changed.
-        const ids = new Set(event.entry_ids || [])
-        for (const q of queuedMessages.value[chatId] || []) {
-          if (!ids.has(q.id)) continue
-          q.delivery = 'queue'
-          q.steering = false
-          q.waiting = false
-        }
-        clearSteerLockTimer(chatId)
-        setSteerNotice(chatId, STEER_FALLBACK_NOTICE[event.reason] || STEER_FALLBACK_NOTICE.not_running)
-        break
-      }
-
       case 'text_delta':
+        // A subagent's words stay out of the parent's reply, as the history
+        // renderer keeps them out: a reload must not show what the live view did not.
+        if (event.parent_tool_use_id) break
         // Visible text starts: any pending thinking block has ended, lock it
         // into the timeline so the Reasoning bubble renders it after the turn.
         _commitStreamingThinkingToTimeline(chatId)
@@ -6816,7 +6601,6 @@ export const useProjectStore = defineStore('projects', () => {
         break
 
       case 'tool_use': {
-        backgroundableCalls.value[chatId] = nextBackgroundableCalls(backgroundableCalls.value[chatId], event, Date.now())
         // AskUserQuestion is rendered as an interactive picker above the
         // composer, not as a trace line. The headless CLI auto-cancels the
         // call with empty answers; the user's next message implicitly
@@ -6866,7 +6650,7 @@ export const useProjectStore = defineStore('projects', () => {
                 event.request_id || '',
                 event.session_id || '',
               )
-              liveQuestionClock[chatId] = nextTerminalOfferClock()
+              liveQuestionClock[chatId] = nextChatReadClock()
             }
             // Nudge the user when the tab is backgrounded so they don't
             // miss a question that the model needs answered. A memory pass is
@@ -6892,6 +6676,68 @@ export const useProjectStore = defineStore('projects', () => {
         _commitStreamingThinkingToTimeline(chatId)
         _commitStreamingTextToTimeline(chatId)
 
+        // A subagent call is one card keyed by its tool_use_id. The events it
+        // launches (parent_tool_use_id set) nest under that card, not the trace.
+        if (event.tool_use_id && !event.parent_tool_use_id && isSubagentCallName(event.tool_name)) {
+          const known = _findSubagentCard(chatId, event.tool_use_id)
+          if (known) {
+            rememberSubagentCall(known, event.tool_input || '')
+          } else {
+            if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
+            streamingTimeline.value[chatId].push({
+              kind: 'subagent',
+              card: newSubagentCard(event.tool_use_id, event.tool_input || ''),
+              started_at: Date.now(),
+            })
+          }
+          break
+        }
+        const parentCard = event.parent_tool_use_id
+          ? _findSubagentCard(chatId, event.parent_tool_use_id)
+          : undefined
+        if (parentCard) {
+          const touches = event.file_touches?.length
+            ? event.file_touches
+            : (event.file_touch?.file_path ? [event.file_touch] : [])
+          const files = touches.filter(touch => touch?.file_path)
+          if (files.length) {
+            for (const touch of files) {
+              addSubagentStep(parentCard, {
+                kind: 'file',
+                file_path: touch.file_path,
+                action: touch.action || 'touched',
+                tool: event.tool_name,
+                tool_use_id: event.tool_use_id,
+              })
+            }
+          } else {
+            addSubagentStep(parentCard, {
+              kind: 'activity',
+              line: event.tool_input
+                ? `${toolIcon(event.tool_name)} ${event.tool_name} ${event.tool_input}`
+                : `${toolIcon(event.tool_name)} ${event.tool_name}`,
+              tool_use_id: event.tool_use_id,
+            })
+          }
+          break
+        }
+
+        // A shell call is one card keyed by its tool_use_id: its command and background flag now,
+        // its state and output tail on the result. Its file cards (below) still show.
+        if (event.shell && event.tool_use_id && !event.parent_tool_use_id) {
+          const known = _findShellCard(chatId, event.tool_use_id)
+          if (known) {
+            rememberShellCall(known, event.tool_input || '', event.shell_background === true)
+          } else {
+            if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
+            streamingTimeline.value[chatId].push({
+              kind: 'shell',
+              card: newShellCard(event.tool_use_id, event.tool_input || '', event.shell_background === true),
+              started_at: Date.now(),
+            })
+          }
+        }
+
         // File-mutating tool calls (Write/Edit/MultiEdit/NotebookEdit/Bash
         // creates) get their own inline preview card. Backend tags these with
         // `file_touch` / `file_touches` in chat_broker.event_to_json. Subagent
@@ -6913,25 +6759,40 @@ export const useProjectStore = defineStore('projects', () => {
           break
         }
 
-        // Tool calls that fire from inside a subagent arrive with
-        // parent_tool_use_id set. They belong to the subagent, which the PWA
-        // already shows as its own trace row (SubagentPanel) linking to the
-        // subagent transcript. Inlining them in the parent trace
-        // too double-counts the work and inflates the parent turn's tool-call
-        // total (e.g. parent header shows "15 tool calls" while the subagent
-        // ran 31), so we drop them here; the subagent's own view owns them.
-        if (event.parent_tool_use_id) break
+        // The shell card carries a shell call, so it gets no activity line.
+        if (event.shell && event.tool_use_id && !event.parent_tool_use_id) break
 
         const line = event.tool_input
           ? `${toolIcon(event.tool_name)} ${event.tool_name} ${event.tool_input}`
           : `${toolIcon(event.tool_name)} ${event.tool_name}`
 
-        _pushToolLine(chatId, line, event.tool_use_id)
+        // Tool calls that fire from inside a subagent arrive with
+        // parent_tool_use_id set. They nest under the parent's dispatch row as
+        // an indented turnstile line (`isSubagentLine` styles it).
+        _pushToolLine(chatId, event.parent_tool_use_id ? `↳ ${line}` : line, event.tool_use_id)
         break
       }
 
       case 'tool_result': {
-        backgroundableCalls.value[chatId] = nextBackgroundableCalls(backgroundableCalls.value[chatId], event, Date.now())
+        // A subagent call's result settles its card: a launch acknowledgement
+        // (background) leaves it running, a terminal child status or a plain
+        // completion closes it. Child results (parent_tool_use_id) are steps.
+        if (event.tool_use_id && !event.parent_tool_use_id) {
+          const subagent = _findSubagentCard(chatId, event.tool_use_id)
+          if (subagent) {
+            settleSubagentCard(subagent, event)
+            break
+          }
+        }
+        // A shell call's result settles its card: a background launch leaves it running, a
+        // foreground result sets its exit state and output tail.
+        if (event.tool_use_id && !event.parent_tool_use_id) {
+          const shell = _findShellCard(chatId, event.tool_use_id)
+          if (shell) {
+            settleShellCard(shell, event)
+            break
+          }
+        }
         // A call's completion arrives as its own frame. Mark the line the call
         // already painted; never push a second one (#1416). A success needs no
         // mark, so only `is_error` does anything. Claude sends no such frame.
@@ -7014,11 +6875,9 @@ export const useProjectStore = defineStore('projects', () => {
 
       case 'thinking':
         // Thinking deltas fired from inside a Task subagent arrive with
-        // parent_tool_use_id set. The subagent's transcript belongs to its own
-        // read-only view (SubagentPanel links to it), so accumulating these
-        // deltas into the parent's thinking buffer would leak the subagent's
-        // reasoning into the parent turn's trace and end up in the persisted
-        // history as a stray _thinking message long after the subagent ended.
+        // parent_tool_use_id set. Subagent reasoning is not shown: accumulating
+        // it into the parent's thinking buffer would leak it into the parent
+        // turn's trace.
         if (event.parent_tool_use_id) break
         // Accumulate into the thinking buffer. Committed to the timeline
         // when the model switches to visible text or fires a tool_use
@@ -7050,11 +6909,12 @@ export const useProjectStore = defineStore('projects', () => {
         // the live Thinking/Working trace (one line, updated in place)
         // instead of dropping them or stacking a chat bubble per tick.
         const isCompacting = /compact/i.test(message)
-        const compacted = parseCompactedStatus(message)
-        if (compacted) {
-          compactState.value[chatId] = { running: false, tokens: compacted.tokens }
+        if (isCompactedStatus(message)) {
+          compactState.value[chatId] = { running: false }
+          // The figure before the compaction no longer holds; the turn's result brings the new one.
+          contextReports.value[chatId] = { usage: null, at: stampAfter(messages.value[chatId] ?? []) }
         } else if (isCompacting) {
-          compactState.value[chatId] = { running: true, tokens: null }
+          compactState.value[chatId] = { running: true }
         }
         if (isCompacting) {
           _pushStatusLine(chatId, message)
@@ -7088,9 +6948,7 @@ export const useProjectStore = defineStore('projects', () => {
         break
 
       case 'result': {
-        delete backgroundableCalls.value[chatId]
         settleCompactState(chatId)
-        clearSteerLockTimer(chatId)
         // The broker replays its whole event buffer to every new subscriber,
         // so a reconnect receives the terminal `result` of a turn the history
         // reload already hydrated. Rendering it again appended a second
@@ -7176,6 +7034,23 @@ export const useProjectStore = defineStore('projects', () => {
               timestamp: now,
               tool_name: '_thinking',
             })
+          } else if (entry.kind === 'subagent') {
+            // The card keeps its bounded steps; step_count stays the full count.
+            msgs.push({
+              role: 'system',
+              content: subagentTitle(entry.card),
+              timestamp: now,
+              tool_name: '_subagent',
+              subagent: { ...entry.card, steps: entry.card.steps.slice(0, SUBAGENT_STEP_LIMIT) },
+            })
+          } else if (entry.kind === 'shell') {
+            msgs.push({
+              role: 'system',
+              content: shellTitle(entry.card),
+              timestamp: now,
+              tool_name: '_shell',
+              shell: { ...entry.card },
+            })
           } else if (entry.kind === 'status') {
             // Transient trace-only line (e.g. compaction ticks) — never
             // persisted as a chat message, live view only.
@@ -7202,11 +7077,14 @@ export const useProjectStore = defineStore('projects', () => {
           const chat = chats.value.find(c => c.chat_id === chatId)
           if (chat) chat.session_id = event.session_id
         }
+        const finishedAt = event.completed_at || new Date().toISOString()
+        // A compaction turn ends with no reply, so its usage would reach no message.
+        if (event.usage?.context_pct) contextReports.value[chatId] = { usage: event.usage, at: finishedAt }
         if (text.trim() || event.is_error) {
           msgs.push({
             role: 'assistant',
             content: text.trim(),
-            timestamp: event.completed_at || new Date().toISOString(),
+            timestamp: finishedAt,
             is_error: event.is_error,
             effective_model: event.effective_model,
             usage: event.usage,
@@ -7255,13 +7133,16 @@ export const useProjectStore = defineStore('projects', () => {
             last_error: event.last_error || '',
             attempts: event.attempts || 0,
             interval_seconds: event.interval_seconds || 3600,
+            kind: event.kind,
+            mode: event.mode,
+            schedule_id: event.schedule_id,
+            manual_only: event.manual_only,
           } : null
         }
         break
       }
 
       case 'error': {
-        delete backgroundableCalls.value[chatId]
         settleCompactState(chatId)
         if (isRestartDrainMessage(event.message)) {
           undoOptimisticSend(chatId)
@@ -7363,6 +7244,8 @@ export const useProjectStore = defineStore('projects', () => {
             session_id: event.session_id,
             tool_name: event.tool_name,
             tool_input: event.tool_input || '',
+            shell_command: event.shell_command === true,
+            shell_cwd: event.shell_cwd,
             message: event.message,
             received_at: Date.now(),
           },
@@ -7378,8 +7261,8 @@ export const useProjectStore = defineStore('projects', () => {
         ) {
           pushToast({
             chat_id: chatId,
-            title: 'ciaobot needs approval',
-            body: `${event.tool_name}: ${event.message}`,
+            title: event.shell_command ? 'Shell command needs approval' : 'ciaobot needs approval',
+            body: event.shell_command ? 'Review the command in the active chat.' : `${event.tool_name}: ${event.message}`,
           })
         }
         break
@@ -7413,47 +7296,47 @@ export const useProjectStore = defineStore('projects', () => {
 
   return {
     // State
-    projects, chats, workspaces, workspaceProviderOptions, activeWorkspace, activeChatId, besideChatId, bootstrapped, chatsHealth, messages, messageHistoryLoading, subagents, unread, lastResultSnippet, lastResultSnippetAt, lastResultSnippetNeedsRebase,
-    streaming, streamingText, streamingThinking, pendingImages, pendingComments, pendingChatComments, fileComments, queuedMessages, backgroundableCalls, steerNotice,
-    projectStreaming, wakeStreaming, isWakeStreaming, backgroundAgents, runningSubagents, stoppingTasks, stopTaskErrors, toasts, pendingPermissions, permissionSubmissions, activeQuestions, questionSubmissions, activeCapabilityQuestions, creatingChatProjectIds,
-    terminalOffers,
-    chatActions,
+    projects, chats, workspaces, workspaceRegistryStatus, workspaceRegistryError, workspaceScopeReady, lastWorkspaceSwitch,
+    workspaceProviderOptions, claudeTrimOptions, activeWorkspace, activeChatId, besideChatId, bootstrapped, chatsHealth, messages, messageHistoryLoading, unread, lastResultSnippet, lastResultSnippetAt, lastResultSnippetNeedsRebase,
+    streaming, streamingText, streamingThinking, pendingImages, pendingComments, pendingChatComments, fileComments, queuedMessages,
+    projectStreaming, runningShells, wakeStreaming, isWakeStreaming, toasts, pendingPermissions, permissionSubmissions, activeQuestions, questionSubmissions, activeCapabilityQuestions, creatingChatProjectIds,
+    chatActions, pendingChatModeWrites,
     serverRestarting, serverRestartMessage,
     // Computed
-    workspaceProjects, workspaceOptions, activeChat, activeProject, activeMessages, activeSubagents,
-    isViewedChat, viewedChatIds, chatById, messagesFor, isMessageHistoryLoading, subagentsFor, isChatWakeStreaming,
-    streamingTextFor, streamingThinkingFor, queuedFor, backgroundAgentsFor, backgroundableCallsFor, timelineFor,
+    workspaceProjects, workspaceOptions, activeChat, activeProject, activeMessages,
+    isViewedChat, viewedChatIds, chatById, messagesFor, isMessageHistoryLoading, isChatWakeStreaming,
+    streamingTextFor, streamingThinkingFor, queuedFor, timelineFor,
     deniedToolUseIdsFor, streamStartedAtFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
-    isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, activeBackgroundAgents, activeBackgroundableCalls, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,
+    isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,
     chatUnread, chatNeedsInput, chatFailed, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead,
-    recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatHasBackgroundAgents, stopBackgroundTask, runningSubagentsFor, chatHasRunningSubagents, chatIsWorking, anyChatBusy, workspaceIsStreaming, projectFor,
+    recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, workspaceIsStreaming, projectFor,
     chatPostprocess,
     memoryPassNeedsAttention, memoryInsightRows,
     archivingChats, isArchiving,
     canLoadOlderByChat, isLoadingOlderByChat,
     // Actions
-    setQueuedDelivery,
+    sendQueuedNow,
     fetchAll, fetchWorkspaces, createWorkspace, reorderWorkspaces, updateWorkspace,
     archiveWorkspace, fetchArchivedWorkspaces, restoreArchivedWorkspace,
-    workspaceRegistryRevision, refreshWorkspaceRegistry,
+    workspaceRegistryRevision, workspaceRegistryEvent, refreshWorkspaceRegistry,
     createProject, updateProject, reorderProjects, reorderableProjects, projectOrderEpoch, deleteProject, completeProject,
     fetchCompletedProjects, restoreProject,
     generalProject,
-    createChat, newChatInGeneral, newChatInProject, renameChat, updateChat, setChatCodeMode, handoverChat, forkChat, moveChat, deleteChat, closeChat, clearActiveChatView, archiveChat, continueArchivedChat, newSession,
-    setChatRetry, stopChatRetry, tryChatRetryNow,
-    switchChat, attachBesideChat, switchWorkspace, setWorkspaceSwitchGuard, clearWorkspaceSwitchGuard, registerWorkspaceSwitchGuard, openChatFromDeepLink, ensureWorkspaceForChat,
+    createChat, newChatInGeneral, newChatInProject, renameChat, updateChat, handoverChat, forkChat, moveChat, deleteChat, closeChat, clearActiveChatView, archiveChat, continueArchivedChat, newSession,
+    setChatRetry, stopChatRetry, stopRecovery, tryChatRetryNow, continueRecovery, checkRecoveryStatus, acknowledgeRecoveryReconciled, unknownRecoveryOutcomes, recoveryOutcomeStorageUnavailable,
+    switchChat, attachBesideChat, switchWorkspace, setWorkspaceSwitchGuard, clearWorkspaceSwitchGuard, registerWorkspaceSwitchGuard, registerHomeDraftGuard, hasHomeDraft, registerMountedChat, openChatFromDeepLink, ensureWorkspaceForChat,
     syncLatest, reconcileChatList,
-    sendMessage, stopChat, moveChatToBackground, compactChat, compactRequests, compactState, respondPermission, respondQuestion, respondCapability, markResolvedQuestion, uploadImages, uploadImageRefs, addPendingImageRefs, removePendingImage, clearPendingImages, addPendingFiles, removePendingFile,
+    sendMessage, stopChat, compactChat, compactRequests, compactState, contextReports, respondPermission, respondQuestion, respondCapability, markResolvedQuestion, uploadImages, uploadImageRefs, pushUploadNotice, addPendingImageRefs, removePendingImage, clearPendingImages, addPendingFiles, removePendingFile,
     addPendingComment, removePendingComment, clearPendingComments,
     addPendingChatComment, removePendingChatComment, clearPendingChatComments, updatePendingChatComment,
     addPendingChatCommentImage, removePendingChatCommentImage,
     addFileCommentImage, removeFileCommentImage,
     fileCommentsFor, removeFileComment, updateFileComment,
     pinFile, unpinFile, pinnedFileFor, applyChatPinState, applyChatPinsSnapshot, dropChatPinState, pruneChatPins, isChatPinPending,
-    terminalOfferReadStart, dismissTerminalOffer,
-    startChatAction, dismissChatAction, continueChatAction,
+    chatReadStart,
+    startChatAction, dismissChatAction, continueChatAction, answerChatAction,
     removeQueued, removeQueuedById, requestQueuedEdit, ackQueuedEdit, pendingQueueTakes, queueTakeFailures, reorderQueued, clearQueued,
-    loadMessages, loadSubagents, loadSubagent, refreshRunningSubagents, setSubagentViewActive,
+    loadMessages,
     loadOlderMessages, expandMessagePart,
     connectWs, disconnectWs, connectEventsWs, reconnectNow,
     engineSeenAliveWithin,

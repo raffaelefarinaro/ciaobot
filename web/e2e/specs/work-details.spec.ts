@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { boot, COMPOSER, isolate } from '../support/app'
+import { boot, COMPOSER, isolate, openChatDetails, TOUCH_FLOOR } from '../support/app'
 
 for (const mobile of [false, true]) {
   test.describe(mobile ? 'Chat details drawer' : 'Chat details window', () => {
@@ -18,7 +18,7 @@ for (const mobile of [false, true]) {
       })
       await boot(page, '/chat/alpha-chat-2', COMPOSER)
       const surface = page.locator('#chat-work-rail')
-      if (mobile) await page.locator('.work-inspector-trigger').click()
+      if (mobile) await openChatDetails(page)
       await expect(surface).toBeVisible()
       // Always loaded starts closed; its summary opens it.
       const loaded = surface.locator('details.agent-context-loaded')
@@ -38,8 +38,8 @@ for (const mobile of [false, true]) {
       await expect(close.locator('svg path')).toHaveAttribute('d', 'm6 6 12 12M18 6 6 18')
       const size = await close.boundingBox()
       if (mobile) {
-        expect(size!.width).toBeGreaterThanOrEqual(44)
-        expect(size!.height).toBeGreaterThanOrEqual(44)
+        expect(size!.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+        expect(size!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
       }
       await page.locator('html').evaluate(el => el.classList.remove('theme-light'))
       await page.screenshot({ path: testInfo.outputPath('dark.png'), animations: 'disabled' })
@@ -47,9 +47,19 @@ for (const mobile of [false, true]) {
       await page.screenshot({ path: testInfo.outputPath('light.png'), animations: 'disabled' })
       await close.click()
       await expect(surface).toHaveCount(0)
-      const opener = page.locator('.work-inspector-trigger')
+      // At phone width the drawer was opened from the ⋯ menu, so ⋯ gets focus back.
+      const opener = mobile
+        ? page.getByRole('button', { name: /^More chat actions/ })
+        : page.locator('.work-inspector-trigger')
       await expect(opener).toBeFocused()
-      await opener.press('Enter')
+      if (mobile) {
+        // ⋯ opens its menu; Chat details is the first item, so Enter there opens the drawer.
+        await opener.press('Enter')
+        await expect(page.getByRole('menuitem', { name: 'Chat details' })).toBeFocused()
+        await page.keyboard.press('Enter')
+      } else {
+        await opener.press('Enter')
+      }
       await expect(surface).toBeVisible()
       await expect(close).toBeFocused()
       const overflow = await surface.evaluate(el => el.scrollWidth - el.clientWidth)
@@ -60,3 +70,19 @@ for (const mobile of [false, true]) {
     })
   })
 }
+
+test('the Context meter and Compact read an ACP turn\'s usage', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await isolate(page, `work-details-acp-usage-${testInfo.workerIndex}`)
+  await boot(page, '/chat/alpha-chat-2', COMPOSER)
+  // The fixture chat starts empty; its default transcript ends on a reply with ACP usage.
+  await page.request.post('/__fixture__/transcript', { data: {} })
+  await page.reload()
+  await expect(page.locator('.startup-overlay')).toHaveCount(0)
+  const surface = page.locator('#chat-work-rail')
+  const meter = surface.getByRole('meter', { name: 'Context window used' })
+  await expect(meter).toContainText('39% used')
+  await expect(meter).toHaveAttribute('title', '78.4k of 200k tokens')
+  await expect(surface.getByRole('button', { name: 'Compact' })).toBeEnabled()
+  await surface.locator('section.agent-context').screenshot({ path: testInfo.outputPath('context.png') })
+})

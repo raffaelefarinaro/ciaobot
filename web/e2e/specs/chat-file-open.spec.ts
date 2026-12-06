@@ -12,6 +12,7 @@ for (const mobile of [false, true]) {
       { role: 'user', content: 'Write a draft', turn_index: 0 },
       { role: 'assistant', content: 'Open `memory-vault/Workspace/draft.md`.', turn_index: 0 },
     ] }))
+    await page.route('**/api/chats/alpha-chat-1/file-paths/resolve', route => route.fulfill({ json: { results: route.request().postDataJSON().paths.map((input: string) => ({ input, path: input === 'memory-vault/Workspace/draft.md' ? canonical : null })) } }))
     await page.route('**/api/chats/alpha-chat-1/file-path?*', route => route.fulfill({ json: { path: canonical } }))
     await page.route('**/api/workspace-file?*', route => route.fulfill({ body: '# Workspace draft\n\nCorrect source workspace.', contentType: 'text/plain' }))
     let pinAttempts = 0
@@ -24,7 +25,7 @@ for (const mobile of [false, true]) {
     })
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
     await expect(page.locator('.startup-overlay')).toHaveCount(0)
-    const fileLink = page.locator('a[data-file-path="memory-vault/Workspace/draft.md"]')
+    const fileLink = page.locator(`a[data-file-path="${canonical}"]`)
     await fileLink.click()
     const viewer = page.locator('.fv-modal')
     await expect(viewer).toBeVisible()
@@ -67,11 +68,12 @@ test('Back closes the file viewer and leaves the chat where it was', async ({ br
       { role: 'user', content: 'Write a draft', turn_index: 0 },
       { role: 'assistant', content: 'Open `memory-vault/Workspace/draft.md`.', turn_index: 0 },
     ] }))
+    await page.route('**/api/chats/alpha-chat-1/file-paths/resolve', route => route.fulfill({ json: { results: route.request().postDataJSON().paths.map((input: string) => ({ input, path: input === 'memory-vault/Workspace/draft.md' ? canonical : null })) } }))
     await page.route('**/api/chats/alpha-chat-1/file-path?*', route => route.fulfill({ json: { path: canonical } }))
     await page.route('**/api/workspace-file?*', route => route.fulfill({ body: '# Workspace draft\n\nCorrect source workspace.', contentType: 'text/plain' }))
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
     await expect(page.locator('.startup-overlay')).toHaveCount(0)
-    const fileLink = page.locator('a[data-file-path="memory-vault/Workspace/draft.md"]')
+    const fileLink = page.locator(`a[data-file-path="${canonical}"]`)
     const viewer = page.locator('.fv-modal')
     const marker = () => page.evaluate(() => (history.state?.ciaoOverlay ?? null) as string | null)
 
@@ -107,7 +109,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   page.on('request', request => {
     const pathname = new URL(request.url()).pathname
     if (/^\/assets\/.*\.(?:js|css)$/.test(pathname)) homeAssets.add(pathname)
-    if (/\/assets\/(?:ChatPanel|FileViewerModal|PinnedFilePanel)-.*\.js$/.test(pathname)) {
+    if (/\/assets\/(?:ChatPanel|FileViewerModal|PinnedFilePanel|SettingsSidebarNav|ModelSelector)-.*\.js$/.test(pathname)) {
       optionalRequests.push(pathname)
     }
   })
@@ -134,10 +136,105 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   expect(compressedHomeBytes).toBeLessThan(280_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
+  await page.getByRole('button', { name: /Model for the new chat/ }).click()
+  await expect(page.getByRole('listbox')).toBeVisible()
+  expect(optionalRequests.some(path => path.includes('/ModelSelector-'))).toBe(true)
+  await page.keyboard.press('Escape')
+
+  await page.getByRole('link', { name: 'settings', exact: true }).click()
+  await expect(page.locator('nav[aria-label="Settings sections"]')).toBeVisible()
+  expect(optionalRequests.some(path => path.includes('/SettingsSidebarNav-'))).toBe(true)
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
   expect(optionalRequests.some(path => path.includes('/ChatPanel-'))).toBe(true)
   expect(optionalRequests.some(path => /\/(?:FileViewerModal|PinnedFilePanel)-/.test(path))).toBe(false)
   await expect(page.locator('.messages')).toHaveAttribute('aria-busy', 'false')
   await expect(page.locator('.history-skeleton-stack')).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath('chat.png'), fullPage: true })
+})
+
+for (const action of ['escape', 'focus', 'outside'] as const) {
+  test(`pending Home model picker cancels on ${action}`, async ({ page }, testInfo) => {
+    await isolate(page, `model-pending-${action}-${testInfo.workerIndex}`)
+    let release!: () => void
+    let requested!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const requestStarted = new Promise<void>(resolve => { requested = resolve })
+    await page.route(/\/assets\/ModelSelector-.*\.js$/, async route => {
+      requested()
+      await gate
+      await route.continue()
+    })
+    try {
+      await boot(page)
+      const trigger = page.getByRole('button', { name: /Model for the new chat/ })
+      const prompt = page.locator('#home-intake-prompt')
+      await trigger.click()
+      await requestStarted
+      if (action === 'escape') await page.keyboard.press('Escape')
+      else if (action === 'focus') await prompt.focus()
+      else await prompt.click()
+      await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+      const response = page.waitForResponse(/\/assets\/ModelSelector-.*\.js$/)
+      release()
+      await response
+      await expect(page.getByRole('listbox')).toHaveCount(0)
+      if (action !== 'escape') await expect(prompt).toBeFocused()
+      else await expect(trigger).toBeFocused()
+      await trigger.click()
+      await expect(page.getByRole('listbox')).toBeVisible()
+    } finally {
+      release()
+    }
+  })
+}
+
+test('a slow or failed Settings navigation chunk offers confirmed reload', async ({ page }, testInfo) => {
+  await isolate(page, `settings-nav-load-${testInfo.workerIndex}`)
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let chunkUrl = ''
+  let chunkStarted!: () => void
+  const chunkRequest = new Promise<void>(resolve => { chunkStarted = resolve })
+  let duplicateStarted!: () => void
+  const duplicateRequest = new Promise<void>(resolve => { duplicateStarted = resolve })
+  let allowReload = false
+  let reloadRequests = 0
+  await page.route(/\/assets\/SettingsSidebarNav-.*\.js$/, async route => {
+    chunkUrl = route.request().url()
+    chunkStarted()
+    if (route.request().resourceType() === 'fetch') duplicateStarted()
+    if (!allowReload) {
+      await gate
+      await route.abort()
+    } else {
+      reloadRequests++
+      await route.continue()
+    }
+  })
+  try {
+    await boot(page)
+    await page.getByRole('link', { name: 'settings', exact: true }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'Loading settings navigation' })).toBeVisible()
+    await chunkRequest
+    // A second request for the same asset must not escape the failure phase.
+    const duplicate = page.evaluate(url => fetch(url).then(() => true, () => false), chunkUrl)
+    await duplicateRequest
+    release()
+    expect(await duplicate).toBe(false)
+    const error = page.getByRole('alert').filter({ hasText: 'Settings navigation could not load' })
+    await expect(error).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('settings-nav-error.png') })
+    await error.getByRole('button', { name: 'Reload Ciaobot' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Reload Ciaobot' })
+    await expect(dialog).toContainText('Unsaved changes')
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(error).toBeVisible()
+    await error.getByRole('button', { name: 'Reload Ciaobot' }).click()
+    allowReload = true
+    await dialog.getByRole('button', { name: 'Reload', exact: true }).click()
+    await expect(page.locator('nav[aria-label="Settings sections"]')).toBeVisible()
+    expect(reloadRequests).toBeGreaterThan(0)
+  } finally {
+    release()
+  }
 })

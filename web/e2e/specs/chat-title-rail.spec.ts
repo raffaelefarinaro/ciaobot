@@ -2,8 +2,8 @@ import { expect, test } from '@playwright/test'
 import { COMPOSER, boot, isolate } from '../support/app'
 
 /**
- * The chat title rail needs a real layout: jsdom has no scroll snapping, no
- * touch scrolling and no box geometry. The fixture gives workspace alpha two
+ * The chat title rail needs real browser geometry; jsdom has no box layout.
+ * The fixture gives workspace alpha two
  * active chats with the same timestamps, both read, so the rail order is
  * [alpha-chat-1, alpha-chat-2].
  */
@@ -22,6 +22,8 @@ test.describe('chat title rail, desktop', () => {
     await expect(current).toContainText('alpha first conversation')
     await expect(page.getByRole('button', { name: 'Next chat' })).toHaveCount(0)
     await expect(page.locator('.chat-code-badge')).toHaveCount(0)
+    // Never a native scroller: iOS would blur the title under the status bar.
+    expect(await page.locator('.title-rail-strip').evaluate(el => getComputedStyle(el).overflowX)).toBe('hidden')
 
     const header = page.locator('.chat-panel .pane-header')
     expect(await header.evaluate(el => el.getBoundingClientRect().height)).toBe(61)
@@ -56,6 +58,55 @@ test.describe('chat title rail, desktop', () => {
     await page.keyboard.press('ArrowRight')
     await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
     await expect(page.locator('.title-rail-item[aria-current="page"]')).toContainText('alpha second conversation')
+  })
+
+  test('recentres the current title after the pane is resized mid-gesture', async ({ page }) => {
+    await boot(page, '/chat/alpha-chat-2', COMPOSER)
+    await page.locator('.title-rail-strip').evaluate(strip => {
+      strip.scrollLeft += strip.clientWidth * 0.3
+      strip.dispatchEvent(new Event('scroll'))
+    })
+    await page.setViewportSize({ width: 700, height: 800 })
+    const title = page.locator('.title-rail-item[aria-current="page"] .title-rail-title')
+    const column = page.locator('.messages-content')
+    await expect.poll(async () => {
+      const [titleBox, columnBox] = await Promise.all([title.boundingBox(), column.boundingBox()])
+      return Math.abs((titleBox!.x + titleBox!.width / 2) - (columnBox!.x + columnBox!.width / 2))
+    }).toBeLessThanOrEqual(2)
+    await page.screenshot({ path: 'test-results/title-rail-resize-recenter.png' })
+  })
+
+  test('a large wheel fling advances one chat and ignores momentum while it loads', async ({ page }) => {
+    await page.route(/\/api\/chats(\?.*)?$/, async route => {
+      const response = await route.fetch()
+      const chats = await response.json() as Array<Record<string, unknown>>
+      const base = chats.find(c => c.chat_id === 'alpha-chat-2')!
+      const extra = Array.from({ length: 11 }, (_, i) => ({ ...base, chat_id: `alpha-extra-${i}`, title: `alpha extra ${i}` }))
+      await route.fulfill({ response, json: [...chats, ...extra] })
+    })
+    await page.route('**/api/chats/alpha-chat-2/messages*', async route => {
+      await new Promise(resolve => setTimeout(resolve, 600))
+      await route.continue()
+    })
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+
+    const strip = page.locator('.title-rail-strip')
+    await strip.evaluate(el => el.dispatchEvent(new WheelEvent('wheel', {
+      deltaX: el.clientWidth * 10,
+      deltaY: 0,
+      bubbles: true,
+      cancelable: true,
+    })))
+    await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
+    await strip.evaluate(el => el.dispatchEvent(new WheelEvent('wheel', {
+      deltaX: el.clientWidth * 10,
+      deltaY: 0,
+      bubbles: true,
+      cancelable: true,
+    })))
+
+    await expect(page.locator('.title-rail-item[aria-current="page"]')).toContainText('alpha second conversation')
+    await expect(page.locator('.chat-panel')).not.toHaveClass(/rail-leaning/)
   })
 
   test('with 13 chats the track keeps one segment per chat inside the rail and the header stays 61px', async ({ page }) => {
@@ -185,43 +236,45 @@ test.describe('chat title rail, phone', () => {
     await isolate(page, `title-rail-phone-${testInfo.workerIndex}`)
   })
 
-  test('has no arrow buttons, snaps the strip, switches on a finished swipe, and never scrolls the document sideways', async ({ page }) => {
+  test('has no arrow buttons, and the strip is not a native scroller', async ({ page }) => {
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
 
     await expect(page.getByRole('button', { name: 'Next chat' })).toHaveCount(0)
-    const snap = await page.locator('.title-rail-strip').evaluate(el => getComputedStyle(el).scrollSnapType)
-    expect(snap).toContain('x mandatory')
-
-    await page.locator('.title-rail-strip').evaluate(el => {
-      el.dispatchEvent(new Event('touchstart'))
-      el.dispatchEvent(new Event('touchend'))
-      el.scrollLeft = el.scrollWidth
-    })
-    await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
-
-    const overflow = await page.evaluate(() => document.scrollingElement!.scrollWidth <= window.innerWidth)
-    expect(overflow).toBe(true)
+    // Never a native scroller: iOS would blur the title under the status bar.
+    expect(await page.locator('.title-rail-strip').evaluate(el => getComputedStyle(el).overflowX)).toBe('hidden')
   })
 
-  test('a native touch pan switches chats after browser pointer cancellation', async ({ page }) => {
+  test('a touch drag switches chats; a short one springs back', async ({ page }) => {
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
     const strip = page.locator('.title-rail-strip')
     const box = (await strip.boundingBox())!
-    await page.locator('.title-rail').evaluate(el => {
-      el.addEventListener('pointercancel', () => el.setAttribute('data-test-pointer-canceled', 'yes'))
-    })
     const cdp = await page.context().newCDPSession(page)
     const y = box.y + box.height / 2
-    const startX = box.x + box.width * 0.85
     const point = (x: number) => ({ x, y, id: 1 })
-    try {
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(startX)] })
-      for (let i = 1; i <= 8; i++) {
-        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point(startX - box.width * 0.7 * i / 8)] })
+    // A real touch drag through CDP: the rail takes it on the pointer path, not a native pan.
+    const drag = async (fromX: number, dx: number) => {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(fromX)] })
+      for (let i = 1; i <= 10; i++) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point(fromX + dx * i / 10)] })
       }
-      await expect(page.locator('.title-rail')).toHaveAttribute('data-test-pointer-canceled', 'yes')
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    }
+    // The strip is narrow on a phone and the touch slop is spent first, so a long pan is needed (see #2659).
+    const offCentre = () => strip.evaluate(el => {
+      const cur = el.querySelector<HTMLElement>('.title-rail-item[aria-current="page"]')!
+      return Math.abs(el.scrollLeft - (cur.offsetLeft + cur.offsetWidth / 2 - el.clientWidth / 2))
+    })
+    try {
+      await drag(box.x + box.width * 0.95, -box.width * 0.9)
       await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
+      await expect(page.locator('.title-rail-item[aria-current="page"]')).toContainText('alpha second conversation')
+
+      // A short drag back toward the previous chat (about 20px) springs back to the current title.
+      await drag(box.x + box.width * 0.5, 20)
+      await expect.poll(offCentre).toBeLessThanOrEqual(2)
+      await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
+      // The swipe never scrolls the document sideways.
+      expect(await page.evaluate(() => document.scrollingElement!.scrollWidth <= window.innerWidth)).toBe(true)
     } finally { await cdp.detach() }
   })
 })

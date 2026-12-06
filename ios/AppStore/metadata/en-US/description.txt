@@ -1,0 +1,15 @@
+Ciaobot is a personal AI assistant that runs on your own Mac or Linux computer and remembers what matters to you. This app puts it in your pocket.
+
+Connect to your Ciaobot server by scanning the QR code shown in its Settings, or by typing its address, and you get the full Ciaobot experience on iPhone and iPad:
+
+• Chats and projects: start a task, follow a reply as it streams, and pick up any conversation where you left it on the computer.
+• Memory: browse and search the notes and vault your assistant keeps.
+• Automations and tasks: check scheduled runs and the task board.
+• Notifications: get told when a chat finishes or needs your answer, and reply from the banner.
+• Widgets: see what needs you, what is in progress and where you left off, with each chat's project, on the Home Screen and Lock Screen.
+• Share sheet: send text, links, photos and files from any app to a new chat.
+• Several servers: switch between a home and a work machine from the header.
+
+Ciaobot is open source. The app talks only to the server you add: no account with us, no analytics, no ads and no tracking. Your conversations stay on your machine and with the AI providers you choose there.
+
+You need a computer running Ciaobot. Install it free from raffaelefarinaro.com/ciaobot. To use the app away from home, make the server reachable over HTTPS, for example with Tailscale.

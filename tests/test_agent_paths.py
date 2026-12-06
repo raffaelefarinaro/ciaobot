@@ -31,3 +31,13 @@ def test_the_transcript_lookup_uses_that_slug(monkeypatch: pytest.MonkeyPatch, t
     expected = tmp_path / ".claude" / "projects" / agent_paths.claude_project_slug(workspace)
     assert _claude_projects_dir(workspace) == expected
     assert "." not in expected.name and "_" not in expected.name
+
+
+def test_claude_global_config_path_order(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    env = {"CLAUDE_CONFIG_PATH": str(tmp_path / "x.json"), "CLAUDE_CONFIG_DIR": str(tmp_path / "d")}
+    assert agent_paths.claude_global_config_path(env) == tmp_path / "x.json"
+    assert agent_paths.claude_global_config_path({"CLAUDE_CONFIG_DIR": str(tmp_path / "d")}) == (
+        tmp_path / "d" / ".claude.json"
+    )
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    assert agent_paths.claude_global_config_path({}) == tmp_path / "home" / ".claude.json"

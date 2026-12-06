@@ -144,8 +144,8 @@ rather than an optional argument.
 
 ## Privacy and durability on disk
 
-The file and its advisory lock are created owner-private — `0o600` on POSIX, a
-protected DACL on Windows, through `ciao.os_support.private` — and the mode of
+The file and its advisory lock are created owner-private — `0o600`, through
+`ciao.os_support.private` — and the mode of
 the file being replaced is deliberately not carried over, so a store left
 readable by anything else is tightened by the next write rather than preserved.
 
@@ -158,16 +158,14 @@ clients that take it, and it does not stop a local process that writes the file
 without taking it.
 
 A write is serialized to a unique sibling temp created by `mkstemp_private`,
-flushed and fsynced, then moved into place with one `os.replace` (retried on
-Windows). A reader sees the old document or the new one, never half of either,
+flushed and fsynced, then moved into place with one `os.replace`. A reader sees the old document or the new one, never half of either,
 and only that call's temp is cleaned up afterwards. If creating, writing or
 replacing fails, the previous document stands and the call raises — a freshly
 minted secret is never handed back as usable when it was not stored.
 
 The store file and the lock file are both refused if the file itself is a link, if
 the path contains a `.` or `..` component, or if it names no file, and the open
-itself does not follow a link (`O_NOFOLLOW` on POSIX,
-`FILE_FLAG_OPEN_REPARSE_POINT` on Windows). Only the final component is checked
+itself does not follow a link (`O_NOFOLLOW`). Only the final component is checked
 for being a link: a link in a parent directory is a layout choice, not a
 threat to this store — macOS resolves `/var` to `/private/var` on every install.
 
@@ -301,8 +299,8 @@ created is an ordinary one the operator opens like any other.
 
 **An ordinary chat, with no escalation.** `ProjectChatManager.start_stream` is
 called as `start_stream(chat_id, prompt)` — the `unattended` flag is never
-named. That flag is what `_effective_mode_for_chat` turns into `bypass` for any
-non-plan chat, and a webhook does not set it. The chat is created like any new
+named. That flag marks a turn unattended, which makes the permission broker deny
+its approval requests, and a webhook does not set it. The chat is created like any new
 chat: its permission mode, model and provider are the operator's new-chat
 defaults from Settings (so a `bypass` default applies here too — a deliberate
 choice, one setting rather than a second per-trigger one), and an approval card raised in the
@@ -418,7 +416,7 @@ have taken.
   it was removed. A record still carrying `mode` is an unknown key, so a
   schema-1 store written before the removal reads as `corrupt_store`: delete
   `<runtime>/webhooks.json` and recreate its triggers. Dispatch never passes
-  `unattended`, so the forced-`bypass` path for automations does not apply.
+  `unattended`, so the unattended-run path for automations does not apply.
 - **Caller-supplied prompts.** `input_policy` is `event_text` only: fixed
   instructions plus bounded event text. A caller-prompt mode is a separately
   approved per-trigger choice, and payload URLs are never fetched.
@@ -480,8 +478,8 @@ have taken.
   revision-checked exactly as the routes are, each returning the public record
   and, for create and rotate only, the one-time secret, which is never logged or
   stored in the clear. Alongside them: the manage recipe and the external sender
-  recipe in `PWA_API.md`, the noun/verb table and the shown-once caveat in the
-  `ciao-cli` skill, and the Webhook triggers subsection in `ciao-capabilities`.
+  recipe in `PWA_API.md`, the syntax and the shown-once caveat in
+  `ciao help webhook`, and the Webhook triggers subsection in `ciao-capabilities`.
   Shipped in #1039, verified end to end by `tests/test_webhook_journey.py`:
   configure → signed request → accepted receipt → exactly one ordinary chat,
   with a duplicate collapsed onto the same receipt and a same-key different-body

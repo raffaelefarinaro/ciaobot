@@ -2,20 +2,32 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { config, flushPromises, mount } from '@vue/test-utils'
+import { config, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h, nextTick } from 'vue'
 
 const mockApiGet = vi.fn()
 const mockApiPost = vi.fn()
+const mountedWrappers: VueWrapper[] = []
 
-vi.mock('../../lib/api', () => ({
-  api: {
-    get: (path: string) => mockApiGet(path),
-    post: (path: string, body?: unknown) => mockApiPost(path, body),
-    patch: vi.fn(() => Promise.resolve({})),
-    del: vi.fn(() => Promise.resolve({})),
+vi.mock('../../lib/api', () => {
+  // The real setup-status route always reports the engine port. Fixtures that
+  // do not care about ports get the normal 8443; a fixture that wants an
+  // unknown or malformed port sets `port` explicitly (including `undefined`).
+  const withDefaultSetupPort = (value: unknown): unknown => {
+    if (value && typeof value === 'object' && 'bootstrap' in value && !('port' in value)) {
+      return { ...(value as Record<string, unknown>), port: 8443 }
+    }
+    return value
   }
-}))
+  return {
+    api: {
+      get: async (path: string) => withDefaultSetupPort(await mockApiGet(path)),
+      post: (path: string, body?: unknown) => mockApiPost(path, body),
+      patch: vi.fn(() => Promise.resolve({})),
+      del: vi.fn(() => Promise.resolve({})),
+    }
+  }
+})
 
 vi.mock('../../lib/push', () => ({
   pushSupported: () => false,
@@ -46,7 +58,18 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  // Unmount before dropping fake timers so every component's polling interval
+  // and timeout is cleared; a mounted wrapper left behind leaks a timer into
+  // the next test.
+  while (mountedWrappers.length) {
+    const wrapper = mountedWrappers.pop()!
+    const instance = wrapper.vm as unknown as { $?: { isUnmounted?: boolean } }
+    if (instance.$?.isUnmounted !== true) wrapper.unmount()
+  }
   vi.clearAllMocks()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  delete (globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__
 })
 
 async function mountLoginView() {
@@ -59,6 +82,7 @@ async function mountLoginView() {
   })
   await flushPromises()
   await nextTick()
+  mountedWrappers.push(wrapper)
   return wrapper
 }
 
@@ -85,7 +109,7 @@ describe('LoginView setup wizard tests', () => {
     expect(wrapper.text()).not.toContain('auth_token')
     expect(wrapper.get('.login-submit').text()).toBe('Log in')
     const help = wrapper.get('a.login-help')
-    expect(help.attributes('href')).toBe('https://www.raffaelefarinaro.com/ciaobot/guide.html#password')
+    expect(help.attributes('href')).toBe('https://www.raffaelefarinaro.com/ciaobot/#password')
     expect(help.attributes('target')).toBe('_blank')
   })
 
@@ -117,6 +141,7 @@ describe('LoginView setup wizard tests', () => {
           name: 'claude',
           ok: false,
           auth: 'missing',
+          state: 'failed',
           command: 'claude auth login',
           detail: 'Run OAuth'
         }
@@ -138,14 +163,18 @@ describe('LoginView setup wizard tests', () => {
     expect(wrapper.text()).toContain('claude auth login')
     expect(wrapper.text()).toContain('Keep the terminal that started Ciaobot open while you finish this setup')
     expect(wrapper.text()).toContain('you can close the terminal and keep using this tab')
-    // The same wizard runs on Windows and Linux: no macOS-only app names.
+    expect((wrapper.find('#setup-workspace').element as HTMLInputElement).value).toBe('~/Ciaobot')
+    // The same wizard runs on Linux too: no macOS-only app names.
     expect(wrapper.text()).not.toContain('Server.app')
 
     // feature tour fills the 2-column grid: six tiles, no empty slot
     const tourItems = wrapper.findAll('.tour-list li')
     expect(tourItems.length).toBe(6)
+    expect(tourItems[0].text()).toContain('Claude Code, Codex or opencode')
     expect(tourItems[5].text()).toContain('Files, with history.')
     expect(tourItems[5].text()).toContain('Create, preview, edit, and restore workspace files right from the UI.')
+    expect(wrapper.text()).toContain('// tour + local setup')
+    expect(wrapper.text()).toContain('First launch from Terminal')
   })
 
   it('hides port and python inputs behind the Advanced toggle', async () => {
@@ -169,10 +198,67 @@ describe('LoginView setup wizard tests', () => {
     await nextTick()
     expect(wrapper.find('#setup-port').exists()).toBe(true)
     expect(wrapper.find('#setup-python').exists()).toBe(true)
-    expect(wrapper.find('#setup-api-fallback').exists()).toBe(true)
+    // The provider deferral is a plain choice, not an .env key field under Advanced.
+    expect(wrapper.find('#setup-defer-provider').exists()).toBe(true)
+    expect(wrapper.find('#setup-api-fallback').exists()).toBe(false)
     expect(wrapper.find('#setup-auth-required').exists()).toBe(false)
     expect((wrapper.find('#setup-port').element as HTMLInputElement).value).toBe('8443')
   })
+
+  it('prefills the engine port reported by setup status and sends it', async () => {
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        port: 9123,
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('down') }))
+    const wrapper = await mountLoginView()
+
+    await wrapper.get('#setup-advanced-toggle').trigger('click')
+    expect((wrapper.get('#setup-port').element as HTMLInputElement).value).toBe('9123')
+
+    await wrapper.get('#setup-password').setValue('hunter2')
+    await wrapper.get('#setup-password-confirm').setValue('hunter2')
+    mockApiPost.mockResolvedValue({ ok: true })
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(mockApiPost).toHaveBeenCalledWith('/api/setup/finish', expect.objectContaining({ port: 9123 }))
+  })
+
+  it('does not overwrite a port the person edited when a status poll arrives', async () => {
+    vi.useFakeTimers()
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        port: 9123,
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    const wrapper = await mountLoginView()
+
+    await wrapper.get('#setup-advanced-toggle').trigger('click')
+    const input = wrapper.get('#setup-port')
+    expect((input.element as HTMLInputElement).value).toBe('9123')
+    await input.setValue('9443')
+    await vi.advanceTimersByTimeAsync(2100)
+    await flushPromises()
+
+    expect((input.element as HTMLInputElement).value).toBe('9443')
+  })
+
 
   it('asks only for the workspace folder and explains the auto-adjust behavior', async () => {
     mockApiGet.mockImplementation((path: string) => {
@@ -194,7 +280,7 @@ describe('LoginView setup wizard tests', () => {
     expect(wrapper.find('#setup-vault').exists()).toBe(false)
     expect(wrapper.find('input[type="radio"][value="existing"]').exists()).toBe(false)
     expect(wrapper.find('input[type="radio"][value="scratch"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain("detects what's inside and adjusts automatically")
+    expect(wrapper.text()).toContain("detects what's inside and keeps it safe")
     // The logical workspace name is chosen here, defaulting to "personal".
     const nameInput = wrapper.find('#setup-workspace-name')
     expect(nameInput.exists()).toBe(true)
@@ -239,18 +325,20 @@ describe('LoginView setup wizard tests', () => {
         bootstrap: true,
         mode: 'bootstrap',
         providers: {
-          claude: { name: 'claude', ok: true, auth: 'oauth', command: 'claude auth login', detail: 'Ready' }
+          claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', command: 'claude auth login', detail: 'Ready' }
         }
       })
     })
 
     const wrapper = await mountLoginView()
     mockApiPost.mockResolvedValue({ ok: true })
+    await wrapper.find('#setup-password').setValue('hunter2')
+    await wrapper.find('#setup-password-confirm').setValue('hunter2')
     await wrapper.find('form').trigger('submit.prevent')
     await flushPromises()
 
     const body = mockApiPost.mock.calls[0][1]
-    expect(body.workspace).toBe('~/ciaobot')
+    expect(body.workspace).toBe('~/Ciaobot')
     // Server adopts the discovered workspaces via detect_nested_workspaces;
     // we don't send a synthetic name that would otherwise be ignored.
     expect(body).not.toHaveProperty('workspace_name')
@@ -259,7 +347,7 @@ describe('LoginView setup wizard tests', () => {
   it('opens the folder picker, lists directories, and writes the selection into the workspace field', async () => {
     const listing = {
       path: '/Users/me/ciaobot',
-      display_path: '~/ciaobot',
+      display_path: '~/Ciaobot',
       parent: '/Users/me',
       dirs: [
         { name: 'memory-vault', path: '/Users/me/ciaobot/memory-vault' },
@@ -283,10 +371,10 @@ describe('LoginView setup wizard tests', () => {
     await wrapper.find('#setup-workspace-browse').trigger('click')
     await flushPromises()
     expect(mockApiGet).toHaveBeenCalledWith(
-      `/api/setup/list-dirs?path=${encodeURIComponent('~/ciaobot')}`
+      `/api/setup/list-dirs?path=${encodeURIComponent('~/Ciaobot')}`
     )
     expect(wrapper.find('.picker-modal').exists()).toBe(true)
-    expect(wrapper.find('.picker-path').text()).toBe('~/ciaobot')
+    expect(wrapper.find('.picker-path').text()).toBe('~/Ciaobot')
     const dirButtons = wrapper.findAll('.picker-dir')
     expect(dirButtons.map(b => b.text())).toEqual(['memory-vault/', 'projects/'])
 
@@ -306,7 +394,7 @@ describe('LoginView setup wizard tests', () => {
     }
     const created = {
       path: '/Users/me/ciaobot',
-      display_path: '~/ciaobot',
+      display_path: '~/Ciaobot',
       parent: '/Users/me',
       dirs: [],
       home: '/Users/me',
@@ -343,8 +431,8 @@ describe('LoginView setup wizard tests', () => {
     await wrapper.find('.picker-new button').trigger('click')
     await flushPromises()
 
-    expect(wrapper.find('.picker-path').text()).toBe('~/ciaobot')
-    expect(wrapper.find('.picker-select').text()).toContain('ciaobot')
+    expect(wrapper.find('.picker-path').text()).toBe('~/Ciaobot')
+    expect(wrapper.find('.picker-select').text()).toContain('Ciaobot')
 
     await wrapper.find('.picker-select').trigger('click')
     await nextTick()
@@ -366,6 +454,7 @@ describe('LoginView setup wizard tests', () => {
           name: 'opencode',
           ok: false,
           auth: 'not_installed',
+          state: 'not_installed',
           command: 'curl -fsSL https://opencode.ai/v2/install | bash',
           detail: 'opencode is not installed on this machine.',
           install_url: 'https://opencode.ai/download',
@@ -395,6 +484,7 @@ describe('LoginView setup wizard tests', () => {
           name: 'claude',
           ok: false,
           auth: 'not_installed',
+          state: 'not_installed',
           command: 'curl -fsSL https://claude.ai/install.sh | bash',
           detail: 'Claude Code is not installed on this machine.',
           install_url: 'https://code.claude.com/docs/en/quickstart#step-1-install-claude-code',
@@ -427,6 +517,7 @@ describe('LoginView setup wizard tests', () => {
           name: 'claude',
           ok: false,
           auth: 'not_installed',
+          state: 'not_installed',
           command: 'curl -fsSL https://claude.ai/install.sh | bash',
           detail: 'Claude Code is not installed on this machine.',
           path_command: 'echo \'export PATH="$HOME/.local/bin:$PATH"\' >> ~/.zshrc && source ~/.zshrc',
@@ -457,6 +548,7 @@ describe('LoginView setup wizard tests', () => {
           name: 'claude',
           ok: false,
           auth: 'not_installed',
+          state: 'not_installed',
           command: 'curl -fsSL https://claude.ai/install.sh | bash',
           detail: 'Claude Code is not installed on this machine.',
           path_command: 'echo \'export PATH="$HOME/.local/bin:$PATH"\' >> ~/.zshrc && source ~/.zshrc',
@@ -493,6 +585,7 @@ describe('LoginView setup wizard tests', () => {
             name: 'claude',
             ok: false,
             auth: 'not_installed',
+            state: 'not_installed',
             command: 'curl -fsSL https://claude.ai/install.sh | bash',
             detail: 'Claude Code is not installed on this machine.',
             path_command: 'echo \'export PATH="$HOME/.local/bin:$PATH"\' >> ~/.zshrc',
@@ -526,6 +619,7 @@ describe('LoginView setup wizard tests', () => {
           name: 'claude',
           ok: false,
           auth: 'missing',
+          state: 'failed',
           command: 'claude auth login',
           detail: 'Run Claude OAuth.',
         },
@@ -549,6 +643,7 @@ describe('LoginView setup wizard tests', () => {
           name: 'claude',
           ok: false,
           auth: 'not_installed',
+          state: 'not_installed',
           command: 'curl -fsSL https://claude.ai/install.sh | bash',
           detail: 'The Claude desktop app is installed (/Applications/Claude.app), but…',
           install_url: 'https://code.claude.com/docs/en/quickstart#step-1-install-claude-code',
@@ -562,6 +657,25 @@ describe('LoginView setup wizard tests', () => {
     expect(wrapper.text()).toContain('The desktop app is installed, but Ciaobot drives the CLI.')
   })
 
+  it('requires inspection of separate notes before submitting', async () => {
+    mockApiGet.mockImplementation((path: string) => path.includes('notes_folder=')
+      ? Promise.resolve({ notes_resolved: '/notes', notes_identity: '1:2' })
+      : Promise.resolve({ bootstrap: true, providers: { claude: { ok: true } } }))
+    mockApiPost.mockResolvedValue({ ok: true })
+    const wrapper = await mountLoginView()
+    await wrapper.get('#setup-password').setValue('hunter2')
+    await wrapper.get('#setup-password-confirm').setValue('hunter2')
+    await wrapper.get('input[type=checkbox]').setValue(true)
+    expect(wrapper.get('button[type=submit]').attributes('disabled')).toBeDefined()
+    await wrapper.get('#setup-notes-folder').setValue('/notes')
+    await wrapper.get('#setup-notes-folder').trigger('change')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Notes: /notes')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(mockApiPost).toHaveBeenCalledWith('/api/setup/finish', expect.objectContaining({ notes_folder: '/notes', notes_resolved: '/notes', notes_identity: '1:2' }))
+  })
+
   it('finishes setup without collecting a notification email', async () => {
     mockApiGet.mockResolvedValue({
       configured: false,
@@ -572,6 +686,7 @@ describe('LoginView setup wizard tests', () => {
           name: 'claude',
           ok: true,
           auth: 'oauth',
+          state: 'ready',
           command: 'claude auth login',
           detail: 'Ready'
         }
@@ -597,7 +712,7 @@ describe('LoginView setup wizard tests', () => {
     // Web Push uses a default VAPID subject server-side, so setup never sends
     // a push_contact.
     expect(mockApiPost).toHaveBeenCalledWith('/api/setup/finish', {
-      workspace: '~/ciaobot',
+      workspace: '~/Ciaobot',
       workspace_name: 'personal',
       port: 8443,
       python: undefined,
@@ -607,7 +722,9 @@ describe('LoginView setup wizard tests', () => {
     })
     const payload = mockApiPost.mock.calls[0][1]
     expect(payload).not.toHaveProperty('push_contact')
-    expect(wrapper.text()).toContain('restarting')
+    expect(wrapper.find('.restarting-body img.wordmark').exists()).toBe(true)
+    expect(wrapper.text()).toContain('// ciaobot is loading config ...')
+    expect(wrapper.text()).toContain('Keep the terminal that started it open until it says setup is complete')
   })
 
   it('explains memory during setup without fetching categories or history', async () => {
@@ -631,6 +748,16 @@ describe('LoginView setup wizard tests', () => {
     expect(memoryTile.text()).toContain('sorted by category')
     // Customization is offered after setup, not performed from here.
     expect(memoryTile.text()).toContain('change those categories any time after setup')
+    // Conversation import is the `import-conversations` skill, not a Memory
+    // Import section: that address is not a memory section any more.
+    expect(memoryTile.text()).not.toContain('Memory → Import')
+    expect(memoryTile.text()).toContain('Codex')
+    expect(memoryTile.text()).toContain('anything uncertain waits on the Unsure list')
+    // The folder hint says what setup does. It never promises an automatic
+    // curation chat, and it does not make a blanket no-reorganise/no-upload
+    // claim that later memory work could falsify.
+    expect(wrapper.text()).not.toContain('initial curation chat')
+    expect(wrapper.text()).not.toContain('never reorganises or uploads')
     // No vault of this install's has been read to write it.
     const paths = mockApiGet.mock.calls.map(([path]) => path as string)
     expect(paths.some((p) => p.includes('entity-types') || p.includes('memory'))).toBe(false)
@@ -638,6 +765,648 @@ describe('LoginView setup wizard tests', () => {
     expect(mockApiPost).not.toHaveBeenCalled()
 
     wrapper.unmount()
+  })
+
+  it('uses ~/Ciaobot and omits terminal instructions and the tour in the Mac app', async () => {
+    const globals = globalThis as Record<string, unknown>
+    globals.__CIAOBOT_DESKTOP__ = true
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+
+    const wrapper = await mountLoginView()
+
+    expect((wrapper.find('#setup-workspace').element as HTMLInputElement).value).toBe('~/Ciaobot')
+    // The app owns and restarts its bundled engine: no terminal, no tour.
+    expect(wrapper.find('.setup-run-note').exists()).toBe(false)
+    expect(wrapper.find('.setup-tour').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Keep the terminal')
+    expect(wrapper.text()).not.toContain('First launch from Terminal')
+    expect(wrapper.text()).toContain('// local setup')
+
+    mockApiPost.mockResolvedValue({ ok: true })
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('down'))))
+    await wrapper.get('#setup-password').setValue('hunter2')
+    await wrapper.get('#setup-password-confirm').setValue('hunter2')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(wrapper.find('.restarting-body').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Setup saved. Ciaobot is starting in this app.')
+    expect(wrapper.text()).not.toContain('Keep the terminal')
+
+    wrapper.unmount()
+  })
+
+  it('offers an existing Codex the server reports, and selects it', async () => {
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        providers: {
+          claude: { name: 'claude', ok: false, auth: 'missing', state: 'failed', command: 'claude auth login', detail: 'Run Claude OAuth.' },
+          codex: { name: 'codex', ok: true, auth: 'signed_in', state: 'ready', command: 'codex login', detail: 'Signed in to Codex.' },
+        },
+      })
+    })
+
+    const wrapper = await mountLoginView()
+    const codex = wrapper.get('input[type="radio"][value="codex"]')
+    await codex.setValue()
+    await nextTick()
+
+    expect(wrapper.get('.provider-status-card').text()).toContain('Signed in to Codex.')
+    expect(wrapper.get('.provider-status-card .badge').text()).toBe('[ok] Ready')
+
+    wrapper.unmount()
+  })
+
+  it('does not offer Codex when the server says the CLI is not installed', async () => {
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        providers: {
+          codex: { name: 'codex', ok: false, auth: 'not_installed', state: 'not_installed', command: 'install codex', detail: 'Not installed.' },
+        },
+      })
+    })
+
+    const wrapper = await mountLoginView()
+
+    expect(wrapper.find('input[type="radio"][value="codex"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('offers a clear provider deferral instead of an .env key checkbox', async () => {
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        providers: { claude: { name: 'claude', ok: false, auth: 'missing', state: 'failed', command: 'claude auth login', detail: 'Run Claude OAuth.' } },
+      })
+    })
+
+    const wrapper = await mountLoginView()
+    const defer = wrapper.get('#setup-defer-provider')
+    expect(wrapper.text()).toContain('Set up a provider later in Settings')
+    expect(wrapper.text()).toContain('cannot answer chats until a provider is connected')
+    expect(wrapper.text()).not.toContain('.env')
+
+    await wrapper.get('#setup-password').setValue('hunter2')
+    await wrapper.get('#setup-password-confirm').setValue('hunter2')
+    await defer.setValue(true)
+    await nextTick()
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+
+    wrapper.unmount()
+  })
+
+  it('reports an adapter install in progress without asking for the install again', async () => {
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        providers: {
+          claude: {
+            name: 'claude',
+            ok: false,
+            auth: 'not_installed',
+            state: 'adapter_missing',
+            installing: true,
+            command: 'install the adapter',
+            detail: 'The ACP adapter claude-agent-acp is installing in the background.',
+          },
+        },
+      })
+    })
+
+    const wrapper = await mountLoginView()
+
+    expect(wrapper.get('.provider-status-card .badge').text()).toBe('[..] Setting up')
+    expect(wrapper.get('.provider-status-card .badge').classes()).toContain('badge--progress')
+    expect(wrapper.text()).toContain('installing in the background')
+    expect(wrapper.find('.command-box').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Install it with the button below')
+
+    wrapper.unmount()
+  })
+
+  it('links a direct loopback page to the port setup chose', async () => {
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        port: 8443,
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    const original = window.location
+    const reload = vi.fn()
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        ...original,
+        origin: 'http://localhost:8443',
+        protocol: 'http:',
+        hostname: 'localhost',
+        host: 'localhost:8443',
+        port: '8443',
+        reload,
+      },
+    })
+    try {
+      const wrapper = await mountLoginView()
+      document.body.appendChild(wrapper.element as HTMLElement)
+      const fetchMock = vi.fn(async () => ({ ok: false }))
+      vi.stubGlobal('fetch', fetchMock)
+      await wrapper.get('#setup-advanced-toggle').trigger('click')
+      await wrapper.get('#setup-port').setValue('9443')
+      await wrapper.get('#setup-password').setValue('hunter2')
+      await wrapper.get('#setup-password-confirm').setValue('hunter2')
+      mockApiPost.mockResolvedValue({ ok: true })
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+      await nextTick()
+
+      expect(wrapper.get('.restart-heading').text()).toBe('Ciaobot is restarting on port 9443')
+      expect(document.activeElement).toBe(wrapper.get('.restart-heading').element)
+      const text = wrapper.text()
+      expect(text).toContain('If Ciaobot runs directly on this computer, open the local address on port 9443.')
+      expect(text).toContain('If this page goes through a proxy or SSH tunnel, forward that to port 9443 instead.')
+      expect(text).not.toContain('Ciaobot now uses port 9443 on this computer')
+      expect(text).toContain('When it starts, log in with the password you just set.')
+      expect(text).toContain('If it does not start, check the engine log in your Ciaobot workspace or start Ciaobot from a terminal.')
+      const link = wrapper.get('.restart-open')
+      expect(link.attributes('href')).toBe('http://localhost:9443/login')
+      expect(link.text()).toBe('Open local address on port 9443')
+      expect(wrapper.find('.restart-recovery').exists()).toBe(false)
+      // The old origin will never answer on the new port: no cross-origin poll.
+      expect(fetchMock).not.toHaveBeenCalled()
+      ;(wrapper.element as HTMLElement).remove()
+    } finally {
+      Object.defineProperty(window, 'location', { configurable: true, value: original })
+    }
+  })
+
+  it('never invents a link through a proxy or tunnel; it names the port and keeps reload same-origin', async () => {
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        port: 8443,
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    const original = window.location
+    const reload = vi.fn()
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        ...original,
+        origin: 'https://ciao.example.test',
+        protocol: 'https:',
+        hostname: 'ciao.example.test',
+        host: 'ciao.example.test',
+        port: '',
+        reload,
+      },
+    })
+    try {
+      const wrapper = await mountLoginView()
+      const fetchMock = vi.fn(async () => ({ ok: false }))
+      vi.stubGlobal('fetch', fetchMock)
+      await wrapper.get('#setup-advanced-toggle').trigger('click')
+      await wrapper.get('#setup-port').setValue('9443')
+      await wrapper.get('#setup-password').setValue('hunter2')
+      await wrapper.get('#setup-password-confirm').setValue('hunter2')
+      mockApiPost.mockResolvedValue({ ok: true })
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+
+      expect(wrapper.find('.restart-open').exists()).toBe(false)
+      expect(wrapper.get('.restart-heading').text()).toBe('Ciaobot is restarting on port 9443')
+      expect(wrapper.text()).toContain('This page is served through https://ciao.example.test')
+      expect(wrapper.text()).toContain('point it at port 9443')
+      expect(wrapper.text()).toContain('When it starts, log in with the password you just set.')
+      expect(wrapper.text()).toContain('start Ciaobot from a terminal')
+      await wrapper.get('.restart-reload').trigger('click')
+      expect(reload).toHaveBeenCalledTimes(1)
+      expect(fetchMock).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(window, 'location', { configurable: true, value: original })
+    }
+  })
+
+  it('lets the Mac app reconnect when setup changes the port', async () => {
+    const globals = globalThis as Record<string, unknown>
+    globals.__CIAOBOT_DESKTOP__ = true
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        port: 8443,
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    const wrapper = await mountLoginView()
+    const fetchMock = vi.fn(async () => ({ ok: false }))
+    vi.stubGlobal('fetch', fetchMock)
+    await wrapper.get('#setup-advanced-toggle').trigger('click')
+    await wrapper.get('#setup-port').setValue('9443')
+    await wrapper.get('#setup-password').setValue('hunter2')
+    await wrapper.get('#setup-password-confirm').setValue('hunter2')
+    mockApiPost.mockResolvedValue({ ok: true })
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(wrapper.get('.restart-heading').text()).toBe('Ciaobot is restarting on port 9443')
+    expect(wrapper.text()).toContain('This app reconnects when the engine is ready.')
+    expect(wrapper.text()).toContain('When it starts, log in with the password you just set.')
+    expect(wrapper.text()).not.toContain('Keep the terminal')
+    expect(wrapper.find('.restart-open').exists()).toBe(false)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+
+  it('gives generic guidance and no poll when setup status has no valid engine port', async () => {
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        port: undefined,
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    const wrapper = await mountLoginView()
+    const fetchMock = vi.fn(async () => ({ ok: false }))
+    vi.stubGlobal('fetch', fetchMock)
+    await wrapper.get('#setup-password').setValue('hunter2')
+    await wrapper.get('#setup-password-confirm').setValue('hunter2')
+    mockApiPost.mockResolvedValue({ ok: true })
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    // The visible default is not sent as a silent port change: omitting
+    // `port` leaves the server on config.pwa_port.
+    expect(mockApiPost).toHaveBeenCalledWith('/api/setup/finish', {
+      workspace: '~/Ciaobot',
+      workspace_name: 'personal',
+      python: undefined,
+      password: 'hunter2',
+      provider: 'claude',
+      restart: true,
+    })
+    expect(mockApiPost.mock.calls[0][1]).not.toHaveProperty('port')
+
+    expect(wrapper.get('.restart-heading').text()).toBe('Ciaobot is restarting')
+    expect(wrapper.text()).toContain('Open Ciaobot at its usual address.')
+    expect(wrapper.text()).toContain('If you changed the port, use the new port')
+    expect(wrapper.text()).toContain('When it starts, log in with the password you just set.')
+    expect(wrapper.find('.restart-open').exists()).toBe(false)
+    expect(wrapper.find('.restart-recovery').exists()).toBe(false)
+    // An unknown engine port must never become an unchanged same-origin poll.
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('sends an explicitly edited port even when status reported none', async () => {
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        port: undefined,
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    const wrapper = await mountLoginView()
+    const fetchMock = vi.fn(async () => ({ ok: false }))
+    vi.stubGlobal('fetch', fetchMock)
+    await wrapper.get('#setup-advanced-toggle').trigger('click')
+    await wrapper.get('#setup-port').setValue('9443')
+    await wrapper.get('#setup-password').setValue('hunter2')
+    await wrapper.get('#setup-password-confirm').setValue('hunter2')
+    mockApiPost.mockResolvedValue({ ok: true })
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(mockApiPost).toHaveBeenCalledWith('/api/setup/finish', {
+      workspace: '~/Ciaobot',
+      workspace_name: 'personal',
+      port: 9443,
+      python: undefined,
+      password: 'hunter2',
+      provider: 'claude',
+      restart: true,
+    })
+    expect(wrapper.get('.restart-heading').text()).toBe('Ciaobot is restarting')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects a chosen port outside 1..65535 and validates the input boundaries', async () => {
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        port: 8443,
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    const wrapper = await mountLoginView()
+    await wrapper.get('#setup-advanced-toggle').trigger('click')
+    const input = wrapper.get('#setup-port')
+    expect(input.attributes('min')).toBe('1')
+    expect(input.attributes('max')).toBe('65535')
+    expect(input.attributes('step')).toBe('1')
+    expect(input.attributes('inputmode')).toBe('numeric')
+    expect(wrapper.text()).toContain('Ports 1–1023 usually need administrator rights')
+    await wrapper.get('#setup-password').setValue('hunter2')
+    await wrapper.get('#setup-password-confirm').setValue('hunter2')
+
+    await input.setValue('1')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+    await input.setValue('65535')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+
+    await input.setValue('0')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('Use a whole number from 1 to 65535.')
+    await input.setValue('65536')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    await input.setValue('1.5')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(mockApiPost).not.toHaveBeenCalled()
+  })
+
+  it('keeps the last valid engine port when a later status answer is malformed', async () => {
+    vi.useFakeTimers()
+    let statusPort: number | undefined = 9123
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        port: statusPort,
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    const wrapper = await mountLoginView()
+    await wrapper.get('#setup-advanced-toggle').trigger('click')
+    expect((wrapper.get('#setup-port').element as HTMLInputElement).value).toBe('9123')
+
+    statusPort = 70000
+    await vi.advanceTimersByTimeAsync(2100)
+    await flushPromises()
+    expect((wrapper.get('#setup-port').element as HTMLInputElement).value).toBe('9123')
+
+    // The retained 9123 (not an unknown port) classifies the changed choice
+    // through this mediated page; it never falls back to unchanged polling.
+    const fetchMock = vi.fn(async () => ({ ok: false }))
+    vi.stubGlobal('fetch', fetchMock)
+    await wrapper.get('#setup-port').setValue('9443')
+    await wrapper.get('#setup-password').setValue('hunter2')
+    await wrapper.get('#setup-password-confirm').setValue('hunter2')
+    mockApiPost.mockResolvedValue({ ok: true })
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(wrapper.text()).toContain('This page is served through')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+
+  it('polls setup status after finishing and shows the login form once setup ends', async () => {
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    vi.useFakeTimers()
+    const wrapper = await mountLoginView()
+    let polls = 0
+    const fetchMock = vi.fn(() => {
+      polls += 1
+      return Promise.resolve({ ok: true, json: async () => ({ bootstrap: polls === 1 }) })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    mockApiPost.mockResolvedValue({ ok: true })
+
+    await wrapper.get('#setup-password').setValue('hunter2')
+    await wrapper.get('#setup-password-confirm').setValue('hunter2')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    // The first safe check runs at once, without a second finish write.
+    expect(fetchMock).toHaveBeenCalledWith('/api/setup-status', expect.objectContaining({ cache: 'no-store', redirect: 'manual' }))
+    expect(wrapper.find('.restarting-body').exists()).toBe(true)
+    expect(mockApiPost).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(2100)
+    await flushPromises()
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.restarting-body').exists()).toBe(false)
+    expect(wrapper.find('#login-token').exists()).toBe(true)
+    expect(mockApiPost).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+  })
+
+  it('shows a visible check-again and reload recovery when setup never comes back', async () => {
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    vi.useFakeTimers()
+    const wrapper = await mountLoginView()
+    const fetchMock = vi.fn(async (): Promise<{ ok: boolean; json: () => Promise<{ bootstrap: boolean }> }> => {
+      throw new Error('down')
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const reload = vi.fn()
+    const original = window.location
+    Object.defineProperty(window, 'location', { configurable: true, value: { ...original, reload } })
+    mockApiPost.mockResolvedValue({ ok: true })
+
+    try {
+      await wrapper.get('#setup-password').setValue('hunter2')
+      await wrapper.get('#setup-password-confirm').setValue('hunter2')
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(22_000)
+      await flushPromises()
+
+      expect(wrapper.find('.restart-recovery').exists()).toBe(true)
+      expect(wrapper.text()).toContain('Ciaobot has not come back yet')
+      const calls = fetchMock.mock.calls.length
+      // The automatic poll stops once the recovery is visible.
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(fetchMock.mock.calls.length).toBe(calls)
+
+      // Recovery only checks and reloads; it never posts setup finish again.
+      mockApiPost.mockClear()
+      await wrapper.get('.restart-reload').trigger('click')
+      expect(reload).toHaveBeenCalledTimes(1)
+      expect(mockApiPost).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(window, 'location', { configurable: true, value: original })
+    }
+
+    wrapper.unmount()
+  })
+
+  it('checks again from the recovery without writing setup again', async () => {
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    vi.useFakeTimers()
+    const wrapper = await mountLoginView()
+    const fetchMock = vi.fn(async (): Promise<{ ok: boolean; json: () => Promise<{ bootstrap: boolean }> }> => {
+      throw new Error('down')
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    mockApiPost.mockResolvedValue({ ok: true })
+
+    await wrapper.get('#setup-password').setValue('hunter2')
+    await wrapper.get('#setup-password-confirm').setValue('hunter2')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(22_000)
+    await flushPromises()
+    expect(wrapper.find('.restart-recovery').exists()).toBe(true)
+
+    mockApiPost.mockClear()
+    document.body.appendChild(wrapper.element as HTMLElement)
+    let release: (value: { ok: boolean; json: () => Promise<{ bootstrap: boolean }> }) => void = () => {}
+    fetchMock.mockImplementationOnce(() => new Promise<{ ok: boolean; json: () => Promise<{ bootstrap: boolean }> }>((resolve) => { release = resolve }))
+    const retry = wrapper.get('.restart-recheck')
+    ;(retry.element as HTMLButtonElement).focus()
+    await retry.trigger('click')
+    await nextTick()
+
+    // The recovery stays mounted while one check runs: the button keeps the
+    // focus and says what it is doing instead of vanishing.
+    expect(retry.text()).toBe('Checking…')
+    expect(retry.attributes('aria-disabled')).toBe('true')
+    expect(retry.attributes('disabled')).toBeUndefined()
+    expect(document.activeElement).toBe(retry.element)
+
+    release({ ok: true, json: async () => ({ bootstrap: false }) })
+    await flushPromises()
+
+    expect(wrapper.find('.restarting-body').exists()).toBe(false)
+    expect(wrapper.find('#login-token').exists()).toBe(true)
+    expect(mockApiPost).not.toHaveBeenCalled()
+    ;(wrapper.element as HTMLElement).remove()
+
+    wrapper.unmount()
+  })
+
+
+  it('does not stack restart checks while one is in flight, and stops on unmount', async () => {
+    mockApiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/setup/inspect-folder')) {
+        return Promise.resolve({ mode: 'scratch', existing_workspaces: [] })
+      }
+      return Promise.resolve({
+        configured: false,
+        bootstrap: true,
+        mode: 'bootstrap',
+        providers: { claude: { name: 'claude', ok: true, auth: 'oauth', state: 'ready', detail: 'Ready' } },
+      })
+    })
+    vi.useFakeTimers()
+    const wrapper = await mountLoginView()
+    let release: (value: { ok: boolean; json: () => Promise<{ bootstrap: boolean }> }) => void = () => {}
+    const fetchMock = vi.fn(() => new Promise<{ ok: boolean; json: () => Promise<{ bootstrap: boolean }> }>((resolve) => { release = resolve }))
+    vi.stubGlobal('fetch', fetchMock)
+    mockApiPost.mockResolvedValue({ ok: true })
+
+    await wrapper.get('#setup-password').setValue('hunter2')
+    await wrapper.get('#setup-password-confirm').setValue('hunter2')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+    release({ ok: true, json: async () => ({ bootstrap: false }) })
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   it('warns, without blocking, when the folder is in a cloud-synced folder', async () => {
@@ -700,7 +1469,7 @@ describe('LoginView setup wizard tests', () => {
         await button.trigger('click')
         await flushPromises()
         expect(mockApiPost).toHaveBeenCalledWith('/api/auth/host-sign-in', undefined)
-        expect(wrapper.get('.login-host-status').text()).toContain('Settings → Access & devices → PWA password')
+        expect(wrapper.get('.login-host-status').text()).toContain('Settings → Devices → Password')
         await vi.advanceTimersByTimeAsync(2000)
         expect(fetchMock).toHaveBeenCalled()
         expect(replace).toHaveBeenCalledWith('/')
@@ -721,6 +1490,27 @@ describe('LoginView setup wizard tests', () => {
       const region = wrapper.get('.login-host-status')
       expect(region.find('.login-host-command').exists()).toBe(true)
       expect(region.text()).toContain('If your Ciaobot folder is somewhere else, put its path after --workspace.')
+    })
+
+    it('offers password login when the HTTP service does not listen on loopback', async () => {
+      mockApiGet.mockResolvedValue(configured)
+      mockApiPost.mockRejectedValueOnce(Object.assign(new Error('x'), {
+        status: 409,
+        payload: { reason: 'no_loopback_http' },
+      }))
+      const wrapper = await mountLoginView()
+      await wrapper.get('.login-host-signin').trigger('click')
+      await flushPromises()
+
+      const status = wrapper.get('.login-host-status')
+      expect(status.text()).toBe('Browser sign-in is unavailable. Sign in here with your password.')
+      expect(status.find('.login-host-command').exists()).toBe(false)
+
+      mockApiPost.mockRejectedValueOnce(Object.assign(new Error('invalid token'), { status: 401 }))
+      await wrapper.get('#login-token').setValue('example-password')
+      await wrapper.get('form.login-form').trigger('submit')
+      await flushPromises()
+      expect(mockApiPost).toHaveBeenLastCalledWith('/api/auth', { token: 'example-password' })
     })
 
     it('says plainly when the page is not on the computer running Ciaobot', async () => {
@@ -850,41 +1640,5 @@ describe('LoginView setup wizard tests', () => {
         } finally { restore() }
       })
     })
-  })
-})
-
-describe('installer folder suggestion', () => {
-  const bootstrap = (suggested?: string) => ({
-    configured: false,
-    bootstrap: true,
-    mode: 'bootstrap',
-    workspace_root: '/scratch',
-    vault_root: '/scratch/memory-vault',
-    ...(suggested ? { suggested_workspace: suggested } : {}),
-    providers: {},
-  })
-
-  it('seeds the main folder from the installer suggestion', async () => {
-    mockApiGet.mockResolvedValue(bootstrap('/Users/ada/Notes'))
-    const wrapper = await mountLoginView()
-    const field = wrapper.get('#setup-workspace').element as HTMLInputElement
-    expect(field.value).toBe('/Users/ada/Notes')
-  })
-
-  it('keeps the default folder when the installer suggests none', async () => {
-    mockApiGet.mockResolvedValue(bootstrap())
-    const wrapper = await mountLoginView()
-    const field = wrapper.get('#setup-workspace').element as HTMLInputElement
-    expect(field.value).toBe('~/ciaobot')
-  })
-
-  it('never overwrites a folder the user typed', async () => {
-    mockApiGet.mockResolvedValue(bootstrap('/Users/ada/Notes'))
-    const wrapper = await mountLoginView()
-    const input = wrapper.get('#setup-workspace')
-    await input.setValue('/Users/ada/Other')
-    await flushPromises()
-    const field = input.element as HTMLInputElement
-    expect(field.value).toBe('/Users/ada/Other')
   })
 })

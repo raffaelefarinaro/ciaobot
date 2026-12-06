@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -25,13 +26,8 @@ from typing import Any
 from ciao import provider_registry
 from ciao.model_tiers import canonical_tier, is_tier
 from ciao.prompt_fence import fence, neutralize
+from ciao.providers.connect_errors import annotate_reauth
 from ciao.schedules import supports_auto_archive
-# The two vocabularies an `update_task` helper is checked against, taken from
-# the module that defines the tasks rather than re-spelled here: a scope or an
-# id shape the catalog stopped accepting must stop being accepted here too, in
-# the same commit.
-from ciao.update_task_catalog import SCOPES
-from ciao.web.document_conversion import ANYDOC_EXTENSIONS
 
 # Project-files surface (list + upload). Mirrors the union of the read-only
 # workspace-file/image allowlists plus the new binary one (PDF, ZIP, office
@@ -49,15 +45,6 @@ _PROJECT_TEXT_EXTS = frozenset({
 _PROJECT_IMAGE_EXTS = frozenset({
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".bmp", ".ico",
 })
-
-_PROJECT_BINARY_EXTS = frozenset({
-    ".pdf", ".zip", ".docx", ".xlsx", ".pptx", ".mht", ".mhtml",
-})
-
-# Convertible documents are kept as uploaded beside their Markdown copy.
-_PROJECT_UPLOAD_EXTS = (
-    _PROJECT_TEXT_EXTS | _PROJECT_IMAGE_EXTS | _PROJECT_BINARY_EXTS | ANYDOC_EXTENSIONS
-)
 
 _PROJECT_UPLOAD_MAX_BYTES = 50 * 1024 * 1024  # 50 MB
 
@@ -100,16 +87,6 @@ def _classify_file(path: Path) -> str:
 # convention".
 _VAULT_FOLDER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
-# A task id in an `update_task` helper, spelled the way the packaged catalog
-# spells one (`update_task_catalog._ID_RE`, deliberately re-declared rather than
-# imported: the chat store must keep validating this shape if the catalog's
-# loader ever changes, and a chat store that cannot read a helper is a chat the
-# operator cannot find again).
-_TASK_ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-
-# A `prompt_digest`, at the width `update_tasks.FINGERPRINT_CHARS` keeps.
-_HEX_DIGEST_RE = re.compile(r"^[0-9a-f]{16}$")
-
 # A memory pass whose source is a saved task resolution (#1154): the completion
 # id is the 32-hex mint from ``ciao.task_resolution``, the digest is the SHA-256
 # of the resolution text. ``MEMORY_PASS_RESOLUTION_MAX`` bounds that text, so a
@@ -122,7 +99,7 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 # A board task id / attempt id in a `task_delegation` helper, and the SHA-256 hex
 # of the task file's bytes. Deliberately re-declared rather than imported from
-# `ciao.task_board` / `ciao.task_attempts` for the same reason `_TASK_ID_RE` is:
+# `ciao.task_board` / `ciao.task_attempts` so that
 # the chat store must keep validating these shapes if either module's id minting
 # ever changes, and a chat store that cannot read a helper is a chat the board
 # cannot link back to.
@@ -183,6 +160,16 @@ def _provider_label(provider: str) -> str:
     if not provider:
         return "Provider"
     return provider_registry.label(provider, short=True)
+
+
+def _runtime_label(provider: str, model: str) -> str:
+    """"Claude Code / opus"; the provider alone for no model or the CLI's own
+    ``default``, which names no model and is never written as the word."""
+    label = _provider_label(provider)
+    model = (model or "").strip()
+    if not model or model == "default":
+        return label
+    return f"{label} / {model}"
 
 
 def strip_engine_fields(messages: list[Any] | None) -> list[Any]:
@@ -336,8 +323,8 @@ def _handover_marker(
         "role": "system",
         "content": (
             "Handed over from "
-            f"{_provider_label(old_provider)} / {old_model} to "
-            f"{_provider_label(new_provider)} / {new_model}."
+            f"{_runtime_label(old_provider, old_model)} to "
+            f"{_runtime_label(new_provider, new_model)}."
         ),
         "timestamp": _now_iso(),
         "origin": "handover",
@@ -349,30 +336,39 @@ _PROVIDER_QUOTA_RE = re.compile(
     r"|\b(?:anthropic|claude|codex|opencode|openai|ollama) quota (?:exceeded|reached|exhausted)\b"
 )
 
-
-def _is_terminal_quota_error(text: str) -> bool:
-    """Recognize a weekly or monthly usage limit, retried once a day instead.
-
-    A weekly limit resets days away, so an hourly retry would only burn
-    attempts (and schedule runs) against a provider that keeps refusing. The
-    caller arms the daily "quota_terminal" retry for these, not the hourly one.
-    """
-    low = (text or "").lower()
-    return any(
-        needle in low
-        for needle in (
-            "weekly usage limit",
-            "weekly limit",
-            "monthly limit",
-            "upgrade for higher limits",
-        )
-    )
+# Claude Code's five-hour window banner is a whole message ("You've hit your
+# 5-hour limit · resets 7:20pm (Europe/Zurich)"), so it is anchored rather than
+# matched as a substring: a tool quoting it, or a bare "5-hour limit", is not
+# the provider rejecting this turn.
+_CLAUDE_FIVE_HOUR_LIMIT_RE = re.compile(
+    r"(?:error:\s*)?you['\u2019]ve hit your 5-hour limit"
+    r"(?:[ \t]*·[ \t]*resets[ \t]+[0-9]{1,2}(?::[0-9]{2})?[ap]m"
+    r"[ \t]+\([a-z0-9_+./-]+\))?",
+    re.IGNORECASE | re.ASCII,
+)
 
 
 def _is_retryable_quota_error(text: str) -> bool:
     low = (text or "").lower()
-    if _is_terminal_quota_error(text):
-        return False
+    if _CLAUDE_FIVE_HOUR_LIMIT_RE.fullmatch((text or "").strip()):
+        return True
+    # Weekly, monthly and "upgrade for higher limits" phrasings are ordinary
+    # usage limits: retried hourly like any other.
+    if any(
+        needle in low
+        for needle in (
+            "weekly usage limit",
+            "upgrade for higher limits",
+        )
+    ):
+        return True
+    # A bare "weekly/monthly limit" also appears in third-party API errors a
+    # tool can surface (a billing plan's monthly limit), so it counts only
+    # with an exhaustion verb: a week of hourly replays is not cheap.
+    if any(noun in low for noun in ("weekly limit", "monthly limit")) and any(
+        verb in low for verb in ("reached", "exceeded", "exhausted", "hit your")
+    ):
+        return True
     # Claude Code uses "You've hit your session limit" in its user-facing
     # exhaustion banner, while the API-shaped error says "reached your
     # session usage limit". Both should arm the deferred hourly retry.
@@ -447,28 +443,11 @@ def _is_retryable_connection_error(text: str) -> bool:
         "connection timeout",
         "connection timed out",
         # Upstream API dropped the streaming connection mid-response. The CLI
-        # surfaces this as a banner; the Claude provider re-flags it as an
-        # error. Kept in sync with ``_CONNECTION_DROP_MARKERS`` in
-        # ``ciao/providers/claude.py``.
+        # surfaces this as a banner in the agent's own text.
         "connection closed mid-response",
         "response above may be incomplete",
     )
     return any(indicator in low for indicator in connection_indicators)
-
-
-def _is_retryable_provider_startup_error(text: str) -> bool:
-    """Recognize a transient provider-launch failure before turn progress."""
-    low = (text or "").lower()
-    if "opencode serve exited" in low and (
-        "database is locked" in low or "database is busy" in low
-    ):
-        return True
-    # A server that stays alive but never answers /api/info is the same
-    # transient startup wedge (shared SQLite contention with other opencode
-    # processes); _ensure_server already retries it internally, so a chat
-    # turn that still lands here should get the same bounded auto-retry as
-    # the database-locked exit instead of failing outright.
-    return "opencode serve did not become healthy" in low
 
 
 def _is_retryable_auth_error(text: str) -> bool:
@@ -602,6 +581,31 @@ def _clean_llm_title(text: str | None) -> str | None:
     return title or None
 
 
+def _clean_adapter_title(text: str | None) -> str | None:
+    """Reduce an agent-supplied session title to one short, printable line, or None.
+
+    The agent's title is untrusted text. Claude's fallback can be the raw first prompt, with
+    several paragraphs, terminal escapes or bidi overrides, and it must not reach the store or
+    the broadcast as it is. The first line that survives cleaning wins. Whitespace becomes a
+    space and runs collapse. Characters in the Unicode C categories (control, format including
+    bidi overrides, unassigned, surrogate, private use) are dropped. The result takes the same
+    cap as `_clean_llm_title`.
+    """
+    for line in (text or "").splitlines():
+        kept: list[str] = []
+        for ch in line:
+            if ch.isspace():
+                kept.append(" ")
+            elif not unicodedata.category(ch).startswith("C"):
+                kept.append(ch)
+        cleaned = " ".join("".join(kept).split())
+        if cleaned:
+            if len(cleaned) > _TITLE_MAX_CHARS:
+                cleaned = cleaned[: _TITLE_MAX_CHARS - 3].rstrip() + "..."
+            return cleaned
+    return None
+
+
 _FRONTMATTER_DELIM = "---"
 
 _DESCRIPTION_KEY_RE = re.compile(r"^description\s*:")
@@ -674,7 +678,7 @@ def _set_frontmatter_description(text: str, description: str) -> str | None:
 
 
 def _normalize_memory_pass_helper(value: dict[str, Any]) -> dict[str, Any]:
-    """Fail closed on a memory-pass helper, same contract as the proposal one.
+    """Fail closed on a memory-pass helper, same contract as the others.
 
     A rejected helper is not merely metadata loss: it is what makes the chat
     unrecognisable as a pass, so a caller must never let a half-valid dict
@@ -799,38 +803,6 @@ def _normalize_project_closure_pass(value: dict[str, Any], state: str) -> dict[s
     }
 
 
-def _normalize_update_task_helper(value: dict[str, Any]) -> dict[str, Any]:
-    """Fail closed on an update-task helper, same contract as the other two.
-
-    This kind is what makes a launched "After this update" task findable again
-    after a restart: it is the only record of which task a chat is for, so a
-    half-valid one is a chat the store can no longer recognise. Every field is
-    therefore required and typed — the id must be the kebab name the catalog
-    gives a task, the revision a positive integer, the scope one the catalog
-    scopes tasks by, and the digest hex, because a digest that is not one is a
-    value this code did not write.
-    """
-    task_id = str(value.get("task_id") or "")
-    if len(task_id) > 128 or not _TASK_ID_RE.fullmatch(task_id):
-        return {}
-    revision = value.get("revision")
-    if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
-        return {}
-    scope = str(value.get("scope") or "")
-    if scope not in SCOPES:
-        return {}
-    prompt_digest = str(value.get("prompt_digest") or "")
-    if not _HEX_DIGEST_RE.fullmatch(prompt_digest):
-        return {}
-    return {
-        "kind": "update_task",
-        "task_id": task_id,
-        "revision": revision,
-        "scope": scope,
-        "prompt_digest": prompt_digest,
-    }
-
-
 def _normalize_task_delegation_helper(value: dict[str, Any]) -> dict[str, Any]:
     """Fail closed on a task-delegation helper, same contract as the other kinds.
 
@@ -865,37 +837,27 @@ def _normalize_chat_helper(value: Any) -> dict[str, Any]:
     kind = value.get("kind")
     if kind == "memory_pass":
         return _normalize_memory_pass_helper(value)
-    if kind == "update_task":
-        return _normalize_update_task_helper(value)
     if kind == "task_delegation":
         return _normalize_task_delegation_helper(value)
-    if kind != "proposal":
-        return {}
-    intent = str(value.get("intent") or "")
-    policy = str(value.get("archive_policy") or "")
-    if (intent, policy) not in {
-        ("resolve", "when_resolved"),
-        ("review", "manual"),
-    }:
-        return {}
-    raw_ids = value.get("proposal_ids")
-    if not isinstance(raw_ids, list):
-        return {}
-    proposal_ids = list(
-        dict.fromkeys(
-            item
-            for item in raw_ids[:100]
-            if isinstance(item, str) and 0 < len(item) <= 128
-        )
-    )
-    if not proposal_ids:
-        return {}
-    return {
-        "kind": "proposal",
-        "intent": intent,
-        "proposal_ids": proposal_ids,
-        "archive_policy": policy,
-    }
+    return {}
+
+
+# The longest a schedule run waits, after its first result, for the follow-up
+# turns of a background subagent it launched (OpenCode always sends subagents
+# to the background). 30 minutes, the same deadline the Claude CLI gives its
+# own background tasks: a routine's subagent is a bounded piece of work, not a
+# long job. Much shorter than the providers' BACKGROUND_WORK_MAX_S (a day, how
+# long an idle provider is kept for background work) because a waiting run
+# holds the scheduler: its entry stays in flight (the next fire of the same
+# schedule is skipped as busy) and the work count, which a restart, an admin
+# drain and a workspace move wait on, stays up. A run still waiting then is
+# graded as cut off and kept, never archived as clean.
+SCHEDULE_FOLLOW_UP_MAX_S = 30 * 60
+# A follow-up the run stopped waiting for, by reason (``follow_up_unfinished``).
+FOLLOW_UP_CUT_OFF = "cut_off"
+FOLLOW_UP_STOPPED = "stopped"
+FOLLOW_UP_SUPERSEDED = "superseded"
+FOLLOW_UP_MISSING_TERMINAL = "missing_terminal"
 
 
 @dataclass(slots=True)
@@ -903,46 +865,63 @@ class ScheduleRunOutcome:
     completed: bool = False
     is_error: bool = False
     permission_requested: bool = False
+    permission_denied: str = ""
     question_requested: bool = False
     stream_error: bool = False
     retry_pending: bool = False
     final_text: str = ""
     archived_to: str = ""
-    # True when the run dispatched background subagents that had not finished
-    # by the time we stopped waiting. Such a run is not "done" yet, so it must
-    # stay visible rather than auto-archive on a half-complete result.
-    subagents_pending: bool = False
+    # Why the dispatch stopped waiting for the follow-up turns of a background
+    # subagent the run launched: "cut_off" (still running past
+    # ``SCHEDULE_FOLLOW_UP_MAX_S``), "stopped", "superseded", or
+    # "missing_terminal" (managed Care cannot attribute a follow-up result).
+    follow_up_unfinished: str = ""
 
 
 def _schedule_run_clean(outcome: ScheduleRunOutcome) -> bool:
     return (
         outcome.completed
+        and not outcome.follow_up_unfinished
         and not outcome.is_error
         and not outcome.permission_requested
+        and not outcome.permission_denied
         and not outcome.question_requested
         and not outcome.stream_error
         and not outcome.retry_pending
-        and not outcome.subagents_pending
     )
 
 
-def _schedule_dispatch_status(outcome: ScheduleRunOutcome) -> tuple[str, str | None]:
+def _schedule_dispatch_status(
+    outcome: ScheduleRunOutcome, *, provider: str = "", model: str = ""
+) -> tuple[str, str | None]:
     """Classify a scheduled turn for job-run history.
 
     A pending retry means the provider deferred the work, such as after a
     quota rejection. It remains unclean and visible, but is not an app error.
-    Unsettled background subagents (or a run that ended on an interim message
-    with no synthesis turn) mean the work is not done yet either — not a
-    failure to report as such, but not a healthy run either: recording "ok"
-    would clear a previous error while the follow-up never completed.
+    An invalidated OAuth grant gets the provider and "sign in again" appended.
     """
     if outcome.retry_pending:
         return "skipped", None
+    if outcome.permission_denied:
+        # The broker refused an approval the run could not wait for. The turn may
+        # still have finished, so the denial is what makes the run a failure.
+        tool = outcome.permission_denied
+        return "error", (
+            f"Denied {tool}: a scheduled run cannot wait for approval. Set this "
+            f"routine's workspace or chat permission mode to allow {tool}, then run it again."
+        )
     if outcome.stream_error or outcome.is_error:
-        return "error", (outcome.final_text or "stream error")[:1000]
-    if outcome.permission_requested or outcome.question_requested:
+        error = (outcome.final_text or "stream error")[:1000]
+        return "error", annotate_reauth(error, provider, model)
+    if outcome.follow_up_unfinished == FOLLOW_UP_CUT_OFF:
+        return "error", (
+            "Cut off: a subagent this run launched was still running after "
+            f"{SCHEDULE_FOLLOW_UP_MAX_S / 60:g} min. The chat was kept."
+        )
+    if outcome.follow_up_unfinished:
+        # Stopped, superseded, or lacking an attributable follow-up terminal.
         return "skipped", None
-    if outcome.subagents_pending:
+    if outcome.permission_requested or outcome.question_requested:
         return "skipped", None
     return "ok", None
 

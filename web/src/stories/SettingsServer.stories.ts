@@ -1,0 +1,84 @@
+import type { Meta, StoryObj } from '@storybook/vue3-vite'
+import { expect, fn, waitFor } from 'storybook/test'
+import SettingsServer from '../components/settings/SettingsServer.vue'
+import type { RoutineSettings } from '../lib/types'
+
+/**
+ * SettingsServer (the `components-settings-settings-server` inventory row,
+ * #3307): the Developer card (source checkout). It
+ * takes props only, so these stories render the production component with
+ * synthetic routine settings and a spy in place of persistence.
+ */
+
+const baseRoutines: RoutineSettings = {
+  model_options: { anthropic: [] },
+  app_repo: '',
+}
+
+const meta = {
+  id: 'settings-server',
+  title: 'Settings access and memory/SettingsServer',
+  component: SettingsServer,
+  tags: ['!autodocs'],
+  args: { routines: baseRoutines, routinesSaving: false },
+  parameters: {
+    docs: { disable: true, story: { inline: false } },
+    controls: { disable: true },
+  },
+  render: (args) => ({
+    components: { SettingsServer },
+    setup() {
+      return { args }
+    },
+    template: '<SettingsServer v-bind="args" />',
+  }),
+} satisfies Meta<typeof SettingsServer>
+export default meta
+type Story = StoryObj<typeof meta>
+
+const checkoutField = (canvasElement: HTMLElement) => canvasElement.querySelector('input') as HTMLInputElement
+
+const developerToggle = (canvasElement: HTMLElement) =>
+  canvasElement.querySelector('.developer-toggle') as HTMLButtonElement
+
+export const DeveloperClosed: Story = {
+  args: { saveRoutines: fn() },
+  play: async ({ canvasElement, userEvent }) => {
+    const toggle = developerToggle(canvasElement)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(canvasElement.querySelector('#developer-panel')).toBeNull()
+    await userEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(canvasElement.querySelector('#developer-panel')).toBeTruthy()
+  },
+}
+
+export const DeveloperOpen: Story = {
+  args: { saveRoutines: fn() },
+  play: async ({ args, canvasElement, userEvent }) => {
+    await userEvent.click(developerToggle(canvasElement))
+    expect(canvasElement.querySelector('[role="switch"]')).toBeNull()
+    const save = [...canvasElement.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Save') as HTMLButtonElement
+    expect(save.disabled).toBe(true)
+    const checkout = canvasElement.querySelector('#developer-panel input[type="text"]') as HTMLInputElement
+    await userEvent.type(checkout, '/src/ciaobot')
+    await userEvent.click(save)
+    expect(args.saveRoutines).toHaveBeenCalledWith({ app_repo: '/src/ciaobot' })
+  },
+}
+
+export const DeveloperSaving: Story = {
+  args: { saveRoutines: fn(), routinesSaving: true },
+  play: async ({ args, canvasElement }) => {
+    expect(developerToggle(canvasElement).getAttribute('aria-expanded')).toBe('false')
+    // The toggle itself stays usable while saving; only the persisted controls lock.
+    const panelToggle = developerToggle(canvasElement)
+    panelToggle.click()
+    await waitFor(() => expect(canvasElement.querySelector('#developer-panel')).toBeTruthy())
+    expect(checkoutField(canvasElement).disabled).toBe(true)
+    const save = [...canvasElement.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Save') as HTMLButtonElement
+    expect(save.disabled).toBe(true)
+    save.click()
+    expect(args.saveRoutines).not.toHaveBeenCalled()
+  },
+}

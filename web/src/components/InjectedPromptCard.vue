@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * A user turn the engine wrote (a finished background run, lost background
- * tasks, an automation run, a resumed task, a webhook event, an update task,
+ * tasks, an automation run, a resumed task, a webhook event,
  * a retried request), drawn as a collapsed notice instead of a user bubble.
  *
  * ChatPanel draws this once {@link parseInjectedPrompt} has recognised the turn
@@ -39,12 +39,14 @@ const ICONS: Record<InjectedPrompt['kind'], AppIconName> = {
   background_run: 'activity',
   cli_task_wake: 'activity',
   schedule: 'clock',
+  loop: 'clock',
   task_resume: 'doc',
   webhook: 'comment',
-  update_task: 'spark',
   retry: 'activity',
+  retry_scheduled: 'clock',
   restart_resume: 'activity',
   chat_action: 'activity',
+  loop_stop: 'clock',
   error: 'activity',
   handover: 'activity',
 }
@@ -54,7 +56,7 @@ const icon = computed(() => ICONS[props.prompt.kind])
 // A notice the engine did not write (a provider's own shell) has no prompt to show.
 const hasRawToggle = computed(() =>
   props.raw.length > 0 &&
-  ['background_run', 'cli_task_wake', 'schedule', 'webhook'].includes(props.prompt.kind),
+  ['background_run', 'cli_task_wake', 'schedule', 'loop', 'webhook'].includes(props.prompt.kind),
 )
 const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
 </script>
@@ -73,7 +75,7 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
         <AppIcon :name="icon" :size="14" />
         <span class="injected-card-kind">{{ summary.label }}</span>
         <span v-if="summary.facts" class="injected-card-facts">· {{ summary.facts }}</span>
-        <span v-if="summary.tone" class="injected-pill" :class="`injected-pill--${summary.tone}`">{{ summary.tone }}</span>
+        <span v-if="summary.tone && prompt.kind !== 'background_run'" class="injected-pill" :class="`injected-pill--${summary.tone}`">{{ summary.tone }}</span>
         <svg class="injected-card-chevron" :class="{ open }" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
       </button>
       <router-link
@@ -95,7 +97,7 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
         <ul class="injected-card-runs">
           <li v-for="(run, idx) in prompt.runs" :key="`${run.runId}-${idx}`">
             <div class="injected-card-run-head">
-              <span class="injected-pill" :class="`injected-pill--${run.verdict}`">{{ run.verdict }}</span>
+              <span v-if="run.verdict !== 'unknown'" class="injected-pill" :class="`injected-pill--${run.verdict}`">{{ run.verdict }}</span>
               <strong>{{ run.label }}</strong>
               <code class="injected-card-id">{{ run.runId }}</code>
               <span v-if="run.exitCode !== null" class="injected-card-muted">exit {{ run.exitCode }}</span>
@@ -148,6 +150,14 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
         </template>
       </template>
 
+      <template v-else-if="prompt.kind === 'loop'">
+        <!-- eslint-disable-next-line vue/no-v-html -- renderUserMarkdown is the transcript's sanitising renderer -->
+        <div class="injected-card-prose" tabindex="0" role="region" aria-label="Loop prompt" v-html="md(prompt.prompt)"></div>
+        <!-- A loop's wake is not stamped onto its chat, so the card links the
+             Loops page rather than one entry. -->
+        <p class="injected-card-note"><router-link class="injected-card-link" to="/automations/loops">Open Loops</router-link></p>
+      </template>
+
       <template v-else-if="prompt.kind === 'webhook'">
         <!-- eslint-disable-next-line vue/no-v-html -- renderUserMarkdown is the transcript's sanitising renderer -->
         <div class="injected-card-prose" tabindex="0" role="region" aria-label="Injected instructions" v-html="md(prompt.instructions)"></div>
@@ -169,11 +179,6 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
         <div class="injected-card-prose" tabindex="0" role="region" aria-label="Injected request" v-html="md(raw)"></div>
       </template>
 
-      <template v-else-if="prompt.kind === 'update_task'">
-        <!-- eslint-disable-next-line vue/no-v-html -- renderUserMarkdown is the transcript's sanitising renderer -->
-        <div class="injected-card-prose" tabindex="0" role="region" aria-label="Injected request" v-html="md(raw)"></div>
-      </template>
-
       <!-- A retry repeats the request that is already in the transcript, so
            the card says what happened and keeps the request one disclosure
            away. The generic full-prompt toggle stays out: it would show the
@@ -191,8 +196,16 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
         <p class="injected-card-note">Ciaobot restarted while the previous turn was running, so it asked the agent to continue where it left off.</p>
       </template>
 
+      <template v-else-if="prompt.kind === 'retry_scheduled'">
+        <p class="injected-card-note">A retry is scheduled.</p>
+      </template>
+
       <template v-else-if="prompt.kind === 'chat_action'">
         <p class="injected-card-note">You finished what this chat was waiting for, so Ciaobot asked the agent to continue.</p>
+      </template>
+
+      <template v-else-if="prompt.kind === 'loop_stop'">
+        <p class="injected-card-note">{{ prompt.text }}</p>
       </template>
 
       <!-- The pack is the exact text the new provider received, kept one
@@ -236,6 +249,7 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
   font-size: var(--text-sm);
   text-align: left;
 }
+.injected-card--error { border-color: color-mix(in srgb, var(--error) 40%, var(--border)); }
 .injected-card-head {
   display: flex;
   align-items: center;
@@ -321,10 +335,10 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
   text-align: left;
 }
 .injected-card-muted { color: var(--fg3); }
-.injected-card-error { margin: 4px 0 0; color: var(--error); }
+.injected-card-error { margin: 4px 0 0; color: var(--error-text); }
 .injected-card-hint {
   margin: 0 0 8px;
-  color: var(--error);
+  color: var(--error-text);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   overflow-wrap: anywhere;
@@ -334,6 +348,15 @@ const md = (text: string) => renderUserMarkdown(text, props.knownPaths ?? [])
   overflow: hidden;
 }
 .injected-card-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 0 8px; }
+/* An error card reads as a notice: its failure line is body text, and its
+   actions stack under the retry state. Other card kinds keep the rules above. */
+.injected-card--error .injected-card-hint {
+  margin-bottom: var(--space-2);
+  color: var(--fg);
+  font-family: inherit;
+  font-size: var(--text-sm);
+}
+.injected-card--error .injected-card-actions { flex-direction: column; gap: var(--space-2); padding-bottom: var(--space-2); }
 .injected-card-actions :slotted(.retry-btn) { margin-top: 0; }
 .injected-card-log { margin: 4px 0 0; }
 .injected-card-prose { max-height: 320px; overflow: auto; margin-top: 8px; line-height: 1.5; }
@@ -400,7 +423,6 @@ pre {
   .injected-card-link {
     min-height: var(--touch);
   }
-  .injected-card-actions :slotted(button) { min-height: var(--touch); }
   .injected-card-link { display: inline-flex; align-items: center; }
   .injected-card-original > summary { min-height: var(--touch); padding: 12px 0; }
 }

@@ -2,30 +2,23 @@
 
 The Claude Code CLI writes user-role records into the session JSONL that the
 human never typed: subagent completion notifications, bash output, echoes of
-slash commands, interrupt sentinels. Two subsystems have to agree on exactly
-which records those are:
-
-- ``ciao/subagent_tracking.py`` parses the parent JSONL and must not let a
-  synthetic record advance ``turn_index``;
-- ``ciao/web/transcript_service.py`` renders the same JSONL and must not let a
-  synthetic record render as a user bubble.
-
-The two counters are anchored to each other — a record skipped by one and kept
-by the other shifts every subsequent ``turn_index`` — so the predicates live
-here once instead of as near-copies in both modules. They drifted while they
+slash commands, interrupt sentinels. ``ciao/web/transcript_service.py`` renders
+that JSONL and must not let a synthetic record render as a user bubble, so the
+predicates live here once instead of as near-copies. They drifted while they
 were copies (see issue #500), which is the reason this module exists.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 # CLI-internal user-message envelopes. The Claude Code CLI synthesizes
 # user-role messages wrapped in these XML tags to feed the parent agent
 # subagent completion, bash output, slash-command invocations, etc. They are
 # NOT from the human; they're the CLI talking to its own model. The tag names
-# come from the constant table in claude_agent_sdk/_bundled/claude
+# come from the constant table in the Claude Code CLI itself
 # (IO="task-notification", EtH="bash-input", WV="command-name", and so on).
 #
 # Without this filter the envelopes leak into chat history as user bubbles:
@@ -76,17 +69,17 @@ TASK_NOTIFICATION_RE = re.compile(
 # summary, plus an optional task-type).
 INNER_TAG_RE = re.compile(r"<([a-z-]+)>(.*?)</\1>", re.DOTALL)
 
-# Slash commands the Claude Agent SDK injects as user turns when the PWA
-# changes model or mode mid-session (via ClaudeSDKClient.set_model /
-# set_permission_mode). They end up in the session JSONL and would otherwise
+# Slash commands the Claude Code CLI records as user turns when the model or
+# mode changes mid-session (the SDK sent them before the ACP switch, #3138). They
+# end up in the session JSONL and would otherwise
 # render as user bubbles the user didn't type. The assistant acknowledgement
 # ("Set model to ..." / "Set mode to ...") is collapsed into a single system
 # bubble by the transcript renderer.
 CONTROL_SLASH_PREFIXES = ("/model", "/mode")
 
 # Sentinel that the Claude Code CLI writes into the session JSONL when a turn
-# is interrupted (steer/queue mid-stream) or hits an empty rate-limit error.
-# It's the `UXH` constant in claude_agent_sdk/_bundled/claude. Claude Code's
+# is interrupted (queued interrupts mid-stream) or hits an empty rate-limit error.
+# It's the `UXH` constant in the Claude Code CLI. Claude Code's
 # own UI hides these (`case UXH: return null`); we mirror that so reloads
 # don't render a literal "No response requested." bubble after every interrupt.
 NO_RESPONSE_SENTINEL = "No response requested."
@@ -100,7 +93,7 @@ _TASK_ID_SENTINEL_PREFIX = "__orphan_summary"
 
 # Matches the Claude Agent SDK's own _SKIP_FIRST_PROMPT_PATTERN
 # ([Request interrupted by user[^\]]*]) so we cover every CLI variant, not
-# just the bare form. Steer/queue interrupts of an in-flight tool call produce
+# just the bare form. Queued interrupts of an in-flight tool call produce
 # "[Request interrupted by user for tool use]" — without this wildcard that
 # variant survives as a synthetic user record and renders as a quoted bubble
 # that looks like an error reply to a question.
@@ -143,41 +136,91 @@ def is_interrupted_request_sentinel(content: str) -> bool:
     return bool(INTERRUPTED_REQUEST_RE.fullmatch(content.strip()))
 
 
-def strip_injected_context(content: str) -> str:
-    """Remove Ciaobot's leading context capsule from a CLI user record."""
+def remove_injected_context(content: str) -> str:
+    """``content`` without Ciaobot's leading context capsules: empty when it held nothing else."""
     stripped = content
     while True:
         nxt = _CONTEXT_BLOCK_RE.sub("", stripped, count=1)
         if nxt == stripped:
-            break
+            return stripped
         stripped = nxt
-    return stripped or content
 
 
-#: The hidden turn the drive loop sends after an agent switched its own chat
-#: into code mode mid-turn (`ciao chat update --code on`). Not something the
-#: user typed: renderers hide it and turn counters skip it.
-CODE_MODE_CONTINUE_PROMPT = (
+def strip_injected_context(content: str) -> str:
+    """Remove Ciaobot's leading context capsule from a CLI user record."""
+    return remove_injected_context(content) or content
+
+
+#: The hidden turn the engine sent when an agent switched its own chat into
+#: code mode mid-turn, before code mode became automatic. Never sent any more,
+#: but transcripts written before then still hold it, and their turn numbering
+#: (forks, edits, retries) relies on it staying hidden.
+LEGACY_CODE_MODE_CONTINUE_PROMPT = (
     "[Ciaobot] Code mode is now on: repository instructions, skills and write "
     "access are loaded. Continue the user's request."
 )
 
 #: The hidden turn the drive loop sends after an agent ran `ciao chat reload`:
 #: the provider was dropped at the end of the turn and the session resumed.
-#: Hidden exactly like CODE_MODE_CONTINUE_PROMPT: renderers hide it and turn
-#: counters skip it.
+#: Not something the user typed: renderers hide it and turn counters skip it.
 RELOAD_CONTINUE_PROMPT = (
     "[Ciaobot] MCP servers, plugins and skills were reloaded and the session "
     "resumed. Continue the user's request."
 )
 _HIDDEN_CONTINUATIONS = frozenset(
-    " ".join(p.split()) for p in (CODE_MODE_CONTINUE_PROMPT, RELOAD_CONTINUE_PROMPT)
+    " ".join(p.split()) for p in (LEGACY_CODE_MODE_CONTINUE_PROMPT, RELOAD_CONTINUE_PROMPT)
 )
 
 
 def is_hidden_continuation(content: str) -> bool:
     """True when `content` (with or without the context capsule) is a hidden continuation prompt."""
     return " ".join(strip_injected_context(content).split()) in _HIDDEN_CONTINUATIONS
+
+
+#: The URI of the context capsule when it is sent as an embedded resource. Claude's adapter
+#: saves such a resource as two text blocks of the user message: this link, then the capsule
+#: wrapped in a ``<context ref="...">`` element.
+CONTEXT_URI = "ciaobot://context"
+_CONTEXT_REF_OPEN = f'<context ref="{CONTEXT_URI}">'
+_CONTEXT_REF_CLOSE = "</context>"
+# Context the CLI injects into a user message, which a replay can carry as a block of its own.
+_INJECTED_BLOCK_RE = re.compile(r"^\s*<system-reminder>")
+
+
+def _replayed_block(block: str) -> str:
+    """One text block of a replayed user message as typed, or "" when nobody typed it.
+
+    The capsule's ``<context ref>`` block goes only when the whole block is that element: the
+    capsule can itself hold ``</context>``, and a person can quote the tag in a sentence.
+    """
+    text = block.strip()
+    if text.startswith(_CONTEXT_REF_OPEN) and text.endswith(_CONTEXT_REF_CLOSE):
+        return ""
+    text = remove_injected_context(text).strip()
+    if (
+        text == CONTEXT_URI
+        or is_cli_envelope(text)
+        or _INJECTED_BLOCK_RE.match(text)
+        or is_control_slash_command(text)
+        or is_no_response_sentinel(text)
+        or is_interrupted_request_sentinel(text)
+    ):
+        return ""
+    return text
+
+
+def replayed_prompt(blocks: Sequence[str]) -> str:
+    """The prompt to journal for one user message a ``session/load`` replay sent, or "" for none.
+
+    ``blocks`` are the message's text blocks in order, each filtered on its own so a block the
+    CLI wrote never takes the person's block with it: the context capsule goes (a leading
+    capsule, Claude's capsule link block and its ``<context ref>`` block), and so does a block
+    nobody typed (a CLI envelope, a system reminder, a /model or /mode echo, an interrupt
+    sentinel). The rest is joined by newlines. That is what the live path journals for the
+    turn: the person's prompt, or a hidden continuation (journaled live too, and hidden by the
+    renderer).
+    """
+    return "\n".join(text for text in map(_replayed_block, blocks) if text).strip()
 
 
 def _flag_on(value: object, name: str) -> bool:
@@ -315,17 +358,54 @@ _NATIVE_SUMMARY_RE = re.compile(
 )
 _NATIVE_LABEL_CAP = 120
 _RUN_ID_RE = re.compile(r"[^,()]+")
+# First summary line of a Task subagent completion: 'Agent "X" finished'.
+_AGENT_SUMMARY_RE = re.compile(r'^Agent "(?P<label>.*)" [a-z]')
+_AGENT_TAIL_LINES = 50
 
 
 @dataclass(frozen=True)
 class NativeTaskRun:
-    """A provider-native background shell that finished (Bash, Monitor)."""
+    """A provider-native background task that finished (Bash, Monitor, Agent)."""
 
     label: str
     run_id: str
     status: str  # ok | cancelled | failed
     exit_code: int | None
     error: str
+    # Last lines of a subagent's inline report; shells carry none.
+    tail: tuple[str, ...] = ()
+
+
+def _native_status(raw_status: str) -> str:
+    if raw_status == "completed":
+        return "ok"
+    if raw_status in ("killed", "stopped"):
+        return "cancelled"
+    return "failed"
+
+
+def subagent_task_run(fields: dict[str, str]) -> NativeTaskRun | None:
+    """Parse a Task subagent completion (``Agent "X" finished``), else None.
+
+    The report travels inline in ``<result>`` (older CLIs put it after the
+    summary's first line), so the run keeps its last lines as the tail.
+    """
+    summary_lines = fields.get("summary", "").strip().splitlines()
+    match = _AGENT_SUMMARY_RE.match(summary_lines[0]) if summary_lines else None
+    if match is None:
+        return None
+    label = " ".join(match.group("label").split())[:_NATIVE_LABEL_CAP]
+    task_id = fields.get("task-id", "")
+    report = fields.get("result") or "\n".join(summary_lines[1:])
+    tail = tuple(line for line in report.splitlines() if line.strip())[-_AGENT_TAIL_LINES:]
+    return NativeTaskRun(
+        label=label or "agent",
+        run_id=task_id if _RUN_ID_RE.fullmatch(task_id) else "agent",
+        status=_native_status(fields.get("status", "")),
+        exit_code=None,
+        error="",
+        tail=tail,
+    )
 
 
 def native_task_run(fields: dict[str, str]) -> NativeTaskRun | None:
@@ -333,7 +413,7 @@ def native_task_run(fields: dict[str, str]) -> NativeTaskRun | None:
 
     None for subagent completions (``Agent "X" ...``) and mid-stream
     ``Monitor event`` lines. The notice carries only a summary: the
-    ``output-file`` sits outside the file sandbox, so there is deliberately no
+    ``output-file`` is not copied into the notice, so there is deliberately no
     log path and no output tail.
     """
     match = _NATIVE_SUMMARY_RE.match(fields.get("summary", "").strip())
@@ -342,13 +422,7 @@ def native_task_run(fields: dict[str, str]) -> NativeTaskRun | None:
     label = " ".join(match.group("label").split())[:_NATIVE_LABEL_CAP]
     task_id = fields.get("task-id", "")
     run_id = task_id if _RUN_ID_RE.fullmatch(task_id) else "task"
-    raw_status = fields.get("status", "")
-    if raw_status == "completed":
-        status = "ok"
-    elif raw_status in ("killed", "stopped"):
-        status = "cancelled"
-    else:
-        status = "failed"
+    status = _native_status(fields.get("status", ""))
     code = next(
         (match.group(key) for key in ("c1", "c2", "c3") if match.group(key) is not None),
         None,

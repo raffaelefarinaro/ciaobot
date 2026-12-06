@@ -8,9 +8,14 @@ legacy menu bar still imports these, so there is one implementation, not two.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import os
 import re
 import subprocess
+import sys
+import threading
 from urllib.parse import urlsplit
 
 _INET_RE = re.compile(r"^\s*inet (\d+\.\d+\.\d+\.\d+)", re.MULTILINE)
@@ -35,8 +40,8 @@ def server_addresses(
 ) -> list[str]:
     """URLs the PWA is reachable at: localhost, Bonjour name, LAN IPv4s.
 
-    The server binds 0.0.0.0 (see CiaoConfig.pwa_host), so every interface
-    address genuinely serves the app.
+    The server always binds 0.0.0.0 (see CiaoConfig.pwa_host), so every
+    interface address genuinely serves the app.
     """
 
     if ifconfig_text is None:
@@ -150,6 +155,20 @@ def parse_tailscale_serve(status: object, port: int) -> list[str]:
 
     if not isinstance(status, dict):
         return []
+    configs = [status, *_foreground_configs(status)]
+    public = {host for cfg in configs for host, enabled in (cfg.get("AllowFunnel") or {}).items() if enabled}
+    urls = [url for cfg in configs for url in _root_proxy_urls(cfg, port, public)]
+    return list(dict.fromkeys(urls))
+
+
+def _foreground_configs(status: dict) -> list[dict]:
+    foreground = status.get("Foreground")
+    if not isinstance(foreground, dict):
+        return []
+    return [config for config in foreground.values() if isinstance(config, dict)]
+
+
+def _root_proxy_urls(status: dict, port: int, public: set[str]) -> list[str]:
     web = status.get("Web")
     if not isinstance(web, dict):
         return []
@@ -163,6 +182,9 @@ def parse_tailscale_serve(status: object, port: int) -> list[str]:
         if not isinstance(proxy, str) or not _proxies_to(proxy, port):
             continue
         host, _, serve_port = host_port.rpartition(":")
+        tcp = (status.get("TCP") or {}).get(serve_port)
+        if host_port in public or not isinstance(tcp, dict) or tcp.get("HTTPS") is not True:
+            continue
         origin = f"https://{host}" if serve_port == "443" else f"https://{host_port}"
         try:
             url = normalize_trusted_url(origin)
@@ -200,20 +222,74 @@ def tailscale_serve_urls(port: int) -> list[str]:
     cli = _tailscale_cli()
     if not cli:
         return []
+    return parse_tailscale_serve(_serve_status(cli), port)
+
+
+def _serve_status(cli: str) -> dict | None:
     try:
         result = subprocess.run(
-            [cli, "serve", "status", "--json"],
-            capture_output=True,
-            text=True, encoding="utf-8",
-            check=False,
-            timeout=_TAILSCALE_TIMEOUT_S,
+            [cli, "serve", "status", "--json"], capture_output=True,
+            text=True, encoding="utf-8", timeout=_TAILSCALE_TIMEOUT_S, check=True,
         )
-    except (OSError, subprocess.TimeoutExpired):
-        return []
-    if result.returncode != 0:
-        return []
-    try:
+        if result.returncode:
+            return None
         status = json.loads(result.stdout)
-    except ValueError:
-        return []
-    return parse_tailscale_serve(status, port)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    # An unconfigured daemon can return JSON null.
+    if status is None:
+        return {}
+    return status if isinstance(status, dict) else None
+
+
+_SERVE_RETRY_SECONDS = 30
+
+
+def automatic_serve_port(status: dict, engine_port: int) -> int | None:
+    """Reuse existing routes; never replace another listener or inherit Funnel."""
+    if parse_tailscale_serve(status, engine_port):
+        return None
+    reserved = {str(engine_port)}
+    for config in [status, *_foreground_configs(status)]:
+        reserved.update(config.get("TCP") or {})
+        for key in ("Web", "AllowFunnel"):
+            reserved.update(host.rpartition(":")[2] for host in config.get(key) or {})
+    return next((port for port in (443, *range(18443, 18464)) if str(port) not in reserved), None)
+
+
+async def maintain_tailnet_https(engine_port: int) -> None:
+    """Own a private Serve session while the engine runs, including late sign-in."""
+    while True:
+        cli = await asyncio.to_thread(_tailscale_cli)
+        if cli:
+            status = await asyncio.to_thread(_serve_status, cli)
+            listener = automatic_serve_port(status, engine_port) if status is not None else None
+            if listener is not None:
+                try:
+                    # Foreground mode is scoped to this CLI connection. Background
+                    # mode would leave a proxy behind when the engine stops.
+                    proc = await asyncio.create_subprocess_exec(
+                        sys.executable, "-I", __file__, cli, "serve", f"--https={listener}", f"http://127.0.0.1:{engine_port}",
+                        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    )
+                    try:
+                        await proc.wait()
+                    finally:
+                        assert proc.stdin is not None
+                        proc.stdin.close()
+                        await proc.wait()
+                except OSError as exc:
+                    logging.getLogger(__name__).debug("Tailscale Serve unavailable: %s", exc)
+        await asyncio.sleep(_SERVE_RETRY_SECONDS)
+
+
+if __name__ == "__main__":
+    # The pipe closes even on engine crash or exec. A foreground CLI with only
+    # normal shutdown cleanup would otherwise outlive a forcibly restarted engine.
+    with subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL) as child:
+        def stop_on_engine_exit() -> None:
+            os.read(0, 1)
+            child.kill()
+
+        threading.Thread(target=stop_on_engine_exit, daemon=True).start()
+        sys.exit(child.wait())

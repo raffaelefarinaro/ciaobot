@@ -5,6 +5,7 @@ import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test
 import HomeSetupCard from '../HomeSetupCard.vue'
 import { enablePush } from '../../lib/push'
 import { SETUP_CARD_DISMISSED_KEY } from '../../lib/pwaPlatform'
+import { IOS_APP_STORE_URL, MAC_DOWNLOAD_URL } from '../../lib/nativeApps'
 import { resetHomeNoticeWindows } from '../../composables/useHomeNoticeWindows'
 import {
   _resetInstallPromptForTests,
@@ -27,6 +28,8 @@ vi.mock('../../lib/loopback', () => ({ isLoopbackPage: () => state.loopback }))
 
 const IPHONE_UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+const MAC_CHROME_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
 
 let wrapper: VueWrapper | null = null
 
@@ -76,6 +79,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   _resetInstallPromptForTests()
   delete (navigator as unknown as Record<string, unknown>).userAgent
+  delete (globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__
 })
 
 describe('HomeSetupCard', () => {
@@ -122,7 +126,7 @@ describe('HomeSetupCard', () => {
     const view = await mountCard()
 
     expect(button(view, 'Enable').classes()).toContain('btn-primary')
-    for (const to of ['/settings#install-app', '/settings/access#other-devices']) {
+    for (const to of ['/settings#install-app', '/settings/devices#other-devices']) {
       const help = linkTo(view, to)
       expect(help.classes(), to).toContain('home-setup-action')
       expect(help.classes(), to).not.toContain('btn-primary')
@@ -327,13 +331,29 @@ describe('HomeSetupCard', () => {
     expect(view.find('.home-setup').exists()).toBe(false)
   })
 
-  it('asks iOS users to install first', async () => {
+  it('points iPhone users at the iPhone app instead of Add to Home Screen', async () => {
     Object.defineProperty(navigator, 'userAgent', { value: IPHONE_UA, configurable: true })
     const view = await mountCard()
 
-    expect(view.text()).toContain('Install the app first')
-    // Enabling from a Safari tab on iOS silently never delivers anything.
+    expect(view.text()).toContain('Get the iPhone app')
+    expect(view.text()).not.toContain('Add to Home Screen')
+    const store = view.findAll('a').find(a => a.attributes('href') === IOS_APP_STORE_URL)
+    expect(store?.attributes('target')).toBe('_blank')
+    expect(store?.attributes('rel')).toBe('noopener noreferrer')
+    // The iPhone app notifies; enabling from a Safari tab silently never delivers anything.
+    expect(view.text()).not.toContain('Turn on notifications')
     expect(hasButton(view, 'Enable')).toBe(false)
+  })
+
+  it('points Mac browsers at Ciaobot for Mac instead of the install prompt', async () => {
+    Object.defineProperty(navigator, 'userAgent', { value: MAC_CHROME_UA, configurable: true })
+    const view = await mountCard()
+
+    expect(view.text()).toContain('Get Ciaobot for Mac')
+    expect(hasButton(view, 'Install')).toBe(false)
+    const download = view.findAll('a').find(a => a.attributes('href') === MAC_DOWNLOAD_URL)
+    expect(download?.text()).toBe('Download')
+    expect(download?.attributes('target')).toBe('_blank')
   })
 
   it('shows the phone setup row on the computer running Ciaobot', async () => {
@@ -341,9 +361,9 @@ describe('HomeSetupCard', () => {
 
     expect(view.text()).toContain('Use on your phone')
     expect(view.text()).toContain('Install Tailscale')
-    expect(view.text()).toContain('Add to Home Screen')
+    expect(view.text()).toContain('Ciaobot iPhone app')
     expect(
-      view.findAllComponents(RouterLinkStub).some(l => l.props('to') === '/settings/access#other-devices'),
+      view.findAllComponents(RouterLinkStub).some(l => l.props('to') === '/settings/devices#other-devices'),
     ).toBe(true)
   })
 
@@ -357,8 +377,8 @@ describe('HomeSetupCard', () => {
     expect(disclosure.find('summary').text()).toBe('Use on your phone')
     expect(view.text()).toContain('Install Tailscale')
     expect(view.text()).toContain('Make Ciaobot reachable from the phone')
-    expect(view.text()).toContain('Add to Home Screen')
-    const phone = linkTo(view, '/settings/access#other-devices')
+    expect(view.text()).toContain('Ciaobot iPhone app')
+    const phone = linkTo(view, '/settings/devices#other-devices')
     expect(phone.element.closest('details')?.classList.contains('home-setup-phone')).toBe(true)
   })
 
@@ -384,6 +404,15 @@ describe('HomeSetupCard', () => {
   it('the phone row does not keep a finished card up', async () => {
     installedOnDevice.value = true
     state.pushEnabled = true
+    const view = await mountCard()
+
+    expect(view.find('.home-setup').exists()).toBe(false)
+  })
+})
+
+describe('HomeSetupCard in the desktop client', () => {
+  it('renders nothing in the desktop client', async () => {
+    ;(globalThis as Record<string, unknown>).__CIAOBOT_DESKTOP__ = true
     const view = await mountCard()
 
     expect(view.find('.home-setup').exists()).toBe(false)

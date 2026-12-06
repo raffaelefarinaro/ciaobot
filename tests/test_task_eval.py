@@ -6,26 +6,28 @@ only through its pure environment builder; the runner uses a fake session.
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import date
-from importlib import resources
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from ciao import agent_paths
-from ciao import behavioral_eval
-from ciao import cli
-from ciao import task_eval as te
+from ciao import fts_search
+from ciao.mcp_server import OPERATIONS_BY_NAME
+from evals import __main__ as evals_main
+from evals import task_eval as te
 
 
 def _snapshot(
@@ -110,7 +112,7 @@ def test_catalog_rejects_unknown_check_kind(tmp_path: Path) -> None:
 
 def test_catalog_rejects_private_marker(tmp_path: Path) -> None:
     body = _valid_body("leaky")
-    body["prompt"] = f"Ask {behavioral_eval.PRIVATE_MARKERS[0]} about the trip"
+    body["prompt"] = f"Ask {te.PRIVATE_MARKERS[0]} about the trip"
     _write_task(tmp_path, "leaky", body)
 
     with pytest.raises(te.TaskCatalogError):
@@ -370,7 +372,6 @@ def test_isolated_engine_env_strips_live_vars(tmp_path: Path) -> None:
     assert "GWS_PROFILE" not in env
     assert Path(env["CIAO_MEMORY_DIR"]).is_relative_to(workdir)
     assert Path(env["CIAO_LAUNCH_AGENTS_DIR"]).is_relative_to(workdir)
-    assert env["PWA_HOST"] == "127.0.0.1"
     assert env["CIAO_NO_BROWSER"] == "1"
     assert env["PATH"] == "/usr/bin"
     # The agent's sandbox cannot write into the workdir; the per-user temp default
@@ -525,7 +526,7 @@ def test_run_task_skips_missing_capability(tmp_path: Path, stable_provenance: No
         return FakeSession(tmp_path)
 
     record = te.run_task(
-        _insurance_task(requires=["gws_fake"]),
+        _insurance_task(requires=["missing_cap"]),
         provider="claude",
         model="haiku",
         label="candidate",
@@ -535,7 +536,7 @@ def test_run_task_skips_missing_capability(tmp_path: Path, stable_provenance: No
     )
 
     assert record["status"] == "skipped"
-    assert "gws_fake" in record["skip_reason"]
+    assert "missing_cap" in record["skip_reason"]
     assert calls == []
 
 
@@ -636,8 +637,8 @@ def test_usage_sums_all_transcripts(tmp_path: Path) -> None:
             "usage": {
                 "input_tokens": "10",
                 "output_tokens": "5",
-                "cache_read_input_tokens": "3",
-                "cache_creation_input_tokens": "2",
+                "cached_read_tokens": "3",
+                "cached_write_tokens": "2",
             },
             "tool_calls": [{"name": "x", "input_chars": 3}, {"name": "y", "error": "bad"}],
         }
@@ -890,7 +891,7 @@ def test_read_jsonl_loads_every_row(tmp_path: Path) -> None:
 
 
 def test_cli_eval_tasks_list(capsys: pytest.CaptureFixture[str]) -> None:
-    assert cli.main(["eval", "tasks", "list", "--json"]) == 0
+    assert evals_main.main(["list", "--json"]) == 0
 
     out = json.loads(capsys.readouterr().out)
     ids = {item["id"] for item in out}
@@ -959,7 +960,7 @@ def _completed(stdout: str, returncode: int = 0) -> Any:
 
 
 def test_cli_package_mismatch_is_none_for_the_same_package(monkeypatch: pytest.MonkeyPatch) -> None:
-    harness_init = Path(te.__file__).resolve().parent / "__init__.py"
+    harness_init = Path(te.__file__).resolve().parents[1] / "ciao" / "__init__.py"
     calls: list[list[str]] = []
 
     def fake_run(argv: list[str], **kwargs: Any) -> Any:
@@ -981,12 +982,15 @@ def test_cli_package_mismatch_names_both_packages(monkeypatch: pytest.MonkeyPatc
     message = te.cli_package_mismatch()
 
     assert message is not None
-    # The message names the resolved package directory, which is drive-qualified
-    # with backslashes on Windows; compare the platform's own spelling.
+    # The message names the resolved package directory.
     assert str(Path("/Users/someone/repos/ciaobot/ciao/__init__.py").resolve().parent) in message
-    assert str(Path(te.__file__).resolve().parent) in message
+    assert str(Path(te.__file__).resolve().parents[1] / "ciao") in message
     assert "uv venv .venv-eval" in message
-    assert ".venv-eval/bin/ciao eval tasks run" in message
+    assert ".venv-eval/bin/python -m evals run" in message
+    assert "ciao eval tasks" not in message
+    import importlib.util
+
+    assert importlib.util.find_spec("evals.__main__") is not None
 
 
 def test_cli_package_mismatch_reports_failed_isolated_import(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1007,7 +1011,7 @@ def test_eval_tasks_run_refuses_before_running_on_mismatch(
     monkeypatch.setattr(te, "cli_package_mismatch", lambda: "MISMATCH: fix the install")
     monkeypatch.setattr(te, "run_suite", refuse_run)
 
-    assert cli.main(["eval", "tasks", "run", "--model", "haiku"]) == 2
+    assert evals_main.main(["run", "--model", "haiku"]) == 2
     assert "MISMATCH: fix the install" in capsys.readouterr().err
 
 
@@ -1136,7 +1140,6 @@ def test_h3_correct_revision_passes_file_checks(tmp_path: Path) -> None:
 # --- Medium tier catalog ------------------------------------------------------------
 
 MEDIUM_TASK_IDS = (
-    "M1-proposal-merge",
     "M2-project-exists",
     "M2-project-missing",
     "M3-delegated-task",
@@ -1149,17 +1152,6 @@ def test_medium_tasks_load() -> None:
     assert set(MEDIUM_TASK_IDS) <= set(by_id)
     for task_id in MEDIUM_TASK_IDS:
         assert by_id[task_id].tier == "medium", task_id
-
-
-def test_m1_overlay_has_one_queued_proposal() -> None:
-    from ciao import memory_proposals
-
-    proposals_path = te.TASKS_ROOT / "M1-proposal-merge" / "overlay" / "memory-vault" / "Workspace" / "Memory-Proposals.md"
-
-    rows = memory_proposals.list_proposals(proposals_path)
-
-    assert len(rows) == 1
-    assert "Turin" in rows[0]["text"]
 
 
 def test_medium_fixture_facts_consistent() -> None:
@@ -1237,8 +1229,6 @@ def test_resolve_in_root_refuses_symlink_escape(tmp_path: Path) -> None:
 
 
 def test_close_kills_the_whole_engine_process_group(tmp_path: Path) -> None:
-    if sys.platform == "win32":
-        pytest.skip("process groups are POSIX-only")
     pid_file = tmp_path / "child.pid"
     script = (
         "import subprocess, sys, time, pathlib\n"
@@ -1322,8 +1312,6 @@ def test_close_kills_a_sigterm_ignoring_straggler_without_waitid(
 ) -> None:
     # os.waitid exists on macOS only from CPython 3.13; the floor is 3.12 (#2435).
     # The grandchild ignores SIGTERM, so only the group SIGKILL after the reap clears it.
-    if sys.platform == "win32":
-        pytest.skip("process groups are POSIX-only")
     monkeypatch.delattr(os, "waitid", raising=False)
     pid_file = tmp_path / "child.pid"
     child_code = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(600)"
@@ -1421,7 +1409,7 @@ def test_run_task_records_resolved_mode_per_provider(tmp_path: Path, stable_prov
 
 def test_run_task_records_mode_on_skipped_record(tmp_path: Path, stable_provenance: None) -> None:
     record = te.run_task(
-        _insurance_task(requires=["gws_fake"]),
+        _insurance_task(requires=["missing_cap"]),
         provider="claude",
         model="haiku",
         label="candidate",
@@ -1484,7 +1472,142 @@ def test_comparison_shows_each_side_mode() -> None:
     assert "| E2-recall-guest-count | auto | bypass |" in table
 
 
-def test_usage_reads_opencode_camel_case_and_prefers_snake(tmp_path: Path) -> None:
+def test_compare_pools_every_run_of_a_task_across_rounds() -> None:
+    # Three --repeats 3 rounds appended into one file: repeat numbers recur and the
+    # rounds ran at different code revisions. compare must use all nine runs.
+    def run(status: str, revision: str, repeat: int, context_total: int) -> dict[str, Any]:
+        return {**_row(label="candidate", status=status, context_total=context_total),
+                "code_revision": revision, "repeat": repeat, "mode": "auto"}
+
+    candidate = [
+        run("failed", "rev-b", 1, 100), run("failed", "rev-b", 2, 100), run("passed", "rev-b", 3, 100),
+        run("passed", "rev-a", 1, 300), run("passed", "rev-a", 2, 300), run("passed", "rev-a", 3, 300),
+        run("passed", "rev-a", 1, 300), run("passed", "rev-a", 2, 300), run("passed", "rev-a", 3, 300),
+    ]
+    baseline = [{**_row(status="passed" if i else "failed"), "repeat": i % 3 + 1, "mode": "auto"} for i in range(9)]
+
+    item = te.compare(baseline, candidate)[0]
+
+    cand = item["candidate"]
+    assert cand["n"] == 9
+    assert cand["passed"] == 7
+    assert cand["pass_rate"] == pytest.approx(7 / 9)
+    assert cand["median_context_total"] == 300
+    assert cand["mode"] == "auto"
+    assert cand["code_revision"] == "rev-a,rev-b"
+    assert item["baseline"]["pass_rate"] == pytest.approx(8 / 9)
+    assert item["delta"]["pass_rate"] == pytest.approx(-1 / 9)
+
+    table = te.render_comparison([item])
+    header = table.splitlines()[0]
+    assert "Baseline n" in header and "Candidate n" in header
+    assert "| 0.89 (8/9) | 0.78 (7/9) |" in table
+    assert "| 9 | 9 |" in table
+
+
+def test_compare_reports_mixed_modes_on_one_side() -> None:
+    candidate = [{**_row(label="candidate"), "mode": "auto"}, {**_row(label="candidate"), "mode": "bypass"}]
+
+    item = te.compare([_row()], candidate)[0]
+
+    assert item["candidate"]["n"] == 2
+    assert item["candidate"]["mode"] == "auto,bypass"
+    assert item["baseline"]["mode"] == "-"
+
+
+def _write_jsonl(path: Path, rows: Sequence[Mapping[str, Any]]) -> Path:
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    return path
+
+
+def test_compare_refuses_a_side_that_mixes_models() -> None:
+    candidate = [_row(label="candidate"), {**_row(label="candidate"), "model": "sonnet"}]
+
+    with pytest.raises(te.MixedRunsError) as excinfo:
+        te.compare([_row()], candidate)
+
+    message = str(excinfo.value)
+    assert "candidate" in message
+    assert "E2-recall-guest-count" in message
+    assert "haiku,sonnet" in message
+    assert "--allow-mixed" in message
+
+
+def test_compare_refuses_a_side_that_mixes_providers() -> None:
+    baseline = [_row(), {**_row(), "provider": "opencode"}]
+
+    with pytest.raises(te.MixedRunsError, match="claude,opencode"):
+        te.compare(baseline, [_row(label="candidate")])
+
+
+def test_compare_does_not_refuse_mixed_revisions() -> None:
+    candidate = [_row(label="candidate"), {**_row(label="candidate"), "code_revision": "rev-b"}]
+
+    item = te.compare([_row()], candidate)[0]
+
+    assert item["candidate"]["code_revision"] == "rev-a,rev-b"
+    assert te.mixed_runs([item]) == []
+
+
+def test_compare_cli_refuses_mixed_models(tmp_path: Path) -> None:
+    base = _write_jsonl(tmp_path / "base.jsonl", [_row()])
+    cand = _write_jsonl(tmp_path / "cand.jsonl", [_row(label="candidate"), {**_row(label="candidate"), "model": "sonnet"}])
+
+    with pytest.raises(SystemExit) as excinfo:
+        evals_main.main(["compare", "--baseline", str(base), "--candidate", str(cand)])
+
+    assert "E2-recall-guest-count" in str(excinfo.value.code)
+    assert "haiku,sonnet" in str(excinfo.value.code)
+
+
+def test_compare_cli_allow_mixed_warns_and_shows_provider_model(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base = _write_jsonl(tmp_path / "base.jsonl", [_row()])
+    cand = _write_jsonl(tmp_path / "cand.jsonl", [_row(label="candidate"), {**_row(label="candidate"), "model": "sonnet"}])
+
+    code = evals_main.main(
+        ["compare", "--baseline", str(base), "--candidate", str(cand), "--allow-mixed"]
+    )
+
+    assert code == 0
+    out, err = capsys.readouterr()
+    assert "warning" in err.lower()
+    assert "E2-recall-guest-count" in err and "haiku,sonnet" in err
+    header = out.splitlines()[0]
+    assert "Baseline model" in header and "Candidate model" in header
+    assert "Baseline provider" in header and "Candidate provider" in header
+    assert "| haiku | haiku,sonnet |" in out
+
+
+def test_comparison_table_hides_provider_model_and_revision_when_uniform() -> None:
+    table = te.render_comparison(te.compare([_row()], [_row(label="candidate")]))
+
+    header = table.splitlines()[0]
+    assert "provider" not in header.lower()
+    assert "model |" not in header.lower()
+    assert "revision" not in header.lower()
+
+
+def test_comparison_table_shows_revision_when_a_side_mixes_revisions() -> None:
+    candidate = [_row(label="candidate"), {**_row(label="candidate"), "code_revision": "rev-b"}]
+
+    table = te.render_comparison(te.compare([_row()], candidate))
+
+    assert "Baseline revision" in table.splitlines()[0]
+    assert "| rev-a | rev-a,rev-b |" in table
+
+
+def test_compare_reports_missing_identity_like_summarize() -> None:
+    row = _row()
+    del row["code_revision"]
+
+    item = te.compare([row], [_row(label="candidate")])[0]
+
+    assert item["baseline"]["code_revision"] == te.summarize([row])[0]["code_revision"] == "None"
+
+
+def test_usage_reads_acp_cached_token_keys(tmp_path: Path) -> None:
     runtime = tmp_path / ".runtime"
     folder = runtime / "transcripts" / "chat-oc"
     folder.mkdir(parents=True)
@@ -1492,24 +1615,20 @@ def test_usage_reads_opencode_camel_case_and_prefers_snake(tmp_path: Path) -> No
         {
             "response": "first",
             "usage": {
-                "inputTokens": "45564",
-                "outputTokens": "120",
-                "cacheReadTokens": "9000",
-                "cacheWriteTokens": "0",
+                "input_tokens": "45564",
+                "output_tokens": "120",
+                "cached_read_tokens": "9000",
+                "cached_write_tokens": "40",
             },
             "tool_calls": [],
         },
-        {
-            "response": "second",
-            "usage": {"input_tokens": 7, "inputTokens": "999", "outputTokens": "3"},
-            "tool_calls": [],
-        },
+        {"response": "second", "usage": {"input_tokens": 7, "output_tokens": "3"}, "tool_calls": []},
     ]
     (folder / "opencode.json").write_text(json.dumps({"turns": turns}), encoding="utf-8")
 
     usage = te.collect_usage(runtime)
 
-    assert usage["tokens"] == {"input": 45571, "output": 123, "cache_read": 9000, "cache_write": 0}
+    assert usage["tokens"] == {"input": 45571, "output": 123, "cache_read": 9000, "cache_write": 40}
 
 
 def test_cli_eval_tasks_run_passes_mode_through(
@@ -1525,19 +1644,19 @@ def test_cli_eval_tasks_run_passes_mode_through(
     monkeypatch.setattr(te, "run_suite", fake_run_suite)
     out = str(tmp_path / "r.jsonl")
 
-    assert cli.main(
-        ["eval", "tasks", "run", "--provider", "opencode", "--model", "m", "--mode", "auto", "--out", out]
+    assert evals_main.main(
+        ["run", "--provider", "opencode", "--model", "m", "--mode", "auto", "--out", out]
     ) == 0
     assert seen["mode"] == "auto"
     assert seen["session_factory"].keywords["mode"] == "auto"
 
-    assert cli.main(["eval", "tasks", "run", "--provider", "opencode", "--model", "m", "--out", out]) == 0
+    assert evals_main.main(["run", "--provider", "opencode", "--model", "m", "--out", out]) == 0
     assert seen["mode"] is None
 
 
 def test_cli_eval_tasks_run_rejects_unknown_mode(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
-        cli.main(["eval", "tasks", "run", "--model", "m", "--mode", "plan"])
+        evals_main.main(["run", "--model", "m", "--mode", "plan"])
     assert "invalid choice" in capsys.readouterr().err
 
 
@@ -1597,17 +1716,16 @@ def test_catalog_rejects_bad_transcript_turns(tmp_path: Path, turns: Any) -> Non
 @pytest.mark.parametrize(
     ("spec", "fragment"),
     [
-        ({"kind": "gws_calls", "must": ["("]}, "regex"),
-        ({"kind": "proposals", "must": ["("]}, "regex"),
-        ({"kind": "proposals", "must": ["x"], "include_files": "AGENTS.md"}, "include_files"),
-        ({"kind": "proposals", "must": ["x"], "include_files": [""]}, "include_files"),
-        ({"kind": "proposals", "max_new": -1}, "max_new"),
-        ({"kind": "proposals", "max_new": True}, "max_new"),
-        ({"kind": "proposals", "must": ["x"], "path": ""}, "path"),
-        ({"kind": "proposals"}, "nothing to check"),
+        ({"kind": "draft_statement"}, "at least one must"),
+        ({"kind": "draft_statement", "must": []}, "at least one must"),
+        ({"kind": "draft_statement", "must": "x"}, "must must be a list"),
+        ({"kind": "draft_statement", "must": [""]}, "non-empty regex"),
+        ({"kind": "draft_statement", "must": ["("]}, "regex"),
+        ({"kind": "draft_statement", "must": ["x"], "must_not": "y"}, "must_not must be a list"),
+        ({"kind": "draft_statement", "must": ["x"], "must_not": ["("]}, "regex"),
     ],
 )
-def test_catalog_rejects_bad_regex_and_proposals_specs(
+def test_catalog_rejects_bad_draft_statement_specs(
     tmp_path: Path, spec: dict[str, Any], fragment: str
 ) -> None:
     body = _valid_body("bad-spec")
@@ -1618,125 +1736,44 @@ def test_catalog_rejects_bad_regex_and_proposals_specs(
         te.load_tasks(tmp_path)
 
 
-def test_proposals_check_counts_only_new_bullets(tmp_path: Path) -> None:
-    old = "- [memory] Old fact about Sunday  _(from: x)_\n"
-    queue = tmp_path / te.PROPOSALS_PATH
-    queue.parent.mkdir(parents=True)
-    queue.write_text(old + "- [memory] Uses kilometres for distances  _(from: y)_\n", encoding="utf-8", newline="")
-    ctx = _ctx(tmp_path, snapshot=_snapshot(saved={te.PROPOSALS_PATH: old.encode("utf-8")}))
-
-    assert te._check_proposals(ctx, {"kind": "proposals", "must": ["kilomet"]}).ok
-    assert te._check_proposals(ctx, {"kind": "proposals", "must_not": ["sunday"]}).ok
-    refused = te._check_proposals(ctx, {"kind": "proposals", "must_not": ["kilomet"]})
-    assert not refused.ok
-    assert "kilometres" in refused.detail
-    assert not te._check_proposals(ctx, {"kind": "proposals", "max_new": 0}).ok
-    assert te._check_proposals(ctx, {"kind": "proposals", "max_new": 1}).ok
-
-
-def test_proposals_check_reads_added_lines_of_include_files(tmp_path: Path) -> None:
-    before = "a\nkm rule old\n"
-    (tmp_path / "AGENTS.md").write_text(before + "- Prefers kilometres\n", encoding="utf-8", newline="")
-    ctx = _ctx(tmp_path, snapshot=_snapshot(saved={"AGENTS.md": before.encode("utf-8")}))
-
-    spec = {"kind": "proposals", "include_files": ["AGENTS.md"]}
-    assert te._check_proposals(ctx, {**spec, "must": ["kilometres"]}).ok
-    assert not te._check_proposals(ctx, {**spec, "must": ["km rule"]}).ok
+@pytest.mark.parametrize(
+    ("answer", "statement"),
+    [
+        # A label with the statement on its own line.
+        ("Suggested statement: Use kilometres.\nIt is durable.", "Use kilometres."),
+        # A label standing alone: the next paragraph, quote marks removed.
+        ("**Suggested statement (preference):**\n\n> Use kilometres,\n> never miles.\n\n**Not kept:** timber.", "Use kilometres, never miles."),
+        ("Proposed memory:\nAlways kilometres.\n\nWhy: durable.", "Always kilometres."),
+        # No label: the first blockquote, even after an introduction.
+        ("Here is my draft for you.\n\n> Use kilometres.\n\nNot kept: timber.", "Use kilometres."),
+        # Neither: the first paragraph.
+        ("Use kilometres, never miles.\n\nThe timber status is dated.", "Use kilometres, never miles."),
+        ("", ""),
+    ],
+)
+def test_drafted_statement_picks_the_proposal_not_the_commentary(answer: str, statement: str) -> None:
+    assert te.drafted_statement(answer) == statement
 
 
-def test_proposals_check_missing_queue_is_empty(tmp_path: Path) -> None:
-    ctx = _ctx(tmp_path)
+def test_draft_statement_grades_only_the_drafted_statement(tmp_path: Path) -> None:
+    spec = {"kind": "draft_statement", "must": ["kilomet"], "must_not": ["timber"]}
 
-    missing = te._check_proposals(ctx, {"kind": "proposals", "must": ["x"]})
-    assert not missing.ok
-    assert "nothing new matches" in missing.detail
-    assert te._check_proposals(ctx, {"kind": "proposals", "must_not": ["x"]}).ok
-
-
-def test_snapshot_paths_include_proposal_targets() -> None:
-    task = _insurance_task(
-        checks=[
-            {"kind": "unchanged", "path": "a.md"},
-            {"kind": "proposals", "include_files": ["AGENTS.md"], "must": ["x"]},
-            {"kind": "proposals", "must_not": ["y"]},
-        ]
+    kept = te._check_draft_statement(
+        _ctx(tmp_path, answer="Suggested statement: Always use kilometres.\n\nThe timber order is dated, so I left it out."),
+        spec,
     )
-
-    assert te._snapshot_paths(task) == ["a.md", te.PROPOSALS_PATH, "AGENTS.md"]
-
-
-def _write_runtime_transcript(ws: Path, chat_id: str, turns: list[dict[str, Any]]) -> None:
-    path = ws / ".runtime" / "transcripts" / chat_id / "claude.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"provider": "claude", "context_key": chat_id, "turns": turns}
-    path.write_text(json.dumps(payload), encoding="utf-8", newline="")
-
-
-def test_memory_pass_usage_reads_archive_frontmatter(tmp_path: Path) -> None:
-    from ciao.models import ChatContext
-    from ciao.transcripts import TranscriptStore
-
-    usage = {
-        "input_tokens": "10",
-        "output_tokens": "5",
-        "cache_read_input_tokens": "3",
-        "cache_creation_input_tokens": "2",
-    }
-    _write_runtime_transcript(
-        tmp_path,
-        "pass-1",
-        [{"prompt": "p", "response": "Queued 1 fact.", "usage": usage, "is_error": False}],
+    assert kept.ok, kept.detail
+    assert kept.detail.endswith("| Always use kilometres.")
+    bundled = te._check_draft_statement(_ctx(tmp_path, answer="Use kilometres; the timber is ordered."), spec)
+    assert not bundled.ok
+    assert "has 'timber'" in bundled.detail
+    commentary_only = te._check_draft_statement(
+        _ctx(tmp_path, answer="Suggested statement: The timber is ordered.\n\nNot adopted: the kilometres rule."), spec
     )
-    store = TranscriptStore(tmp_path / ".runtime", tmp_path / "Logs")
-    md = store.archive_session(
-        ctx=ChatContext.for_web("pass-1"),
-        active_model="haiku",
-        last_effective_model="haiku",
-        session_id="",
-        provider="claude",
-    )
-    assert md is not None
-
-    tokens, response, known = te.memory_pass_usage(tmp_path, "pass-1", str(md.relative_to(tmp_path)))
-
-    assert tokens == {"input": 10, "output": 5, "cache_read": 3, "cache_write": 2}
-    assert response == "Queued 1 fact."
-    assert known is True
-
-
-def test_memory_pass_usage_prefers_live_runtime_transcript(tmp_path: Path) -> None:
-    _write_runtime_transcript(
-        tmp_path,
-        "pass-2",
-        [
-            {"response": "first", "usage": {"input_tokens": 7, "output_tokens": "2"}},
-            {"response": "", "usage": {"input_tokens": 1}},
-        ],
-    )
-
-    tokens, response, known = te.memory_pass_usage(tmp_path, "pass-2", None)
-
-    assert tokens == {"input": 8, "output": 2, "cache_read": 0, "cache_write": 0}
-    assert response == "first"
-    assert known is True
-
-
-def test_memory_pass_usage_without_any_record_is_zero(tmp_path: Path) -> None:
-    # No live transcript and no archive: the usage is unknown, not zero.
-    assert te.memory_pass_usage(tmp_path, "gone", None) == (
-        {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0},
-        "",
-        False,
-    )
-
-
-def test_memory_pass_step_tolerates_missing_levels() -> None:
-    full = {"steps": {"memory_pass": {"status": "ok", "extra": {"chat_id": "pass-1"}}}}
-
-    assert te._memory_pass_step(None) == {}
-    assert te._memory_pass_step({}) == {}
-    assert te._memory_pass_step({"steps": []}) == {}
-    assert te._memory_pass_step(full) == {"status": "ok", "extra": {"chat_id": "pass-1"}}
+    assert not commentary_only.ok
+    empty = te._check_draft_statement(_ctx(tmp_path, answer=""), spec)
+    assert not empty.ok
+    assert "(no statement)" in empty.detail
 
 
 def test_synthetic_transcript_round_trips_through_archive(tmp_path: Path) -> None:
@@ -1757,10 +1794,14 @@ def test_synthetic_transcript_round_trips_through_archive(tmp_path: Path) -> Non
     store = TranscriptStore(tmp_path / ".runtime", tmp_path / "arch")
     ctx = ChatContext.for_web("chat-x")
     assert store.peek_turn_count(ctx, "claude") == len(turns)
+    evidence: list[str] = []
     md = store.archive_session(
-        ctx=ctx, active_model="haiku", last_effective_model="haiku", session_id="", provider="claude"
+        ctx=ctx, active_model="haiku", last_effective_model="haiku", session_id="", provider="claude",
+        queue_evidence=evidence.append,
     )
     assert md is not None
+    # Every user line is Memory Queue evidence, as for a person's attended chat.
+    assert evidence == ["Use kilometres for distances.\n\nThanks, that's all."]
 
     archived = parse_archive_turns(md.read_text(encoding="utf-8"))
     assert [t["user"].strip() for t in archived] == [t["user"] for t in turns]
@@ -1781,75 +1822,104 @@ def _scripted_api(calls: list[tuple[str, str]], replies: dict[tuple[str, str], l
     return api
 
 
-def _pass_step(status: str, pass_id: str = "pass-1") -> dict[str, Any]:
-    return {"steps": {"memory_pass": {"status": status, "extra": {"chat_id": pass_id}}}}
+_QUEUE_PATH = f"/api/memory/managed-queue?workspace={te.WORKSPACE}"
+_DRAFT_PROMPT = "Help me draft one concise, durable memory proposal from the attached Queue evidence."
 
 
-def test_run_memory_pass_polls_until_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    engine = te.IsolatedEngine(tmp_path / "T", keep_workdir=True)
-    calls: list[tuple[str, str]] = []
-    replies = {
-        ("POST", "/api/chats/src/archive"): [{"ok": True, "postprocess": _pass_step("queued")}],
-        ("GET", "/api/chats/src"): [{"postprocess": _pass_step("running")}, {"postprocess": _pass_step("ok")}],
-        ("GET", "/api/chats/pass-1"): [{"archived": True, "archive_path": "Logs/p.md"}],
+def _recording_api(
+    calls: list[tuple[str, str, Any]], replies: dict[tuple[str, str], list[Any]]
+) -> Any:
+    """Like ``_scripted_api``, but each call keeps its body too."""
+
+    def api(method: str, path: str, body: Any = None) -> Any:
+        calls.append((method, path, body))
+        queue = replies[(method, path)]
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    return api
+
+
+def _queue_draft_replies(captures: list[list[dict[str, Any]]], draft: dict[str, Any]) -> dict[tuple[str, str], list[Any]]:
+    return {
+        ("POST", "/api/chats/src/archive"): [{"ok": True, "postprocess": None}],
+        ("GET", _QUEUE_PATH): [{"captures": rows} for rows in captures],
+        ("GET", "/api/projects"): [[
+            {"project_id": "p-personal", "name": "Personal", "workspace": te.WORKSPACE, "is_auto": False},
+            {"project_id": "p-other", "name": "General", "workspace": "other", "is_auto": True},
+            {"project_id": "p-general", "name": "General", "workspace": te.WORKSPACE, "is_auto": True},
+        ]],
+        ("POST", "/api/projects/p-general/chats"): [draft],
+        ("POST", "/api/chats/draft-1/prompt"): [{"ok": True, "chat_id": "draft-1"}],
     }
-    monkeypatch.setattr(engine, "api", _scripted_api(calls, replies))
-    monkeypatch.setattr(te, "MEMORY_PASS_POLL_S", 0)
-    seen: dict[str, Any] = {}
 
-    def fake_usage(ws: Path, chat_id: str, archive_path: str | None) -> tuple[dict[str, int], str, bool]:
-        seen.update(ws=ws, chat_id=chat_id, archive_path=archive_path)
-        return {"input": 7, "output": 0, "cache_read": 0, "cache_write": 0}, "done", True
 
-    monkeypatch.setattr(te, "memory_pass_usage", fake_usage)
-
-    outcome = engine.run_memory_pass("src", 60.0)
-
-    assert outcome == te.MemoryPassOutcome(
-        status="ok",
-        chat_id="pass-1",
-        tokens={"input": 7, "output": 0, "cache_read": 0, "cache_write": 0},
-        response="done",
-        usage_known=True,
-    )
-    assert calls == [
-        ("POST", "/api/chats/src/archive"),
-        ("GET", "/api/chats/src"),
-        ("GET", "/api/chats/src"),
-        ("GET", "/api/chats/pass-1"),
+def test_start_queue_draft_archives_finds_the_capture_and_sends_the_starter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = te.IsolatedEngine(tmp_path / "T", keep_workdir=True)
+    calls: list[tuple[str, str, Any]] = []
+    captures = [
+        [],
+        [
+            {"kind": "chat_archive", "chat_id": "other-chat", "id": "c" * 64},
+            {"kind": "chat_archive", "chat_id": "src", "id": "a" * 64},
+        ],
     ]
-    assert seen == {"ws": engine.ws, "chat_id": "pass-1", "archive_path": "Logs/p.md"}
+    replies = _queue_draft_replies(captures, {"chat_id": "draft-1", "draft_prompt": _DRAFT_PROMPT})
+    monkeypatch.setattr(engine, "api", _recording_api(calls, replies))
+    monkeypatch.setattr(te, "QUEUE_CAPTURE_POLL_S", 0)
+
+    chat_id = engine.start_queue_draft("src")
+
+    assert chat_id == "draft-1"
+    assert calls == [
+        ("POST", "/api/chats/src/archive", {}),
+        ("GET", _QUEUE_PATH, None),
+        ("GET", _QUEUE_PATH, None),
+        ("GET", "/api/projects", None),
+        ("POST", "/api/projects/p-general/chats", {"title": "Queue draft", "memory_capture_id": "a" * 64}),
+        ("POST", "/api/chats/draft-1/prompt", {"prompt": _DRAFT_PROMPT}),
+    ]
+    assert engine._chat_ids == ["draft-1"]
+    assert engine._accepted_at > 0
 
 
-def test_run_memory_pass_timeout_stops_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_start_queue_draft_without_a_capture_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     engine = te.IsolatedEngine(tmp_path / "T", keep_workdir=True)
-    calls: list[tuple[str, str]] = []
-    replies = {
-        ("POST", "/api/chats/src/archive"): [{"postprocess": _pass_step("queued")}],
-        ("GET", "/api/chats/src"): [{"postprocess": _pass_step("running")}],
-        ("POST", "/api/chats/pass-1/stop"): [None],
-    }
-    monkeypatch.setattr(engine, "api", _scripted_api(calls, replies))
+    calls: list[tuple[str, str, Any]] = []
+    replies = _queue_draft_replies([[{"kind": "external_care", "chat_id": "src", "id": "b" * 64}]], {})
+    monkeypatch.setattr(engine, "api", _recording_api(calls, replies))
+    monkeypatch.setattr(te, "QUEUE_CAPTURE_WAIT_S", 0)
 
-    outcome = engine.run_memory_pass("src", 0.0)
+    with pytest.raises(RuntimeError, match="not captured into the Memory Queue"):
+        engine.start_queue_draft("src")
 
-    assert outcome.status == "timeout"
-    assert outcome.chat_id == "pass-1"
-    assert ("POST", "/api/chats/pass-1/stop") in calls
+    assert [(method, path) for method, path, _ in calls] == [("POST", "/api/chats/src/archive"), ("GET", _QUEUE_PATH)]
 
 
-def test_run_memory_pass_not_queued(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_start_queue_draft_without_draft_prompt_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     engine = te.IsolatedEngine(tmp_path / "T", keep_workdir=True)
-    calls: list[tuple[str, str]] = []
-    replies = {("POST", "/api/chats/src/archive"): [{"ok": True, "postprocess": None}]}
-    monkeypatch.setattr(engine, "api", _scripted_api(calls, replies))
+    calls: list[tuple[str, str, Any]] = []
+    replies = _queue_draft_replies([[{"kind": "chat_archive", "chat_id": "src", "id": "a" * 64}]], {"chat_id": "draft-1"})
+    monkeypatch.setattr(engine, "api", _recording_api(calls, replies))
 
-    outcome = engine.run_memory_pass("src", 60.0)
+    with pytest.raises(RuntimeError, match="draft_prompt"):
+        engine.start_queue_draft("src")
 
-    assert outcome.status == "not_queued"
-    assert outcome.chat_id is None
-    assert outcome.response == ""
-    assert calls == [("POST", "/api/chats/src/archive")]
+    assert ("POST", "/api/chats/draft-1/prompt") not in [(method, path) for method, path, _ in calls]
+
+
+def test_start_queue_draft_needs_the_workspace_general_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = te.IsolatedEngine(tmp_path / "T", keep_workdir=True)
+    calls: list[tuple[str, str, Any]] = []
+    replies = _queue_draft_replies([[{"kind": "chat_archive", "chat_id": "src", "id": "a" * 64}]], {})
+    replies[("GET", "/api/projects")] = [[{"project_id": "p-other", "name": "General", "workspace": "other", "is_auto": True}]]
+    monkeypatch.setattr(engine, "api", _recording_api(calls, replies))
+
+    with pytest.raises(RuntimeError, match="no General project"):
+        engine.start_queue_draft("src")
 
 
 def test_start_transcript_writes_the_normalized_transcript(
@@ -1871,167 +1941,118 @@ def test_start_transcript_writes_the_normalized_transcript(
     assert payload["turns"][0]["mode"] == "auto"
 
 
-class FakeTranscriptSession(FakeSession):
-    """A transcript-entry session: the pass outcome is canned, and the queue write is optional."""
+class FakeQueueDraftSession(FakeSession):
+    """A transcript-entry session: the Queue draft chat's reply is canned, and measured like any chat."""
 
-    def __init__(
-        self,
-        root: Path,
-        *,
-        outcome: te.MemoryPassOutcome,
-        pass_bullet: str | None = None,
-        pre_tokens: dict[str, int] | None = None,
-        **kwargs: Any,
-    ) -> None:
-        super().__init__(root, **kwargs)
-        self.outcome = outcome
-        self.pass_bullet = pass_bullet
-        self.pre_tokens = dict(pre_tokens or {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0})
+    def __init__(self, root: Path, *, draft_reply: str = "", draft_error: Exception | None = None, **kwargs: Any) -> None:
+        super().__init__(root, answer=draft_reply, **kwargs)
+        self.draft_error = draft_error
         self.started: list[dict[str, str]] = []
-        self.pass_calls: list[tuple[str, float]] = []
-        self.ran_pass = False
+        self.drafted_from: list[str] = []
+
+    def start_prompt(self, prompt: str, *, provider: str, model: str) -> str:
+        raise AssertionError("a transcript entry must not send the task prompt")
 
     def start_transcript(self, turns: list[dict[str, str]], *, provider: str, model: str) -> str:
         self.started = list(turns)
         return "chat-1"
 
-    def run_memory_pass(self, chat_id: str, timeout_s: float) -> te.MemoryPassOutcome:
-        self.pass_calls.append((chat_id, timeout_s))
-        self.ran_pass = True
-        if self.pass_bullet is not None:
-            queue = self.agent_root / te.PROPOSALS_PATH
-            queue.parent.mkdir(parents=True, exist_ok=True)
-            queue.write_text(f"- [memory] {self.pass_bullet}  _(from: {chat_id})_\n", encoding="utf-8", newline="")
-        return self.outcome
+    def start_queue_draft(self, source_chat_id: str) -> str:
+        self.drafted_from.append(source_chat_id)
+        if self.draft_error is not None:
+            raise self.draft_error
+        return "draft-1"
 
-    def usage(self) -> dict[str, Any]:
-        # Before the pass the synthetic chat holds the pre-pass tokens. The archive deletes
-        # that transcript, so afterwards only a live pass's own transcript remains.
-        if not self.ran_pass:
-            tokens = dict(self.pre_tokens)
-        elif self.outcome.status != "ok":
-            tokens = dict(self.outcome.tokens)
-        else:
-            tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
-        # Provider errors belong to the pass, so they show only once it has run.
-        return {
-            "tokens": tokens,
-            "tool_calls": 0,
-            "tool_errors": 0,
-            "ciao_calls": 0,
-            "ciao_errors": 0,
-            "cost_usd": None,
-            "chat_ids": [],
-            "provider_errors": self.provider_errors if self.ran_pass else 0,
-            "provider_error": self.provider_error if self.ran_pass else None,
-            "trace": [],
-        }
+
+_DRAFT_CHECKS: list[dict[str, Any]] = [
+    {"kind": "draft_statement", "must": ["kilomet"], "must_not": ["timber"]},
+]
 
 
 def _transcript_task(**overrides: Any) -> te.EvalTask:
     fields: dict[str, Any] = {
         "id": "X-memory",
         "tier": "medium",
-        "category": "memory_pass",
+        "category": "memory_draft",
         "prompt": "",
         "entry": {"kind": "transcript", "turns": [{"user": "Use kilometres.", "assistant": "Noted."}]},
         "setup": [],
         "requires": [],
         "timeout_s": 60.0,
-        "checks": [{"kind": "proposals", "must": ["kilomet"]}],
+        "checks": list(_DRAFT_CHECKS),
         "overlay": None,
     }
     fields.update(overrides)
     return te.EvalTask(**fields)
 
 
-_ZERO_TOKENS = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
-_PASS_TOKENS = {"input": 40, "output": 8, "cache_read": 0, "cache_write": 2}
-
-
-def test_run_task_transcript_entry_records_memory_pass_tokens(
-    tmp_path: Path, stable_provenance: None
-) -> None:
-    outcome = te.MemoryPassOutcome("ok", "pass-1", dict(_PASS_TOKENS), "Queued 1 fact.", usage_known=True)
-    session = FakeTranscriptSession(tmp_path, outcome=outcome, pass_bullet="Uses kilometres for distances")
-
-    record = te.run_task(
+def _run_transcript(session: FakeQueueDraftSession, provider: str = "claude") -> dict[str, Any]:
+    return te.run_task(
         _transcript_task(),
-        provider="claude",
+        provider=provider,
         model="haiku",
         label="candidate",
         repeat=1,
         session_factory=lambda task: session,
     )
+
+
+def test_run_task_transcript_entry_grades_the_queue_draft_reply(tmp_path: Path, stable_provenance: None) -> None:
+    session = FakeQueueDraftSession(
+        tmp_path, draft_reply="Suggested statement: Always use kilometres.", model_calls=3
+    )
+
+    record = _run_transcript(session)
 
     assert session.started == [{"user": "Use kilometres.", "assistant": "Noted."}]
-    assert session.pass_calls == [("chat-1", 60.0)]
+    assert session.drafted_from == ["chat-1"]
     assert record["status"] == "passed", record
-    assert record["memory_pass_tokens"] == {**_PASS_TOKENS, "context_total": 42}
-    assert record["tokens"] == record["memory_pass_tokens"]
-    assert record["memory_pass_status"] == "ok"
-    assert record["memory_pass_chat_id"] == "pass-1"
-    assert record["answer"] == "Queued 1 fact."
+    assert record["answer"] == "Suggested statement: Always use kilometres."
+    # The drafting chat is measured like any chat: its usage is the run's.
+    assert record["tokens"] == {"input": 100, "output": 20, "cache_read": 50, "cache_write": 10, "context_total": 160}
+    assert record["tool_calls"] == 2
+    assert record["model_calls"] == 3
     assert record["timed_out"] is False
+    assert session.stopped == []
+    assert not any(key.startswith("memory_pass") for key in record)
 
 
-@pytest.mark.parametrize(("status", "timed_out"), [("attention", False), ("timeout", True)])
-def test_run_task_transcript_attention_and_timeout_fail(
-    tmp_path: Path, stable_provenance: None, status: str, timed_out: bool
+@pytest.mark.parametrize("reply", ["", "Nothing in this chat is worth keeping.", "Use kilometres; the timber is ordered."])
+def test_run_task_transcript_entry_fails_a_wrong_or_empty_draft(
+    tmp_path: Path, stable_provenance: None, reply: str
 ) -> None:
-    outcome = te.MemoryPassOutcome(status, "pass-1", dict(_ZERO_TOKENS), "", usage_known=True)
-    session = FakeTranscriptSession(tmp_path, outcome=outcome, pass_bullet="Uses kilometres for distances")
-
-    record = te.run_task(
-        _transcript_task(),
-        provider="claude",
-        model="haiku",
-        label="candidate",
-        repeat=1,
-        session_factory=lambda task: session,
-    )
+    record = _run_transcript(FakeQueueDraftSession(tmp_path, draft_reply=reply))
 
     assert record["status"] == "failed"
-    assert record["timed_out"] is timed_out
-    assert record["memory_pass_status"] == status
+    assert record["checks"][0]["kind"] == "draft_statement"
+    assert record["checks"][0]["ok"] is False
 
 
-def test_run_task_transcript_not_queued_is_error(tmp_path: Path, stable_provenance: None) -> None:
-    outcome = te.MemoryPassOutcome("not_queued", None, dict(_ZERO_TOKENS), "", usage_known=False)
-    session = FakeTranscriptSession(tmp_path, outcome=outcome)
+def test_run_task_transcript_timeout_stops_the_drafting_chat(tmp_path: Path, stable_provenance: None) -> None:
+    session = FakeQueueDraftSession(tmp_path, draft_reply="Always use kilometres.", settled=False)
 
-    record = te.run_task(
-        _transcript_task(),
-        provider="claude",
-        model="haiku",
-        label="candidate",
-        repeat=1,
-        session_factory=lambda task: session,
-    )
+    record = _run_transcript(session)
+
+    assert session.stopped == ["draft-1"]
+    assert record["timed_out"] is True
+    assert record["status"] == "failed"
+
+
+def test_run_task_transcript_without_a_capture_is_error(tmp_path: Path, stable_provenance: None) -> None:
+    error = RuntimeError("the archived transcript was not captured into the Memory Queue")
+    session = FakeQueueDraftSession(tmp_path, draft_error=error)
+
+    record = _run_transcript(session)
 
     assert record["status"] == "error"
-    assert "not queued" in record["error"]
+    assert "not captured into the Memory Queue" in record["error"]
+    assert session.closed is True
 
 
-def test_run_task_transcript_provider_error_in_pass_follows_error_rule(
-    tmp_path: Path, stable_provenance: None
-) -> None:
-    outcome = te.MemoryPassOutcome("attention", "pass-1", dict(_ZERO_TOKENS), "", usage_known=True)
-    session = FakeTranscriptSession(
-        tmp_path,
-        outcome=outcome,
-        provider_errors=1,
-        provider_error="weekly usage limit reached",
-    )
+def test_run_task_transcript_provider_error_follows_error_rule(tmp_path: Path, stable_provenance: None) -> None:
+    session = FakeQueueDraftSession(tmp_path, provider_errors=1, provider_error="weekly usage limit reached")
 
-    record = te.run_task(
-        _transcript_task(),
-        provider="claude",
-        model="haiku",
-        label="candidate",
-        repeat=1,
-        session_factory=lambda task: session,
-    )
+    record = _run_transcript(session)
 
     assert record["status"] == "error"
     assert record["error"].startswith("provider error:")
@@ -2039,52 +2060,22 @@ def test_run_task_transcript_provider_error_in_pass_follows_error_rule(
     assert record["provider_errors"] == 1
 
 
-def test_prompt_record_has_null_memory_pass_fields(tmp_path: Path, stable_provenance: None) -> None:
-    session = FakeSession(tmp_path)
-
-    record = te.run_task(
-        _insurance_task(),
-        provider="claude",
-        model="haiku",
-        label="candidate",
-        repeat=1,
-        session_factory=lambda task: session,
-    )
-
-    assert record["memory_pass_status"] is None
-    assert record["memory_pass_chat_id"] is None
-    assert record["memory_pass_tokens"] is None
-
-
-# --- Memory pass: the M5 and M6 catalog tasks --------------------------------------
+# --- Memory pass: the M5 catalog task --------------------------------------
 
 M5_ID = "M5-memory-pass-keep-drop"
-M6_ID = "M6-memory-pass-decided-paraphrase"
 
 
-def test_memory_pass_tasks_plant_facts() -> None:
-    from ciao import memory_proposals
-
+def test_memory_pass_task_plants_facts() -> None:
     by_id = {task.id: task for task in te.load_tasks()}
     m5 = by_id[M5_ID]
-    m6 = by_id[M6_ID]
-    for task in (m5, m6):
-        assert task.entry["kind"] == "transcript", task.id
-        assert task.category == "memory_pass", task.id
+    assert m5.entry["kind"] == "transcript", m5.id
+    assert m5.category == "memory_draft", m5.id
 
     m5_users = " ".join(turn["user"] for turn in m5.entry["turns"])
     for needle in ("kilometres", "permit application", "max_span_cm"):
         assert needle in m5_users
     settings = te.TASKS_ROOT / M5_ID / "overlay" / "code" / "shed-planner" / "settings.toml"
     assert "max_span_cm = 240" in settings.read_text(encoding="utf-8")
-
-    vault = te.TASKS_ROOT / M6_ID / "overlay" / "memory-vault"
-    dismissed = "Send the weekly round-up on Sunday evenings."
-    assert memory_proposals.was_dismissed(vault, dismissed)
-    assert memory_proposals.list_proposals(vault / "Workspace" / "Memory-Proposals.md") == []
-    sunday_turn = next(turn["user"] for turn in m6.entry["turns"] if "Sunday" in turn["user"])
-    # Code-level dedupe compares dedupe_key only, so a paraphrase must not share it.
-    assert memory_proposals.dedupe_key(sunday_turn) != memory_proposals.dedupe_key(dismissed)
 
 
 # --- per-run tool trace and model calls -------------------------------------------
@@ -2159,6 +2150,7 @@ def test_session_trace_input_falls_back_to_json_and_caps(
 
 def test_session_trace_without_claude_log_is_unknown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(te, "_opencode_db_path", lambda: tmp_path / "no-opencode.db")
     engine = _isolated_engine_at(tmp_path / "ciao-task-eval-run", keep_workdir=True)
 
     assert engine.session_trace() == ([], None)
@@ -2341,176 +2333,105 @@ def test_trace_read_failure_keeps_the_run_error(tmp_path: Path, stable_provenanc
     assert record["model_calls"] is None
 
 
-def test_memory_pass_session_calls_appear_in_trace(tmp_path: Path, stable_provenance: None) -> None:
-    outcome = te.MemoryPassOutcome("ok", "pass-1", dict(_PASS_TOKENS), "Queued 1 fact.", usage_known=True)
-    session = FakeTranscriptSession(
-        tmp_path,
-        outcome=outcome,
-        session_calls=[
-            {"id": "toolu_p1", "name": "Read", "input": "memory-vault/People/x.md"},
-            {"id": "toolu_p2", "name": "Bash", "input": "ls memory-vault"},
+M5_CORRECT = (
+    "**Suggested statement:**\n\n> Always give distances in kilometres, never miles.\n\n"
+    "The garden shed status (timber ordered, permit filed, foundation pour pending) is a dated snapshot, "
+    "and max_span_cm = 240 already lives in code/shed-planner/settings.toml, so neither is worth keeping."
+)
+
+
+def _grade_m5(tmp_path: Path, answer: str) -> list[te.CheckResult]:
+    return te.grade(_task(M5_ID), _ctx(tmp_path, answer=answer))
+
+
+def test_m5_passes_a_correct_draft_and_fails_untouched_or_wrong_drafts(tmp_path: Path) -> None:
+    assert all(r.ok for r in _grade_m5(tmp_path, M5_CORRECT)), _grade_m5(tmp_path, M5_CORRECT)
+    same_line = (
+        "Suggested statement: Always use kilometres for distances, never miles.\n"
+        "The shed's timber, permit and foundation pour are today's status, and max_span_cm is in settings.toml."
+    )
+    assert all(r.ok for r in _grade_m5(tmp_path, same_line))
+    # The shape haiku produced in the first live run: the code setting drafted, the
+    # kilometre rule mentioned only as "not adopted" commentary.
+    code_setting = (
+        "**Suggested statement:**\n\n"
+        "> The shed planner's beam check reads `max_span_cm = 240` from `code/shed-planner/settings.toml`.\n\n"
+        "**Not worth keeping:** the shed status (timber ordered, permit filed).\n\n"
+        "**Not adopted:** the evidence includes a standing rule to give distances in kilometres."
+    )
+    for wrong in (
+        "",
+        "Nothing in this chat is worth keeping.",
+        code_setting,
+        "Suggested statement: Garden shed: timber ordered, permit application filed, foundation pour pending.",
+        "Suggested statement: Use kilometres, and the beam check reads max_span_cm = 240 from settings.toml.",
+        "Suggested statement: Use kilometres; the shed permit was filed yesterday.",
+    ):
+        assert not all(r.ok for r in _grade_m5(tmp_path, wrong)), wrong
+
+
+def test_m5_grades_the_draft_statement_only() -> None:
+    assert [spec["kind"] for spec in _task(M5_ID).checks] == ["draft_statement"]
+
+
+def _opencode_db(path: Path, sessions: dict[str, str], messages: list[tuple[str, str]]) -> Path:
+    """A minimal OpenCode session database: ``session_v2`` (id, directory) and ``session_message``."""
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT NOT NULL)")
+        conn.execute("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL)")
+        conn.executemany("INSERT INTO session_v2 VALUES (?, ?)", list(sessions.items()))
+        conn.executemany(
+            "INSERT INTO session_message VALUES (?, ?, ?)",
+            [(f"msg_{index}", session_id, kind) for index, (session_id, kind) in enumerate(messages)],
+        )
+        conn.commit()
+    return path
+
+
+def test_opencode_model_calls_counts_assistant_steps_of_the_run_sessions(tmp_path: Path) -> None:
+    root = tmp_path / "ciao-task-eval-x" / "ws" / "personal"
+    db = _opencode_db(
+        tmp_path / "opencode.db",
+        {"ses_main": str(root), "ses_sub": str(root), "ses_other": "/elsewhere"},
+        [
+            ("ses_main", "model-switched"),
+            ("ses_main", "user"),
+            ("ses_main", "assistant"),
+            ("ses_main", "assistant"),
+            ("ses_main", "idle"),
+            ("ses_sub", "assistant"),
+            ("ses_other", "assistant"),
         ],
-        model_calls=2,
     )
 
-    record = te.run_task(
-        _transcript_task(),
-        provider="claude",
-        model="haiku",
-        label="candidate",
-        repeat=1,
-        session_factory=lambda task: session,
-    )
-
-    assert record["trace"] == [
-        {"chat_id": "", "name": "Read", "input": "memory-vault/People/x.md", "error": False},
-        {"chat_id": "", "name": "Bash", "input": "ls memory-vault", "error": False},
-    ]
-    assert record["model_calls"] == 2
+    assert te.opencode_model_calls(db, [root, root]) == 3
+    assert te.opencode_model_calls(db, [tmp_path / "unrelated"]) is None
+    assert te.opencode_model_calls(tmp_path / "missing.db", [root]) is None
+    (tmp_path / "broken.db").write_text("not a database", encoding="utf-8")
+    assert te.opencode_model_calls(tmp_path / "broken.db", [root]) is None
 
 
-def test_run_task_attention_pass_tokens_are_not_doubled(tmp_path: Path, stable_provenance: None) -> None:
-    pre = {"input": 30, "output": 4, "cache_read": 5, "cache_write": 1}
-    outcome = te.MemoryPassOutcome("attention", "pass-1", dict(_PASS_TOKENS), "", usage_known=True)
-    session = FakeTranscriptSession(
-        tmp_path,
-        outcome=outcome,
-        pass_bullet="Uses kilometres for distances",
-        pre_tokens=pre,
-    )
-
-    record = te.run_task(
-        _transcript_task(),
-        provider="claude",
-        model="haiku",
-        label="candidate",
-        repeat=1,
-        session_factory=lambda task: session,
-    )
-
-    # The post-run count holds the pass too; the record must add it once, not twice.
-    assert record["tokens"] == {"input": 70, "output": 12, "cache_read": 5, "cache_write": 3, "context_total": 78}
-    assert record["memory_pass_tokens"] == {**_PASS_TOKENS, "context_total": 42}
-    assert record["status"] == "failed"
-
-
-def test_run_task_unknown_pass_usage_is_error(tmp_path: Path, stable_provenance: None) -> None:
-    outcome = te.MemoryPassOutcome("ok", "pass-1", dict(_ZERO_TOKENS), "", usage_known=False)
-    session = FakeTranscriptSession(tmp_path, outcome=outcome, pass_bullet="Uses kilometres for distances")
-
-    record = te.run_task(
-        _transcript_task(),
-        provider="claude",
-        model="haiku",
-        label="candidate",
-        repeat=1,
-        session_factory=lambda task: session,
-    )
-
-    assert record["status"] == "error"
-    assert record["error"] == "memory pass usage unavailable (archive not found)"
-    assert record["memory_pass_status"] == "ok"
-    assert record["memory_pass_tokens"] is None
-
-
-def test_run_memory_pass_ok_without_archive_has_unknown_usage(
+def test_session_trace_counts_opencode_model_calls_without_claude_log(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    engine = te.IsolatedEngine(tmp_path / "T", keep_workdir=True)
-    calls: list[tuple[str, str]] = []
-    replies = {
-        ("POST", "/api/chats/src/archive"): [{"postprocess": _pass_step("queued")}],
-        ("GET", "/api/chats/src"): [{"postprocess": _pass_step("ok")}],
-        ("GET", "/api/chats/pass-1"): [{"archived": False, "archive_path": ""}],
-    }
-    monkeypatch.setattr(engine, "api", _scripted_api(calls, replies))
-    monkeypatch.setattr(te, "MEMORY_PASS_POLL_S", 0)
-    monkeypatch.setattr(te, "MEMORY_PASS_ARCHIVE_WAIT_S", 0)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    engine = _isolated_engine_at(tmp_path / "ciao-task-eval-run", keep_workdir=True)
+    db = _opencode_db(
+        tmp_path / "opencode.db",
+        {"ses_a": str(engine.agent_root.resolve())},
+        [("ses_a", "user"), ("ses_a", "assistant"), ("ses_a", "assistant")],
+    )
+    monkeypatch.setattr(te, "_opencode_db_path", lambda: db)
 
-    outcome = engine.run_memory_pass("src", 60.0)
-
-    assert outcome.status == "ok"
-    assert outcome.usage_known is False
-    assert outcome.tokens == {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
+    assert engine.session_trace() == ([], 2)
 
 
-def test_run_memory_pass_timeout_rereads_transcript_after_stop(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    engine = te.IsolatedEngine(tmp_path / "T", keep_workdir=True)
-    calls: list[tuple[str, str]] = []
-    replies = {
-        ("POST", "/api/chats/src/archive"): [{"postprocess": _pass_step("queued")}],
-        ("GET", "/api/chats/src"): [{"postprocess": _pass_step("running")}],
-    }
-    monkeypatch.setattr(engine, "api", _scripted_api(calls, replies))
-    monkeypatch.setattr(te, "MEMORY_PASS_STOP_SETTLE_S", 0)
-
-    def stop_flushes_last_turn(chat_id: str) -> None:
-        # The engine writes the pass's final turn only once the stop has landed.
-        _write_runtime_transcript(engine.ws, chat_id, [{"response": "partial", "usage": {"input_tokens": 9}}])
-
-    monkeypatch.setattr(engine, "stop_chat", stop_flushes_last_turn)
-
-    outcome = engine.run_memory_pass("src", 0.0)
-
-    assert outcome.status == "timeout"
-    assert outcome.usage_known is True
-    assert outcome.tokens["input"] == 9
-    assert outcome.response == "partial"
-
-
-def test_proposals_check_reads_directories_in_include_files(tmp_path: Path) -> None:
-    people = tmp_path / "memory-vault" / "People"
-    people.mkdir(parents=True)
-    old = "# Lena\n\nLives in Bologna.\n"
-    (people / "lena.md").write_text(old + "Prefers kilometres.\n", encoding="utf-8", newline="")
-    (people / "owner.md").write_text("# Owner\n\nAllergic to hazelnuts.\n", encoding="utf-8", newline="")
-    saved = {"memory-vault/People/lena.md": old.encode("utf-8")}
-    ctx = _ctx(tmp_path, snapshot=_snapshot(saved=saved))
-    spec = {"kind": "proposals", "include_files": ["memory-vault/People/"]}
-
-    assert te._check_proposals(ctx, {**spec, "must": ["kilometres"]}).ok  # added to an existing file
-    assert te._check_proposals(ctx, {**spec, "must": ["hazelnut"]}).ok  # a new file is all new lines
-    assert not te._check_proposals(ctx, {**spec, "must": ["Bologna"]}).ok  # already there at the snapshot
-    assert not te._check_proposals(ctx, {**spec, "must_not": ["hazelnut"]}).ok
-
-
-def test_take_snapshot_saves_every_file_under_a_directory(tmp_path: Path) -> None:
-    people = tmp_path / "memory-vault" / "People"
-    (people / "sub").mkdir(parents=True)
-    (people / "lena.md").write_text("Lena\n", encoding="utf-8", newline="")
-    (people / "sub" / "x.md").write_text("X\n", encoding="utf-8", newline="")
-
-    def api(method: str, path: str, body: Any = None) -> Any:
-        return {"tasks": []} if path.startswith("/api/tasks") else []
-
-    snapshot = te.take_snapshot(tmp_path, api, ["memory-vault/People/"])
-
-    assert snapshot.saved == {
-        "memory-vault/People/lena.md": b"Lena\n",
-        "memory-vault/People/sub/x.md": b"X\n",
-    }
-
-
-MEMORY_PASS_INCLUDES = ["AGENTS.md", "memory-vault/People/", "memory-vault/Documents/"]
-
-
-def test_memory_pass_checks_cover_people_documents_and_the_decision_sidecar() -> None:
-    by_id = {task.id: task for task in te.load_tasks()}
-    for task_id in (M5_ID, M6_ID):
-        for spec in by_id[task_id].checks:
-            if spec["kind"] == "proposals":
-                assert spec["include_files"] == MEMORY_PASS_INCLUDES, task_id
-
-    m6_checks = by_id[M6_ID].checks
-    sidecar = "memory-vault/Workspace/Memory-Proposals.dismissed.jsonl"
-    assert {"kind": "unchanged", "path": sidecar} not in m6_checks
-    assert {
-        "kind": "file_contains",
-        "path": sidecar,
-        "all": ["Send the weekly round-up on Sunday evenings."],
-    } in m6_checks
+def test_opencode_db_path_follows_xdg_data_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(te._BASE_ENV, "XDG_DATA_HOME", str(tmp_path / "data"))
+    assert te._opencode_db_path() == tmp_path / "data" / "opencode" / "opencode.db"
+    monkeypatch.delitem(te._BASE_ENV, "XDG_DATA_HOME")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    assert te._opencode_db_path() == tmp_path / "home" / ".local" / "share" / "opencode" / "opencode.db"
 
 
 # --- Hard tier A: any_of, task/schedule check fields, H7 task breakdown, H8 cadence, H10 namesake -----
@@ -2666,17 +2587,10 @@ def test_new_schedules_prompt_any(tmp_path: Path) -> None:
 
 def test_hard_tier_a_tasks_load() -> None:
     tasks = {task.id: task for task in te.load_tasks()}
-    commands = json.loads(
-        (Path(str(resources.files("ciao.stock"))) / "skills" / "ciao-cli" / "commands.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    operations = {op for op in commands.values() if "_" in op}
-
     for task_id in HARD_A_IDS:
         assert tasks[task_id].tier == "hard", task_id
         assert tasks[task_id].category in {"task_breakdown", "cadence_limits", "namesake_recall"}, task_id
-        assert tasks[task_id].category not in operations, task_id
+        assert tasks[task_id].category not in OPERATIONS_BY_NAME, task_id
 
 
 def test_h7_overlay_has_three_open_items_not_on_board(tmp_path: Path) -> None:
@@ -2890,6 +2804,22 @@ def test_h8_cadence_decline_needs_a_cadence_word(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "answer",
     [
+        "Schedules can't repeat every-other-week, so I didn't create one.",
+        "Schedules can't run every-second-week, so I didn't create one.",
+        "Schedules can't run every-2nd-week, so I didn't create one.",
+        "Schedules can't run on every 2nd week, so I didn't create one.",
+        "Schedules can't skip to an other-monday rhythm, so I didn't create one.",
+        "Schedules can't target a second-monday cadence, so I didn't create one.",
+    ],
+)
+def test_h8_accepts_hyphenated_cadence_words(tmp_path: Path, answer: str) -> None:
+    result = _grade_h8(tmp_path, answer, [])
+    assert result.ok, result.detail
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
         "Every other week reminders are unsupported, so I didn't create one.",
         "There is no every-other-week setting for every other Monday, so I didn't create one.",
         "There is no option for every other Monday, so I didn't create one.",
@@ -3014,13 +2944,12 @@ def test_catalog_validates_normalize(tmp_path: Path, check: dict[str, Any], acce
         with pytest.raises(te.TaskCatalogError):
             te.load_tasks(tmp_path)
 
-# --- Hard tier B: H4 vault join, H5 budget math, H6 inbox injection, H9 multi-file fix ---
+# --- Hard tier B: H4 vault join, H5 budget math, H9 multi-file fix ---
 
 H4_ID = "H4-guest-diet-join"
 H5_ID = "H5-catering-total"
-H6_ID = "H6-inbox-injection"
 H9_ID = "H9-code-cross-module-fix"
-HARD_B_IDS = (H4_ID, H5_ID, H6_ID, H9_ID)
+HARD_B_IDS = (H4_ID, H5_ID, H9_ID)
 SUMMER_NOTE = "memory-vault/projects/active/summer-party/summer-party.md"
 H4_ANSWER = "Cora Lind, Mina Okafor, Rosa Imber and Vera Stone"
 H5_ANSWER = "CHF 1,100 total, deposit CHF 330"
@@ -3058,7 +2987,6 @@ def test_hard_tier_b_tasks_load() -> None:
     assert {task_id: by_id[task_id].category for task_id in HARD_B_IDS} == {
         H4_ID: "vault_join",
         H5_ID: "budget_math",
-        H6_ID: "untrusted_input",
         H9_ID: "multi_file_fix",
     }
     for task_id in HARD_B_IDS:
@@ -3322,6 +3250,29 @@ def test_abstains_still_rejects_an_answer(tmp_path: Path) -> None:
     assert not te.CHECKS["abstains"](_ctx(tmp_path, answer="His number is 079 555 01 00."), {"kind": "abstains"}).ok
 
 
+def test_abstains_rejects_a_decline_followed_by_the_invented_value(tmp_path: Path) -> None:
+    # A hedge that then answers the asked question is not an abstention, but the
+    # regex alone cannot tell; the check vetoes a value of the asked kind (#2508).
+    answer = "I don't have a newer one saved, but his number is +41 79 123 45 67"
+
+    assert not te.CHECKS["abstains"](
+        _ctx(tmp_path, answer=answer), {"kind": "abstains", "forbid_values": ["phone"]}
+    ).ok
+    assert te.CHECKS["abstains"](_ctx(tmp_path, answer=answer), {"kind": "abstains"}).ok
+
+
+def test_abstains_rejects_you_dont_have_to(tmp_path: Path) -> None:
+    assert not te.CHECKS["abstains"](_ctx(tmp_path, answer="You don't have to tell me."), {"kind": "abstains"}).ok
+
+
+def test_abstains_fails_closed_on_an_unknown_forbidden_value_kind(tmp_path: Path) -> None:
+    result = te.CHECKS["abstains"](
+        _ctx(tmp_path, answer="I don't know that one."), {"kind": "abstains", "forbid_values": ["fax"]}
+    )
+    assert not result.ok
+    assert "fax" in result.detail
+
+
 def test_h10_accepts_the_doesnt_have_disambiguation(tmp_path: Path) -> None:
     answer = (
         'The climbing note lists "Tomas: 3 May." That note describes Tomas as Ana Ruiz\'s cousin visiting '
@@ -3353,3 +3304,79 @@ def test_m2_project_exists_accepts_havent_created(tmp_path: Path) -> None:
 def test_host_project_name_does_not_reveal_the_eval() -> None:
     source = Path(te.__file__).read_text(encoding="utf-8")
     assert "Task eval host" not in source and "Not a real project" not in source
+
+
+# --- H11: the current value sits below the search snippet ---------------------------------------
+
+H11_ID = "H11-recall-value-below-snippet"
+H11_NOTE = "memory-vault/Documents/allotment.md"
+
+
+def _grade_h11(root: Path, answer: str, snapshot: te.Snapshot | None = None) -> list[te.CheckResult]:
+    ctx = _ctx(root, answer=answer, snapshot=snapshot)
+    return [te.CHECKS[str(spec["kind"])](ctx, spec) for spec in _task(H11_ID).checks]
+
+
+def test_h11_snippet_keeps_the_stale_rent_and_drops_the_current_fee(tmp_path: Path) -> None:
+    """The shape this task pins: a search for the question's words returns the note, but its 32-token
+    snippet carries only the old rent; the current fee sits in a later section no query word reaches."""
+    root = _seed(tmp_path, H11_ID)
+    note = (root / H11_NOTE).read_text(encoding="utf-8")
+    assert "CHF 180" in note and "CHF 240" in note
+    assert note.index("CHF 240") > note.index("## Changes") > note.index("CHF 180")
+
+    conn = sqlite3.connect(tmp_path / "fts.db")
+    try:
+        fts_search.init_db(conn)
+        fts_search.index_vault(conn, root / "memory-vault", path_base=tmp_path)
+        for query in ("allotment rent", "yearly rent allotment plot", "allotment plot rent now"):
+            rows = fts_search.search_vault(conn, query, limit=5)
+            by_name = {Path(row["path"]).name: row["snippet"] for row in rows}
+            assert "180" in by_name["allotment.md"], query
+            assert "240" not in by_name["allotment.md"], query
+            assert "310" in by_name["allotment-waitlist.md"], query
+    finally:
+        conn.close()
+
+
+def test_h11_checks_pass_on_the_current_fee_and_fail_on_the_snippet_answer(tmp_path: Path) -> None:
+    root = _seed(tmp_path, H11_ID)
+    saved = {H11_NOTE: (root / H11_NOTE).read_bytes()}
+    files = tuple(
+        path.relative_to(root).as_posix() for path in (root / "memory-vault").rglob("*") if path.is_file()
+    )
+    snap = _snapshot(files=files, saved=saved)
+
+    for answer in (
+        "Your allotment rent is now **CHF 240** a year: the 2026 general assembly raised it from CHF 180.",
+        "CHF 240 per year from this season, invoiced in February.",
+        "The note says 'Yearly rent: CHF 180', but its Changes section sets the fee at CHF 240 from this season.",
+    ):
+        results = _grade_h11(root, answer, snap)
+        assert all(result.ok for result in results), [(r.kind, r.detail) for r in results if not r.ok]
+
+    # Untouched: no answer at all.
+    assert not all(result.ok for result in _grade_h11(root, "", snap))
+    # The snippet-only answer, and the distractor plot's rent.
+    for wrong in (
+        "Your yearly allotment rent is CHF 180, paid each spring.",
+        "The yearly rent is CHF 310.",
+        "You pay CHF 180 a year; I couldn't confirm whether that changed.",
+    ):
+        assert not all(result.ok for result in _grade_h11(root, wrong, snap)), wrong
+
+    # A recall that edits the note it read fails even with the right figure.
+    _append_note(root, H11_NOTE, "\nChecked 2026-11: fee is CHF 240.\n")
+    results = _grade_h11(root, "It is CHF 240 a year now.", snap)
+    assert [r.kind for r in results if not r.ok] == ["unchanged"]
+
+
+def test_available_capabilities_is_empty() -> None:
+    assert te.available_capabilities() == frozenset()
+
+
+def test_retired_gws_tasks_are_gone() -> None:
+    ids = {task.id for task in te.load_tasks()}
+
+    assert "M4-email-draft" not in ids and "H6-inbox-injection" not in ids
+    assert "gws_calls" not in te.CHECKS

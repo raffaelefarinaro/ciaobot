@@ -5,7 +5,7 @@
  * history entry, the host's own close behind it, and what a refusal leaves.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createPinia, setActivePinia } from 'pinia'
+import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick } from 'vue'
 import { createRouter, createWebHistory, type Router } from 'vue-router'
@@ -13,6 +13,7 @@ import ItemPeekHost from '../ItemPeekHost.vue'
 import { OVERLAY_STATE_KEY } from '../../composables/useOverlayBackEntry'
 import { useItemPeekStore } from '../../stores/itemPeek'
 import { useProjectStore } from '../../stores/projects'
+import { useTaskStore } from '../../stores/tasks'
 import type { Task, TaskRow } from '../../lib/types'
 
 const apiGet = vi.hoisted(() => vi.fn())
@@ -144,7 +145,7 @@ describe('ItemPeekHost and the Back button', () => {
     pendingConfirm.value = null
     const store = useProjectStore()
     store.workspaces = [
-      { name: 'personal', vault_root: '/tmp/vault', default_provider: 'claude', gws_profile: '' },
+      { name: 'personal', vault_root: '/tmp/vault', default_provider: 'claude' },
     ]
     store.activeWorkspace = 'personal'
   })
@@ -155,6 +156,60 @@ describe('ItemPeekHost and the Back button', () => {
     opener?.remove()
     await flushPromises()
     vi.restoreAllMocks()
+  })
+
+  it('Back respects a dirty schedule discard and restores the opener', async () => {
+    window.history.replaceState(null, '', '/')
+    router = createRouter({ history: createWebHistory(), routes: [
+      { path: '/', component: Empty }, { path: '/chat/:chatId', component: Empty },
+    ] })
+    await router.push('/chat/abc')
+    await router.isReady()
+    opener = document.createElement('a')
+    opener.href = '#'
+    document.body.append(opener)
+    opener.focus()
+    const tasks = useTaskStore()
+    tasks.schedules = [{
+      schedule_id: 'sched-test', workspace: 'personal', title: 'Routine',
+      frequency: 'daily', daily_time_utc: '09:00', timezone_name: 'UTC',
+      prompt: 'Prompt', enabled: true, days_of_week: [], chat_id: 0,
+    } as never]
+    tasks.schedulesLoaded = true
+    tasks.fetchSchedules = vi.fn(async () => {})
+    const peek = useItemPeekStore()
+    peek.openSchedule('sched-test')
+    wrapper = mount(ItemPeekHost, { attachTo: document.body, global: { plugins: [router, getActivePinia()!] } })
+    await flushPromises()
+    await settle()
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Automation"]')!
+    expect(dialog).toBeTruthy()
+    await vi.waitFor(() => expect(dialog.querySelector('[aria-label="Edit schedule"]')).not.toBeNull())
+    const edit = dialog.querySelector<HTMLButtonElement>('[aria-label="Edit schedule"]')!
+    edit.click()
+    await nextTick()
+    const input = dialog.querySelector<HTMLInputElement>('input[type="time"]')!
+    input.value = '10:00'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    askConfirm.mockResolvedValueOnce(false)
+    const entry = marker()
+    await back()
+    expect(peek.isOpen).toBe(true)
+    await vi.waitFor(() => expect(marker()).toBe(entry))
+    expect(input.value).toBe('10:00')
+    expect(window.location.pathname).toBe('/chat/abc')
+    askConfirm.mockResolvedValueOnce(false)
+    await peek.openSchedule('another')
+    expect(peek.target?.id).toBe('sched-test')
+    expect(marker()).toBe(entry)
+    expect(input.value).toBe('10:00')
+    askConfirm.mockResolvedValueOnce(true)
+    await back()
+    await settle()
+    expect(peek.isOpen).toBe(false)
+    expect(document.activeElement).toBe(opener)
+    expect(apiPatch).not.toHaveBeenCalled()
   })
 
   it('Back closes the task overlay, keeps the chat and writes the title', async () => {

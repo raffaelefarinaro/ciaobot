@@ -46,7 +46,6 @@ const CommentPopoverStub = vi.hoisted(() => ({
   },
 }))
 vi.mock('../PaneHeader.vue', () => ({ default: NoopStub }))
-vi.mock('../SubagentPanel.vue', () => ({ default: NoopStub }))
 vi.mock('../ModelSelector.vue', () => ({ default: NoopStub }))
 vi.mock('../ChatCommentPopover.vue', () => ({ default: CommentPopoverStub }))
 vi.mock('../CommentComposePopover.vue', () => ({ default: NoopStub }))
@@ -113,8 +112,8 @@ async function mountLayout(seed: { questions?: ReturnType<typeof makeQuestion>[]
   }] as unknown as typeof store.chats
   store.activeChatId = CHAT_ID
   store.workspaces = [
-    { name: 'personal', vault_root: '', default_provider: 'claude', gws_profile: '' },
-    { name: 'work', vault_root: '', default_provider: 'claude', gws_profile: '' },
+    { name: 'personal', vault_root: '', default_provider: 'claude' },
+    { name: 'work', vault_root: '', default_provider: 'claude' },
   ]
   store.activeWorkspace = 'personal'
   store.bootstrapped = true
@@ -206,7 +205,7 @@ describe('AskUserQuestion keyboard shortcuts', () => {
     const other = wrapper.find('input.question-other')
 
     expect(wrapper.find('.question-validation').exists()).toBe(false)
-    expect(wrapper.find('.question-card-actions .primary').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('.question-card-actions .btn-primary').attributes('disabled')).toBeDefined()
 
     await other.trigger('blur')
     expect(wrapper.find('.question-validation').text()).toContain('required')
@@ -216,7 +215,7 @@ describe('AskUserQuestion keyboard shortcuts', () => {
 
     await other.setValue('abc')
     expect(wrapper.find('.question-validation').exists()).toBe(false)
-    expect(wrapper.find('.question-card-actions .primary').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('.question-card-actions .btn-primary').attributes('disabled')).toBeUndefined()
 
     wrapper.unmount()
   })
@@ -259,7 +258,7 @@ describe('AskUserQuestion keyboard shortcuts', () => {
 
     pressKey('1')
     await nextTick()
-    await wrapper.find('.question-card-actions .primary').trigger('click')
+    await wrapper.find('.question-card-actions .btn-primary').trigger('click')
 
     expect(respond).toHaveBeenCalledWith(
       CHAT_ID,

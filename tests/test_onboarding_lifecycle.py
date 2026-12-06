@@ -272,7 +272,7 @@ def test_discovered_private_legacy_dotenv_is_exempt_before_import(
     # from_env adopts the working directory when it is a set-up workspace, so a
     # run from a checkout that has served an engine would read that checkout.
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("ciao.install_discovery.discover_workspace", lambda base: workspace)
+    monkeypatch.setattr("ciao.workspace_discovery.discover_workspace", lambda base: workspace)
     config = CiaoConfig.from_env(export=False)
     assert not config.bootstrap_mode
     assert config.workspace_root == workspace.resolve()
@@ -320,10 +320,10 @@ def test_setup_legacy_dotenv_is_exempt_before_import(
     actual = cli._import_legacy_workspaces_for_setup
     observed: list[str] = []
 
-    def check_before_import(path: Path, env: dict[str, str]) -> None:
+    def check_before_import(path: Path, env: dict[str, str], *, owner) -> None:
         receipt = read_receipt(path / ".runtime")
         observed.append(receipt.installation.status if receipt else "missing")
-        actual(path, env)
+        actual(path, env, owner=owner)
 
     monkeypatch.setattr(cli, "_import_legacy_workspaces_for_setup", check_before_import)
     cli.setup_workspace(root, auth_token="private-token")

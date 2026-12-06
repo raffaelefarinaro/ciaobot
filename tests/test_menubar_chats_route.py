@@ -10,9 +10,10 @@ from starlette.testclient import TestClient
 from ciao.web.routes_api import menubar_chats_endpoint
 
 
-def _client(pcm=None) -> TestClient:
+def _client(pcm=None, config=None) -> TestClient:
     app = Starlette(routes=[Route("/api/menubar-chats", menubar_chats_endpoint, methods=["GET"])])
     app.state.project_chat_manager = pcm
+    app.state.config = config
     return TestClient(app)
 
 
@@ -20,6 +21,39 @@ def test_menubar_chats_endpoint_without_manager_returns_empty() -> None:
     resp = _client(pcm=None).get("/api/menubar-chats")
     assert resp.status_code == 200
     assert resp.json() == {"chats": [], "attention_count": 0}
+
+
+def test_widget_details_keep_projects_and_a_separate_page_for_each_workspace() -> None:
+    workspaces = {
+        "personal": SimpleNamespace(color="cyan"),
+        "work": SimpleNamespace(color="emerald"),
+        "empty": SimpleNamespace(color="pink"),
+    }
+    projects = {
+        "p1": SimpleNamespace(workspace="personal", name="Writing", kind=""),
+        "p2": SimpleNamespace(workspace="work", name="Release", kind=""),
+    }
+    chats = [
+        SimpleNamespace(
+            chat_id=f"chat-{index}", title=f"Title {index}", project_id=project_id,
+            archived=False, last_activity_at=f"2026-12-0{index}", last_read_at="",
+            pending_question="", pending_permission="", helper={},
+        )
+        for index, project_id in enumerate(("p2", "p1", "p1"), start=1)
+    ]
+    client = _client(
+        pcm=SimpleNamespace(list_chats=lambda: chats, get_project=projects.get),
+        config=SimpleNamespace(workspaces=workspaces),
+    )
+    payload = client.get("/api/menubar-chats?limit=1&widget=1").json()
+    assert [row["chat_id"] for row in payload["chats"]] == ["chat-3"]
+    slices = {item["name"]: item for item in payload["widget_workspaces"]}
+    assert slices["work"]["color"] == "emerald"
+    assert [(chat["chat_id"], chat["project_name"]) for chat in slices["work"]["chats"]] == [
+        ("chat-1", "Release")
+    ]
+    assert slices["empty"]["chats"] == []
+    assert "widget_workspaces" not in client.get("/api/menubar-chats").json()
 
 
 def test_menubar_chats_endpoint_filters_sorts_and_flags() -> None:

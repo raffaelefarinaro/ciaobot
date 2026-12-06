@@ -18,8 +18,6 @@ import { useProjectStore } from './projects'
 import { useTaskSignalsStore } from './taskSignals'
 import { useHousekeepingStore } from './housekeeping'
 import { useTaskStore } from './tasks'
-import { useProposalsStore } from './proposals'
-import { useVaultReviewStore } from './vaultReview'
 import projectsSrc from './projects.ts?raw'
 import taskSignalsSrc from './taskSignals.ts?raw'
 import housekeepingSrc from './housekeeping.ts?raw'
@@ -66,11 +64,7 @@ function setChats(projects: ReturnType<typeof useProjectStore>, chats: unknown[]
 function markHealthy(projects: ReturnType<typeof useProjectStore>, signals: ReturnType<typeof useTaskSignalsStore>) {
   const housekeeping = useHousekeepingStore()
   housekeeping.actionsHealth = ready()
-  housekeeping.updateTasksWorkspace = 'personal'
-  housekeeping.updateTasksHealth = ready()
   useTaskStore().schedulesLoaded = true
-  useProposalsStore().loaded = true
-  useVaultReviewStore().loadedWorkspace = 'personal'
   projects.chatsHealth = ready()
   signals.healthWorkspace = projects.activeWorkspace
   signals.health = ready()
@@ -125,6 +119,21 @@ describe('notification inbox store', () => {
     expect(inbox.count).toBe(1)
   })
 
+  it('any needs-you card keeps a read chat in needsYou', () => {
+    const { projects, signals, inbox } = setup()
+    setChats(projects, [makeChat('c1')])
+    markHealthy(projects, signals)
+    expect(inbox.rows).toHaveLength(0)
+    projects.chatActions = { c1: [{
+      id: 'card', kind: 'command', origin: 'engine', state: 'open',
+      params: { command: 'echo review-only' }, error: '', created_at: 1,
+    }] }
+    expect(inbox.rows).toHaveLength(1)
+    expect(inbox.rows[0].section).toBe('needsYou')
+    projects.chatActions = {}
+    expect(inbox.rows).toHaveLength(0)
+  })
+
   it('active_read_chat_keeps_permission', () => {
     const { projects, signals, inbox } = setup()
     setChats(projects, [makeChat('c1', { pending_permission: '{"tool":"Bash"}' })])
@@ -145,14 +154,6 @@ describe('notification inbox store', () => {
     useHousekeepingStore().actionsHealth = ready()
     expect(inbox.allClear).toBe(false)
     useTaskStore().schedulesLoaded = true
-    expect(inbox.allClear).toBe(false)
-    useProposalsStore().loaded = true
-    expect(inbox.allClear).toBe(false)
-    useVaultReviewStore().loadedWorkspace = 'personal'
-    expect(inbox.allClear).toBe(false)
-    const housekeeping = useHousekeepingStore()
-    housekeeping.updateTasksWorkspace = 'personal'
-    housekeeping.updateTasksHealth = ready()
     expect(inbox.allClear).toBe(true)
   })
 
@@ -246,7 +247,6 @@ describe('notification inbox store', () => {
     const gate = deferred()
     const syncLatest = vi.spyOn(projects, 'syncLatest').mockImplementation(() => gate.promise)
     vi.spyOn(signals, 'reload').mockResolvedValue()
-    vi.spyOn(useHousekeepingStore(), 'refreshUpdateTasks').mockResolvedValue()
     inbox.init()
     const first = inbox.refresh()
     inbox.refresh() // asks for an extra round
@@ -550,7 +550,6 @@ describe('notification inbox store', () => {
       const fetchSchedules = vi.spyOn(tasks, 'fetchSchedules').mockRejectedValue(new Error('down'))
       const run = vi.spyOn(hk, 'run')
       const dismiss = vi.spyOn(hk, 'dismiss')
-      const updateTasks = vi.spyOn(hk, 'refreshUpdateTasks')
       await inbox.retry('operator')
       expect(hkRefresh).toHaveBeenCalledTimes(1)
       expect(fetchSchedules).not.toHaveBeenCalled()
@@ -559,7 +558,6 @@ describe('notification inbox store', () => {
       expect(hkRefresh).toHaveBeenCalledTimes(1)
       expect(run).not.toHaveBeenCalled()
       expect(dismiss).not.toHaveBeenCalled()
-      expect(updateTasks).not.toHaveBeenCalled()
       expect(api.post).not.toHaveBeenCalled()
       expect(api.patch).not.toHaveBeenCalled()
       expect(api.del).not.toHaveBeenCalled()
@@ -656,33 +654,6 @@ describe('notification inbox store', () => {
       expect(inbox.rows.find((r) => r.key === 'chat:c-del')!.section).toBe('needsYou')
     })
 
-    it('memory_suggestions_and_revisit_are_not_inbox_content', async () => {
-      const { projects, signals, inbox } = setup()
-      markHealthy(projects, signals)
-      const proposals = useProposalsStore()
-      const review = useVaultReviewStore()
-      proposals.rows = [{ id: 'a', workspace: 'personal' }, { id: 'b', workspace: 'personal' }] as never
-      review.loadedWorkspace = 'personal'
-      review.candidates = [{ path: 'a.md' }] as never
-      expect(keysOf(inbox)).toEqual([])
-      expect(inbox.count).toBe(0)
-      expect(inbox.sources.map((s) => s.source)).toEqual(['chats', 'operator', 'automations', 'updateTasks'])
-      // Their loads failing is not an inbox concern either.
-      proposals.loadError = 'x'
-      review.loadError = 'x'
-      expect(inbox.overall).toBe('ready')
-      expect(inbox.allClear).toBe(true)
-      vi.spyOn(projects, 'syncLatest').mockResolvedValue()
-      vi.spyOn(signals, 'reload').mockResolvedValue()
-      vi.spyOn(useHousekeepingStore(), 'refresh').mockResolvedValue()
-      vi.spyOn(useTaskStore(), 'fetchSchedules').mockResolvedValue()
-      const pf = vi.spyOn(proposals, 'fetch').mockResolvedValue()
-      const vf = vi.spyOn(review, 'fetch').mockResolvedValue()
-      await inbox.refresh()
-      expect(pf).not.toHaveBeenCalled()
-      expect(vf).not.toHaveBeenCalled()
-    })
-
     it('memory_passes_never_reach_the_inbox_even_blocked', () => {
       const { projects, signals, inbox } = setup()
       markHealthy(projects, signals)
@@ -728,24 +699,16 @@ describe('notification inbox store', () => {
       expect(insight).toMatchObject({ phase: 'needsYou', blocking: true, question: 'Which project?' })
     })
 
-    it('never_mutates_review', async () => {
+    it('never_mutates_anything', async () => {
       const { projects, signals, inbox } = setup()
       markHealthy(projects, signals)
-      const proposals = useProposalsStore()
-      const review = useVaultReviewStore()
-      const act = vi.spyOn(proposals, 'act')
-      const batch = vi.spyOn(proposals, 'batch')
       const markRead = vi.spyOn(projects, 'markRead')
       vi.spyOn(projects, 'syncLatest').mockResolvedValue()
       vi.spyOn(signals, 'reload').mockResolvedValue()
-      proposals.loadError = 'x'
-      review.loadError = 'x'
       inbox.init()
       await inbox.refresh()
       window.dispatchEvent(new Event('focus'))
       await nextTick()
-      expect(act).not.toHaveBeenCalled()
-      expect(batch).not.toHaveBeenCalled()
       expect(markRead).not.toHaveBeenCalled()
       expect(api.post).not.toHaveBeenCalled()
       expect(api.patch).not.toHaveBeenCalled()
@@ -754,155 +717,11 @@ describe('notification inbox store', () => {
     })
   })
 
-  describe('update-task source', () => {
-    const utRow = (o: Record<string, unknown> = {}) => ({
-      id: 'review-legacy-rows', revision: 1, scope: 'workspace', title: 'Review the rows',
-      why: '', since_version: '2.1.0', status: 'offered', applicability: 'applicable',
-      applicability_checked_at: '', offered: true, suppressed: false, chat_id: '', chat_live: false,
-      prompt_digest: '', attempted_fingerprint: '', updated_at: '', ...o,
-    })
-    const setRows = (rows: unknown[], ws = 'personal') => {
+  describe('housekeeping source', () => {
+    it('never_mutates_housekeeping', async () => {
+      const { projects, signals, inbox } = setup()
+      markHealthy(projects, signals)
       const hk = useHousekeepingStore()
-      hk.updateTasks = rows as never
-      hk.updateTasksWorkspace = ws
-      return hk
-    }
-    const keysOf = (inbox: ReturnType<typeof useNotificationInboxStore>) => inbox.rows.map((r) => r.key).sort()
-
-    it('rows_only_for_loaded_workspace', () => {
-      const { projects, signals, inbox } = setup()
-      markHealthy(projects, signals)
-      setRows([utRow()], 'work')
-      expect(keysOf(inbox)).toEqual([])
-      expect(inbox.sources.find((s) => s.source === 'updateTasks')!.status).toBe('checking')
-      expect(inbox.allClear).toBe(false)
-      projects.activeWorkspace = 'work'
-      expect(keysOf(inbox)).toEqual(['update-task:work:review-legacy-rows@1'])
-      projects.activeWorkspace = 'personal'
-      expect(keysOf(inbox)).toEqual([])
-      setRows([utRow()], 'personal')
-      expect(keysOf(inbox)).toEqual(['update-task:personal:review-legacy-rows@1'])
-    })
-
-    it('dismissed_revision_excluded_newer_revision_reappears', () => {
-      const { projects, signals, inbox } = setup()
-      markHealthy(projects, signals)
-      setRows([utRow({ revision: 1, status: 'dismissed' }), utRow({ revision: 2 })])
-      expect(keysOf(inbox)).toEqual(['update-task:personal:review-legacy-rows@2'])
-    })
-
-    it('dead_remembered_chat_never_linked', () => {
-      const { projects, signals, inbox } = setup()
-      markHealthy(projects, signals)
-      setChats(projects, [makeChat('chat-x', { last_read_at: '' })])
-      setRows([utRow({ status: 'waiting_review', chat_live: false, chat_id: 'chat-x' })])
-      expect(inbox.updateTaskCandidates[0].chatId).toBe('')
-      expect(inbox.updateTaskCandidates[0].chatLive).toBe(false)
-      expect(keysOf(inbox)).toEqual(['chat:chat-x', 'update-task:personal:review-legacy-rows@1'])
-      // An archived chat is not live either.
-      setChats(projects, [makeChat('chat-x', { archived: true })])
-      setRows([utRow({ status: 'waiting_review', chat_live: true, chat_id: 'chat-x' })])
-      expect(inbox.updateTaskCandidates[0].chatId).toBe('')
-    })
-
-    it('live_failed_chat_prefers_task_row', () => {
-      const { projects, signals, inbox } = setup()
-      markHealthy(projects, signals)
-      setChats(projects, [makeChat('c1', { last_error: 'boom' })])
-      setRows([utRow({ status: 'in_progress', chat_live: true, chat_id: 'c1' })])
-      expect(keysOf(inbox)).toEqual(['update-task:personal:review-legacy-rows@1'])
-      expect(inbox.updateTaskCandidates[0].chatFailed).toBe(true)
-    })
-
-    it('live_question_prefers_chat_row', () => {
-      const { projects, signals, inbox } = setup()
-      markHealthy(projects, signals)
-      setChats(projects, [makeChat('c1', { pending_permission: '{"tool":"Bash"}' })])
-      setRows([utRow({ status: 'in_progress', chat_live: true, chat_id: 'c1' })])
-      expect(keysOf(inbox)).toEqual(['chat:c1'])
-      expect(inbox.updateTaskCandidates[0].chatNeedsInput).toBe(true)
-    })
-
-    it('coverage_gap_is_unavailable_nothing_offered_is_ready', () => {
-      const { projects, signals, inbox } = setup()
-      markHealthy(projects, signals)
-      const hk = setRows([])
-      const status = () => inbox.sources.find((s) => s.source === 'updateTasks')!.status
-      expect(inbox.allClear).toBe(true)
-      for (const reason of ['no_eligible_task', 'not_substantiated']) {
-        hk.updateTasksCoverageGap = { reason, detail: '' }
-        expect(status()).toBe('unavailable')
-        expect(inbox.allClear).toBe(false)
-      }
-      hk.updateTasksCoverageGap = { reason: 'nothing_offered', detail: '' }
-      expect(status()).toBe('ready')
-      expect(inbox.allClear).toBe(true)
-    })
-
-    it('update_tasks_source_status', () => {
-      const { projects, signals, inbox } = setup()
-      markHealthy(projects, signals)
-      const hk = setRows([utRow()], '')
-      const snap = () => inbox.sources.find((s) => s.source === 'updateTasks')!
-      expect(snap().status).toBe('checking')
-      hk.updateTasksWorkspace = 'personal'
-      hk.updateTasksHealth = unavailable()
-      expect(snap().status).toBe('unavailable')
-      hk.updateTasksHealth = ready()
-      expect(snap().status).toBe('ready')
-      expect(snap().lastSuccessAt).toBe(READY_AT)
-      hk.updateTasksHealth = stale()
-      expect(snap().status).toBe('stale')
-      expect(snap().lastSuccessAt).toBe(READY_AT)
-      expect(keysOf(inbox)).toEqual(['update-task:personal:review-legacy-rows@1'])
-      expect(inbox.rows[0].freshness).toBe('stale')
-    })
-
-    it('refresher_noop_when_healthy_reads_when_not', async () => {
-      const { projects, signals, inbox } = setup()
-      markHealthy(projects, signals)
-      const hk = setRows([])
-      const read = vi.spyOn(hk, 'refreshUpdateTasks').mockResolvedValue()
-      await inbox.refresh(['updateTasks'])
-      expect(read).not.toHaveBeenCalled()
-      hk.updateTasksHealth = stale()
-      await inbox.retry('updateTasks')
-      expect(read).toHaveBeenCalledTimes(1)
-      expect(read).toHaveBeenLastCalledWith('personal')
-      hk.updateTasksHealth = ready()
-      hk.updateTasksCoverageGap = { reason: 'no_eligible_task', detail: '' }
-      await inbox.refresh(['updateTasks'])
-      expect(read).toHaveBeenCalledTimes(2)
-    })
-
-    it('init_and_switch_read_update_tasks_once', async () => {
-      const { projects, inbox } = setup()
-      const hk = useHousekeepingStore()
-      const read = vi.spyOn(hk, 'refreshUpdateTasks').mockResolvedValue()
-      vi.spyOn(projects, 'syncLatest').mockResolvedValue()
-      const interval = vi.spyOn(globalThis, 'setInterval')
-      expect(hk.updateTasksWorkspace).toBe('')
-      inbox.init()
-      await nextTick()
-      expect(read).toHaveBeenCalledTimes(1)
-      expect(read).toHaveBeenLastCalledWith('personal')
-      inbox.init()
-      await nextTick()
-      expect(read).toHaveBeenCalledTimes(1)
-      projects.activeWorkspace = 'work'
-      await nextTick()
-      expect(read).toHaveBeenCalledTimes(2)
-      expect(read).toHaveBeenLastCalledWith('work')
-      expect(interval).not.toHaveBeenCalled()
-      inbox.dispose()
-    })
-
-    it('never_mutates_update_tasks', async () => {
-      const { projects, signals, inbox } = setup()
-      markHealthy(projects, signals)
-      const hk = setRows([utRow(), utRow({ id: 'b', status: 'failed' })])
-      const start = vi.spyOn(hk, 'startUpdateTask')
-      const dismiss = vi.spyOn(hk, 'dismissUpdateTask')
       const run = vi.spyOn(hk, 'run')
       const dismissAction = vi.spyOn(hk, 'dismiss')
       const init = vi.spyOn(hk, 'init')
@@ -913,8 +732,7 @@ describe('notification inbox store', () => {
       await inbox.refresh()
       window.dispatchEvent(new Event('focus'))
       await nextTick()
-      expect(inbox.count).toBe(2)
-      for (const fn of [start, dismiss, run, dismissAction, init]) expect(fn).not.toHaveBeenCalled()
+      for (const fn of [run, dismissAction, init]) expect(fn).not.toHaveBeenCalled()
       expect(api.post).not.toHaveBeenCalled()
       expect(api.patch).not.toHaveBeenCalled()
       expect(api.del).not.toHaveBeenCalled()

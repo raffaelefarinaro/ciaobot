@@ -20,15 +20,17 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
+from ciao import memory_queue_intake
 from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.control_plane import AgentPrincipal, ControlPlaneError, CiaoControlPlane
+from ciao.memory_queue_capture import SourceRef
 from ciao.task_decisions import read_decisions
 from tests import test_task_delegation as delegation
 
@@ -915,60 +917,39 @@ def test_agent_task_delete_needs_a_reason_and_keeps_the_task_without_one(
     ]
 
 
-def _bind_loop_and_queue(
-    plane: CiaoControlPlane,
-) -> tuple[list[dict[str, Any]], threading.Event, Any]:
-    """Give the plane an engine loop and a recording learning-pass queue.
-
-    The event is set when a pass is queued, so a test waits on it rather than
-    polling; a test that expects no pass checks `queued` after the loop drains.
-    """
-    loop = asyncio.new_event_loop()
-    thread = threading.Thread(target=loop.run_forever, daemon=True)
-    thread.start()
-    plane._loop = loop
-    queued: list[dict[str, Any]] = []
-    arrived = threading.Event()
-
-    def enqueue(**kwargs: Any) -> str:
-        queued.append(kwargs)
-        arrived.set()
-        return "memory-chat-1"
-
-    plane.pcm.enqueue_task_completion = enqueue
-
-    def stop() -> None:
-        loop.call_soon_threadsafe(loop.stop)
-        thread.join(timeout=5)
-        loop.close()
-
-    return queued, arrived, stop
-
-
-def test_agent_complete_with_a_reason_closes_records_and_learns(tmp_path: Path) -> None:
+def test_agent_complete_with_a_reason_closes_records_and_captures_privately(tmp_path: Path) -> None:
     plane = _world(tmp_path)
-    queued, arrived, stop = _bind_loop_and_queue(plane)
+    plane.config.persist_workspace_registry()
+    workspace = plane.config.workspace("personal")
+    assert workspace is not None
+    vault = plane.config.workspace_vault_root("personal")
+    history = vault / "Workspace" / "Learnings.md"
+    history.parent.mkdir(parents=True, exist_ok=True)
+    original = b"# Learnings\r\n\r\n- Already settled\r\n"
+    history.write_bytes(original)
     principal = _principal()
-    try:
-        created = plane.task_create(principal, title="Ship the board")["data"]
-        done = plane.task_action(
-            principal, "complete", created["id"],
-            expected_revision=created["revision"], reason="  Shipped on Friday.  ",
-        )["data"]
-        assert done["status"] == "done"
-        assert [c["resolution"] for c in _get(plane, "personal", created["id"])["completions"]] == [
-            "Shipped on Friday."
-        ]
-        rows = read_decisions(plane.config.workspace_vault_root("personal"))
-        assert [(r["kind"], r["actor"], r["via"], r["reason"], r["task_id"]) for r in rows] == [
-            ("complete", "agent", "cli", "Shipped on Friday.", created["id"])
-        ]
-        assert arrived.wait(timeout=5)
-        assert [q["resolution"] for q in queued] == ["Shipped on Friday."]
-        # The pass is labelled as relayed: the agent, not the user, wrote this.
-        assert queued[0]["relayed_by_agent"] is True
-    finally:
-        stop()
+    created = plane.task_create(principal, title="Ship the board")["data"]
+    done = plane.task_action(
+        principal, "complete", created["id"],
+        expected_revision=created["revision"], reason="  Shipped on Friday.  ",
+    )["data"]
+    assert done["status"] == "done"
+    completion, = _get(plane, "personal", created["id"])["completions"]
+    assert completion["resolution"] == "Shipped on Friday."
+    rows = read_decisions(vault)
+    assert [(r["kind"], r["actor"], r["via"], r["reason"], r["task_id"]) for r in rows] == [
+        ("complete", "agent", "cli", "Shipped on Friday.", created["id"])
+    ]
+    source = SourceRef(
+        workspace_lifetime_id=workspace.lifetime_id, kind="task_completion",
+        source_id=created["id"], event_id=completion["id"],
+    )
+    with memory_queue_intake.registered_queue(plane.config, workspace) as queue:
+        capture = queue.get(source.capture_id)
+        assert capture.source == source
+        assert capture.status == "private" and capture.evidence == ""
+        assert queue.review_page() == ([], None)
+    assert history.read_bytes() == original
 
 
 def test_agent_complete_without_a_reason_is_refused_and_changes_nothing(
@@ -1032,31 +1013,33 @@ def test_agent_cannot_reword_a_past_completion(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("link", ["attempt_id", "chat_id"])
-def test_agent_complete_is_refused_on_a_linked_task(tmp_path: Path, link: str) -> None:
+def test_agent_complete_is_refused_on_a_linked_task(
+    tmp_path: Path, link: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     plane = _world(tmp_path)
-    queued, _arrived, stop = _bind_loop_and_queue(plane)
+    plane.config.persist_workspace_registry()
+    capture = Mock(wraps=memory_queue_intake.capture_event)
+    monkeypatch.setattr(memory_queue_intake, "capture_event", capture)
     principal = _principal()
-    try:
-        created = plane.task_create(principal, title="Being worked")["data"]
-        path = _tasks_dir(plane, "personal") / f"{created['id']}.md"
-        path.write_text(
-            path.read_text(encoding="utf-8").replace(f"{link}: null", f"{link}: link-1"),
-            encoding="utf-8",
+    created = plane.task_create(principal, title="Being worked")["data"]
+    path = _tasks_dir(plane, "personal") / f"{created['id']}.md"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(f"{link}: null", f"{link}: link-1"),
+        encoding="utf-8",
+    )
+    linked = _get(plane, "personal", created["id"])
+    with pytest.raises(ControlPlaneError) as excinfo:
+        plane.task_action(
+            principal, "complete", created["id"],
+            expected_revision=linked["revision"], reason="The user said so.",
         )
-        linked = _get(plane, "personal", created["id"])
-        with pytest.raises(ControlPlaneError) as excinfo:
-            plane.task_action(
-                principal, "complete", created["id"],
-                expected_revision=linked["revision"], reason="The user said so.",
-            )
-        assert excinfo.value.code == "task_completion_requires_user"
-        assert "approves" in str(excinfo.value)
-        assert _get(plane, "personal", created["id"])["status"] == "backlog"
-        assert read_decisions(plane.config.workspace_vault_root("personal")) == []
-        # A refused completion queues no learning pass.
-        assert queued == []
-    finally:
-        stop()
+    assert excinfo.value.code == "task_completion_requires_user"
+    assert "approves" in str(excinfo.value)
+    after = _get(plane, "personal", created["id"])
+    assert after["status"] == "backlog"
+    assert after["completions"] == []
+    assert read_decisions(plane.config.workspace_vault_root("personal")) == []
+    capture.assert_not_called()
 
 
 def test_agent_complete_on_a_done_task_says_it_is_already_done(tmp_path: Path) -> None:
@@ -1076,7 +1059,7 @@ def test_agent_complete_on_a_done_task_says_it_is_already_done(tmp_path: Path) -
     assert read_decisions(plane.config.workspace_vault_root("personal")) == []
 
 
-@pytest.mark.parametrize("origin", ["webhook", "task_delegation", "cli_task_wake", "update_task", "restart_resume"])
+@pytest.mark.parametrize("origin", ["webhook", "task_delegation", "cli_task_wake", "restart_resume"])
 def test_agent_delete_and_complete_refuse_a_turn_the_person_did_not_type(
     tmp_path: Path, origin: str
 ) -> None:
@@ -1146,7 +1129,7 @@ def test_agent_delete_and_complete_allow_a_typed_or_retried_turn(
     assert removed["data"]["deleted"] is True
 
 
-@pytest.mark.parametrize("kind", ["memory_pass", "update_task", "proposal"])
+@pytest.mark.parametrize("kind", ["memory_pass"])
 def test_agent_delete_and_complete_refuse_an_engine_helper_chat(
     tmp_path: Path, kind: str
 ) -> None:

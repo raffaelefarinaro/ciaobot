@@ -5,8 +5,10 @@ import logging
 import os
 import re
 import subprocess
+import unicodedata
 from pathlib import Path
 
+from ciao.os_support.child_env import child_env
 from ciao.git_proc import EXACT_BYTES
 
 from starlette.responses import JSONResponse, Response
@@ -218,10 +220,12 @@ def _resolve_workspace_path(
     """
     if not raw:
         return JSONResponse({"error": "missing path"}, status_code=400)
-    # Reject NUL bytes and other non-printable chars up front: Path() would
-    # raise on NUL but happily accept control chars that never belong in a
-    # filesystem path from a web request.
-    if "\x00" in raw or not raw.isprintable():
+    # Reject control characters (Unicode category Cc: NUL, C0, DEL, C1) up
+    # front: Path() would raise on NUL but happily accept the rest, and none
+    # belongs in a filesystem path from a web request. Deliberately NOT
+    # `str.isprintable()`, which also refuses U+202F, the space macOS puts in
+    # every screenshot name (#2787).
+    if any(unicodedata.category(c) == "Cc" for c in raw):
         return JSONResponse({"error": "bad path"}, status_code=400)
     raw = _LINE_SUFFIX_RE.sub("", raw)
 
@@ -256,7 +260,7 @@ def _resolve_workspace_path(
 
 # Automated snapshot commits carry a fixed identity so they never depend on the
 # operator's git config (a fresh machine has none). Same values as cli.py,
-# workspace_guide.py and workspace_reroot.py.
+# workspace_guide.py.
 _SNAPSHOT_GIT_IDENTITY: tuple[str, ...] = (
     "-c", "user.name=Ciaobot",
     "-c", "user.email=ciaobot@localhost",
@@ -276,6 +280,7 @@ async def _commit_and_push(workspace: Path, message: str) -> tuple[bool, str]:
             capture_output=True,
             text=True,
             timeout=60,
+            env=child_env(),
         )
         out = (result.stdout or "").strip()
         err = (result.stderr or "").strip()
@@ -329,6 +334,7 @@ async def _git_pull_with_retry(
             capture_output=True,
             text=True,
             timeout=60,
+            env=child_env(),
         )
         out = (result.stdout or "").strip()
         err = (result.stderr or "").strip()

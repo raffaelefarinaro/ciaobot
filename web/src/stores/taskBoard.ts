@@ -21,7 +21,6 @@ import type {
   TaskDetail,
   TaskListResponse,
   TaskOrder,
-  TaskResolutionReviewResponse,
   TaskRow,
   TaskStatus,
 } from '../lib/types'
@@ -795,24 +794,6 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
    * reason}` when it was not. A refusal puts the server's sentence in `error` and
    * returns `null`. Nothing on the board is written, so no row is adopted.
    */
-  async function reviewResolution(
-    workspace: string,
-    taskId: string,
-    expectedRevision: string,
-  ): Promise<TaskResolutionReviewResponse | null> {
-    if (!workspace || !taskId || !expectedRevision) return null
-    error.value = ''
-    try {
-      return await api.post<TaskResolutionReviewResponse>(
-        `${taskUrl(taskId)}/resolution-review`,
-        { workspace, expected_revision: expectedRevision },
-      )
-    } catch (e) {
-      error.value = taskApiErrorMessage(e, 'Could not queue the resolution review')
-      return null
-    }
-  }
-
   /**
    * Delete one task file, at the revision the caller read.
    *
@@ -979,7 +960,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
     order, orderError, remoteChangeEpoch,
     attempts, attemptsTaskId, attemptsLoading, attemptsLoaded, attemptsError,
     reload, revisionOf, get,
-    create, update, complete, reorder, addUpdate, linkChat, editUpdate, reviewResolution, remove, clearError,
+    create, update, complete, reorder, addUpdate, linkChat, editUpdate, remove, clearError,
     delegate, attemptAction,
     ensureAttempts, invalidateAttempts, resetAttempts,
   }

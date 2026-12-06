@@ -18,7 +18,22 @@ from ciao.debug_report import (
     recent_job_failures,
 )
 from ciao.job_runs import JobRun
-from ciao.startup_triage import TRIAGE_SCHEDULE_ID
+TRIAGE_SCHEDULE_ID = "startup-error-triage"
+
+
+def test_home_draft_fences_only_complete_redacted_bounded_evidence(monkeypatch):
+    from unittest.mock import Mock
+    from ciao import debug_report
+
+    captured = Mock(return_value="fenced")
+    monkeypatch.setattr(debug_report, "fence", captured)
+    record = "newest: password=synthetic-secret\nhttps://synthetic-credential:" + "x" * debug_report.HOME_REPORT_MAX_CHARS + "@example.invalid/"
+    debug_report.runtime_issue_draft([record])
+    evidence = captured.call_args.args[1]
+    assert evidence.startswith("newest: password=[redacted]")
+    assert "synthetic" not in evidence
+    assert evidence.endswith("[Older or longer log entries were omitted.]")
+    assert len(evidence) <= debug_report.HOME_REPORT_MAX_CHARS
 
 
 def _ago(**delta: float) -> str:
@@ -41,7 +56,7 @@ def test_empty_report_has_no_issues(tmp_path: Path) -> None:
     report = build_issue_report(tmp_path)
     assert report["has_issues"] is False
     assert report["failed_jobs"] == []
-    assert report["error_log_lines"] == 0
+    assert report["error_log_records"] == 0
     assert report["report_text"] == "(no runtime issues logged)"
 
 
@@ -63,7 +78,7 @@ def test_report_includes_error_log_and_failed_jobs(tmp_path: Path) -> None:
     report = build_issue_report(tmp_path)
 
     assert report["has_issues"] is True
-    assert report["error_log_lines"] == 1
+    assert report["error_log_records"] == 1
     assert [f["job"] for f in report["failed_jobs"]] == ["schedule_dispatch"]
     assert "stream exploded" in report["report_text"]
     assert "boom" in report["report_text"]
@@ -231,7 +246,7 @@ def test_format_report_only_errors_no_jobs(tmp_path: Path) -> None:
     assert "Failed background jobs" not in text
 
 
-def test_debug_log_included_when_present(tmp_path: Path) -> None:
+def test_legacy_debug_log_is_not_in_the_report(tmp_path: Path) -> None:
     runtime = tmp_path / ".runtime"
     runtime.mkdir(parents=True, exist_ok=True)
     (runtime / "server_debug.log").write_text(
@@ -241,42 +256,12 @@ def test_debug_log_included_when_present(tmp_path: Path) -> None:
 
     report = build_issue_report(tmp_path)
 
-    # Ambient verbose output is never an issue by itself...
     assert report["has_issues"] is False
     assert report["report_text"] == "(no runtime issues logged)"
-    # ...but the raw tail is always in the payload for inspection.
-    assert report["debug_log_lines"] == 1
-    assert Path(report["debug_log_path"]).as_posix().endswith(".runtime/server_debug.log")
-    assert "stderr noise" in report["debug_log"]
-
-
-def test_debug_log_rendered_alongside_real_issues(tmp_path: Path) -> None:
     _write_error_log(tmp_path, "ERROR boom\n")
-    job_runs.record_run(JobRun(
-        job="schedule_dispatch", label="Scheduled dispatch",
-        started_at=_ago(hours=1),
-        ended_at=_ago(hours=1),
-        status="error", error="stream exploded",
-    ))
-    runtime = tmp_path / ".runtime"
-    (runtime / "server_debug.log").write_text(
-        "DEBUG provider handshake failed\n", encoding="utf-8"
-    )
-
     report = build_issue_report(tmp_path)
-
     assert report["has_issues"] is True
-    text = report["report_text"]
-    assert "stream exploded" in text
-    assert "Debug log tail" in text
-    assert "provider handshake failed" in text
-
-
-def test_debug_log_absent_is_empty(tmp_path: Path) -> None:
-    report = build_issue_report(tmp_path)
-    assert report["debug_log"] == ""
-    assert report["debug_log_lines"] == 0
-    assert "Debug log tail" not in report["report_text"]
+    assert "stderr noise" not in str(report)
 
 
 def test_recent_job_failures_require_exact_recorded_workspace() -> None:
@@ -361,8 +346,7 @@ def test_workspace_report_never_reads_engine_logs(
 
     for target in (
         "ciao.debug_report.build_issue_report",
-        "ciao.debug_report.tail_error_log",
-        "ciao.debug_report.tail_debug_log",
+        "ciao.debug_report.tail_error_records",
     ):
         monkeypatch.setattr(target, _refuse)
 
@@ -431,3 +415,173 @@ def test_recent_job_failures_filters_before_limit() -> None:
 
     assert [failure["error"] for failure in failures] == ["owned failure"]
     assert len(failures) <= 5
+
+
+def test_error_count_is_the_main_error_log_and_nothing_else(tmp_path: Path) -> None:
+    # Startup triage and the {{ISSUE_REPORT}} placeholder both read the main
+    # server_errors.log tail. Rotated and other logs must not
+    # leak into the count when the main file is empty.
+    runtime = tmp_path / ".runtime"
+    runtime.mkdir(parents=True)
+    (runtime / "server_errors.log").write_text("", encoding="utf-8")
+    (runtime / "server_errors.log.1").write_text(
+        "2026-10-03 ERROR root: old\n" * 5, encoding="utf-8"
+    )
+    (runtime / "server_debug.log").write_text("DEBUG x\n" * 3, encoding="utf-8")
+    (runtime / "ciao.stderr.log").write_text("ERROR stderr\n" * 4, encoding="utf-8")
+
+    report = build_issue_report(tmp_path)
+
+    assert report["error_log_records"] == 0
+    assert report["has_issues"] is False
+    assert report["report_text"] == "(no runtime issues logged)"
+
+
+def _traceback_record(stamp: str, message: str, frames: int) -> str:
+    """One ERROR record as logging writes it: header, then a traceback of ``frames`` frames."""
+    lines = [f"{stamp} ERROR ciao.schedules: {message}", "Traceback (most recent call last):"]
+    for index in range(frames):
+        lines.append(f'  File "/app/ciao/module_{index}.py", line {index + 1}, in run')
+        lines.append("    result = await self._dispatch(payload)")
+    lines.append("RuntimeError: " + message)
+    return "\n".join(lines) + "\n"
+
+
+def test_error_count_matches_the_text_fix_in_chat_is_given(tmp_path: Path) -> None:
+    runtime = tmp_path / ".runtime"
+    runtime.mkdir(parents=True)
+    (runtime / "server_errors.log").write_text(
+        _traceback_record("2026-11-20 08:40:13,123", "current", frames=3),
+        encoding="utf-8",
+    )
+    (runtime / "server_errors.log.1").write_text(
+        "2026-10-03 08:00:00,000 ERROR root: rotated\n" * 5, encoding="utf-8"
+    )
+
+    report = build_issue_report(tmp_path)
+
+    # One record: the ERROR line and its traceback lines count once together.
+    assert report["error_log_records"] == 1
+    assert "current" in report["report_text"]
+    assert "rotated" not in report["report_text"]
+
+
+def test_nine_error_records_with_tracebacks_count_as_nine_not_sixty_three(tmp_path: Path) -> None:
+    # The Settings summary used to count physical lines: nine tracebacks of this
+    # shape made 63 "error-log lines". The count is records.
+    text = "".join(
+        _traceback_record(f"2026-11-20 08:4{index}:00,000", f"failure {index}", frames=2)
+        for index in range(9)
+    )
+    assert sum(1 for line in text.splitlines() if line.strip()) == 63
+    _write_error_log(tmp_path, text)
+
+    report = build_issue_report(tmp_path)
+
+    assert report["error_log_records"] == 9
+    assert report["error_log"] == text
+
+
+def test_record_cap_keeps_whole_records_not_the_last_physical_lines(tmp_path: Path) -> None:
+    first = _traceback_record("2026-11-20 08:00:00,000", "first-run", frames=4)
+    middle = _traceback_record("2026-11-20 08:01:00,000", "middle-run", frames=4)
+    last = _traceback_record("2026-11-20 08:02:00,000", "newest-run", frames=4)
+    _write_error_log(tmp_path, first + middle + last)
+
+    report = build_issue_report(tmp_path, log_records=2)
+
+    # A physical-line cap would cut into the middle traceback; a record cap keeps
+    # the two newest records whole and drops the oldest.
+    assert report["error_log"] == middle + last
+    assert report["error_log_records"] == 2
+    assert "first-run" not in report["report_text"]
+
+
+def test_record_cap_is_applied_before_the_count_so_they_agree(tmp_path: Path) -> None:
+    text = "".join(
+        _traceback_record(f"2026-11-20 {index // 60:02d}:{index % 60:02d}:00,000", f"run {index}", frames=2)
+        for index in range(250)
+    )
+    _write_error_log(tmp_path, text)
+
+    report = build_issue_report(tmp_path)
+
+    assert report["error_log_records"] == 200
+    assert report["error_log"].count("ERROR ciao.schedules:") == 200
+    assert "run 49\n" not in report["error_log"]
+    assert "run 50\n" in report["error_log"]
+
+
+
+# --- a takeover's handover: the old engine's records are not this engine's ----------------------
+
+
+def _local(when: datetime) -> str:
+    """``when`` the way the error log stamps it: local wall-clock time."""
+    return when.astimezone().strftime("%Y-%m-%d %H:%M:%S") + ",123"
+
+
+def _handover_at(monkeypatch, when: datetime | None) -> None:
+    from ciao import mac_takeover
+
+    monkeypatch.setattr(mac_takeover, "handed_over_at", lambda: when)
+
+
+def test_records_and_failures_from_before_a_handover_are_left_out(tmp_path: Path, monkeypatch) -> None:
+    handover = datetime.now(UTC) - timedelta(hours=1)
+    _handover_at(monkeypatch, handover)
+    _write_error_log(tmp_path, (
+        f"{_local(handover - timedelta(minutes=10))} ERROR ciao.old: old engine boom\n"
+        "Traceback (most recent call last):\n  old frame\n"
+        f"{_local(handover + timedelta(minutes=10))} ERROR ciao.new: new engine boom\n"
+    ))
+    job_runs.record_run(JobRun(
+        job="old_job", label="Old job", started_at=_ago(hours=2), ended_at=_ago(hours=2),
+        status="error", error="old engine failure",
+    ))
+    job_runs.record_run(JobRun(
+        job="new_job", label="New job", started_at=_ago(minutes=30), ended_at=_ago(minutes=30),
+        status="error", error="new engine failure",
+    ))
+
+    report = build_issue_report(tmp_path)
+
+    assert report["error_log_records"] == 1
+    assert "new engine boom" in report["error_log"]
+    assert "old engine boom" not in report["error_log"]
+    assert "old frame" not in report["error_log"]
+    assert [f["error"] for f in report["failed_jobs"]] == ["new engine failure"]
+
+
+def test_a_log_from_before_the_handover_alone_is_no_issue(tmp_path: Path, monkeypatch) -> None:
+    handover = datetime.now(UTC) - timedelta(minutes=5)
+    _handover_at(monkeypatch, handover)
+    _write_error_log(tmp_path, "".join(
+        f"{_local(handover - timedelta(hours=1, seconds=i))} ERROR ciao.old: boom {i}\n" for i in range(160)
+    ))
+
+    report = build_issue_report(tmp_path)
+
+    assert report["has_issues"] is False
+    assert report["error_log_records"] == 0
+
+
+def test_without_a_handover_every_record_counts(tmp_path: Path, monkeypatch) -> None:
+    _handover_at(monkeypatch, None)
+    _write_error_log(tmp_path, "2020-01-01 10:00:00,000 ERROR ciao.web: long ago\n")
+
+    assert build_issue_report(tmp_path)["error_log_records"] == 1
+
+
+def test_the_handover_floor_wins_over_an_earlier_or_naive_failures_since(tmp_path: Path, monkeypatch) -> None:
+    handover = datetime.now(UTC) - timedelta(hours=1)
+    _handover_at(monkeypatch, handover)
+    job_runs.record_run(JobRun(
+        job="old_job", label="Old job", started_at=_ago(hours=2), ended_at=_ago(hours=2),
+        status="error", error="old engine failure",
+    ))
+    naive = (datetime.now(UTC) - timedelta(hours=3)).replace(tzinfo=None)
+
+    assert build_issue_report(tmp_path, failures_since=naive)["failed_jobs"] == []
+    later = datetime.now(UTC) - timedelta(minutes=1)
+    assert build_issue_report(tmp_path, failures_since=later)["failed_jobs"] == []

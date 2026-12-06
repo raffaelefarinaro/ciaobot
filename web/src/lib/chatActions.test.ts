@@ -4,6 +4,8 @@ import {
   chatActionErrorReason,
   isChatAction,
   normalizeChatActions,
+  restartTarget,
+  SYSTEM_SETTING_TITLES,
   safeExternalUrl,
 } from './chatActions'
 import type { ChatAction } from './types'
@@ -11,10 +13,10 @@ import type { ChatAction } from './types'
 function action(over: Partial<ChatAction> = {}): ChatAction {
   return {
     id: 'a1',
-    kind: 'mcp_auth',
+    kind: 'command',
     origin: 'engine',
     state: 'open',
-    params: { server: 'linear', provider: 'opencode' },
+    params: { command: 'echo review-only' },
     error: '',
     created_at: 1,
     ...over,
@@ -41,10 +43,11 @@ describe('isChatAction', () => {
   it.each([
     ['an empty id', { id: '' }],
     ['an unknown kind', { kind: 'nope' }],
+    ['the removed mcp_auth kind', { kind: 'mcp_auth' }],
     ['an unknown state', { state: 'gone' }],
     ['an unknown origin', { origin: 'x' }],
-    ['a non-string param value', { params: { server: 3 } }],
-    ['params as an array', { params: ['linear'] }],
+    ['a non-string param value', { params: { command: 3 } }],
+    ['params as an array', { params: ['echo'] }],
     ['a null error', { error: null }],
     ['a string created_at', { created_at: '1' }],
   ])('rejects %s', (_label, over) => {
@@ -61,31 +64,99 @@ describe('normalizeChatActions', () => {
     const input = [action(), { id: '' }]
     const result = normalizeChatActions(input)
     expect(result).toHaveLength(1)
-    result[0].params.server = 'changed'
-    expect((input[0] as ChatAction).params.server).toBe('linear')
+    result[0].params.command = 'changed'
+    expect((input[0] as ChatAction).params.command).toBe('echo review-only')
   })
 })
 
 describe('actionCopy', () => {
-  it.each([
-    ['open', 'Sign in to linear', 'linear is set up for this chat but not signed in. Sign in once so this chat can use its tools.', 'Sign in'],
-    ['working', 'Starting the sign-in to linear…', 'Getting the sign-in page.', ''],
-    ['waiting', 'Waiting for linear to connect…', 'Finish the sign-in in the page that opened. This card updates by itself.', 'Open the sign-in page again'],
-    ['done', 'linear is connected', 'This chat can use it now.', 'Continue the chat'],
-    ['failed', "Couldn't sign in to linear", 'The sign-in did not finish.', 'Try again'],
-  ] as const)('gives the mcp_auth copy for %s', (state, title, why, primaryLabel) => {
-    const copy = actionCopy(action({ state }))
-    expect(copy).toEqual({ title, why, primaryLabel, meta: 'opencode · MCP' })
+  it('gives the device_code copy for gh and az', () => {
+    expect(actionCopy(action({ kind: 'device_code', params: { tool: 'gh' } }))).toEqual({
+      title: 'Sign in to GitHub CLI',
+      why: 'The agent needs gh signed in to continue.',
+      primaryLabel: 'Start sign-in',
+      meta: 'gh · device code',
+    })
+    expect(actionCopy(action({ kind: 'device_code', params: { tool: 'az' } }))?.title).toBe('Sign in to Azure CLI')
   })
 
-  it('shows the engine error for a failed sign-in, and a default without one', () => {
-    expect(actionCopy(action({ state: 'failed', error: 'Timed out waiting for sign-in' }))?.why)
-      .toBe('Timed out waiting for sign-in')
-    expect(actionCopy(action({ state: 'failed', error: '' }))?.why).toBe('The sign-in did not finish.')
+  it('names an unknown device_code tool by itself', () => {
+    expect(actionCopy(action({ kind: 'device_code', params: { tool: 'aws' } }))?.title).toBe('Sign in to aws')
+  })
+
+  it('gives the device_code copy while waiting and once done', () => {
+    const waiting = actionCopy(action({ kind: 'device_code', state: 'waiting', params: { tool: 'gh' } }))
+    expect(waiting?.primaryLabel).toBe('')
+    expect(waiting?.why).toContain('The card updates by itself')
+    const done = actionCopy(action({ kind: 'device_code', state: 'done', params: { tool: 'gh' } }))
+    expect(done?.primaryLabel).toBe('Continue the chat')
+  })
+
+  it('shows the engine error for a failed device_code sign-in', () => {
+    const failed = actionCopy(action({
+      kind: 'device_code',
+      state: 'failed',
+      params: { tool: 'gh' },
+      error: 'gh sign-in ended with exit code 1.',
+    }))
+    expect(failed?.why).toBe('gh sign-in ended with exit code 1.')
+    expect(failed?.primaryLabel).toBe('Try again')
+    expect(actionCopy(action({ kind: 'device_code', state: 'failed', params: { tool: 'gh' }, error: '' }))?.why)
+      .toBe('The sign-in did not finish.')
+  })
+
+  it('gives the command copy for open, with the default why', () => {
+    const copy = actionCopy(action({ kind: 'command', params: { command: 'ls' } }))
+    expect(copy).toEqual({
+      title: 'Suggested command — review before running',
+      why: "The assistant suggested this. Ciao has not checked it and won't run it for you.",
+      primaryLabel: 'Type it in a terminal',
+      meta: 'Suggested command',
+    })
+  })
+
+  it('shows the note as the why of an open command', () => {
+    const copy = actionCopy(action({ kind: 'command', params: { command: 'bq ls', note: 'Signs you in to BigQuery' } }))
+    expect(copy?.why).toBe('Signs you in to BigQuery')
+  })
+
+  it('gives the command copy for working and done', () => {
+    const working = actionCopy(action({ kind: 'command', state: 'working', params: { command: 'ls' } }))
+    expect(working).toEqual({
+      title: 'Review it, then press Enter in the terminal',
+      why: 'The command is typed at the prompt. Edit it if you want. Nothing has run.',
+      primaryLabel: 'I ran it',
+      meta: 'Suggested command',
+    })
+    expect(actionCopy(action({ kind: 'command', state: 'done', params: { command: 'ls' } }))?.primaryLabel).toBe('Continue')
   })
 
   it('is null for a kind with no copy yet', () => {
-    expect(actionCopy(action({ kind: 'restart' }))).toBeNull()
+    expect(actionCopy(action({ kind: 'not_a_kind' as never }))).toBeNull()
+  })
+})
+
+describe('restart copy', () => {
+  it('sends an update to General and a setting to This host', () => {
+    expect(restartTarget('update')).toBe('/settings#updates')
+    expect(restartTarget('config')).toBe('/settings/advanced#restart-host')
+  })
+
+  it('sends an unknown reason to This host', () => {
+    expect(restartTarget('mcp')).toBe('/settings/advanced#restart-host')
+  })
+
+  it('words the config why as the app speaking, not the user', () => {
+    const copy = actionCopy(action({ kind: 'restart', params: { reason: 'config' } }))
+    expect(copy?.why).toContain('Ciao changed a setting')
+    expect(copy?.why).not.toContain('you changed')
+  })
+
+  it('says every reason waits for running chats', () => {
+    for (const reason of ['config', 'update']) {
+      const copy = actionCopy(action({ kind: 'restart', params: { reason } }))
+      expect(copy?.why).toContain('waits for running chats to finish')
+    }
   })
 
   it('gives the permission_mode copy for an open request', () => {
@@ -125,6 +196,56 @@ describe('actionCopy', () => {
     const copy = actionCopy(action({ kind: 'permission_mode', params: { mode: 'manual' } }))
     expect(copy?.title).toBe('Permission change requested')
     expect(copy?.primaryLabel).toBe('')
+  })
+})
+
+describe('system_setting copy', () => {
+  const setting = (over: Partial<ChatAction> = {}) =>
+    action({ kind: 'system_setting', origin: 'agent', params: { setting: 'full_disk_access' }, ...over })
+
+  it('asks for the pane on the Mac, with the host app to turn on', () => {
+    const copy = actionCopy(setting())
+    expect(copy?.title).toBe('Allow Full Disk Access in System Settings')
+    expect(copy?.why).toContain('Ciaobot Server')
+    expect(copy?.primaryLabel).toBe('Open System Settings')
+    expect(copy?.meta).toBe('macOS · Privacy & Security')
+  })
+
+  it('shows the agent note as the reason', () => {
+    const copy = actionCopy(setting({ params: { setting: 'full_disk_access', note: 'to read Mail' } }))
+    expect(copy?.why.startsWith('to read Mail')).toBe(true)
+  })
+
+  it('tells a done Full Disk Access card to restart from Settings', () => {
+    const copy = actionCopy(setting({ state: 'done' }))
+    expect(copy?.why).toContain('Restart it from Settings')
+    expect(copy?.primaryLabel).toBe('Continue the chat')
+  })
+
+  it('tells a done card for another pane to continue', () => {
+    const copy = actionCopy(setting({ state: 'done', params: { setting: 'camera' } }))
+    expect(copy?.why).toBe('Continue tells the agent to try again.')
+    expect(copy?.primaryLabel).toBe('Continue the chat')
+  })
+
+  it('shows the error of a failed open, with Try again', () => {
+    const copy = actionCopy(setting({ state: 'failed', error: 'boom', params: { setting: 'camera' } }))
+    expect(copy?.title).toBe('System Settings did not open')
+    expect(copy?.why).toBe('boom')
+    expect(copy?.primaryLabel).toBe('Try again')
+  })
+
+  it('gives no Open for a setting the PWA does not know', () => {
+    const copy = actionCopy(setting({ params: { setting: 'nope' } }))
+    expect(copy?.title).toBe('Change a macOS privacy setting')
+    expect(copy?.primaryLabel).toBe('')
+  })
+
+  it('has the ten engine titles and no others', () => {
+    expect(Object.keys(SYSTEM_SETTING_TITLES).sort()).toEqual([
+      'accessibility', 'automation', 'calendars', 'camera', 'contacts', 'full_disk_access',
+      'microphone', 'photos', 'reminders', 'screen_recording',
+    ])
   })
 })
 

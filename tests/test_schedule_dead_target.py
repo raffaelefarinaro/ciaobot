@@ -184,13 +184,13 @@ def _stream_stub(events: list[dict]):
     """Replace `start_stream` with one that replays `events` then ends."""
 
     def _fake_start_stream(chat_id, prompt, *args, **kwargs):
-        class _Stream:
-            def subscribe(self):
-                async def _gen():
-                    for event in events:
-                        yield event
-                return _gen()
-        return _Stream()
+        from ciao.web.chat_broker import ChatStream
+
+        stream = ChatStream(prompt_text=prompt)
+        for event in events:
+            stream.publish(event)
+        stream.finish()
+        return stream
 
     return _fake_start_stream
 
@@ -207,7 +207,6 @@ def test_failed_dispatch_stamps_last_status_on_the_row(tmp_path: Path) -> None:
         daily_time_utc="08:00",
         prompt="brief",
         model="opus",
-        mode="auto",
         chat_id=0,
         frequency="daily",
         web_chat_id=chat.chat_id,
@@ -241,7 +240,6 @@ def test_later_clean_run_clears_the_error_stamp(tmp_path: Path) -> None:
         daily_time_utc="08:00",
         prompt="brief",
         model="opus",
-        mode="auto",
         chat_id=0,
         frequency="daily",
         web_chat_id=chat.chat_id,
@@ -271,7 +269,6 @@ def test_successful_dispatch_does_not_stamp_last_status(tmp_path: Path) -> None:
         daily_time_utc="08:00",
         prompt="brief",
         model="opus",
-        mode="auto",
         chat_id=0,
         frequency="daily",
         web_chat_id=chat.chat_id,
@@ -307,7 +304,6 @@ def test_skipped_dispatch_stamps_last_status_on_the_row(tmp_path: Path) -> None:
         daily_time_utc="08:00",
         prompt="brief",
         model="opus",
-        mode="auto",
         chat_id=0,
         frequency="daily",
         web_chat_id=chat.chat_id,
@@ -330,45 +326,6 @@ def test_skipped_dispatch_stamps_last_status_on_the_row(tmp_path: Path) -> None:
     assert stored.last_status == "skipped"
 
 
-def test_unsettled_subagents_stamp_unfinished_not_skipped(tmp_path: Path) -> None:
-    """A run whose background subagents never settled has no question or
-    approval waiting in its chat, so the row must not carry "skipped" (which
-    the Automations page renders as "needs you — check the chat"). The job-run
-    log keeps "skipped"; only the row status is split out."""
-    import asyncio
-
-    pcm, store = _dispatch_manager(tmp_path)
-    project = pcm.create_project("Holder", workspace="personal")
-    chat = pcm.create_chat(project.project_id, title="Daily brief", model="opus")
-    entry = store.create(
-        daily_time_utc="08:00",
-        prompt="brief",
-        model="opus",
-        mode="auto",
-        chat_id=0,
-        frequency="daily",
-        web_chat_id=chat.chat_id,
-        workspace="personal",
-    )
-    pcm.start_stream = _stream_stub(
-        [{"type": "result", "text": "Dispatched two agents", "is_error": False}]
-    )  # type: ignore[method-assign]
-
-    async def _unsettled(_chat_id: str, **_kw: object) -> tuple[bool, bool]:
-        return False, True
-
-    pcm._await_schedule_subagents = _unsettled  # type: ignore[method-assign]
-
-    result = asyncio.run(
-        pcm.dispatch_schedule(entry, entry.prompt, "opus", "auto", "claude")
-    )
-
-    assert result["status"] == "unfinished"
-    stored = store.get(entry.schedule_id)
-    assert stored is not None
-    assert stored.last_status == "unfinished"
-
-
 def _retry_dispatch(tmp_path: Path, kind: str) -> tuple[dict, object]:
     import asyncio
 
@@ -376,7 +333,7 @@ def _retry_dispatch(tmp_path: Path, kind: str) -> tuple[dict, object]:
     project = pcm.create_project("Holder", workspace="personal")
     chat = pcm.create_chat(project.project_id, title="Daily brief", model="opus")
     entry = store.create(
-        daily_time_utc="08:00", prompt="brief", model="opus", mode="auto",
+        daily_time_utc="08:00", prompt="brief", model="opus",
         chat_id=0, frequency="daily", web_chat_id=chat.chat_id, workspace="personal",
     )
     chat.retry_status = "pending"
@@ -412,7 +369,7 @@ def _retrying_row(pcm, store, dispatch_id: str = "2026-06-15#abc"):
     project = pcm.create_project("Holder", workspace="personal")
     chat = pcm.create_chat(project.project_id, title="Daily brief", model="opus")
     entry = store.create(
-        daily_time_utc="08:00", prompt="brief", model="opus", mode="auto",
+        daily_time_utc="08:00", prompt="brief", model="opus",
         chat_id=0, frequency="daily", web_chat_id=chat.chat_id, workspace="personal",
     )
     entry.last_status = "retrying"
@@ -488,10 +445,11 @@ async def _switched_kind_turn(tmp_path: Path, *, error: bool) -> tuple[object, o
 
     async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
         if error:
-            # Simulates the cap: the retry is gone by the time the turn ends.
-            pcm._clear_chat_retry(chat, status="stopped")
+            from ciao.web.project_chats import _MAX_CONNECTION_DROP_RETRIES
+
+            chat.retry_attempts = _MAX_CONNECTION_DROP_RETRIES
         yield ResultEvent(
-            type="result", result="boom" if error else "done", session_id="s",
+            type="result", result="API Error: Connection closed mid-response." if error else "done", session_id="s",
             is_error=error, effective_model=chat.model, usage={}, quota={},
             cost_usd=0.0,
         )
@@ -550,7 +508,6 @@ def test_health_stamp_publishes_schedules_changed(tmp_path: Path) -> None:
         daily_time_utc="08:00",
         prompt="brief",
         model="opus",
-        mode="auto",
         chat_id=0,
         frequency="daily",
         web_chat_id=chat.chat_id,
@@ -592,7 +549,6 @@ def test_rehomed_wall_clock_replacement_keeps_the_dispatch_provider(
         daily_time_utc="08:00",
         prompt="brief",
         model="opus",
-        mode="auto",
         chat_id=0,
         frequency="daily",
         web_chat_id=chat.chat_id,
@@ -638,7 +594,6 @@ def test_a_superseded_run_does_not_restamp_the_current_dispatch(
         daily_time_utc="08:00",
         prompt="brief",
         model="opus",
-        mode="auto",
         chat_id=0,
         frequency="daily",
         web_chat_id=chat.chat_id,
@@ -681,7 +636,6 @@ def test_a_superseded_run_still_credits_the_slot_it_completed(
         daily_time_utc="08:00",
         prompt="brief",
         model="opus",
-        mode="auto",
         chat_id=0,
         frequency="daily",
         web_chat_id=chat.chat_id,

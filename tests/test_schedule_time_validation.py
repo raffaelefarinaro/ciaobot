@@ -99,9 +99,16 @@ class _Store:
     def list_entries(self) -> list[ScheduleEntry]:
         return list(self.entries)
 
-    def replace(self, entry: ScheduleEntry) -> None:
+    def replace(self, entry: ScheduleEntry, **_scope: object) -> None:
         self.replaced.append(entry)
         self.entries = [entry]
+
+    def get_with_revision(self, schedule_id: str):
+        entry = next((e for e in self.entries if e.schedule_id == schedule_id), None)
+        return None if entry is None else (entry, "0-test")
+
+    def snapshot(self):
+        return [(e, "0-test") for e in self.entries]
 
 
 @pytest.fixture
@@ -164,6 +171,15 @@ def test_mcp_update_with_a_time_is_accepted(plane) -> None:
     assert stored.frequency == "daily"
     assert stored.daily_time_utc == "09:30"
     assert compute_next_run(stored) is not None
+
+
+def test_saved_schedule_links_only_name_rows_that_still_exist(plane) -> None:
+    entry = plane.store.entries[0]
+    assert "href" not in plane.plane._schedule_payload(entry)
+    assert plane.plane._stored_schedule_payload(entry)["href"] == "/schedules/loop-abc"
+    assert plane.plane.schedules_list(_principal())["data"][0]["href"] == "/schedules/loop-abc"
+    plane.store.entries = []
+    assert "href" not in plane.plane._stored_schedule_payload(entry)
 
 
 def test_mcp_update_staying_on_interval_still_needs_no_time(plane) -> None:
@@ -234,3 +250,29 @@ def test_update_normalises_a_full_day_name_before_storing(plane) -> None:
     plane.plane.schedule_update(_principal(), "loop-abc", days_of_week=["Saturday"])
 
     assert plane.store.entries[0].days_of_week == ["sat"]
+
+
+def test_mcp_update_and_delete_pass_the_revision_and_map_a_conflict(plane) -> None:
+    from ciao.schedules import ScheduleConflict
+
+    seen: dict[str, object] = {}
+
+    def refuse(entry, **scope):
+        seen.update(scope)
+        raise ScheduleConflict(entry.schedule_id)
+
+    plane.store.replace = refuse
+    with pytest.raises(ControlPlaneError) as update:
+        plane.plane.schedule_update(_principal(), "loop-abc", revision="3-abc", title="x")
+    assert update.value.code == "schedule_conflict"
+    assert seen["expected_revision"] == "3-abc"
+
+    def refuse_delete(schedule_id, **scope):
+        seen["delete_revision"] = scope.get("expected_revision")
+        raise ScheduleConflict(schedule_id)
+
+    plane.store.delete = refuse_delete
+    with pytest.raises(ControlPlaneError) as removal:
+        plane.plane.schedule_delete(_principal(), "loop-abc", revision="3-abc")
+    assert removal.value.code == "schedule_conflict"
+    assert seen["delete_revision"] == "3-abc"

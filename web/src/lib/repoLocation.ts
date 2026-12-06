@@ -20,39 +20,12 @@ export function chatLocationDiffers(repo: Repo, loc: Loc): boolean {
   return (loc.branch ?? '') !== repo.branch
 }
 
-export interface RepoTag { label: string; title: string; removed: boolean }
-
-/** The sidebar chat-row tag, or null when the row should carry none. */
-export function chatRepoTag(repo: Repo, loc: Loc): RepoTag | null {
-  if (!chatLocationDiffers(repo, loc) || !hasLocation(loc)) return null
-  const removed = loc.exists === false
-  return {
-    label: `⑂ ${branchLabel(loc.branch ?? '')}`,
-    title: removed ? `Worktree removed: ${loc.path}` : loc.is_worktree ? `Worktree: ${loc.path}` : loc.path,
-    removed,
-  }
-}
-
 /**
- * The sidebar branch chip. The sidebar draws it only on code-off rows: in code
- * mode the row carries the compact `code` badge, and the full branch lives in
- * that badge's tooltip and in the row's own title. A worktree the agent no
- * longer codes in is a different fact from one it does, so the chip says so.
+ * A chat's code facts, shown in its sidebar row's tooltip: the repository, the
+ * branch the chat really works on and the folder it works in. Full values.
+ * Without a location the chat works in the linked repository's own checkout.
  */
-export function sidebarBranchChip(repo: Repo, loc: Loc): RepoTag | null {
-  const tag = chatRepoTag(repo, loc)
-  if (!tag) return null
-  return { ...tag, title: `${tag.title} (code mode off)` }
-}
-
-/**
- * The tooltip and accessible name of the sidebar's `code` badge. The badge
- * itself is one short word, so the facts live here: the repository, the branch
- * the chat really works on and the folder it works in. Full values, never the
- * shortened branch the visible tag would show. Without a location the chat
- * works in the linked repository's own checkout.
- */
-export function sidebarCodeBadgeTitle(repo: ProjectRepo, loc: Loc): string {
+export function chatCodeFacts(repo: ProjectRepo, loc: Loc): string {
   if (!hasLocation(loc)) {
     return `Code mode · ${repoName(repo.path)} · branch ${branchLabel(repo.branch)} · path: ${repo.path}`
   }

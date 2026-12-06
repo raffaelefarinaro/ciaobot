@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-// Settings > Workspace > Overview: the Name field renames the active workspace. An unchanged name is the
+// Settings > Workspace: the Name field renames the active workspace. An unchanged name is the
 // plain save and never confirms. A changed name asks first, then PATCHes the
 // old path with `name` set to the new one. Cancelling sends nothing.
 
@@ -20,27 +20,6 @@ vi.mock('../../lib/api', () => {
   const get = vi.fn((path: string) => {
     if (path === '/api/workspaces') return Promise.resolve(state.workspaces)
     if (path === '/api/workspaces/archived') return Promise.resolve({ archived: [] })
-    if (path.startsWith('/api/proposals/handover')) {
-      return Promise.resolve({
-        workspace: 'work',
-        handover: 'off',
-        acting_available: true,
-        agreement: {
-          decided: 0, matched: 0, rate: null, window: 50, min_decisions: 20, threshold: 0.9,
-          predicted_accept: 0, accept_matched: 0, predicted_dismiss: 0, dismiss_matched: 0,
-          suggest_handover: false,
-        },
-      })
-    }
-    if (path.startsWith('/api/update-tasks')) return Promise.resolve({ tasks: [] })
-    if (path === '/api/integrations/gws') {
-      return Promise.resolve({
-        installed: false,
-        binary_path: '',
-        cli_available: false,
-        profiles: [],
-      })
-    }
     // The Overview's Chats and models card reads the engine defaults.
     if (path === '/api/settings/routines') return Promise.resolve({ model_options: { anthropic: [] } })
     return Promise.resolve({})
@@ -70,12 +49,10 @@ function workspaces(names: string[], primary = 'personal'): WorkspacesResponse {
       name,
       vault_root: `${name}/memory-vault`,
       default_provider: 'claude',
-      gws_profile: '',
       color: 'pink',
     })),
     active: names[0] ?? null,
     primary,
-    default_agent_fs_scope: 'workspace',
     provider_options: [{ value: 'claude', label: 'Claude' }],
   }
 }
@@ -90,7 +67,7 @@ async function mountOverview(active = 'work') {
   useProjectStore().activeWorkspace = active
   const { default: SettingsView } = await import('../SettingsView.vue')
   const wrapper = mount(SettingsView, {
-    global: { plugins: [router], stubs: { Teleport: true, UpdateProgressView: Stub } },
+    global: { plugins: [router], stubs: { Teleport: true } },
   })
   await flushPromises()
   await nextTick()
@@ -357,12 +334,11 @@ describe('Settings > Workspace Overview editor controls', () => {
     }
   })
 
-  it('discards unsaved workspace edits without changing permissions', async () => {
+  it('discards unsaved workspace edits without saving', async () => {
     const { api } = await import('../../lib/api')
     const wrapper = await mountOverview()
     try {
       await changeAccent(wrapper)
-      await wrapper.find('#workspace-file-access-work').setValue('machine')
       await nextTick()
 
       await wrapper.find('.workspace-discard').trigger('click')
@@ -371,12 +347,11 @@ describe('Settings > Workspace Overview editor controls', () => {
       expect(api.patch).not.toHaveBeenCalled()
       expect(wrapper.find('.workspace-save').exists()).toBe(false)
 
-      // The form shows the saved accent and the saved File access again.
+      // The form shows the saved accent again.
       const active = workspaceCard(wrapper).findAll('.workspace-color-swatch')
         .filter(b => b.attributes('aria-checked') === 'true')
       expect(active).toHaveLength(1)
       expect(active[0]!.attributes('aria-label')).toBe('Rose Pink')
-      expect((wrapper.find('#workspace-file-access-work').element as HTMLSelectElement).value).toBe('')
     } finally {
       wrapper.unmount()
     }

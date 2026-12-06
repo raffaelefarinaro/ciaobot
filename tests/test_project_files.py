@@ -2,7 +2,7 @@
 
 Covers the manager-level methods (``list_project_files``,
 ``save_project_file_upload``) and the route handlers
-(``GET/POST /api/projects/{id}/files``). The endpoints are scoped to a
+(``GET /api/projects/{id}/files``; uploads arrive as chat attachments). The endpoints are scoped to a
 project's vault folder; they reject manual projects without a vault entry,
 single-file personal projects (the file IS the project), traversal in
 filenames, and oversized or disallowed extensions.
@@ -23,7 +23,7 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from ciao.config import CiaoConfig
+from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import ProjectChatManager
@@ -32,7 +32,6 @@ from ciao.web.routes_api import (
     chat_attachments_upload,
     desktop_drop_import,
     project_files_list,
-    project_files_upload,
 )
 
 
@@ -40,7 +39,7 @@ from ciao.web.routes_api import (
 
 
 def _make_manager(
-    tmp_path: Path, *, vault_root: Path | None = None
+    tmp_path: Path, *, vault_root: Path | None = None, workspaces: dict | None = None
 ) -> ProjectChatManager:
     runtime = tmp_path / ".runtime"
     runtime.mkdir(parents=True, exist_ok=True)
@@ -50,6 +49,7 @@ def _make_manager(
         state_path=runtime / "state.json",
         media_root=runtime / "media",
         vault_root=vault_root or Path("memory-vault"),
+        **({"workspaces": workspaces} if workspaces else {}),
     )
     state = StateStore(config.state_path, tmp_path, config.media_root)
     transcripts = TranscriptStore(runtime, tmp_path / "transcripts")
@@ -62,7 +62,7 @@ def _make_manager(
 
 
 def _make_work_project(root: Path, folder_name: str) -> Path:
-    folder = root / "memory-vault" / "work" / "projects" / "active" / folder_name
+    folder = root / "work" / "memory-vault" / "projects" / "active" / folder_name
     folder.mkdir(parents=True)
     (folder / "README.md").write_text(
         f"---\nname: {folder_name}\nstatus: active\n---\n# {folder_name}\n",
@@ -72,25 +72,26 @@ def _make_work_project(root: Path, folder_name: str) -> Path:
 
 
 def _make_personal_file(root: Path, stem: str) -> Path:
-    parent = root / "memory-vault" / "personal" / "projects" / "active"
+    parent = root / "personal" / "memory-vault" / "projects" / "active"
     parent.mkdir(parents=True, exist_ok=True)
     md = parent / f"{stem}.md"
     md.write_text(f"---\nname: {stem}\nstatus: active\n---\n# {stem}\n", encoding="utf-8")
     return md
 
 
-def _make_client(pcm: ProjectChatManager, config: CiaoConfig) -> TestClient:
+def _make_client(
+    pcm: ProjectChatManager, config: CiaoConfig, *, peer: str | None = None
+) -> TestClient:
     app = Starlette(
         routes=[
             Route("/api/projects/{project_id}/files", project_files_list, methods=["GET"]),
-            Route("/api/projects/{project_id}/files", project_files_upload, methods=["POST"]),
             Route("/api/chats/{chat_id}/attachments", chat_attachments_upload, methods=["POST"]),
             Route("/api/desktop-drop", desktop_drop_import, methods=["POST"]),
         ]
     )
     app.state.project_chat_manager = pcm
     app.state.config = config
-    return TestClient(app)
+    return TestClient(app, client=(peer, 50000)) if peer else TestClient(app)
 
 
 def _write_desktop_drop_grant(
@@ -137,7 +138,7 @@ def test_list_returns_files_with_classification(tmp_path: Path) -> None:
     assert by_path["spec.pdf"]["kind"] == "binary"
     # vault_path is workspace-relative and round-trippable.
     assert by_path["notes.md"]["vault_path"].endswith("/notes.md")
-    assert by_path["notes.md"]["vault_path"].startswith("memory-vault/")
+    assert by_path["notes.md"]["vault_path"].startswith("work/memory-vault/")
 
 
 def test_external_vault_files_list_and_upload_with_absolute_viewer_path(
@@ -145,7 +146,7 @@ def test_external_vault_files_list_and_upload_with_absolute_viewer_path(
 ) -> None:
     workspace = tmp_path / "workspace"
     vault = tmp_path / "external-vault"
-    folder = vault / "work" / "projects" / "active" / "external-project"
+    folder = vault / "projects" / "active" / "external-project"
     folder.mkdir(parents=True)
     (folder / "README.md").write_text(
         "---\nname: External\nstatus: active\n---\n# External\n",
@@ -153,7 +154,11 @@ def test_external_vault_files_list_and_upload_with_absolute_viewer_path(
     )
     (folder / "notes.md").write_text("hello", encoding="utf-8")
 
-    pcm = _make_manager(workspace, vault_root=vault)
+    pcm = _make_manager(
+        workspace,
+        vault_root=vault,
+        workspaces={"work": WorkspaceConfig(name="work", vault_root=str(vault))},
+    )
     project = next(
         p for p in pcm.list_projects() if p.vault_folder == "external-project"
     )
@@ -310,12 +315,72 @@ def test_upload_rejects_hidden_filename(tmp_path: Path) -> None:
         pcm.save_project_file_upload(proj.project_id, b"x", ".env")
 
 
-def test_upload_rejects_unsupported_extension(tmp_path: Path) -> None:
+# macOS names screenshots with U+202F (narrow no-break space) before AM (#2787).
+SHOT = "Screenshot 2026-11-10 at 10.15.30\u202fAM"
+
+
+def test_upload_accepts_a_macos_screenshot_name(tmp_path: Path) -> None:
+    folder = _make_work_project(tmp_path, "2026-q2-foo")
+    pcm = _make_manager(tmp_path)
+    proj = next(p for p in pcm.list_projects() if p.vault_folder == "2026-q2-foo")
+
+    entry = pcm.save_project_file_upload(proj.project_id, b"png", f"{SHOT}.png")
+
+    assert entry["path"] == f"{SHOT}.png"
+    assert (folder / f"{SHOT}.png").read_bytes() == b"png"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("bad\x01name.md", id="c0-control"),
+        pytest.param("bad\x00name.md", id="nul"),
+        pytest.param("inv\u202egnp.png", id="bidi-rlo-spoof"),
+        pytest.param("a\u2066b.png", id="bidi-isolate"),
+        pytest.param("a\u200bb.png", id="zero-width-space"),
+        pytest.param("a\ufeffb.png", id="byte-order-mark"),
+        pytest.param("a\u2028b.png", id="line-separator"),
+        pytest.param("a\u2029b.png", id="paragraph-separator"),
+        pytest.param("a\u200eb.png", id="lrm"),
+    ],
+)
+def test_upload_rejects_control_characters(tmp_path: Path, name: str) -> None:
     _make_work_project(tmp_path, "2026-q2-foo")
     pcm = _make_manager(tmp_path)
     proj = next(p for p in pcm.list_projects() if p.vault_folder == "2026-q2-foo")
-    with pytest.raises(ValueError):
-        pcm.save_project_file_upload(proj.project_id, b"x", "trojan.exe")
+    with pytest.raises(ValueError, match="invalid filename"):
+        pcm.save_project_file_upload(proj.project_id, b"x", name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("a\u202fb.png", id="narrow-no-break-space"),
+        pytest.param("\U0001f468\u200d\U0001f469.png", id="zwj-emoji"),
+    ],
+)
+def test_upload_accepts_space_and_emoji_joiner_names(tmp_path: Path, name: str) -> None:
+    folder = _make_work_project(tmp_path, "2026-q2-foo")
+    pcm = _make_manager(tmp_path)
+    proj = next(p for p in pcm.list_projects() if p.vault_folder == "2026-q2-foo")
+
+    entry = pcm.save_project_file_upload(proj.project_id, b"png", name)
+
+    assert entry["path"] == name
+    assert (folder / name).read_bytes() == b"png"
+
+
+@pytest.mark.parametrize("name", ["clip.mp4", "archive.tar.gz", "Makefile"])
+def test_upload_accepts_any_file_type(tmp_path: Path, name: str) -> None:
+    folder = _make_work_project(tmp_path, "2026-q2-foo")
+    pcm = _make_manager(tmp_path)
+    proj = next(p for p in pcm.list_projects() if p.vault_folder == "2026-q2-foo")
+
+    entry = pcm.save_project_file_upload(proj.project_id, b"x", name)
+
+    assert entry["path"] == name
+    assert entry["kind"] == "binary"
+    assert (folder / name).read_bytes() == b"x"
 
 
 def test_upload_rejects_oversized(tmp_path: Path) -> None:
@@ -364,55 +429,8 @@ def test_upload_to_promoted_personal_project_succeeds(tmp_path: Path) -> None:
     proj = next(p for p in pcm.list_projects() if p.vault_folder == "Wedding")
     entry = pcm.save_project_file_upload(proj.project_id, b"hello", "guests.md")
     assert entry["path"] == "guests.md"
-    saved = tmp_path / "memory-vault" / "personal" / "projects" / "active" / "Wedding" / "guests.md"
+    saved = tmp_path / "personal" / "memory-vault" / "projects" / "active" / "Wedding" / "guests.md"
     assert saved.read_bytes() == b"hello"
-
-
-def test_upload_manual_project_returns_409(tmp_path: Path) -> None:
-    """Manual PWA projects (no vault_folder) genuinely have nowhere to put
-    uploads; the route still returns 409 in that case."""
-    pcm = _make_manager(tmp_path)
-    proj = pcm.create_project(name="Manual", workspace="personal")
-    assert proj.vault_folder == ""
-    config = CiaoConfig(
-        pwa_auth_token="t",
-        workspace_root=tmp_path,
-        state_path=tmp_path / ".runtime" / "s.json",
-        media_root=tmp_path / ".runtime" / "media",
-    )
-    client = _make_client(pcm, config)
-    resp = client.post(
-        f"/api/projects/{proj.project_id}/files",
-        files={"file1": ("x.md", b"hi", "text/markdown")},
-    )
-    assert resp.status_code == 409
-
-
-def test_upload_route_round_trip(tmp_path: Path) -> None:
-    folder = _make_work_project(tmp_path, "2026-q2-foo")
-    pcm = _make_manager(tmp_path)
-    proj = next(p for p in pcm.list_projects() if p.vault_folder == "2026-q2-foo")
-    config = CiaoConfig(
-        pwa_auth_token="t",
-        workspace_root=tmp_path,
-        state_path=tmp_path / ".runtime" / "s.json",
-        media_root=tmp_path / ".runtime" / "media",
-    )
-    client = _make_client(pcm, config)
-    resp = client.post(
-        f"/api/projects/{proj.project_id}/files",
-        files={
-            "file1": ("a.md", b"alpha", "text/markdown"),
-            "file2": ("b.exe", b"bad", "application/octet-stream"),
-        },
-    )
-    assert resp.status_code == 200
-    body = resp.json()
-    saved_paths = {e["path"] for e in body["saved"]}
-    assert "a.md" in saved_paths
-    assert "absolute_path" not in resp.text
-    assert any(e["filename"] == "b.exe" for e in body["errors"])
-    assert (folder / "a.md").read_bytes() == b"alpha"
 
 
 def test_chat_document_upload_keeps_original_beside_markdown(
@@ -1102,3 +1120,251 @@ def test_native_desktop_drop_rejects_future_grant(tmp_path: Path) -> None:
         response.json()["error"]
         == "desktop drop grant expired: grant timestamp is in the future"
     )
+
+
+# ── desktop drop used in place ────────────────────────────────────────────
+
+
+def _in_place_setup(tmp_path: Path):
+    folder = _make_work_project(tmp_path, "2026-q2-foo")
+    pcm = _make_manager(tmp_path)
+    project = next(p for p in pcm.list_projects() if p.vault_folder == "2026-q2-foo")
+    chat = pcm.create_chat(project.project_id, title="In place")
+    return folder, pcm, chat
+
+
+def _post_in_place(pcm: ProjectChatManager, chat, grant_id: str, *, peer: str = "127.0.0.1", **extra):
+    return _make_client(pcm, pcm._config, peer=peer).post(
+        "/api/desktop-drop",
+        json={"grant_id": grant_id, "chat_id": chat.chat_id, "mode": "in_place", **extra},
+    )
+
+
+def test_in_place_drop_references_file_and_folder_without_copying(tmp_path: Path) -> None:
+    folder, pcm, chat = _in_place_setup(tmp_path)
+    outside = tmp_path.parent / f"{tmp_path.name}-elsewhere"
+    outside.mkdir()
+    report = outside / "report.pdf"
+    report.write_bytes(b"%PDF-1.4\n")
+    data_dir = outside / "data set"
+    data_dir.mkdir()
+    grant_id = _write_desktop_drop_grant(pcm._config, [report, data_dir])
+
+    response = _post_in_place(pcm, chat, grant_id)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["errors"] == []
+    assert body["image_refs"] == []
+    file_ref, dir_ref = body["file_refs"]
+    assert (file_ref["name"], file_ref["kind"], file_ref["outside"]) == ("report.pdf", "file", True)
+    assert (dir_ref["name"], dir_ref["kind"], dir_ref["outside"]) == ("data set/", "folder", True)
+    # The validated real path comes back for the chip; nothing was copied or converted.
+    assert file_ref["path"] == str(report.resolve())
+    assert dir_ref["path"] == str(data_dir.resolve())
+    assert not (folder / "report.pdf").exists()
+    assert not (folder / "report.md").exists()
+    expanded = pcm.expand_file_refs(
+        f"ciao-drop:{file_ref['ref']} ciao-drop:{dir_ref['ref']}", chat.chat_id
+    )
+    assert expanded == f"{report.resolve()} {data_dir.resolve()}"
+
+
+def test_in_place_drop_marks_paths_inside_the_chat_folders(tmp_path: Path) -> None:
+    folder, pcm, chat = _in_place_setup(tmp_path)
+    notes = folder / "notes.md"
+    notes.write_text("# notes", encoding="utf-8")
+    grant_id = _write_desktop_drop_grant(pcm._config, [notes])
+
+    body = _post_in_place(pcm, chat, grant_id).json()
+
+    assert body["file_refs"][0]["outside"] is False
+
+
+def test_in_place_drop_hands_the_symlink_target(tmp_path: Path) -> None:
+    _folder, pcm, chat = _in_place_setup(tmp_path)
+    target = tmp_path / "real.txt"
+    target.write_text("x", encoding="utf-8")
+    link = tmp_path / "alias.txt"
+    link.symlink_to(target)
+    grant_id = _write_desktop_drop_grant(pcm._config, [link])
+
+    body = _post_in_place(pcm, chat, grant_id).json()
+
+    assert body["file_refs"][0]["name"] == "alias.txt"
+    assert pcm.expand_file_refs(f"ciao-drop:{body['file_refs'][0]['ref']}", chat.chat_id) == str(
+        target.resolve()
+    )
+
+
+@pytest.mark.parametrize("name", ["tick`name.txt", "line\nbreak.txt", "sep\u2028x.txt"])
+def test_in_place_drop_refuses_paths_that_cannot_be_quoted(tmp_path: Path, name: str) -> None:
+    _folder, pcm, chat = _in_place_setup(tmp_path)
+    hostile = tmp_path / name
+    hostile.write_text("x", encoding="utf-8")
+    grant_id = _write_desktop_drop_grant(pcm._config, [hostile])
+
+    body = _post_in_place(pcm, chat, grant_id).json()
+
+    assert body["file_refs"] == []
+    assert len(body["errors"]) == 1
+    assert "cannot be quoted safely" in body["errors"][0]["error"]
+    assert str(tmp_path) not in json.dumps(body)
+
+
+def test_in_place_drop_refuses_traversal_and_special_files(tmp_path: Path) -> None:
+    import os
+
+    _folder, pcm, chat = _in_place_setup(tmp_path)
+    real = tmp_path / "real.txt"
+    real.write_text("x", encoding="utf-8")
+    traversal = tmp_path / "sub" / ".." / "real.txt"
+    (tmp_path / "sub").mkdir()
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    grant_id = _write_desktop_drop_grant(pcm._config, [traversal, fifo])
+
+    body = _post_in_place(pcm, chat, grant_id).json()
+
+    assert body["file_refs"] == []
+    errors = [entry["error"] for entry in body["errors"]]
+    assert "cannot be quoted safely" in errors[0]
+    assert errors[1] == "only files and folders can be used where they are"
+
+
+def test_in_place_drop_skips_the_import_byte_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _folder, pcm, chat = _in_place_setup(tmp_path)
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"0" * 64)
+    monkeypatch.setattr("ciao.web.routes_api._DESKTOP_DROP_MAX_TOTAL_BYTES", 8)
+
+    in_place = _post_in_place(pcm, chat, _write_desktop_drop_grant(pcm._config, [big]))
+    imported = _make_client(pcm, pcm._config).post(
+        "/api/desktop-drop",
+        json={"grant_id": _write_desktop_drop_grant(pcm._config, [big]), "chat_id": chat.chat_id},
+    )
+
+    assert in_place.status_code == 200
+    assert in_place.json()["file_refs"][0]["name"] == "big.bin"
+    assert imported.status_code == 400
+    assert imported.json()["error"] == "desktop drop is too large"
+
+
+def test_desktop_drop_refuses_an_unknown_mode_without_spending_the_grant(tmp_path: Path) -> None:
+    _folder, pcm, chat = _in_place_setup(tmp_path)
+    source = tmp_path / "a.txt"
+    source.write_text("x", encoding="utf-8")
+    grant_id = _write_desktop_drop_grant(pcm._config, [source])
+
+    refused = _post_in_place(pcm, chat, grant_id, mode="everything")
+    accepted = _post_in_place(pcm, chat, grant_id)
+
+    assert refused.status_code == 400
+    assert refused.json()["error"] == "invalid desktop drop mode"
+    assert accepted.status_code == 200
+    assert accepted.json()["file_refs"][0]["name"] == "a.txt"
+
+
+def test_in_place_drop_refuses_an_unreadable_file(tmp_path: Path) -> None:
+    import os
+
+    if os.geteuid() == 0:
+        pytest.skip("root reads everything")
+    _folder, pcm, chat = _in_place_setup(tmp_path)
+    locked = tmp_path / "locked.txt"
+    locked.write_text("x", encoding="utf-8")
+    locked.chmod(0)
+    try:
+        body = _post_in_place(pcm, chat, _write_desktop_drop_grant(pcm._config, [locked])).json()
+    finally:
+        locked.chmod(0o600)
+
+    assert body["file_refs"] == []
+    assert body["errors"][0]["error"].startswith("Ciaobot cannot read it")
+
+
+def test_file_refs_expand_folders_only_when_registered_for_them(tmp_path: Path) -> None:
+    _folder, pcm, chat = _in_place_setup(tmp_path)
+    folder = tmp_path / "dir"
+    folder.mkdir()
+    plain = pcm.register_file_ref(chat.chat_id, folder)
+    allowed = pcm.register_file_ref(chat.chat_id, folder, allow_dir=True)
+
+    assert pcm.expand_file_refs(f"ciao-drop:{plain}", chat.chat_id) == f"ciao-drop:{plain}"
+    assert pcm.expand_file_refs(f"ciao-drop:{allowed}", chat.chat_id) == str(folder.resolve())
+
+
+def test_in_place_drop_returns_the_validated_path_for_the_chip(tmp_path: Path) -> None:
+    _folder, pcm, chat = _in_place_setup(tmp_path)
+    source = tmp_path / "a.txt"
+    source.write_text("x", encoding="utf-8")
+
+    body = _post_in_place(pcm, chat, _write_desktop_drop_grant(pcm._config, [source])).json()
+
+    assert body["file_refs"][0]["path"] == str(source.resolve())
+    assert body["file_refs"][0]["sensitive"] is False
+
+
+def test_in_place_drop_needs_a_loopback_peer_and_keeps_the_grant(tmp_path: Path) -> None:
+    _folder, pcm, chat = _in_place_setup(tmp_path)
+    source = tmp_path / "a.txt"
+    source.write_text("x", encoding="utf-8")
+    grant_id = _write_desktop_drop_grant(pcm._config, [source])
+
+    remote = _post_in_place(pcm, chat, grant_id, peer="100.64.0.7")
+    local = _post_in_place(pcm, chat, grant_id)
+
+    assert remote.status_code == 403
+    assert "path" not in remote.text
+    assert local.status_code == 200
+
+
+def test_in_place_drop_refuses_the_engine_runtime_folder(tmp_path: Path) -> None:
+    _folder, pcm, chat = _in_place_setup(tmp_path)
+    runtime = pcm._config.state_path.parent
+    secret = runtime / "session.secret"
+    secret.write_text("s", encoding="utf-8")
+    grant_id = _write_desktop_drop_grant(pcm._config, [secret, runtime])
+
+    body = _post_in_place(pcm, chat, grant_id).json()
+
+    assert body["file_refs"] == []
+    assert [e["error"] for e in body["errors"]] == [
+        "it is in Ciaobot's own runtime folder, which holds its secrets"
+    ] * 2
+
+
+def test_in_place_drop_flags_secret_home_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _folder, pcm, chat = _in_place_setup(tmp_path)
+    home = tmp_path / "home"
+    key = home / ".ssh" / "id_ed25519"
+    key.parent.mkdir(parents=True)
+    key.write_text("k", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+
+    body = _post_in_place(pcm, chat, _write_desktop_drop_grant(pcm._config, [key, key.parent])).json()
+
+    assert [(r["sensitive"], r["outside"]) for r in body["file_refs"]] == [(True, True), (True, True)]
+
+
+def test_consuming_a_grant_sweeps_stale_grants_and_tightens_the_folder(tmp_path: Path) -> None:
+    import os
+
+    _folder, pcm, chat = _in_place_setup(tmp_path)
+    source = tmp_path / "a.txt"
+    source.write_text("x", encoding="utf-8")
+    grant_dir = pcm._config.state_path.parent / "desktop-drop-grants"
+    stale = Path(_write_desktop_drop_grant(pcm._config, [source]))
+    stale_file = grant_dir / f"{stale}.json"
+    old = time.time() - 3600
+    os.utime(stale_file, (old, old))
+    grant_dir.chmod(0o755)
+    fresh = _write_desktop_drop_grant(pcm._config, [source])
+
+    assert _post_in_place(pcm, chat, fresh).status_code == 200
+    assert not stale_file.exists()
+    assert (grant_dir.stat().st_mode & 0o777) == 0o700

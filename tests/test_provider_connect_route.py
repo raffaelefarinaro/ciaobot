@@ -80,8 +80,30 @@ def test_remote_signed_in_browser_gets_403_with_the_command(tmp_path: Path, monk
     body = response.json()
     assert body["reason"] == "not_on_host"
     assert body["command"] == "cmd-for-claude-login"
-    assert "cmd-for-claude-login" in body["error"]
+    assert body["error"] == (
+        "This browser cannot open a terminal window on the computer running Ciaobot. "
+        "Run this in the Ciaobot terminal (Terminal on any chat or project) or another shell "
+        "on the computer running Ciaobot, as the account Ciaobot runs as: cmd-for-claude-login"
+    )
     assert rec.launches == []
+
+
+def test_remote_connect_guidance_never_points_at_the_users_computer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _ = _client(tmp_path, monkeypatch, peer="100.64.0.7")
+    error = client.post(PATH, headers=_signed(client)).json()["error"]
+    assert "Ciaobot terminal" in error
+    assert host_terminal.REASON_MESSAGES["not_on_host"] not in error
+    lowered = error.lower()
+    for phrase in ("your computer", "this computer", "this device"):
+        assert phrase not in lowered
+
+
+def test_connect_hint_names_the_command_and_the_engine_account() -> None:
+    hint = routes_api._connect_hint("opencode auth login")
+    assert hint.endswith(": opencode auth login")
+    assert "as the account Ciaobot runs as" in hint
 
 
 def test_rebound_host_is_not_on_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -151,3 +173,22 @@ def test_every_provider_has_a_login_action() -> None:
 
 def test_the_macos_only_launcher_is_gone() -> None:
     assert not hasattr(routes_api, "_launch_provider_login")
+
+
+_REAL_ACTION_COMMAND = host_terminal.action_command
+
+
+def test_codex_connect_without_codex_is_409_not_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ciao.providers.acp import agents
+
+    client, rec = _client(tmp_path, monkeypatch)
+    monkeypatch.setattr(host_terminal, "action_command", _REAL_ACTION_COMMAND)
+    monkeypatch.setattr(agents, "codex_binary", lambda: None)
+    response = client.post("/api/settings/providers/codex/connect", headers=_signed(client))
+    assert response.status_code == 409
+    body = response.json()
+    assert body["reason"] == "not_installed"
+    assert "command" not in body
+    assert rec.launches == []

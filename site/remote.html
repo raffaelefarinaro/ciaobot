@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <script>try{var t=localStorage.getItem("ciao-site-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Use It Anywhere · Ciaobot</title>
   <meta name="description" content="Run Ciaobot on one computer and use it from your phone, tablet or another computer over Tailscale.">
@@ -26,25 +27,22 @@
 <body>
   <header class="site-header">
     <div class="inner">
-      <a class="brand" href="./"><img src="assets/img/logo.png" alt="">Ciaobot</a>
-      <nav class="site-nav" aria-label="Main">
-        <a href="./">Home</a>
-        <a href="guide.html">Get started</a>
-        <a href="features.html">Features</a>
+      <a class="brand" href="./" aria-label="Ciaobot home"><svg class="brand-c" viewBox="260 250 720 720" aria-hidden="true" focusable="false" data-brand-ring><g data-ring-spin><path d="M718.7 334.7A295 295 0 1 0 768.5 876.5" fill="none" stroke="currentColor" stroke-width="110" stroke-linecap="round"/><g fill="var(--primary)"><path data-ring-a fill="none" stroke="var(--primary)" stroke-width="110" stroke-linecap="round"/><path data-ring-b fill="none" stroke="var(--primary)" stroke-width="110" stroke-linecap="round"/><circle data-dot-a cx="870" cy="346" r="91"/><circle data-dot-b cx="863" cy="800" r="56"/></g></g></svg><img class="wm-on-dark" src="assets/img/ciaobot-iaobot-light.png" alt="" width="90" height="26" loading="lazy"><img class="wm-on-light" src="assets/img/ciaobot-iaobot-ink.png" alt="" width="90" height="26" loading="lazy"></a>
+      <nav class="site-nav" id="site-nav" aria-label="Main">
         <a href="memory.html">Memory</a>
-        <a href="terminal.html">Terminal</a>
-        <a href="companions.html">Companions</a>
-        <a href="https://github.com/raffaelefarinaro/ciaobot/releases">What's new</a>
+        <a href="features.html">Features</a>
+        <a href="ios.html">iPhone app</a>
         <a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a>
       </nav>
+      <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch colour theme"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+      <button class="menu-toggle" type="button" data-menu-toggle aria-controls="site-nav" aria-expanded="false" aria-label="Open menu"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M3 5.5h14M3 10h14M3 14.5h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
     </div>
   </header>
 
   <main class="narrow">
     <section>
-      <p class="eyebrow">Advanced</p>
       <h1>Use it from anywhere</h1>
-      <p class="lead">Run Ciaobot on one computer, the <strong>host</strong>, and use it from your phone, tablet or laptop. The host can be your Mac or Windows PC at home, or a small rented server. Your notes, memory and AI sessions stay on the host; the other devices are just windows onto it.</p>
+      <p class="lead">Run Ciaobot on one computer, the <strong>host</strong>, and use it from your phone, tablet or laptop. The host can be your Mac at home, or a small rented server. Your notes, memory and AI sessions stay on the host; the other devices are just windows onto it.</p>
     </section>
 
     <section>
@@ -70,8 +68,8 @@
       </svg>
       <p>A good host is a computer that is usually on: a Mac mini at home, a desktop, or a <a href="#vps">small Linux server in the cloud</a>. Scheduled tasks run on the host, so it needs to be awake for them to fire on time.</p>
       <div class="grid">
-        <div class="card"><h3>💻 A Mac at home</h3><p>The one-line install, and a browser or installed PWA to use it. Needs to stay awake for schedules.</p></div>
-        <div class="card"><h3>☁️ A VPS in the cloud</h3><p>Always on and reachable from anywhere, for a few euros a month. <a href="#vps">How →</a></p></div>
+        <div class="card"><h3>A Mac at home</h3><p>The Mac app, and a browser or installed PWA to use it. Needs to stay awake for schedules.</p></div>
+        <div class="card"><h3>A VPS in the cloud</h3><p>Always on and reachable from anywhere, for a few euros a month. <a href="#vps">How →</a></p></div>
       </div>
     </section>
 
@@ -89,23 +87,17 @@
         </li>
         <li>
           <h3>Find the host's address</h3>
-          <p>In Ciaobot on the host, open <strong>Settings → Access &amp; devices → Other devices</strong>. The card lists the addresses where Ciaobot can be reached, each with a <strong>Copy</strong> and a <strong>QR</strong> button. The Tailscale address starts with <code>100.</code>.</p>
-          <figure>
-            <a href="assets/img/device.webp"><img src="assets/img/device.webp" width="1600" height="1000" alt="Settings → Access &amp; devices, showing the Other devices section with example host addresses redacted and Copy and QR buttons" loading="lazy"></a>
-            <figcaption>Settings → Access &amp; devices → Other devices. The host lists its addresses; scan the QR code with your phone.</figcaption>
-          </figure>
+          <p>In Ciaobot on the host, open <strong>Settings → Devices</strong>. Once the host has an HTTPS address (see the note below), the page shows a QR code for the <a href="ios.html">Ciaobot iPhone app</a> and the address with a <strong>Copy</strong> button; <strong>Other ways in</strong> lists the addresses any browser can open. Without one, the page walks you through the setup in three steps. The Tailscale address starts with <code>100.</code>.</p>
         </li>
       </ol>
     </section>
 
     <section id="browser">
       <h2>Step 2: use it from a phone, tablet or any browser</h2>
-      <p>Nothing to install besides Tailscale. Open the host's address in the browser (or scan the QR code), log in with your Ciaobot password, and you're in, with all your workspaces, chats and memory.</p>
-      <p><strong>Make it feel like an app:</strong> on iPhone or iPad, tap <em>Share → Add to Home Screen</em>; on Android, use <em>Install app</em> in the browser menu.</p>
+      <p>Nothing to install besides Tailscale. Open the host's address in the browser, log in with your Ciaobot password, and you're in, with all your workspaces, chats and memory.</p>
+      <p><strong>Make it feel like an app:</strong> on iPhone or iPad, get the <a href="ios.html">Ciaobot iPhone app</a> and scan the QR code in Settings → Devices; on Android, use <em>Install app</em> in the browser menu.</p>
       <div class="note">
-        <p><strong>Optional: a secure https address.</strong> Browsers enable some app features (installing to the home screen, notifications) only over <code>https</code>. Tailscale can provide one. On the host, run:</p>
-        <pre><code>tailscale serve --bg 8443</code></pre>
-        <p>Then use the <code>https://&lt;host-name&gt;.&lt;your-tailnet&gt;.ts.net</code> address it prints. The first time, Tailscale may ask you to enable HTTPS for your network in its admin page.</p>
+        <p>Ciaobot sets up a private HTTPS address after Tailscale connects. No terminal command is needed. If your network has never used HTTPS, a tailnet administrator may first need to <a href="https://tailscale.com/kb/1153/enabling-https">enable HTTPS certificates in Tailscale</a>. On Linux, the account running Ciaobot must have permission to manage Tailscale Serve.</p>
       </div>
     </section>
 
@@ -131,8 +123,8 @@
         </li>
         <li>
           <h3>Install Ciaobot and an AI tool</h3>
-          <p>The server install is a few terminal commands: create a dedicated user, install Ciaobot, then sign in to Claude Code or opencode as that user. <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/docs/LINUX.md">docs/LINUX.md</a> lists every command, including running Ciaobot as a background service that starts on boot.</p>
-          <div class="note">Not comfortable in a terminal? Open a chat with Claude Code or opencode on your laptop, give it the link to <code>docs/LINUX.md</code> and your server's address, and let it walk you through (or do) the setup.</div>
+          <p>The server install is a few terminal commands: create a dedicated user, install Ciaobot, then sign in to Claude Code, Codex or OpenCode as that user. <a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/docs/LINUX.md">docs/LINUX.md</a> lists every command, including running Ciaobot as a background service that starts on boot.</p>
+          <div class="note">Not comfortable in a terminal? Open a chat with Claude Code, Codex or OpenCode on your laptop, give it the link to <code>docs/LINUX.md</code> and your server's address, and let it walk you through (or do) the setup.</div>
         </li>
         <li>
           <h3>Open it from anywhere</h3>
@@ -144,13 +136,14 @@
 
     <nav class="next-page" aria-label="Next pages">
       <a class="btn" href="models.html">← AI models</a>
-      <a class="btn btn-primary" href="guide.html">Get started →</a>
+      <a class="btn btn-primary" href="./">Download Ciaobot →</a>
     </nav>
   </main>
 
   <footer class="site-footer">
     <div class="inner">
-      <span>Ciaobot is open source.</span>
+      <span>Ciaobot is open source under the MIT License. No telemetry, and this site runs no analytics.</span>
+      <span>Last updated 21 November 2026</span>
       <span><a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/releases">Release notes</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/issues">Report an issue</a></span>
     </div>
   </footer>

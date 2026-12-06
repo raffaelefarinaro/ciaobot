@@ -6,19 +6,24 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
+import dataclasses
 import json
+import logging
 import sqlite3
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from starlette.requests import Request
 
 from ciao.config import CiaoConfig
+from ciao.models import AgentRequest, ChatContext
 from ciao.schedules import ScheduleStore
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
+from ciao.web.memory_pass import MemoryPassCoordinator
 from ciao.web.project_chats import ArchiveOutcome, ProjectChatManager
 
 
@@ -202,7 +207,7 @@ def test_delete_project_rejects_vault_backed(tmp_path: Path) -> None:
     """Deleting a vault-backed project must fail by default: otherwise
     auto-discovery re-creates the project on the next list_projects() call. The
     message must name both ways out, so the user is not left guessing."""
-    parent = tmp_path / "memory-vault" / "personal" / "projects" / "active"
+    parent = tmp_path / "personal" / "memory-vault" / "projects" / "active"
     folder = parent / "Stuck"
     folder.mkdir(parents=True)
     (folder / "Stuck.md").write_text(
@@ -233,7 +238,7 @@ def test_delete_project_with_delete_vault_removes_folder_and_cleans_links(tmp_pa
     """Deleting a vault-backed project for real removes its folder, cleans the
     inbound links to its notes, and does not come back on the next
     auto-discovery."""
-    vault = tmp_path / "memory-vault" / "personal"
+    vault = tmp_path / "personal" / "memory-vault"
     folder = vault / "projects" / "active" / "Stuck"
     folder.mkdir(parents=True)
     (folder / "Stuck.md").write_text(
@@ -295,7 +300,7 @@ def test_delete_project_with_delete_vault_restores_links_when_rmtree_fails(
     row were still there: a partial delete the user cannot see, and links
     pointing at notes that are still on disk.
     """
-    vault = tmp_path / "memory-vault" / "personal"
+    vault = tmp_path / "personal" / "memory-vault"
     folder = vault / "projects" / "active" / "Stuck"
     folder.mkdir(parents=True)
     (folder / "Stuck.md").write_text(
@@ -348,7 +353,7 @@ def _vault_delete_setup(tmp_path: Path) -> tuple[Path, Path, Path, str, str]:
     Returns ``(folder, ref, other, ref_text, other_text)``: the project
     folder, the two notes that link into it, and their original texts.
     """
-    vault = tmp_path / "memory-vault" / "personal"
+    vault = tmp_path / "personal" / "memory-vault"
     folder = vault / "projects" / "active" / "Stuck"
     folder.mkdir(parents=True)
     (folder / "Stuck.md").write_text(
@@ -516,7 +521,7 @@ def test_delete_project_with_delete_vault_refuses_symlink_escape(tmp_path: Path)
         "---\nname: Elsewhere\nstatus: active\n---\n# Elsewhere\n",
         encoding="utf-8",
     )
-    parent = tmp_path / "memory-vault" / "personal" / "projects" / "active"
+    parent = tmp_path / "personal" / "memory-vault" / "projects" / "active"
     parent.mkdir(parents=True)
     (parent / "Stuck").symlink_to(outside, target_is_directory=True)
 
@@ -698,7 +703,7 @@ async def test_archiving_a_run_chat_clears_its_needs_you_flag(tmp_path: Path) ->
 
     def _entry(run_chat: str) -> str:
         entry = store.create(
-            daily_time_utc="06:00", prompt="Brief.", model="", mode="auto", chat_id=0,
+            daily_time_utc="06:00", prompt="Brief.", model="", chat_id=0,
             web_project_id=project.project_id, workspace="work",
         )
         entry.last_run_chat_id = run_chat
@@ -737,7 +742,7 @@ async def test_archive_route_returns_the_postprocess_lifecycle(
 
     monkeypatch.setattr(pcm._transcripts, "archive_session", fake_archive_session)
 
-    def fake_postprocess(chat_id: str, *_args: object, **_kwargs: object) -> None:
+    async def fake_postprocess(chat_id: str, *_args: object, **_kwargs: object) -> None:
         target = pcm.get_chat(chat_id)
         assert target is not None
         target.postprocess = {
@@ -774,33 +779,171 @@ async def test_archive_route_returns_the_postprocess_lifecycle(
 async def test_delete_and_archive_reclaim_opencode_sessions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Delete and archive reclaim the OpenCode session for each lifecycle path.
+
+    The chat's live provider is disconnected before its session delete, on
+    both paths; the delete path schedules that behind the lifecycle write and
+    the archive path awaits it inline.
+    """
     pcm = _make_manager(tmp_path)
     project = pcm.create_project("provider-reclaim", workspace="work")
-    deleted: list[tuple[str, str]] = []
+    lifecycle: list[str] = []
+    reclaim_seen = asyncio.Event()
 
-    async def _fake_opencode_delete(_workspace, session_id: str) -> bool:
-        deleted.append(("opencode", session_id))
+    async def _fake_opencode_delete(_workspace, session_id: str, **_kwargs) -> bool:
+        lifecycle.append(f"delete:{session_id}")
+        reclaim_seen.set()
         return True
 
+    class _RecordingService:
+        async def disconnect(self) -> None:
+            lifecycle.append("disconnect-done")
+
     monkeypatch.setattr(
-        "ciao.web.project_chats.OpencodeProvider.delete_thread",
+        "ciao.providers.acp.agents.OpencodeAcpProvider.delete_session",
         _fake_opencode_delete,
     )
     opencode = pcm.create_chat(project.project_id, title="opencode-to-delete")
     opencode.provider = "opencode"
     opencode.session_id = "opencode-session"
     opencode.user_turn_count = 1
+    pcm._providers[opencode.chat_id] = _RecordingService()
     assert pcm.delete_chat(opencode.chat_id) is True
-    await asyncio.sleep(0)
-    assert deleted[-1] == ("opencode", "opencode-session")
+    # Deterministic completion: the scheduled cleanup ends at the delete.
+    await asyncio.wait_for(reclaim_seen.wait(), 5)
+    assert lifecycle == ["disconnect-done", "delete:opencode-session"]
+    assert pcm.get_chat(opencode.chat_id) is None
 
     opencode_archived = pcm.create_chat(
         project.project_id, title="opencode-to-archive"
     )
     opencode_archived.provider = "opencode"
     opencode_archived.session_id = "opencode-archive-session"
+    # A seeded turn so the archive actually writes the durable markdown file.
+    pcm._transcripts.record_turn(
+        AgentRequest(
+            prompt="hello", model="sonnet", mode="auto", provider="opencode"
+        ),
+        ctx=ChatContext.for_web(opencode_archived.chat_id),
+        response_text="archived body",
+        effective_model="sonnet",
+        session_id="opencode-archive-session",
+        usage={},
+        quota={},
+        input_kind="text",
+        provider="opencode",
+    )
+    pcm._providers[opencode_archived.chat_id] = _RecordingService()
     await pcm.archive_chat(opencode_archived.chat_id)
-    assert deleted[-1] == ("opencode", "opencode-archive-session")
+    assert lifecycle == [
+        "disconnect-done",
+        "delete:opencode-session",
+        "disconnect-done",
+        "delete:opencode-archive-session",
+    ]
+    assert opencode_archived.archived is True
+
+
+@pytest.mark.parametrize("failure_mode", ["false", "raise"])
+async def test_reclaim_failure_leaves_deletes_and_archives_durable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure_mode: str,
+) -> None:
+    """A refusing cleanup cannot resurrect a deleted chat or undo an archive.
+
+    The lifecycle write wins, the archived transcript stays durable, and the
+    only trace of the failure is the established log record.
+    """
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("reclaim-fail", workspace="work")
+    reclaim_seen = asyncio.Event()
+    archive_capture: dict[str, Any] = {}
+    real_archive_session = pcm._transcripts.archive_session
+
+    def capturing_archive_session(*args: Any, **kwargs: Any):
+        result = real_archive_session(*args, **kwargs)
+        if result is not None:
+            archive_capture["path"] = result
+            # Capture at archive completion: `_archive_chat_unlocked` awaits
+            # the reclaim only after this writer returns.
+            archive_capture["bytes"] = result.read_bytes()
+        return result
+
+    monkeypatch.setattr(
+        pcm._transcripts, "archive_session", capturing_archive_session
+    )
+
+    async def _failing_delete(_workspace, session_id: str, **_kwargs) -> bool | None:
+        reclaim_seen.set()
+        if failure_mode == "false":
+            return False
+        raise RuntimeError("cleanup refused")
+
+    monkeypatch.setattr(
+        "ciao.providers.acp.agents.OpencodeAcpProvider.delete_session",
+        _failing_delete,
+    )
+    with caplog.at_level(logging.INFO, logger="ciao.web.project_chats"):
+        failed_delete = pcm.create_chat(project.project_id, title="opencode-fail-delete")
+        failed_delete.provider = "opencode"
+        failed_delete.session_id = "fail-delete-session"
+        assert pcm.delete_chat(failed_delete.chat_id) is True
+        # Deterministic completion of the fire-and-forget cleanup.
+        await asyncio.wait_for(reclaim_seen.wait(), 5)
+        assert pcm.get_chat(failed_delete.chat_id) is None
+        caplog.clear()
+
+        archived = pcm.create_chat(project.project_id, title="opencode-fail-archive")
+        archived.provider = "opencode"
+        archived.session_id = "fail-archive-session"
+        archived.user_turn_count = 1
+        pcm._transcripts.record_turn(
+            AgentRequest(
+                prompt="hello", model="sonnet", mode="auto", provider="opencode"
+            ),
+            ctx=ChatContext.for_web(archived.chat_id),
+            response_text="archived body",
+            effective_model="sonnet",
+            session_id="fail-archive-session",
+            usage={},
+            quota={},
+            input_kind="text",
+            provider="opencode",
+        )
+        outcome = await pcm.archive_chat(archived.chat_id)
+        assert outcome is not None
+        assert archived.archived is True
+        archive_file = archive_capture["path"]
+        assert archive_file == tmp_path / archived.archive_path
+        durable_bytes = archive_capture["bytes"]
+        assert "archived body" in durable_bytes.decode("utf-8")
+        # Cleanup happens inside archive_chat; completion is deterministic.
+        if failure_mode == "false":
+            assert [
+                record.getMessage()
+                for record in caplog.records
+                if record.levelno == logging.WARNING
+            ] == [
+                "Provider returned no cleanup confirmation for opencode session "
+                f"fail-archive-session (chat {archived.chat_id})"
+            ]
+        else:
+            failures = [
+                record
+                for record in caplog.records
+                if record.getMessage()
+                == f"Failed to reclaim opencode session fail-archive-session "
+                f"for chat {archived.chat_id}"
+            ]
+            assert len(failures) == 1
+            assert failures[0].exc_info is not None
+        # Nothing rolled back: the chat is still archived and its markdown
+        # transcript on disk is byte-identical to the bytes captured at archive
+        # completion, i.e. before the awaited reclaim ran and failed.
+        assert pcm.get_chat(archived.chat_id).archived is True
+        assert archive_file.read_bytes() == durable_bytes
 
 
 @pytest.mark.asyncio
@@ -837,7 +980,7 @@ async def test_archive_postprocess_indexes_under_the_shared_write_lock(
 
     archive_path = tmp_path / "archive.md"
     archive_path.write_text("# chat\n\nfindme archive body\n", encoding="utf-8")
-    pcm.run_archive_postprocess(
+    await pcm.run_archive_postprocess(
         chat.chat_id,
         ArchiveOutcome(
             path=archive_path,
@@ -914,7 +1057,7 @@ async def test_archive_index_waits_for_the_detached_task_under_load(
 
         archive_path = tmp_path / "archive.md"
         archive_path.write_text("# chat\n\nfindme archive body\n", encoding="utf-8")
-        pcm.run_archive_postprocess(
+        await pcm.run_archive_postprocess(
             chat.chat_id,
             ArchiveOutcome(
                 path=archive_path,
@@ -963,8 +1106,8 @@ async def test_archive_index_waits_for_the_detached_task_under_load(
         async_reads.reset_vault_read_executor()
 
 
-def test_synchronous_archive_indexing_is_best_effort(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_archive_indexing_failure_is_logged_not_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """PR #467 review: a failed FTS update must not fail the archive.
 
@@ -982,18 +1125,128 @@ def test_synchronous_archive_indexing_is_best_effort(
         raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(fts_search, "index_file", _explode)
+    # No event loop: the archive's queued memory pass must not start its turn.
+    monkeypatch.setattr(MemoryPassCoordinator, "pump", lambda self, workspace: None)
 
     archive_path = tmp_path / "archive.md"
     archive_path.write_text("# chat\n\nbody\n", encoding="utf-8")
 
-    # No running loop here: this forces the synchronous inline branch, which
-    # must not raise even though the optional index write fails.
-    pcm.run_archive_postprocess(
-        chat.chat_id,
-        ArchiveOutcome(
-            path=archive_path,
-            turn_count=1,
-        ),
-        chat,
-        project,
+    # The optional index write fails in its detached task: the archive must
+    # not raise, and the failure is logged.
+    with caplog.at_level(logging.ERROR):
+        await pcm.run_archive_postprocess(
+            chat.chat_id,
+            ArchiveOutcome(
+                path=archive_path,
+                turn_count=1,
+            ),
+            chat,
+            project,
+        )
+        await asyncio.gather(*list(pcm._detached_tasks))
+
+    assert any("failed to index archived file" in r.getMessage() for r in caplog.records)
+
+
+def _opencode_on_fake_agent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **scenario: Any) -> Path:
+    """Run OpenCode's real cleanup against the scripted ACP agent; returns its calls log."""
+    from ciao.providers.acp.agents import OpencodeAcpProvider
+    from tests.acp_helpers import write_scenario
+
+    spec, calls = write_scenario(tmp_path, **scenario)
+    fake = dataclasses.replace(
+        OpencodeAcpProvider.spec, binary=spec.binary, args=spec.args, version_gate=None
     )
+    monkeypatch.setattr(OpencodeAcpProvider, "spec", fake)
+    return calls
+
+
+def _opencode_archive_chat(pcm: ProjectChatManager, project_id: str, title: str, sids: list[str]):
+    """An opencode chat with a durable turn, and a journal on disk for each of its session ids."""
+    from ciao.providers.acp.session import journal_file
+
+    chat = pcm.create_chat(project_id, title=title)
+    chat.provider = "opencode"
+    chat.previous_session_ids = sids[:-1]
+    chat.session_id = sids[-1]
+    chat.user_turn_count = 1
+    pcm._transcripts.record_turn(
+        AgentRequest(prompt="hello", model="sonnet", mode="auto", provider="opencode"),
+        ctx=ChatContext.for_web(chat.chat_id),
+        response_text="archived body",
+        effective_model="sonnet",
+        session_id=sids[-1],
+        usage={},
+        quota={},
+        input_kind="text",
+        provider="opencode",
+    )
+    journals = []
+    for sid in sids:
+        journal = journal_file(pcm._config.state_path.parent, "opencode", sid)
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.write_text("{}\n", encoding="utf-8")
+        journals.append(journal)
+    return chat, journals
+
+
+async def test_archive_completes_when_opencode_never_answers_session_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hung session/delete cannot keep a chat from being archived."""
+    from ciao.providers.acp import agents as acp_agents
+
+    monkeypatch.setattr(acp_agents, "_DELETE_TIMEOUT_S", 3.0)
+    _opencode_on_fake_agent(
+        monkeypatch, tmp_path, initialize={"sessionCapabilities": {"delete": {}}}, delete_hang=True
+    )
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("hung-delete", workspace="work")
+    chat, journals = _opencode_archive_chat(pcm, project.project_id, "hung", ["hung-session"])
+
+    await asyncio.wait_for(pcm.archive_chat(chat.chat_id), 20)
+
+    assert chat.archived is True
+    assert not journals[0].exists()
+
+
+async def test_archive_completes_when_opencode_never_initializes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ciao.providers.acp import agents as acp_agents
+
+    monkeypatch.setattr(acp_agents, "_DELETE_TIMEOUT_S", 3.0)
+    _opencode_on_fake_agent(monkeypatch, tmp_path, initialize_delay_ms=60_000)
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("hung-init", workspace="work")
+    chat, _journals = _opencode_archive_chat(pcm, project.project_id, "hung", ["hung-init-session"])
+
+    await asyncio.wait_for(pcm.archive_chat(chat.chat_id), 20)
+
+    assert chat.archived is True
+
+
+async def test_archive_stops_reclaiming_after_a_timeout_for_the_same_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After one id times out, the chat's remaining ids are skipped: the archive's total wait is bounded."""
+    from ciao.providers.acp import agents as acp_agents
+    from tests.acp_helpers import read_calls
+
+    monkeypatch.setattr(acp_agents, "_DELETE_TIMEOUT_S", 3.0)
+    calls = _opencode_on_fake_agent(
+        monkeypatch, tmp_path, initialize={"sessionCapabilities": {"delete": {}}}, delete_hang=True
+    )
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("hung-series", workspace="work")
+    chat, journals = _opencode_archive_chat(
+        pcm, project.project_id, "series", ["series-a", "series-b", "series-c"]
+    )
+
+    await asyncio.wait_for(pcm.archive_chat(chat.chat_id), 20)
+
+    assert chat.archived is True
+    # One agent spawn for the first id; the two after it were never attempted.
+    assert [c["method"] for c in read_calls(calls)].count("initialize") == 1
+    assert not journals[0].exists()
+    assert journals[1].exists() and journals[2].exists()

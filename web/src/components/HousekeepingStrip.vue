@@ -3,15 +3,14 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
 import { routeLocationKey, routerKey } from 'vue-router'
 import { useHousekeepingStore } from '../stores/housekeeping'
 import { useProjectStore } from '../stores/projects'
-import { askConfirm } from '../lib/confirm'
-import type { OperatorAction, UpdateTaskRow } from '../lib/types'
-import { renderMarkdown } from '../lib/safeMarkdown'
-import HomeNoticeWindow from './HomeNoticeWindow.vue'
+import type { OperatorAction } from '../lib/types'
+import NeedsYouRow, { type NeedsYouMenuItem } from './NeedsYouRow.vue'
 import HostTerminalButton from './HostTerminalButton.vue'
 import { useCommandCopy } from '../composables/useCommandCopy'
-import { useHomeNoticeWindows } from '../composables/useHomeNoticeWindows'
-import { hasLiveAttempt, visibleUpdateTasks as filterVisibleUpdateTasks } from '../lib/updateTasks'
-import { actionNoticeKey, parseHomeNoticeKey, updateNoticeKey } from '../lib/notificationInbox'
+import { useHostTerminal } from '../composables/useHostTerminal'
+import { focusAfterNoticeClose, useHomeNoticeWindows } from '../composables/useHomeNoticeWindows'
+import { actionNoticeKey, parseHomeNoticeKey } from '../lib/notificationInbox'
+import { WORKSPACE_HEALTH_ROUTE } from '../lib/settingsNav'
 
 const housekeeping = useHousekeepingStore()
 const projectStore = useProjectStore()
@@ -20,19 +19,11 @@ const noticeWindows = useHomeNoticeWindows()
 const chatBusy = ref(false)
 const commandCopy = useCommandCopy()
 
-/** Actions grouped by the workspace they concern, shared ones first.
- *
- * An action's workspace decides where acting on it writes, so a flat strip made
- * the reader check each tile's prose to work out which one it was about.
- * Anything with no workspace is install-wide, and goes at the top because it
- * applies regardless of which workspace you are looking at.
- */
 /** Actions relevant to the workspace on screen.
  *
  * A shared action (no workspace) always applies. A workspace-scoped action
  * names where acting on it writes, and another workspace's pile is not this
- * tab's business: the review queue behind /proposals scopes its rows the same
- * way, so a summed strip made the tile claim more than the opened page showed.
+ * tab's business, so a summed strip would claim more than the opened page shows.
  * With no active workspace yet, show everything rather than an empty strip.
  */
 const scopedActions = computed(() => {
@@ -76,17 +67,13 @@ onMounted(() => {
   housekeeping.init()
 })
 
-// The strip has no permanent furniture: with zero actions it renders nothing at
-// all (the template guards on a non-empty list before creating any element).
-function hasActions(): boolean {
-  return visibleActions.value.length > 0
-}
-
 async function runAction(action: OperatorAction): Promise<void> {
   const { ok } = await housekeeping.run(action.id)
   // The star nudge's run records the star; the tile then disappears, so the
   // only feedback is this toast. Only the strip's explicit run button lands
-  // here — a link click never records anything (see onLinkClick).
+  // here — opening the link never records anything: the visitor may not be
+  // signed in, and inspecting or closing the tab is not a star. The nudge clears
+  // through the explicit dismiss ("Later") instead.
   if (ok && action.id === 'github-star') {
     projectStore.pushToast({
       chat_id: '',
@@ -94,18 +81,6 @@ async function runAction(action: OperatorAction): Promise<void> {
       body: 'It genuinely helps other developers discover Ciaobot.',
     })
   }
-}
-
-// A tile's external link opens in a new tab. The GitHub-star nudge's link
-// deliberately does NOT run the action: opening the repository page confirms
-// nothing — the visitor may not be signed in, and inspecting or closing the
-// tab is not a star. Recording `starred` here would thank users for an
-// action they never took and silence the nudge permanently. The tile clears
-// through the operator's explicit dismiss ("Later") instead, and other
-// links — e.g. release notes on the update tile — never ran the action in
-// the first place (clicking "Release notes" must not start an update).
-async function onLinkClick(action: OperatorAction): Promise<void> {
-  void action
 }
 
 async function dismissAction(action: OperatorAction): Promise<void> {
@@ -120,30 +95,6 @@ async function openView(action: OperatorAction): Promise<void> {
   await router.push(action.view_route)
 }
 
-function renderedDetail(detail: string): string {
-  // Missed-schedule detail is markdown (bullets with [name](/schedules/id)).
-  // Other tiles are plain sentences — markdown rendering keeps them as <p>.
-  //
-  // Details are prose, not authored HTML: a sentence naming a placeholder path
-  // ("copy it into skills/<name>/") would otherwise be parsed as an inline tag
-  // and dropped by the sanitizer, deleting the one word the sentence is about.
-  // Escaping the angle brackets first keeps the text and leaves markdown link
-  // and list syntax untouched.
-  return renderMarkdown(detail.replace(/</g, '&lt;').replace(/>/g, '&gt;'))
-}
-
-async function onDetailClick(event: MouseEvent): Promise<void> {
-  const anchor = (event.target as HTMLElement)?.closest('a')
-  if (!anchor) return
-  const href = anchor.getAttribute('href') || ''
-  // Internal schedule links should route without a full reload.
-  if (href.startsWith('/schedules')) {
-    event.preventDefault()
-    const { router } = await import('../router')
-    await router.push(href)
-  }
-}
-
 // The backend names the tile's lead button. "view" (the update tile) makes the
 // view button the filled primary and demotes the link to a chip; anything else
 // keeps the default order, where run/link/view buttons lead.
@@ -153,10 +104,6 @@ function viewLeads(action: OperatorAction): boolean {
 
 function chatButtonLabel(action: OperatorAction): string {
   return action.chat_label || 'Discuss in chat'
-}
-
-async function onChatButtonClick(action: OperatorAction): Promise<void> {
-  await openChat(action)
 }
 
 async function openChat(action: OperatorAction): Promise<void> {
@@ -184,146 +131,183 @@ async function openChat(action: OperatorAction): Promise<void> {
   }
 }
 
-// ── "After this update" ────────────────────────────────────────────────────
+// ── One list ────────────────────────────────────────────────────────────────
 //
-// The work Ciaobot's own update leaves behind, as cards rather than as prose.
-// They live in their own section instead of joining `groups` because their
-// policy is different in a way the operator can feel: an operator action is a
-// view of the machine and disappears when re-detection says the condition is
-// gone, while an update task is a *decision* that persists until somebody
-// reverses it, can be reopened from Settings, and must never be drawn as done
-// before a completion check has actually said so.
+// Workspace-health errors and operator actions share one list above the
+// composer. A row is a title, one line and one lead control; anything
+// else the source can do sits in the row's ⋯ menu. An operator action is a view
+// of the machine and goes away when the condition does.
 
-// Which update tasks Home shows, and what counts as a live attempt, live in
-// lib/updateTasks.ts so the inbox applies the identical rule.
-const visibleUpdateTasks = computed(() => filterVisibleUpdateTasks(housekeeping.updateTasks))
-const openUpdateTasks = computed(() => visibleUpdateTasks.value.filter(task => !noticeWindows.isClosed(updateKey(task))))
+const hostTerminal = useHostTerminal()
+onMounted(() => { void hostTerminal.ensureCapabilities() })
 
-function updateKey(task: UpdateTaskRow): string {
-  return updateNoticeKey(projectStore.activeWorkspace, task.id, task.revision)
+/** Blocking preconditions first, then the rest in the workspace order above. */
+const orderedActions = computed(() => {
+  const flat = groups.value.flatMap(group => group.actions)
+  return [...flat.filter(a => a.blocking), ...flat.filter(a => !a.blocking)]
+})
+
+/** The first line of a detail as plain text. Details are prose or short
+ *  markdown (the missed-reminder list); a row has room for one line, and the
+ *  rest is a click away in the chat the row can open. */
+function oneLine(detail: string): string {
+  const first = detail.split('\n').map(line => line.trim()).find(line => line) ?? ''
+  return first
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^[-+*]\s+/, '')
+    .replace(/\*\*|`/g, '')
+    .trim()
+}
+
+type ActionLead = 'view' | 'terminal' | 'copy' | 'run' | 'link' | 'chat' | 'dismiss' | ''
+
+function terminalReady(action: OperatorAction): boolean {
+  return !!action.terminal_action && hostTerminal.canRun(action.terminal_action)
+}
+
+/** Which of an action's controls leads its row.
+ *
+ * The backend can name the lead ("view", the update row). Otherwise the order is
+ * the one the tiles always had: a terminal that can run the command, the run
+ * button, the link, the surface that already exists, the chat. A provider update
+ * whose terminal is not on this machine leads with copying the command instead,
+ * because "Update in Terminal" would be a button that is not there. */
+function leadOf(action: OperatorAction): ActionLead {
+  if (viewLeads(action)) return 'view'
+  if (terminalReady(action)) return 'terminal'
+  if (action.terminal_action && action.command) return 'copy'
+  if (action.run_label) return 'run'
+  if (action.link_url) return 'link'
+  if (action.view_route) return 'view'
+  if (action.chat_prompt) return 'chat'
+  if (action.dismiss_label) return 'dismiss'
+  return ''
+}
+
+function copyLabel(action: OperatorAction): string {
+  return commandCopy.stateOf(action.id) === 'copied' ? 'Copied' : 'Copy command'
+}
+
+function actionTitle(action: OperatorAction): string {
+  return showHeadings.value && action.workspace ? `${action.title} · ${action.workspace}` : action.title
+}
+
+/** One line. When copying was refused the command itself takes the line, as
+ *  selectable text: the button that failed was the only other way to it. */
+function actionLine(action: OperatorAction): string {
+  if (action.command && commandCopy.stateOf(action.id) === 'failed') {
+    return `Copy failed. Run: ${action.command}`
+  }
+  return oneLine(action.detail)
+}
+
+function actionItems(action: OperatorAction): NeedsYouMenuItem[] {
+  const lead = leadOf(action)
+  const running = housekeeping.runningIds.has(action.id)
+  const items: NeedsYouMenuItem[] = []
+  if (action.view_route && lead !== 'view') {
+    items.push({ id: 'view', label: action.view_label || 'Open' })
+  }
+  if (action.run_label && lead !== 'run') {
+    items.push({ id: 'run', label: running ? 'Running…' : action.run_label, disabled: running })
+  }
+  if (action.link_url && lead !== 'link') {
+    items.push({ id: 'link', label: action.link_label || 'Open', href: action.link_url })
+  }
+  if (action.chat_prompt && lead !== 'chat') {
+    items.push({ id: 'chat', label: chatButtonLabel(action), disabled: chatBusy.value })
+  }
+  if (action.command && lead !== 'copy') items.push({ id: 'copy', label: copyLabel(action) })
+  if (action.dismiss_label && lead !== 'dismiss') items.push({ id: 'dismiss', label: action.dismiss_label })
+  items.push({ id: 'hide', label: 'Hide for now' })
+  return items
+}
+
+async function hideNotice(key: string): Promise<void> {
+  noticeWindows.close(key)
+  await focusAfterNoticeClose()
+}
+
+async function onActionSelect(action: OperatorAction, id: string): Promise<void> {
+  switch (id) {
+    case 'view': return openView(action)
+    case 'run': return runAction(action)
+    case 'chat': return openChat(action)
+    case 'copy': return commandCopy.copy(action.id, action.command || '')
+    case 'dismiss': return dismissAction(action)
+    case 'hide': return hideNotice(actionKey(action))
+    // 'link' is an anchor: the browser opens it.
+  }
+}
+
+// Workspace health: the install-wide report Settings → Overview shows. Only
+// errors raise a row; each names its own problem, and the one remedy the engine
+// has (`POST /api/workspace-health/fix`) is the lead of every one of them.
+const healthItems: NeedsYouMenuItem[] = [{ id: 'settings', label: 'Open in Settings' }]
+
+async function fixHealth(): Promise<void> {
+  const at = projectStore.activeWorkspace || ''
+  const ok = await housekeeping.fixHealth()
+  const left = housekeeping.healthErrors.length
+  if (!ok) {
+    await report(housekeeping.healthFixError, at)
+  } else if (left) {
+    await report(
+      `Applied the automatic fix. ${left} ${left === 1 ? 'problem still needs' : 'problems still need'} a look in Settings.`,
+      at,
+    )
+  } else {
+    await report('Fixed. Workspace health has no errors.', at)
+  }
+}
+
+async function onHealthSelect(id: string): Promise<void> {
+  if (id !== 'settings') return
+  const { router } = await import('../router')
+  await router.push(WORKSPACE_HEALTH_ROUTE)
 }
 
 watch(
-  () => [
-    ...scopedActions.value.map(actionKey),
-    ...visibleUpdateTasks.value.map(updateKey),
-  ],
+  () => scopedActions.value.map(actionKey),
   keys => noticeWindows.setAvailable('housekeeping', keys),
   { immediate: true },
 )
 onBeforeUnmount(() => noticeWindows.clearAvailable('housekeeping'))
 
-/** Whether the group draws anything at all.
+/** Whether the list draws anything at all.
  *
- * Real rows, plus one exception: a group that still has an announcement to
- * deliver. Hiding the last card removes the button that was pressed, so without
- * this the group would vanish in the same tick — taking with it the only place
- * the outcome could be said and the only place focus could land. An operator who
- * pressed "Hide it" and saw the page rearrange itself in silence has been told
- * nothing about whether it worked.
+ * Real rows, plus one exception: a list that still has an announcement to
+ * deliver. Resolving the last row removes the button that was pressed, so
+ * without this the list would vanish in the same tick — taking with it the only
+ * place the outcome could be said and the only place focus could land. An
+ * operator who pressed "Hide it" and saw the page rearrange itself in silence
+ * has been told nothing about whether it worked.
  *
  * The exception is a *loan*, not a state: `clearGroupStatus` ends it on a timer
- * and on a workspace switch (see `GROUP_STATUS_TTL_MS`), because a heading, a
- * lede and a stale "Hidden …" left standing on Home would outlive the thing they
- * describe — and, across a workspace switch, be attributed to a workspace the
- * operator never pressed anything in.
+ * and on a workspace switch (see `GROUP_STATUS_TTL_MS`), because a heading and a
+ * stale "Hidden …" left standing on Home would outlive the thing they describe
+ * — and, across a workspace switch, be attributed to a workspace the operator
+ * never pressed anything in.
  *
- * Zero tasks and a *failed* list are otherwise drawn identically — as nothing —
- * because that is the strip's own best-effort contract (`refresh` swallows a
- * failure and leaves the strip empty rather than showing an error, and a Home
- * that raised a red line for a background poll would nag about a condition the
- * operator cannot act on from this page). Silence is not a false "done": the
- * group has no all-clear state at all, so its absence never reads as a verdict.
+ * Zero rows and a *failed* source are drawn identically — as nothing — because
+ * that is the strip's own best-effort contract (a Home that raised a red line
+ * for a background poll would nag about a condition the operator cannot act on
+ * from this page). Silence is not a false "done": the list has no all-clear
+ * state at all, so its absence never reads as a verdict.
  *
- * The one place a failed check *is* reported is Settings → Overview → Update task history,
- * which fetches for itself and owns the error, its retry, and the empty state. */
-const showUpdateGroup = computed(
-  () => openUpdateTasks.value.length > 0 || groupStatus.value !== '',
+ * Nothing is drawn until the first load of both sources has settled
+ * (`initialLoadPending`), so the list arrives once instead of growing source by
+ * source under the composer. */
+const rowCount = computed(
+  () => housekeeping.healthErrors.length + orderedActions.value.length,
 )
-
-/** One task's key. A revision is a different record and a different card, so
- *  the two are never collapsed into one row. */
-function taskKey(task: UpdateTaskRow): string {
-  return `${task.id}@${task.revision}`
-}
-
-function taskBusy(task: UpdateTaskRow): boolean {
-  return housekeeping.pendingUpdateTaskIds.has(taskKey(task))
-}
-
-function taskError(task: UpdateTaskRow): string {
-  return housekeeping.taskErrors[taskKey(task)] || ''
-}
-
-/** The one line that says where this task stands, in words rather than a colour.
- *
- * `unknown` is worded as a question nobody could answer, never as an absence of
- * work: a detector that has not run, or could not, has not established that
- * there is nothing to do. It is checked first, so a row whose detector is still
- * silent says so even while an attempt is under way — the silence is the more
- * recent fact, and the one an operator is waiting on.
- *
- * There is no "does not apply" line, because a row that does not apply and has
- * no attempt is not drawn at all (see `visibleUpdateTasks`): a permanent card
- * reading "nothing to do" on the Home of an install that never needed the task
- * is the opposite of what a zero-task Home should look like. */
-function taskStateLine(task: UpdateTaskRow): string {
-  if (task.applicability === 'unknown') {
-    return 'Checking whether this applies here…'
-  }
-  if (task.status === 'waiting_review') {
-    // An archived chat cannot be "open and waiting": say what is true instead,
-    // because the operator is being asked to decide about a chat that is gone.
-    return task.chat_live
-      ? 'Its chat is open and waiting for you to decide what to do with it.'
-      : 'The chat this opened has been archived or deleted. Starting opens a new one.'
-  }
-  if (task.status === 'failed') {
-    return task.chat_live
-      ? 'The last attempt did not get going. Starting again reuses the same chat.'
-      : 'The last attempt did not get going, and its chat is gone. Starting opens a new one.'
-  }
-  if (task.status === 'in_progress') {
-    // Not "on the left": the chat is a route, and on a phone the list is above
-    // the conversation. Where it opens is the layout's business. And when the
-    // chat no longer exists, "its chat is open" would be a flat untruth — the
-    // start will mint a fresh one, which is what this line says.
-    return task.chat_live
-      ? 'Started. Its chat is open.'
-      : 'Started, but its chat has been archived or deleted. Starting opens a new one.'
-  }
-  return 'New since this update.'
-}
-
-/** What the lead button says for a task already under way.
- *
- * "Resume chat" is right only while there is a chat to resume. Against an
- * archived or deleted one a start mints a fresh chat and dispatches the prompt
- * into that, so calling it "Resume" would promise continuity the server does not
- * deliver. Same action, honest label. */
-function startLabel(task: UpdateTaskRow): string {
-  return task.chat_live ? 'Resume chat' : 'Start a new chat'
-}
-
-/** Whether this row's lead button starts — or resumes — its chat.
- *
- * The gate is the row's *state*, not the detector's answer, and the difference
- * is not cosmetic. An offer is the only row that needs `applicable` first:
- * nobody may be handed instructions for a condition this install has not
- * established exists. A live attempt is a different question — the chat is
- * already open and the work is already under way, and `not_applicable` is the
- * *normal* state once the chat has done the job but the completion check has not
- * said so yet. Gating Resume on it would strand a live chat behind a small "Open
- * its chat" link, which is precisely the wrong thing to do to somebody whose
- * work is running. */
-function canStart(task: UpdateTaskRow): boolean {
-  if (hasLiveAttempt(task.status)) return true
-  return task.applicability === 'applicable'
-}
+const showNeedsYou = computed(
+  () => !housekeeping.initialLoadPending && (rowCount.value > 0 || groupStatus.value !== ''),
+)
 
 const groupEl = ref<HTMLElement | null>(null)
 /** The outcome of the last press. Declared here rather than beside the click
- *  handlers because `showUpdateGroup` reads it: a group that still owes the
+ *  handlers because `showNeedsYou` reads it: a list that still owes the
  *  operator an announcement has to stay on screen to deliver it. */
 const groupStatus = ref('')
 
@@ -384,102 +368,7 @@ async function report(text: string, at: string, after?: () => Promise<void>): Pr
   await keepFocus()
 }
 
-async function openTaskChat(chatId: string): Promise<void> {
-  if (!chatId) return
-  const { router } = await import('../router')
-  await router.push(`/chat/${chatId}`)
-}
-
-/** Start (or resume) a task's chat.
- *
- * The button is the same on an offered task and on one already under way, and
- * that is the server's doing rather than a shortcut here: `start` is idempotent
- * per `(task, revision)`, so a double press, a second tab or a retry after a
- * dropped response all land in one chat with the prompt dispatched once. The
- * label says which of the two is meant so nobody is surprised. */
-async function startTask(task: UpdateTaskRow): Promise<void> {
-  // Captured before the first await: the outcome is about the workspace the
-  // button was pressed in, wherever the reader has wandered to since.
-  const at = projectStore.activeWorkspace || ''
-  const outcome = await housekeeping.startUpdateTask(task)
-  if (!outcome.ok) {
-    if (outcome.chatId) {
-      // The chat exists and the prompt never reached it. Opening it rather than
-      // throwing it away is the whole point of the server sending the id back.
-      await report('The chat was opened but the task could not be sent into it.', at, () =>
-        openTaskChat(outcome.chatId),
-      )
-      return
-    }
-    await report(outcome.error, at)
-    return
-  }
-  const title = task.title
-  await report(
-    outcome.resumed
-      ? `Reopened the existing chat for “${title}”.`
-      : `Started “${title}” in a new chat.`,
-    at,
-    () => openTaskChat(outcome.chatId),
-  )
-}
-
-/** Decline this task at this revision, after saying exactly what that means.
- *
- * The confirmation is not ceremony. Two things are true at once and an operator
- * pressing a small button is unlikely to have thought about either: the card
- * disappears for this workspace only, and — when a chat is open — nothing about
- * that chat changes. It is not cancelled and it is not marked done; dismissing
- * records "not this one" and leaves the work exactly where it was. */
-async function dismissTask(task: UpdateTaskRow): Promise<void> {
-  // Same reasoning as `startTask`: the confirmation can be open for as long as it
-  // takes to read, and the press after it belongs to the workspace it was
-  // confirmed in.
-  const at = projectStore.activeWorkspace || ''
-  // "Its chat stays open" is only true while the chat is live. Against an
-  // archived or deleted one the promise would be about a chat that is gone, so
-  // the copy falls back to the plain dismissal wording.
-  const hasChat =
-    task.chat_live
-    && (task.status === 'in_progress' || task.status === 'waiting_review' || !!task.chat_id)
-  const message = hasChat
-    ? 'Hide this task in this workspace? Its chat stays open and is not marked ' +
-      'done — you can carry on in it, and reopen the task from Settings → ' +
-      'Overview → Update task history.'
-    : 'Hide this task in this workspace? It stays hidden for this revision only, ' +
-      'and you can reopen it from Settings → Overview → Update task history.'
-  if (!await askConfirm(message, {
-    title: 'Hide this update task?',
-    confirmLabel: 'Hide it',
-    cancelLabel: 'Keep it',
-  })) return
-
-  const outcome = await housekeeping.dismissUpdateTask(task)
-  if (!outcome.ok) {
-    await report(outcome.error, at)
-    return
-  }
-  await report(
-    hasChat
-      ? `Hidden “${task.title}”. Its chat is untouched and still open.`
-      : `Hidden “${task.title}” in this workspace. Reopen it from Settings.`,
-    at,
-  )
-}
-
-async function reviewTask(): Promise<void> {
-  const { router } = await import('../router')
-  await router.push('/memory/review?show=suggested')
-}
-
-async function recheckTasks(): Promise<void> {
-  await housekeeping.recheckUpdateTask()
-  await keepFocus()
-}
-
-// Applicability and state are per workspace, so a workspace switch re-asks the
-// question rather than leaving the previous workspace's answers on screen — and
-// takes the last press's announcement with them, since that press was made in
+// A workspace switch drops the last press's announcement: that press was made in
 // the workspace being left, not in the one now on screen.
 watch(
   () => projectStore.activeWorkspace,
@@ -487,7 +376,6 @@ watch(
     if (next && next !== previous) {
       clearGroupStatus()
       clearNoticeUnavailable()
-      void housekeeping.refreshUpdateTasks(next)
     }
   },
 )
@@ -547,44 +435,19 @@ const revealDecision = computed<'none' | 'wait' | 'found' | 'missing'>(() => {
   if (!key) return 'none'
   const parsed = parseHomeNoticeKey(key)
   if (!parsed) return 'missing'
-  if (parsed.kind === 'action') {
-    if (housekeeping.actionsHealth.status === 'checking') return 'wait'
-    return scopedActions.value.some(a => actionKey(a) === key) ? 'found' : 'missing'
-  }
-  const active = projectStore.activeWorkspace
-  if (!active) return 'wait'
-  // A previous workspace's key can never target this workspace's row.
-  if (parsed.workspace !== active) return 'missing'
-  if (housekeeping.updateTasksWorkspace !== active || housekeeping.updateTasksHealth.status === 'checking') {
-    return 'wait'
-  }
-  return visibleUpdateTasks.value.some(t => updateKey(t) === key) ? 'found' : 'missing'
+  if (housekeeping.actionsHealth.status === 'checking') return 'wait'
+  return scopedActions.value.some(a => actionKey(a) === key) ? 'found' : 'missing'
 })
-
-let updateRefreshRequestedFor = ''
 
 watch(
   revealDecision,
   async (decision) => {
     const key = noticeWindows.pendingReveal.value
-    if (decision === 'wait') {
-      const active = projectStore.activeWorkspace
-      if (
-        active
-        && parseHomeNoticeKey(key)?.kind === 'update'
-        && housekeeping.updateTasksWorkspace !== active
-        && updateRefreshRequestedFor !== key
-      ) {
-        updateRefreshRequestedFor = key
-        void housekeeping.refreshUpdateTasks(active)
-      }
-      return
-    }
+    if (decision === 'wait') return
     if (decision === 'missing') {
       showNoticeUnavailable()
       noticeWindows.clearReveal()
       void housekeeping.refresh()
-      void housekeeping.refreshUpdateTasks()
       return
     }
     if (decision !== 'found') return
@@ -609,204 +472,118 @@ watch(
 </script>
 
 <template>
-  <!--
-    Two sections, not one list. The operator actions above are preconditions and
-    fixes, and a blocking one has to be seen first; the update tasks below are
-    optional work the update left behind, with a different policy (a decision
-    that persists, reopenable from Settings). Merging them would let an optional
-    card sort above an unmissable one and would make "hide this" mean two
-    different things in one list.
-  -->
   <p v-if="noticeUnavailable" class="home-notice-unavailable" role="status">This notice is no longer available</p>
 
-  <section v-if="hasActions()" class="housekeeping" aria-label="Housekeeping actions">
-    <template v-for="group in groups" :key="group.workspace || '_shared'">
-      <p v-if="showHeadings" class="housekeeping-group">
-        {{ group.workspace || 'shared' }}
-      </p>
-       <HomeNoticeWindow
-         v-for="action in group.actions"
-         :key="action.id"
-         class="housekeeping-tile"
-         :class="{ 'housekeeping-tile--blocking': action.blocking }"
-         :title="action.title"
-         :notice-key="actionKey(action)"
-         :data-notice-key="actionKey(action)"
-         tabindex="-1"
-         :blocking="action.blocking"
-       >
-       <div class="housekeeping-body">
-         <!-- eslint-disable-next-line vue/no-v-html — rendered via DOMPurify -->
-         <div class="housekeeping-detail" v-html="renderedDetail(action.detail)" @click="onDetailClick"></div>
-         <p v-if="action.command" class="housekeeping-command">
-           <code>{{ action.command }}</code>
-           <button type="button" class="btn-small btn-chip" @click="commandCopy.copy(action.id, action.command)">{{ commandCopy.stateOf(action.id) === 'copied' ? 'Copied' : 'Copy' }}</button>
-           <span v-if="commandCopy.stateOf(action.id) === 'failed'" class="housekeeping-command-note" role="status">Copy failed; select the command above.</span>
-         </p>
-      </div>
-      <div class="housekeeping-actions">
-        <!-- A view-led tile (the update tile) puts its view button first and
-             filled, in DOM order so focus and screen readers meet it first. -->
-        <button
-          v-if="viewLeads(action)"
-          type="button"
-          class="btn-small btn-primary"
-          @click="openView(action)"
-        >
-          {{ action.view_label || 'Open' }}
-        </button>
-        <HostTerminalButton
-          v-if="action.terminal_action"
-          :action="action.terminal_action"
-          variant="small"
-          label="Update in Terminal"
-          :aria-label="`${action.title} in Terminal`"
-          @not-applicable="housekeeping.refresh()"
-        />
-        <button
-          v-if="action.run_label"
-          type="button"
-          class="btn-small"
-          :class="action.terminal_action ? 'btn-chip' : 'btn-primary'"
-          :disabled="housekeeping.runningIds.has(action.id)"
-          @click="runAction(action)"
-        >
-          {{ housekeeping.runningIds.has(action.id) ? 'Running…' : action.run_label }}
-        </button>
-        <a
-          v-if="action.link_url"
-          class="btn-small housekeeping-link"
-          :class="viewLeads(action) ? 'btn-chip' : 'btn-primary'"
-          :href="action.link_url"
-          target="_blank"
-          rel="noopener noreferrer"
-          @click="onLinkClick(action)"
-        >{{ action.link_label || 'Open' }}</a>
-        <button
-          v-if="action.view_route && !viewLeads(action)"
-          type="button"
-          class="btn-small btn-primary"
-          @click="openView(action)"
-        >
-          {{ action.view_label || 'Open' }}
-        </button>
-        <button
-          v-if="action.chat_prompt"
-          type="button"
-          class="btn-small btn-chip"
-          :disabled="chatBusy"
-          @click="onChatButtonClick(action)"
-        >
-          {{ chatButtonLabel(action) }}
-        </button>
-        <button
-          v-if="action.dismiss_label"
-          type="button"
-          class="btn-small btn-chip"
-          @click="dismissAction(action)"
-        >{{ action.dismiss_label }}</button>
-        </div>
-       </HomeNoticeWindow>
-    </template>
-  </section>
-
+  <!--
+    One list, above the composer. Health errors lead (the install cannot do its
+    work), then blocking preconditions, then everything else an operator action
+    offers. Each row is a title, one
+    line and one lead control; the rest is in the row's menu. With nothing to
+    show the section is not rendered at all: there is no "all clear" row, so the
+    page below does not move when a row appears or goes.
+  -->
   <section
-    v-if="showUpdateGroup"
+    v-if="showNeedsYou"
     ref="groupEl"
-    class="update-tasks"
+    class="needs-you"
     tabindex="-1"
-    aria-labelledby="update-tasks-heading"
+    aria-labelledby="needs-you-heading"
   >
-     <h2 id="update-tasks-heading" class="update-tasks-heading">After this update</h2>
+    <h2 id="needs-you-heading" class="needs-you-heading">Needs you</h2>
 
     <!-- The outcome of the last press, in a live region. The button that was
          pressed is often the thing that disappeared, so this is where the
-         result is announced once focus has landed back on the group. -->
-    <p class="update-tasks-status" role="status">{{ groupStatus }}</p>
+         result is announced once focus has landed back on the list. -->
+    <p class="needs-you-status" role="status">{{ groupStatus }}</p>
 
-     <HomeNoticeWindow
-       v-for="task in openUpdateTasks"
-       :key="taskKey(task)"
-       class="housekeeping-tile update-task"
-       :title="task.title"
-       :notice-key="updateKey(task)"
-       :data-notice-key="updateKey(task)"
-       tabindex="-1"
-     >
-       <div class="housekeeping-body">
-         <div class="housekeeping-detail">{{ task.why }}</div>
-        <p class="update-task-meta">
-          <span>{{ taskStateLine(task) }}</span>
-          <span v-if="task.since_version">Since Ciaobot {{ task.since_version }}</span>
-        </p>
-        <!-- A refusal leaves the card exactly as it was and says why here. A
-             cleared card would read as "handled", which is the one thing a
-             failed start, a refused dismiss and a declined reopen have in
-             common and none of them are. -->
-        <p v-if="taskError(task)" class="update-task-error" role="alert">
-          {{ taskError(task) }}
-        </p>
-      </div>
-      <div class="housekeeping-actions">
-        <!-- waiting_review: the decisions are on the review queue, which has
-             per-row accept/dismiss and a destination picker. Sending the
-             operator to the chat to re-decide them in prose would be worse than
-             naming the surface that already exists. -->
-        <button
-          v-if="task.status === 'waiting_review'"
-          type="button"
-          class="btn-small btn-primary"
-          @click="reviewTask()"
-        >Review proposals</button>
+    <ul v-if="rowCount" class="needs-you-list">
+      <NeedsYouRow
+        v-for="check in housekeeping.healthErrors"
+        :key="`health:${check.id}`"
+        tone="error"
+        :title="check.title"
+        :line="housekeeping.healthFixError || check.detail"
+        :alert="!!housekeeping.healthFixError"
+        :items="healthItems"
+        @select="onHealthSelect"
+      >
+        <template #primary>
+          <button
+            type="button"
+            class="btn-small btn-primary"
+            :disabled="housekeeping.healthFixing"
+            @click="fixHealth"
+          >{{ housekeeping.healthFixing ? 'Fixing…' : 'Fix' }}</button>
+        </template>
+      </NeedsYouRow>
 
-        <!-- One start button for every state that can start. Idempotent on the
-             server per (task, revision), so the label is the only thing that
-             differs between "begin" and "carry on". Gate is the lifecycle, not
-             the detector (see canStart): a live attempt gets Resume even when
-             the detector has already decided the work is not needed, because
-             the chat is open and stranding it is the worse outcome. -->
-        <button
-          v-if="canStart(task)"
-          type="button"
-          class="btn-small"
-          :class="task.status === 'offered' ? 'btn-primary' : 'btn-chip'"
-          :disabled="taskBusy(task)"
-          @click="startTask(task)"
-        >
-          <template v-if="taskBusy(task)">Working…</template>
-          <template v-else-if="task.status === 'in_progress'">{{ startLabel(task) }}</template>
-          <template v-else-if="task.status === 'waiting_review'">{{ startLabel(task) }}</template>
-          <template v-else-if="task.status === 'failed'">Try again</template>
-          <template v-else>Start in chat</template>
-        </button>
+      <NeedsYouRow
+        v-for="action in orderedActions"
+        :key="action.id"
+        :tone="action.blocking ? 'blocking' : ''"
+        :title="actionTitle(action)"
+        :line="actionLine(action)"
+        :alert="!!action.command && commandCopy.stateOf(action.id) === 'failed'"
+        :notice-key="actionKey(action)"
+        :items="actionItems(action)"
+        @select="onActionSelect(action, $event)"
+      >
+        <template #primary>
+          <button
+            v-if="leadOf(action) === 'view'"
+            type="button"
+            class="btn-small"
+            :class="{ 'btn-primary': action.blocking }"
+            @click="openView(action)"
+          >{{ action.view_label || 'Open' }}</button>
+          <HostTerminalButton
+            v-else-if="leadOf(action) === 'terminal'"
+            :action="action.terminal_action"
+            variant="small"
+            label="Update in Terminal"
+            :aria-label="`${action.title} in Terminal`"
+            @not-applicable="housekeeping.refresh()"
+          />
+          <button
+            v-else-if="leadOf(action) === 'copy'"
+            type="button"
+            class="btn-small"
+            @click="onActionSelect(action, 'copy')"
+          >{{ copyLabel(action) }}</button>
+          <button
+            v-else-if="leadOf(action) === 'run'"
+            type="button"
+            class="btn-small"
+            :class="{ 'btn-primary': action.blocking }"
+            :disabled="housekeeping.runningIds.has(action.id)"
+            @click="runAction(action)"
+          >{{ housekeeping.runningIds.has(action.id) ? 'Running…' : action.run_label }}</button>
+          <a
+            v-else-if="leadOf(action) === 'link'"
+            class="btn-small needs-you-link"
+            :class="{ 'btn-primary': action.blocking }"
+            :href="action.link_url"
+            target="_blank"
+            rel="noopener noreferrer"
+          >{{ action.link_label || 'Open' }}</a>
+          <button
+            v-else-if="leadOf(action) === 'chat'"
+            type="button"
+            class="btn-small"
+            :class="{ 'btn-primary': action.blocking }"
+            :disabled="chatBusy"
+            @click="openChat(action)"
+          >{{ chatButtonLabel(action) }}</button>
+          <button
+            v-else-if="leadOf(action) === 'dismiss'"
+            type="button"
+            class="btn-small"
+            @click="dismissAction(action)"
+          >{{ action.dismiss_label }}</button>
+        </template>
+      </NeedsYouRow>
 
-        <!-- The one row that reaches here is an offer nobody can say applies:
-             `visibleUpdateTasks` drops an offer the detector has ruled out, and
-             `canStart` gives every live attempt its Resume. So a quiet re-check
-             is the only honest action left — and it is never drawn as "done". -->
-        <button
-          v-else
-          type="button"
-          class="btn-small btn-chip"
-          :disabled="taskBusy(task)"
-          @click="recheckTasks()"
-        >Check again</button>
-
-        <button
-          v-if="task.chat_live"
-          type="button"
-          class="btn-small btn-chip"
-          @click="openTaskChat(task.chat_id)"
-        >Open its chat</button>
-
-        <button
-          type="button"
-          class="btn-small btn-chip"
-          :disabled="taskBusy(task)"
-          @click="dismissTask(task)"
-        >Hide it</button>
-      </div>
-     </HomeNoticeWindow>
+    </ul>
   </section>
 </template>
 
@@ -817,197 +594,29 @@ watch(
   color: var(--fg2);
 }
 
-:deep(.home-notice-window:focus-visible) {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-/* A blocking action is a precondition the install cannot get past on its own,
-   so it reads as a warning rather than as one tile among several. Not a modal
-   and not an app-wide lock: the one realistic cause is an uncommitted vault, and
-   locking the app would take away the assistant needed to fix it. */
-.housekeeping-tile--blocking {
-  border-top-color: var(--warning);
-  background: rgba(210, 153, 34, 0.08);
-  padding-inline: var(--space-3);
-  border-radius: var(--radius);
-}
-
-.housekeeping-group {
-  margin: var(--space-2) 0 0;
-  font-size: 0.72rem;
-  text-transform: lowercase;
-  letter-spacing: 0.04em;
-  color: var(--fg2);
-}
-
-.housekeeping-group:first-child {
-  margin-top: 0;
-}
-
-.housekeeping {
+.needs-you {
   width: 100%;
-  max-width: var(--home-max);
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  margin-block: var(--space-3);
-  gap: var(--space-3);
-  /* The strip is laid out in the Home rail (280px) on wide panes and in the
-     full column on narrow ones, so the window's width decides nothing: the
-     tile layout below follows the strip's own width. */
-  container-type: inline-size;
-  container-name: housekeeping;
-}
-
-.housekeeping-tile {
-  min-width: 0;
-}
-.housekeeping-tile :deep(.home-notice-content) {
-  display: grid;
-  grid-template-columns: 1fr;
-  grid-template-areas: 'body' 'actions';
-  column-gap: var(--space-2);
-  row-gap: var(--space-2);
-  align-items: start;
-}
-
-@container housekeeping (min-width: 600px) {
-  .housekeeping-tile :deep(.home-notice-content) {
-    grid-template-columns: 1fr auto;
-    grid-template-areas: 'body actions';
-    align-items: center;
-  }
-
-  .housekeeping-actions {
-    min-width: 160px;
-  }
-
-  .housekeeping-actions .btn-small {
-    width: auto;
-    min-width: 140px;
-  }
-}
-
-.housekeeping-body {
-  grid-area: body;
-  min-width: 0;
-}
-
-.housekeeping-title {
-  margin: 0;
-  font-size: var(--text-base);
-  font-weight: 600;
-  color: var(--fg);
-}
-
-.housekeeping-detail {
-  margin: 0;
-  font-size: var(--text-sm);
-  color: var(--fg2);
-}
-
-.housekeeping-command {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  margin: var(--space-2) 0 0;
-  font-size: var(--text-sm);
-}
-.housekeeping-command-note { color: var(--fg3); }
-.housekeeping-command code {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  font-family: var(--font-mono);
-  color: var(--fg);
-}
-
-.housekeeping-detail :deep(a) {
-  color: var(--accent);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.housekeeping-detail :deep(ul) {
-  margin: var(--space-1) 0 0;
-  padding-left: 1.1em;
-}
-
-.housekeeping-detail :deep(li) {
-  margin: 2px 0;
-}
-
-.housekeeping-detail :deep(p) {
-  margin: 0;
-}
-
-.housekeeping-detail :deep(p + ul) {
-  margin-top: var(--space-1);
-}
-
-.housekeeping-actions {
-  grid-area: actions;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: var(--space-1);
-}
-
-.housekeeping-actions .btn-small {
-  width: 100%;
-}
-
-/* The link variant is an <a> styled like a button: same size, centered text,
-   no underline. It inherits .btn-small plus .btn-primary (or .btn-chip on a
-   chat-led tile) from the global button tokens; only the anchor-specific
-   resets are needed here. */
-.housekeeping-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  text-decoration: none;
-  box-sizing: border-box;
-}
-
-/* ── "After this update" ────────────────────────────────────────────────────
-   The same hairline row and the same buttons the strip above uses — an update
-   task is a different *kind* of thing, not a different design language, and a
-   reader who knows the strip already knows these. What changes is the heading:
-   this is a group with a name, where the strip's tiles are a list without one. */
-
-.update-tasks {
-  width: 100%;
-  max-width: var(--home-max);
-  margin: 0 auto;
-  margin-block: var(--space-3);
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  /* Same reason as `.housekeeping`: the rail or the full column decides. */
+  /* The row lays itself out against the list's own width, not the window's: the
+     main column is narrower than the pane once a panel is docked. */
   container-type: inline-size;
-  container-name: housekeeping;
+  container-name: needs-you;
 }
 
-/* The group takes focus when a card it owns disappears (see keepFocus), and a
+/* The list takes focus when a row it owns disappears (see keepFocus), and a
    visible ring is the only way that landing spot is findable by keyboard. The
-   heading carries the focus outline instead, which is where the eye goes next
-   anyway and keeps the ring off a full-width empty row. */
-.update-tasks:focus {
-  outline: none;
-}
-
-.update-tasks:focus-visible .update-tasks-heading {
+   heading carries the ring, which is where the eye goes next anyway. */
+.needs-you:focus { outline: none; }
+.needs-you:focus-visible .needs-you-heading {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
 }
 
-/* The one Home heading shared with `HomeRecentChats`'s "Continue where you left
-   off", token for token — same size, weight and tracking — so a Home with both
-   on screen has one heading scale rather than two. */
-.update-tasks-heading {
+/* The same Home heading as "Continue where you left off" token for token. */
+.needs-you-heading {
   margin: 0;
   font-size: var(--text-lg);
   font-weight: 650;
@@ -1016,45 +625,28 @@ watch(
   width: fit-content;
 }
 
-.update-tasks-status {
+.needs-you-status {
   margin: 0;
   font-size: var(--text-sm);
   color: var(--fg2);
 }
+/* An empty live region must not reserve a row: the height comes from the text. */
+.needs-you-status:empty { display: none; }
 
-/* An empty live region must not reserve a row: `role="status"` regions are
-   always in the accessibility tree, so the height has to come from the text
-   rather than from a min-height. */
-.update-tasks-status:empty {
-  display: none;
+.needs-you-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
 }
 
-.update-tasks-note {
-  display: flex;
-  flex-wrap: wrap;
+.needs-you-link {
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
-  margin: var(--space-1) 0 0;
-  font-size: var(--text-sm);
-  color: var(--fg2);
-}
-
-.update-task .housekeeping-detail {
-  margin-top: 2px;
-}
-
-.update-task-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-3);
-  margin: var(--space-1) 0 0;
-  font-size: var(--text-xs);
-  color: var(--fg3);
-}
-
-.update-task-error {
-  margin: var(--space-1) 0 0;
-  font-size: var(--text-sm);
-  color: var(--error);
+  justify-content: center;
+  text-decoration: none;
+  box-sizing: border-box;
 }
 </style>

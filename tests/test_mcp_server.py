@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import json
 import time
 from contextlib import asynccontextmanager
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from unittest.mock import AsyncMock
 from starlette.applications import Starlette
 from starlette.routing import Mount
 from starlette.testclient import TestClient
@@ -65,7 +67,7 @@ class _FakeControlPlane:
         self.schedule_values = values
         return {"ok": True, "data": values}
 
-    def schedule_update(self, _principal, schedule_id, **changes) -> dict:
+    def schedule_update(self, _principal, schedule_id, *, revision=None, **changes) -> dict:
         self.schedule_updates.append((schedule_id, changes))
         return {"ok": True, "data": {"schedule_id": schedule_id, **changes}}
 
@@ -137,6 +139,36 @@ def test_registry_issues_scoped_reusable_and_revocable_tokens() -> None:
     assert registry.status()["active_sessions"] == 0
 
 
+def test_chat_bearer_and_provider_reuse_key_stay_stable_across_turns(
+    tmp_path: Path,
+) -> None:
+    """A retained shell keeps its chat token, so each proposal needs approval."""
+    from ciao.agent_surface import AGENT_TOKEN_ENV
+    from ciao.models import provider_reuse_key
+
+    service, _ = _service(tmp_path)
+    chat = SimpleNamespace(
+        chat_id="chat-1", project_id="project-1", provider="claude",
+        user_turn_count=1, user_turn_ids={"0": "turn-a"},
+    )
+    project = SimpleNamespace(workspace="personal")
+    _url, first = service.credentials_for_chat(chat, project)
+    first_reuse_key = provider_reuse_key(
+        SimpleNamespace(extra_env={AGENT_TOKEN_ENV: first})
+    )
+
+    chat.user_turn_count = 2
+    chat.user_turn_ids["1"] = "turn-b"
+    _url, second = service.credentials_for_chat(chat, project)
+    second_reuse_key = provider_reuse_key(
+        SimpleNamespace(extra_env={AGENT_TOKEN_ENV: second})
+    )
+
+    assert second == first
+    assert second_reuse_key == first_reuse_key
+    assert asyncio.run(service.registry.verify_token(first)) is not None
+
+
 def test_registry_reissues_when_workspace_or_project_changes() -> None:
     registry = AgentSessionRegistry(ttl_seconds=60)
     token, principal = registry.issue(
@@ -164,7 +196,7 @@ def test_hot_loop_operations_dispatch_on_cli_only(tmp_path: Path) -> None:
     """S5 removed the hot-loop group from the MCP catalog but the dispatcher
     must still run them as `ciao memory …` / `ciao vault …` / `ciao file …`."""
 
-    hot_loop = {"memory_status", "memory_update", "vault_search", "vault_review", "file_surface"}
+    hot_loop = {"memory_status", "memory_update", "vault_search", "file_surface"}
     service, _ = _service(tmp_path)
     # Each is a dispatcher operation the CLI routes to.
     assert hot_loop <= set(service.operation_table)
@@ -251,7 +283,6 @@ def test_catalog_contains_core_pwa_domains(tmp_path: Path) -> None:
             "projects_list",
             "project_get",
             "workspaces_list",
-            "gws_status",
             # Migrated to `ciao chat …` in S3 (chat lifecycle group): still
             # control-plane operations, just no longer MCP tools.
             "chats_list",
@@ -821,6 +852,33 @@ def test_current_project_complete_and_delete_are_deferred() -> None:
     asyncio.run(_assert_current_project_action_is_deferred("project_delete"))
 
 
+def test_deferred_action_waits_for_provider_background_work() -> None:
+    async def scenario() -> None:
+        pcm = _LifecyclePcm()
+        busy = {"value": True}
+        pcm.active_chat_ids = lambda: set()  # type: ignore[attr-defined]
+        pcm._providers = {"chat-1": object()}  # type: ignore[attr-defined]
+        pcm._provider_background_busy = (  # type: ignore[attr-defined]
+            lambda chat_id, service: busy["value"]
+        )
+        config = SimpleNamespace(workspace=lambda name: object())
+        control_plane = CiaoControlPlane(
+            config, project_chat_manager=pcm, schedule_manager=SimpleNamespace()
+        )
+        principal = McpPrincipal(
+            token_id="t", chat_id="chat-1", project_id="project-1",
+            workspace="personal", provider="claude",
+        )
+        control_plane.project_complete(principal, "project-1")
+        await asyncio.sleep(0.05)
+        assert not pcm.completed
+        busy["value"] = False
+        await asyncio.sleep(0.4)
+        assert pcm.completed == ["project-1"]
+
+    asyncio.run(scenario())
+
+
 class _ChatCreatePcm:
     def __init__(self, *, parent_mode: str = "auto") -> None:
         self.projects = {
@@ -838,9 +896,23 @@ class _ChatCreatePcm:
     def list_projects(self, workspace: str | None = None):
         return [p for p in self.projects.values() if workspace is None or p.workspace == workspace]
 
+    def active_stream_chat_ids(self):
+        return ["chat-1"]
+
+    def background_stream_active(self, chat_id):
+        return False
+
     def get_chat(self, chat_id: str):
         if chat_id == "chat-1":
-            return SimpleNamespace(chat_id=chat_id, mode=self.parent_mode)
+            return SimpleNamespace(
+                chat_id=chat_id,
+                mode=self.parent_mode,
+                # The turn fields every real chat carries; an update that changes what a schedule runs reads them.
+                user_turn_count=1,
+                user_turn_origin={"0": ""},
+                user_turn_unattended={},
+                helper={},
+            )
         return None
 
     def create_chat(self, project_id, **kwargs):
@@ -851,11 +923,13 @@ class _ChatCreatePcm:
             to_dict=lambda local=True: {"chat_id": "chat-new", "project_id": project_id},
         )
 
-    def queue_message(self, chat_id: str, text: str) -> bool:
+    def queue_message(self, chat_id: str, text: str, *, _evidence_excluded: bool = False) -> bool:
+        assert _evidence_excluded
         self.queued.append((chat_id, text))
         return False
 
-    def start_stream(self, chat_id: str, text: str) -> None:
+    def start_stream(self, chat_id: str, text: str, *, _evidence_excluded: bool = False) -> None:
+        assert _evidence_excluded
         self.started.append((chat_id, text))
 
 
@@ -914,6 +988,116 @@ def _chat_create_principal(**overrides) -> McpPrincipal:
     )
     defaults.update(overrides)
     return McpPrincipal(**defaults)
+
+
+def test_schedule_draft_is_scoped_inert_and_has_no_defaults(tmp_path: Path) -> None:
+    pcm = _work_project_pcm()
+    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           user_turn_unattended={}, helper={})
+    pcm.get_chat = lambda chat_id: chat if chat_id == "chat-1" else None
+    plane, schedules = _schedule_control_plane(tmp_path, pcm)
+    result = plane.schedule_draft(_chat_create_principal(), title="Launch",
+                                  project_id="project-2")["data"]
+    record = schedules._store.get_draft(result["draft_id"])
+    assert result["href"] == f"/automations/drafts/{result['draft_id']}"
+    assert record["source_project_id"] == "project-1"
+    assert record["fields"] == {"title": "Launch", "project_id": "project-2"}
+    assert schedules.list_entries() == []
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), project_id="project-work")
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), command="rm")
+    chat.archived = True
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), title="No")
+    chat.archived = False
+    chat.project_id = "project-2"
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), title="Moved")
+
+
+def test_schedule_draft_operation_is_mcp_only() -> None:
+    operation = next(op for op in mcp_server.OPERATIONS if op.name == "schedule_draft")
+    assert operation.cli_exposed is False
+
+
+def test_existing_schedule_prompt_proposal_keeps_the_schedule_unchanged(tmp_path: Path) -> None:
+    pcm = _work_project_pcm()
+    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           user_turn_unattended={}, helper={})
+    pcm.get_chat = lambda chat_id: chat if chat_id == "chat-1" else None
+    plane, schedules = _schedule_control_plane(tmp_path, pcm)
+    entry = schedules._store.create(prompt="Old prompt", frequency="manual", workspace="personal",
+                                    daily_time_utc="", model="", chat_id=0)
+    foreign = schedules._store.create(prompt="Other workspace", frequency="manual", workspace="work",
+                                      daily_time_utc="", model="", chat_id=0)
+    before = schedules.snapshot()
+
+    proposed = plane.schedule_draft(_chat_create_principal(), schedule_id=entry.schedule_id,
+                                    prompt="New prompt")["data"]
+    saved = schedules._store.get_draft(proposed["draft_id"])
+    assert proposed["href"] == f"/automations/drafts/{proposed['draft_id']}"
+    assert saved["fields"] == {"prompt": "New prompt"}
+    assert saved["edit_target"] == {"schedule_id": entry.schedule_id, "revision": before[0][1]}
+    assert schedules.snapshot() == before
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), schedule_id=foreign.schedule_id, prompt="New prompt")
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), schedule_id=entry.schedule_id,
+                             prompt="New prompt", frequency="daily")
+
+
+@pytest.mark.parametrize("change", ["plan", "unattended", "synthetic", "missing", "idle", "background"])
+def test_schedule_draft_refuses_unattended_and_unavailable_source(tmp_path: Path, change: str) -> None:
+    pcm = _work_project_pcm()
+    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
+                           mode="plan" if change == "plan" else "auto", user_turn_count=1,
+                           user_turn_origin={"0": "webhook" if change == "synthetic" else ""},
+                           user_turn_unattended={"0": change == "unattended"}, helper={})
+    pcm.get_chat = lambda chat_id: None if change == "missing" else chat
+    if change == "idle":
+        pcm.active_stream_chat_ids = lambda: []
+    if change == "background":
+        pcm.background_stream_active = lambda _: True
+    plane, schedules = _schedule_control_plane(tmp_path, pcm)
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), title="No")
+    assert schedules.list_entries() == []
+    assert not (tmp_path / "schedules.json").exists()
+
+
+def test_schedule_draft_accepts_exact_text_boundaries(tmp_path: Path) -> None:
+    pcm = _work_project_pcm()
+    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           user_turn_unattended={}, helper={})
+    pcm.get_chat = lambda _: chat
+    plane, schedules = _schedule_control_plane(tmp_path, pcm)
+    fields = {"title": "t" * 256, "description": "d" * 2000,
+              "prompt": "p" * 16384, "model": "m" * 128}
+    result = plane.schedule_draft(_chat_create_principal(), **fields)["data"]
+    assert schedules._store.get_draft(result["draft_id"])["fields"] == fields
+
+
+@pytest.mark.parametrize("fields", [
+    {"title": "x" * 257}, {"description": "x" * 2001}, {"prompt": "x" * 16385},
+    {"model": "x" * 129}, {"title": "bad\nline"}, {"prompt": "\ud800"},
+    {"frequency": "someday"}, {"daily_time": "25:00"}, {"timezone": "not-a-zone"},
+    {"days_of_week": ["noday"]}, {"day_of_month": 32}, {"interval_minutes": 0},
+    {"run_at_date": "not-a-date"}, {"workspace": "work"},
+])
+def test_schedule_draft_rejects_invalid_fields(tmp_path: Path, fields: dict) -> None:
+    pcm = _work_project_pcm()
+    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           user_turn_unattended={}, helper={})
+    pcm.get_chat = lambda _: chat
+    plane, _ = _schedule_control_plane(tmp_path, pcm)
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), **fields)
+    assert not (tmp_path / "schedules.json").exists()
 
 
 def test_chat_create_defaults_to_callers_current_project() -> None:
@@ -1103,6 +1287,123 @@ def test_schedule_update_rejects_chat_binding(tmp_path: Path) -> None:
     assert stored.web_chat_id is None
 
 
+def test_schedule_create_refuses_a_mode_instead_of_dropping_it(tmp_path: Path) -> None:
+    """A schedule has no permission mode, so naming one is refused, never silently run at the default."""
+    control_plane, schedules = _schedule_control_plane(tmp_path, _work_project_pcm())
+
+    with pytest.raises(ControlPlaneError) as excinfo:
+        control_plane.schedule_create(
+            _chat_create_principal(project_id="project-work", workspace="work"),
+            prompt="Check for new signals.",
+            daily_time="09:00",
+            frequency="weekly",
+            mode="bypass",
+        )
+
+    assert excinfo.value.code == "invalid_fields"
+    assert schedules.list_entries() == []
+
+
+def test_schedule_update_refuses_a_mode(tmp_path: Path) -> None:
+    control_plane, schedules = _schedule_control_plane(tmp_path, _work_project_pcm())
+    principal = _chat_create_principal(project_id="project-work", workspace="work")
+    result = control_plane.schedule_create(
+        principal,
+        prompt="Check for new signals.",
+        daily_time="09:00",
+        frequency="weekly",
+    )
+
+    with pytest.raises(ControlPlaneError) as excinfo:
+        control_plane.schedule_update(principal, result["data"]["schedule_id"], mode="bypass")
+
+    assert excinfo.value.code == "invalid_fields"
+    assert "mode" not in result["data"]
+
+
+def test_agent_routine_text_edit_leaves_no_mode_behind(tmp_path: Path) -> None:
+    """An agent rewriting a routine's text used to pin the caller's ceiling into it. Now it pins nothing."""
+    control_plane, schedules = _schedule_control_plane(tmp_path, _work_project_pcm())
+    principal = _chat_create_principal(project_id="project-work", workspace="work")
+    created = control_plane.schedule_create(
+        principal, prompt="Check for new signals.", daily_time="09:00", frequency="weekly",
+    )
+
+    control_plane.schedule_update(principal, created["data"]["schedule_id"], prompt="New text.")
+
+    stored = schedules.list_entries()[0]
+    assert stored.prompt == "New text."
+    assert not hasattr(stored, "mode")
+
+
+def _plan_gate_routine(tmp_path: Path):
+    """A routine created by an auto chat, plus the pcm whose chat mode a test can flip."""
+    pcm = _work_project_pcm()
+    control_plane, schedules = _schedule_control_plane(tmp_path, pcm)
+    principal = _chat_create_principal(project_id="project-work", workspace="work")
+    created = control_plane.schedule_create(
+        principal, prompt="Check for new signals.", daily_time="09:00", frequency="weekly",
+    )
+    return pcm, control_plane, schedules, principal, created["data"]["schedule_id"]
+
+
+def test_plan_caller_cannot_create_a_routine(tmp_path: Path) -> None:
+    """A plan chat is read-only; a routine would run later in the workspace default mode."""
+    pcm = _work_project_pcm()
+    pcm.parent_mode = "plan"
+    control_plane, schedules = _schedule_control_plane(tmp_path, pcm)
+
+    with pytest.raises(ControlPlaneError) as excinfo:
+        control_plane.schedule_create(
+            _chat_create_principal(project_id="project-work", workspace="work"),
+            prompt="Check for new signals.", daily_time="09:00", frequency="weekly",
+        )
+
+    assert excinfo.value.code == "schedule_requires_operator"
+    assert schedules.list_entries() == []
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"prompt": "New text."}, {"enabled": False}, {"provider": "opencode"}],
+)
+def test_plan_caller_cannot_change_a_routines_run(tmp_path: Path, changes: dict) -> None:
+    pcm, control_plane, schedules, principal, schedule_id = _plan_gate_routine(tmp_path)
+    before = schedules.list_entries()[0]
+    pcm.parent_mode = "plan"
+
+    with pytest.raises(ControlPlaneError) as excinfo:
+        control_plane.schedule_update(principal, schedule_id, **changes)
+
+    assert excinfo.value.code == "schedule_requires_operator"
+    assert schedules.list_entries()[0] == before
+
+
+@pytest.mark.parametrize("mode", ["normal", "auto", "bypass"])
+def test_non_plan_callers_may_change_a_routines_prompt(tmp_path: Path, mode: str) -> None:
+    pcm, control_plane, schedules, principal, schedule_id = _plan_gate_routine(tmp_path)
+    pcm.parent_mode = mode
+
+    control_plane.schedule_update(principal, schedule_id, prompt="New text.")
+
+    assert schedules.list_entries()[0].prompt == "New text."
+
+
+def test_plan_caller_may_still_change_pure_metadata(tmp_path: Path) -> None:
+    pcm, control_plane, schedules, principal, schedule_id = _plan_gate_routine(tmp_path)
+    pcm.parent_mode = "plan"
+
+    updated = control_plane.schedule_update(
+        principal, schedule_id, title="Renamed", description="Weekly check.", daily_time="10:00",
+    )
+
+    stored = schedules.list_entries()[0]
+    assert stored.title == "Renamed"
+    assert stored.description == "Weekly check."
+    assert stored.daily_time_utc == "10:00"
+    assert updated["data"]["title"] == "Renamed"
+
+
 # ── workspace boundary for schedule targeting ────────────────────────────
 #
 # MCP tokens are scoped to one workspace, and a schedule is auto-approved
@@ -1234,7 +1535,7 @@ def test_schedule_update_rejects_moving_an_entry_to_another_workspace(
     """Refused even when the move names a real project in the destination."""
     control_plane, schedules = _schedule_control_plane(tmp_path, _work_project_pcm())
     entry = schedules.create(
-        daily_time_utc="09:00", prompt="p", model="", mode="auto",
+        daily_time_utc="09:00", prompt="p", model="",
         chat_id=0, workspace="personal",
         web_project_id="project-1", web_project_name="Ciaobot Improvements",
     )
@@ -1257,7 +1558,7 @@ def test_schedule_update_rejects_a_bare_move_and_keeps_the_bindings(
 ) -> None:
     control_plane, schedules = _schedule_control_plane(tmp_path, _work_project_pcm())
     entry = schedules.create(
-        daily_time_utc="09:00", prompt="p", model="", mode="auto",
+        daily_time_utc="09:00", prompt="p", model="",
         chat_id=0, workspace="personal",
         web_chat_id="chat-1",
         web_project_id="project-1", web_project_name="Ciaobot Improvements",
@@ -1280,7 +1581,7 @@ def test_schedule_update_restating_the_current_workspace_still_works(
     """A restated workspace is not a move: run bindings survive untouched."""
     control_plane, schedules = _schedule_control_plane(tmp_path, _work_project_pcm())
     entry = schedules.create(
-        daily_time_utc="09:00", prompt="p", model="", mode="auto",
+        daily_time_utc="09:00", prompt="p", model="",
         chat_id=0, workspace="personal",
         web_project_id="project-1", web_project_name="Ciaobot Improvements",
     )
@@ -1303,7 +1604,7 @@ def test_schedule_update_rejects_unregistered_and_foreign_names_alike(
 ) -> None:
     control_plane, schedules = _schedule_control_plane(tmp_path, _work_project_pcm())
     entry = schedules.create(
-        daily_time_utc="09:00", prompt="p", model="", mode="auto",
+        daily_time_utc="09:00", prompt="p", model="",
         chat_id=0, workspace="personal",
     )
 
@@ -1337,131 +1638,66 @@ def test_chat_update_resolves_omitted_chat_id() -> None:
     assert result["data"]["title"] == "Renamed"
 
 
-def _code_mode_plane(
-    tmp_path: Path,
-    *,
-    was_on: bool = False,
-    set_error: Exception | None = None,
-    arm_result: bool = True,
-):
-    """A control plane over a recording pcm for the `chat update --code` tests."""
-    repo = tmp_path / "repo"
-    repo.mkdir(exist_ok=True)
-    (repo / "AGENTS.md").write_text("Run the tests.\n", encoding="utf-8")
-    state = {"on": was_on}
-    switches: list[tuple[str, bool, str]] = []
-    armed: list[str] = []
+def test_chat_update_refuses_mode_escalation_and_writes_nothing() -> None:
+    calls: list[dict[str, Any]] = []
 
-    def set_code_mode(cid, on, *, actor):
-        if set_error is not None:
-            raise set_error
-        switches.append((cid, on, actor))
-        state["on"] = on
-        return SimpleNamespace(
-            chat_id=cid,
-            project_id="project-1",
-            to_dict=lambda local=True: {"chat_id": cid, "code_mode": on},
-        )
-
-    def arm(cid):
-        armed.append(cid)
-        return arm_result
+    def update_chat(cid, **kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(chat_id=cid, to_dict=lambda local=True: {"chat_id": cid, **kwargs})
 
     pcm = SimpleNamespace(
-        update_chat=lambda cid, **kwargs: SimpleNamespace(
-            chat_id=cid,
-            project_id="project-1",
-            to_dict=lambda local=True: {"chat_id": cid},
-        ),
+        update_chat=update_chat,
         is_session_local=lambda c: True,
-        get_chat=lambda cid: SimpleNamespace(
-            chat_id=cid, project_id="project-1", code_mode=state["on"]
-        ),
-        get_project=lambda pid: SimpleNamespace(
-            project_id=pid, workspace="personal", repo_path=str(repo)
-        ),
-        set_code_mode=set_code_mode,
-        arm_code_mode_continuation=arm,
+        get_chat=lambda cid: SimpleNamespace(chat_id=cid, project_id="project-1", mode="auto"),
+        get_project=lambda pid: SimpleNamespace(project_id=pid, workspace="personal"),
     )
     config = SimpleNamespace(workspace=lambda name: object() if name == "personal" else None)
-    plane = CiaoControlPlane(
-        config, project_chat_manager=pcm, schedule_manager=SimpleNamespace()
+    control_plane = CiaoControlPlane(
+        config,
+        project_chat_manager=pcm,
+        schedule_manager=SimpleNamespace(),
     )
-    return plane, switches, armed
+
+    with pytest.raises(ControlPlaneError) as excinfo:
+        control_plane.chat_update(_chat_create_principal(), "", title="X", mode="bypass")
+
+    assert excinfo.value.code == "mode_escalation_refused"
+    assert "chat needs-action permission_mode" in str(excinfo.value)
+    assert calls == []
 
 
-def test_chat_update_code_on_returns_instructions_and_arms_the_calling_chat(
-    tmp_path: Path,
-) -> None:
-    from ciao.control_plane import CODE_MODE_ON_NOTE
+def test_chat_update_allows_lowering_mode() -> None:
+    calls: list[dict[str, Any]] = []
 
-    plane, switches, armed = _code_mode_plane(tmp_path)
+    def update_chat(cid, **kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(chat_id=cid, to_dict=lambda local=True: {"chat_id": cid, **kwargs})
 
-    data = plane.chat_update(_chat_create_principal(), "", code_mode=True)["data"]
+    pcm = SimpleNamespace(
+        update_chat=update_chat,
+        is_session_local=lambda c: True,
+        get_chat=lambda cid: SimpleNamespace(chat_id=cid, project_id="project-1", mode="auto"),
+        get_project=lambda pid: SimpleNamespace(project_id=pid, workspace="personal"),
+    )
+    config = SimpleNamespace(workspace=lambda name: object() if name == "personal" else None)
+    control_plane = CiaoControlPlane(
+        config,
+        project_chat_manager=pcm,
+        schedule_manager=SimpleNamespace(),
+    )
 
-    assert switches == [("chat-1", True, "agent")]
-    assert data["repo_instructions"]["name"] == "AGENTS.md"
-    assert "Run the tests." in data["repo_instructions"]["text"]
-    assert data["repo_instructions"]["truncated"] is False
-    assert data["note"] == CODE_MODE_ON_NOTE
-    assert armed == ["chat-1"]
+    result = control_plane.chat_update(_chat_create_principal(), "", mode="plan")
 
-
-def test_chat_update_code_on_for_another_chat_does_not_arm(tmp_path: Path) -> None:
-    from ciao.control_plane import CODE_MODE_ON_NEXT_TURN_NOTE
-
-    plane, switches, armed = _code_mode_plane(tmp_path)
-
-    data = plane.chat_update(_chat_create_principal(), "chat-2", code_mode=True)["data"]
-
-    assert switches == [("chat-2", True, "agent")]
-    assert armed == []
-    assert data["note"] == CODE_MODE_ON_NEXT_TURN_NOTE
-    assert "repo_instructions" in data
+    assert calls[-1]["mode"] == "plan"
+    assert "mode_clamped" not in result["data"]
 
 
-def test_chat_update_code_on_own_chat_without_a_live_turn_says_your_next_turn(
-    tmp_path: Path,
-) -> None:
-    from ciao.control_plane import CODE_MODE_ON_OWN_NEXT_TURN_NOTE
+def test_chat_update_takes_no_code_mode_argument(tmp_path: Path) -> None:
+    """Code mode follows the project's linked repository; the tool has no switch."""
+    import inspect
 
-    plane, _, armed = _code_mode_plane(tmp_path, arm_result=False)
-
-    data = plane.chat_update(_chat_create_principal(), "", code_mode=True)["data"]
-
-    assert armed == ["chat-1"]
-    assert data["note"] == CODE_MODE_ON_OWN_NEXT_TURN_NOTE
-    assert "your next turn" in data["note"]
-
-
-def test_chat_update_code_on_when_already_on_adds_nothing(tmp_path: Path) -> None:
-    plane, _, armed = _code_mode_plane(tmp_path, was_on=True)
-
-    data = plane.chat_update(_chat_create_principal(), "", code_mode=True)["data"]
-
-    assert "repo_instructions" not in data
-    assert "note" not in data
-    assert armed == []
-
-
-def test_chat_update_code_off_never_arms(tmp_path: Path) -> None:
-    plane, switches, armed = _code_mode_plane(tmp_path, was_on=True)
-
-    data = plane.chat_update(_chat_create_principal(), "", code_mode=False)["data"]
-
-    assert switches == [("chat-1", False, "agent")]
-    assert "repo_instructions" not in data
-    assert "note" not in data
-    assert armed == []
-
-
-def test_chat_update_code_mode_value_error_is_code_mode_unavailable(tmp_path: Path) -> None:
-    plane, _, _ = _code_mode_plane(tmp_path, set_error=ValueError("not linked"))
-
-    with pytest.raises(ControlPlaneError) as exc:
-        plane.chat_update(_chat_create_principal(), "", code_mode=True)
-
-    assert exc.value.code == "code_mode_unavailable"
+    assert "code_mode" not in inspect.signature(CiaoControlPlane.chat_update).parameters
+    assert "code_mode" not in inspect.signature(mcp_server._op_chat_update).parameters
 
 
 def _interval_control_plane(tmp_path: Path):
@@ -1475,7 +1711,15 @@ def _interval_control_plane(tmp_path: Path):
         workspace="work",
     )
     pcm.get_chat = lambda cid: (  # type: ignore[method-assign]
-        SimpleNamespace(chat_id="chat-work", project_id="project-work")
+        SimpleNamespace(
+            chat_id="chat-work",
+            project_id="project-work",
+            # The turn fields every real chat carries; an interval create reads them.
+            user_turn_count=1,
+            user_turn_origin={"0": ""},
+            user_turn_unattended={},
+            helper={},
+        )
         if cid == "chat-work"
         else None
     )
@@ -1553,7 +1797,7 @@ async def test_chat_archive_defaults_to_caller_chat() -> None:
 
     fake_pcm = SimpleNamespace(
         archive_chat=_archive_chat,
-        run_archive_postprocess=lambda cid, outcome, chat, project: None,
+        run_archive_postprocess=AsyncMock(return_value=None),
         active_chat_ids=lambda: set(),
     )
     control_plane = CiaoControlPlane(
@@ -1675,299 +1919,6 @@ def test_workspaces_list_lists_all_configured_workspaces(tmp_path: Path) -> None
     assert personal["default_provider"] == "claude"
 
 
-def test_gws_status_reports_unlinked_workspace(tmp_path: Path) -> None:
-    plane, _config, _refreshes = _workspace_control_plane(tmp_path)
-    principal = _chat_create_principal()
-
-    result = plane.gws_status(principal)
-
-    assert result["ok"] is True
-    data = result["data"]
-    # No workspace link means no Google access.
-    assert data["profile"] == ""
-    assert data["configured"] is False
-    assert data["connected"] is False
-
-
-def test_gws_status_unlinked_workspace_ignores_an_existing_personal_account(
-    tmp_path: Path,
-) -> None:
-    plane, config, _refreshes = _workspace_control_plane(tmp_path)
-    secret_dir = Path(config.workspace_root) / "secrets" / "gws-personal"
-    secret_dir.mkdir(parents=True)
-    (secret_dir / "client_secret.json").write_text("{}", encoding="utf-8")
-
-    data = plane.gws_status(_chat_create_principal())["data"]
-
-    assert data["profile"] == ""
-    assert data["configured"] is False
-
-
-def test_gws_status_reports_connected_profile(tmp_path: Path) -> None:
-    from ciao import gws_auth
-    from ciao.config import CiaoConfig, WorkspaceConfig
-
-    config = CiaoConfig(
-        pwa_auth_token="test-token",
-        workspace_root=tmp_path,
-        state_path=tmp_path / ".runtime" / "state.json",
-        media_root=tmp_path / ".runtime" / "media",
-        workspaces={
-            "personal": WorkspaceConfig(
-                name="personal", vault_root="memory-vault/personal", gws_profile="personal"
-            )
-        },
-    )
-    config_dir = gws_auth.profile_config_dir(config, "personal")
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "credentials.json").write_text("{}", encoding="utf-8")
-    runtime = tmp_path / ".runtime"
-    runtime.mkdir(parents=True, exist_ok=True)
-    (runtime / "gws_health.json").write_text(
-        json.dumps(
-            {
-                "profiles": {
-                    "personal": {
-                        "token_valid": True,
-                        "token_error": "",
-                        "checked_at": time.time(),
-                    }
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-    pcm = SimpleNamespace(
-        refresh_workspaces=lambda: [],
-        active_chat_ids=lambda: [],
-    )
-    plane = CiaoControlPlane(
-        config,
-        project_chat_manager=pcm,
-        schedule_manager=SimpleNamespace(),
-    )
-
-    result = plane.gws_status(_chat_create_principal())
-
-    assert result["ok"] is True
-    data = result["data"]
-    assert data["profile"] == "personal"
-    assert data["configured"] is True
-    assert data["connected"] is True
-    assert data["needs_relogin"] is False
-
-
-def test_gws_status_reports_needs_relogin(tmp_path: Path) -> None:
-    from ciao import gws_auth
-    from ciao.config import CiaoConfig, WorkspaceConfig
-
-    config = CiaoConfig(
-        pwa_auth_token="test-token",
-        workspace_root=tmp_path,
-        state_path=tmp_path / ".runtime" / "state.json",
-        media_root=tmp_path / ".runtime" / "media",
-        workspaces={
-            "personal": WorkspaceConfig(
-                name="personal", vault_root="memory-vault/personal", gws_profile="personal"
-            )
-        },
-    )
-    config_dir = gws_auth.profile_config_dir(config, "personal")
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "credentials.json").write_text("{}", encoding="utf-8")
-    runtime = tmp_path / ".runtime"
-    runtime.mkdir(parents=True, exist_ok=True)
-    (runtime / "gws_health.json").write_text(
-        json.dumps(
-            {
-                "profiles": {
-                    "personal": {
-                        "token_valid": False,
-                        "token_error": "invalid_grant",
-                        "notified_invalid": True,
-                    }
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-    pcm = SimpleNamespace(
-        refresh_workspaces=lambda: [],
-        active_chat_ids=lambda: [],
-    )
-    plane = CiaoControlPlane(
-        config,
-        project_chat_manager=pcm,
-        schedule_manager=SimpleNamespace(),
-    )
-
-    result = plane.gws_status(_chat_create_principal())
-
-    assert result["ok"] is True
-    data = result["data"]
-    assert data["profile"] == "personal"
-    assert data["configured"] is True
-    assert data["connected"] is False
-    assert data["needs_relogin"] is True
-    assert data["token_error"] == "invalid_grant"
-
-
-def test_gws_status_suppresses_debounced_invalid_reading(tmp_path: Path) -> None:
-    from ciao import gws_auth
-    from ciao.config import CiaoConfig, WorkspaceConfig
-
-    config = CiaoConfig(
-        pwa_auth_token="test-token",
-        workspace_root=tmp_path,
-        state_path=tmp_path / ".runtime" / "state.json",
-        media_root=tmp_path / ".runtime" / "media",
-        workspaces={
-            "personal": WorkspaceConfig(
-                name="personal", vault_root="memory-vault/personal", gws_profile="personal"
-            )
-        },
-    )
-    config_dir = gws_auth.profile_config_dir(config, "personal")
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "credentials.json").write_text("{}", encoding="utf-8")
-    runtime = tmp_path / ".runtime"
-    runtime.mkdir(parents=True, exist_ok=True)
-    # A single invalid reading with notified_invalid=false is the monitor's
-    # debounce window: it may be a transient failure, so it must not surface as
-    # needs_relogin.
-    (runtime / "gws_health.json").write_text(
-        json.dumps(
-            {
-                "profiles": {
-                    "personal": {
-                        "token_valid": False,
-                        "token_error": "invalid_grant",
-                        "notified_invalid": False,
-                    }
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-    pcm = SimpleNamespace(
-        refresh_workspaces=lambda: [],
-        active_chat_ids=lambda: [],
-    )
-    plane = CiaoControlPlane(
-        config,
-        project_chat_manager=pcm,
-        schedule_manager=SimpleNamespace(),
-    )
-
-    result = plane.gws_status(_chat_create_principal())
-
-    assert result["ok"] is True
-    data = result["data"]
-    assert data["profile"] == "personal"
-    assert data["configured"] is True
-    assert data["connected"] is False
-    assert data["needs_relogin"] is False
-
-
-def test_gws_status_reports_unknown_health_as_not_connected(tmp_path: Path) -> None:
-    from ciao import gws_auth
-    from ciao.config import CiaoConfig, WorkspaceConfig
-
-    config = CiaoConfig(
-        pwa_auth_token="test-token",
-        workspace_root=tmp_path,
-        state_path=tmp_path / ".runtime" / "state.json",
-        media_root=tmp_path / ".runtime" / "media",
-        workspaces={
-            "personal": WorkspaceConfig(
-                name="personal", vault_root="memory-vault/personal", gws_profile="personal"
-            )
-        },
-    )
-    config_dir = gws_auth.profile_config_dir(config, "personal")
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "credentials.json").write_text("{}", encoding="utf-8")
-    # No gws_health.json: the monitor has not produced a reading yet.
-    pcm = SimpleNamespace(
-        refresh_workspaces=lambda: [],
-        active_chat_ids=lambda: [],
-    )
-    plane = CiaoControlPlane(
-        config,
-        project_chat_manager=pcm,
-        schedule_manager=SimpleNamespace(),
-    )
-
-    result = plane.gws_status(_chat_create_principal())
-
-    assert result["ok"] is True
-    data = result["data"]
-    assert data["profile"] == "personal"
-    assert data["configured"] is True
-    assert data["token_valid"] is None
-    # Without a confirmed valid reading, the connection is unknown, not assumed.
-    assert data["connected"] is False
-    assert data["needs_relogin"] is False
-
-
-def test_gws_status_reports_stale_reading_as_not_connected(tmp_path: Path) -> None:
-    from ciao import gws_auth
-    from ciao.config import CiaoConfig, WorkspaceConfig
-
-    config = CiaoConfig(
-        pwa_auth_token="test-token",
-        workspace_root=tmp_path,
-        state_path=tmp_path / ".runtime" / "state.json",
-        media_root=tmp_path / ".runtime" / "media",
-        workspaces={
-            "personal": WorkspaceConfig(
-                name="personal", vault_root="memory-vault/personal", gws_profile="personal"
-            )
-        },
-    )
-    config_dir = gws_auth.profile_config_dir(config, "personal")
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "credentials.json").write_text("{}", encoding="utf-8")
-    runtime = tmp_path / ".runtime"
-    runtime.mkdir(parents=True, exist_ok=True)
-    # A valid reading that is far older than the health interval: the monitor
-    # preserves it when checks are disabled or probes are unavailable, so it can
-    # no longer be trusted as a live connection.
-    (runtime / "gws_health.json").write_text(
-        json.dumps(
-            {
-                "profiles": {
-                    "personal": {
-                        "token_valid": True,
-                        "token_error": "",
-                        "checked_at": time.time() - 3600,
-                    }
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-    pcm = SimpleNamespace(
-        refresh_workspaces=lambda: [],
-        active_chat_ids=lambda: [],
-    )
-    plane = CiaoControlPlane(
-        config,
-        project_chat_manager=pcm,
-        schedule_manager=SimpleNamespace(),
-    )
-
-    result = plane.gws_status(_chat_create_principal())
-
-    assert result["ok"] is True
-    data = result["data"]
-    assert data["profile"] == "personal"
-    assert data["configured"] is True
-    assert data["token_valid"] is True
-    assert data["stale"] is True
-    assert data["connected"] is False
-
-
 def test_task_operations_are_registered_in_the_shared_table() -> None:
     """The task board is part of the one operation table, with the right split.
 
@@ -2041,8 +1992,7 @@ def test_auto_approved_policy_matches_tool_annotations() -> None:
     """The agent CLI ask/allow split must track the annotations on the operations.
 
     Every ``_READ``/``_WRITE`` operation is allow-class, every ``_DESTRUCTIVE``
-    one is ask-class. The argv split is enforced in ``ciao/behavioral_eval.py``
-    and ``tests/test_agent_surface.py``; this keeps the operation table itself
+    one is ask-class. The argv split is enforced in ``tests/test_agent_surface.py``; this keeps the operation table itself
     intact as the shared source.
     """
     declared = [(op.name, op.annotations) for op in mcp_server.OPERATIONS]
@@ -2383,7 +2333,7 @@ def test_schedule_update_to_a_project_clears_a_legacy_chat_binding(
     """
     control_plane, schedules = _schedule_control_plane(tmp_path, _work_project_pcm())
     entry = schedules.create(
-        daily_time_utc="09:00", prompt="p", model="", mode="auto",
+        daily_time_utc="09:00", prompt="p", model="",
         chat_id=0, workspace="personal",
         web_chat_id="chat-1",
         web_project_id="project-1", web_project_name="Ciaobot Improvements",

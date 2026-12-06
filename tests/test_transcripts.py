@@ -4,9 +4,24 @@ from pathlib import Path
 
 
 from ciao.models import AgentRequest, ChatContext
-from ciao.transcripts import TranscriptStore, read_archive_skills
+from ciao.transcripts import TranscriptStore, parse_archive_turns, read_archive_skills, transcript_has_human_turn
 
 CTX = ChatContext(chat_id=1)
+
+
+def test_archive_can_leave_live_transcript_for_later_commit(tmp_path: Path) -> None:
+    store = TranscriptStore(tmp_path / ".runtime", tmp_path / "archives")
+    request = AgentRequest(prompt="hello", model="sonnet", mode="bypass", resume_session=None, images=[])
+    store.record_turn(
+        request, ctx=CTX, response_text="reply", effective_model="sonnet",
+        session_id="session", usage={}, quota={}, input_kind="text",
+    )
+    result = store.archive_session(
+        ctx=CTX, active_model="sonnet", last_effective_model="sonnet",
+        session_id="session", consume_current=False,
+    )
+    assert result is not None and "reply" in result.read_text()
+    assert store.current_path(CTX).exists()
 
 
 def test_transcript_store_archives_markdown_with_usage_totals(tmp_path: Path) -> None:
@@ -205,6 +220,27 @@ def test_archive_keeps_user_turn_indices_across_a_wake_turn(tmp_path: Path) -> N
     assert [row["content"] for row in rows if row["role"] == "assistant"] == [
         "one", "woke", "two",
     ]
+
+
+def test_archive_does_not_count_unproven_resends_or_engine_continuations_as_human(tmp_path: Path) -> None:
+    store = TranscriptStore(tmp_path / ".runtime", tmp_path / "archives")
+    inputs = {
+        "retry": "Old retry input without saved provenance.",
+        "restart_resume": "Continue after restart.",
+        "reload": "Continue after reload.",
+    }
+    for origin, prompt in inputs.items():
+        store.record_turn(
+            AgentRequest(prompt=prompt, model="m", mode="auto"),
+            ctx=CTX, response_text="Done.", effective_model="m", session_id="ses_1",
+            usage={}, quota={}, input_kind="text", foreground_origin=origin,
+        )
+    path = store.archive_session(ctx=CTX, active_model="m", last_effective_model="m", session_id="ses_1")
+    assert path is not None
+    turns = parse_archive_turns(path.read_text(encoding="utf-8"))
+    assert [turn["user"] for turn in turns] == [None, None, None]
+    assert {turn["foreground_origin"]: turn["notice"] for turn in turns} == inputs
+    assert not transcript_has_human_turn(path)
 
 
 # ── Skill evidence in the archive ─────────────────────────────────────────
@@ -776,3 +812,58 @@ def test_parse_archive_turns_reads_effective_model_from_header_only() -> None:
     )
     turns = parse_archive_turns(legacy + current)
     assert [t["effective_model"] for t in turns] == ["", "opus"]
+
+
+def test_archive_turn_line_points_at_the_heading_the_renderer_wrote(
+    tmp_path: Path,
+) -> None:
+    """A fact's cited turn resolves to the line the file viewer should open at.
+
+    The viewer jumps by line, so a source link that carries only the file name
+    opens a transcript that may hold hundreds of turns at its first line.
+    """
+    from ciao.transcripts import archive_turn_line
+
+    archived = _archive(
+        tmp_path, [{"prompt": "one"}, {"prompt": "two"}, {"prompt": "three"}]
+    )
+    text = archived.read_text(encoding="utf-8")
+    lines = text.split("\n")
+
+    for turn in (1, 2, 3):
+        line = archive_turn_line(text, turn)
+        assert line is not None, f"turn {turn} did not resolve"
+        assert lines[line - 1] == f"## Turn {turn}"
+
+    assert archive_turn_line(text, 4) is None
+
+
+def test_archive_turn_line_ignores_a_turn_a_pasted_document_invented(
+    tmp_path: Path,
+) -> None:
+    """A pasted document is prose, not an anchor.
+
+    User text is written raw inside a ``text`` fence, so a note can paste a
+    ``## Turn 7`` heading. Pointing a reader at that line would call a paste
+    evidence, so the heading counts only when the block under it is the
+    renderer's own. (A transcript pasted byte for byte still reads as one: that
+    is the hole :func:`read_archive_skills` documents, and its backstop is
+    upstream, not here.)
+    """
+    from ciao.transcripts import archive_turn_line
+
+    pasted = "\n".join(
+        [
+            "From my notes:",
+            "",
+            "## Turn 7",
+            "",
+            "That is the turn where we agreed the schedule.",
+        ]
+    )
+    archived = _archive(tmp_path, [{"prompt": pasted}, {"prompt": "two"}])
+    text = archived.read_text(encoding="utf-8")
+
+    assert archive_turn_line(text, 7) is None
+    assert archive_turn_line(text, 1) is not None
+    assert archive_turn_line(text, 2) is not None

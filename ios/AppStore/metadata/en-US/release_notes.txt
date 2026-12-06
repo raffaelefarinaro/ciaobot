@@ -1,0 +1,1 @@
+Switch between saved servers from the sidebar. Pin Chats and Tasks widgets to a server, and choose which workspace your Tasks widget shows. Tap a task to open it, or tap New task to start a draft. This update also fixes a crash when opening a notification.

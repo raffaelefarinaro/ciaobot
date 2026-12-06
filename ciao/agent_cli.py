@@ -20,34 +20,70 @@ import stat
 import sys
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 from ciao.agent_surface import AGENT_TOKEN_ENV, AGENT_URL_ENV
-from ciao.chat_actions import AGENT_ACTION_KINDS
+from ciao.chat_actions import (
+    AGENT_ACTION_KINDS,
+    COMMAND_MAX_BYTES,
+    ChatActionError,
+    normalize_command,
+)
 from ciao.execution_modes import is_credential_adjacent
 from ciao.schedules import DEFAULT_TIMEZONE, FREQUENCIES
-from ciao.terminal_offer import (
-    TERMINAL_OFFER_MAX_BYTES,
-    TerminalOfferError,
-    normalize_terminal_offer,
-)
 
 #: Top-level words ``ciao.cli.main`` hands to this module unconditionally.
-#: ``run`` and ``gws`` are operator commands too (the server launcher and the
-#: gws passthrough), so those route only for the verbs in ``_SHARED_NOUN_VERBS``.
 AGENT_NOUNS: frozenset[str] = frozenset(
     {
         "memory", "vault", "note", "file", "chat", "project", "task", "schedule",
-        "workspace", "repo", "webhook", "context", "help",
+        "loop", "workspace", "repo", "webhook", "context", "stats", "help",
     }
 )
+#: Days `ciao stats --range` accepts; must equal `ciao.usage_stats.RANGES`
+#: (not imported: this module stays import-light).
+STATS_RANGES: tuple[int, ...] = (7, 30, 90, 365)
 _REPO_HELP = "Absolute path (or one relative to this shell) of a local git checkout's top level; \"\" unlinks."
-_SHARED_NOUN_VERBS: dict[str, frozenset[str]] = {
-    "gws": frozenset({"status"}),
-}
 
-_SKILL_PATH = Path(__file__).resolve().parent / "stock" / "skills" / "ciao-cli" / "SKILL.md"
+_HELP_ENTRY = Path(__file__).resolve().parent / "stock" / "operator_help" / "index.md"
+
+#: Topic aliases `ciao help <topic>` accepts, each mapped to the relative
+#: reference it prints. Explicit on purpose: help never takes a path.
+_HELP_TOPICS: dict[str, str] = {
+    "memory": "references/memory-and-review.md",
+    "vault": "references/memory-and-review.md",
+    "queues": "references/memory-and-review.md",
+    "note": "references/workspace-operations.md",
+    "file": "references/workspace-operations.md",
+    "chat": "references/workspace-operations.md",
+    "project": "references/workspace-operations.md",
+    "task": "references/tasks.md",
+    "schedule": "references/automation-and-status.md",
+    "loop": "references/automation-and-status.md",
+    "webhook": "references/automation-and-status.md",
+    "context": "references/automation-and-status.md",
+    "stats": "references/automation-and-status.md",
+    "workspace": "references/automation-and-status.md",
+    "repo": "references/automation-and-status.md",
+    "examples": "reference.md",
+}
+#: Every unique reference once, in mapping order, for bare help.
+_HELP_REFERENCES: tuple[str, ...] = tuple(dict.fromkeys(_HELP_TOPICS.values()))
+
+
+def _help_parts(topic: str | None = None) -> Iterator[str]:
+    """Lazily yield the shared entry and the selected reference chunks."""
+    yield _HELP_ENTRY.read_text(encoding="utf-8")
+    references = (_HELP_TOPICS[topic],) if topic else _HELP_REFERENCES
+    for relative in references:
+        yield "\n" + (_HELP_ENTRY.parent / relative).read_text(encoding="utf-8")
+
+
+def _help_text(topic: str | None = None) -> str:
+    """Return complete help, or the shared entry plus one topic reference."""
+    return "".join(_help_parts(topic))
+
 
 _SCHEDULE_FLAG_HELP: dict[str, str] = {
     "--command": "Shell command run before the prompt. Only a bypass-mode chat may set one; "
@@ -87,14 +123,6 @@ CHAT_GET_RECENT_MESSAGES = 10
 #: Characters of one message's content `chat get` returns by default.
 CHAT_MESSAGE_MAX_CHARS = 2000
 
-_VAULT_REVIEW_HELP: dict[str, str] = {
-    "keep": "Keep a note and stamp its updated date.",
-    "trash": "Move a note to trash (reversible).",
-    "restore": "Restore a trashed note.",
-    "complete": "Close a project out into projects/completed/.",
-    "restore-completed": "Undo a project completion.",
-    "delete": "Permanently delete a trashed note.",
-}
 _CHAT_TARGET_HELP: dict[str, str] = {
     "get": "Get one chat's metadata and recent messages.",
     "archive": "Archive a chat to the vault.",
@@ -135,19 +163,10 @@ _PATH_FAILURES = (OSError, RuntimeError, ValueError)
 def is_agent_invocation(argv: list[str]) -> bool:
     """True when ``argv`` (without the program name) is an agent command.
 
-    ``ciao run`` is the operator's server launcher and ``ciao gws
-    <profile> <service>`` the gws passthrough; only a bare ``gws status``
-    belongs to the agent surface among the shared nouns.
+    ``ciao run`` is the operator's server launcher and stays outside this surface.
     """
     argv = _strip_json_flag(argv)
-    if not argv:
-        return False
-    if argv[0] in AGENT_NOUNS:
-        return True
-    verbs = _SHARED_NOUN_VERBS.get(argv[0])
-    if verbs is None or len(argv) < 2 or argv[1] not in verbs:
-        return False
-    return argv[0] != "gws" or len(argv) == 2
+    return bool(argv) and argv[0] in AGENT_NOUNS
 
 
 def _emit(envelope: dict[str, Any]) -> int:
@@ -175,19 +194,17 @@ def _verbs(parent: argparse.ArgumentParser, dest: str = "verb") -> argparse._Sub
 
 #: Every flag `chat needs-action` takes, and the param it fills.
 _NEEDS_ACTION_FLAG_PARAMS: tuple[tuple[str, str], ...] = (
-    ("--command-file", "command"), ("--note", "note"), ("--profile", "profile"),
+    ("--command-file", "command"), ("--note", "note"),
     ("--mode", "mode"), ("--tool", "tool"), ("--setting", "setting"),
-    ("--reason", "reason"), ("--server", "server"), ("--provider", "provider"),
+    ("--reason", "reason"),
 )
 #: The flags each agent-raisable kind accepts. Values are checked by the engine.
 _NEEDS_ACTION_FLAGS: dict[str, frozenset[str]] = {
     "command": frozenset({"--command-file", "--note"}),
-    "gws_auth": frozenset({"--profile"}),
     "permission_mode": frozenset({"--mode", "--note"}),
     "device_code": frozenset({"--tool"}),
     "system_setting": frozenset({"--setting", "--note"}),
     "restart": frozenset({"--reason", "--note"}),
-    "mcp_auth": frozenset({"--server", "--provider"}),
 }
 assert set(_NEEDS_ACTION_FLAGS) == AGENT_ACTION_KINDS
 
@@ -200,12 +217,22 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--json", action="store_true", help="Accepted for compatibility; output is always JSON.")
     nouns = parser.add_subparsers(dest="noun", metavar="<noun>")
 
-    nouns.add_parser("help", help="Print the ciao-cli command reference.")
+    help_parser = nouns.add_parser("help", help="Print the operator CLI reference.")
+    help_parser.add_argument(
+        "topic", nargs="?", choices=tuple(_HELP_TOPICS),
+        help="Print the shared entry plus one topic reference (default: the whole reference).",
+    )
 
     context = _verbs(nouns.add_parser("context", help="Workspace, project and chat context."))
     context.add_parser("get", help="Return the active workspace, project, chat and server status.")
     logs = context.add_parser("logs", help="Return Ciaobot's version and recent workspace-scoped failed job runs.")
     logs.add_argument("--lines", type=int, default=200, help="Retained compatibility count, 1-1000; no log tail is read.")
+
+    stats = nouns.add_parser("stats", help="Usage statistics for the active workspace.")
+    stats.add_argument(
+        "--range", dest="range_days", type=int, choices=STATS_RANGES, default=30,
+        help="Days covered: 7, 30, 90 or 365 (default 30).",
+    )
 
     memory = _verbs(nouns.add_parser("memory", help="Bounded native-guide memory."))
     memory.add_parser("status", help="Memory usage and diagnostics.")
@@ -214,24 +241,17 @@ def build_parser() -> argparse.ArgumentParser:
     update.add_argument("--action", required=True, choices=["add", "replace", "remove"])
     update.add_argument("--entry", default="", help="New text for add/replace.")
     update.add_argument("--match", default="", help="Existing entry text for replace/remove.")
+    learn = memory.add_parser("learn", help="Retired. Draft reusable lessons in Memory → Queue.")
+    learn.add_argument("--text-file", required=True, help="File holding the lesson, one line.")
+    learn.add_argument("--source", default="", help="Chat or archive id the lesson came from.")
+    learn.add_argument("--request", default="", help="User-request id, for a memory instruction with no archived turn.")
 
-    vault = _verbs(nouns.add_parser("vault", help="Vault search and review."))
+    vault = _verbs(nouns.add_parser("vault", help="Vault search."))
     search = vault.add_parser("search", help="Full-text search of the active vault.")
     search.add_argument("query")
     search.add_argument("--limit", type=int, default=10)
-    review = _verbs(vault.add_parser("review", help="Vault-note review queue."), dest="action")
-    review.add_parser("list", help="List review candidates (stale, orphaned, duplicate, weakly linked).")
-    show = review.add_parser("show", help="Show one candidate's evidence.")
-    show.add_argument("path")
-    # `restore-completed` is hyphenated like the rest of the verb surface; the
-    # action it maps to is the review module's own `restore_completed`.
-    for verb, verb_help in _VAULT_REVIEW_HELP.items():
-        sub = review.add_parser(verb, help=verb_help)
-        sub.add_argument("--candidate", required=True)
-        if verb == "delete":
-            sub.add_argument("--confirm", required=True, help="Repeat the candidate id.")
 
-    note = _verbs(nouns.add_parser("note", help="Vault notes: create one, relate, verify."))
+    note = _verbs(nouns.add_parser("note", help="Vault notes: create one, list the ones related to it."))
     create = note.add_parser("create", help="Create a vault note with canonical frontmatter.")
     create.add_argument("--type", required=True, dest="note_type", help="Category id or alias from VOCABULARY.md.")
     create.add_argument("--title", required=True, help="The note's title; it also names the file.")
@@ -253,20 +273,6 @@ def build_parser() -> argparse.ArgumentParser:
     related = note.add_parser("related", help="List the vault notes connected to one note.")
     related.add_argument("path", help="The note, vault-relative (People/Sofia.md).")
     related.add_argument("--limit", type=int, default=15, help="At most this many related notes (1-50).")
-    verify = note.add_parser("verify", help="Record one stale note's verification verdict.")
-    # A path, not the payload itself. The verdict's before/after text and its
-    # citations are user prose: as a shell argument it would be mangled by
-    # `$()`, backticks and quotes, and it would sit in the process table. The
-    # same rule as `skill-proposal-add --input-file` and `chat handover
-    # --messages`, and the server reads and bounds the document rather than the
-    # caller reading it and posting the parsed dict.
-    verify.add_argument(
-        "--payload-file",
-        required=True,
-        metavar="FILE",
-        help="JSON document holding the verdict: relative_path, expected_revision, "
-        "outcome, coverage, evidence, before/after, reason. Never pass the prose itself.",
-    )
 
     file_ = _verbs(nouns.add_parser("file", help="Surface a workspace file in the pinned panel."))
     surface = file_.add_parser("surface", help="Open a workspace file in the pinned panel.")
@@ -294,12 +300,6 @@ def build_parser() -> argparse.ArgumentParser:
         elif verb == "update":
             for flag, _param in _CHAT_UPDATE_FLAGS:
                 sub.add_argument(flag, default=None)
-            sub.add_argument(
-                "--code",
-                choices=("on", "off"),
-                default=None,
-                help="Code mode for a chat in a project linked to a repository.",
-            )
         elif verb == "handover":
             sub.add_argument("--provider", default="")
             sub.add_argument("--model", default="")
@@ -338,13 +338,10 @@ def build_parser() -> argparse.ArgumentParser:
         "and never presses Enter.",
     )
     needs.add_argument("--note", default=None, help="One short line shown on the card.")
-    needs.add_argument("--profile", default=None, help="gws_auth: the gws profile to sign in again.")
     needs.add_argument("--mode", default=None, help="permission_mode: the mode to ask for.")
     needs.add_argument("--tool", default=None, help="device_code: gh or az.")
     needs.add_argument("--setting", default=None, help="system_setting: the macOS privacy setting.")
     needs.add_argument("--reason", default=None, help="restart: config or update.")
-    needs.add_argument("--server", default=None, help="mcp_auth: the MCP server to sign in to.")
-    needs.add_argument("--provider", default=None, help="mcp_auth: claude or opencode (defaults to this chat's).")
 
     project = _verbs(nouns.add_parser("project", help="Projects in the active workspace."))
     plist = project.add_parser("list", help="List projects.")
@@ -379,7 +376,7 @@ def build_parser() -> argparse.ArgumentParser:
     tcreate = task.add_parser("create", help="File a task.")
     tcreate.add_argument("--title", required=True)
     # The body is Markdown prose (description, links, acceptance criteria):
-    # a path, for the same reason `note verify --payload-file` is one.
+    # a path, because the body is Markdown prose the shell must not touch.
     tcreate.add_argument("--body-file", default=None, metavar="FILE", help="Markdown file holding the task body: @file.md or a plain path.")
     tcreate.add_argument("--project", default=None)
     tcreate.add_argument("--due", default=None, metavar="YYYY-MM-DD")
@@ -464,6 +461,27 @@ def build_parser() -> argparse.ArgumentParser:
         sub = schedule.add_parser(verb, help=verb_help)
         sub.add_argument("schedule_id")
 
+    loop = _verbs(nouns.add_parser("loop", help="Loops: this chat wakes on an interval until it ends."))
+    lstart = loop.add_parser(
+        "start", help="Start a loop bound to this chat. Give --every, one of --until or --max-runs, and one prompt source."
+    )
+    lstart.add_argument("--every", required=True, help="Cadence: Nm, Nh or NhMm, for example 5m, 1h or 1h30m.")
+    bounds = lstart.add_mutually_exclusive_group()
+    bounds.add_argument(
+        "--until", default=None,
+        help="Duration from now (90m, 1h30m), or the next wall-clock HH:MM in the Ciaobot default zone.",
+    )
+    bounds.add_argument("--max-runs", dest="max_runs", type=int, default=None, help="Number of wake-ups, 1 to 288.")
+    sources = lstart.add_mutually_exclusive_group()
+    sources.add_argument("--prompt", default=None, help="What each wake-up does.")
+    sources.add_argument(
+        "--prompt-file", default=None, metavar="FILE",
+        help="The same prompt, read from a Markdown or text file: @file.md or a plain path.",
+    )
+    loop.add_parser("list", help="List this chat's loops with their next run and last status.")
+    lstop = loop.add_parser("stop", help="Stop one of this chat's loops; ID may be omitted when the chat has exactly one.")
+    lstop.add_argument("loop_id", nargs="?", default="", metavar="ID")
+
     webhook = _verbs(nouns.add_parser("webhook", help="Webhook triggers in the active workspace."))
     webhook.add_parser("list", help="List triggers as public records.")
     wcreate = webhook.add_parser("create", help="Create a disabled trigger and mint its secret (shown once).")
@@ -494,9 +512,6 @@ def build_parser() -> argparse.ArgumentParser:
         sub = webhook.add_parser(verb, help=verb_help)
         sub.add_argument("trigger_id")
         sub.add_argument("--revision", required=True)
-
-    gws = _verbs(nouns.add_parser("gws", help="Google Workspace connection status."))
-    gws.add_parser("status", help="Report whether the Google Workspace login is valid.")
 
     workspace = _verbs(nouns.add_parser("workspace", help="Configured logical workspaces."))
     workspace.add_parser("list", help="List the configured workspaces.")
@@ -653,21 +668,42 @@ def _command_file_text(raw: str) -> str:
             # that is not an ordinary file.
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 raise UsageError("--command-file must be an ordinary file.")
-            payload = handle.read(TERMINAL_OFFER_MAX_BYTES + 1)
+            payload = handle.read(COMMAND_MAX_BYTES + 1)
     except _PATH_FAILURES:
         raise UsageError("--command-file cannot be read.") from None
-    if len(payload) > TERMINAL_OFFER_MAX_BYTES:
+    if len(payload) > COMMAND_MAX_BYTES:
         raise UsageError("--command-file holds more text than a command may.")
     try:
         text = payload.decode("utf-8")
     except UnicodeDecodeError:
         raise UsageError("--command-file must be UTF-8 text.") from None
     try:
-        return normalize_terminal_offer(text)
-    except TerminalOfferError as exc:
+        return normalize_command(text)
+    except ChatActionError as exc:
         if exc.reason == "empty":
             raise UsageError("--command-file holds no command text.") from None
         raise UsageError("--command-file holds text a command may not contain.") from None
+
+
+_LEARNING_TEXT_MAX_BYTES = 4096
+
+
+def _learning_text_file(raw: str) -> str:
+    """The lesson text read from ``--text-file``: an ordinary, bounded UTF-8 file."""
+    try:
+        path = Path(raw).expanduser().resolve()
+        if is_credential_adjacent(path) or not stat.S_ISREG(path.stat().st_mode):
+            raise UsageError("--text-file must name an ordinary non-credential file.")
+        with path.open("rb") as handle:
+            payload = handle.read(_LEARNING_TEXT_MAX_BYTES + 1)
+    except _PATH_FAILURES:
+        raise UsageError("--text-file could not be read.") from None
+    if len(payload) > _LEARNING_TEXT_MAX_BYTES:
+        raise UsageError("--text-file is larger than a learning can be.")
+    try:
+        return payload.decode("utf-8").strip()
+    except UnicodeDecodeError as exc:
+        raise UsageError("--text-file must be UTF-8 text.") from exc
 
 
 def resolve(args: argparse.Namespace) -> tuple[str, dict[str, Any]] | None:
@@ -679,6 +715,8 @@ def resolve(args: argparse.Namespace) -> tuple[str, dict[str, Any]] | None:
     noun, verb = args.noun, getattr(args, "verb", None)
     if noun == "help":
         return None
+    if noun == "stats":
+        return "usage_stats", {"range_days": args.range_days}
     if noun == "context":
         if verb == "logs":
             return "context_logs", {"lines": args.lines}
@@ -686,26 +724,17 @@ def resolve(args: argparse.Namespace) -> tuple[str, dict[str, Any]] | None:
     if noun == "memory":
         if verb == "status":
             return "memory_status", {}
+        if verb == "learn":
+            return "memory_learn", {
+                "text": _learning_text_file(args.text_file),
+                "source": args.source,
+                "request": args.request,
+            }
         return "memory_update", {"region": args.region, "action": args.action, "entry": args.entry, "match": args.match}
     if noun == "vault":
         if verb == "search":
             return "vault_search", {"query": args.query, "limit": args.limit}
-        action = args.action
-        if action == "list":
-            return "vault_review", {"action": "list"}
-        if action == "show":
-            return "vault_review", {"action": "inspect", "path": args.path}
-        if action == "keep":
-            return "vault_review", {"action": "decide", "candidate_id": args.candidate, "disposition": "keep"}
-        if action == "delete":
-            return "vault_review", {"action": "delete", "candidate_id": args.candidate, "confirm": args.confirm}
-        # Every remaining verb is its own action, and one is not spelled the same
-        # way: the CLI surface is hyphenated (`restore-completed`) while the
-        # review module's action is `restore_completed`. The verb stays as typed
-        # in `args.action`, so the translation belongs here rather than in the
-        # parser.
-        wire = "restore_completed" if action == "restore-completed" else action
-        return "vault_review", {"action": wire, "candidate_id": args.candidate}
+        raise AssertionError(f"unhandled vault verb {verb}")
     if noun == "note":
         if verb == "related":
             return "note_related", {"path": args.path, "limit": args.limit}
@@ -718,12 +747,7 @@ def resolve(args: argparse.Namespace) -> tuple[str, dict[str, Any]] | None:
                 "body_file": args.body_file or "",
                 "path": args.path,
             }
-        # The path crosses to the server as written. Reading the document here
-        # and posting the parsed object would move the size cap, the workspace
-        # confinement and the "is this actually a file" check into the one place
-        # that can be bypassed, for no gain: the payload is user prose the shell
-        # must not touch, and a path is not prose.
-        return "verify_note", {"payload_file": args.payload_file}
+        raise AssertionError(f"unhandled note verb {verb}")
     if noun == "file":
         return "file_surface", {"path": args.path}
     if noun == "chat":
@@ -761,8 +785,6 @@ def resolve(args: argparse.Namespace) -> tuple[str, dict[str, Any]] | None:
                 value = getattr(args, flag.lstrip("-").replace("-", "_"), None)
                 if value is not None:
                     arguments[param] = value
-            if args.code is not None:
-                arguments["code_mode"] = args.code == "on"
             return "chat_update", arguments
         if verb == "reload":
             return "chat_reload", {"chat_id": args.chat}
@@ -882,6 +904,22 @@ def resolve(args: argparse.Namespace) -> tuple[str, dict[str, Any]] | None:
         if verb in ("create", "update", "preview"):
             return "schedule", _schedule_arguments(args, verb)
         return "schedule_action", {"schedule_id": args.schedule_id, "action": verb}
+    if noun == "loop":
+        if verb == "list":
+            return "loop_list", {}
+        if verb == "stop":
+            return "loop_stop", {"loop_id": args.loop_id}
+        # The engine refuses a missing bound or prompt, and a duration it cannot parse.
+        loop_arguments: dict[str, Any] = {"every": args.every}
+        if args.until is not None:
+            loop_arguments["until"] = args.until
+        if args.max_runs is not None:
+            loop_arguments["max_runs"] = args.max_runs
+        if args.prompt_file is not None:
+            loop_arguments["prompt"] = _task_body(args.prompt_file, flag="--prompt-file") or ""
+        else:
+            loop_arguments["prompt"] = args.prompt or ""
+        return "loop_start", loop_arguments
     if noun == "webhook":
         if verb == "list":
             return "webhook_list", {}
@@ -917,8 +955,6 @@ def resolve(args: argparse.Namespace) -> tuple[str, dict[str, Any]] | None:
             "trigger_id": args.trigger_id,
             "expected_revision": args.revision,
         }
-    if noun == "gws":
-        return "gws_status", {}
     if noun == "workspace":
         return "workspaces_list", {}
     if noun == "repo":
@@ -966,8 +1002,8 @@ def main(argv: list[str]) -> int:
         return 2
     if args.noun == "help":
         try:
-            sys.stdout.write(_SKILL_PATH.read_text(encoding="utf-8"))
-            sys.stdout.write("\n" + _SKILL_PATH.with_name("reference.md").read_text(encoding="utf-8"))
+            for part in _help_parts(args.topic):
+                sys.stdout.write(part)
         except OSError:
             parser.print_help()
         return 0

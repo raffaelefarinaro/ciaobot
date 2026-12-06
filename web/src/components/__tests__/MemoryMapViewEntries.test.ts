@@ -7,7 +7,7 @@
  * "is this file old?" would show a person note re-stamped yesterday as clean
  * while it held a fact from 2019. What is pinned here is that the node reports
  * the entry coverage *beside* the whole-note flag (never raising it, because the
- * nightly worklist is where an overdue bullet becomes a plan), that a mixed note
+ * care worklist is where an overdue bullet becomes a plan), that a mixed note
  * looks mixed, and that a node whose body could not be read carries no coverage
  * rather than a clean-looking zero.
  */
@@ -43,7 +43,7 @@ function finding(over: Record<string, unknown> = {}) {
     identity: 'a'.repeat(64),
     excerpt: '- Landlord is Mr Silva [verified: 2019-05-01]',
     reason: 'aged',
-    detail: 'unverified for 2698d against a 90d horizon',
+    detail: 'unverified for 2698d against a 30d horizon',
     age_days: 2698,
     last_verified: '2019-05-01',
     own_date: true,
@@ -54,7 +54,7 @@ function finding(over: Record<string, unknown> = {}) {
 function payload() {
   const base = (over: Record<string, unknown> = {}) => ({
     tags: [], aliases: [], description: '', workspace: 'personal', degree: 1,
-    mtime: 1, updated: '2026-09-29', age_days: 1, threshold_days: 90, ...over,
+    mtime: 1, updated: '2026-09-29', age_days: 1, threshold_days: 30, ...over,
   })
   return {
     nodes: [
@@ -127,7 +127,7 @@ describe('MemoryMapView entry coverage', () => {
       return Promise.resolve({})
     })
     const store = useProjectStore()
-    store.workspaces = [{ name: 'personal', vault_root: '/tmp/vault', default_provider: 'claude', gws_profile: '' }]
+    store.workspaces = [{ name: 'personal', vault_root: '/tmp/vault', default_provider: 'claude' }]
     store.activeWorkspace = 'personal'
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
     HTMLCanvasElement.prototype.getContext = vi.fn(() => null) as never
@@ -159,9 +159,9 @@ describe('MemoryMapView entry coverage', () => {
     // The date and the number in one clause. A trailing em dash here read as a
     // sentence the layout had cut off, which is a different claim from the one
     // the tile is making.
-    expect(block.text()).toContain('Checked 2019-05-01 — unverified for 2698d against a 90d horizon')
+    expect(block.text()).toContain('Checked 2019-05-01 — unverified for 2698d against a 30d horizon')
     // The whole-note flag is untouched: `stale` is the file verdict and the
-    // nightly worklist is where an overdue bullet becomes a plan, so the map
+    // care worklist is where an overdue bullet becomes a plan, so the map
     // reports beside it rather than raising it.
     expect(wrapper.find('.mm-tile-stale').exists()).toBe(false)
     expect(block.classes()).toContain('mm-tile-entries--due')

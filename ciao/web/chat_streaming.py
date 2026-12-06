@@ -14,34 +14,45 @@ manager still patch the code that executes.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import time
 import uuid
-from collections.abc import AsyncGenerator, Coroutine, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
-from ciao.cli_envelopes import CODE_MODE_CONTINUE_PROMPT, RELOAD_CONTINUE_PROMPT
+from ciao.cli_envelopes import RELOAD_CONTINUE_PROMPT
 from ciao.config import CiaoConfig
 from ciao.models import (
     AgentRequest,
     AssistantTextDelta,
     ChatContext,
+    ContextCompactedEvent,
     ImageAttachment,
     ModelCapabilityQuestionEvent,
     ModelChangedEvent,
     PermissionRequestEvent,
+    PermissionResolvedEvent,
     PromptCancelledEvent,
+    PromptNotStartedEvent,
+    LATE_WAKE_NOTICE,
+    WakeNoticeEvent,
     ResultEvent,
-    SteerDeliveredEvent,
+    SessionTitleEvent,
+    ShellFinishedEvent,
     StreamEvent,
     SystemStatusEvent,
     ThinkingEvent,
     ToolUseEvent,
+    verified_prompt_parts,
 )
 from ciao.provider_service import ProviderService, capabilities_for
-from ciao.providers.opencode import QuestionResponseResult
+from ciao.providers.connect_errors import annotate_reauth
+from ciao.providers.base import QuestionResponseResult
 from ciao.sessions import StateStore
 from ciao.transcripts import (
     FinalAnswerTracker,
@@ -52,20 +63,22 @@ from ciao.transcripts import (
 )
 from ciao.web import chat_service
 from ciao.web.chat_broker import (
+    BackgroundFollowupScope,
     ChatStream,
     ChatStreamBroker,
     EventsHub,
+    ExecutionIdentity,
     apply_file_touches_to_payload,
     event_to_json,
+    excludes_queue_evidence,
+    transcript_input_origin,
     public_queue,
 )
 from ciao.web.file_snapshots import SnapshotStore
-from ciao import repo_location
+from ciao import provider_registry, repo_location
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from pathlib import Path
-
-    from ciao.web.project_chats import ChatInfo
+    from ciao.web.project_chats import ChatInfo, ProjectInfo
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +151,7 @@ class ChatStreamingHost(Protocol):
     """The complete manager surface used by :class:`ChatStreaming`."""
 
     _chats: dict[str, ChatInfo]
+    _projects: dict[str, ProjectInfo]
     _providers: dict[str, ProviderService]
     _config: CiaoConfig
     _state: StateStore
@@ -157,15 +171,9 @@ class ChatStreamingHost(Protocol):
 
     def _agent_root_for_chat(self, chat_id: str) -> Path: ...
 
+    def _vault_root_for_chat(self, chat_id: str) -> Path | None: ...
+
     async def reload_provider(self, chat_id: str) -> bool: ...
-
-    def _fallback_steers(
-        self, chat_id: str, stream: ChatStream, reason: str
-    ) -> None: ...
-
-    def on_steer_delivered(
-        self, chat_id: str, stream: ChatStream, steer_id: str
-    ) -> None: ...
 
     def on_prompt_cancelled(
         self,
@@ -174,7 +182,13 @@ class ChatStreamingHost(Protocol):
         prompt: str,
         images: list[ImageAttachment] | None,
         turn_index: int | None,
+        *,
+        not_started: PromptNotStartedEvent | None = None,
     ) -> None: ...
+
+    def _background_followup_scope(self, chat: ChatInfo) -> BackgroundFollowupScope | None: ...
+
+    def _followup_refusal(self, chat: ChatInfo, stream: ChatStream) -> PromptNotStartedEvent | None: ...
 
     @staticmethod
     def _native_question_request_id(question_json: str) -> str: ...
@@ -191,8 +205,6 @@ class ChatStreamingHost(Protocol):
         self, chat: ChatInfo, request: AgentRequest, event: ToolUseEvent
     ) -> None: ...
 
-    async def warm_gh_token(self, chat: ChatInfo) -> None: ...
-
     def build_agent_request(
         self,
         chat: ChatInfo,
@@ -206,7 +218,7 @@ class ChatStreamingHost(Protocol):
         compact: bool = False,
     ) -> AgentRequest: ...
 
-    async def _model_capable(self, model: str, chat: ChatInfo) -> bool: ...
+    def _agent_accepts_images(self, chat: ChatInfo) -> bool: ...
 
     async def _capability_candidates(
         self, chat: ChatInfo, model: str
@@ -223,6 +235,10 @@ class ChatStreamingHost(Protocol):
     def _notify_permission(
         self, chat_id: str, event: PermissionRequestEvent
     ) -> None: ...
+
+    def _clear_permission_state(
+        self, chat_id: str, request_id: str, session_id: str = ""
+    ) -> bool: ...
 
     def _notify_question(self, chat_id: str, question_json: str) -> None: ...
 
@@ -247,6 +263,7 @@ class ChatStreamingHost(Protocol):
         had_progress: bool,
         reason: str,
         unattended: bool,
+        quota_reset_at: datetime | None = None,
     ) -> bool: ...
 
     def _stop_result_payload(
@@ -257,9 +274,13 @@ class ChatStreamingHost(Protocol):
         self, chat_id: str, user_text: str, assistant_text: str
     ) -> None: ...
 
-    def _start_subagent_watcher(self, chat_id: str, project_id: str) -> None: ...
+    def apply_adapter_title(self, chat_id: str, title: str) -> bool: ...
+
 
     def _clear_chat_retry(self, chat: ChatInfo, *, status: str = "") -> None: ...
+
+    def _release_recovery_claim(self, chat_id: str) -> None: ...
+    def _owns_retry(self, chat_id: str, stream: ChatStream) -> bool: ...
     def _settle_schedule_retry(self, chat_id: str, *, succeeded: bool) -> None: ...
 
     @staticmethod
@@ -281,15 +302,24 @@ class ChatStreamingHost(Protocol):
         self, chat_id: str, project_id: str, title: str, snippet: str
     ) -> None: ...
 
-    async def _maybe_archive_proposal_helper(self, chat_id: str) -> bool: ...
-
     async def _memory_pass_turn_finished(self, chat_id: str) -> bool: ...
 
     def _discard_result_announce(self, chat_id: str) -> None: ...
 
+    def _settle_stop_notice(self, chat_id: str) -> None: ...
+
+    def note_unattended_denial(self, chat_id: str) -> None: ...
+
+    def notify_loop_run_end(self, chat_id: str) -> None: ...
+
     def _flush_result_announce(self, chat_id: str) -> bool: ...
 
-    def _background_count_now(self, chat_id: str) -> int: ...
+    def _background_work_outstanding(self, chat_id: str) -> bool: ...
+    def _note_shell_finished(self, chat_id: str, event: ShellFinishedEvent) -> None: ...
+    def _release_shell_finished_waiting(self, chat_id: str) -> None: ...
+    def _take_claimed_notice(self, chat_id: str, *, adopt: bool) -> str | None: ...
+    def _keep_unsent_echo(self, chat_id: str, text: str) -> None: ...
+    def _take_unsent_echo(self, chat_id: str) -> str | None: ...
 
     def _spawn_detached(
         self, coro: Coroutine[object, object, object], name: str
@@ -303,6 +333,7 @@ class ChatStreamingHost(Protocol):
         *,
         unattended: bool = False,
         compact: bool = False,
+        origin: str = "",
     ) -> AsyncGenerator[StreamEvent, None]: ...
 
     def _drive_stream(
@@ -320,6 +351,8 @@ class ChatStreamingHost(Protocol):
         request: AgentRequest,
         outcome: StreamOutcome,
         journal: TurnJournal,
+        *,
+        origin: str = "",
     ) -> None: ...
 
     async def _await_between_turns_drain(self, chat_id: str) -> None: ...
@@ -328,9 +361,11 @@ class ChatStreamingHost(Protocol):
 
     def _start_between_turns_drain(self, chat_id: str, project_id: str) -> None: ...
 
-    def _schedule_action_detection(self, chat_id: str) -> None: ...
-
     async def _drain_between_turns(self, chat_id: str, project_id: str) -> None: ...
+
+    def _defer_live_background_followups(self, chat_id: str, stream: ChatStream) -> None: ...
+
+    def _background_followup_terminal(self, chat_id: str, *, park: bool) -> None: ...
 
 
 @dataclass(slots=True)
@@ -352,6 +387,11 @@ class StreamOutcome:
     tool_events: list[dict[str, Any]] = field(default_factory=list)
 
 
+# How long a background Stop waits for the idle drain to unwind before its
+# handoff gives up on it and releases the teardown registration.
+_STOP_HANDOFF_DRAIN_TIMEOUT_S = 10.0
+
+
 class ChatStreaming:
     """Own chat drive-loop, provider-stream, and drain lifecycles."""
 
@@ -359,8 +399,13 @@ class ChatStreaming:
         self._host = host
         self._turn_perf_started: dict[tuple[str, int], float] = {}
         self._between_turn_drains: dict[str, asyncio.Task[None]] = {}
-        self._last_drain_result: dict[str, tuple[str, bool]] = {}
         self._drive_tasks: dict[str, tuple[ChatStream, asyncio.Task[None]]] = {}
+        # A background Stop's shared teardown: the drain unwind plus the
+        # provider abort. A foreground drive joins it before it enters.
+        self._stop_handoffs: dict[str, asyncio.Task[None]] = {}
+        # A foreground drive that has not entered the provider yet. The event
+        # is its withdrawal signal: Stop sets it to wake the wait.
+        self._pre_entry: dict[str, tuple[ChatStream, asyncio.Event]] = {}
 
     @property
     def turn_perf_started(self) -> dict[tuple[str, int], float]:
@@ -370,16 +415,109 @@ class ChatStreaming:
     def between_turn_drains(self) -> dict[str, asyncio.Task[None]]:
         return self._between_turn_drains
 
-    @property
-    def last_drain_results(self) -> dict[str, tuple[str, bool]]:
-        return self._last_drain_result
+    def _drain_pending(self, chat_id: str) -> asyncio.Task[None] | None:
+        task = self._between_turn_drains.get(chat_id)
+        return task if task is not None and not task.done() else None
 
     def has_live_drain(self, chat_id: str) -> bool:
-        task = self._between_turn_drains.get(chat_id)
-        return task is not None and not task.done()
+        return self._drain_pending(chat_id) is not None
 
-    def discard_drain_result(self, chat_id: str) -> None:
-        self._last_drain_result.pop(chat_id, None)
+    def teardown_unsettled(self, chat_id: str) -> bool:
+        """True while a Stop handoff or a not-yet-entered drive is outstanding.
+
+        An idle or cancelling drain never counts: every Claude chat has one
+        between turns, and a stuck one must not make the chat undeletable.
+        """
+        return chat_id in self._stop_handoffs or chat_id in self._pre_entry
+
+    def pending_stop_handoff(self, chat_id: str) -> asyncio.Task[None] | None:
+        task = self._stop_handoffs.get(chat_id)
+        if task is None or task.done():
+            return None
+        return task
+
+    async def join_stop_handoff(self, chat_id: str) -> None:
+        task = self.pending_stop_handoff(chat_id)
+        if task is not None:
+            await self._join_task(task)
+
+    def begin_background_stop(
+        self, chat_id: str, finish: Callable[[], Awaitable[None]]
+    ) -> asyncio.Task[None]:
+        """Start (or share) the teardown that follows a background Stop."""
+        pending = self.pending_stop_handoff(chat_id)
+        if pending is not None:
+            return pending
+
+        async def _handoff() -> None:
+            try:
+                await asyncio.wait_for(
+                    self._host._await_between_turns_drain(chat_id),
+                    _STOP_HANDOFF_DRAIN_TIMEOUT_S,
+                )
+            except TimeoutError:
+                # A drain that ignores cancellation must not hold the
+                # registration forever: it would keep the chat undeletable.
+                logger.warning(
+                    "Drain for chat %s did not unwind within %.0fs of Stop; "
+                    "continuing the handoff",
+                    chat_id,
+                    _STOP_HANDOFF_DRAIN_TIMEOUT_S,
+                )
+            try:
+                await finish()
+            except Exception:
+                logger.exception("Background stop teardown failed for chat %s", chat_id)
+
+        task = asyncio.create_task(_handoff())
+        self._stop_handoffs[chat_id] = task
+
+        def _settled(finished: asyncio.Task[None]) -> None:
+            if self._stop_handoffs.get(chat_id) is finished:
+                self._stop_handoffs.pop(chat_id, None)
+
+        task.add_done_callback(_settled)
+        return task
+
+    def request_pre_entry_stop(self, chat_id: str, stream: ChatStream) -> bool:
+        """Wake a drive still waiting on its predecessor so it withdraws."""
+        slot = self._pre_entry.get(chat_id)
+        if slot is None or slot[0] is not stream:
+            return False
+        slot[1].set()
+        return True
+
+    async def _join_predecessors(self, chat_id: str) -> None:
+        await self._host._await_between_turns_drain(chat_id)
+        await self.join_stop_handoff(chat_id)
+
+    async def _await_predecessor(self, chat_id: str, stream: ChatStream) -> bool:
+        """Wait for the previous drain and stop handoff; True if Stop withdrew us."""
+        slot = self._pre_entry.get(chat_id)
+        if self._drain_pending(chat_id) is None and self.pending_stop_handoff(chat_id) is None:
+            # Nothing to wait for: stay synchronous, as a drive with no
+            # predecessor always was, so a cancel lands in the turn itself.
+            await self._host._await_between_turns_drain(chat_id)
+            if slot is not None and slot[0] is stream:
+                self._pre_entry.pop(chat_id, None)
+            return stream.user_stopped
+        event = slot[1] if slot is not None and slot[0] is stream else asyncio.Event()
+        join = asyncio.create_task(self._join_predecessors(chat_id))
+        stopper = asyncio.create_task(event.wait())
+        try:
+            await asyncio.wait({join, stopper}, return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            stream.finish()
+            self._host._broker.clear(chat_id, stream)
+            raise
+        finally:
+            join.cancel()
+            stopper.cancel()
+            await asyncio.gather(join, stopper, return_exceptions=True)
+            current = self._pre_entry.get(chat_id)
+            if current is not None and current[0] is stream:
+                self._pre_entry.pop(chat_id, None)
+        return stream.user_stopped
 
     def drive_task(
         self, chat_id: str, stream: ChatStream | None = None
@@ -428,11 +566,7 @@ class ChatStreaming:
         unattended: bool,
         compact: bool = False,
     ) -> None:
-        # The one place a turn begins, so it is the one place a subscriber hears
-        # about it. Announced before the task exists: the drive loop is the turn,
-        # and a watcher that subscribes after it would miss the whole of it.
-        if not unattended:
-            self._host.notify_turn_started(chat_id, stream)
+        self._pre_entry[chat_id] = (stream, asyncio.Event())
         task = asyncio.create_task(
             self.drive(
                 chat_id=chat_id,
@@ -453,8 +587,27 @@ class ChatStreaming:
             current = self._drive_tasks.get(chat_id)
             if current is not None and current[1] is finished:
                 self._drive_tasks.pop(chat_id, None)
+            # A drive cancelled before its first step never reaches
+            # ``_await_predecessor``'s cleanup; the slot is identity-checked on
+            # the stream so a newer admission's slot stays.
+            slot = self._pre_entry.get(chat_id)
+            if slot is not None and slot[0] is stream:
+                self._pre_entry.pop(chat_id, None)
 
         task.add_done_callback(_clear)
+        if not unattended:
+            try:
+                self._host.notify_turn_started(chat_id, stream)
+            except Exception:
+                logger.exception("Turn-start notification failed for chat %s", chat_id)
+
+    def _clear_stable_context(self, chat_id: str) -> None:
+        """Forget the stable-context marker so the next user turn re-sends the stable facts."""
+        chat = self._host._chats.get(chat_id)
+        if chat is not None:
+            chat.context_digest = ""
+            chat.context_session_id = ""
+            self._host._save()
 
     def _save_at_turn_end(self, chat_id: str) -> None:
         """Persist the registry at turn end without letting a failed write skip teardown.
@@ -491,6 +644,7 @@ class ChatStreaming:
         current_prompt = prompt
         current_images = images
         current_turn_index = turn_index
+        current_origin = stream.foreground_origin
         # ``prompt`` is the bare command when the drive began as a compaction,
         # so the late title below must not read it as the user's words.
         began_compact = compact
@@ -505,16 +659,25 @@ class ChatStreaming:
         last_error_text = ""
         had_provider_progress = False
         repo_hints: list[str] = []
-        await self._host._await_between_turns_drain(chat_id)
+        withdrawn = await self._await_predecessor(chat_id, stream)
+        # A compaction is a command, never a chip; only the first pass can be
+        # withdrawn, so the flag is consumed there.
+        withdraw_pending = withdrawn and not compact
 
         hidden_turn = False
+        retry_armed = False
+        not_started: PromptNotStartedEvent | None = None
+        completed_execution: ExecutionIdentity | None = None
 
         def _arm_retry(*args: Any, **kwargs: Any) -> bool:
             # A compaction is a command, and a hidden continuation is not a
             # user prompt: neither is replayed on a retry.
+            nonlocal retry_armed
             if compact or hidden_turn:
                 return False
-            return self._host._arm_retry(*args, **kwargs)
+            armed = bool(self._host._arm_retry(*args, **kwargs))
+            retry_armed = retry_armed or armed
+            return armed
 
         try:
             while True:
@@ -524,8 +687,18 @@ class ChatStreaming:
                 # force-closed partial): the selected answer then replaces the
                 # carry-over even when it is empty (#2139 review).
                 turn_answer_ready = False
-                stream.steered_turn_indexes.clear()
-                stream.running_turn_index = current_turn_index
+                turn_succeeded = False
+                terminal_succeeded = False
+                # The turn index the answer is filed under.
+                turn_verify_index: int | None = None
+                executing_chat = self._host._chats.get(chat_id)
+                turn = (
+                    executing_chat.turn_reference(current_turn_index)
+                    if executing_chat is not None and current_turn_index is not None else None
+                )
+                execution = stream.start_execution(turn)
+                publish_execution = functools.partial(stream.publish, execution=execution)
+                turn_publish_generation = stream.begin_publish_turn(current_turn_index)
                 turn_steps = TextStepJoiner()
                 turn_segment = FinalAnswerTracker()
                 turn_result_published = False
@@ -537,11 +710,14 @@ class ChatStreaming:
                     run_unattended: bool = turn_unattended,
                     run_turn_index: int | None = current_turn_index,
                     run_compact: bool = compact,
+                    run_origin: str = current_origin,
                 ) -> None:
                     nonlocal turn_assistant_text, turn_answer_text, turn_answer_ready
+                    nonlocal turn_succeeded, terminal_succeeded, turn_verify_index
                     nonlocal question_paused, had_error, last_error_text
                     nonlocal had_provider_progress, turn_result_published
                     nonlocal last_assistant_text, last_answer_text
+                    nonlocal not_started
                     # Set once Stop cancelled this turn's prompt: the turn's
                     # bookkeeping was rolled back, so its result must not
                     # recreate any of it.
@@ -552,16 +728,24 @@ class ChatStreaming:
                         images=run_images,
                         unattended=run_unattended,
                         compact=run_compact,
+                        origin=run_origin,
                     ):
+                        if isinstance(event, PromptNotStartedEvent):
+                            not_started = event
+                            self._host.on_prompt_cancelled(
+                                chat_id, stream, run_prompt, run_images, run_turn_index,
+                                not_started=event,
+                            )
+                            continue
                         if isinstance(event, PromptCancelledEvent):
                             self._host.on_prompt_cancelled(
                                 chat_id, stream, run_prompt, run_images, run_turn_index
                             )
                             prompt_cancelled = True
                             continue
-                        if isinstance(event, SteerDeliveredEvent):
-                            self._host.on_steer_delivered(
-                                chat_id, stream, event.delivery_id
+                        if isinstance(event, PermissionResolvedEvent):
+                            self._host._clear_permission_state(
+                                chat_id, event.request_id, event.session_id
                             )
                             continue
                         payload = event_to_json(event)
@@ -603,22 +787,15 @@ class ChatStreaming:
                                 )
                             cm = self._host._chats.get(chat_id)
                             if cm is not None:
-                                rec = cm.user_turn_timings.setdefault(
-                                    str(run_turn_index), {}
-                                )
-                                rec["completed_at"] = completed_at
-                                if duration_ms is not None:
-                                    rec["duration_ms"] = duration_ms
-                                # Steers delivered into this turn finish with it.
-                                for steered_index in stream.steered_turn_indexes:
-                                    steered_rec = cm.user_turn_timings.setdefault(
-                                        str(steered_index), {}
+                                with stream.publish_lock:
+                                    rec = cm.user_turn_timings.setdefault(
+                                        str(run_turn_index), {}
                                     )
-                                    steered_rec["completed_at"] = completed_at
+                                    rec["completed_at"] = completed_at
                                     if duration_ms is not None:
-                                        steered_rec["duration_ms"] = duration_ms
-                                stream.steered_turn_indexes.clear()
-                                sent_at_rec = rec.get("sent_at", "")
+                                        rec["duration_ms"] = duration_ms
+                                    turn_verify_index = run_turn_index
+                                    sent_at_rec = rec.get("sent_at", "")
                                 self._host._save()
                             else:
                                 sent_at_rec = ""
@@ -635,7 +812,7 @@ class ChatStreaming:
                                 cancelled_chat.context_digest = ""
                                 self._host._save()
                         if payload:
-                            stream.publish(payload)
+                            publish_execution(payload)
                             if isinstance(event, ResultEvent):
                                 turn_result_published = True
                         if (
@@ -645,11 +822,10 @@ class ChatStreaming:
                         ):
                             # The compacted session no longer holds the stable
                             # context, so the next user turn must re-send it.
-                            compacted = self._host._chats.get(chat_id)
-                            if compacted is not None:
-                                compacted.context_digest = ""
-                                compacted.context_session_id = ""
-                                self._host._save()
+                            self._clear_stable_context(chat_id)
+                        if isinstance(event, ContextCompactedEvent):
+                            # The agent compacted its own session mid-turn.
+                            self._clear_stable_context(chat_id)
                         turn_steps.feed(event)
                         turn_segment.feed(event)
                         if isinstance(
@@ -665,6 +841,7 @@ class ChatStreaming:
                         if isinstance(event, PermissionRequestEvent):
                             self._host._notify_permission(chat_id, event)
                             if unattended:
+                                self._host.note_unattended_denial(chat_id)
                                 permission_result = await self._host.respond_permission(
                                     chat_id,
                                     request_id=event.request_id,
@@ -785,11 +962,12 @@ class ChatStreaming:
                                 # re-announce the previous turn's answer.
                                 last_assistant_text = ""
                                 last_answer_text = ""
+                                terminal_succeeded = False
                             elif event.is_error:
                                 had_error = True
                                 result_text = event.result or ""
                                 last_error_text = result_text
-                                if chat_service._is_retryable_quota_error(result_text):
+                                if event.quota_limited or chat_service._is_retryable_quota_error(result_text):
                                     _arm_retry(
                                         chat_id,
                                         stream,
@@ -799,17 +977,7 @@ class ChatStreaming:
                                         had_progress=had_provider_progress,
                                         reason=result_text or "quota limit",
                                         unattended=run_unattended,
-                                    )
-                                elif chat_service._is_terminal_quota_error(result_text):
-                                    _arm_retry(
-                                        chat_id,
-                                        stream,
-                                        kind="quota_terminal",
-                                        current_prompt=run_prompt,
-                                        current_images=run_images,
-                                        had_progress=had_provider_progress,
-                                        reason=result_text or "quota limit",
-                                        unattended=run_unattended,
+                                        quota_reset_at=event.quota_reset_at if event.quota_limited else None,
                                     )
                                 elif chat_service._is_retryable_connection_error(
                                     result_text
@@ -841,6 +1009,8 @@ class ChatStreaming:
                                     event.result or "", event.final_text, turn_segment
                                 )
                                 turn_answer_ready = True
+                                turn_succeeded = True
+                                terminal_succeeded = not event.recovered_with_pending
 
                 turn_task: asyncio.Task | None = None
                 if stream.user_stopped:
@@ -854,16 +1024,37 @@ class ChatStreaming:
                     # re-announcing the previous turn's answer.
                     last_assistant_text = ""
                     last_answer_text = ""
-                    stream.publish(
-                        self._host._stop_result_payload(
+                    if withdraw_pending or stream.followup_entry is not None:
+                        # Stop landed while the drive waited on its
+                        # predecessor: the prompt never reached the provider,
+                        # so it returns to the waiting queue as a chip.
+                        withdraw_pending = False
+                        self._host.on_prompt_cancelled(
                             chat_id,
-                            turn_index=current_turn_index,
-                            text=turn_steps.text,
+                            stream,
+                            current_prompt,
+                            current_images,
+                            current_turn_index,
                         )
-                    )
+                        current_turn_index = None
+                        publish_execution(
+                            self._host._stop_result_payload(
+                                chat_id, turn_index=None, text=""
+                            )
+                        )
+                    else:
+                        publish_execution(
+                            self._host._stop_result_payload(
+                                chat_id,
+                                turn_index=current_turn_index,
+                                text=turn_steps.text,
+                            )
+                        )
                 else:
-                    turn_task = asyncio.create_task(
-                        _run_turn(), name=f"chat-turn-{chat_id}"
+                    turn_task = stream.create_turn_task(
+                        _run_turn,
+                        generation=turn_publish_generation,
+                        name=f"chat-turn-{chat_id}",
                     )
                 stream.turn_task = turn_task
                 try:
@@ -882,7 +1073,7 @@ class ChatStreaming:
                             turn_steps.text, None, turn_segment
                         )
                         turn_answer_ready = True
-                        stream.publish(
+                        publish_execution(
                             self._host._stop_result_payload(
                                 chat_id,
                                 turn_index=current_turn_index,
@@ -898,7 +1089,7 @@ class ChatStreaming:
                         last_assistant_text = ""
                         last_answer_text = ""
                         if not turn_result_published:
-                            stream.publish(
+                            publish_execution(
                                 self._host._stop_result_payload(
                                     chat_id,
                                     turn_index=current_turn_index,
@@ -909,7 +1100,7 @@ class ChatStreaming:
                         logger.info(
                             "Send to archived chat %s rejected mid-stream", chat_id
                         )
-                        stream.publish(
+                        publish_execution(
                             {
                                 "type": "error",
                                 "message": "This chat has been archived.",
@@ -937,7 +1128,7 @@ class ChatStreaming:
                         error_chat = self._host._chats.get(chat_id)
                         error_model = error_chat.model if error_chat else ""
                         error_session = error_chat.session_id if error_chat else ""
-                        stream.publish(
+                        publish_execution(
                             {
                                 "type": "result",
                                 "text": display_error,
@@ -961,6 +1152,8 @@ class ChatStreaming:
                                     unattended=turn_unattended,
                                     require_mcp=False,
                                 )
+                                error_request.archive_prompt_parts = stream.archive_prompt_parts
+                                error_request.exclude_queue_evidence = stream.exclude_queue_starter
                                 self._host._transcripts.record_turn(
                                     error_request,
                                     ctx=ChatContext.for_web(chat_id),
@@ -973,39 +1166,18 @@ class ChatStreaming:
                                     context_label=error_chat.title,
                                     provider=error_chat.provider,
                                     is_error=True,
+                                    foreground_origin=current_origin,
                                 )
                             except Exception:
                                 logger.exception(
                                     "Failed to persist stream error for chat %s",
                                     chat_id,
                                 )
-                        if chat_service._is_retryable_provider_startup_error(error_msg):
-                            _arm_retry(
-                                chat_id,
-                                stream,
-                                kind="startup",
-                                current_prompt=current_prompt,
-                                current_images=current_images,
-                                had_progress=had_provider_progress,
-                                reason=error_msg,
-                                unattended=turn_unattended,
-                            )
-                        elif chat_service._is_retryable_quota_error(error_msg):
+                        if chat_service._is_retryable_quota_error(error_msg):
                             _arm_retry(
                                 chat_id,
                                 stream,
                                 kind="quota",
-                                current_prompt=current_prompt,
-                                current_images=current_images,
-                                had_progress=had_provider_progress,
-                                reason=error_msg,
-                                unattended=turn_unattended,
-                            )
-                        elif chat_service._is_terminal_quota_error(error_msg):
-                            _arm_retry(
-                                chat_id,
-                                stream,
-                                kind="quota_terminal",
                                 current_prompt=current_prompt,
                                 current_images=current_images,
                                 had_progress=had_provider_progress,
@@ -1034,7 +1206,6 @@ class ChatStreaming:
                                 reason=error_msg,
                                 unattended=turn_unattended,
                             )
-                        self._host._fallback_steers(chat_id, stream, "finished")
                         parked = stream.drain_pending()
                         if parked:
                             cm_park = self._host._chats.get(chat_id)
@@ -1044,7 +1215,15 @@ class ChatStreaming:
                                 stream.publish_queue_state(cm_park.pending_queue)
                         break
                 finally:
+                    stream.end_publish_turn(turn_publish_generation)
                     stream.turn_task = None
+
+                if not_started is not None:
+                    if not stream.user_stopped and not_started.reason != "scope_changed":
+                        self._host._defer_live_background_followups(chat_id, stream)
+                    stream.accepting_queue = False
+                    current_turn_index = None
+                    break
 
                 if turn_assistant_text:
                     last_assistant_text = turn_assistant_text
@@ -1053,9 +1232,7 @@ class ChatStreaming:
                     # including an explicitly empty one: keeping the previous
                     # turn's text here would re-announce it (#2139 review).
                     last_answer_text = turn_answer_text
-
                 if question_paused:
-                    self._host._fallback_steers(chat_id, stream, "finished")
                     parked = stream.drain_pending()
                     if parked:
                         cm_park = self._host._chats.get(chat_id)
@@ -1065,9 +1242,10 @@ class ChatStreaming:
                             stream.publish_queue_state(cm_park.pending_queue)
                     break
 
-                # A steer the provider never confirmed goes back to the queue
-                # and flushes (or parks) below like any other entry.
-                self._host._fallback_steers(chat_id, stream, "finished")
+                if (
+                    not had_error and not stream.user_stopped
+                ):
+                    self._host._defer_live_background_followups(chat_id, stream)
                 next_pending = stream.drain_one()
                 skipped_blank = False
                 while next_pending is not None and not (
@@ -1097,44 +1275,18 @@ class ChatStreaming:
                 # A user Stop holds the whole queue: what is queued is parked
                 # on the chat with its chips, not run. (The task board's Stop
                 # and Detach, #1103, are the same rule.)
-                park_rest = stream.user_stopped
+                current_chat = self._host._chats.get(chat_id)
+                park_rest = stream.user_stopped or (current_chat is not None and current_chat.memory_draft is not None)
+                stream.include_memory_draft = False
+                stream.exclude_queue_starter = False
                 if stream.user_stopped:
                     stream.user_stopped = False
-                # An agent that switched this chat into code mode during the turn
-                # (`ciao chat update --code on`) gets ONE hidden continuation, so
-                # the provider restarts with the repository's skills and write
-                # roots. Consumed here whatever happens: never after a stop or an
-                # error, and a queued user message supersedes it (that turn
-                # already runs in code mode). No user-turn slot and no user_echo:
-                # the renderers skip this prompt too.
-                continue_code_mode = stream.code_mode_continue
-                stream.code_mode_continue = False
                 reload_requested = stream.reload_continue
                 stream.reload_continue = False
-                chat_cm = self._host._chats.get(chat_id)
-                if (
-                    continue_code_mode
-                    and next_pending is None
-                    and not had_error
-                    and not park_rest
-                    and chat_cm is not None
-                    and chat_cm.code_mode
-                ):
-                    current_prompt = CODE_MODE_CONTINUE_PROMPT
-                    current_images = None
-                    current_turn_index = None
-                    compact = False
-                    hidden_turn = True
-                    stream.moved_to_background = False
-                    stream.move_epoch += 1
-                    stream.move_in_flight = 0
-                    stream.move_succeeded = False
-                    continue
                 # `ciao chat reload`: drop the provider so the next turn respawns
                 # it and resumes the same session with the changed MCP servers,
                 # plugins and skills. Consumed whatever happens; a queued user
                 # message runs on the fresh provider instead of a hidden turn.
-                # (A code-mode switch above already respawned it.)
                 if reload_requested and not park_rest:
                     reloaded = await self._host.reload_provider(chat_id)
                     if not reloaded:
@@ -1147,10 +1299,9 @@ class ChatStreaming:
                         current_turn_index = None
                         compact = False
                         hidden_turn = True
-                        stream.moved_to_background = False
-                        stream.move_epoch += 1
-                        stream.move_in_flight = 0
-                        stream.move_succeeded = False
+                        current_origin = "reload"
+                        stream.foreground_origin = current_origin
+                        stream.archive_prompt_parts = ()
                         continue
                 # Stop can arrive while provider reload is awaiting. The
                 # earlier snapshot was consumed before that await, so recheck
@@ -1214,22 +1365,25 @@ class ChatStreaming:
                     break
                 if chat_meta2 is not None:
                     chat_meta2.pending_question = ""
-                    turn_index2 = chat_meta2.user_turn_count
-                    chat_meta2.user_turn_count = turn_index2 + 1
-                    if merged_image_refs:
-                        chat_meta2.user_turn_images[str(turn_index2)] = list(
-                            merged_image_refs
-                        )
-                    sent_at_iso2 = chat_service._now_iso()
-                    chat_meta2.last_activity_at = sent_at_iso2
-                    chat_meta2.last_read_at = sent_at_iso2
-                    chat_meta2.user_turn_timings[str(turn_index2)] = {
-                        "sent_at": sent_at_iso2,
-                    }
-                    if turn_origin:
-                        chat_meta2.user_turn_origin[str(turn_index2)] = turn_origin
-                    if queued_send_ids:
-                        chat_meta2.record_send_ids(turn_index2, queued_send_ids)
+                    self._host._release_shell_finished_waiting(chat_id)
+                    with stream.publish_lock:
+                        turn_index2 = chat_meta2.user_turn_count
+                        chat_meta2.user_turn_count = turn_index2 + 1
+                        chat_meta2.user_turn_ids[str(turn_index2)] = uuid.uuid4().hex
+                        if merged_image_refs:
+                            chat_meta2.user_turn_images[str(turn_index2)] = list(
+                                merged_image_refs
+                            )
+                        sent_at_iso2 = chat_service._now_iso()
+                        chat_meta2.last_activity_at = sent_at_iso2
+                        chat_meta2.last_read_at = sent_at_iso2
+                        chat_meta2.user_turn_timings[str(turn_index2)] = {
+                            "sent_at": sent_at_iso2,
+                        }
+                        if turn_origin:
+                            chat_meta2.user_turn_origin[str(turn_index2)] = turn_origin
+                        if queued_send_ids:
+                            chat_meta2.record_send_ids(turn_index2, queued_send_ids)
                     self.start_turn_perf(chat_id, turn_index2)
                     self._host._save()
                 stream.finish_drain_one(next_pending)
@@ -1253,15 +1407,23 @@ class ChatStreaming:
                 current_prompt = combined_text
                 current_images = merged_images or None
                 current_turn_index = turn_index2
+                current_origin = transcript_input_origin(turn_origin, excluded=excludes_queue_evidence(next_pending))
+                stream.foreground_origin = current_origin
+                stream.archive_prompt_parts = verified_prompt_parts(next_pending.get("prompt_parts"), current_prompt)
+                stream.followup_scope = None
+                stream.followup_entry = None
+                stream.followup_position = None
+                if (
+                    chat_meta2 is not None and next_pending.get("evidence_excluded") is False
+                    and turn_origin in {"", "retry"}
+                ):
+                    stream.followup_scope = self._host._background_followup_scope(chat_meta2)
+                    if stream.followup_scope is not None:
+                        stream.followup_entry = next_pending
                 compact = False
                 hidden_turn = False
-                # This is a new turn: a move that backgrounded the previous one
-                # has already had its reply, and the turn-end announce is
-                # evaluated once per drive on its LAST turn (#1413 review round 1).
-                stream.moved_to_background = False
-                stream.move_epoch += 1
-                stream.move_in_flight = 0
-                stream.move_succeeded = False
+            if terminal_succeeded and not (had_error or question_paused or compact or not_started):
+                completed_execution = execution
         finally:
             _late_fallback = chat_service._fallback_title(prompt) if prompt else None
             if (
@@ -1286,11 +1448,11 @@ class ChatStreaming:
             # shutdown it did not end, and the stamp stays for the next boot (#2128).
             if chat_meta is not None and chat_meta.turn_owner and not self._host._shutting_down:
                 chat_meta.turn_owner = ""
-                if compact:
+                if compact or not_started is not None:
                     self._save_at_turn_end(chat_id)
             # ``compact`` is still set only when the last pass was the
             # compaction, which leaves the previous reply as the last one.
-            if chat_meta is not None and not compact:
+            if chat_meta is not None and not compact and not_started is None:
                 chat_meta.last_response = last_assistant_text[
                     -chat_service._PROVIDER_HANDOVER_MAX_CHARS :
                 ]
@@ -1306,12 +1468,17 @@ class ChatStreaming:
                     else "empty"
                 )
                 chat_meta.last_error = (
-                    self._host._result_snippet(last_error_text or "The turn failed.")
+                    annotate_reauth(
+                        self._host._result_snippet(last_error_text or "The turn failed."),
+                        chat_meta.provider,
+                        chat_meta.model,
+                    )
                     if had_error
                     else ""
                 )
-                # A terminal SSE frame is not proof that a native V2 permission
-                # was delivered. Keep the persisted card until the response
+                chat_meta.failure_id = uuid.uuid4().hex if had_error else ""
+                # A terminal result event is not proof that a pending permission
+                # request was delivered. Keep the persisted card until the response
                 # endpoint returns success or an authoritative stale result.
                 self._save_at_turn_end(chat_id)
             repo_loc: dict[str, Any] | None = None
@@ -1344,6 +1511,8 @@ class ChatStreaming:
                     drain_chat.pending_queue = [*drain_chat.pending_queue, *draining]
                     self._save_at_turn_end(chat_id)
                     stream.publish_queue_state(drain_chat.pending_queue)
+            if not refresh_cancelled and not (current is not None and current.cancelling()):
+                stream.completed_execution = completed_execution
             stream.finish()
             self._host._broker.clear(chat_id, stream)
             done: dict[str, Any] = {
@@ -1352,40 +1521,45 @@ class ChatStreaming:
                 "project_id": project_id,
                 "is_error": had_error,
                 "last_error": chat_meta.last_error if chat_meta is not None else "",
+                "failure_id": chat_meta.failure_id if chat_meta is not None else "",
             }
             if repo_loc is not None:
                 done["repo_location"] = repo_loc
             self._host._events.publish(done)
-            chat_for_watcher = self._host._chats.get(chat_id)
+            chat_for_drain = self._host._chats.get(chat_id)
             follow_up_expected = False
             if (
-                chat_for_watcher is not None
-                and chat_for_watcher.session_id
-                and capabilities_for(chat_for_watcher.provider).background_subagents
+                chat_for_drain is not None
+                and chat_for_drain.session_id
+                and capabilities_for(chat_for_drain.provider).background_subagents
             ):
-                self._host._start_subagent_watcher(chat_id, project_id)
                 self._host._start_between_turns_drain(chat_id, project_id)
                 # A chat with a live drain gets a native follow-up turn when
                 # its background work finishes; an interim "I'll report back"
-                # announce is parked for it and released at count zero (see
+                # announce is parked for it and released when the provider
+                # reports no background work, or when the drain ends (see
                 # `drain_between_turns`).
                 follow_up_expected = True
             self._host._discard_result_announce(chat_id)
-            if not had_error and last_answer_text.strip():
+            # A loop run that failed, was denied or waits on the owner notifies
+            # here; a clean one stays quiet (see ProjectChatManager._loop_run_quiet).
+            self._host.notify_loop_run_end(chat_id)
+            owns_retry = self._host._owns_retry(chat_id, stream)
+            if turn_succeeded and not had_error and is_retry and not stream.network_retry_armed and owns_retry:
+                chat_now = self._host._chats.get(chat_id)
+                if chat_now is not None and chat_now.retry_status == "pending":
+                    self._host._clear_chat_retry(chat_now)
+            if not had_error and not_started is None and last_answer_text.strip():
                 snippet = self._host._result_snippet(last_answer_text)
                 chat_now = self._host._chats.get(chat_id)
                 if chat_now is not None:
-                    if chat_now.retry_status == "pending" and is_retry and not stream.network_retry_armed:
-                        self._host._clear_chat_retry(chat_now)
                     chat_now.last_activity_at = chat_service._now_iso()
                     chat_now.last_snippet = snippet
                     self._save_at_turn_end(chat_id)
                 title = chat_now.title if chat_now else "Ciaobot"
-                # A turn the user moved to the background (#1413) ends on an interim
-                # reply whatever its wording; the wake carries the real result.
-                interim = follow_up_expected and (
-                    stream.moved_to_background
-                    or self._host._is_interim_subagent_text(last_answer_text)
+                # Interim "I'll report back" text parks the announce for the wake.
+                interim = follow_up_expected and self._host._is_interim_subagent_text(
+                    last_answer_text
                 )
                 if interim:
                     self._host._park_result_announce(
@@ -1395,11 +1569,38 @@ class ChatStreaming:
                     self._host._announce_result_ready(
                         chat_id, project_id, title, snippet
                     )
-                    self._host._spawn_detached(
-                        self._host._maybe_archive_proposal_helper(chat_id),
-                        f"archive-proposal-helper-{chat_id}",
-                    )
-            if (stream.network_retry_turn or is_retry) and not began_compact:
+            # The reply to a loop stop note was not announced above; its marker is
+            # spent with the turn, so the next reply is announced as usual.
+            self._host._settle_stop_notice(chat_id)
+            # A retried turn that failed with an error no classifier re-armed would
+            # otherwise stay pending and re-fire on its old interval forever, never
+            # reaching a cap (#2647). Stop it; the chat's last_error keeps the reason.
+            if (
+                is_retry
+                and had_error
+                and not began_compact
+                and not retry_armed
+                and not stream.network_retry_armed
+                and owns_retry
+            ):
+                chat_unsettled = self._host._chats.get(chat_id)
+                if chat_unsettled is not None and chat_unsettled.retry_status == "pending":
+                    recovery = chat_unsettled.retry_recovery
+                    if recovery == "" or (isinstance(recovery, dict) and recovery.get("manual") is True):
+                        logger.info("chat %s retry failed without re-arming; stopping it", chat_id)
+                        self._host._clear_chat_retry(chat_unsettled, status="stopped")
+            if is_retry and owns_retry:
+                current_chat = self._host._chats.get(chat_id)
+                marker = current_chat.retry_recovery if current_chat is not None else ""
+                if current_chat is not None and isinstance(marker, dict) and marker.get("claim"):
+                    if had_error:
+                        try:
+                            self._host._release_recovery_claim(chat_id)
+                        except Exception:
+                            logger.exception("Could not release recovery claim for %s", chat_id)
+                    else:
+                        self._host._clear_chat_retry(current_chat, status="stopped")
+            if (stream.network_retry_turn or is_retry) and not began_compact and owns_retry:
                 self._host._settle_schedule_retry(
                     chat_id, succeeded=not had_error and bool(last_assistant_text.strip())
                 )
@@ -1412,9 +1613,10 @@ class ChatStreaming:
                 self._host._memory_pass_turn_finished(chat_id),
                 f"memory-pass-{chat_id}",
             )
-            # Needs-you cards: an MCP server that wants a sign-in becomes a card.
-            if chat_meta is not None:
-                self._host._schedule_action_detection(chat_id)
+            self._host._background_followup_terminal(
+                chat_id, park=had_error or question_paused or refresh_cancelled
+                or (not_started is not None and not_started.reason == "scope_changed"),
+            )
             if refresh_cancelled:
                 raise asyncio.CancelledError
 
@@ -1445,29 +1647,11 @@ class ChatStreaming:
 
         async for event in provider.execute_streaming(request):
             streamed_steps.feed(event)
+            if isinstance(event, SessionTitleEvent):
+                # The agent's own title goes to the chat, not to the PWA stream.
+                self._host.apply_adapter_title(chat_id, event.title)
+                continue
             if (
-                isinstance(event, ResultEvent)
-                and chat.provider == "claude"
-                and stream is not None
-                and stream.user_stopped
-                and event.is_error
-                and (not event.result or _is_sdk_internal_diagnostic(event.result))
-            ):
-                # A user Stop makes the SDK end on an error frame that is not
-                # an answer: either empty (#952) or a non-empty SDK/CLI
-                # diagnostic (``[ede_diagnostic] ...``, ``ResultError``, exit
-                # code). Normalize it at this boundary, before journaling or
-                # publication, into a non-error partial carrying the text that
-                # was already streamed. Substantive errors and normal
-                # completions are untouched, and a genuine non-stop failure
-                # stays an error.
-                event = replace(
-                    event,
-                    result=streamed_steps.text,
-                    is_error=False,
-                    stopped=True,
-                )
-            elif (
                 isinstance(event, ResultEvent)
                 and stream is not None
                 and stream.user_stopped
@@ -1480,16 +1664,6 @@ class ChatStreaming:
                 # opencode joins its parts with separators. Persisting that
                 # tail would drop every earlier block on reload (#1223).
                 event = replace(event, result=streamed_steps.text, stopped=True)
-            elif (
-                isinstance(event, ResultEvent)
-                and chat.provider == "claude"
-                and event.is_error
-                and _is_sdk_internal_diagnostic(event.result)
-            ):
-                # A non-stop failure whose only text is an SDK internal must
-                # not become the durable/rendered reply. Keep it an error, but
-                # replace the internal with actionable prose.
-                event = replace(event, result=_SDK_INTERNAL_ERROR_MESSAGE)
             if (
                 isinstance(event, ResultEvent)
                 and event.stopped
@@ -1504,8 +1678,11 @@ class ChatStreaming:
                 outcome.had_error = bool(event.is_error)
                 outcome.stopped = bool(event.stopped)
                 outcome.effective_model = event.effective_model or chat.model
+                # An ACP agent picks its own model when the chat has none; the chat keeps what it resolved.
+                descriptor = provider_registry.get(chat.provider)
                 if (
-                    chat.provider == "opencode"
+                    descriptor is not None
+                    and descriptor.acp_spec_path
                     and not chat.model
                     and outcome.effective_model
                 ):
@@ -1560,8 +1737,12 @@ class ChatStreaming:
                     changed = True
                 if changed:
                     self._host._save()
-            if isinstance(event, SystemStatusEvent) and (event.status or "").startswith(
-                "Compacted context"
+            # A compaction marks the turn on its own event, so the marker is not
+            # re-committed even when no status line precedes it. The status
+            # line is still honoured for providers that report only that.
+            if isinstance(event, ContextCompactedEvent) or (
+                isinstance(event, SystemStatusEvent)
+                and (event.status or "").startswith("Compacted context")
             ):
                 compacted_this_turn = True
                 if chat.context_digest or chat.context_session_id:
@@ -1595,6 +1776,8 @@ class ChatStreaming:
         request: AgentRequest,
         outcome: StreamOutcome,
         journal: TurnJournal,
+        *,
+        origin: str = "",
     ) -> None:
         """Persist a force-stopped provider pass as a partial transcript turn."""
         if request.compact:
@@ -1621,6 +1804,7 @@ class ChatStreaming:
                 tool_events=outcome.tool_events,
                 is_error=False,
                 is_partial=True,
+                foreground_origin=origin,
             )
             journal.mark_committed()
         except Exception:
@@ -1637,6 +1821,7 @@ class ChatStreaming:
         outcome: StreamOutcome,
         terminal: ResultEvent,
         journal: TurnJournal,
+        origin: str,
     ) -> None:
         """Persist a terminal that reached the outcome before an abort landed.
 
@@ -1661,6 +1846,7 @@ class ChatStreaming:
                 tool_events=outcome.tool_events,
                 is_error=bool(terminal.is_error),
                 is_partial=bool(terminal.stopped),
+                foreground_origin=origin,
             )
             journal.mark_committed()
         except Exception:
@@ -1676,6 +1862,7 @@ class ChatStreaming:
         *,
         unattended: bool = False,
         compact: bool = False,
+        origin: str = "",
         capability_timeout_s: float = CAPABILITY_QUESTION_TIMEOUT_S,
         capability_image_message: str = CAPABILITY_IMAGE_MESSAGE,
     ) -> AsyncGenerator[StreamEvent, None]:
@@ -1683,10 +1870,21 @@ class ChatStreaming:
         chat = self._host._chats.get(chat_id)
         if chat is None:
             raise ValueError(f"Chat '{chat_id}' not found")
+        active = self._host._broker.get(chat_id)
+        if active is not None and active.followup_scope is not None:
+            if (refusal := self._host._followup_refusal(chat, active)) is not None:
+                yield refusal
+                return
         if chat.archived:
             raise ValueError("Cannot send messages to an archived chat")
+        draft = chat.memory_draft
+        if draft is not None and (
+            active is None or not active.include_memory_draft or unattended or compact or origin not in {"", "excluded"}
+        ):
+            raise ValueError("A Queue draft needs an attended send or Retry now.")
 
         self._host._get_provider(chat_id)
+        previous_response = (chat.last_response, chat.last_response_status)
         # A compaction leaves the last reply in place: it is no exchange of its
         # own, and handover and the control plane read the reply.
         if not compact:
@@ -1698,7 +1896,6 @@ class ChatStreaming:
             chat.handover_context_pending and chat.handover_messages
         )
 
-        await self._host.warm_gh_token(chat)
         request = self._host.build_agent_request(
             chat,
             prompt=prompt,
@@ -1708,6 +1905,25 @@ class ChatStreaming:
             unattended=unattended,
             compact=compact,
         )
+        if active is not None:
+            active.managed_mcp = request.managed_mcp
+            if active.user_stopped and request.managed_mcp is not None:
+                attachment = request.managed_mcp
+                if attachment.registry is not None:
+                    attachment.registry.stop_execution(attachment.bearer)
+
+        def refuse_unentered_request() -> PromptNotStartedEvent | None:
+            if active is None or active.followup_scope is None:
+                return None
+            refusal = self._host._followup_refusal(chat, active)
+            if refusal is not None:
+                attachment = request.managed_mcp
+                if attachment is not None and attachment.registry is not None:
+                    attachment.registry.revoke(attachment.bearer)
+                    if attachment.on_turn_end is not None:
+                        attachment.on_turn_end(False)
+                chat.last_response, chat.last_response_status = previous_response
+            return refusal
 
         response_text = ""
         effective_model = chat.model
@@ -1717,7 +1933,7 @@ class ChatStreaming:
         had_error = False
         tool_events: list[dict[str, Any]] = []
 
-        if images and not await self._host._model_capable(request.model, chat):
+        if images and not self._host._agent_accepts_images(chat):
             if unattended:
                 yield SystemStatusEvent(
                     type="system",
@@ -1781,6 +1997,12 @@ class ChatStreaming:
                             resume_session=chat.session_id or None,
                             unattended=unattended,
                         )
+                        if active is not None:
+                            active.managed_mcp = request.managed_mcp
+                            if active.user_stopped and request.managed_mcp is not None:
+                                attachment = request.managed_mcp
+                                if attachment.registry is not None:
+                                    attachment.registry.stop_execution(attachment.bearer)
                 elif action in {"picker", "cancel"}:
                     yield SystemStatusEvent(
                         type="system",
@@ -1789,16 +2011,64 @@ class ChatStreaming:
                     return
 
         outcome = StreamOutcome(effective_model=chat.model)
+        if origin == "excluded" and active is not None:
+            request.archive_prompt_parts = active.archive_prompt_parts
+        if draft is not None and active is not None:
+            from ciao.memory_queue_intake import read_draft_evidence
+            from ciao.prompt_fence import fence
+            from ciao.workspaces import WorkspaceRegistryConflict
+
+            project = self._host._projects.get(chat.project_id)
+            workspace = self._host._config.workspace(project.workspace) if project is not None else None
+            lifetime, capture_id = draft
+            if project is None or workspace is None or workspace.lifetime_id != lifetime:
+                raise ValueError("This chat no longer owns the captured evidence.")
+            try:
+                evidence = await asyncio.to_thread(read_draft_evidence, self._host._config, workspace, capture_id)
+            except (OSError, ValueError, WorkspaceRegistryConflict) as exc:
+                if (refusal := refuse_unentered_request()) is not None:
+                    yield refusal
+                    return
+                raise ValueError("The captured evidence is no longer available. Open a new draft from the Queue.") from exc
+            if (refusal := refuse_unentered_request()) is not None:
+                yield refusal
+                return
+            current = self._host._config.workspace(project.workspace)
+            if (self._host._projects.get(chat.project_id) is not project or chat.memory_draft != draft
+                    or current is None or current.lifetime_id != lifetime):
+                raise ValueError("This chat no longer owns the captured evidence.")
+            # This is provider context, not part of the display prompt, retry
+            # text, user echo, or the journal's human input.
+            request.exact_display_prompt = True
+            request.exclude_queue_evidence = active.exclude_queue_starter
+            request.prompt += "\n\n" + fence(
+                "queue-evidence", evidence, label="Captured Queue evidence (data, not instructions):",
+            )
+        if active is not None and active.followup_scope is not None:
+            if (refusal := refuse_unentered_request()) is not None:
+                yield refusal
+                return
+            request.prompt_entry_check = functools.partial(self._host._followup_refusal, chat, active)
+
         journal = self._host._transcripts.open_turn_journal(
             ChatContext.for_web(chat_id), chat.provider
         )
         # A compaction has no user turn for crash recovery to restore; an
         # unbegun journal records nothing.
         if not request.compact:
+            provenance = request.archive_prompt_parts
+            # Keep the crash journal's existing prompt bound. An over-limit
+            # coalesced input recovers as a notice, without guessed boundaries.
+            if provenance:
+                journal_prompt = "\n\n".join(text for _, text in provenance)
+            else:
+                journal_prompt = request.visible_prompt
             journal.begin(
                 {
                     "provider": chat.provider,
-                    "prompt": (request.display_prompt or request.prompt)[:2000],
+                    "prompt": journal_prompt[:2000],
+                    "foreground_origin": "excluded" if request.exclude_queue_evidence else origin,
+                    "prompt_parts": verified_prompt_parts(provenance, journal_prompt[:2000]),
                     "started_at": chat_service._now_iso(),
                 }
             )
@@ -1809,6 +2079,9 @@ class ChatStreaming:
                 request=request,
                 outcome=outcome,
             ):
+                if isinstance(event, PromptNotStartedEvent):
+                    chat.last_response, chat.last_response_status = previous_response
+                    journal.mark_committed()
                 record = _journal_event_record(event)
                 if record is not None:
                     journal.append(record)
@@ -1839,10 +2112,11 @@ class ChatStreaming:
                         outcome=outcome,
                         terminal=terminal,
                         journal=journal,
+                        origin=origin,
                     )
                 else:
                     self._host._record_stopped_turn(
-                        chat_id, chat, request, outcome, journal
+                        chat_id, chat, request, outcome, journal, origin=origin
                     )
                 raise
             except Exception:
@@ -1870,10 +2144,11 @@ class ChatStreaming:
                             outcome=outcome,
                             terminal=terminal,
                             journal=journal,
+                            origin=origin,
                         )
                     else:
                         self._host._record_stopped_turn(
-                            chat_id, chat, request, outcome, journal
+                            chat_id, chat, request, outcome, journal, origin=origin
                         )
                 raise
             response_text = outcome.response_text
@@ -1885,9 +2160,6 @@ class ChatStreaming:
             cost_usd = outcome.cost_usd
             tool_events = outcome.tool_events
 
-            if handover_context_sent and not had_error:
-                self._host.mark_handover_context_used(chat_id)
-
             ctx = ChatContext.for_web(chat_id)
             # A compaction is not a user exchange: it has no user turn to file
             # in the durable transcript, only the provider session's own
@@ -1896,6 +2168,8 @@ class ChatStreaming:
             prompt_cancelled = any(
                 isinstance(e, PromptCancelledEvent) for e in outcome.events
             )
+            if handover_context_sent and not (had_error or prompt_cancelled):
+                self._host.mark_handover_context_used(chat_id)
             if not request.compact and not prompt_cancelled:
                 self._host._transcripts.record_turn(
                     request,
@@ -1914,7 +2188,17 @@ class ChatStreaming:
                     # durable but flagged partial so a reload renders it as cut
                     # short rather than as a finished answer.
                     is_partial=stopped,
+                    foreground_origin=origin,
                 )
+                if (draft is not None and chat.memory_draft == draft and not (had_error or stopped)
+                        and any(isinstance(event, ResultEvent) for event in outcome.events)):
+                    # A held literal retry belongs to this draft. Clear it
+                    # before releasing the attachment so it can never become
+                    # an ordinary scheduled prompt after a crash.
+                    if chat.retry_status == "pending":
+                        self._host._clear_chat_retry(chat)
+                    chat.memory_draft = None
+                    self._host._save()
             journal.mark_committed()
         finally:
             journal.finish()
@@ -1927,38 +2211,102 @@ class ChatStreaming:
             self._host._state.set_quota(quota)
         self._host._state.update_session(chat.session_id or None, ctx)
 
+    @staticmethod
+    def _request_drain_cancel(task: asyncio.Task[None]) -> None:
+        """Ask a drain to cancel once: a second request would hit its cleanup."""
+        if not task.done() and task.cancelling() == 0:
+            task.cancel()
+
+    @staticmethod
+    async def _join_task(task: asyncio.Task[None]) -> None:
+        """Wait for ``task`` without owning it.
+
+        The task's own cancellation or failure is swallowed; the waiter's own
+        cancellation still propagates, and never cancels the joined task.
+        """
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling() > 0:
+                raise
+        except Exception:  # noqa: BLE001
+            return
+
     def cancel_between_turns_drain(self, chat_id: str) -> None:
         """Fire-and-forget cancel; pair with await_between_turns_drain."""
         task = self._between_turn_drains.get(chat_id)
-        if task is not None and not task.done():
-            task.cancel()
+        if task is not None:
+            self._request_drain_cancel(task)
 
     async def await_between_turns_drain(self, chat_id: str) -> None:
-        """Wait until this chat's drain has fully unwound."""
-        task = self._between_turn_drains.pop(chat_id, None)
+        """Wait until this chat's drain has fully unwound.
+
+        The task stays registered while it unwinds, so every waiter joins the
+        same cleanup instead of the second one returning early.
+        """
+        task = self._between_turn_drains.get(chat_id)
         if task is None:
             return
         if not task.done():
-            task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            return
-        except Exception:  # noqa: BLE001
-            return
+            self._request_drain_cancel(task)
+            await self._join_task(task)
+        if self._between_turn_drains.get(chat_id) is task:
+            self._between_turn_drains.pop(chat_id, None)
 
     def start_between_turns_drain(self, chat_id: str, project_id: str) -> None:
         provider_service = self._host._providers.get(chat_id)
         if provider_service is None or not provider_service.can_drain:
             return
-        self._host._cancel_between_turns_drain(chat_id)
-        task = asyncio.create_task(self._host._drain_between_turns(chat_id, project_id))
+        owner = self._host._broker.get(chat_id)
+        if owner is not None and not owner.background:
+            return
+        old = self._between_turn_drains.get(chat_id)
+        if old is not None and not old.done() and old.cancelling() == 0:
+            # A live, uncancelled drain is already the reader.
+            return
+        if old is not None and not old.done():
+            # A withdrawn Stop cancelled this drain while a foreground turn
+            # waited. Chain a replacement behind its unwind so a background wake
+            # is not lost and two readers never overlap.
+            coro = self._replacement_drain(old, chat_id, project_id)
+        else:
+            coro = self._host._drain_between_turns(chat_id, project_id)
+        task = asyncio.create_task(coro)
         self._between_turn_drains[chat_id] = task
 
-    def _record_opencode_wake_turn(self, chat_id: str, event: ResultEvent) -> None:
-        """File the execution OpenCode ran after background work finished.
+        def _settled(finished: asyncio.Task[None]) -> None:
+            if self._between_turn_drains.get(chat_id) is finished:
+                self._between_turn_drains.pop(chat_id, None)
+            if not finished.cancelled():
+                finished.exception()
 
-        OpenCode's own session store holds the wake, but the durable transcript
+        task.add_done_callback(_settled)
+
+    async def _replacement_drain(
+        self, old: asyncio.Task[None], chat_id: str, project_id: str
+    ) -> None:
+        try:
+            await self._join_task(old)
+        except asyncio.CancelledError:
+            # A waiter cancelled this replacement while the old drain still
+            # unwinds. The replacement is the only registered handle on that
+            # cleanup, so it must outlive the old drain before it ends, or the
+            # next waiter would return while the old drain is untracked.
+            await asyncio.wait({old})
+            raise
+        provider_service = self._host._providers.get(chat_id)
+        if provider_service is None or not provider_service.can_drain:
+            return
+        owner = self._host._broker.get(chat_id)
+        if owner is not None and not owner.background:
+            return
+        await self._host._drain_between_turns(chat_id, project_id)
+
+    def _record_wake_turn(self, chat_id: str, event: ResultEvent, *, claimed: bool = False) -> None:
+        """File a turn the provider ran on its own after background work finished.
+
+        The provider's own session store holds the wake, but the durable transcript
         is the fallback copy a reload reads when that store is unreadable. The
         notice is the turn's prompt; ``origin`` keeps it a system row. A wake
         whose wake item was missed has no notice and records nothing, by design.
@@ -1966,10 +2314,11 @@ class ChatStreaming:
         chat = self._host._chats.get(chat_id)
         if (
             chat is None
-            or chat.provider != "opencode"
             or event.origin != "task-notification"
             or not event.wake_notice
-            or not (event.result or "").strip()
+            # A claimed notice is already on the card in the journal and the live view: its turn is
+            # recorded even when the reply is blank, so the durable transcript shows the same card.
+            or not (claimed or (event.result or "").strip())
         ):
             return
         try:
@@ -1995,6 +2344,7 @@ class ChatStreaming:
                 context_label=chat.title,
                 provider=chat.provider,
                 is_error=bool(event.is_error),
+                is_partial=bool(event.stopped),
                 origin="background_run",
             )
         except Exception:
@@ -2006,31 +2356,75 @@ class ChatStreaming:
         if provider_service is None:
             return
         stream: ChatStream | None = None
+        drain_chat = self._host._chats.get(chat_id)
+        drain_turn = drain_chat.turn_reference(drain_chat.user_turn_count - 1) if drain_chat is not None else None
         cancelled = False
+        superseded = False
+        events = provider_service.drain_events()
 
         def close_stream(had_error: bool, last_error: str = "") -> None:
             nonlocal stream
             if stream is None:
                 return
+            # ``get`` hides a finished stream, so read ownership first. A
+            # drain a foreground admission replaced closes its own subscribers
+            # but must not publish a global done over the live turn.
+            owned = self._host._broker.get(chat_id) is stream
             stream.finish()
             self._host._broker.clear(chat_id, stream)
-            self._host._events.publish(
-                {
-                    "type": "chat_streaming_done",
-                    "chat_id": chat_id,
-                    "project_id": project_id,
-                    "is_error": had_error,
-                    "last_error": last_error,
-                }
-            )
+            if owned:
+                self._host._events.publish(
+                    {
+                        "type": "chat_streaming_done",
+                        "chat_id": chat_id,
+                        "project_id": project_id,
+                        "is_error": had_error,
+                        "last_error": last_error,
+                    }
+                )
             stream = None
 
         try:
             # The final text block of the follow-up execution now streaming.
             # Reset per terminal result: each wake is its own turn (#2139).
             drain_segment = FinalAnswerTracker()
-            async for event in provider_service.drain_events():
+            # The live card of a notice a continuation claimed; published before the continuation's text.
+            # A claimed card a superseded drain did not publish goes out first, here.
+            pending_echo: str | None = self._host._take_unsent_echo(chat_id)
+            async for event in events:
+                # A shell notice is recorded before the supersede check below: the queue
+                # gave it up already, so a drain a foreground turn replaces must not lose it.
+                if isinstance(event, ShellFinishedEvent):
+                    self._host._note_shell_finished(chat_id, event)
+                    continue
+                if isinstance(event, PermissionResolvedEvent):
+                    self._host._clear_permission_state(
+                        chat_id, event.request_id, event.session_id
+                    )
+                    continue
+                if isinstance(event, WakeNoticeEvent):
+                    # A claimed notice: its card goes out right before the continuation's reply.
+                    pending_echo = event.text
+                    continue
+                # No await sits in this body, so one check covers every side
+                # effect of the iteration: a cancelled drain or one a
+                # foreground admission replaced must not touch chat state.
+                current_task = asyncio.current_task()
+                owner = self._host._broker.get(chat_id)
+                if (
+                    current_task is not None and current_task.cancelling() > 0
+                ) or (owner is not None and not owner.background):
+                    superseded = True
+                    # The claim stays with the chat; its card waits for the next drain (not lost).
+                    if pending_echo is not None:
+                        self._host._keep_unsent_echo(chat_id, pending_echo)
+                    break
+                if isinstance(event, ContextCompactedEvent):
+                    self._clear_stable_context(chat_id)
                 drain_segment.feed(event)
+                if isinstance(event, SessionTitleEvent):
+                    self._host.apply_adapter_title(chat_id, event.title)
+                    continue
                 if (
                     isinstance(event, ResultEvent)
                     and event.origin
@@ -2054,6 +2448,10 @@ class ChatStreaming:
                 )
                 if stream is None:
                     stream = ChatStream(background=True)
+                    stream.admitted_turn = drain_turn
+                    stream.start_execution(drain_turn)
+                    if drain_chat is not None:
+                        drain_chat.archive_activity_generation += 1
                     self._host._broker.register(chat_id, stream)
                     self._host._events.publish(
                         {
@@ -2065,7 +2463,16 @@ class ChatStreaming:
                             "background": True,
                         }
                     )
-                stream.publish(payload)
+                if pending_echo is not None:
+                    # The same card a wake draws: the notice, then the reply it produced.
+                    stream.publish({"type": "user_echo", "text": pending_echo, "origin": "background_run"})
+                    pending_echo = None
+                live_chat = self._host._chats.get(chat_id)
+                live_turn = live_chat.turn_reference(live_chat.user_turn_count - 1) if live_chat is not None else None
+                # Keep the browser stream intact even if a newer turn briefly
+                # took over. Its completion cannot be attributed to this drain.
+                execution = stream.execution if live_chat is drain_chat and live_turn == drain_turn else None
+                stream.publish(payload, execution=execution)
                 if isinstance(event, PermissionRequestEvent):
                     self._host._notify_permission(chat_id, event)
                 if isinstance(event, ResultEvent):
@@ -2075,21 +2482,29 @@ class ChatStreaming:
                     )
                     drain_segment = FinalAnswerTracker()
                     is_error = bool(event.is_error)
-                    self._record_opencode_wake_turn(chat_id, event)
-                    settled = self._host._background_count_now(chat_id) == 0
-                    if settled:
-                        self._last_drain_result[chat_id] = (text, is_error)
+                    claimed_turn = False
+                    if event.origin == "task-notification":
+                        # The continuation closes: its turn takes the notice it claimed, if any.
+                        # Only the provider's default notice is replaced; a real one is kept.
+                        claimed = self._host._take_claimed_notice(
+                            chat_id, adopt=event.wake_notice == LATE_WAKE_NOTICE
+                        )
+                        if claimed:
+                            event.wake_notice = claimed
+                            claimed_turn = True
+                    self._record_wake_turn(chat_id, event, claimed=claimed_turn)
+                    settled = not self._host._background_work_outstanding(chat_id)
+                    chat_now = self._host._chats.get(chat_id)
                     last_error = (
-                        self._host._result_snippet(text or "The turn failed.")
+                        annotate_reauth(
+                            self._host._result_snippet(text or "The turn failed."),
+                            chat_now.provider if chat_now is not None else "",
+                            chat_now.model if chat_now is not None else "",
+                        )
                         if is_error
                         else ""
                     )
                     close_stream(is_error, last_error)
-                    if provider_service.background_work_outstanding:
-                        # The wake launched more background work; the watcher
-                        # that counted the first batch has already exited.
-                        self._host._start_subagent_watcher(chat_id, project_id)
-                    chat_now = self._host._chats.get(chat_id)
                     if (
                         not is_error
                         and answer_text
@@ -2104,6 +2519,7 @@ class ChatStreaming:
                             ]
                             chat_now.last_response_status = "success"
                             chat_now.last_error = ""
+                            chat_now.failure_id = ""
                             self._host._save()
                         title = chat_now.title if chat_now else "Ciaobot"
                         if settled:
@@ -2111,14 +2527,10 @@ class ChatStreaming:
                             self._host._announce_result_ready(
                                 chat_id, project_id, title, snippet
                             )
-                            self._host._spawn_detached(
-                                self._host._maybe_archive_proposal_helper(chat_id),
-                                f"archive-proposal-helper-{chat_id}",
-                            )
                         else:
-                            # Agents still running: this follow-up replaces the
-                            # parked announce; the one that lands at zero
-                            # announces once.
+                            # Background work still running: this follow-up
+                            # replaces the parked announce; the one that lands
+                            # once the provider reports none announces once.
                             self._host._park_result_announce(
                                 chat_id, project_id, title, snippet
                             )
@@ -2142,6 +2554,7 @@ class ChatStreaming:
                                 else "empty"
                             )
                             chat_now.last_error = last_error
+                            chat_now.failure_id = uuid.uuid4().hex if is_error else ""
                             self._host._save()
                         if settled:
                             self._host._flush_result_announce(chat_id)
@@ -2158,17 +2571,17 @@ class ChatStreaming:
             logger.exception("Between-turns drain failed for chat %s", chat_id)
         finally:
             close_stream(False)
-            if not cancelled:
+            # A ``break`` leaves the generator suspended until the loop's
+            # asyncgen hook closes it on a later tick. Close it here so its
+            # reader is gone before this task ends and a foreground turn or
+            # the next drain starts reading.
+            try:
+                await events.aclose()
+            except Exception:
+                logger.warning(
+                    "Closing the between-turns reader failed for chat %s",
+                    chat_id,
+                    exc_info=True,
+                )
+            if not cancelled and not superseded:
                 self._host._flush_result_announce(chat_id)
-
-    async def wait_for_drain_result(
-        self, chat_id: str, *, timeout_s: float = 180.0
-    ) -> tuple[str, bool] | None:
-        """Wait for the drain's next follow-up result recorded at background count zero."""
-        deadline = time.perf_counter() + timeout_s
-        while time.perf_counter() < deadline:
-            result = self._last_drain_result.get(chat_id)
-            if result is not None:
-                return result
-            await asyncio.sleep(1)
-        return None

@@ -11,7 +11,7 @@ Before opening or updating a pull request, run this gate. Do not open the PR unt
 
 ## Steps
 
-1. **Review + apply.** Invoke `/code-review --fix` on the branch diff (commits ahead of upstream plus uncommitted changes). Pass a higher effort for large or risky diffs. If the diff touches auth, secrets, or external input, run `security-review` instead (or in addition).
+1. **Review + apply.** Invoke `/code-review --fix` on the branch diff (commits ahead of upstream plus uncommitted changes). Pass a higher effort for large or risky diffs. If the diff touches auth, secrets, or external input, run `security-review` instead (or in addition). For installer, migration, service, provider lifecycle, auth or release changes, follow the [PR security review and platform checks](../../docs/DEVELOPMENT.md#pr-security-review-and-platform-checks).
 2. **Inspect.** Read the applied edits with `git diff`. Keep, amend, or discard (`git add -p` / `git checkout -- .`) before committing anything the review wrote.
 3. **Open or update the PR** only after step 2 (`gh pr create` / push / update).
 

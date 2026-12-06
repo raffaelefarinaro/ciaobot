@@ -2,14 +2,15 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <script>try{var t=localStorage.getItem("ciao-site-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>What's Built In · Ciaobot</title>
-  <meta name="description" content="The subagents, skills, commands and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills and subagents.">
+  <meta name="description" content="The skills and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills, subagents and slash commands.">
   <link rel="canonical" href="https://www.raffaelefarinaro.com/ciaobot/builtin.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Ciaobot">
   <meta property="og:title" content="What&#x27;s Built In · Ciaobot">
-  <meta property="og:description" content="The subagents, skills, commands and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills and subagents.">
+  <meta property="og:description" content="The skills and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills, subagents and slash commands.">
   <meta property="og:url" content="https://www.raffaelefarinaro.com/ciaobot/builtin.html">
   <meta property="og:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
   <meta property="og:image:type" content="image/png">
@@ -18,7 +19,7 @@
   <meta property="og:image:alt" content="Ciaobot — a personal assistant that remembers.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="What&#x27;s Built In · Ciaobot">
-  <meta name="twitter:description" content="The subagents, skills, commands and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills and subagents.">
+  <meta name="twitter:description" content="The skills and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills, subagents and slash commands.">
   <meta name="twitter:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
   <link rel="icon" href="assets/img/favicon.png">
   <link rel="stylesheet" href="assets/style.css">
@@ -26,25 +27,22 @@
 <body>
   <header class="site-header">
     <div class="inner">
-      <a class="brand" href="./"><img src="assets/img/logo.png" alt="">Ciaobot</a>
-      <nav class="site-nav" aria-label="Main">
-        <a href="./">Home</a>
-        <a href="guide.html">Get started</a>
-        <a href="features.html">Features</a>
+      <a class="brand" href="./" aria-label="Ciaobot home"><svg class="brand-c" viewBox="260 250 720 720" aria-hidden="true" focusable="false" data-brand-ring><g data-ring-spin><path d="M718.7 334.7A295 295 0 1 0 768.5 876.5" fill="none" stroke="currentColor" stroke-width="110" stroke-linecap="round"/><g fill="var(--primary)"><path data-ring-a fill="none" stroke="var(--primary)" stroke-width="110" stroke-linecap="round"/><path data-ring-b fill="none" stroke="var(--primary)" stroke-width="110" stroke-linecap="round"/><circle data-dot-a cx="870" cy="346" r="91"/><circle data-dot-b cx="863" cy="800" r="56"/></g></g></svg><img class="wm-on-dark" src="assets/img/ciaobot-iaobot-light.png" alt="" width="90" height="26" loading="lazy"><img class="wm-on-light" src="assets/img/ciaobot-iaobot-ink.png" alt="" width="90" height="26" loading="lazy"></a>
+      <nav class="site-nav" id="site-nav" aria-label="Main">
         <a href="memory.html">Memory</a>
-        <a href="terminal.html">Terminal</a>
-        <a href="companions.html">Companions</a>
-        <a href="https://github.com/raffaelefarinaro/ciaobot/releases">What's new</a>
+        <a href="features.html">Features</a>
+        <a href="ios.html">iPhone app</a>
         <a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a>
       </nav>
+      <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch colour theme"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+      <button class="menu-toggle" type="button" data-menu-toggle aria-controls="site-nav" aria-expanded="false" aria-label="Open menu"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M3 5.5h14M3 10h14M3 14.5h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
     </div>
   </header>
 
   <main class="narrow">
     <section>
-      <p class="eyebrow">Under the hood</p>
       <h1>What's built in, and how to add more</h1>
-      <p class="lead">Ciaobot includes skills that teach it how to do things, a few slash commands, and a command-line tool it uses to run the app. You can add your own subagents and skills too.</p>
+      <p class="lead">Ciaobot includes skills that teach it how to do things and a command-line tool it uses to run the app. You can add your own subagents, skills and slash commands too.</p>
       <ul class="toc" aria-label="On this page">
         <li><a href="#cli">The ciao tool</a></li>
         <li><a href="#subagents">Subagents</a></li>
@@ -59,58 +57,39 @@
       <p>Ciaobot includes a command-line tool, <code>ciao</code>, that the AI uses to act on the app itself: search memory, create a project, archive a chat, schedule a task. That's why <strong>anything you can click, you can also ask for</strong>. You never need to type it yourself.</p>
     </section>
 
-    <p class="note">Every skill and command below links to its file on GitHub, so you can read the exact prompt Ciaobot uses, or copy it as a starting point for your own.</p>
+    <p class="note">Every skill below links to its file on GitHub, so you can read the exact prompt Ciaobot uses, or copy it as a starting point for your own.</p>
 
     <section id="subagents">
       <h2>Subagents <span class="tag">Add your own</span></h2>
-      <p>A subagent is a helper the main chat can hand a self-contained job to. It works in its own separate context and reports back a summary. Ciaobot ships no fixed subagent roles: its main agent follows skills for memory, research and connected services, and can delegate independent work when that helps. Create a custom subagent in Settings → Subagents when a recurring job needs its own context.</p>
+      <p>A subagent is a helper the main chat can hand a self-contained job to. It works in its own separate context and reports back a summary. Ciaobot ships no fixed subagent roles: its main agent follows skills for memory, research and connected services, and can delegate independent work when that helps. Create a custom subagent in Settings → Extensions → Subagents when a recurring job needs its own context.</p>
     </section>
 
     <section id="skills">
-      <h2>Skills <span class="tag">Built-in + Google</span></h2>
+      <h2>Skills <span class="tag">4 included</span></h2>
       <p>A skill is a short instruction file that teaches the assistant how to do one kind of task well. Only its one-line description is always visible; the full instructions load when a task calls for them. Ask for the task in chat, or invoke a skill by name with <code>/name</code> where your provider supports skill commands. Skills follow the open <a href="https://agentskills.io">Agent Skills</a> format, so they work in both Claude Code and opencode.</p>
-      <figure>
-        <a href="assets/img/skills.webp"><img src="assets/img/skills.webp" alt="Settings, Skills tab listing the stock skills that ship with Ciaobot, with Ask Ciao to write one and New skill buttons" loading="lazy" width="1600" height="1000"></a>
-        <figcaption>Settings → Skills. Your own skills appear alongside the ones that ship with Ciaobot.</figcaption>
-      </figure>
+      <p>In Settings → Extensions → Skills, your own skills appear alongside the ones that ship with Ciaobot.</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Skill</th><th>What it does</th></tr></thead>
           <tbody>
-            <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/SKILL.md"><code>ciao-capabilities</code></a></td><td>Knows every Ciaobot feature, answers "can you…?" and gives tours.</td></tr>
-            <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-cli/SKILL.md"><code>ciao-cli</code></a></td><td>How to use the <code>ciao</code> tool to change the app's state.</td></tr>
-            <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-memory/SKILL.md"><code>ciao-memory</code></a></td><td>Careful vault writes, memory proposals and sequential curation.</td></tr>
+            <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/SKILL.md"><code>ciao-capabilities</code></a></td><td>Answers feature questions and gives guidance on troubleshooting and working with memory.</td></tr>
             <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/html-artifact/SKILL.md"><code>html-artifact</code></a></td><td>Builds interactive pages (dashboards, charts, comparisons) shown beside the chat.</td></tr>
+            <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/import-conversations/SKILL.md"><code>import-conversations</code></a></td><td>Files durable facts from your past Claude Code, OpenCode and Codex conversations into memory, a bounded batch at a time, with a checklist.</td></tr>
             <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/convert-documents-to-markdown/SKILL.md"><code>convert-documents-to-markdown</code></a></td><td>Uses bundled <a href="https://github.com/firecrawl/anydoc">AnyDoc</a> to convert Word, PowerPoint, Excel, PDF and more to Markdown.</td></tr>
-            <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-support/SKILL.md"><code>ciao-support</code></a></td><td>Diagnoses problems with Ciaobot and helps report them.</td></tr>
           </tbody>
         </table>
       </div>
-      <p>When a workspace is linked to a Google account, Ciaobot also installs about 20 <a href="https://github.com/raffaelefarinaro/ciaobot/tree/main/ciao/stock/skills">Google skills</a> for Gmail, Calendar, Drive, Docs, Sheets, Slides, Tasks and Forms.</p>
+      <p>Google Workspace isn't built in: your agent connects to it like any other service. <a href="companions.html#google">How to add it →</a></p>
     </section>
 
     <section id="commands">
-      <h2>Slash commands <span class="tag">2 included</span></h2>
-      <p>Type <code>/</code> in the message box to pick one.</p>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Command</th><th>What it does</th></tr></thead>
-          <tbody>
-            <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/commands/remember.md"><code>/remember</code></a></td><td>Saves a fact as a memory suggestion for you to confirm.</td></tr>
-            <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/commands/interrogation.md"><code>/interrogation</code></a></td><td>Interviews you about a vague project or person and turns the answers into a useful note.</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p>Type a command in a chat to run it. Your own commands work the same way: a name, a short description and the prompt they send. Handy for anything you type often, like <code>/weekly-status</code> or <code>/trip-brief Lisbon</code>.</p>
-      <figure>
-        <a href="assets/img/commands.webp"><img src="assets/img/commands.webp" alt="Settings, Commands tab: built-in interrogation and remember commands plus two custom commands" loading="lazy" width="1600" height="1000"></a>
-        <figcaption>Settings → Commands, with workspace commands alongside the built-ins.</figcaption>
-      </figure>
+      <h2>Slash commands <span class="tag">Add your own</span></h2>
+      <p>Ciaobot ships no slash commands of its own. Type <code>/</code> in the message box to pick one of yours or one your provider offers. A command is a name, a short description and the prompt it sends. Handy for anything you type often, like <code>/weekly-status</code> or <code>/trip-brief Lisbon</code>. Create one in Settings → Extensions → Commands.</p>
     </section>
 
     <section id="extend">
       <h2>Add your own</h2>
-      <p>There are three ways to give Ciaobot new abilities, and the easiest is always the same: <strong>ask Ciaobot to make it</strong>. The MCP and Skills settings even have an <em>Add via chat</em> button that opens a chat for exactly that.</p>
+      <p>There are three ways to give Ciaobot new abilities, and the easiest is always the same: <strong>ask Ciaobot to make it</strong>. The Skills, Subagents, Commands and MCP settings each have an <em>Ask Ciao</em> button that opens a chat for exactly that.</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th>If you want to…</th><th>Use</th><th>Example</th></tr></thead>
@@ -124,24 +103,21 @@
         </table>
       </div>
 
-      <h3>🔌 MCP servers: connect other apps</h3>
+      <h3>MCP servers: connect other apps</h3>
       <p>The <a href="https://modelcontextprotocol.io/">Model Context Protocol</a> is the standard way to plug an outside service (Notion, Linear, GitHub, your home automation) into an AI assistant as a set of tools.</p>
-      <p><strong>Settings → MCP servers → New MCP server</strong>: give it a name and either a web address or a command to run. Tokens are stored in your workspace's private settings file, never in the server list.</p>
-      <figure>
-        <a href="assets/img/mcp.webp"><img src="assets/img/mcp.webp" alt="Settings, MCP servers tab with Add via chat and New MCP server buttons and two example servers" loading="lazy" width="1600" height="1000"></a>
-      </figure>
+      <p>Each agent keeps its own MCP servers and sign-ins. <strong>Settings → Extensions → MCP servers</strong> has one button per installed agent that opens that agent's own MCP command in the built-in terminal, so you add and sign in to a server the way the agent expects. <a href="models.html#inherit">More →</a></p>
       <div class="prompt">Connect my Linear workspace as an MCP server.</div>
 
-      <h3>🧠 Skills: teach it how you like things done</h3>
-      <p><strong>Settings → Skills → New skill</strong> takes a zipped skill folder, or put a folder with a <code>SKILL.md</code> file in your workspace's <code>skills/</code> folder. <a href="https://docs.claude.com/en/docs/claude-code/skills">How skills work (Claude Code)</a> · <a href="https://opencode.ai/docs/skills/">in opencode</a>.</p>
+      <h3>Skills: teach it how you like things done</h3>
+      <p><strong>Settings → Extensions → Skills → New skill</strong> takes a zipped skill folder, or put a folder with a <code>SKILL.md</code> file in your workspace's <code>skills/</code> folder. <a href="https://docs.claude.com/en/docs/claude-code/skills">How skills work (Claude Code)</a> · <a href="https://opencode.ai/docs/skills/">in opencode</a>.</p>
       <div class="prompt">Make a skill for my weekly status update: five bullets, risks last, sent to leadership by 10 on Monday.</div>
 
-      <h3>🤖 Subagents: helpers for bigger jobs</h3>
-      <p><strong>Settings → Subagents → + New subagent</strong>: a name, a description of when to use it, and its instructions. Ciaobot saves it once and makes it available to both Claude Code and opencode. <a href="https://docs.claude.com/en/docs/claude-code/sub-agents">About subagents (Claude Code)</a> · <a href="https://opencode.ai/docs/agents/">in opencode</a>.</p>
+      <h3>Subagents: helpers for bigger jobs</h3>
+      <p><strong>Settings → Extensions → Subagents → + New subagent</strong>: a name, a description of when to use it, and its instructions. Ciaobot saves it once and makes it available to both Claude Code and opencode. <a href="https://docs.claude.com/en/docs/claude-code/sub-agents">About subagents (Claude Code)</a> · <a href="https://opencode.ai/docs/agents/">in opencode</a>.</p>
       <div class="prompt">Create a subagent that sweeps my inbox every morning and only reports what needs a reply.</div>
 
-      <h3>Already set up in Claude Code or opencode?</h3>
-      <p>Settings lists Ciaobot-managed extensions from the workspace repository (and some discovered provider items); it is not a complete inventory of everything installed in your CLI. Skills, commands, plugins, subagents and MCP servers you've installed in Claude Code or opencode can also be available when that tool runs a Ciaobot chat. The Providers page shows provider connection details. <a href="models.html#inherit">More →</a></p>
+      <h3>Already set up in your agent?</h3>
+      <p>Settings lists Ciaobot-managed extensions from the workspace repository (and some discovered provider items); it is not a complete inventory of everything installed in your CLI. Skills, commands, plugins, subagents and MCP servers you've installed in Claude Code, Codex or OpenCode can also be available when that agent runs a Ciaobot chat. The Providers page shows provider connection details. <a href="models.html#inherit">More →</a></p>
     </section>
 
 
@@ -153,7 +129,8 @@
 
   <footer class="site-footer">
     <div class="inner">
-      <span>Ciaobot is open source.</span>
+      <span>Ciaobot is open source under the MIT License. No telemetry, and this site runs no analytics.</span>
+      <span>Last updated 21 November 2026</span>
       <span><a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/releases">Release notes</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/issues">Report an issue</a></span>
     </div>
   </footer>

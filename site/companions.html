@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <script>try{var t=localStorage.getItem("ciao-site-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Companion tools · Ciaobot</title>
   <meta name="description" content="Ciaobot stays focused on your personal agent and second brain. For dictation, keeping the computer awake, giving the agent a browser and checking your usage, here are the open-source tools I use, and how to have your agent install them.">
@@ -26,23 +27,20 @@
 <body>
   <header class="site-header">
     <div class="inner">
-      <a class="brand" href="./"><img src="assets/img/logo.png" alt="">Ciaobot</a>
-      <nav class="site-nav" aria-label="Main">
-        <a href="./">Home</a>
-        <a href="guide.html">Get started</a>
-        <a href="features.html">Features</a>
+      <a class="brand" href="./" aria-label="Ciaobot home"><svg class="brand-c" viewBox="260 250 720 720" aria-hidden="true" focusable="false" data-brand-ring><g data-ring-spin><path d="M718.7 334.7A295 295 0 1 0 768.5 876.5" fill="none" stroke="currentColor" stroke-width="110" stroke-linecap="round"/><g fill="var(--primary)"><path data-ring-a fill="none" stroke="var(--primary)" stroke-width="110" stroke-linecap="round"/><path data-ring-b fill="none" stroke="var(--primary)" stroke-width="110" stroke-linecap="round"/><circle data-dot-a cx="870" cy="346" r="91"/><circle data-dot-b cx="863" cy="800" r="56"/></g></g></svg><img class="wm-on-dark" src="assets/img/ciaobot-iaobot-light.png" alt="" width="90" height="26" loading="lazy"><img class="wm-on-light" src="assets/img/ciaobot-iaobot-ink.png" alt="" width="90" height="26" loading="lazy"></a>
+      <nav class="site-nav" id="site-nav" aria-label="Main">
         <a href="memory.html">Memory</a>
-        <a href="terminal.html">Terminal</a>
-        <a href="companions.html" aria-current="page">Companions</a>
-        <a href="https://github.com/raffaelefarinaro/ciaobot/releases">What's new</a>
+        <a href="features.html">Features</a>
+        <a href="ios.html">iPhone app</a>
         <a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a>
       </nav>
+      <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch colour theme"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+      <button class="menu-toggle" type="button" data-menu-toggle aria-controls="site-nav" aria-expanded="false" aria-label="Open menu"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M3 5.5h14M3 10h14M3 14.5h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
     </div>
   </header>
 
   <main class="narrow">
     <section>
-      <p class="eyebrow">Companions</p>
       <h1>Tools to pair with Ciaobot</h1>
       <p class="lead">Ciaobot does one thing: it gives you a personal agent that remembers, and a second brain you own. Everything around that, like talking instead of typing or giving the agent a browser, is left to tools you pick yourself.</p>
       <ul class="toc" aria-label="On this page">
@@ -51,6 +49,7 @@
         <li><a href="#awake">Keeping the computer awake</a></li>
         <li><a href="#browser">A browser for the agent</a></li>
         <li><a href="#usage">How much usage is left</a></li>
+        <li><a href="#google">Google Workspace</a></li>
       </ul>
     </section>
 
@@ -78,7 +77,7 @@
         <p>A small menu-bar app that stops your Mac from going to sleep, for as long as you choose or indefinitely. Closing a laptop's lid can still put it to sleep.</p>
         <p class="note ask">Ask Ciaobot: <code>Install KeepingYouAwake from https://github.com/newmarcel/KeepingYouAwake and start it at login</code></p>
       </div>
-      <p>On Linux and Windows, set the computer's own power settings to never sleep.</p>
+      <p>On Linux, set the computer's own power settings to never sleep.</p>
     </section>
 
     <section id="browser">
@@ -102,6 +101,23 @@
       </div>
     </section>
 
+    <section id="google">
+      <h2>Google Workspace</h2>
+      <p>Gmail, Calendar, Drive, Docs and Sheets are the services people most often want their agent to reach. Ciaobot doesn't connect to them itself: your agent does, the same way it connects to any other service.</p>
+      <div class="grid">
+        <div class="card">
+          <h3>Claude and Codex: the built-in connectors</h3>
+          <p>Claude and Codex each offer Google connectors you sign in to once. Turn on Gmail, Google Calendar and Google Drive in your claude.ai connector settings (they reach Claude Code too), or add the Gmail, Google Calendar and Google Drive plugins from Codex's plugin catalog. Nothing to install on the computer running Ciaobot.</p>
+        </div>
+        <div class="card">
+          <h3><a href="https://github.com/taylorwilsdon/google_workspace_mcp">Google Workspace MCP</a></h3>
+          <p>An open-source MCP server for Gmail, Calendar, Drive, Docs, Sheets, Slides, Tasks and more, which works with OpenCode and every other agent, and can also send mail. It needs an OAuth client from your own Google Cloud project; its quick-start guide walks through that in a few minutes. Add it once per workspace, with that workspace's Google account, so each workspace sees only its own account.</p>
+          <p class="note ask">Ask Ciaobot: <code>Add the Google Workspace MCP server from https://github.com/taylorwilsdon/google_workspace_mcp to this agent for this workspace, using my Google Cloud OAuth client</code></p>
+        </div>
+      </div>
+      <p>Running Ciaobot on a server? The Google sign-in ends on a page that won't load on your phone, at an address starting with <code>http://localhost</code>. Copy that whole address from the address bar and paste it into the chat: the agent opens it on the server, which finishes the sign-in.</p>
+    </section>
+
     <nav class="next-page" aria-label="Next pages">
       <a class="btn" href="terminal.html">← Terminal</a>
       <a class="btn btn-primary" href="builtin.html">What's built in →</a>
@@ -110,7 +126,8 @@
 
   <footer class="site-footer">
     <div class="inner">
-      <span>Ciaobot is open source.</span>
+      <span>Ciaobot is open source under the MIT License. No telemetry, and this site runs no analytics.</span>
+      <span>Last updated 21 November 2026</span>
       <span><a href="https://github.com/raffaelefarinaro/ciaobot">GitHub</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/releases">Release notes</a> · <a href="https://github.com/raffaelefarinaro/ciaobot/issues">Report an issue</a></span>
     </div>
   </footer>

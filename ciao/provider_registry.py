@@ -1,7 +1,7 @@
 """Descriptors for the runtime agent providers Ciaobot can run.
 
 A *runtime provider* is a CLI or SDK that executes a whole agentic turn:
-``claude`` and ``opencode``. Every model Ciaobot can run belongs to
+``claude``, ``opencode`` and ``codex``. Every model Ciaobot can run belongs to
 one of them, and each authenticates itself -- there is no separate notion of a
 model-routing backend layered underneath.
 
@@ -20,9 +20,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from importlib import import_module
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
+    from ciao.providers.acp.spec import AgentSpec
     from ciao.providers.base import BaseProvider
 
 
@@ -34,7 +35,8 @@ class ProviderDescriptor:
     # Long form for settings rows and workspace pickers, naming the vendor:
     # "Anthropic (via Claude Code)".
     label: str
-    # Compact form for chat headers and badges: "Claude".
+    # Compact form for chat headers, model chips and picker headings: the CLI
+    # the chat runs on, "Claude Code".
     short_label: str
     # The CLI product's own name, for text about what the tool loaded:
     # "Claude Code".
@@ -67,10 +69,42 @@ class ProviderDescriptor:
     # default model for this provider, when it has one. Takes precedence over
     # ``default_model``; empty means the provider has no such setting.
     default_model_config_key: str = ""
+    # module:attr of the AgentSpec when this provider runs over ACP.
+    acp_spec_path: str = ""
+    # The flags below are opt-in. A provider without the capability takes the
+    # default path.
+    #
+    # The agent's own session blob (Claude's ``<session>.jsonl``) is evidence that
+    # a chat's session still exists on disk.
+    session_blob_on_disk: bool = False
+    # The CLI loads Ciaobot's per-workspace tool denylist and Claude Code settings
+    # layer for a chat.
+    workspace_cli_settings: bool = False
+    # Tier aliases (haiku/sonnet/opus/fable) are this CLI's own model names and pass
+    # through. Elsewhere a tier alias falls back to the provider's default model.
+    tier_model_aliases: bool = False
+    # claude.ai account connectors load into the CLI, and
+    # ``ENABLE_CLAUDEAI_MCP_SERVERS`` switches them off.
+    claude_ai_connectors_toggle: bool = False
+    # The chat title arrives as a session event during the turn, so there is no
+    # native title read after the first turn.
+    title_from_session_events: bool = False
+    # History is read from the CLI's own session JSONL lineage. Other providers
+    # serve Ciaobot's local transcript when no ACP journal answers.
+    session_jsonl_history: bool = False
+    # The adapter reports canonical child execution rounds for background work.
+    tracks_child_execution_rounds: bool = False
 
     def factory(self) -> type["BaseProvider"]:
         """Import and return the provider class."""
         module_name, _, attr = self.factory_path.partition(":")
+        return getattr(import_module(module_name), attr)  # type: ignore[no-any-return]
+
+    def acp_spec(self) -> "AgentSpec | None":
+        """Import and return the ACP ``AgentSpec``, or ``None`` when the provider is not ACP."""
+        if not self.acp_spec_path:
+            return None
+        module_name, _, attr = self.acp_spec_path.partition(":")
         return getattr(import_module(module_name), attr)  # type: ignore[no-any-return]
 
     def auth_command(self, *, device_auth: bool = False) -> list[str]:
@@ -106,31 +140,54 @@ _DESCRIPTORS: tuple[ProviderDescriptor, ...] = (
     ProviderDescriptor(
         id="claude",
         label="Anthropic (via Claude Code)",
-        short_label="Claude",
+        short_label="Claude Code",
         cli_label="Claude Code",
-        factory_path="ciao.providers.claude:ClaudeProvider",
-        auth_command_path="ciao.providers.claude:auth_command",
+        factory_path="ciao.providers.acp.agents:ClaudeAcpProvider",
+        auth_command_path="ciao.providers.acp.agents:claude_auth_command",
         system_skills_path="ciao.setup_status:discover_claude_system_skills",
         status_probe_path="ciao.setup_status:claude_status_probe",
         thinking_levels=("low", "medium", "high", "xhigh", "max"),
         default_model_config_key="claude_default_model",
+        acp_spec_path="ciao.providers.acp.agents:CLAUDE",
+        session_blob_on_disk=True,
+        workspace_cli_settings=True,
+        tier_model_aliases=True,
+        claude_ai_connectors_toggle=True,
+        title_from_session_events=True,
+        session_jsonl_history=True,
     ),
     ProviderDescriptor(
         id="opencode",
-        label="opencode",
-        short_label="opencode",
+        label="OpenCode",
+        short_label="OpenCode",
         cli_label="opencode",
-        factory_path="ciao.providers.opencode:OpencodeProvider",
-        auth_command_path="ciao.providers.opencode:auth_command",
-        system_skills_path="ciao.providers.opencode:opencode_system_skills",
+        factory_path="ciao.providers.acp.agents:OpencodeAcpProvider",
+        acp_spec_path="ciao.providers.acp.agents:OPENCODE",
+        auth_command_path="ciao.opencode_cli:auth_command",
+        system_skills_path="ciao.opencode_cli:opencode_system_skills",
         status_probe_path="ciao.setup_status:opencode_status_probe",
         default_model_settings_attr="opencode",
+        tracks_child_execution_rounds=True,
         # opencode calls reasoning effort a model `variant`. The catalog is
         # authoritative and narrows this per model; the union is the validation
         # fallback when discovery is unavailable.
         thinking_levels=("low", "medium", "high", "max"),
         # Models come from the signed-in accounts' catalog; an empty default
         # lets opencode pick, and the chat records what it resolved.
+    ),
+    ProviderDescriptor(
+        id="codex",
+        label="OpenAI (via Codex)",
+        short_label="Codex",
+        cli_label="Codex",
+        factory_path="ciao.providers.acp.agents:CodexAcpProvider",
+        auth_command_path="ciao.providers.acp.agents:codex_auth_command",
+        status_probe_path="ciao.setup_status:codex_status_probe",
+        # UNVERIFIED DEFAULT: these names are not confirmed against a live codex-acp. codex-acp
+        # reads the efforts from its runtime model catalog, which narrows this per model. Confirm
+        # them at the real-Mac/live checkpoint; do not change them before that.
+        thinking_levels=("minimal", "low", "medium", "high", "xhigh"),
+        acp_spec_path="ciao.providers.acp.agents:CODEX",
     ),
 )
 
@@ -145,6 +202,15 @@ def descriptors() -> tuple[ProviderDescriptor, ...]:
 def provider_ids() -> tuple[str, ...]:
     """Provider ids accepted by chats, schedules, and the CLI."""
     return tuple(_BY_ID)
+
+
+def is_enabled(config: object, provider: str) -> bool:
+    return provider not in getattr(config, "disabled_providers", ())
+
+
+def require_enabled(config: object, provider: str) -> None:
+    if not is_enabled(config, provider):
+        raise ValueError(f"{label(provider, short=True)} is disabled in Settings → Providers.")
 
 
 def get(provider: str) -> ProviderDescriptor | None:
@@ -163,6 +229,22 @@ def require(provider: str) -> ProviderDescriptor:
     if descriptor is None:
         raise ValueError(f"Unknown provider '{provider}'")
     return descriptor
+
+
+ProviderFlag = Literal[
+    "session_blob_on_disk",
+    "workspace_cli_settings",
+    "tier_model_aliases",
+    "claude_ai_connectors_toggle",
+    "title_from_session_events",
+    "session_jsonl_history",
+]
+
+
+def flag(provider: str | None, name: ProviderFlag) -> bool:
+    """Whether a registered provider sets a behaviour flag; False for unknown ids and None."""
+    descriptor = _BY_ID.get(provider) if provider else None
+    return descriptor is not None and bool(getattr(descriptor, name))
 
 
 def label(provider: str, *, short: bool = False) -> str:

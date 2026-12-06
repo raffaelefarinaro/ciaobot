@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { formatChatComments } from './commentContext'
 import * as loopback from './loopback'
-import { renderFileMarkdown, renderMarkdown, renderUserMarkdown } from './safeMarkdown'
+import { DEAD_LINK_OPENABLE_CLASS, DEAD_LINK_PATH_ATTR } from './openWorkspaceFile'
+import { collectAssistantFileMentions, renderFileMarkdown, renderMarkdown, renderUserMarkdown } from './safeMarkdown'
 
 describe('safe markdown rendering', () => {
   it('removes raw HTML event handlers before v-html rendering', () => {
@@ -28,6 +29,15 @@ describe('safe markdown rendering', () => {
     expect(html).toContain(`<a href="/tasks/${id}">Reply to Ivo</a>`)
     // Not an address the app knows, so it is an ordinary link.
     expect(html).toContain('href="/tasks/9920898d" target="_blank"')
+  })
+
+  it('leaves a removed review address as an ordinary link', () => {
+    const href = '/memory/review?show=suggested&workspace=personal'
+    const html = renderMarkdown(`[Review](${href})`)
+    const link = parse(html).querySelector('a')
+
+    expect(link?.getAttribute('href')).toBe(href)
+    expect(link?.getAttribute('target')).toBe('_blank')
   })
 
   it('keeps supported page and anchor links in the app instead of opening a new tab', () => {
@@ -373,6 +383,99 @@ describe('chat markdown file links', () => {
     expect(renderMarkdown('[notes](notes.md)')).toContain('data-file-path="notes.md"')
     expect(renderMarkdown('[build](Makefile)')).toContain('data-file-path="Makefile"')
     expect(renderMarkdown('[ignore](.gitignore)')).toContain('data-file-path=".gitignore"')
+  })
+
+  it('opens an extensionless workspace folder in the app instead of a new window', () => {
+    const html = renderMarkdown('[sloth-v5](exports/sloth-v5)')
+
+    expect(html).toContain('class="file-link"')
+    expect(html).toContain('data-file-path="exports/sloth-v5"')
+    expect(html).not.toContain('target="_blank"')
+    expect(html).not.toContain('href="exports/sloth-v5"')
+  })
+
+  it('drops a trailing slash from a folder link', () => {
+    expect(renderMarkdown('[out](exports/)')).toContain('data-file-path="exports"')
+  })
+
+  it('leaves a bare word and a dot path as they were', () => {
+    expect(renderMarkdown('[tasks](tasks)')).not.toContain('file-link')
+    expect(renderMarkdown('[here](./)')).toContain('data-file-path="./"')
+  })
+
+  it('keeps a known extensionless file name a plain file link', () => {
+    expect(renderMarkdown('[build](docs/Makefile)')).toContain('data-file-path="docs/Makefile"')
+  })
+
+  it('routes folder links in a typed message the same way', () => {
+    expect(renderUserMarkdown('[out](exports/sloth-v5)')).toContain('data-file-path="exports/sloth-v5"')
+  })
+})
+
+describe('chat markdown images', () => {
+  function img(text: string, chatId?: string): HTMLImageElement | null {
+    const host = document.createElement('div')
+    host.innerHTML = renderMarkdown(text, [], undefined, { chatId })
+    return host.querySelector('img')
+  }
+
+  it('serves a workspace-relative image through the chat-scoped image route', () => {
+    // A bare relative src resolved against the /chat/... route and loaded the
+    // app shell, so the image rendered as a broken box.
+    const el = img('![Chat details](memory-vault/projects/active/shot%20v2.png)', 'chat-1')
+
+    expect(el?.getAttribute('src')).toBe(
+      '/api/workspace-image?path=memory-vault%2Fprojects%2Factive%2Fshot%20v2.png&chat_id=chat-1',
+    )
+    expect(el?.getAttribute('alt')).toBe('Chat details')
+  })
+
+  it('leaves web images, root URLs and non-image paths as written', () => {
+    expect(img('![a](https://example.com/a.png)', 'chat-1')?.getAttribute('src')).toBe('https://example.com/a.png')
+    expect(img('![a](/api/images/upload.png)', 'chat-1')?.getAttribute('src')).toBe('/api/images/upload.png')
+    expect(img('![a](notes/plan.md)', 'chat-1')?.getAttribute('src')).toBe('notes/plan.md')
+  })
+
+  it('never turns a javascript: or data: image into an API request', () => {
+    for (const href of ['javascript:alert(1)//x.png', 'data:image/png;base64,iVBORw0KGgo=']) {
+      const html = renderMarkdown(`![a](${href})`, [], undefined, { chatId: 'chat-1' })
+      expect(html).not.toContain('/api/workspace-image')
+      expect(html).not.toContain('javascript:')
+    }
+  })
+})
+
+describe('file markdown folder links', () => {
+  it("resolves a note's folder link against the note's folder", () => {
+    const up = renderFileMarkdown('[out](../exports/sloth-v5)', {
+      resolveImageSrc: h => h,
+      filePath: '/ws/notes/plan.md',
+    })
+    expect(up).toContain('data-file-path="/ws/exports/sloth-v5"')
+
+    const beside = renderFileMarkdown('[x](exports/a)', {
+      resolveImageSrc: h => h,
+      filePath: 'notes/plan.md',
+    })
+    expect(beside).toContain('data-file-path="notes/exports/a"')
+  })
+
+  it('renders a folder link that collapses above the workspace as inert text', () => {
+    const html = renderFileMarkdown('[up](../x/..)', {
+      resolveImageSrc: h => h,
+      filePath: 'a/plan.md',
+    })
+    expect(html).toContain('<span class="markdown-dead-link">up</span>')
+    expect(html).not.toContain('<a ')
+    expect(html).not.toContain('target="_blank"')
+  })
+
+  it('does not name a folder above the note it cannot reach', () => {
+    const html = renderFileMarkdown('[up](../x/..)', {
+      resolveImageSrc: h => h,
+      filePath: 'a/plan.md',
+    })
+    expect(html).not.toContain('file-link')
   })
 })
 
@@ -799,5 +902,104 @@ describe('links the sanitizer refuses', () => {
     expect(html).toContain('href="/tasks"')
     expect(html).toContain('data-file-path="notes.md"')
     expect(html).not.toContain('markdown-dead-link')
+  })
+})
+
+describe('assistant file mentions', () => {
+  const NO_CHATS = new Map<string, string>()
+
+  it('collects untouched filenames and whole inline paths only', () => {
+    const text = [
+      'Updated README.md and docs/a.md, plus ./notes/b.txt and ../up.py.',
+      'Home is ~/src/c.ts and native C:\\repo\\d.md, line src/e.ts:17.',
+      'Inline `memory-vault/Plan Q1.md` and `/abs/path/x y/z.json`.',
+      'Prose words: changelog, Makefile, the .env and example.env file, Dockerfile.',
+      'Ignored: https://example.com/q.md, mail a@b.co/x.md, [note](notes/linked.md), [folder](exports/sloth-v5), ![img](assets/p.png), `npm test` and `cat docs/x.md`.',
+    ].join('\n')
+
+    expect(collectAssistantFileMentions(text)).toEqual([
+      'README.md',
+      'docs/a.md',
+      './notes/b.txt',
+      '../up.py',
+      '~/src/c.ts',
+      'C:\\repo\\d.md',
+      'src/e.ts:17',
+      'memory-vault/Plan Q1.md',
+      '/abs/path/x y/z.json',
+    ])
+  })
+
+  it('ignores paths inside comment reference blocks', () => {
+    const block = formatChatComments([{ selection: 'notes/a.md', comment: 'check this' }])
+    const text = `${block}\n\nPlease also look at docs/after.md.`
+    expect(collectAssistantFileMentions(text)).toEqual(['docs/after.md'])
+
+    const html = renderMarkdown(text, [], NO_CHATS, {
+      fileMentionTargets: new Map([
+        ['notes/a.md', '/w/notes/a.md'],
+        ['docs/after.md', '/w/docs/after.md'],
+      ]),
+    })
+    expect(html).toContain('data-file-path="/w/docs/after.md"')
+    expect(html).not.toContain('data-file-path="/w/notes/a.md"')
+  })
+
+  it('bounds collection without truncating path tokens', () => {
+    // Over the cap: nothing, rather than a message cut in the middle of a path.
+    expect(collectAssistantFileMentions(`${'x '.repeat(17000)}docs/tail.md`)).toEqual([])
+
+    const many = Array.from({ length: 300 }, (_, i) => `docs/f${i}.md`).join(' ')
+    const found = collectAssistantFileMentions(many)
+    expect(found).toHaveLength(200)
+    expect(found[0]).toBe('docs/f0.md')
+    expect(collectAssistantFileMentions('docs/a.md docs/a.md docs/b.md')).toEqual(['docs/a.md', 'docs/b.md'])
+  })
+
+  it('checked assistant rendering leaves explicit and other surfaces unchanged', () => {
+    const text = 'Saved docs/a.md, see [spec](specs/s.md), [dir](exports/sloth-v5) and ![pic](memory/p.png)'
+    const host = document.createElement('div')
+    host.innerHTML = renderMarkdown(text, [], NO_CHATS, { chatId: 'chat-1', fileMentionTargets: new Map() })
+
+    // Automatic links need a confirmed target; explicit ones are unchanged.
+    expect(host.querySelector('[data-file-path="docs/a.md"]')).toBeNull()
+    expect(host.querySelector('[data-file-path="specs/s.md"]')).not.toBeNull()
+    expect(host.querySelector('[data-file-path="exports/sloth-v5"]')).not.toBeNull()
+    expect(host.querySelector('img')?.getAttribute('src'))
+      .toBe('/api/workspace-image?path=memory%2Fp.png&chat_id=chat-1')
+
+    // The default surfaces keep their prior behaviour.
+    expect(renderMarkdown(text)).toContain('data-file-path="docs/a.md"')
+    expect(renderUserMarkdown('Saved docs/a.md')).toContain('data-file-path="docs/a.md"')
+
+    // An openable dead link still becomes a button on the opted-in surface.
+    const spy = vi.spyOn(loopback, 'isLoopbackPage').mockReturnValue(true)
+    try {
+      const local = renderMarkdown('[l](file:///tmp/x.md)', [], NO_CHATS, { openLocal: true, fileMentionTargets: new Map() })
+      expect(local).toContain(DEAD_LINK_OPENABLE_CLASS)
+      expect(local).toContain(`${DEAD_LINK_PATH_ATTR}="/tmp/x.md"`)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('collector and checked renderer share decoding and line boundaries', () => {
+    const text = 'Open docs/Q&amp;A.md:17 now'
+    const [mention] = collectAssistantFileMentions(text)
+    expect(mention).toBe('docs/Q&A.md:17')
+
+    const html = renderMarkdown(text, [], NO_CHATS, { fileMentionTargets: new Map([[mention, '/w/docs/Q&A.md']]) })
+    expect(html).toContain('data-file-path="/w/docs/Q&amp;A.md"')
+    expect(html).toContain('data-line="17"')
+    expect(html).toContain('>docs/Q&amp;A.md:17</a>')
+    expect(html).not.toContain('&amp;amp;')
+  })
+
+  it('collection leaves render globals reset', () => {
+    collectAssistantFileMentions('![shot](memory/shot.png) docs/a.md')
+    const html = renderMarkdown('![shot](memory/shot.png) [l](file:///tmp/x.md)')
+
+    expect(html).toContain('src="memory/shot.png"')
+    expect(html).not.toContain('<button')
   })
 })

@@ -88,6 +88,20 @@ def test_direct_changed_timing_replace_updates_existing_overlay(tmp_path: Path) 
     assert _store(tmp_path, "personal").get(entry.schedule_id).daily_time_utc == "08:25"
 
 
+def test_care_runs_at_06_utc_by_default(tmp_path: Path) -> None:
+    """Care runs while the computer is awake, so the packaged slot is 06:00 UTC (a European morning), not midnight."""
+    store = _store(tmp_path, "personal", "work")
+    store.record_system_first_seen(datetime(2026, 11, 1, tzinfo=UTC))
+    rows = {e.workspace: e for e in store.list_entries()}
+    before = datetime(2026, 11, 27, 5, 59, tzinfo=UTC)
+    assert compute_next_run(rows["personal"], now=before) == datetime(2026, 11, 27, 6, 0, tzinfo=UTC)
+    assert compute_next_run(rows["work"], now=before) == datetime(2026, 11, 27, 6, 7, tzinfo=UTC)
+    # Past today's slot, the next run is tomorrow's; the latest expected run is today's.
+    after = datetime(2026, 11, 27, 9, 0, tzinfo=UTC)
+    assert compute_next_run(rows["personal"], now=after) == datetime(2026, 11, 28, 6, 0, tzinfo=UTC)
+    assert compute_last_expected_run(rows["personal"], now=after) == datetime(2026, 11, 27, 6, 0, tzinfo=UTC)
+
+
 def test_untouched_rows_keep_packaged_stagger(tmp_path: Path) -> None:
     store = _store(tmp_path, "personal", "work")
     rows = [e for e in store.list_entries() if e.schedule_id.startswith("system-memory-curation@")]
@@ -269,7 +283,7 @@ def test_mcp_system_rejects_non_ascii_clock_digit_without_write(tmp_path: Path) 
 
 def test_mcp_user_schedule_rejects_non_ascii_clock_digit(tmp_path: Path) -> None:
     store = ScheduleStore(tmp_path / ".runtime")
-    entry = store.create(daily_time_utc="08:00", prompt="run", model="", mode="auto", chat_id=0, frequency="daily", workspace="personal")
+    entry = store.create(daily_time_utc="08:00", prompt="run", model="", chat_id=0, frequency="daily", workspace="personal")
     manager = ScheduleManager(store)
     plane = CiaoControlPlane(
         type("Config", (), {"workspace": lambda _self, name: object() if name == "personal" else None,
@@ -352,8 +366,8 @@ def test_packaged_prompt_still_updates_after_timing_override(tmp_path: Path) -> 
 
 def test_http_system_timing_response_matches_get_for_persisted_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     class _Manager(ScheduleManager):
-        def replace(self, entry, *, timing_fields=frozenset()):
-            super().replace(entry, timing_fields=timing_fields)
+        def replace(self, entry, *, timing_fields=frozenset(), **scope):
+            super().replace(entry, timing_fields=timing_fields, **scope)
             if entry.scope == "system" and timing_fields:
                 entry.daily_time_utc = "07:55"  # diverge transient object from the persisted value
 
@@ -444,7 +458,7 @@ def test_system_store_rejects_non_ascii_clock_digit(tmp_path: Path) -> None:
 def test_user_store_rejects_non_ascii_clock_digit(tmp_path: Path) -> None:
     store = ScheduleStore(tmp_path)
     with pytest.raises(ValueError):
-        store.create(daily_time_utc="08:1٢", prompt="run", model="", mode="auto", chat_id=0, frequency="daily")
+        store.create(daily_time_utc="08:1٢", prompt="run", model="", chat_id=0, frequency="daily")
     assert not (tmp_path / "schedules.json").exists()
 
 
@@ -461,7 +475,7 @@ def test_http_system_rejects_non_ascii_clock_digit_without_write(tmp_path: Path)
 
 def test_http_user_schedule_rejects_non_ascii_clock_digit(tmp_path: Path) -> None:
     client, manager = _client(tmp_path)
-    entry = manager.create(daily_time_utc="08:00", prompt="run", model="", mode="auto", chat_id=0, frequency="daily")
+    entry = manager.create(daily_time_utc="08:00", prompt="run", model="", chat_id=0, frequency="daily")
     state_path = tmp_path / ".runtime" / "schedules.json"
     before = state_path.read_bytes()
     response = client.patch(f"/api/schedules/{entry.schedule_id}", json={"time": "08:1٢"})

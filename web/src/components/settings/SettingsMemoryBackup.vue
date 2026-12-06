@@ -25,7 +25,7 @@
     </div>
 
     <!-- First load. A pending read is its own state, never an empty claim. -->
-    <div v-if="!loaded" class="hint" role="status">Checking your backup&hellip;</div>
+    <SettingsListSkeleton v-if="!loaded" label="Checking your backup" variant="backup" :count="2" />
 
     <!-- First-load failure: an error and a retry, not an empty-state claim. The
          unconfigured setup actions live behind a successful read, because
@@ -142,6 +142,7 @@ import { api } from '../../lib/api'
 import { writeClipboard } from '../../lib/codeCopy'
 import { apiErrorMessage, errorMessage, errorPayload } from '../../lib/errorMessage'
 import { formatRelative, formatTime } from '../../lib/time'
+import SettingsListSkeleton from './SettingsListSkeleton.vue'
 
 /** One row of `GET /api/local/backup` — the #689 status contract, unchanged. */
 interface BackupStatus {
@@ -203,6 +204,14 @@ const STATE_DETAIL: Record<string, { label: string; tone: Tone; detail: string }
     label: 'Paused',
     tone: 'off',
     detail: 'No automatic backup is running. The copy on this computer is unaffected.',
+  },
+  // Slice 1b: an engine update holds admission closed, so the run did not
+  // start. Nothing is wrong and nothing is lost; the next attempt after the
+  // claim is released backs up normally.
+  deferred: {
+    label: 'Backup deferred',
+    tone: 'off',
+    detail: 'A Ciaobot update is in progress, so this backup did not run. It runs after the update finishes.',
   },
 }
 
@@ -471,7 +480,7 @@ onUnmounted(() => {
 /* The error variant of the shared .action-result lives in SettingsView's own
    scoped block, which cannot reach a child's markup, so it is restated here. */
 .action-result--error {
-  color: var(--error);
+  color: var(--error-text);
 }
 .backup-lede {
   margin: 0;

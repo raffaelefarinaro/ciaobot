@@ -8,7 +8,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h, nextTick } from 'vue'
 import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
 import { api } from '../../lib/api'
-import type { ChatInfo, ChatMessage, ProjectInfo } from '../../lib/types'
+import type { ChatInfo, ChatMessage, ModelsResponse, ProjectInfo } from '../../lib/types'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
 import ChatPanel from '../ChatPanel.vue'
@@ -119,9 +119,9 @@ async function mountPanel(messages: ChatMessage[] = [], chatOverrides: Partial<C
     global: {
       plugins: [pinia],
       stubs: {
+        ComposerSurface: false,
         PaneHeader: PaneHeaderStub,
         ModelSelector: ChildStub,
-        SubagentPanel: ChildStub,
         ChatCommentPopover: ChatCommentPopoverStub,
         CommentComposePopover: ChildStub,
         RouterLink: ChildStub,
@@ -162,7 +162,7 @@ describe('ChatPanel aligned layout', () => {
     const wrapper = await mountPanel()
     expect(wrapper.find('.pane-header .model-picker-summary').exists()).toBe(false)
     const trigger = wrapper.get('.composer-bar .model-picker-summary')
-    expect(trigger.text()).toContain('sonnet')
+    expect(trigger.text()).toContain('Sonnet')
     expect(trigger.attributes('aria-expanded')).toBe('false')
 
     await trigger.trigger('click')
@@ -180,6 +180,98 @@ describe('ChatPanel aligned layout', () => {
     await wrapper.get('.composer-bar .model-picker-summary').trigger('click')
     await flushPromises()
     expect(modelFetches()).toBe(2)
+    wrapper.unmount()
+  })
+
+  it('refreshes an already mounted model picker after provider auth changes', async () => {
+    const { useTaskStore } = await import('../../stores/tasks')
+    const wrapper = await mountPanel()
+    const tasks = useTaskStore()
+    const get = vi.mocked(api.get)
+    const modelFetches = () => get.mock.calls.filter(([path]) => path === '/api/models').length
+    expect(modelFetches()).toBe(1)
+
+    tasks.markModelCatalogUncertain('claude')
+    tasks.clearModelCatalogUncertainty('claude')
+    await flushPromises()
+    expect(modelFetches()).toBe(2)
+    wrapper.unmount()
+  })
+
+  it('ignores a stale provider catalog after auth uncertainty until that provider is verified', async () => {
+    const { useTaskStore } = await import('../../stores/tasks')
+    const wrapper = await mountPanel()
+    const tasks = useTaskStore()
+    const state = (wrapper.vm as unknown as { $: { setupState: unknown } }).$.setupState as {
+      modelsResponse: unknown
+      models: string[]
+      providerModels: Record<string, string[]>
+    }
+    const priorCatalogs = {
+      ...MODELS_RESPONSE,
+      provider_models: { ...MODELS_RESPONSE.provider_models, opencode: ['peer/model'] },
+    }
+    state.modelsResponse = priorCatalogs
+    state.providerModels = priorCatalogs.provider_models
+    const get = vi.mocked(api.get)
+    const original = get.getMockImplementation()!
+    const modelFetches = () => get.mock.calls.filter(([path]) => path === '/api/models').length
+    let finishStale!: (value: ModelsResponse) => void
+    get.mockImplementation(((path: string) => path === '/api/models'
+      ? new Promise<ModelsResponse>(resolve => { finishStale = resolve }) : original(path)) as typeof api.get)
+
+    await wrapper.get('.composer-bar .model-picker-summary').trigger('click')
+    expect(modelFetches()).toBe(2)
+    tasks.markModelCatalogUncertain('claude')
+    finishStale({ ...MODELS_RESPONSE, provider_models: { claude: ['stale-model'], opencode: ['fresh-peer'] } })
+    await flushPromises()
+
+    expect(state.providerModels.claude).toBeUndefined()
+    expect(state.providerModels.opencode).toEqual(['peer/model'])
+
+    get.mockImplementation(((path: string) => path === '/api/models'
+      ? Promise.resolve({ ...MODELS_RESPONSE, provider_models: { claude: ['fresh-model'] } }) : original(path)) as typeof api.get)
+    tasks.clearModelCatalogUncertainty('claude')
+    await flushPromises()
+
+    expect(modelFetches()).toBe(3)
+    expect(state.providerModels).toEqual({ claude: ['fresh-model'] })
+    get.mockImplementation(original)
+    wrapper.unmount()
+  })
+
+  it('does not use Claude top-level default as the active picker model while auth is uncertain', async () => {
+    const { useTaskStore } = await import('../../stores/tasks')
+    const wrapper = await mountPanel([], { model: '', provider: 'claude' })
+    const tasks = useTaskStore()
+    const state = (wrapper.vm as unknown as { $: { setupState: unknown } }).$.setupState as {
+      activeModelId: string
+    }
+
+    expect(state.activeModelId).toBe('sonnet')
+    tasks.markModelCatalogUncertain('claude')
+    await flushPromises()
+    expect(state.activeModelId).toBe('')
+    wrapper.unmount()
+  })
+
+  it('keeps cached chat model options after an ordinary transient fetch failure', async () => {
+    const wrapper = await mountPanel()
+    const state = (wrapper.vm as unknown as { $: { setupState: unknown } }).$.setupState as {
+      modelsResponse: unknown
+      providerModels: Record<string, string[]>
+    }
+    const get = vi.mocked(api.get)
+    const original = get.getMockImplementation()!
+    get.mockImplementation(((path: string) => path === '/api/models'
+      ? Promise.reject(new Error('temporary network error')) : original(path)) as typeof api.get)
+
+    await wrapper.get('.composer-bar .model-picker-summary').trigger('click')
+    await flushPromises()
+
+    expect(state.modelsResponse).not.toBeNull()
+    expect(state.providerModels).toEqual({ claude: ['haiku', 'sonnet', 'opus'] })
+    get.mockImplementation(original)
     wrapper.unmount()
   })
 
@@ -224,9 +316,48 @@ describe('ChatPanel aligned layout', () => {
     ])
     observers.forEach(fire => fire())
     await nextTick()
-    const files = wrapper.get('#chat-work-rail').findAll('.rail-item.chat-rail-file')
+    const files = wrapper.get('#chat-work-rail').findAll('.cd-row.chat-rail-file')
     expect(files).toHaveLength(2)
     expect(files[0].attributes('title')).toContain(long)
+    expect(files[0].get('.cd-detail').text()).toBe('New · Workspace')
+    expect(files[1].get('.cd-detail').text()).toBe('Mentioned · notes')
+    wrapper.unmount()
+  })
+
+  it('feeds the Context meter and Compact from an ACP turn, then from a compaction that left no reply', async () => {
+    const observers: Array<() => void> = []
+    vi.stubGlobal('ResizeObserver', class {
+      private cb: ResizeObserverCallback
+      constructor(cb: ResizeObserverCallback) { this.cb = cb }
+      observe() {
+        observers.push(() => this.cb([{ contentRect: { width: 1200 } } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver))
+      }
+      disconnect() {}
+      unobserve() {}
+    })
+    // The usage an ACP turn carries: the engine's percentage beside the adapter's token counts.
+    const usage = { input_tokens: '2', output_tokens: '4', context_used: '24992', context_size: '1000000', context_pct: '2.5%', cost_usd: '0.00037696' }
+    const wrapper = await mountPanel([
+      { role: 'user', content: 'hi', timestamp: '2026-11-28T10:00:00Z', turn_index: 0 },
+      { role: 'assistant', content: 'hi', timestamp: '2026-11-28T10:00:02Z', effective_model: 'claude-haiku-5-5', usage },
+    ])
+    observers.forEach(fire => fire())
+    await nextTick()
+
+    const section = wrapper.get('#chat-work-rail').findComponent({ name: 'AgentContextSection' })
+    expect(section.props()).toMatchObject({ contextPct: 2.5, compacted: false, contextUsed: 24992, contextSize: 1000000 })
+
+    // A /compact turn ends without a reply; its usage arrives as the store's live report.
+    const store = useProjectStore()
+    store.contextReports['chat-1'] = { usage: null, at: '2026-11-28T10:05:00Z' }
+    await nextTick()
+    expect(section.props()).toMatchObject({ contextPct: null, compacted: true })
+    store.contextReports['chat-1'] = {
+      usage: { context_used: '10714', context_size: '1000000', context_pct: '1.1%' },
+      at: '2026-11-28T10:05:01Z',
+    }
+    await nextTick()
+    expect(section.props()).toMatchObject({ contextPct: 1.1, compacted: false, contextUsed: 10714 })
     wrapper.unmount()
   })
 
@@ -252,10 +383,9 @@ describe('ChatPanel aligned layout', () => {
     expect(rail.findComponent({ name: 'AgentContextSection' }).exists()).toBe(true)
     expect(wrapper.find('.breadcrumb-scope').exists()).toBe(false)
     expect(rail.text()).not.toContain('Current state')
-    // The task origin note sits in the rail, and only there, while it shows.
-    const origins = wrapper.findAllComponents({ name: 'TaskOriginNote' })
-    expect(origins).toHaveLength(1)
-    expect(rail.findComponent({ name: 'TaskOriginNote' }).exists()).toBe(true)
+    // A chat with no origin has no Origin section, so no task origin note.
+    expect(wrapper.findAllComponents({ name: 'TaskOriginNote' })).toHaveLength(0)
+    expect(rail.find('.chat-rail-origin').exists()).toBe(false)
 
     // The header carries Archive only, as an icon button (labelled on wide
     // panes, icon-only on narrow); the toggle lives with Chat details.
@@ -327,7 +457,7 @@ describe('ChatPanel aligned layout', () => {
     it('draws the first message as the task handed over, and later ones as typed', async () => {
       const wrapper = await mountPanel(DELEGATED_TURNS, DELEGATION)
       const card = wrapper.getComponent({ name: 'TaskHandoverCard' })
-      expect(card.props('handover')).toEqual({ title: 'Ship the board', description: '- land the types' })
+      expect(card.props('handover')).toEqual({ title: 'Ship the board', description: '- land the types', instructions: '' })
       expect(card.props('prompt')).toBe(PROMPT)
       const users = wrapper.findAll('.message-wrap.user')
       expect(users).toHaveLength(1)
@@ -395,12 +525,11 @@ describe('ChatPanel aligned layout', () => {
       wrapper.unmount()
     })
 
-    it('draws a steered wake as a card without the steered mark', async () => {
+    it('draws a wake as a card', async () => {
       const wrapper = await mountPanel([
-        { role: 'user', content: WAKE, timestamp: at, turn_index: 0, origin: 'background_run', steered: true },
+        { role: 'user', content: WAKE, timestamp: at, turn_index: 0, origin: 'background_run' },
       ])
       expect(wrapper.getComponent({ name: 'InjectedPromptCard' }).props('prompt').kind).toBe('background_run')
-      expect(wrapper.find('.steered-mark').exists()).toBe(false)
       expect(wrapper.findAll('.message-wrap.user')).toHaveLength(0)
       wrapper.unmount()
     })

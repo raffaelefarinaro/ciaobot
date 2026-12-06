@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import plistlib
 import sqlite3
 import subprocess
 import sys
-from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,28 +17,8 @@ from ciao import cli
 
 
 def _fake_python(tmp_path: Path) -> str:
-    """The interpreter setup points its service at.
-
-    POSIX setup only writes the path into the plist, so a made-up one will do.
-    Windows' Task Scheduler renderer accepts only python.exe/pythonw.exe and
-    checks pythonw.exe is really there (the task runs hidden), so on Windows it
-    is a pair of empty files under ``tmp_path``.
-    """
-    if sys.platform != "win32":
-        return "/opt/ciao/bin/python"
-    bin_dir = tmp_path / "fake-python"
-    bin_dir.mkdir(exist_ok=True)
-    for name in ("python.exe", "pythonw.exe"):
-        (bin_dir / name).write_bytes(b"")
-    return str(bin_dir / "python.exe")
-
-# setup's launchd backend: the plist and the ~/Applications bundle clean-up run
-# only there. On Windows setup writes a Task Scheduler definition instead, which
-# tests/test_windows_service.py covers.
-launchd_setup_only = pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="the launchd plist and ~/Applications clean-up are setup's macOS backend",
-)
+    """The interpreter setup points its service at; setup only writes the path into the plist, so a made-up one will do."""
+    return "/opt/ciao/bin/python"
 
 
 def test_cli_run_dispatches_server(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -129,6 +107,21 @@ def test_run_parser_accepts_supervised_flag() -> None:
     assert cli.build_parser().parse_args(["run", "--supervised"]).supervised is True
 
 
+def test_run_has_no_installer_flags() -> None:
+    """The installer bootstrap is gone: each removed flag, and the `installer`
+    command, is an unknown argument to argparse (exit 2)."""
+    parser = cli.build_parser()
+    for argv in (
+        ["run", "--installer-bootstrap"],
+        ["run", "--installer-run-id", "run-1"],
+        ["run", "--installer-suggest-workspace", "/tmp/elsewhere"],
+        ["installer", "activate", "--run-id", "run-1"],
+    ):
+        with pytest.raises(SystemExit) as caught:
+            parser.parse_args(argv)
+        assert caught.value.code == 2, argv
+
+
 def test_run_server_passes_supervised_to_the_server(monkeypatch: pytest.MonkeyPatch) -> None:
     """The engine's restart watchdog has to know it is supervised too, or a
     wedged cleanup re-execs and bypasses the supervisor's relaunch."""
@@ -162,46 +155,6 @@ def test_supervise_is_not_an_agent_command() -> None:
     from ciao.agent_cli import is_agent_invocation
 
     assert is_agent_invocation(["supervise"]) is False
-
-
-def test_cli_public_preflight_dispatches_module(monkeypatch: pytest.MonkeyPatch) -> None:
-    called = []
-
-    monkeypatch.setattr(cli.public_release, "main", lambda argv: called.append(argv) or 7)
-
-    assert cli.main(["public-preflight", "scan", "/tmp/export"]) == 7
-    assert called == [["scan", "/tmp/export"]]
-
-
-def test_cli_package_smoke_dispatches_module(monkeypatch: pytest.MonkeyPatch) -> None:
-    called = []
-
-    monkeypatch.setattr(cli.package_smoke, "main", lambda argv: called.append(argv) or 0)
-
-    assert cli.main(["package-smoke", "--skip-frontend"]) == 0
-    assert called == [["--skip-frontend"]]
-
-
-def test_cli_prepare_release_dispatches_module(monkeypatch: pytest.MonkeyPatch) -> None:
-    called = []
-
-    monkeypatch.setattr(cli.release, "main", lambda argv: called.append(argv) or 0)
-
-    assert cli.main(["prepare-release", "--version", "0.3.0"]) == 0
-    assert called == [["--version", "0.3.0"]]
-
-
-def test_cli_gws_passthrough_forwards_leading_options(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`ciao gws --version` must forward the option untouched, not reject it."""
-    called = []
-
-    monkeypatch.setattr(cli.gws_wrapper, "main", lambda argv: called.append(argv) or 0)
-
-    assert cli.main(["gws", "--version"]) == 0
-    assert called == [["--version"]]
-
-    assert cli.main(["gws", "--profile", "work", "calendar", "list"]) == 0
-    assert called[-1] == ["--profile", "work", "calendar", "list"]
 
 
 def test_cli_dev_dispatches_module(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -259,38 +212,14 @@ def test_cli_vault_lint_dispatches_command(monkeypatch: pytest.MonkeyPatch) -> N
     assert str(called[0].vault_root) == str(Path("/tmp/vault"))
 
 
-def test_cli_gws_auth_helper_dispatches(monkeypatch: pytest.MonkeyPatch) -> None:
-    called = []
-
-    monkeypatch.setattr(
-        cli, "_gws_auth_helper_command", lambda args: called.append(args) or 0
-    )
-
-    assert cli.main(["gws-auth-helper", "work", "--redirect-url", "http://x"]) == 0
-    assert called[0].profile == "work"
-    assert called[0].redirect_url == "http://x"
-
-
-def test_cli_workspace_census_dispatches_command(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    called = []
-
-    monkeypatch.setattr(
-        cli, "_workspace_census_command", lambda args: called.append(args) or 0
-    )
-
-    assert cli.main(["workspace-census", "--vault-root", str(Path("/tmp/vault")), "--json"]) == 0
-    assert str(called[0].vault_root) == str(Path("/tmp/vault"))
-    assert called[0].json is True
-
-
 def _write_healthy_audit_workspace(root: Path) -> None:
     from ciao.memory_tool import ensure_regions
 
-    root.mkdir(parents=True)
-    (root / "AGENTS.md").write_text("- Use rtk for shell commands.\n", encoding="utf-8")
-    ensure_regions(root / "AGENTS.md")
+    agent_root = root / "personal"
+    agent_root.mkdir(parents=True)
+    (agent_root / "AGENTS.md").write_text("- Use rtk for shell commands.\n", encoding="utf-8")
+    ensure_regions(agent_root / "AGENTS.md")
+    (agent_root / "memory-vault").mkdir()
     (root / "memory-vault").mkdir()
     (root / ".runtime").mkdir()
 
@@ -340,30 +269,6 @@ def test_cli_os_audit_exit_codes_distinguish_findings_and_errors(
     ]) == 2
 
 
-def test_cli_os_audit_pending_only_exits_zero_with_a_distinct_line(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """A pending-only audit exits 0 and prints its own line, not the healthy one."""
-    workspace = tmp_path / "workspace"
-    _write_healthy_audit_workspace(workspace)
-    legacy = workspace / "research"
-    (legacy / "projects" / "active" / "general").mkdir(parents=True)
-    (workspace / ".runtime" / "workspaces.json").write_text(
-        json.dumps([{"name": "research", "vault_root": "research"}]),
-        encoding="utf-8",
-    )
-    memory_dir = tmp_path / "bounded"
-    memory_dir.mkdir()
-    monkeypatch.setenv("CIAO_MEMORY_DIR", str(memory_dir))
-
-    assert cli.main(["os-audit", "--workspace", str(workspace)]) == 0
-    out = capsys.readouterr().out
-    assert "Pending actions" in out
-    assert "Upgrade Actions (optional)" in out
-
-
 def test_cli_os_audit_explicit_workspace_beats_an_ambient_runtime_root(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -379,9 +284,13 @@ def test_cli_os_audit_explicit_workspace_beats_an_ambient_runtime_root(
     """
     workspace = tmp_path / "workspace"
     _write_healthy_audit_workspace(workspace)
-    (workspace / "research" / "projects" / "active" / "general").mkdir(parents=True)
+    (workspace / "research" / "memory-vault" / "projects" / "active" / "general").mkdir(parents=True)
+    from ciao.memory_tool import ensure_regions
+
+    (workspace / "research" / "AGENTS.md").write_text("- Use rtk for shell commands.\n", encoding="utf-8")
+    ensure_regions(workspace / "research" / "AGENTS.md")
     (workspace / ".runtime" / "workspaces.json").write_text(
-        json.dumps([{"name": "research", "vault_root": "research"}]),
+        json.dumps([{"name": "research", "vault_root": "research/memory-vault"}]),
         encoding="utf-8",
     )
     memory_dir = tmp_path / "bounded"
@@ -401,56 +310,6 @@ def test_cli_os_audit_explicit_workspace_beats_an_ambient_runtime_root(
     report = json.loads(capsys.readouterr().out)
 
     assert report["job_runs_audit"]["runtime_root"] == str(workspace / ".runtime")
-    # The named workspace's own registry was read, so its nonstandard vault is
-    # still detected rather than the foreign install's healthy one.
-    assert report["pending_action_count"] == 1
-    assert report["upgrade_notices"]["notices"][0]["workspace"] == "research"
-
-
-def test_cli_os_audit_passes_the_workspace_registry_to_upgrade_notices(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    workspace = tmp_path / "workspace"
-    _write_healthy_audit_workspace(workspace)
-    legacy = workspace / "research"
-    (legacy / "projects" / "active" / "general").mkdir(parents=True)
-    (workspace / ".runtime" / "workspaces.json").write_text(
-        json.dumps([{"name": "research", "vault_root": "research"}]),
-        encoding="utf-8",
-    )
-    memory_dir = tmp_path / "bounded"
-    memory_dir.mkdir()
-    monkeypatch.setenv("CIAO_MEMORY_DIR", str(memory_dir))
-
-    # A pending upgrade notice is an optional action the operator may decline.
-    # Under D2 it must not raise the status: this exits 0, and the notice is
-    # surfaced on its own line instead of the healthy one.
-    assert cli.main([
-        "os-audit",
-        "--workspace",
-        str(workspace),
-    ]) == 0
-    out = capsys.readouterr().out
-    assert "Pending actions" in out
-    assert "Upgrade Actions (optional)" in out
-
-    assert cli.main([
-        "os-audit",
-        "--workspace",
-        str(workspace),
-        "--json",
-    ]) == 0
-    report = json.loads(capsys.readouterr().out)
-    assert report["status"] == "healthy"
-    assert report["defect_count"] == 0
-    assert report["pending_action_count"] == 1
-    notices = report["upgrade_notices"]["notices"]
-    assert notices[0]["workspace"] == "research"
-    # The managed command, not a hand migration: the audit's remedy and the Home
-    # card's are one sentence from `ciao.migration_notices` since #816.
-    assert "ciao vault-relocate research --apply" in notices[0]["remedy"]
 
 
 def test_cli_create_chat_dispatches_command(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -537,15 +396,13 @@ def test_setup_scaffolds_workspace_from_stock(tmp_path: Path) -> None:
     # setup now builds the per-workspace layout directly instead of the shared one
     # that then had to be migrated.
     root = workspace / "research"
-    assert (root / ".claude" / "skills" / "ciao-memory" / "SKILL.md").is_file()
+    assert not (root / ".claude" / "skills" / "ciao-memory" / "SKILL.md").exists()
+    assert (root / ".claude" / "skills" / "ciao-capabilities" / "references" / "memory-operations" / "guide.md").is_file()
     assert not (root / ".claude" / "agents" / "memory.md").exists()
-    assert (root / "commands" / "remember.md").is_file()
-    assert "ciao:memory" in (
-        root / "commands" / "remember.md"
-    ).read_text(encoding="utf-8")
-    # setup seeds through _seed_stock_commands, so each stock copy carries the
-    # sibling marker (with the sha256 of the written bytes) from the start.
-    assert (root / "commands" / "remember.md.ciao-stock-command").is_file()
+    # No stock slash commands ship: setup creates an empty commands/ folder.
+    assert (root / "commands").is_dir()
+    assert not any((root / "commands").iterdir())
+    assert not list(workspace.rglob("remember.md*"))
     assert (root / "AGENTS.md").is_file()
     # One real guide and no CLAUDE.md: Claude Code reads AGENTS.md natively
     # since 2.1.277, but only when no CLAUDE.md is present.
@@ -570,20 +427,18 @@ def test_setup_scaffolds_workspace_from_stock(tmp_path: Path) -> None:
     )
     assert registry[0]["name"] == "research"
     assert registry[0]["vault_root"] == "research/memory-vault"
-    # The platform's own service definition: the plist here, the Task Scheduler
-    # XML on Windows, whose fields tests/test_windows_service.py pins.
+    # The service definition: the plist.
     service = cli._service_definition(launch_agents)
     assert service is not None and service.is_file()
-    if sys.platform != "win32":
-        plist_text = service.read_text(encoding="utf-8")
-        assert "<string>/opt/ciao/bin/python</string>" in plist_text
-        assert "<string>run</string>" in plist_text
-        assert f"<string>{workspace.resolve()}</string>" in plist_text
-        assert "<string>9443</string>" in plist_text
-        assert f"<string>{workspace.resolve()}/.runtime/ciao.stdout.log</string>" in plist_text
-        # Login Items still groups the server agent under the desktop app.
-        assert "<key>AssociatedBundleIdentifiers</key>" in plist_text
-        assert "<string>local.ciaobot.app</string>" in plist_text
+    plist_text = service.read_text(encoding="utf-8")
+    assert "<string>/opt/ciao/bin/python</string>" in plist_text
+    assert "<string>run</string>" in plist_text
+    assert f"<string>{workspace.resolve()}</string>" in plist_text
+    assert "<string>9443</string>" in plist_text
+    assert f"<string>{workspace.resolve()}/.runtime/ciao.stdout.log</string>" in plist_text
+    # Login Items still groups the server agent under the desktop app.
+    assert "<key>AssociatedBundleIdentifiers</key>" in plist_text
+    assert "<string>local.ciaobot.app</string>" in plist_text
     # No menu-bar agent and no launcher bundle: Ciaobot.app is the menu bar
     # now, and nothing writes the retired rumps helper.
     assert not (launch_agents / "com.ciao.menubar.plist").exists()
@@ -646,7 +501,6 @@ def test_setup_exits_zero_without_warning_on_the_normal_path(
     assert "memory regions not set up" not in capsys.readouterr().err
 
 
-@launchd_setup_only
 def test_setup_uses_bundled_launcher_when_python_is_not_explicit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -667,7 +521,6 @@ def test_setup_uses_bundled_launcher_when_python_is_not_explicit(
     assert "CIAO_NATIVE_SIDECAR" not in plist["EnvironmentVariables"]
 
 
-@launchd_setup_only
 def test_setup_uses_python_module_invocation_for_python_path(tmp_path: Path) -> None:
     launch_agents = tmp_path / "LaunchAgents"
 
@@ -741,12 +594,6 @@ def test_setup_refuses_source_checkout(tmp_path: Path, capsys) -> None:
 def test_setup_refuses_to_repoint_existing_workspace(
     tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    if sys.platform == "win32":
-        # The Windows guard asks Task Scheduler whether the task exists before
-        # trusting the XML (a stale file is not a task); stand in for it here.
-        from ciao import windows_service
-
-        monkeypatch.setattr(windows_service, "task_exists", lambda: True)
     launch_agents = tmp_path / "LaunchAgents"
     apps = tmp_path / "Applications"
     first = tmp_path / "ws-one"
@@ -1089,6 +936,20 @@ class _PlatformShim:
         return getattr(self._real, name)
 
 
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_setup_load_launchd_is_refused_off_macos(
+    platform: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    monkeypatch.setattr(cli, "sys", _PlatformShim(sys, platform))
+
+    assert cli.main(["setup", "--workspace", str(tmp_path / "ws"), "--load-launchd"]) == 2
+    assert "requires macOS. On Linux" in capsys.readouterr().err
+    assert not (tmp_path / "ws").exists(), "the refusal must come before any setup work"
+
+
 def _plist_with_workspace(workspace: Path) -> str:
     return (
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -1152,9 +1013,7 @@ def test_setup_workspace_does_not_ask_for_a_backend_on_linux(
 def test_setup_workspace_asks_the_backend_where_a_service_exists(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """macOS and Windows both have a background service, so setup writes its
-    definition by default (#845) and the definition dir comes from the backend.
-    """
+    """macOS has a background service, so setup writes its definition by default (#845) and the definition dir comes from the backend."""
     monkeypatch.setattr(cli.sys, "platform", "darwin")
     monkeypatch.delenv("CIAO_ALLOW_LAUNCH_AGENT_REPOINT", raising=False)
     agents = tmp_path / "LaunchAgents"
@@ -1181,7 +1040,6 @@ def test_setup_workspace_asks_the_backend_where_a_service_exists(
     assert plist.is_file()
 
 
-@launchd_setup_only
 def test_setup_removes_our_legacy_ciao_app_only(tmp_path: Path) -> None:
     apps = tmp_path / "Applications"
     ours = apps / "Ciao.app" / "Contents"
@@ -1208,7 +1066,6 @@ def test_setup_removes_our_legacy_ciao_app_only(tmp_path: Path) -> None:
     assert not foreign.exists()  # untouched (never created); guard for typos
 
 
-@launchd_setup_only
 def test_setup_migrates_native_ciaobot_app_without_removing_pwa(tmp_path: Path) -> None:
     apps = tmp_path / "Applications"
     legacy = apps / "Ciaobot.app" / "Contents"
@@ -1263,7 +1120,6 @@ def test_setup_keeps_browser_pwa_named_ciaobot_app(tmp_path: Path) -> None:
     assert not (apps / "Ciaobot Server.app").exists()
 
 
-@launchd_setup_only
 def test_setup_skips_legacy_companion_when_the_app_is_installed(
     tmp_path: Path,
 ) -> None:
@@ -1292,7 +1148,6 @@ def test_default_app_dir_matches_the_release_installer() -> None:
     assert cli._default_app_dir() == Path.home() / "Applications"
 
 
-@launchd_setup_only
 def test_setup_cleans_our_bundles_from_home_applications(tmp_path: Path, monkeypatch) -> None:
     home_apps = tmp_path / "home" / "Applications"
     for name, bundle_id in (("Ciao.app", "local.ciao.app"), ("Ciaobot.app", "local.ciaobot.app")):
@@ -1416,14 +1271,7 @@ def test_path_export_hint(monkeypatch: pytest.MonkeyPatch) -> None:
     bin_dir = Path(cli.sys.executable).parent
     monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", "/bin"]))
     hint = cli._path_export_hint()
-    if sys.platform == "win32":
-        # A persistent user-PATH update through the registry, not `export`
-        # (the full line is pinned in tests/test_os_support_shell_hints.py).
-        assert hint is not None
-        assert hint.startswith("$k = [Microsoft.Win32.Registry]::CurrentUser")
-        assert f"'{bin_dir}'" in hint
-    else:
-        assert hint == f'export PATH="{bin_dir}:$PATH"'
+    assert hint == f'export PATH="{bin_dir}:$PATH"'
     monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", str(bin_dir)]))
     assert cli._path_export_hint() is None
 
@@ -1437,8 +1285,8 @@ def test_path_export_hint_names_the_installed_launcher_dir(
     # PATH; `ciao` is the launcher in uv's bin dir, which the installer adds.
     launcher_dir = tmp_path / "First Last" / ".local" / "bin"
     install_receipt.write_receipt(install_receipt.InstallReceipt(
-        version="1.2.3", executable=str(launcher_dir / "ciao.exe"), python=sys.executable,
-        service_backend="windows-task", service_label="\\Ciaobot\\Engine",
+        version="1.2.3", executable=str(launcher_dir / "ciao"), python=sys.executable,
+        service_backend="launchd", service_label="com.ciao.server",
         installed_at="2026-10-05T00:00:00+00:00",
     ))
     monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", str(launcher_dir)]))
@@ -1457,25 +1305,7 @@ def test_path_export_hint_uses_the_helper(monkeypatch: pytest.MonkeyPatch) -> No
     assert cli._path_export_hint() == "HINT"
 
 
-def test_setup_summary_prints_the_windows_note(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
-) -> None:
-    workspace = tmp_path / "workspace"
-    token_path = workspace / ".runtime" / "setup-token"
-    token_path.parent.mkdir(parents=True)
-    token_path.write_text("tok\n", encoding="utf-8")
-    monkeypatch.setattr(cli, "_path_export_hint", lambda: "LINE")
-    monkeypatch.setattr(cli, "path_hint_note", lambda: "NOTE")
-
-    cli._print_setup_summary(workspace, 9443)
-
-    out = capsys.readouterr().out
-    # Windows writes the user PATH, which the terminal that ran it cannot see,
-    # so the note has to sit directly under the line it is about.
-    assert "  LINE\n  NOTE" in out
-
-
-def test_setup_summary_prints_no_note_without_a_hint(
+def test_setup_summary_prints_no_path_line_without_a_hint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     workspace = tmp_path / "workspace"
@@ -1483,15 +1313,11 @@ def test_setup_summary_prints_no_note_without_a_hint(
     token_path.parent.mkdir(parents=True)
     token_path.write_text("tok\n", encoding="utf-8")
     monkeypatch.setattr(cli, "_path_export_hint", lambda: None)
-    monkeypatch.setattr(cli, "path_hint_note", lambda: "NOTE")
 
     cli._print_setup_summary(workspace, 9443)
 
     out = capsys.readouterr().out
-    # Nothing was added to PATH, so there is no change to wait for: the note
-    # must not hang on its own.
     assert "PATH" not in out
-    assert "NOTE" not in out
 
 
 def test_setup_url_rotates_token_by_default(tmp_path: Path, capsys) -> None:
@@ -1591,7 +1417,7 @@ def test_auth_print_only_outputs_terminal_command(capsys) -> None:
 
 
 def test_auth_print_only_opencode_does_not_require_installation(monkeypatch, capsys) -> None:
-    monkeypatch.setattr("ciao.providers.opencode.resolve_opencode_binary", lambda: None)
+    monkeypatch.setattr("ciao.opencode_cli.resolve_opencode_binary", lambda: None)
 
     assert cli.main(["auth", "opencode", "--print-only"]) == 0
 
@@ -1604,21 +1430,22 @@ def test_auth_rejects_a_non_runtime_provider(capsys) -> None:
         cli.main(["auth", "ollama", "--print-only"])
 
 
-def test_auth_claude_uses_bundled_cli(monkeypatch) -> None:
+def test_auth_claude_uses_the_resolved_cli(monkeypatch) -> None:
     calls: list[list[str]] = []
-    monkeypatch.setattr(
-        "ciao.providers.claude.get_bundled_claude_path",
-        lambda: "/opt/ciao/claude",
-    )
-    monkeypatch.setattr(
-        cli.subprocess,
-        "run",
-        lambda cmd, check=False: calls.append(cmd) or type("P", (), {"returncode": 0})(),
-    )
+    envs: list[object] = []
+    monkeypatch.setattr("ciao.setup_status.claude_cli_path", lambda: "/opt/ciao/claude")
+
+    def fake_run(cmd, check=False, env=None):
+        calls.append(cmd)
+        envs.append(env)
+        return type("P", (), {"returncode": 0})()
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
 
     assert cli.main(["auth", "claude"]) == 0
 
     assert calls == [["/opt/ciao/claude", "auth", "login"]]
+    assert isinstance(envs[0], dict)
 
 
 def test_vault_index_accepts_arbitrary_workspace_name(monkeypatch) -> None:
@@ -1699,24 +1526,6 @@ def test_create_chat_command_uses_active_workspace_without_name_clamp(
 
 
 
-def test_desktop_uninstall_reports_when_nothing_is_installed(
-    tmp_path: Path, capsys
-) -> None:
-    assert cli.main(["desktop", "uninstall", "--app-dir", str(tmp_path)]) == 0
-    assert "Nothing to remove" in capsys.readouterr().out
-
-
-def test_desktop_uninstall_json_reports_a_refusal(tmp_path: Path, capsys) -> None:
-    pwa = tmp_path / "Ciaobot.app" / "Contents" / "MacOS"
-    pwa.mkdir(parents=True)
-    (pwa / "app_mode_loader").write_text("chrome pwa", encoding="utf-8")
-
-    assert cli.main(["desktop", "uninstall", "--app-dir", str(tmp_path), "--json"]) == 1
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["ok"] is False
-    assert "not the Ciaobot desktop app" in payload["error"]
-
-
 def test_setup_does_not_download_or_install_the_desktop_app(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1735,1781 +1544,6 @@ def test_setup_does_not_download_or_install_the_desktop_app(
     assert written
     assert not (apps / "Ciaobot.app").exists()
     assert not (apps / "Ciaobot Server.app").exists()
-
-
-# -- skill-proposal-remove --------------------------------------------------
-
-
-def _skill_proposal_workspace(root: Path, name: str = "2026-08-09-defuddle") -> Path:
-    """A workspace whose vault holds one skill proposal in the personal queue."""
-    vault = root / "memory-vault"
-    personal = vault / "personal"
-    # A workspace evidence dir so the bootstrap registry sees a `personal` vault.
-    (personal / "Workspace").mkdir(parents=True, exist_ok=True)
-    source = personal / "Workspace" / "Skill-Proposals" / f"{name}.md"
-    source.parent.mkdir(parents=True, exist_ok=True)
-    source.write_text(f"# {name}\n\nA proposed skill.\n", encoding="utf-8")
-    return source
-
-
-def test_cli_skill_proposal_remove_settles_the_record(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The agent-driven path the curation schedule uses. It used to unlink the
-    file, which left no record that a decision had been made: the next evolution
-    pass that saw the same evidence filed the same proposal again as a new file,
-    with no way to know anyone had already answered it."""
-    from ciao import skill_proposals
-
-    workspace = tmp_path / "workspace"
-    source = _skill_proposal_workspace(workspace)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-
-    assert cli.main(["skill-proposal-remove", "defuddle"]) == 0
-
-    assert source.is_file()
-    record = skill_proposals.parse_proposal(source, "personal")
-    assert record is not None
-    assert record.lifecycle == skill_proposals.DISMISSED
-    assert "Settled skill proposal 2026-08-09-defuddle" in capsys.readouterr().out
-
-
-def test_cli_skill_proposal_remove_records_the_decision(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Settled through the CLI is still a decision on record, keyed the same way
-    the PWA's is, so the queue and the pass agree on what was answered."""
-    from ciao.memory_proposals import read_decisions
-
-    workspace = tmp_path / "workspace"
-    _skill_proposal_workspace(workspace)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-
-    assert cli.main(["skill-proposal-remove", "defuddle"]) == 0
-
-    rows = read_decisions(
-        workspace / "memory-vault" / "personal" / "Workspace" / "Memory-Proposals.md"
-    )
-    assert [row["text"] for row in rows] == ["skill:2026-08-09-defuddle"]
-    assert rows[0]["via"] == "cli"
-    assert rows[0]["action"] == "dismissed"
-
-
-def test_cli_skill_proposal_remove_json_output(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    workspace = tmp_path / "workspace"
-    source = _skill_proposal_workspace(workspace)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-
-    assert cli.main(["skill-proposal-remove", "2026-08-09-defuddle", "--json"]) == 0
-
-    assert source.is_file()
-    result = json.loads(capsys.readouterr().out)
-    assert result == {
-        "settled": True,
-        "name": "2026-08-09-defuddle",
-        "workspace": "personal",
-        "lifecycle": "dismissed",
-    }
-
-
-def test_cli_skill_proposal_remove_refuses_ambiguous_match(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    workspace = tmp_path / "workspace"
-    _skill_proposal_workspace(workspace, "2026-08-09-defuddle")
-    _skill_proposal_workspace(workspace, "2026-08-16-defuddle")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-
-    assert cli.main(["skill-proposal-remove", "defuddle"]) == 1
-
-    err = capsys.readouterr().err
-    assert "more than one" in err
-    # Nothing was settled.
-    queue = workspace / "memory-vault" / "personal" / "Workspace" / "Skill-Proposals"
-    assert len(list(queue.glob("*.md"))) == 2
-
-
-def test_cli_skill_proposal_remove_prefers_an_exact_skill_name(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The improvement prompt always passes the exact skill name, so `review`
-    must settle `review` even when `code-review` is queued beside it. Substring
-    alone made that settle ambiguous with no longer substring left to try."""
-    from ciao import skill_proposals
-
-    workspace = tmp_path / "workspace"
-    review = _skill_proposal_workspace(workspace, "review")
-    code_review = _skill_proposal_workspace(workspace, "code-review")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-
-    assert cli.main(["skill-proposal-remove", "review"]) == 0
-
-    record = skill_proposals.parse_proposal(review, "personal")
-    assert record is not None
-    assert record.lifecycle == skill_proposals.DISMISSED
-    # The sibling that only matched as a substring is untouched.
-    other = skill_proposals.parse_proposal(code_review, "personal")
-    assert other is not None
-    assert other.lifecycle == skill_proposals.PENDING
-
-
-def test_cli_skill_proposal_remove_still_refuses_an_ambiguous_substring(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The unique-substring convenience is the second tier, not the only one: a
-    needle that names nothing exactly still refuses when it matches several."""
-    from ciao import skill_proposals
-
-    workspace = tmp_path / "workspace"
-    review = _skill_proposal_workspace(workspace, "review")
-    code_review = _skill_proposal_workspace(workspace, "code-review")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-
-    assert cli.main(["skill-proposal-remove", "revi"]) == 1
-
-    assert "more than one" in capsys.readouterr().err
-    # Nothing was settled.
-    for source in (review, code_review):
-        record = skill_proposals.parse_proposal(source, "personal")
-        assert record is not None
-        assert record.lifecycle == skill_proposals.PENDING
-
-
-def test_cli_skill_proposal_remove_does_not_settle_a_sibling_for_a_settled_exact_name(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The retry the improvement prompt produces must settle nothing, not the
-    next skill along. `read_queue` drops settled records, so an already-settled
-    `review` found nothing in the exact tier and the substring tier settled
-    `code-review` as applied — a decision nobody made."""
-    from ciao import skill_proposals
-
-    workspace = tmp_path / "workspace"
-    review = _skill_proposal_workspace(workspace, "review")
-    code_review = _skill_proposal_workspace(workspace, "code-review")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-
-    assert cli.main(["skill-proposal-remove", "review"]) == 0
-    # The same name again, as a retry or as `--applied` after `--not-applicable`.
-    assert cli.main(["skill-proposal-remove", "review", "--applied"]) == 1
-
-    assert "already settled" in capsys.readouterr().err
-    # The sibling is still queued, and the settled one is still the one decision.
-    sibling = skill_proposals.parse_proposal(code_review, "personal")
-    assert sibling is not None
-    assert sibling.lifecycle == skill_proposals.PENDING
-    settled = skill_proposals.parse_proposal(review, "personal")
-    assert settled is not None
-    assert settled.lifecycle == skill_proposals.DISMISSED
-
-
-def test_cli_skill_proposal_remove_matches_a_proposal_id(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An id is the only selector that cannot be ambiguous by name, so it has to
-    select: two queued skills whose names both contain the needle still leave one
-    answer when the caller holds `code-review`'s id rather than its name."""
-    from ciao import skill_proposals
-
-    workspace = tmp_path / "workspace"
-    review = _skill_proposal_workspace(workspace, "review")
-    code_review = _skill_proposal_workspace(workspace, "code-review")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-
-    pid = skill_proposals.proposal_id("personal", "code-review")
-    assert cli.main(["skill-proposal-remove", pid]) == 0
-
-    target = skill_proposals.parse_proposal(code_review, "personal")
-    assert target is not None
-    assert target.lifecycle == skill_proposals.DISMISSED
-    # The skill whose name merely contains the needle is untouched.
-    other = skill_proposals.parse_proposal(review, "personal")
-    assert other is not None
-    assert other.lifecycle == skill_proposals.PENDING
-
-
-def _accepted_skill_proposal(
-    root: Path, name: str = "2026-08-09-defuddle"
-) -> Path:
-    """A proposal a chat has been given, which is what an outcome records."""
-    from ciao import skill_proposals
-    from ciao.config import CiaoConfig
-
-    source = _skill_proposal_workspace(root, name)
-    config = CiaoConfig.from_env({
-        "CIAO_WORKSPACE": str(root),
-        "CIAO_VAULT_ROOT": "memory-vault",
-        "PWA_AUTH_TOKEN": "test",
-    })
-    record = skill_proposals.parse_proposal(source, "personal")
-    assert record is not None
-    skill_proposals.mark_implementing(config, record.id, "chat-1")
-    return source
-
-
-def test_cli_skill_proposal_remove_applied_records_a_promotion(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`applied` and `dismissed` are the same shape to a reader and opposite
-    facts: one says the change landed, the other that it will not. Only the
-    caller that checked the skill may assert the first."""
-    from ciao import skill_proposals
-    from ciao.memory_proposals import read_decisions
-
-    workspace = tmp_path / "workspace"
-    source = _accepted_skill_proposal(workspace)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-
-    assert cli.main(
-        ["skill-proposal-remove", "defuddle", "--applied", "--reason", "verified"]
-    ) == 0
-
-    record = skill_proposals.parse_proposal(source, "personal")
-    assert record is not None
-    assert record.lifecycle == skill_proposals.APPLIED
-    assert record.chat_id == "chat-1"
-    rows = read_decisions(
-        workspace / "memory-vault" / "personal" / "Workspace" / "Memory-Proposals.md"
-    )
-    assert [row["action"] for row in rows] == ["accepted"]
-    assert rows[0]["outcome"] == "verified"
-
-
-def test_cli_skill_proposal_remove_interrupted_leaves_the_proposal_queued(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """An implementation that stopped is not an answer. Recording it as a
-    dismissal would archive unfinished work as though a person had rejected it,
-    and the queue would never ask again."""
-    from ciao import skill_proposals
-    from ciao.memory_proposals import read_decisions
-
-    workspace = tmp_path / "workspace"
-    source = _accepted_skill_proposal(workspace)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-
-    assert cli.main(["skill-proposal-remove", "defuddle", "--interrupted"]) == 0
-
-    record = skill_proposals.parse_proposal(source, "personal")
-    assert record is not None
-    assert record.lifecycle == skill_proposals.INTERRUPTED
-    assert record.chat_id == "chat-1"
-    assert read_decisions(
-        workspace / "memory-vault" / "personal" / "Workspace" / "Memory-Proposals.md"
-    ) == []
-    assert "stays queued" in capsys.readouterr().out
-
-
-def test_cli_skill_proposal_remove_refuses_interrupting_work_that_never_started(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """There is no implementation to interrupt, so the flag would be a no-op
-    dressed as a record. Say so instead."""
-    workspace = tmp_path / "workspace"
-    source = _skill_proposal_workspace(workspace)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-
-    assert cli.main(["skill-proposal-remove", "defuddle", "--interrupted"]) == 1
-
-    assert "no implementing chat" in capsys.readouterr().err
-    from ciao import skill_proposals
-
-    record = skill_proposals.parse_proposal(source, "personal")
-    assert record is not None
-    assert record.lifecycle == skill_proposals.PENDING
-
-
-def test_cli_skill_proposal_remove_refuses_two_opposite_outcomes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    workspace = tmp_path / "workspace"
-    source = _accepted_skill_proposal(workspace)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-
-    assert cli.main(
-        ["skill-proposal-remove", "defuddle", "--applied", "--interrupted"]
-    ) == 2
-
-    assert "opposite outcomes" in capsys.readouterr().err
-    from ciao import skill_proposals
-
-    record = skill_proposals.parse_proposal(source, "personal")
-    assert record is not None
-    assert record.lifecycle == skill_proposals.IMPLEMENTING
-
-
-def test_cli_skill_proposal_remove_not_applicable_is_a_decision(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A finding that no longer holds is a decision, and the chat implementing it
-    has to be able to record one.
-
-    `render_improvement_prompt` tells the implementation chat to settle the
-    proposal that way when the skill no longer reads the way the reviewer saw it.
-    Without a flag for it the prompt asked for a resolution the command could not
-    express, and the branch where a chat concludes an edit is unwarranted had no
-    way to answer for itself — so the queue kept asking.
-    """
-    from ciao import skill_proposals
-    from ciao.memory_proposals import read_decisions
-
-    workspace = tmp_path / "workspace"
-    source = _accepted_skill_proposal(workspace)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-
-    assert cli.main(
-        [
-            "skill-proposal-remove",
-            "defuddle",
-            "--not-applicable",
-            "--reason",
-            "the fallback landed already",
-            "--json",
-        ]
-    ) == 0
-
-    record = skill_proposals.parse_proposal(source, "personal")
-    assert record is not None
-    assert record.lifecycle == skill_proposals.NOT_APPLICABLE
-    assert record.chat_id == "chat-1"
-    rows = read_decisions(
-        workspace / "memory-vault" / "personal" / "Workspace" / "Memory-Proposals.md"
-    )
-    # A dismissal, not a promotion: nothing improved the skill.
-    assert [row["action"] for row in rows] == ["dismissed"]
-    assert rows[0]["outcome"] == "the fallback landed already"
-
-
-def test_cli_skill_proposal_remove_refuses_not_applicable_with_another_outcome(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """It is a third outcome, not a modifier. `--not-applicable --applied` would
-    otherwise be a contradiction resolved by flag order rather than refused."""
-    workspace = tmp_path / "workspace"
-    source = _accepted_skill_proposal(workspace)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-
-    assert cli.main(
-        ["skill-proposal-remove", "defuddle", "--not-applicable", "--applied"]
-    ) == 2
-
-    assert "third outcome" in capsys.readouterr().err
-    from ciao import skill_proposals
-
-    record = skill_proposals.parse_proposal(source, "personal")
-    assert record is not None
-    assert record.lifecycle == skill_proposals.IMPLEMENTING
-
-
-def test_the_improvement_prompts_settle_command_works_from_the_agent_root(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The prompt's own settle command, run verbatim from where a chat runs it.
-
-    `--workspace` on `skill-proposal-remove` is the install-root *path*, not a
-    workspace name, and a chat's working directory is the workspace's agent root.
-    So the prompt's `--workspace .` built a config rooted at the agent root, found
-    no registry there, fell back to the default `personal` workspace and looked
-    for a queue under `<agent root>/memory-vault/personal/...` — which does not
-    exist. The command exited 1 with "No skill proposals are queued.", the edit
-    still landed, and the proposal stayed queued, so the queue kept asking.
-    """
-    import shlex
-
-    from ciao import skill_proposals
-    from ciao.config import CiaoConfig, reset_reroot_cache
-
-    install = tmp_path / "install"
-    _per_root_workspace(install)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(install))
-    monkeypatch.setenv("CIAO_ACTIVE_WORKSPACE", "personal")
-    monkeypatch.delenv("CIAO_VAULT_ROOT", raising=False)
-
-    reset_reroot_cache()
-    try:
-        config = CiaoConfig.from_env(
-            {**os.environ, "PWA_AUTH_TOKEN": "t"}, export=False
-        )
-        stored = skill_proposals.upsert_proposal(
-            config,
-            skill_proposals.SkillProposal(
-                id=skill_proposals.proposal_id("personal", "web-research"),
-                workspace="personal",
-                skill="web-research",
-                canonical_path="skills/web-research/SKILL.md",
-                reviewed_revision="a" * 64,
-                title="Skill reflection: web-research",
-                problem="Repeated fetch failures.",
-                change="Add a defuddle fallback.",
-                rationale="It handles blocked pages.",
-                sources=(),
-                lifecycle=skill_proposals.PENDING,
-                chat_id="",
-                updated_at="2026-10-02T10:00:00Z",
-            ),
-        )
-        # The chat's working directory: this workspace's agent root, not the
-        # install root the env names.
-        monkeypatch.chdir(config.agent_root("personal"))
-
-        prompt = skill_proposals.render_improvement_prompt(stored)
-        settle = next(
-            line
-            for line in prompt.splitlines()
-            if "skill-proposal-remove" in line and "--applied" in line
-        )
-        argv = shlex.split(settle.strip())[1:]
-    finally:
-        reset_reroot_cache()
-
-    assert cli.main(argv) == 0
-
-    settled = skill_proposals.parse_proposal(
-        skill_proposals.proposal_path(config, "personal", "web-research"), "personal"
-    )
-    assert settled is not None
-    assert settled.lifecycle == skill_proposals.APPLIED
-
-
-def test_the_improvement_prompts_applied_command_settles_a_learning_linked_proposal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The prompt's own settle command, run with the placeholder filled in.
-
-    `settle_proposal` refuses `applied` on a record that links learnings without a
-    verification, so the prompt's `--applied` line has to carry one and say what
-    to put in it. It did not: the chat ran the line verbatim, got exit 1 with
-    "needs a verification", and the proposal stayed queued.
-
-    The readback goes in a file, so the text is Markdown with backticks, `$` and
-    an apostrophe — none of which any shell would carry intact as an argument.
-    """
-    import shlex
-
-    from ciao import skill_proposals
-    from ciao.config import CiaoConfig, reset_reroot_cache
-
-    install = tmp_path / "install"
-    _per_root_workspace(install)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(install))
-    monkeypatch.setenv("CIAO_ACTIVE_WORKSPACE", "personal")
-    monkeypatch.delenv("CIAO_VAULT_ROOT", raising=False)
-
-    reset_reroot_cache()
-    try:
-        config = CiaoConfig.from_env(
-            {**os.environ, "PWA_AUTH_TOKEN": "t"}, export=False
-        )
-        stored = skill_proposals.upsert_proposal(
-            config,
-            skill_proposals.SkillProposal(
-                id=skill_proposals.proposal_id("personal", "web-research"),
-                workspace="personal",
-                skill="web-research",
-                canonical_path="skills/web-research/SKILL.md",
-                reviewed_revision="a" * 64,
-                title="Skill reflection: web-research",
-                problem="Repeated fetch failures.",
-                change="Add a defuddle fallback.",
-                rationale="It handles blocked pages.",
-                sources=(),
-                lifecycle=skill_proposals.PENDING,
-                chat_id="",
-                updated_at="2026-10-02T10:00:00Z",
-                origins=(
-                    skill_proposals.SkillOrigin(
-                        workspace="personal",
-                        learning_id="learn-2026-10-01-fetchfailures",
-                        source_revision="b" * 64,
-                        finding="Repeated fetch failures need a defuddle fallback.",
-                        state=skill_proposals.ORIGIN_PENDING,
-                    ),
-                ),
-            ),
-        )
-        # A filing cannot answer a finding, so this is what the prompt must ask
-        # for — and if the queue dropped the link, it would not.
-        assert len(stored.origins) == 1
-        # The chat's working directory: this workspace's agent root, not the
-        # install root the env names.
-        monkeypatch.chdir(config.agent_root("personal"))
-
-        prompt = skill_proposals.render_improvement_prompt(stored)
-        # A skill file's readback is Markdown: backticks, `$` and an
-        # apostrophe. It travels in a file, so what the chat substitutes for the
-        # placeholder is a path and the bytes are exactly what it wrote.
-        readback = "- Use `gh api`, don't scrape; $HOME stays literal"
-        # A directory with a space, substituted in double quotes as the prompt
-        # says: that is what keeps a Windows path's backslashes and the space
-        # intact through every shell (and through POSIX shlex on windows CI).
-        readback_dir = tmp_path / "read back"
-        readback_dir.mkdir()
-        readback_file = readback_dir / "readback.txt"
-        readback_file.write_text(readback, encoding="utf-8")
-        settle = next(
-            line
-            for line in prompt.splitlines()
-            if "skill-proposal-remove" in line and "--applied" in line
-        ).replace(skill_proposals.VERIFICATION_PLACEHOLDER, f'"{readback_file}"')
-        argv = shlex.split(settle.strip())[1:]
-    finally:
-        reset_reroot_cache()
-
-    assert cli.main(argv) == 0
-
-    settled = skill_proposals.parse_proposal(
-        skill_proposals.proposal_path(config, "personal", "web-research"), "personal"
-    )
-    assert settled is not None
-    assert len(settled.origins) == 1
-    assert settled.origins[0].state == skill_proposals.ORIGIN_APPLIED
-    # The exact text of the file, so this also pins that no shell quoting was
-    # needed to carry it and none of it was eaten on the way in.
-    assert settled.origins[0].verification == readback
-    assert settled.lifecycle == skill_proposals.APPLIED
-
-
-def test_the_improvement_prompts_placeholder_is_not_a_verification(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The prompt's own settle command, run with the placeholder left in place.
-
-    `settle_proposal` checks that a verification is present, not that it is
-    anything: a chat that ran the line verbatim settled every linked origin as
-    applied with the prompt's own placeholder as its "proof". The record then
-    read as a lesson the skill carries, which nothing had checked.
-    """
-    import shlex
-
-    from ciao import skill_proposals
-    from ciao.config import CiaoConfig, reset_reroot_cache
-
-    install = tmp_path / "install"
-    _per_root_workspace(install)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(install))
-    monkeypatch.setenv("CIAO_ACTIVE_WORKSPACE", "personal")
-    monkeypatch.delenv("CIAO_VAULT_ROOT", raising=False)
-
-    reset_reroot_cache()
-    try:
-        config = CiaoConfig.from_env(
-            {**os.environ, "PWA_AUTH_TOKEN": "t"}, export=False
-        )
-        stored = skill_proposals.upsert_proposal(
-            config,
-            skill_proposals.SkillProposal(
-                id=skill_proposals.proposal_id("personal", "web-research"),
-                workspace="personal",
-                skill="web-research",
-                canonical_path="skills/web-research/SKILL.md",
-                reviewed_revision="a" * 64,
-                title="Skill reflection: web-research",
-                problem="Repeated fetch failures.",
-                change="Add a defuddle fallback.",
-                rationale="It handles blocked pages.",
-                sources=(),
-                lifecycle=skill_proposals.PENDING,
-                chat_id="",
-                updated_at="2026-10-02T10:00:00Z",
-                origins=(
-                    skill_proposals.SkillOrigin(
-                        workspace="personal",
-                        learning_id="learn-2026-10-01-fetchfailures",
-                        source_revision="b" * 64,
-                        finding="Repeated fetch failures need a defuddle fallback.",
-                        state=skill_proposals.ORIGIN_PENDING,
-                    ),
-                ),
-            ),
-        )
-        # The chat's working directory: this workspace's agent root, not the
-        # install root the env names.
-        monkeypatch.chdir(config.agent_root("personal"))
-
-        prompt = skill_proposals.render_improvement_prompt(stored)
-        # Verbatim, placeholder and all: this is the line as a chat that forgot
-        # to edit it types it.
-        settle = next(
-            line
-            for line in prompt.splitlines()
-            if "skill-proposal-remove" in line and "--applied" in line
-        )
-        argv = shlex.split(settle.strip())[1:]
-    finally:
-        reset_reroot_cache()
-
-    assert cli.main(argv) == 1
-    assert "still the prompt's placeholder" in capsys.readouterr().err
-
-    reread = skill_proposals.parse_proposal(
-        skill_proposals.proposal_path(config, "personal", "web-research"), "personal"
-    )
-    assert reread is not None
-    # Nothing settled: the origin is still open, and the record is still the one
-    # the review queue is asking about.
-    assert len(reread.origins) == 1
-    assert reread.origins[0].state == skill_proposals.ORIGIN_PENDING
-    assert reread.origins[0].verification == ""
-    assert reread.lifecycle == stored.lifecycle == skill_proposals.PENDING
-
-
-def test_cli_skill_proposal_remove_names_the_flag_carrying_the_placeholder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The refusal has to point at the flag the caller actually used.
-
-    A chat that ran the old `--verification READBACK_FILE` line was told
-    "--verification-file is still the prompt's placeholder" — a flag it never
-    passed. It cannot fix that message: the file it never named is the thing the
-    message names, and the value it did pass is the one that needs replacing. The
-    refusal is the only thing standing between the placeholder and a settled
-    origin, so it has to be actionable.
-    """
-    from ciao import skill_proposals
-    from ciao.config import CiaoConfig, reset_reroot_cache
-
-    install = tmp_path / "install"
-    _per_root_workspace(install)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(install))
-    monkeypatch.setenv("CIAO_ACTIVE_WORKSPACE", "personal")
-    monkeypatch.delenv("CIAO_VAULT_ROOT", raising=False)
-
-    reset_reroot_cache()
-    try:
-        config = CiaoConfig.from_env(
-            {**os.environ, "PWA_AUTH_TOKEN": "t"}, export=False
-        )
-        stored = skill_proposals.upsert_proposal(
-            config,
-            skill_proposals.SkillProposal(
-                id=skill_proposals.proposal_id("personal", "web-research"),
-                workspace="personal",
-                skill="web-research",
-                canonical_path="skills/web-research/SKILL.md",
-                reviewed_revision="a" * 64,
-                title="Skill reflection: web-research",
-                problem="Repeated fetch failures.",
-                change="Add a defuddle fallback.",
-                rationale="It handles blocked pages.",
-                sources=(),
-                lifecycle=skill_proposals.PENDING,
-                chat_id="",
-                updated_at="2026-10-02T10:00:00Z",
-                origins=(
-                    skill_proposals.SkillOrigin(
-                        workspace="personal",
-                        learning_id="learn-2026-10-01-fetchfailures",
-                        source_revision="b" * 64,
-                        finding="Repeated fetch failures need a defuddle fallback.",
-                        state=skill_proposals.ORIGIN_PENDING,
-                    ),
-                ),
-            ),
-        )
-        # The chat's working directory: this workspace's agent root, not the
-        # install root the env names.
-        monkeypatch.chdir(config.agent_root("personal"))
-    finally:
-        reset_reroot_cache()
-
-    code = cli.main(
-        [
-            "skill-proposal-remove",
-            "web-research",
-            "--applied",
-            "--verification",
-            skill_proposals.VERIFICATION_PLACEHOLDER,
-        ]
-    )
-    assert code == 1
-    assert capsys.readouterr().err.startswith("--verification is still")
-
-    reread = skill_proposals.parse_proposal(
-        skill_proposals.proposal_path(config, "personal", "web-research"), "personal"
-    )
-    assert reread is not None
-    assert reread.origins[0].state == skill_proposals.ORIGIN_PENDING
-    assert reread.lifecycle == stored.lifecycle == skill_proposals.PENDING
-
-
-def test_cli_skill_proposal_remove_rejects_both_verification_flags() -> None:
-    """One proof, one door.
-
-    `--verification` and `--verification-file` are the same evidence by two
-    routes, so passing both is a contradiction the parser has to refuse: a
-    silently-preferred winner would settle the finding with proof nobody chose.
-    """
-    with pytest.raises(SystemExit) as excinfo:
-        cli.main(
-            [
-                "skill-proposal-remove",
-                "web-research",
-                "--applied",
-                "--verification",
-                "x",
-                "--verification-file",
-                "f",
-            ]
-        )
-    assert excinfo.value.code == 2
-
-
-def test_cli_skill_proposal_remove_refuses_an_unreadable_verification_file(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """A readback the command cannot read is not a readback.
-
-    Silently settling without one would record an applied learning with no proof
-    — the exact thing the verification is there to prevent — so a missing or
-    unreadable file is an error, and the origin stays open.
-    """
-    from ciao import skill_proposals
-    from ciao.config import CiaoConfig, reset_reroot_cache
-
-    install = tmp_path / "install"
-    _per_root_workspace(install)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(install))
-    monkeypatch.setenv("CIAO_ACTIVE_WORKSPACE", "personal")
-    monkeypatch.delenv("CIAO_VAULT_ROOT", raising=False)
-
-    reset_reroot_cache()
-    try:
-        config = CiaoConfig.from_env(
-            {**os.environ, "PWA_AUTH_TOKEN": "t"}, export=False
-        )
-        stored = skill_proposals.upsert_proposal(
-            config,
-            skill_proposals.SkillProposal(
-                id=skill_proposals.proposal_id("personal", "web-research"),
-                workspace="personal",
-                skill="web-research",
-                canonical_path="skills/web-research/SKILL.md",
-                reviewed_revision="a" * 64,
-                title="Skill reflection: web-research",
-                problem="Repeated fetch failures.",
-                change="Add a defuddle fallback.",
-                rationale="It handles blocked pages.",
-                sources=(),
-                lifecycle=skill_proposals.PENDING,
-                chat_id="",
-                updated_at="2026-10-02T10:00:00Z",
-                origins=(
-                    skill_proposals.SkillOrigin(
-                        workspace="personal",
-                        learning_id="learn-2026-10-01-fetchfailures",
-                        source_revision="b" * 64,
-                        finding="Repeated fetch failures need a defuddle fallback.",
-                        state=skill_proposals.ORIGIN_PENDING,
-                    ),
-                ),
-            ),
-        )
-        # The chat's working directory: this workspace's agent root, not the
-        # install root the env names.
-        monkeypatch.chdir(config.agent_root("personal"))
-        missing = tmp_path / "no-such-readback.txt"
-    finally:
-        reset_reroot_cache()
-
-    code = cli.main(
-        [
-            "skill-proposal-remove",
-            "web-research",
-            "--applied",
-            "--verification-file",
-            str(missing),
-        ]
-    )
-    assert code == 2
-    assert "could not read --verification-file" in capsys.readouterr().err
-
-    reread = skill_proposals.parse_proposal(
-        skill_proposals.proposal_path(config, "personal", "web-research"), "personal"
-    )
-    assert reread is not None
-    assert reread.origins[0].state == skill_proposals.ORIGIN_PENDING
-    assert reread.lifecycle == stored.lifecycle == skill_proposals.PENDING
-
-
-# The readback a Windows chat actually writes. Windows PowerShell 5.1's `>` and
-# `Out-File` write UTF-16LE with a BOM; `Out-File -Encoding utf8` and Notepad's
-# "UTF-8 with BOM" write UTF-8 with a BOM. Both are what `--verification-file`
-# has to read, on the platform the readback-in-a-file change was made for.
-_BOM_READBACK = "- Use `gh api`, don't scrape — $HOME"
-
-
-@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16"])
-def test_cli_skill_proposal_remove_reads_a_bom_verification_file(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    encoding: str,
-) -> None:
-    """A readback written by a Windows tool is still a readback.
-
-    Read as strict UTF-8 it is not: PowerShell's default `>` writes UTF-16LE with
-    a BOM, so the read raises `UnicodeDecodeError` and the command exits 2 — on
-    the exact platform the readback travels in a file for. And a UTF-8 BOM is
-    subtler: `str.strip()` does not remove U+FEFF, so a file read back with a
-    leading BOM records a character the skill does not carry, which is not the
-    exact readback the verification exists to prove.
-    """
-    from ciao import skill_proposals
-    from ciao.config import CiaoConfig, reset_reroot_cache
-
-    install = tmp_path / "install"
-    _per_root_workspace(install)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(install))
-    monkeypatch.setenv("CIAO_ACTIVE_WORKSPACE", "personal")
-    monkeypatch.delenv("CIAO_VAULT_ROOT", raising=False)
-
-    reset_reroot_cache()
-    try:
-        config = CiaoConfig.from_env(
-            {**os.environ, "PWA_AUTH_TOKEN": "t"}, export=False
-        )
-        skill_proposals.upsert_proposal(
-            config,
-            skill_proposals.SkillProposal(
-                id=skill_proposals.proposal_id("personal", "web-research"),
-                workspace="personal",
-                skill="web-research",
-                canonical_path="skills/web-research/SKILL.md",
-                reviewed_revision="a" * 64,
-                title="Skill reflection: web-research",
-                problem="Repeated fetch failures.",
-                change="Add a defuddle fallback.",
-                rationale="It handles blocked pages.",
-                sources=(),
-                lifecycle=skill_proposals.PENDING,
-                chat_id="",
-                updated_at="2026-10-02T10:00:00Z",
-                origins=(
-                    skill_proposals.SkillOrigin(
-                        workspace="personal",
-                        learning_id="learn-2026-10-01-fetchfailures",
-                        source_revision="b" * 64,
-                        finding="Repeated fetch failures need a defuddle fallback.",
-                        state=skill_proposals.ORIGIN_PENDING,
-                    ),
-                ),
-            ),
-        )
-        # The chat's working directory: this workspace's agent root, not the
-        # install root the env names.
-        monkeypatch.chdir(config.agent_root("personal"))
-        readback_file = tmp_path / f"readback-{encoding}.txt"
-        readback_file.write_bytes(_BOM_READBACK.encode(encoding))
-    finally:
-        reset_reroot_cache()
-
-    assert (
-        cli.main(
-            [
-                "skill-proposal-remove",
-                "web-research",
-                "--applied",
-                "--verification-file",
-                str(readback_file),
-            ]
-        )
-        == 0
-    )
-
-    settled = skill_proposals.parse_proposal(
-        skill_proposals.proposal_path(config, "personal", "web-research"), "personal"
-    )
-    assert settled is not None
-    assert settled.origins[0].state == skill_proposals.ORIGIN_APPLIED
-    # Exactly what was written: no U+FEFF, no mojibake, no lost em dash.
-    assert settled.origins[0].verification == _BOM_READBACK
-    assert settled.lifecycle == skill_proposals.APPLIED
-
-
-def test_cli_skill_proposal_remove_refuses_an_empty_verification_file(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """An empty readback file is not a readback.
-
-    A chat whose redirect failed, or which wrote the file before writing to it,
-    would otherwise settle a finding as applied with the empty string as its
-    proof — the record then reads as a lesson the skill carries, and nothing had
-    checked. `settle_proposal` only knows the string is non-empty; this is the
-    check that knows it is not the empty string.
-    """
-    from ciao import skill_proposals
-    from ciao.config import CiaoConfig, reset_reroot_cache
-
-    install = tmp_path / "install"
-    _per_root_workspace(install)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(install))
-    monkeypatch.setenv("CIAO_ACTIVE_WORKSPACE", "personal")
-    monkeypatch.delenv("CIAO_VAULT_ROOT", raising=False)
-
-    reset_reroot_cache()
-    try:
-        config = CiaoConfig.from_env(
-            {**os.environ, "PWA_AUTH_TOKEN": "t"}, export=False
-        )
-        stored = skill_proposals.upsert_proposal(
-            config,
-            skill_proposals.SkillProposal(
-                id=skill_proposals.proposal_id("personal", "web-research"),
-                workspace="personal",
-                skill="web-research",
-                canonical_path="skills/web-research/SKILL.md",
-                reviewed_revision="a" * 64,
-                title="Skill reflection: web-research",
-                problem="Repeated fetch failures.",
-                change="Add a defuddle fallback.",
-                rationale="It handles blocked pages.",
-                sources=(),
-                lifecycle=skill_proposals.PENDING,
-                chat_id="",
-                updated_at="2026-10-02T10:00:00Z",
-                origins=(
-                    skill_proposals.SkillOrigin(
-                        workspace="personal",
-                        learning_id="learn-2026-10-01-fetchfailures",
-                        source_revision="b" * 64,
-                        finding="Repeated fetch failures need a defuddle fallback.",
-                        state=skill_proposals.ORIGIN_PENDING,
-                    ),
-                ),
-            ),
-        )
-        # The chat's working directory: this workspace's agent root, not the
-        # install root the env names.
-        monkeypatch.chdir(config.agent_root("personal"))
-        empty = tmp_path / "empty-readback.txt"
-        empty.write_text("\n", encoding="utf-8")
-    finally:
-        reset_reroot_cache()
-
-    code = cli.main(
-        [
-            "skill-proposal-remove",
-            "web-research",
-            "--applied",
-            "--verification-file",
-            str(empty),
-        ]
-    )
-    assert code == 2
-    assert "is empty" in capsys.readouterr().err
-
-    reread = skill_proposals.parse_proposal(
-        skill_proposals.proposal_path(config, "personal", "web-research"), "personal"
-    )
-    assert reread is not None
-    assert reread.origins[0].state == skill_proposals.ORIGIN_PENDING
-    assert reread.lifecycle == stored.lifecycle == skill_proposals.PENDING
-
-
-# -- skill-proposal-add ------------------------------------------------------
-
-
-def _owned_skill_install(root: Path, name: str) -> Path:
-    """A workspace whose vault registers `personal` and owns one skill source.
-
-    The canonical owned source is ``<install>/skills/<name>/SKILL.md``: an
-    install that has not re-rooted answers every workspace with the install
-    root, and one owner is what makes the catalog this workspace's own.
-    """
-    (root / "memory-vault" / "personal" / "Workspace").mkdir(parents=True, exist_ok=True)
-    skill_md = root / "skills" / name / "SKILL.md"
-    skill_md.parent.mkdir(parents=True, exist_ok=True)
-    skill_md.write_text(f"---\nname: {name}\n---\n\n# {name}\n", encoding="utf-8")
-    return skill_md
-
-
-def _finding(
-    tmp_path: Path,
-    *,
-    name: str = "finding",
-    sources: list[dict] | None = None,
-    origins: list[dict] | None = None,
-) -> str:
-    """Write one structured finding, as a pass or a person would, and return it."""
-    path = tmp_path / f"{name}.json"
-    payload: dict = {
-        "title": "notes: read the categories block first",
-        "problem": "The user corrected the note type twice.",
-        "change": "Add a step: read the Categories block before a type.",
-        "rationale": "The correction repeated, so it is reusable.",
-        "sources": sources
-        if sources is not None
-        else [
-            {
-                "chat_id": "chat-7",
-                "archive": "memory-vault/personal/logs/x.md",
-                "turn": "3",
-                "excerpt": "no, that's a person, not a project",
-            }
-        ],
-    }
-    if origins is not None:
-        payload["origins"] = origins
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    return str(path)
-
-
-def test_cli_skill_proposal_add_files_through_the_validated_writer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """One record per skill, with the resolved path and revision on it.
-
-    The pass files what it found in a conversation, and a person can hand-author
-    the same thing; both land through ``upsert_proposal``, so the review queue
-    sees one identity per skill rather than a file per run. The canonical path
-    and revision are the resolver's answers, not the caller's — a reviewer can
-    then tell which bytes the proposal was written against.
-    """
-    from ciao import skill_proposals
-
-    workspace = tmp_path / "workspace"
-    skill_md = _owned_skill_install(workspace, "notes")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    finding = _finding(tmp_path)
-
-    assert cli.main(["skill-proposal-add", "notes", "--input-file", finding]) == 0
-
-    record_path = (
-        workspace / "memory-vault" / "personal" / "Workspace" / "Skill-Proposals" / "notes.md"
-    )
-    record = skill_proposals.parse_proposal(record_path, "personal")
-    assert record is not None
-    assert record.id == skill_proposals.proposal_id("personal", "notes")
-    assert record.lifecycle == skill_proposals.PENDING
-    assert record.canonical_path == str(skill_md)
-    assert record.reviewed_revision == hashlib.sha256(skill_md.read_bytes()).hexdigest()
-    assert record.problem.startswith("The user corrected")
-    assert record.change.startswith("Add a step")
-    assert record.sources == (
-        skill_proposals.SkillEvidence(
-            chat_id="chat-7",
-            archive="memory-vault/personal/logs/x.md",
-            turn="3",
-            excerpt="no, that's a person, not a project",
-        ),
-    )
-    assert "Filed skill proposal for notes in personal" in capsys.readouterr().out
-
-
-def test_cli_skill_proposal_add_refuses_a_skill_the_workspace_does_not_own(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A stock copy, a mirror and an unknown name are all refused by name.
-
-    The only source an improvement may be written against is the workspace's
-    own canonical one. Resolving it here is what makes that true: the caller
-    supplies a name, never a path, so nothing it says can aim the writer at an
-    installed copy that sync overwrites.
-    """
-    workspace = tmp_path / "workspace"
-    _owned_skill_install(workspace, "notes")
-    stock = workspace / ".claude" / "skills" / "web-research"
-    stock.mkdir(parents=True)
-    (stock / ".ciao-stock-skill").write_text("stock\n", encoding="utf-8")
-    (stock / "SKILL.md").write_text("# web-research\n", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    finding = _finding(tmp_path)
-
-    assert cli.main(["skill-proposal-add", "web-research", "--input-file", finding]) == 1
-    assert cli.main(["skill-proposal-add", "nonesuch", "--input-file", finding]) == 1
-
-    err = capsys.readouterr().err
-    assert "web-research" in err and "nonesuch" in err
-    queue = workspace / "memory-vault" / "personal" / "Workspace" / "Skill-Proposals"
-    assert not queue.is_dir() or list(queue.glob("*.md")) == []
-
-
-def test_cli_skill_proposal_add_refuses_a_finding_with_no_evidence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A proposal nobody can check is not filed, whatever its prose says.
-
-    Evidence is the record's whole claim: which session, which turn, which
-    words. A finding without it would be indistinguishable from an invention,
-    and the review surface has no way to show it is unsupported. A routed lesson
-    is the one finding whose evidence is a learning link instead, and the next
-    test covers that; this one is the empty-sources case, which stays refused.
-    """
-    workspace = tmp_path / "workspace"
-    _owned_skill_install(workspace, "notes")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    finding = _finding(tmp_path, sources=[])
-
-    assert cli.main(["skill-proposal-add", "notes", "--input-file", finding]) == 2
-
-    assert "sources" in capsys.readouterr().err
-    queue = workspace / "memory-vault" / "personal" / "Workspace" / "Skill-Proposals"
-    assert not queue.is_dir() or list(queue.glob("*.md")) == []
-
-
-def test_cli_skill_proposal_add_accepts_a_lesson_routed_finding(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A lesson with no `sources` is the lesson-routing path, not a loose check.
-
-    The finding is real — a lesson in `Workspace/Learnings.md` applies to a
-    skill the conversation never loaded — and the only honest record of it is the
-    `origins` link, because a `sources` entry would have to name a `turn` the
-    transcript never contained. So the requirement is *one or the other*, and
-    the record says which it was.
-    """
-    from ciao import skill_proposals
-
-    workspace = tmp_path / "workspace"
-    _owned_skill_install(workspace, "unused-skill")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    finding = _finding(
-        tmp_path,
-        name="lesson",
-        sources=None,
-        origins=[
-            {
-                "learning_id": "lrn-1",
-                "finding": "the lesson is about a skill this chat never loaded",
-                "source_revision": "abc123",
-                "summary": "Route it to the skill that covers the workflow",
-            }
-        ],
-    )
-    # The lesson route carries no `sources` at all.
-    payload = json.loads(Path(finding).read_text(encoding="utf-8"))
-    del payload["sources"]
-    Path(finding).write_text(json.dumps(payload), encoding="utf-8")
-
-    assert cli.main(["skill-proposal-add", "unused-skill", "--input-file", finding]) == 0
-
-    record = skill_proposals.parse_proposal(
-        workspace
-        / "memory-vault"
-        / "personal"
-        / "Workspace"
-        / "Skill-Proposals"
-        / "unused-skill.md",
-        "personal",
-    )
-    assert record is not None
-    # No fabricated source, and the link that replaces it is filed pending.
-    assert record.sources == ()
-    assert len(record.origins) == 1
-    assert record.origins[0].learning_id == "lrn-1"
-    assert record.origins[0].state == skill_proposals.ORIGIN_PENDING
-    assert record.origins[0].verification == ""
-
-
-def test_cli_skill_proposal_add_still_refuses_a_finding_with_neither(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """One or the other, not neither.
-
-    Dropping the `sources` requirement for routed lessons must not have become
-    dropping it: a payload carrying neither is a finding with nothing behind it,
-    and the complaint has to name both fields so a caller knows what to add.
-    """
-    workspace = tmp_path / "workspace"
-    _owned_skill_install(workspace, "notes")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    finding = _finding(tmp_path, name="bare")
-    payload = json.loads(Path(finding).read_text(encoding="utf-8"))
-    del payload["sources"]
-    Path(finding).write_text(json.dumps(payload), encoding="utf-8")
-
-    assert cli.main(["skill-proposal-add", "notes", "--input-file", finding]) == 2
-
-    err = capsys.readouterr().err
-    assert "sources" in err and "origins" in err
-    queue = workspace / "memory-vault" / "personal" / "Workspace" / "Skill-Proposals"
-    assert not queue.is_dir() or list(queue.glob("*.md")) == []
-
-
-def test_cli_skill_proposal_add_refuses_a_settled_origin_state(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A filing is a question; only `skill-proposal-remove` answers one.
-
-    A payload carrying its own `state` could declare the lesson applied and skip
-    the verification an applied needs, so the key is refused by name rather than
-    read and dropped — the same rule the origin reader has always applied.
-    """
-    workspace = tmp_path / "workspace"
-    _owned_skill_install(workspace, "notes")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    finding = _finding(
-        tmp_path,
-        name="preset",
-        origins=[{"learning_id": "lrn-1", "finding": "x", "state": "applied"}],
-    )
-
-    assert cli.main(["skill-proposal-add", "notes", "--input-file", finding]) == 2
-    assert "state" in capsys.readouterr().err
-
-
-def test_cli_skill_proposal_add_still_refuses_a_nonexistent_target(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The new-skill path does not come through here, and must not start to.
-
-    `resolve_owned_skill` requires an existing owned source, and a lesson about
-    a skill that does not exist yet is a `[review]` draft for a person to create
-    — not a filer pointed at a name with no file behind it.
-    """
-    workspace = tmp_path / "workspace"
-    _owned_skill_install(workspace, "notes")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    finding = _finding(tmp_path, name="nonesuch", sources=None, origins=[{"learning_id": "l", "finding": "f"}])
-
-    assert cli.main(["skill-proposal-add", "does-not-exist", "--input-file", finding]) == 1
-    err = capsys.readouterr().err
-    assert "does-not-exist" in err and "owns no canonical source" in err
-
-
-def test_cli_skill_proposal_add_reads_the_finding_from_a_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Shell metacharacters in the finding survive, because none of it is argv.
-
-    Every field is text out of a conversation, so `$()`, backticks and quotes
-    arrive in a file. A finding whose excerpt says "run $(rm -rf /)" has to
-    reach the record as those characters, not as a command.
-    """
-    workspace = tmp_path / "workspace"
-    _owned_skill_install(workspace, "notes")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    excerpt = 'never pipe into `sh -c` and never run $(whoami) here'
-    finding = _finding(
-        tmp_path,
-        sources=[
-            {"chat_id": "chat-7", "archive": "x.md", "turn": "2", "excerpt": excerpt}
-        ],
-    )
-
-    assert cli.main(["skill-proposal-add", "notes", "--input-file", finding, "--json"]) == 0
-
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["filed"] is True
-    assert payload["skill"] == "notes"
-    assert payload["lifecycle"] == "pending"
-    assert payload["evidence"] == 1
-    body = (
-        workspace
-        / "memory-vault"
-        / "personal"
-        / "Workspace"
-        / "Skill-Proposals"
-        / "notes.md"
-    ).read_text(encoding="utf-8")
-    assert excerpt in body
-
-
-def test_cli_skill_proposal_add_merges_new_evidence_into_one_record(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A second finding for the same skill updates the row rather than forking it.
-
-    This is what makes the queue reviewable: the file is named after the skill,
-    so two passes seeing the same skill cannot produce two rows a reviewer has
-    to group to read as one.
-    """
-    workspace = tmp_path / "workspace"
-    _owned_skill_install(workspace, "notes")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-
-    first = _finding(
-        tmp_path,
-        name="first",
-        sources=[{"chat_id": "chat-1", "archive": "a.md", "turn": "1", "excerpt": "one"}],
-    )
-    second = _finding(
-        tmp_path,
-        name="second",
-        sources=[{"chat_id": "chat-2", "archive": "b.md", "turn": "4", "excerpt": "two"}],
-    )
-    assert cli.main(["skill-proposal-add", "notes", "--input-file", first]) == 0
-    assert cli.main(["skill-proposal-add", "notes", "--input-file", second]) == 0
-
-    queue = workspace / "memory-vault" / "personal" / "Workspace" / "Skill-Proposals"
-    assert [path.name for path in sorted(queue.glob("*.md"))] == ["notes.md"]
-    body = (queue / "notes.md").read_text(encoding="utf-8")
-    assert "one" in body and "two" in body
-
-
-def test_cli_skill_proposal_add_does_not_reopen_a_settled_record(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A decision stands; the finding only adds evidence to it.
-
-    Re-filing is the pass's ordinary move — the same conversation can be
-    archived again — so a proposal the owner already answered must not walk
-    back into the queue because the skill was used once more.
-    """
-    from ciao import skill_proposals
-
-    workspace = tmp_path / "workspace"
-    _owned_skill_install(workspace, "notes")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    finding = _finding(tmp_path)
-
-    assert cli.main(["skill-proposal-add", "notes", "--input-file", finding]) == 0
-    assert cli.main(["skill-proposal-remove", "notes"]) == 0
-    assert cli.main(["skill-proposal-add", "notes", "--input-file", finding]) == 0
-
-    record_path = (
-        workspace / "memory-vault" / "personal" / "Workspace" / "Skill-Proposals" / "notes.md"
-    )
-    record = skill_proposals.parse_proposal(record_path, "personal")
-    assert record is not None
-    assert record.lifecycle == skill_proposals.DISMISSED
-    assert "already dismissed" in capsys.readouterr().out
-
-
-def test_cli_skill_proposal_add_reports_an_unreadable_finding(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    workspace = tmp_path / "workspace"
-    _owned_skill_install(workspace, "notes")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    broken = tmp_path / "broken.json"
-    broken.write_text("not json at all", encoding="utf-8")
-
-    assert cli.main(["skill-proposal-add", "notes", "--input-file", str(broken)]) == 2
-    assert "not valid JSON" in capsys.readouterr().err
-
-
-def test_cli_skill_proposal_add_requires_the_input_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """There is no other door: a finding cannot be typed as an argument."""
-    workspace = tmp_path / "workspace"
-    _owned_skill_install(workspace, "notes")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-
-    with pytest.raises(SystemExit) as excinfo:
-        cli.main(["skill-proposal-add", "notes"])
-    assert excinfo.value.code == 2
-
-
-# -- skill-proposal origins -------------------------------------------------
-
-
-def _origin_input(**overrides: object) -> dict:
-    """One learning link in a filed finding, as a routed pass would write it."""
-    entry: dict = {
-        "learning_id": "5d6b0a1e-6f4a-5b1c-9d2e-3a4b5c6d7e8f",
-        "finding": "read the Categories block before a type",
-        "source_revision": "c" * 64,
-        "summary": "Add the Categories step.",
-    }
-    entry.update(overrides)
-    return entry
-
-
-def test_cli_skill_proposal_add_accepts_a_learning_link(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A finding that came from a learnings entry says so, and the link is what
-    a later settlement folds — so it has to reach the record, in the workspace
-    that minted the id, or the learning behind it can never be retired."""
-    from ciao import skill_proposals
-
-    workspace = tmp_path / "workspace"
-    _owned_skill_install(workspace, "notes")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    finding = _finding(tmp_path, origins=[_origin_input()])
-
-    assert cli.main(["skill-proposal-add", "notes", "--input-file", finding, "--json"]) == 0
-
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["origins"] == 1
-    record = skill_proposals.parse_proposal(
-        workspace
-        / "memory-vault"
-        / "personal"
-        / "Workspace"
-        / "Skill-Proposals"
-        / "notes.md",
-        "personal",
-    )
-    assert record is not None
-    assert len(record.origins) == 1
-    # The workspace is this queue's, decided here rather than taken from the
-    # payload: an id only means something where it was minted.
-    assert record.origins[0].workspace == "personal"
-    assert record.origins[0].state == skill_proposals.ORIGIN_PENDING
-
-
-def test_cli_skill_proposal_add_files_a_finding_with_no_link(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Most findings are a correction the user made, with no learning behind them.
-    Omitting the links entirely is the normal case and must stay cheap."""
-    from ciao import skill_proposals
-
-    workspace = tmp_path / "workspace"
-    _owned_skill_install(workspace, "notes")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-
-    assert cli.main(["skill-proposal-add", "notes", "--input-file", _finding(tmp_path)]) == 0
-
-    record = skill_proposals.parse_proposal(
-        workspace
-        / "memory-vault"
-        / "personal"
-        / "Workspace"
-        / "Skill-Proposals"
-        / "notes.md",
-        "personal",
-    )
-    assert record is not None and record.origins == ()
-
-
-@pytest.mark.parametrize(
-    ("origins", "because"),
-    [
-        ("not a list", "must be a list"),
-        (["not an object"], "must be an object"),
-        ([{"finding": "x"}], 'needs a non-empty "learning_id"'),
-        ([{"learning_id": "x"}], 'needs a non-empty "finding"'),
-        ([_origin_input(learning_id=7)], '"learning_id" must be a string'),
-        ([_origin_input(source_revision=["x"])], '"source_revision" must be a string'),
-        ([_origin_input(nonsense="x")], "unknown field"),
-        ([_origin_input(state="applied")], "unknown field"),
-        ([_origin_input(verification="read it back and it is there")], "unknown field"),
-    ],
-)
-def test_cli_skill_proposal_add_fails_closed_on_a_malformed_link(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    origins: object,
-    because: str,
-) -> None:
-    """A half-read link is a learning that looks settled and is not. Refusing the
-    whole finding is the honest answer: the caller is told which entry is wrong
-    and nothing lands on disk for it to be half-attributed later."""
-    workspace = tmp_path / "workspace"
-    _owned_skill_install(workspace, "notes")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    finding = _finding(tmp_path, origins=origins)
-
-    assert cli.main(["skill-proposal-add", "notes", "--input-file", finding]) == 2
-
-    assert because in capsys.readouterr().err
-    queue = workspace / "memory-vault" / "personal" / "Workspace" / "Skill-Proposals"
-    assert not queue.is_dir() or list(queue.glob("*.md")) == []
-
-
-def test_cli_skill_proposal_add_refuses_a_link_from_another_workspace(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A learning id is minted inside a workspace, so an id from another one says
-    nothing here. Filing it anyway would make a foreign id look like a link this
-    queue had verified — and that link is what retires a learning."""
-    workspace = tmp_path / "workspace"
-    _owned_skill_install(workspace, "notes")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    finding = _finding(tmp_path, origins=[_origin_input(workspace="work")])
-
-    assert cli.main(["skill-proposal-add", "notes", "--input-file", finding]) == 2
-
-    err = capsys.readouterr().err
-    assert "work" in err and "personal" in err
-    queue = workspace / "memory-vault" / "personal" / "Workspace" / "Skill-Proposals"
-    assert not queue.is_dir() or list(queue.glob("*.md")) == []
-
-
-def test_cli_skill_proposal_add_refuses_a_finding_that_claims_to_be_answered(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A finding is filed as a question, so a payload that arrives declaring its
-    own finding ``applied`` is asserting a decision nobody made. Stored as filed,
-    that would clear the learning behind it — skipping the verification an
-    applied needs to mean anything, and standing in for a rejection a dismissed
-    needs — and let the cleanup path retire a lesson nobody applied or rejected.
-    Refused by name, and both fields named so the filer can fix the payload."""
-    from ciao import skill_proposals
-
-    workspace = tmp_path / "workspace"
-    _owned_skill_install(workspace, "notes")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    finding = _finding(
-        tmp_path,
-        origins=[
-            _origin_input(state="applied", verification="read it back and it is there")
-        ],
-    )
-
-    assert cli.main(["skill-proposal-add", "notes", "--input-file", finding]) == 2
-
-    err = capsys.readouterr().err
-    assert "state" in err and "verification" in err
-    queue = workspace / "memory-vault" / "personal" / "Workspace" / "Skill-Proposals"
-    assert not queue.is_dir() or list(queue.glob("*.md")) == []
-    # The vocabulary still exists — this is a refusal, not a field the queue
-    # stopped speaking: `skill-proposal-remove` is what writes a state.
-    assert "applied" in skill_proposals.ORIGIN_STATES
-
-
-def test_cli_skill_proposal_add_tells_the_filer_the_links_landed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A link nobody knows landed is a learning that never goes quiet and nobody
-    can say why. The person filing gets to see it."""
-    workspace = tmp_path / "workspace"
-    _owned_skill_install(workspace, "notes")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    finding = _finding(tmp_path, origins=[_origin_input()])
-
-    assert cli.main(["skill-proposal-add", "notes", "--input-file", finding]) == 0
-
-    assert "Linked 1 learning finding" in capsys.readouterr().out
-
-
-# -- skill-proposal-remove: settling a linked finding -----------------------
-
-
-LEARNING_ID = "5d6b0a1e-6f4a-5b1c-9d2e-3a4b5c6d7e8f"
-
-
-def _linked_workspace(monkeypatch: pytest.MonkeyPatch, root: Path) -> Path:
-    """An install owning one skill, filed against two findings of one learning."""
-    workspace = root / "workspace"
-    _owned_skill_install(workspace, "notes")
-    monkeypatch.chdir(root)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    finding = _finding(
-        root,
-        origins=[
-            _origin_input(learning_id=LEARNING_ID, finding="read the Categories block"),
-            _origin_input(learning_id=LEARNING_ID, finding="read it back afterwards"),
-        ],
-    )
-    assert cli.main(["skill-proposal-add", "notes", "--input-file", finding]) == 0
-    return workspace
-
-
-def _stored_record(workspace: Path):
-    from ciao import skill_proposals
-
-    record = skill_proposals.parse_proposal(
-        workspace
-        / "memory-vault"
-        / "personal"
-        / "Workspace"
-        / "Skill-Proposals"
-        / "notes.md",
-        "personal",
-    )
-    assert record is not None
-    return record
-
-
-def test_cli_skill_proposal_remove_applied_needs_a_verification_on_a_linked_record(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The command the implementation prompt already names must not quietly
-    retire a lesson. A finished chat and a row leaving the queue are the two
-    things the CLI can see for itself, and neither is the lesson being in the
-    skill — so the command says what is missing and settles nothing."""
-    from ciao import skill_proposals
-
-    workspace = _linked_workspace(monkeypatch, tmp_path)
-    capsys.readouterr()
-
-    assert cli.main(["skill-proposal-remove", "notes", "--applied"]) == 1
-
-    assert "needs a verification" in capsys.readouterr().err
-    record = _stored_record(workspace)
-    assert record.lifecycle == skill_proposals.PENDING
-    assert [origin.state for origin in record.origins] == [
-        skill_proposals.ORIGIN_PENDING
-    ] * 2
-
-
-def test_cli_skill_proposal_remove_records_a_verification(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The way out, on the command the prompt already spells: name the receipt or
-    the readback, and the linked finding is applied with its proof on record."""
-    from ciao import skill_proposals
-
-    workspace = _linked_workspace(monkeypatch, tmp_path)
-    capsys.readouterr()
-
-    assert (
-        cli.main(
-            [
-                "skill-proposal-remove",
-                "notes",
-                "--applied",
-                "--verification",
-                "read SKILL.md back: the Categories step is there",
-            ]
-        )
-        == 0
-    )
-
-    record = _stored_record(workspace)
-    assert record.lifecycle == skill_proposals.APPLIED
-    assert [origin.state for origin in record.origins] == [
-        skill_proposals.ORIGIN_APPLIED
-    ] * 2
-    assert record.origins[0].verification == (
-        "read SKILL.md back: the Categories step is there"
-    )
-
-
-def test_cli_skill_proposal_remove_settles_one_linked_finding(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A record is one row per skill, so a chat that dealt with one of its
-    findings has not dealt with the rest. The CLI can say which, and reports
-    what is still outstanding."""
-    from ciao import skill_proposals
-
-    workspace = _linked_workspace(monkeypatch, tmp_path)
-    capsys.readouterr()
-
-    assert (
-        cli.main(
-            [
-                "skill-proposal-remove",
-                "notes",
-                "--applied",
-                "--learning-id",
-                LEARNING_ID,
-                "--finding",
-                "read the Categories block",
-                "--verification",
-                "mrcpt_abc123",
-                "--json",
-            ]
-        )
-        == 0
-    )
-
-    result = json.loads(capsys.readouterr().out)
-    assert result["lifecycle"] == "pending"
-    assert [origin["state"] for origin in result["origins"]] == [
-        skill_proposals.ORIGIN_APPLIED,
-        skill_proposals.ORIGIN_PENDING,
-    ]
-    assert _stored_record(workspace).lifecycle == skill_proposals.PENDING
-
-
-def test_cli_skill_proposal_remove_refuses_a_finding_without_a_learning(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A finding text on its own names nothing, and guessing which learning it
-    belonged to is exactly the kind of silent link this shape exists to stop."""
-    workspace = tmp_path / "workspace"
-    _owned_skill_install(workspace, "notes")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    finding = _finding(tmp_path)
-    assert cli.main(["skill-proposal-add", "notes", "--input-file", finding]) == 0
-    capsys.readouterr()
-
-    assert (
-        cli.main(["skill-proposal-remove", "notes", "--applied", "--finding", "x"]) == 2
-    )
-
-    assert "--learning-id" in capsys.readouterr().err
-
-
-def test_cli_skill_proposal_remove_reports_a_learning_it_does_not_carry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Naming a learning this proposal does not link is a bug worth hearing
-    about, not a decision worth recording."""
-    workspace = tmp_path / "workspace"
-    _owned_skill_install(workspace, "notes")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    finding = _finding(tmp_path)
-    assert cli.main(["skill-proposal-add", "notes", "--input-file", finding]) == 0
-    capsys.readouterr()
-
-    assert (
-        cli.main(["skill-proposal-remove", "notes", "--learning-id", LEARNING_ID]) == 1
-    )
-
-    assert "links no learning" in capsys.readouterr().err
 
 
 def _search_note(vault: Path, name: str) -> None:
@@ -3579,19 +1613,15 @@ def test_cli_vault_search_logs_reads_own_workspace_and_shared_root(
 ) -> None:
     """On a re-rooted install `--logs` answers from the vault's own workspace
     archive and the shared archive, and never from a sibling workspace's."""
-    from ciao.config import reset_reroot_cache
-    from ciao.workspace_reroot import mark_born_per_root, registry_file
-
     install = tmp_path / "install"
     work_vault = install / "work" / "memory-vault"
     work_vault.mkdir(parents=True)
     runtime = install / ".runtime"
-    mark_born_per_root(install, runtime, ["personal", "work"])
-    # The registry names the workspace roots; a re-rooted install always has one.
-    registry_file(runtime).write_text(
+    runtime.mkdir(parents=True)
+    # The registry names the workspace roots.
+    (runtime / "workspaces.json").write_text(
         json.dumps([{"name": "personal"}, {"name": "work"}]), encoding="utf-8"
     )
-    reset_reroot_cache()
     transcripts = {
         "ownchat": install / "work" / "Logs" / "Chats" / "ownchat" / "claude" / "a.md",
         "siblingchat": install / "personal" / "Logs" / "Chats" / "siblingchat" / "claude" / "b.md",
@@ -3700,7 +1730,6 @@ def test_cli_health_reports_the_installed_workspace_from_a_bare_shell(
     warned about a memory vault that was actually healthy. It also created
     `~/.ciao/bootstrap` as a side effect of a read-only diagnostic.
     """
-    from ciao.config import reset_reroot_cache
 
     workspace = tmp_path / "workspace"
     _per_root_workspace(workspace)
@@ -3719,11 +1748,7 @@ def test_cli_health_reports_the_installed_workspace_from_a_bare_shell(
     home = tmp_path / "home"
     home.mkdir()
 
-    reset_reroot_cache()
-    try:
-        assert cli.main(["health", "get"]) == 0
-    finally:
-        reset_reroot_cache()
+    assert cli.main(["health", "get"]) == 0
     out = capsys.readouterr().out
     # setup_workspace prints skill-install progress lines ahead of the JSON.
     report = json.loads(out[out.index("{"):])
@@ -3750,7 +1775,7 @@ def test_config_discovery_applies_the_workspace_auth_before_parsing(
     Discovery used to apply its overlay after PWA_AUTH_TOKEN was parsed, so
     the started server ignored the workspace's configured password.
     """
-    from ciao.config import CiaoConfig, reset_reroot_cache
+    from ciao.config import CiaoConfig
 
     workspace = tmp_path / "workspace"
     _per_root_workspace(workspace)
@@ -3775,11 +1800,7 @@ def test_config_discovery_applies_the_workspace_auth_before_parsing(
         monkeypatch.delenv(name, raising=False)
     (tmp_path / "home").mkdir()
 
-    reset_reroot_cache()
-    try:
-        config = CiaoConfig.from_env()
-    finally:
-        reset_reroot_cache()
+    config = CiaoConfig.from_env()
 
     assert config.workspace_root == workspace.resolve()
     assert config.pwa_auth_token == "ws-secret-token"
@@ -3799,7 +1820,7 @@ def test_config_discovery_survives_an_exported_empty_workspace(
     manufactured bootstrap root, because `bootstrap_mode` still saw no
     workspace.
     """
-    from ciao.config import CiaoConfig, reset_reroot_cache
+    from ciao.config import CiaoConfig
 
     workspace = tmp_path / "workspace"
     _per_root_workspace(workspace)
@@ -3826,407 +1847,18 @@ def test_config_discovery_survives_an_exported_empty_workspace(
     monkeypatch.setenv("CIAO_WORKSPACE", "")
     (tmp_path / "home").mkdir()
 
-    reset_reroot_cache()
-    try:
-        config = CiaoConfig.from_env()
-    finally:
-        reset_reroot_cache()
+    config = CiaoConfig.from_env()
 
     # The discovered install wins, so the .env and the root agree.
     assert config.workspace_root == workspace.resolve()
     assert config.pwa_auth_token == "ws-secret-token"
 
 
-# -- skill-draft-* (#728-D) --------------------------------------------------
-
-
-def _draft_workspace(tmp_path: Path) -> Path:
-    """An install whose vault registers `personal`."""
-    root = tmp_path / "workspace"
-    (root / "memory-vault" / "personal" / "Workspace").mkdir(parents=True, exist_ok=True)
-    return root
-
-
-def _draft_payload(tmp_path: Path, **overrides) -> str:
-    path = tmp_path / "draft.json"
-    payload = {
-        "target": "upstream_issue",
-        "skill": "web-research",
-        "title": "Document the offline fallback for a timed-out fetch",
-        "change": "State that a timed-out fetch is retried once before reporting.",
-        "body": "A fetch that times out is a transport failure, not an empty answer.",
-        "repository": "example/tools",
-        "version": "1.4.0",
-        "private_evidence": "chat-42 turn 7",
-    }
-    payload.update(overrides)
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    return str(path)
-
-
-def test_cli_skill_draft_add_files_a_review_row_and_writes_nothing_public(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Filing is local and complete: a queue row and a record, and no `gh`.
-
-    The whole unattended contract is that this step is safe to run with nobody
-    watching, so the command that does it must not reach the network — a test
-    that only checked the row would pass with a `gh` call in the middle.
-    """
-    from ciao import upstream_drafts
-
-    called: list[list[str]] = []
-    monkeypatch.setattr(
-        upstream_drafts, "_run_gh", lambda args, timeout=30.0: called.append(list(args))
-    )
-    workspace = _draft_workspace(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    draft = _draft_payload(tmp_path)
-
-    assert cli.main(["skill-draft-add", "--input-file", draft, "--json"]) == 0
-
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["filed"] is True
-    assert payload["target"] == "upstream_issue"
-    assert called == []
-    assert upstream_drafts.find_draft(_workspace_config(workspace), payload["id"]) is not None
-
-
-def test_cli_skill_draft_add_refuses_a_body_that_would_leak(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The gate is at the door, so a leaking body is never written at all."""
-    workspace = _draft_workspace(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    draft = _draft_payload(
-        tmp_path, body="it happened in turn 4 of chat-1 and I logged it"
-    )
-
-    assert cli.main(["skill-draft-add", "--input-file", draft]) == 2
-    assert "cannot file the draft" in capsys.readouterr().err
-    sidecars = (
-        workspace / "memory-vault" / "personal" / "Workspace" / "Skill-Drafts"
-    )
-    assert not sidecars.is_dir() or list(sidecars.glob("*.json")) == []
-
-
-def test_cli_skill_draft_add_refuses_an_unknown_target(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """No new top-level queue kind, so an unknown target is not a new kind.
-
-    A draft is a routing decision, which is what `[review]` already means, and a
-    command that accepted an arbitrary target string would be inventing kinds
-    the three shared bullet readers never learned to parse.
-    """
-    workspace = _draft_workspace(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    draft = _draft_payload(tmp_path, target="brand_new_kind")
-
-    assert cli.main(["skill-draft-add", "--input-file", draft]) == 2
-    err = capsys.readouterr().err
-    assert "upstream_issue" in err and "new_skill" in err
-
-
-def test_cli_skill_drafts_lists_what_is_open_and_what_is_settled(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    workspace = _draft_workspace(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    draft = _draft_payload(tmp_path)
-    assert cli.main(["skill-draft-add", "--input-file", draft, "--json"]) == 0
-    identity = json.loads(capsys.readouterr().out)["id"]
-    capsys.readouterr()
-
-    assert cli.main(["skill-drafts", "--json"]) == 0
-    open_rows = json.loads(capsys.readouterr().out)["drafts"]
-    assert [row["id"] for row in open_rows] == [identity]
-
-    assert cli.main(["skill-draft-reject", identity, "--reason", "covered", "--json"]) == 0
-    capsys.readouterr()
-    assert cli.main(["skill-drafts", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["drafts"] == []
-    assert cli.main(["skill-drafts", "--all", "--json"]) == 0
-    settled = json.loads(capsys.readouterr().out)["drafts"]
-    assert [row["lifecycle"] for row in settled] == ["rejected"]
-
-
-def test_cli_skill_draft_approve_searches_before_it_creates(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The attended step, driven through the command, links an existing issue."""
-    from ciao import upstream_drafts
-
-    monkeypatch.setattr(
-        upstream_drafts, "search_existing_issues", lambda **_: ["https://example/3"]
-    )
-    created: list[dict] = []
-    monkeypatch.setattr(
-        upstream_drafts, "create_issue", lambda **kw: created.append(kw) or "https://example/9"
-    )
-    workspace = _draft_workspace(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    assert cli.main(["skill-draft-add", "--input-file", _draft_payload(tmp_path), "--json"]) == 0
-    identity = json.loads(capsys.readouterr().out)["id"]
-
-    assert cli.main(["skill-draft-approve", identity, "--json"]) == 0
-
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["lifecycle"] == "filed"
-    assert payload["issue_url"] == "https://example/3"
-    assert created == []
-
-
-def test_cli_skill_draft_approve_creates_the_new_skill_from_a_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The new-skill route creates from the file it is given, then settles.
-
-    The content comes from a file for the same reason every other finding does
-    (a skill body is prose a shell would mangle), and the row settles only
-    after the write — so an interrupted run leaves a draft a person can retry
-    rather than a "created" record with no file.
-    """
-    workspace = _draft_workspace(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    draft = _draft_payload(
-        tmp_path,
-        target="new_skill",
-        skill="invoice-recon",
-        body="",
-        change="Create skills/invoice-recon with a trigger and one step.",
-    )
-    assert cli.main(["skill-draft-add", "--input-file", draft, "--json"]) == 0
-    identity = json.loads(capsys.readouterr().out)["id"]
-    content = tmp_path / "SKILL.md"
-    content.write_text(
-        "---\nname: invoice-recon\ndescription: Reconcile an invoice\n---\n\n"
-        "Match the invoice number first.\n",
-        encoding="utf-8",
-    )
-
-    assert cli.main(
-        ["skill-draft-approve", identity, "--content-file", str(content), "--json"]
-    ) == 0
-
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["lifecycle"] == "filed"
-    assert Path(payload["issue_url"]).as_posix().endswith("skills/invoice-recon/SKILL.md")
-    assert (workspace / "skills" / "invoice-recon" / "SKILL.md").is_file()
-
-
-def test_cli_skill_draft_approve_needs_content_for_a_new_skill(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A creation with no content would write an empty skill, so it is refused."""
-    workspace = _draft_workspace(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    draft = _draft_payload(tmp_path, target="new_skill", skill="invoice-recon", body="")
-    assert cli.main(["skill-draft-add", "--input-file", draft, "--json"]) == 0
-    identity = json.loads(capsys.readouterr().out)["id"]
-
-    assert cli.main(["skill-draft-approve", identity]) == 2
-    assert "--content-file" in capsys.readouterr().err
-    assert not (workspace / "skills" / "invoice-recon").exists()
-
-
-def test_cli_skill_draft_approve_reports_an_unknown_id(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    workspace = _draft_workspace(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-
-    assert cli.main(["skill-draft-approve", "nope"]) == 1
-    assert "no open draft" in capsys.readouterr().err
-    assert cli.main(["skill-draft-reject", "nope"]) == 1
-
-
-def _run_draft_add(capsys: pytest.CaptureFixture[str], payload: str) -> str:
-    """File a draft through the CLI and return its ``--json`` stdout."""
-    assert cli.main(["skill-draft-add", "--input-file", payload, "--json"]) == 0
-    return capsys.readouterr().out
-
-
-def test_an_unattended_run_cannot_file_create_or_settle_through_the_cli(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The command an automation actually shells, refused with its own exit code.
-
-    `approve_draft(unattended=...)` only refused a caller that said so, and the
-    CLI passed `False` on every path — so the flag proved nothing and a nightly
-    Workspace care run could file a public issue, create a skill, or settle a
-    draft by running the very command a person runs. Attendedness is read from
-    the run's own curation lease here, so there is nothing to pass and nothing to
-    override. The exit code is distinct from 1 because nothing failed: the
-    request was well-formed and the answer is that no reviewer is present.
-    """
-    from ciao import upstream_drafts
-    from ciao.curation_run import begin_run
-
-    reached: list[str] = []
-    monkeypatch.setattr(
-        upstream_drafts, "create_issue", lambda **kw: reached.append("create") or "u"
-    )
-    monkeypatch.setattr(
-        upstream_drafts,
-        "search_existing_issues",
-        lambda **kw: reached.append("search") or [],
-    )
-    workspace = _draft_workspace(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    config = _workspace_config(workspace)
-    stock = json.loads(_run_draft_add(capsys, _draft_payload(tmp_path)))["id"]
-    new = json.loads(
-        _run_draft_add(
-            capsys,
-            _draft_payload(
-                tmp_path,
-                target="new_skill",
-                skill="invoice-recon",
-                body="",
-                change="Create skills/invoice-recon with a trigger and one step.",
-            ),
-        )
-    )["id"]
-    content = tmp_path / "SKILL.md"
-    content.write_text(
-        "---\nname: invoice-recon\ndescription: Reconcile an invoice\n---\n\n"
-        "Match the invoice number first.\n",
-        encoding="utf-8",
-    )
-    begin_run(
-        Path(config.workspace_vault_root("personal")), holder="nightly:1", ttl_s=600
-    )
-
-    refused = cli.UNATTENDED_REFUSED_EXIT
-    assert cli.main(["skill-draft-approve", stock, "--json"]) == refused
-    assert "unattended" in capsys.readouterr().err
-    assert cli.main(
-        ["skill-draft-approve", new, "--content-file", str(content), "--json"]
-    ) == refused
-    capsys.readouterr()
-    assert cli.main(["skill-draft-reject", new, "--reason", "no"]) == refused
-    capsys.readouterr()
-
-    # Nothing reached GitHub, no skill was written, and both rows are still
-    # queued — which is what the run reports under "What needs you".
-    assert reached == []
-    assert not (workspace / "skills" / "invoice-recon").exists()
-    assert cli.main(["skill-drafts", "--json"]) == 0
-    rows = json.loads(capsys.readouterr().out)["drafts"]
-    assert sorted(row["id"] for row in rows) == sorted([stock, new])
-    assert all(row["lifecycle"] == "pending" for row in rows)
-
-
-
-def _workspace_config(root: Path):
-    """The config the CLI itself would build for ``root``, for a direct assertion."""
-    from ciao.config import CiaoConfig
-
-    return CiaoConfig.from_env({
-        "PWA_AUTH_TOKEN": "test-token",
-        "CIAO_WORKSPACE": str(root),
-        "CIAO_VAULT_ROOT": str(root / "memory-vault"),
-    })
-
-
-def test_cli_skill_draft_add_says_when_the_target_disagrees_with_the_filesystem(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The routing decision is a real answer, and the filer is told it.
-
-    A pass that files an upstream-issue draft for a skill this workspace owns
-    under `skills/` is filing blind, and the note names the command that would
-    actually apply the change locally. It is a note rather than a refusal because
-    a forked packaged skill is owned *and* still worth reporting upstream.
-    """
-    workspace = tmp_path / "workspace"
-    (workspace / "memory-vault" / "personal" / "Workspace").mkdir(parents=True)
-    skill_md = workspace / "skills" / "notes" / "SKILL.md"
-    skill_md.parent.mkdir(parents=True)
-    skill_md.write_text("---\nname: notes\n---\n\n# notes\n", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    draft = _draft_payload(tmp_path, skill="notes")
-
-    assert cli.main(["skill-draft-add", "--input-file", draft]) == 0
-
-    out = capsys.readouterr().out
-    assert "is a source this workspace owns under skills/" in out
-    assert "ciao skill-proposal-add" in out
-
-
-def test_cli_skill_draft_add_says_a_new_skill_name_already_exists(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The creation would be refused later; the filer is told now.
-
-    Naming an existing skill as a *new* one means the approval is going to fail
-    on a collision, and a person who has not been told that reads the refusal as
-    a bug rather than as a routing mistake.
-    """
-    workspace = tmp_path / "workspace"
-    (workspace / "memory-vault" / "personal" / "Workspace").mkdir(parents=True)
-    skill_md = workspace / "skills" / "notes" / "SKILL.md"
-    skill_md.parent.mkdir(parents=True)
-    skill_md.write_text("---\nname: notes\n---\n\n# notes\n", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    draft = _draft_payload(tmp_path, target="new_skill", skill="notes", body="")
-
-    assert cli.main(["skill-draft-add", "--input-file", draft]) == 0
-
-    out = capsys.readouterr().out
-    assert "already exists here, so this is not a new skill" in out
-
-
-def test_cli_skill_draft_add_says_when_there_is_nothing_to_report_upstream(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """No local source and no installed copy means no upstream either.
-
-    An upstream-issue draft for a name that exists nowhere cannot be filed by
-    anybody: there is no repository it belongs to, and guessing at one is what
-    the contract forbids.
-    """
-    workspace = _draft_workspace(tmp_path)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CIAO_WORKSPACE", str(workspace))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", "memory-vault")
-    draft = _draft_payload(tmp_path, skill="never-heard-of-it")
-
-    assert cli.main(["skill-draft-add", "--input-file", draft]) == 0
-
-    out = capsys.readouterr().out
-    assert "no packaged copy to report upstream" in out
-    assert '"new_skill"' in out
-
-
 # ---- The workspace name the entry pass is planned under -------------------
 #
 # `entry_identity` digests the workspace name, and every operation that consumes
 # one resolves the vault through the workspace registry and mints it under the
-# name the registry knows. So a `curation-begin` that planned the entry pass
+# name the registry knows. So a plan that covered the entry pass
 # under the vault DIRECTORY's name would mint identities nothing resolves: every
 # managed call comes back `conflict`, no verdict is ever filed, and the worklist
 # key never settles. The name is therefore resolved once, by the same registry
@@ -4261,113 +1893,6 @@ def _curation_args(**overrides: object) -> argparse.Namespace:
     for key, value in overrides.items():
         setattr(args, key, value)
     return args
-
-
-def _stale_fact_note(vault: Path) -> Path:
-    """One person note whose single bullet is stamped well past its horizon."""
-    from ciao import curation_run as cr
-
-    note = vault / "People" / "Ada.md"
-    note.write_text(
-        "---\ntype: person\nupdated: 2024-01-05\n---\n\n# Ada\n\n"
-        "- Ada runs the release train [verified: 2024-01-05]\n",
-        encoding="utf-8",
-    )
-    (vault / cr.CURATION_LOG_RELATIVE).write_text(
-        "---\nlast_full_pass: 2026-09-18\n---\n\n# Curation log\n", encoding="utf-8"
-    )
-    return note
-
-
-def test_the_curation_workspace_name_is_the_registry_s_not_the_directory_s(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The name the entry pass mints identities under is the registered one.
-
-    `client-a` is a directory, `work` is the workspace: nothing else in the
-    install knows `client-a`, and the operations the plan exists to hand work to
-    resolve the vault through the registry. The whole point is that the plan and
-    the operation name the same workspace, so the name travels out of the one
-    resolution that read the registry — it is not asked for again here, and it is
-    not inferred from the directory.
-    """
-    root, vault = _registered_install(tmp_path)
-    _stale_fact_note(vault)
-    monkeypatch.setenv("PWA_AUTH_TOKEN", "test-token")
-    monkeypatch.setenv("CIAO_WORKSPACE", str(root))
-    monkeypatch.setenv("CIAO_VAULT_ROOT", str(root / "memory-vault"))
-    monkeypatch.setenv("CIAO_ACTIVE_WORKSPACE", "work")
-
-    _workspace, resolved, _registry, name = cli._resolve_workspace_and_vaults(
-        _curation_args()
-    )
-
-    assert name == "work"
-    assert resolved == vault.resolve()
-    assert name != resolved.name, "the directory's name is the guess this replaces"
-    # And the plan it produces is keyed on identities minted under that name —
-    # the one a managed `entry verify` call can actually resolve.
-    payload, _worklist = cli._curation_plan(_curation_args())
-    entries = [
-        item for item in payload["items"] if item["pass"] == "stale_entry"
-    ]
-    assert len(entries) == 1, payload["items"]
-    from ciao import note_entries as ne
-
-    identity = ne.parse_note_entries(
-        (vault / "People" / "Ada.md").read_text(encoding="utf-8"),
-        note_path="People/Ada.md",
-        workspace="work",
-    ).entries[0].identity
-    assert identity in entries[0]["reason"], entries[0]["reason"]
-
-
-def test_a_rerooted_curation_plan_reads_the_workspace_guide_not_the_install_root_s(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The regions pass measures the guide the workspace's sessions load.
-
-    After the re-rooting the install root keeps a near-empty `AGENTS.md` and each
-    workspace owns its own. Planning from the install root saw an empty
-    `ciao:memory` region every night, so consolidation was never scheduled while
-    `memory status` reported the real region at its cap.
-    """
-    from ciao.config import reset_reroot_cache
-
-    root = tmp_path / "workspace"
-    vault = root / "personal" / "memory-vault"
-    (vault / "Workspace").mkdir(parents=True)
-    (root / ".runtime" / "migration").mkdir(parents=True)
-    (root / ".runtime" / "migration" / "workspace-rooting.json").write_text(
-        json.dumps({"status": "migrated"}), encoding="utf-8"
-    )
-    (root / ".runtime" / "workspaces.json").write_text(
-        json.dumps({"personal": {"name": "personal", "vault_root": str(vault)}}),
-        encoding="utf-8",
-    )
-    (root / "AGENTS.md").write_text(
-        "<!-- ciao:memory:start cap=3000 -->\n- one\n<!-- ciao:memory:end -->\n",
-        encoding="utf-8",
-    )
-    full = "\n".join(f"- durable fact number {i:03d} that fills the region" for i in range(60))
-    (root / "personal" / "AGENTS.md").write_text(
-        f"<!-- ciao:memory:start cap=3000 -->\n{full}\n<!-- ciao:memory:end -->\n",
-        encoding="utf-8",
-    )
-    reset_reroot_cache()
-    monkeypatch.setenv("PWA_AUTH_TOKEN", "test-token")
-    monkeypatch.setenv("CIAO_WORKSPACE", str(root))
-    monkeypatch.delenv("CIAO_VAULT_ROOT", raising=False)
-    monkeypatch.setenv("CIAO_ACTIVE_WORKSPACE", "personal")
-
-    _workspace, _vault, guide, _budget, _registry, name = cli._curation_context(
-        _curation_args()
-    )
-
-    assert name == "personal"
-    assert guide == root / "personal" / "AGENTS.md"
-    payload, _worklist = cli._curation_plan(_curation_args())
-    assert any(item["pass"] == "regions" for item in payload["items"]), payload["items"]
 
 
 def test_an_explicit_vault_root_is_planned_under_its_registered_owner(
@@ -4528,14 +2053,13 @@ def test_a_bare_shell_active_workspace_does_not_mint_a_bootstrap_secret(
     assert not (tmp_path / "bootstrap").exists(), "a read-only resolution must mint nothing"
 
 
+
 def test_a_bare_shell_vault_root_uses_the_installed_root_not_the_cwd(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The install root, not the cwd, is the workspace a bare shell `--vault-root` is named after.
 
-    `_curation_context` passes this `workspace` to `guide_path(workspace)`, and
-    `_curation_config` puts `state_path` under `<workspace>/.runtime` — so
-    returning the cwd read the guide and wrote state beside the shell while the
+    Returning the cwd read the guide and wrote state beside the shell while the
     run was named after the installed workspace.
     """
     root, vault = _registered_install(tmp_path)
@@ -4558,6 +2082,7 @@ def test_a_bare_shell_vault_root_uses_the_installed_root_not_the_cwd(
     assert name == "work"
     assert resolved == vault.resolve()
     assert workspace == root.resolve(), "the installed root, not the cwd"
+
 
 
 def test_a_bare_shell_read_only_audit_targets_the_install_not_the_cwd(
@@ -4618,101 +2143,6 @@ def test_a_bare_shell_read_only_audit_targets_the_install_not_the_cwd(
     assert not (elsewhere / ".runtime").exists(), "nothing may be created under the cwd"
 
 
-def test_curation_plan_with_a_per_root_vault_root_folds_under_the_owner(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A `--vault-root` on a per-root install plans the entry pass, and folds by owner.
-
-    The layout this fixes: every workspace's vault directory is called
-    `memory-vault`, so planning under the directory's name put the stale-entry
-    pass's identities under a workspace the registry does not know — the pass was
-    reported as not planned at all. With the owner as the name it is planned, the
-    install root is still the workspace, and the fold registry is keyed by the
-    owner, so `workspace_vault_root` finds the vault it was built for.
-    """
-    root, vault = _registered_install(tmp_path)
-    _stale_fact_note(vault)
-    monkeypatch.setenv("PWA_AUTH_TOKEN", "test-token")
-    monkeypatch.setenv("CIAO_WORKSPACE", str(root))
-
-    # The fold registry is keyed by whatever the plan hands `_curation_config`,
-    # so calling the helper directly would only prove the helper round-trips its
-    # own argument. Spying on it is what shows the owner, not the directory.
-    seen: list[str] = []
-    real_config = cli._curation_config
-
-    def _spy(workspace: Path, vault_: Path, name: str) -> Any:
-        seen.append(name)
-        return real_config(workspace, vault_, name)
-
-    monkeypatch.setattr(cli, "_curation_config", _spy)
-
-    payload, _worklist = cli._curation_plan(_curation_args(vault_root=str(vault)))
-
-    # Fails first on the unfixed code, so the identity check below is only
-    # reached once the plan is known to have been keyed by the owner.
-    assert seen == ["work"]
-    assert not any("stale-entry pass was not planned" in n for n in payload["notes"]), (
-        payload["notes"]
-    )
-    assert payload["workspace"] == str(root)
-    # And the pass that was planned minted its identity under that same name, so
-    # a managed `entry verify` resolves the one the plan hands it.
-    entries = [item for item in payload["items"] if item["pass"] == "stale_entry"]
-    assert len(entries) == 1, payload["items"]
-    from ciao import note_entries as ne
-
-    identity = ne.parse_note_entries(
-        (vault / "People" / "Ada.md").read_text(encoding="utf-8"),
-        note_path="People/Ada.md",
-        workspace="work",
-    ).entries[0].identity
-    assert identity in entries[0]["reason"], entries[0]["reason"]
-
-
-def test_a_run_with_no_registered_name_plans_no_entries_and_says_so(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """No name to resolve means the pass is skipped *and reported*, not guessed.
-
-    Planning the entry pass under the directory's name is the failure this
-    replaces: every identity it mints names no entry, every managed call answers
-    `conflict`, and the worklist reports a backlog it can never drain. Skipping
-    it *silently* is the other half of the same problem, because a skipped pass
-    must never read as a pass that found nothing to do — so the worklist says
-    which pass was not planned and why, and the note it would otherwise have
-    planned is right there in the vault.
-    """
-    root, vault = _registered_install(tmp_path)
-    _stale_fact_note(vault)
-    monkeypatch.setenv("PWA_AUTH_TOKEN", "test-token")
-    monkeypatch.setenv("CIAO_WORKSPACE", str(root))
-    monkeypatch.setenv("CIAO_ACTIVE_WORKSPACE", "")
-    monkeypatch.setenv("CIAO_VAULT_ROOT", str(vault))
-
-    _workspace, _vault, _guide, _budget, _registry, name = cli._curation_context(
-        _curation_args()
-    )
-
-    assert name is None, "there is no registry to ask and no --vault-root to read"
-    payload, _worklist = cli._curation_plan(_curation_args())
-    assert [i for i in payload["items"] if i["pass"] == "stale_entry"] == []
-    assert any("stale-entry pass was not planned" in n for n in payload["notes"]), (
-        payload["notes"]
-    )
-    # And the fact it did not plan is one the pass *would* have found: the note is
-    # past its horizon and its bullet carries its own 2024 stamp.
-    from ciao import note_entries as ne
-
-    entry = ne.parse_note_entries(
-        (vault / "People" / "Ada.md").read_text(encoding="utf-8"),
-        note_path="People/Ada.md",
-        workspace="client-a",
-    ).entries[0]
-    assert entry.verified == date(2024, 1, 5)
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
 def test_rotate_setup_token_writes_an_owner_only_file(tmp_path):
     from ciao.os_support.private import is_private
 
@@ -4742,7 +2172,6 @@ def test_setup_url_reports_a_token_create_race_without_a_traceback(
     assert "setup token" in err
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
 def test_ensure_setup_token_tightens_an_older_world_readable_file(tmp_path: Path) -> None:
     from ciao.os_support.private import is_private
 
@@ -4755,7 +2184,6 @@ def test_ensure_setup_token_tightens_an_older_world_readable_file(tmp_path: Path
     assert is_private(token_path)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="renders a macOS hosted plist")
 def test_setup_command_prints_the_macos_access_note(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -4795,55 +2223,104 @@ def test_setup_command_prints_the_macos_access_note(
     assert not (home / "Documents" / "ws2").exists()
 
 
-def _handover_registry(root: Path, vault: Path, handover: str | None) -> None:
-    entry: dict[str, str] = {"name": "work", "vault_root": str(vault)}
-    if handover is not None:
-        entry["memory_handover"] = handover
-    (root / ".runtime" / "workspaces.json").write_text(
-        json.dumps({"work": entry}), encoding="utf-8"
+def test_cli_root_version_prints_version_without_side_effects(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import ciao
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert cli.main(["--version"]) == 0
+    assert capsys.readouterr().out == f"ciao {ciao.__version__}\n"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_cli_root_version_module_entry(tmp_path: Path) -> None:
+    import os
+    import subprocess
+    import sys
+
+    import ciao
+
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, "-m", "ciao", "--version"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, "PYTHONPATH": str(root), "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)},
+        timeout=60,
     )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"ciao {ciao.__version__}\n"
+    assert list(tmp_path.iterdir()) == []
 
 
-def test_curation_begin_reports_the_workspace_handover(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    def begin(case: str, handover: str | None, *, elsewhere: bool = False) -> dict[str, Any]:
-        (tmp_path / case).mkdir()
-        root, vault = _registered_install(tmp_path / case)
-        _handover_registry(root, vault, handover)
-        if elsewhere:
-            vault = root / "memory-vault" / "elsewhere"
-            (vault / "Workspace").mkdir(parents=True)
-        monkeypatch.setenv("PWA_AUTH_TOKEN", "test-token")
-        monkeypatch.setenv("CIAO_WORKSPACE", str(root))
-        rc = cli.main([
-            "curation-begin",
-            "--workspace", str(root),
-            "--vault-root", str(vault),
-            "--holder", "test",
-            "--json",
-        ])
-        assert rc == 0
-        payload: dict[str, Any] = json.loads(capsys.readouterr().out)
-        return payload
-
-    assert begin("dismiss", "dismiss")["handover"] == "dismiss"
-    assert begin("unset", None)["handover"] == "off"
-    assert begin("elsewhere", "all", elsewhere=True)["handover"] == "off"
+def test_gws_is_not_a_cli_command() -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(["gws", "work", "gmail"])
+    assert excinfo.value.code == 2
 
 
-def test_curation_plan_text_prints_the_handover_line(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    root, vault = _registered_install(tmp_path)
-    _stale_fact_note(vault)
-    _handover_registry(root, vault, "all")
-    monkeypatch.setenv("PWA_AUTH_TOKEN", "test-token")
-    monkeypatch.setenv("CIAO_WORKSPACE", str(root))
+def test_setup_cli_accepts_existing_separate_notes_without_git(tmp_path, monkeypatch, capsys):
+    from ciao import cli
+    workspace = tmp_path / "engine"
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "idea.md").write_text("private", encoding="utf-8")
+    (notes / "nested").mkdir()
+    (notes / "nested" / "MEMORY.md").write_text("nested", encoding="utf-8")
+    monkeypatch.setenv("PATH", str(tmp_path / "no-executables"))
+    result = cli.main(["setup", "--workspace", str(workspace), "--notes-folder", str(notes),
+        "--auth-token", "password", "--launch-agents-dir", str(tmp_path / "agents"),
+        "--app-dir", str(tmp_path / "apps")])
+    assert result == 0
+    assert (notes / "idea.md").read_text(encoding="utf-8") == "private"
+    assert not (notes / ".git").exists()
+    assert sorted(path.name for path in notes.iterdir()) == ["idea.md", "nested"]
+    registry = json.loads((workspace / ".runtime" / "workspaces.json").read_text())
+    assert registry[0]["vault_root"] == str(notes.resolve())
+    assert len(registry) == 1
+    assert str(notes.resolve()) in capsys.readouterr().out
 
-    rc = cli.main([
-        "curation-plan", "--workspace", str(root), "--vault-root", str(vault),
-    ])
 
-    assert rc == 0
-    assert "Handover: all" in capsys.readouterr().out
+@pytest.mark.parametrize("replace", [False, True])
+def test_setup_cli_does_not_recreate_disappeared_notes(tmp_path, monkeypatch, replace):
+    from ciao import cli
+
+    workspace = tmp_path / "engine"
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "existing.md").write_text("private", encoding="utf-8")
+    moved = tmp_path / "moved-notes"
+    original = cli.ensure_workspace_git
+
+    def remove_notes_during_setup(*args, **kwargs):
+        if not moved.exists():
+            notes.rename(moved)
+            if replace:
+                notes.mkdir()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "ensure_workspace_git", remove_notes_during_setup)
+    result = cli.main(["setup", "--workspace", str(workspace), "--notes-folder", str(notes),
+        "--auth-token", "password", "--launch-agents-dir", str(tmp_path / "agents"),
+        "--app-dir", str(tmp_path / "apps")])
+    assert result != 0
+    assert notes.exists() == replace
+    if replace:
+        assert not list(notes.iterdir())
+    assert moved.is_dir()
+    assert (moved / "existing.md").read_text(encoding="utf-8") == "private"
+    if replace:
+        notes.rmdir()
+    moved.rename(notes)
+    monkeypatch.setattr(cli, "ensure_workspace_git", original)
+    assert cli.main(["setup", "--workspace", str(workspace), "--notes-folder", str(notes),
+        "--auth-token", "different", "--launch-agents-dir", str(tmp_path / "agents"),
+        "--app-dir", str(tmp_path / "apps")]) != 0
+    assert cli.main(["setup", "--workspace", str(workspace), "--notes-folder", str(notes),
+        "--auth-token", "password", "--launch-agents-dir", str(tmp_path / "agents"),
+        "--app-dir", str(tmp_path / "apps")]) == 0
+    assert not (workspace / ".runtime" / "external-setup-pending.json").exists()
+    assert (notes / "existing.md").read_text(encoding="utf-8") == "private"

@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../../lib/api'
 import OnboardingShell from './OnboardingShell.vue'
 import OnboardingLocationStage from './OnboardingLocationStage.vue'
 import OnboardingRuntimeStage from './OnboardingRuntimeStage.vue'
 import OnboardingAccessStage from './OnboardingAccessStage.vue'
-import OnboardingMemoryStage from './OnboardingMemoryStage.vue'
 import OnboardingCareStage from './OnboardingCareStage.vue'
 import OnboardingFinishStage from './OnboardingFinishStage.vue'
 import { useOnboardingStore } from '../../stores/onboarding'
@@ -35,35 +34,49 @@ const context = ref<OnboardingStageContext>({
   provisioned: false,
 })
 const step = ref<OnboardingStep>('location')
+const locationStage = ref<InstanceType<typeof OnboardingLocationStage> | null>(null)
+// Every successful journey read remounts Location, so a reload clears a draft
+// or an unconfirmed rename even when the workspace name did not change.
+const locationEpoch = ref(0)
 const runtimeStage = ref<InstanceType<typeof OnboardingRuntimeStage> | null>(null)
+const careStage = ref<InstanceType<typeof OnboardingCareStage> | null>(null)
 const state = ref<StageState>({ dirty: false, pending: false, canContinue: false, error: null })
 const accessState = ref<StageState>({ dirty: false, pending: false, canContinue: false, error: null })
-const memoryState = ref<StageState>({ dirty: false, pending: false, canContinue: false, error: null })
 // Nothing may mount until the target, the workspace name and the provisioned
 // fact are resolved; otherwise Location initialises against an empty context and
 // stays read-only in provisioned installs.
 const contextReady = ref(false)
 const targetError = ref('')
-const savingRuntime = ref(false)
-const busy = computed(() => store.loading || store.saving || savingRuntime.value)
+const committing = ref(false)
+const busy = computed(() => store.loading || store.saving || committing.value)
 const stageProps = computed(() => ({ context: context.value, busy: busy.value }))
-const combinedReady = computed(() =>
-  accessState.value.canContinue && memoryState.value.canContinue &&
-  !accessState.value.pending && !memoryState.value.pending &&
-  !accessState.value.error && !memoryState.value.error,
-)
-// On the shared screen the Memory stage owns the save, so the shell's own
-// Continue stays out of the way and memory advances after its save succeeds.
-const shellContinue = computed(() =>
-  step.value === 'access_memory' ? false : state.value.canContinue,
-)
+// On the access screen readiness lives in the access stage's own state, so the
+// shell's Continue follows it.
+const shellContinue = computed(() => readyToAdvance(step.value, state.value, accessState.value))
 
 function update(value: StageState) { state.value = value }
 function updateAccess(value: StageState) { accessState.value = value }
-function updateMemory(value: StageState) { memoryState.value = value }
+
+// A successful rename moved the onboarding receipt's entry and revision, so the
+// next step write waits for a fresh receipt. It stays set until that read lands.
+const receiptNeedsReload = ref(false)
+
+// The location stage renamed the workspace through the canonical store. Every
+// later stage reads the new identity; the engine owns the receipt move. A
+// workspace-target journey can reach Location with Back even though the receipt
+// starts at runtime, so its target and resume key must follow the rename.
+function onWorkspaceRenamed(value: string): void {
+  receiptNeedsReload.value = true
+  if (target.value.kind === 'workspace') {
+    target.value = { kind: 'workspace', name: value }
+    void router.replace({ query: { ...route.query, workspace: value } })
+  }
+  context.value = { ...context.value, workspace: value, target: target.value }
+}
 
 async function load(): Promise<void> {
   await store.load()
+  if (!store.error) receiptNeedsReload.value = false
   const [workspaces, setup] = await Promise.allSettled([
     api.get<{ workspaces?: Array<{ name: string }> }>('/api/workspaces'),
     api.get<{ workspace_root?: string }>('/api/setup-status'),
@@ -85,22 +98,59 @@ async function load(): Promise<void> {
   }
   context.value.provisioned = setup.status === 'fulfilled' && !!setup.value.workspace_root
   if (progress) step.value = progress.step
+  // Location exists only for an open installation journey. A completed or
+  // legacy-exempt journey is left exactly as it is, as the route promises.
+  if (progress && progress.status !== 'in_progress') {
+    await router.replace(validReturn())
+    return
+  }
   context.value.revision = store.receipt?.revision ?? 0
+  // Only a provisioned stage carries the rename state a reload must reset; a
+  // fresh (non-provisioned) stage keeps the draft the person typed.
+  if (context.value.provisioned) locationEpoch.value++
   contextReady.value = true
 }
 
 onMounted(load)
 
 async function advance(): Promise<void> {
-  // On the shared screen readiness lives in the two stage states; the shell's
-  // own flag is deliberately off there so Memory's save owns the action.
-  if (!readyToAdvance(step.value, state.value, accessState.value, memoryState.value) || busy.value || !contextReady.value) return
+  if (!readyToAdvance(step.value, state.value, accessState.value) || busy.value || !contextReady.value) return
+  if (step.value === 'location') {
+    // A journey closed elsewhere after this screen loaded must not rename its
+    // workspace or write a step. A fresh read is the only safe way forward.
+    if (store.progress(target.value)?.status !== 'in_progress') {
+      state.value = { ...state.value, canContinue: false, error: 'This setup journey is closed. Reload to see its current state.' }
+      return
+    }
+    committing.value = true
+    try {
+      if (!await locationStage.value?.save()) return
+    } finally {
+      committing.value = false
+    }
+    if (receiptNeedsReload.value) {
+      // The rename moved the receipt entry and its revision. Do not write the
+      // next step against the receipt read before it.
+      await store.load()
+      if (store.error) return
+      receiptNeedsReload.value = false
+    }
+  }
   if (step.value === 'runtime') {
-    savingRuntime.value = true
+    committing.value = true
     try {
       if (!await runtimeStage.value?.save()) return
     } finally {
-      savingRuntime.value = false
+      committing.value = false
+    }
+  }
+  if (step.value === 'care') {
+    // Care writes only a timing the person changed; an unchanged one writes nothing.
+    committing.value = true
+    try {
+      if (!await careStage.value?.save()) return
+    } finally {
+      committing.value = false
     }
   }
   const order: OnboardingStep[] = ['location', 'runtime', 'access_memory', 'care', 'finish']
@@ -113,13 +163,6 @@ async function advance(): Promise<void> {
     step.value = next
     context.value.revision = store.receipt?.revision ?? 0
   }
-}
-
-// Memory emits `continue` only after its own setting is saved; advance only
-// when the access half is also ready.
-async function afterMemorySave(): Promise<void> {
-  if (!combinedReady.value) return
-  await advance()
 }
 
 function validReturn(): string {
@@ -141,6 +184,10 @@ async function reload(): Promise<void> {
   await load()
   const progress = store.progress(target.value)
   if (progress) step.value = progress.step
+  // Reload is a deliberate fresh read: put focus back in the journey instead
+  // of leaving it on the button that was just removed.
+  await nextTick()
+  document.getElementById('onboarding-title')?.focus()
 }
 </script>
 
@@ -158,7 +205,7 @@ async function reload(): Promise<void> {
     :context="context"
     :step="step"
     :busy="busy"
-    :error="state.error || accessState.error || memoryState.error"
+    :error="state.error || accessState.error"
     :conflict="store.conflict"
     :can-continue="shellContinue"
     @continue="advance"
@@ -167,21 +214,18 @@ async function reload(): Promise<void> {
     @reload="reload"
   >
     <template #stage>
-      <OnboardingLocationStage v-if="step === 'location'" v-bind="stageProps" @state="update" />
+      <OnboardingLocationStage v-if="step === 'location'" :key="locationEpoch" ref="locationStage" v-bind="stageProps" @state="update" @renamed="onWorkspaceRenamed" />
       <OnboardingRuntimeStage v-else-if="step === 'runtime'" ref="runtimeStage" v-bind="stageProps" @state="update" />
-      <template v-else-if="step === 'access_memory'">
-        <OnboardingAccessStage v-bind="stageProps" @state="updateAccess" />
-        <OnboardingMemoryStage v-bind="stageProps" @state="updateMemory" @continue="afterMemorySave" />
-      </template>
-      <OnboardingCareStage v-else-if="step === 'care'" v-bind="stageProps" @state="update" />
-      <OnboardingFinishStage v-else v-bind="stageProps" @state="update" @continue="advance" @back="back" />
+      <OnboardingAccessStage v-else-if="step === 'access_memory'" v-bind="stageProps" @state="updateAccess" />
+      <OnboardingCareStage v-else-if="step === 'care'" ref="careStage" v-bind="stageProps" @state="update" />
+      <OnboardingFinishStage v-else v-bind="stageProps" @state="update" />
     </template>
   </OnboardingShell>
   <p v-else class="onboarding-loading" role="status">Loading setup…</p>
 </template>
 
 <style scoped>
-.onboarding-error, .onboarding-loading { max-width: 760px; margin: 24px auto; padding: 16px; }
+.onboarding-error, .onboarding-loading { max-width: 760px; margin: var(--space-5, 24px) auto; padding: var(--space-4, 16px); }
 .onboarding-error { border: 1px solid var(--warning); border-radius: var(--radius); }
 .onboarding-error button { min-height: 44px; margin-left: 12px; padding: 8px 14px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: transparent; color: var(--fg); font: inherit; cursor: pointer; }
 </style>

@@ -7,7 +7,7 @@ import { api } from '../lib/api'
 vi.mock('../lib/api', () => ({
   api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), del: vi.fn() },
 }))
-import { useMemoryMapStore, isMemorySection, isReviewFilter, memorySectionPath, reviewPath, MEMORY_SECTIONS, type MemoryGraphNode } from './memoryMap'
+import { useMemoryMapStore, isMemorySection, memorySectionPath, MEMORY_SECTIONS, type MemoryGraphNode } from './memoryMap'
 
 beforeEach(() => {
   setActivePinia(createPinia())
@@ -55,9 +55,10 @@ function seedChain() {
 }
 
 describe('visibility', () => {
-  test('opens in review before graph exploration', () => {
+  test('opens on the map', () => {
     const mm = useMemoryMapStore()
-    expect(mm.view).toBe('review')
+    expect(mm.section).toBe('map')
+    expect(mm.view).toBe('graph')
   })
 
   test('the whole vault is visible by default — there is no local scope', () => {
@@ -129,20 +130,19 @@ describe('sections', () => {
     expect(isMemorySection('categories')).toBe(true)
   })
 
-  test('the two queues are one section, narrowed by a filter in the address', () => {
-    expect(MEMORY_SECTIONS).toEqual(['review', 'map', 'categories', 'import', 'retired', 'history'])
-    expect(reviewPath()).toBe('/memory/review')
-    expect(reviewPath('revisit')).toBe('/memory/review?show=revisit')
-    expect(isReviewFilter('suggested')).toBe(true)
-    expect(isReviewFilter('map')).toBe(false)
+  test('the sections are the map, categories, the Unsure list, Skills, Changes and Workspace care', () => {
+    expect(MEMORY_SECTIONS).toEqual(['map', 'categories', 'queue', 'unsure', 'skills', 'changes', 'care'])
+    expect(memorySectionPath('skills')).toBe('/memory/skills')
+    expect(memorySectionPath('changes')).toBe('/memory/changes')
+    expect(memorySectionPath('care')).toBe('/memory/care')
+    expect(memorySectionPath('unsure')).toBe('/memory/unsure')
+    // The queues and ledgers that used to sit beside them are gone.
+    for (const gone of ['review', 'retired', 'history', 'import']) expect(isMemorySection(gone)).toBe(false)
   })
 
-  test('Import is a section, and its listing is not a card on the map', () => {
-    // #1029: the panel used to sit above the graph, where an unbounded listing
-    // pushed the controls a person has to reach off the pane. It is a page now,
-    // so the six-item list is what that fix looks like.
-    expect(isMemorySection('import')).toBe(true)
-    expect(memorySectionPath('import')).toBe('/memory/import')
+  test('the retired Import section is not a section', () => {
+    expect(isMemorySection('import')).toBe(false)
+    expect(memorySectionPath('unsure')).toBe('/memory/unsure')
   })
 
   test('the map returns to whichever drawing was on screen', () => {
@@ -150,8 +150,8 @@ describe('sections', () => {
     mm.mapView = 'list'
     mm.setSection('map')
     expect(mm.view).toBe('list')
-    mm.setSection('history')
-    expect(mm.view).toBe('review')
+    mm.setSection('unsure')
+    expect(mm.view).toBe('page')
     mm.setSection('map')
     expect(mm.view).toBe('list')
   })
@@ -186,6 +186,57 @@ describe('staleness', () => {
     mm.resetCategories()
     expect(mm.staleNotes.map(n => n.id)).toEqual(['old', 'mid'])
     expect(mm.staleNotes).not.toContain(mm.nodesById.get('fresh'))
+  })
+
+  test('the unchecked filter keeps only notes past their horizon, and toggles back', () => {
+    const mm = useMemoryMapStore()
+    mm.nodes = [
+      node('mid', 1, { stale: true, ageDays: 100 }),
+      node('fresh', 0),
+      node('old', 1, { stale: true, ageDays: 400 }),
+    ]
+    mm.edges = []
+    mm.resetCategories()
+    // The figure the button shows is computed before this filter, so it keeps
+    // saying how many notes there are while the filter is on.
+    mm.toggleStaleFilter()
+    expect(mm.staleFilter).toBe(true)
+    expect(mm.visibleNodes.map(n => n.id).sort()).toEqual(['mid', 'old'])
+    expect(mm.staleNotes).toHaveLength(2)
+    mm.toggleStaleFilter()
+    expect(mm.visibleNodes).toHaveLength(3)
+  })
+
+  test('the unchecked filter cannot outlive the notes it filters to', () => {
+    const mm = useMemoryMapStore()
+    mm.nodes = [
+      node('old', 1, { stale: true, ageDays: 400, type: 'project' }),
+      node('mid', 1, { stale: true, ageDays: 100, type: 'note' }),
+      node('fresh', 0, { type: 'note' }),
+    ]
+    mm.edges = []
+    mm.resetCategories()
+    mm.toggleStaleFilter()
+    expect(mm.staleFilter).toBe(true)
+
+    // One unchecked note left in view: the filter stays on.
+    mm.toggleCategory('project')
+    expect(mm.staleNotes.map(n => n.id)).toEqual(['mid'])
+    expect(mm.staleFilter).toBe(true)
+
+    // None left: the filter is off, so the notes come back rather than an empty map.
+    mm.toggleCategory('note')
+    expect(mm.staleNotes).toHaveLength(0)
+    expect(mm.staleFilter).toBe(false)
+    mm.resetCategories()
+    expect(mm.visibleNodes).toHaveLength(3)
+
+    // Reset puts the filter away too, with unchecked notes still present.
+    mm.toggleStaleFilter()
+    expect(mm.staleFilter).toBe(true)
+    mm.resetCategories()
+    expect(mm.staleFilter).toBe(false)
+    expect(mm.visibleNodes).toHaveLength(3)
   })
 
   test('ageLabelOf stays quiet about notes with no usable date', () => {

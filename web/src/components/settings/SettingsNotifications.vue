@@ -3,7 +3,13 @@
     <div class="settings-card-header">
       <p class="section-title">Notifications</p>
       <p class="hint">
-        Ciaobot notifies you when a chat replies and the browser tab is in the background.
+        {{ desktop
+          ? (mac !== null
+            ? 'Ciaobot for Mac shows a macOS notification when a chat replies. This is the same switch as the menu bar\'s Settings → Chat Notifications.'
+            : 'Ciaobot for Mac shows a macOS notification when a chat replies.')
+          : iosApp
+            ? 'The Ciaobot app notifies you when a chat replies or needs your answer.'
+            : 'Ciaobot notifies you when a chat replies and the browser tab is in the background.' }}
         <a
           class="settings-help-link"
           href="https://www.raffaelefarinaro.com/ciaobot/remote.html#browser"
@@ -17,12 +23,26 @@
     <div class="notif-rows">
       <div class="notif-row">
         <span class="notif-key">Status</span>
-        <span class="notif-value">
+        <div class="notif-value">
           <span class="notif-state">
             <span class="notif-dot" :class="`notif-dot--${status.tone}`" aria-hidden="true" />
             {{ status.label }}
           </span>
-          <span v-if="status.detail" class="notif-detail" v-html="status.detail" />
+          <p v-if="mac && mac.detail" class="notif-detail">{{ mac.detail }}</p>
+          <p v-else-if="status.detail" class="notif-detail" v-html="status.detail" />
+        </div>
+        <span v-if="mac && mac.action === 'toggle'" class="notif-end">
+          <SettingsSwitch
+            :checked="mac.state === 'on'"
+            :busy="macBusy"
+            aria-label="Chat notifications"
+            @toggle="macAction"
+          />
+        </span>
+        <span v-else-if="mac && mac.action === 'openSystemSettings'" class="notif-end">
+          <button class="btn-secondary btn-small" :disabled="macBusy" @click="macAction">
+            Open System Settings
+          </button>
         </span>
         <span v-if="showToggle" class="notif-end">
           <button
@@ -39,21 +59,34 @@
          gets a Ciaobot notification banner, so offer it as an optional upgrade. -->
     <p v-if="showToggle && isMacDesktop() && !pushEnabledFlag" class="hint notif-note">
       Optional: for notifications branded as <strong>Ciaobot</strong> that open the exact
-      chat, install Ciaobot as an app
-      (Chrome/Edge &ldquo;Install Ciaobot&rdquo;, or Safari &rarr; &ldquo;Add to Dock&rdquo;),
-      then enable it here.
+      chat, get <a :href="MAC_DOWNLOAD_URL" target="_blank" rel="noopener noreferrer">Ciaobot for Mac</a>.
     </p>
     <p v-if="pushError" class="action-result" role="alert">{{ pushError }}</p>
+    <p v-if="macError" class="action-result" role="alert">{{ macError }}</p>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../../lib/api'
 import { errorMessage } from '../../lib/errorMessage'
 import { currentSubscription, disablePush, enablePush, isPushEnabled, pushSupported } from '../../lib/push'
-import { isIos, isMacDesktop, isStandalone } from '../../lib/pwaPlatform'
+import {
+  MAC_APP_SETTINGS_CHANGED,
+  hasMacAppSettings,
+  readMacAppSettings,
+  requestMacNotificationAction,
+  type MacNotificationSettings,
+} from '../../lib/macAppSettings'
+import SettingsSwitch from './SettingsSwitch.vue'
+import { isDesktopClient, isIos, isIosClient, isMacDesktop, isStandalone } from '../../lib/pwaPlatform'
+import { IOS_APP_STORE_URL, MAC_DOWNLOAD_URL } from '../../lib/nativeApps'
 
+/** Ciaobot for Mac sends its own native notifications, so no Web Push state
+ *  or enable control applies inside it. */
+const desktop = isDesktopClient()
+/** The iOS app delivers its own notifications too; WKWebView has no Web Push. */
+const iosApp = isIosClient()
 const pushSupportedFlag = ref(false)
 const pushEnabledFlag = ref(false)
 const pushPending = ref(false)
@@ -61,18 +94,86 @@ const pushError = ref('')
 const permissionDenied = ref(false)
 const needsIosInstall = ref(false)
 
+/** The Mac app's own notification state, mirrored from its menu bar Settings
+ *  row. Null when the app has no bridge (an older Mac app): the static text
+ *  below stays. */
+const mac = ref<MacNotificationSettings | null>(null)
+const macBusy = ref(false)
+const macError = ref('')
+const MAC_REFUSED = 'Ciaobot for Mac did not change notifications. Use the menu bar: Ciaobot \u2192 Settings.'
+
+// Each read or action takes a ticket; only the latest ticket may write, so an
+// older reply that lands late cannot overwrite a newer snapshot.
+let macSeq = 0
+
+async function refreshMac() {
+  const ticket = ++macSeq
+  const snapshot = await readMacAppSettings()
+  if (ticket !== macSeq) return
+  // No usable snapshot (bridge gone, refused, malformed): the last state is not
+  // trustworthy any more, so drop back to the static text.
+  mac.value = snapshot?.notifications ?? null
+  if (snapshot?.notifications) macError.value = ''
+}
+
+async function macAction() {
+  if (macBusy.value) return
+  macBusy.value = true
+  macError.value = ''
+  try {
+    const ticket = ++macSeq
+    const snapshot = await requestMacNotificationAction()
+    if (ticket !== macSeq) return
+    if (snapshot?.notifications) mac.value = snapshot.notifications
+    else macError.value = MAC_REFUSED
+  } finally {
+    macBusy.value = false
+  }
+}
+
+function onVisible() {
+  if (document.visibilityState === 'visible') void refreshMac()
+}
+onBeforeUnmount(() => {
+  window.removeEventListener(MAC_APP_SETTINGS_CHANGED, refreshMac)
+  document.removeEventListener('visibilitychange', onVisible)
+})
+
 const showToggle = computed(
-  () => !needsIosInstall.value && !permissionDenied.value && pushSupportedFlag.value,
+  () => !desktop && !iosApp && !needsIosInstall.value && !permissionDenied.value && pushSupportedFlag.value,
 )
 
 type Tone = 'ok' | 'warn' | 'off'
+function macTone(m: MacNotificationSettings): Tone {
+  if (m.state === 'on' && m.ready) return 'ok'
+  if (m.state === 'denied' || m.state === 'deliveryOff' || m.state === 'unavailable') return 'warn'
+  return 'off'
+}
 // Static strings only (no user data), so v-html is safe for the arrows/strong.
 const status = computed<{ label: string; tone: Tone; detail: string }>(() => {
+  if (mac.value) {
+    const m = mac.value
+    return { label: m.title, tone: macTone(m), detail: '' }
+  }
+  if (desktop) {
+    return {
+      label: 'Handled by the Mac app',
+      tone: 'off',
+      detail: 'Ciaobot for Mac sends notifications itself. Turn them on or off in System Settings &rarr; Notifications &rarr; Ciaobot.',
+    }
+  }
+  if (iosApp) {
+    return {
+      label: 'Handled by the iPhone app',
+      tone: 'off',
+      detail: 'The Ciaobot app sends notifications itself. Turn them on or off in Settings &rarr; Notifications &rarr; Ciaobot on this device.',
+    }
+  }
   if (needsIosInstall.value) {
     return {
-      label: 'Needs the Home Screen app',
+      label: 'Needs the iPhone app',
       tone: 'warn',
-      detail: 'On iOS, notifications only work after you &ldquo;Add to Home Screen&rdquo; and open Ciaobot from there.',
+      detail: `On iPhone and iPad, notifications come from the <a href="${IOS_APP_STORE_URL}" target="_blank" rel="noopener noreferrer">Ciaobot iPhone app</a>.`,
     }
   }
   if (permissionDenied.value) {
@@ -86,7 +187,9 @@ const status = computed<{ label: string; tone: Tone; detail: string }>(() => {
     return {
       label: 'Not available in this browser',
       tone: 'off',
-      detail: 'On macOS, install Ciaobot as an app (Chrome/Edge &ldquo;Install Ciaobot&rdquo;, or Safari &rarr; &ldquo;Add to Dock&rdquo;) and enable them there.',
+      detail: isMacDesktop()
+        ? `On a Mac, <a href="${MAC_DOWNLOAD_URL}" target="_blank" rel="noopener noreferrer">Ciaobot for Mac</a> sends notifications itself.`
+        : '',
     }
   }
   if (pushEnabledFlag.value) return { label: 'On for this device', tone: 'ok', detail: '' }
@@ -94,6 +197,15 @@ const status = computed<{ label: string; tone: Tone; detail: string }>(() => {
 })
 
 onMounted(async () => {
+  if (desktop) {
+    if (hasMacAppSettings()) {
+      window.addEventListener(MAC_APP_SETTINGS_CHANGED, refreshMac)
+      document.addEventListener('visibilitychange', onVisible)
+      await refreshMac()
+    }
+    return
+  }
+  if (iosApp) return
   pushSupportedFlag.value = pushSupported()
   if (isIos() && !isStandalone()) {
     needsIosInstall.value = true
@@ -168,7 +280,7 @@ async function togglePush() {
 .notif-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--fg3); }
 .notif-dot--ok { background: var(--success); }
 .notif-dot--warn { background: var(--warning); }
-.notif-detail { color: var(--fg3); line-height: 1.5; max-width: 72ch; }
+.notif-detail { margin: 0; color: var(--fg3); line-height: 1.5; max-width: 72ch; }
 .notif-end { flex: none; margin-left: auto; }
 .notif-note { margin: 0; color: var(--fg3); font-size: var(--text-sm); max-width: 72ch; }
 @media (max-width: 600px) {

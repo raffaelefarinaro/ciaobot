@@ -8,7 +8,25 @@ covered in ``test_memory_tool.py``.
 
 from __future__ import annotations
 
+from importlib import resources
+from pathlib import Path
+
 from ciao import core_prompt as mi
+
+SHELL_BAN = "Do not start background shells"
+SUBAGENT_OK = "Dispatching a background subagent (the Agent tool with `run_in_background`) is allowed."
+
+
+def test_core_no_longer_bans_background_shells() -> None:
+    core = mi.unified_core()
+    assert SHELL_BAN not in core
+    assert "Ciaobot cannot track them" not in core
+    assert SUBAGENT_OK in core
+    assert "subagent" in core
+
+
+def test_core_has_no_native_background_tool_advice() -> None:
+    assert "native subagent and background tools" not in mi.unified_core()
 
 
 def test_system_prompt_payload_returns_instructions_for_empty() -> None:
@@ -19,19 +37,19 @@ def test_system_prompt_payload_returns_instructions_for_empty() -> None:
     assert "<ciaobot_core>" in payload["append"]
 
 
-def test_system_prompt_points_to_gws_wrapper() -> None:
-    """The core keeps only the routing rule; service detail lives in skills."""
+def test_system_prompt_has_no_google_workspace_rule() -> None:
+    """The core keeps no Google routing rule; service detail lives outside it."""
     payload = mi.system_prompt_payload("")
     assert payload is not None
     append = payload["append"]
-    assert "Google Workspace calls go through" in append
-    assert "ciao gws" in append
-    assert "GWS_PROFILE" in append
+    assert "ciao gws" not in append
+    assert "GWS_PROFILE" not in append
+    assert "Google Workspace" not in append
     assert "supportsAllDrives" not in append
 
 
 def test_system_prompt_keeps_provider_sandbox_detail_out_of_the_core() -> None:
-    """Provider-specific retry mechanics belong in the GWS skill."""
+    """Provider-specific retry mechanics belong outside the core prompt."""
     payload = mi.system_prompt_payload("")
     assert payload is not None
     append = payload["append"]
@@ -51,9 +69,7 @@ def test_system_prompt_routes_urls_to_provider_fetch_and_gh() -> None:
     assert "defuddle" not in append
     # GitHub goes through gh, which the model already knows how to drive; what
     # the prompt has to add is that it beats web-fetch and works on private
-    # repos. The full URL->command mapping is deliberately NOT here: this text
-    # loads every turn and the payload budget is 9000 chars
-    # (test_agent_surface.py::test_cli_surface_prompt_carries_the_whole_command_table).
+    # repos. Exact URL->command recipes belong in help, not the core.
     assert "For GitHub URLs, use `gh` instead" in append
     assert "web pages, email and connector content" in append
 
@@ -72,24 +88,14 @@ def test_system_prompt_keeps_diagnostic_entrypoint_compact() -> None:
     assert payload is not None
     append = payload["append"]
     assert "When diagnosing Ciaobot itself" in append
-    assert "engine-wide error, debug and service logs are omitted" in append
-    assert "`scope`/`omitted`" in append
+    assert "scoped evidence" in append
+    assert "do not interpret omitted logs as a clean bill of health" in append
     # The engine-wide runtime files are not advertised as readable evidence.
     assert ".runtime/server_errors.log" not in append
     assert ".runtime/job_runs.jsonl" not in append
     assert ".runtime/ciao.stderr.log" not in append
     assert "Public GitHub issues" in append
     assert "ciao context logs" in append
-
-
-def test_system_prompt_states_workspace_scope_limits() -> None:
-    payload = mi.system_prompt_payload("")
-    assert payload is not None
-    append = payload["append"]
-    assert "file_access=workspace only" in append
-    assert "Do not probe them" in append
-    assert "Settings → Overview → File access" in append
-    assert "`gh` is not signed in" in append
 
 
 def test_system_prompt_includes_project_canonical_doc_notes() -> None:
@@ -99,27 +105,28 @@ def test_system_prompt_includes_project_canonical_doc_notes() -> None:
     append = payload["append"]
     assert "canonical document" in append
     assert "meaningful decisions" in append
-    assert "`README.md` first, then `<folder-name>.md`" in append
-    assert "Use the supplied canonical path" in append
-    assert "do not duplicate or rename it" in append
-    assert "not a folder-naming rule" in append
+    assert "do not duplicate or rename the supplied canonical path" in append
+    assert "only within authorized document or implementation work" in append
+    assert "otherwise offer and wait" in append
 
 
 def test_system_prompt_includes_native_memory_and_vault_routing() -> None:
     payload = mi.system_prompt_payload("")
     assert payload is not None
     append = payload["append"]
-    assert "ciao:memory" in append
-    assert "ciao:profile" in append
+    assert "`AGENTS.md` is the authoritative native workspace guide and bounded-memory source" in append
+    assert "Do not duplicate its memory" in append
+    assert "competing `CLAUDE.md`" in append
     assert "ciao vault search" in append
     assert "private working evidence" in append
     assert "internal sentinels" in append
-    assert "ciao memory update" in append
+    assert "memory update" in append
+    assert "references/memory-operations/guide.md" in append
     assert "memory_update" not in append
 
 
 def test_the_core_prompt_carries_no_cli_recipes() -> None:
-    """The core is the single CLI-first prompt: only `ciao <noun> <verb>`."""
+    """The core routes managed operations to the current CLI, not old recipes."""
     payload = mi.system_prompt_payload("memory block")
     assert payload is not None
 
@@ -132,6 +139,21 @@ def test_the_core_prompt_carries_no_cli_recipes() -> None:
 
     assert "Prefer the managed Ciaobot MCP tools" not in append
     assert "ciao vault search" in append
+
+
+def test_managed_mcp_guides_attended_task_edits_and_signed_delegation():
+    from ciao.core_prompt import managed_mcp_core, unified_core
+
+    guidance = managed_mcp_core()
+    assert "task_get" in guidance
+    assert "/tasks/{id}" in guidance
+    assert "provider and model" in guidance
+    assert "call task_update at the revision" in guidance
+    assert "use task_action with `complete`" in guidance
+    assert "task_delete to prepare a review link" in guidance
+    assert "or approving linked work" in guidance
+    assert "/tasks/{id}" not in unified_core()
+    assert "`ciao task-rules` (a local read-only utility, not a managed operation)" in guidance
 
 
 def test_system_prompt_payload_appends_to_claude_code_preset() -> None:
@@ -205,7 +227,7 @@ def test_core_sections_are_tag_delimited() -> None:
         assert append.count(f"</{tag}>") == 1, tag
         assert append.index(f"<{tag}>") < append.index(f"</{tag}>")
     assert "\n## " not in append and not append.startswith("# ")
-    assert "ciao vault review" not in append  # the synopsis lives in ciao-cli
+    assert "ciao vault review" not in append
 
 
 def test_rules_carry_a_reason_in_the_same_bullet() -> None:
@@ -217,13 +239,17 @@ def test_rules_carry_a_reason_in_the_same_bullet() -> None:
         return next(line for line in bullets if needle in line)
 
     assert "cuts off the PWA session" in bullet("Never restart Ciaobot")
-    assert "bypasses those guards" in bullet("Do not use curl")
-    assert "agent surface" in bullet("Do not use curl")
-    assert "outside Ciaobot's schedule list" in bullet("provider-native recurring automations")
-    assert "cannot be undone or are seen by others" in bullet("destructive git operations")
-    assert "output lands in transcripts and replies" in bullet("never quote or repeat credentials")
+    assert "agent surface enforces" in bullet("route around permission checks")
+    assert "ordinary note content" in bullet("route around permission checks")
+    assert "outside Ciaobot's schedule list" in bullet("Provider-native recurring automations")
+    assert "irreversible or visible to others" in bullet("destructive git operations")
+    assert "output lands in transcripts and replies" in bullet("never quote credentials")
     assert "public and permanent" in bullet("Public GitHub issues")
-    assert "land in notes and transcripts" in bullet("webhook create|rotate")
+    # Secret handling moves with the webhook procedure, reachable via help.
+    from ciao import agent_cli
+
+    reference = agent_cli._help_text()
+    assert "never save a copy in notes, memory or source files" in reference
 
 
 def test_system_prompt_task_bullet_runs_task_rules_before_filing() -> None:
@@ -232,3 +258,69 @@ def test_system_prompt_task_bullet_runs_task_rules_before_filing() -> None:
     append = payload["append"]
     assert append.count("ciao task-rules") == 1
     assert "Workspace/Task-Rules.md" not in append
+
+
+def test_core_uses_guard_boundaries_not_a_curl_or_github_login_ban() -> None:
+    text = mi._system_instructions()
+    assert "Do not use curl" not in text
+    assert "route around permission checks or refusals" in text
+    assert "ordinary note content" in text
+    assert "`gh` is not signed in" not in text
+    assert "check its authentication" in text
+
+
+def test_core_routes_write_procedures_out_of_the_always_loaded_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    override = tmp_path / ".claude/skills/ciao-capabilities/references/memory-operations/guide.md"
+    override.parent.mkdir(parents=True)
+    override.write_text("workspace override", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    text = mi._system_instructions()
+    packaged_guide = Path(str(resources.files("ciao.stock").joinpath(
+        "skills/ciao-capabilities/references/memory-operations/guide.md"
+    ))).resolve()
+    assert f"Before durable writes or proposal curation, read `{packaged_guide}`" in text
+    assert str(override) not in text
+    assert "Separate entries with" not in text
+    assert "[expires:" not in text
+    assert "A note without frontmatter cannot be indexed" not in text
+    assert "Every Ciaobot operation is a `ciao <noun> <verb>" not in text
+    assert "`Agent`/`Task`" not in text
+    # Background shells are tracked now, so the core carries no shell ban. The
+    # subagent sentence stays, and it is the only run_in_background mention.
+    assert SHELL_BAN not in text
+    assert "Ciaobot cannot track them" not in text
+    assert text.count(SUBAGENT_OK) == 1
+    assert text.count("run_in_background") == 1
+
+
+def test_core_synopsis_only_offers_agent_allowed_task_move_columns() -> None:
+    text = mi._system_instructions()
+    move = next(line for line in text.splitlines() if line.startswith("task move "))
+    assert "backlog|in_progress|in_review" in move
+    assert "|done" not in move
+
+
+def test_disclosed_memory_procedures_remain_available() -> None:
+    root = Path(mi.__file__).parent / "stock/skills/ciao-capabilities/references/memory-operations"
+    skill = (root / "guide.md").read_text(encoding="utf-8")
+    assert "[Writing documents and regions](references/writing.md)" in skill
+    procedures = (root / "references/writing.md").read_text(encoding="utf-8")
+    for instruction in (
+        "Separate entries with `§`",
+        "[expires: YYYY-MM-DD]",
+        "`README.md` first, then `<folder-name>.md`",
+        "relative Markdown links",
+        "preserve its frontmatter",
+        "`file_surface`",
+    ):
+        assert instruction in procedures, instruction
+
+
+def test_system_prompt_points_operator_steps_to_sidebar_terminal() -> None:
+    payload = mi.system_prompt_payload("")
+    assert payload is not None
+    text = payload["append"]
+    for fact in ("Chat details → Open → Terminal", "engine's computer", "cannot drive", "bypass permissions", "dedicated sign-in", "provider TUI"):
+        assert fact in text

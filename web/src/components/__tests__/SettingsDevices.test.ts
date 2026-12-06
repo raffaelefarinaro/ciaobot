@@ -1,28 +1,26 @@
 // @vitest-environment jsdom
 //
-// Settings → General → "Other devices", mounted on its own. No SettingsView, no
-// router, no Pinia: the card's only inputs are `api` and the clipboard, both
-// stubbed here.
+// Settings → Devices, mounted on its own. No SettingsView, no router, no
+// Pinia: the panel's only inputs are `api` and the clipboard, both stubbed.
 //
-// The labels are the point of the card. A browser treats non-loopback plain
-// HTTP as an insecure context, so a LAN URL can never install the app or
-// deliver push notifications; only an HTTPS origin can. Claiming
-// otherwise would send someone to a URL that silently cannot do what they were
-// told.
+// The split is the point of the page. Only an HTTPS address another device can
+// reach pairs the iPhone app (and installs the web app or gets push), so it
+// leads with one QR. Plain HTTP on the network is browser-only, and the steps
+// to get an HTTPS address replace the QR until one exists.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import SettingsDevices from '../settings/SettingsDevices.vue'
 import { api } from '../../lib/api'
+import { writeClipboard } from '../../lib/codeCopy'
+import { IOS_APP_STORE_URL } from '../../lib/nativeApps'
 
-const ADDRESSES = {
-  port: 9443,
-  addresses: [
-    { url: 'https://mini.ts.net/', kind: 'trusted' as const, secure: true, loopback: false },
-    { url: 'http://192.168.1.20:9443/', kind: 'lan' as const, secure: false, loopback: false },
-    { url: 'http://localhost:9443/', kind: 'loopback' as const, secure: false, loopback: true },
-  ],
-}
+const trusted = { url: 'https://mini.tail1.ts.net/', kind: 'trusted' as const, source: 'tailscale' as const, secure: true, loopback: false }
+const otherTrusted = { url: 'https://ciao.example.com/', kind: 'trusted' as const, secure: true, loopback: false }
+const lan = { url: 'http://192.168.1.20:9443/', kind: 'lan' as const, secure: false, loopback: false }
+const loopback = { url: 'http://localhost:9443/', kind: 'loopback' as const, secure: false, loopback: true }
+
+const listing = (addresses: unknown[]) => ({ port: 9443, addresses })
 
 vi.mock('../../lib/api', () => ({
   api: {
@@ -35,72 +33,154 @@ vi.mock('../../lib/codeCopy', () => ({
 }))
 
 beforeEach(() => {
-  vi.mocked(api.get).mockReset().mockResolvedValue(ADDRESSES as never)
+  vi.mocked(api.get).mockReset().mockResolvedValue(listing([trusted, lan, loopback]) as never)
+  vi.mocked(writeClipboard).mockClear()
 })
 
-async function mountCard() {
-  const wrapper = mount(SettingsDevices)
+async function mountPanel() {
+  const wrapper = mount(SettingsDevices, { attachTo: document.body })
   await flushPromises()
   return wrapper
 }
 
-describe('SettingsDevices', () => {
-  it('exposes a stable #other-devices anchor', async () => {
-    const wrapper = await mountCard()
+describe('SettingsDevices with an HTTPS address', () => {
+  it('leads with one pairing card for the iPhone app on the stable #other-devices anchor', async () => {
+    const wrapper = await mountPanel()
+    const card = wrapper.get('#other-devices')
 
-    expect(wrapper.find('#other-devices').exists()).toBe(true)
-    expect(wrapper.element.id).toBe('other-devices')
+    expect(card.classes()).toContain('devices-pair')
+    expect(card.get('h2').text()).toBe('Scan with the Ciaobot iPhone app')
+    expect(card.text()).toContain('Open the app, tap Scan QR Code, and sign in with your Ciaobot password. The code holds only the address.')
+    expect(card.get('.devices-address').text()).toContain('https://mini.tail1.ts.net/')
+    // Generated locally, with the mark over its centre.
+    expect(card.find('.devices-qr-code svg').exists()).toBe(true)
+    expect(card.find('.devices-qr-mark .ciao-mark').exists()).toBe(true)
+    // The server is named from its own address.
+    expect(card.get('.devices-server-name').text()).toBe('mini')
+    wrapper.unmount()
   })
 
-  it('lists the trusted URL first with full-app label and LAN as browser-only', async () => {
-    const wrapper = await mountCard()
-    const rows = wrapper.findAll('.device-row')
+  it('links the App Store in a new tab', async () => {
+    const wrapper = await mountPanel()
+    const store = wrapper.get('.devices-store')
 
-    expect(rows).toHaveLength(3)
-    expect(rows[0].text()).toContain('https://mini.ts.net/')
-    expect(rows[0].text()).toContain('Full app')
-    expect(rows[1].text()).toContain('Browser only')
-    expect(rows[2].text()).toContain('This computer only')
-    // A phone scanning the loopback QR lands on its own device, so it is not
-    // offered as a QR.
-    expect(rows[2].findAll('.device-actions button')).toHaveLength(1)
+    expect(store.attributes('href')).toBe(IOS_APP_STORE_URL)
+    expect(store.attributes('target')).toBe('_blank')
+    expect(store.attributes('rel')).toBe('noopener noreferrer')
+    wrapper.unmount()
   })
 
-  it('shows a QR code for a shareable address', async () => {
-    const wrapper = await mountCard()
-    expect(wrapper.find('.device-qr').exists()).toBe(false)
+  it('prefers the Tailscale address and lists other HTTPS addresses small under it', async () => {
+    vi.mocked(api.get).mockResolvedValue(listing([otherTrusted, trusted, lan]) as never)
+    const wrapper = await mountPanel()
 
-    await wrapper.findAll('.device-actions button')[1].trigger('click')
-    expect(wrapper.find('.device-qr-code svg').exists()).toBe(true)
+    expect(wrapper.get('.devices-address').text()).toContain('https://mini.tail1.ts.net/')
+    const more = wrapper.findAll('.devices-list--more .device-row')
+    expect(more.map(row => row.text())).toEqual([expect.stringContaining('https://ciao.example.com/')])
+    wrapper.unmount()
   })
 
-  it('marks a Tailscale Serve address and stops explaining how to set it up', async () => {
-    vi.mocked(api.get).mockResolvedValue({
-      port: 9443,
-      addresses: [
-        {
-          url: 'https://mini.tail1.ts.net/',
-          kind: 'trusted',
-          source: 'tailscale',
-          secure: true,
-          loopback: false,
-        },
-        ADDRESSES.addresses[1],
-      ],
-    } as never)
-    const wrapper = await mountCard()
+  it('keeps plain HTTP and this computer in a collapsed same-Wi-Fi disclosure', async () => {
+    const wrapper = await mountPanel()
 
-    const first = wrapper.findAll('.device-row')[0]
-    expect(first.text()).toContain('Full app')
-    expect(first.text()).toContain('via Tailscale Serve')
+    expect(wrapper.text()).toContain('Other ways in')
+    expect(wrapper.text()).toContain('Any browser on your Tailscale network')
+    const details = wrapper.get('details.devices-local')
+    expect((details.element as HTMLDetailsElement).open).toBe(false)
+    expect(details.get('summary').text()).toBe('Addresses for the same Wi-Fi only (browser, no iPhone app)')
+    const rows = details.findAll('.device-row')
+    expect(rows.map(row => row.attributes('data-kind'))).toEqual(['lan', 'loopback'])
+    expect(rows[0].text()).toContain('Wi-Fi')
+    expect(rows[1].text()).toContain('This computer')
+    // No setup steps once an HTTPS address exists.
     expect(wrapper.text()).not.toContain('tailscale serve --bg')
-    expect(wrapper.find('#trusted-url').exists()).toBe(false)
+    wrapper.unmount()
   })
 
-  it('tells how to get an automatic address when Tailscale Serve is not set up', async () => {
-    const wrapper = await mountCard()
-    expect(wrapper.text()).toContain('tailscale serve --bg 9443')
-    expect(wrapper.text()).toContain('finds the address on its own')
-    expect(wrapper.text()).not.toContain('via Tailscale Serve')
+  it('copies an address and confirms it on that button only', async () => {
+    const wrapper = await mountPanel()
+    await wrapper.get('.devices-address button').trigger('click')
+    await flushPromises()
+
+    expect(writeClipboard).toHaveBeenCalledWith('https://mini.tail1.ts.net/')
+    expect(wrapper.get('.devices-address button').text()).toBe('Copied')
+    expect(wrapper.findAll('.devices-local button').every(b => b.text() === 'Copy')).toBe(true)
+    wrapper.unmount()
+  })
+})
+
+describe('SettingsDevices without an HTTPS address', () => {
+  beforeEach(() => {
+    vi.mocked(api.get).mockResolvedValue(listing([lan, loopback]) as never)
+  })
+
+  it('shows the three steps for automatic HTTPS, the guide and Check again', async () => {
+    const wrapper = await mountPanel()
+    const card = wrapper.get('#other-devices')
+
+    expect(card.get('h2').text()).toBe('Connect your iPhone in three steps')
+    expect(card.findAll('.devices-steps li')).toHaveLength(3)
+    expect(card.text()).toContain('sets up private HTTPS automatically')
+    expect(card.text()).toContain('Scan the QR code here when it appears.')
+    expect(card.find('.devices-qr-code').exists()).toBe(false)
+    const guide = card.get('a.btn-primary')
+    expect(guide.attributes('href')).toBe('https://www.raffaelefarinaro.com/ciaobot/remote.html')
+    expect(guide.attributes('target')).toBe('_blank')
+    wrapper.unmount()
+  })
+
+  it('Check again re-reads the addresses and shows the QR once one is HTTPS', async () => {
+    const wrapper = await mountPanel()
+    expect(api.get).toHaveBeenCalledTimes(1)
+
+    vi.mocked(api.get).mockResolvedValue(listing([trusted, lan, loopback]) as never)
+    const check = wrapper.findAll('#other-devices button').find(b => b.text() === 'Check again')!
+    await check.trigger('click')
+    await flushPromises()
+
+    expect(api.get).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('#other-devices').classes()).toContain('devices-pair')
+    expect(wrapper.find('.devices-qr-code svg').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('lists the network address as browser-only, without this computer', async () => {
+    const wrapper = await mountPanel()
+
+    expect(wrapper.text()).toContain('Same Wi-Fi, in a browser')
+    expect(wrapper.text()).toContain("The iPhone app can't use it.")
+    const rows = wrapper.findAll('.device-row')
+    expect(rows.map(row => row.attributes('data-kind'))).toEqual(['lan'])
+    wrapper.unmount()
+  })
+
+  it('falls back to this computer when there is no network address', async () => {
+    vi.mocked(api.get).mockResolvedValue(listing([loopback]) as never)
+    const wrapper = await mountPanel()
+
+    const rows = wrapper.findAll('.device-row')
+    expect(rows.map(row => row.attributes('data-kind'))).toEqual(['loopback'])
+    expect(rows[0].text()).toContain('This computer')
+    wrapper.unmount()
+  })
+})
+
+describe('SettingsDevices loading and failure', () => {
+  it('says it is looking up addresses, then names a failure with a retry', async () => {
+    let reject!: (e: Error) => void
+    vi.mocked(api.get).mockReturnValue(new Promise((_, r) => { reject = r }) as never)
+    const wrapper = mount(SettingsDevices, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Looking up addresses')
+
+    reject(new Error('refused'))
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toBe('Could not read addresses: refused')
+
+    vi.mocked(api.get).mockResolvedValue(listing([trusted]) as never)
+    await wrapper.get('#other-devices button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.devices-pair').exists()).toBe(true)
+    wrapper.unmount()
   })
 })

@@ -272,8 +272,8 @@ describe('TaskBoardView', () => {
     })
     const store = useProjectStore()
     store.workspaces = [
-      { name: 'personal', vault_root: '/tmp/vault', default_provider: 'claude', gws_profile: '' },
-      { name: 'work', vault_root: '/tmp/work', default_provider: 'claude', gws_profile: '' },
+      { name: 'personal', vault_root: '/tmp/vault', default_provider: 'claude' },
+      { name: 'work', vault_root: '/tmp/work', default_provider: 'claude' },
     ]
     store.activeWorkspace = 'personal'
     store.projects = [
@@ -644,15 +644,15 @@ describe('TaskBoardView', () => {
     wrapper.unmount()
   })
 
-  it('holds the first load as its own state rather than an empty board', async () => {
+  it('does not write into an unmounted pane when its pending first load resolves', async () => {
     let release: (answer: { workspace: string; tasks: TaskRow[] }) => void = () => {}
     apiGet.mockImplementation(() => new Promise((resolve) => { release = resolve }))
     const wrapper = mount(TaskBoardView, { attachTo: document.body })
     await nextTick()
 
-    expect(wrapper.get('.skeleton').attributes('aria-label')).toBe('Loading tasks')
+    expect(wrapper.findAll('[role="status"][aria-label="Loading tasks"]')).toHaveLength(1)
     expect(wrapper.text()).not.toContain('No tasks in')
-    expect(wrapper.findAll('.task-card')).toHaveLength(0)
+    expect(wrapper.findAll('[data-task-id]')).toHaveLength(0)
 
     wrapper.unmount()
     release({ workspace: 'personal', tasks: BOARD })
@@ -660,6 +660,48 @@ describe('TaskBoardView', () => {
     // The promise the loading mount left behind settles into a pane that is
     // gone, and writes nothing.
     expect(document.body.innerHTML).toBe('')
+  })
+
+  it.each([false, true])('holds real lane geometry during first load (Done expanded: %s)', async (expanded) => {
+    localStorage.setItem('ciao.tasks.doneShown', expanded ? '1' : '0')
+    let release!: (answer: { workspace: string; tasks: TaskRow[] }) => void
+    apiGet.mockImplementation(() => new Promise((resolve) => { release = resolve }))
+    const wrapper = mount(TaskBoardView, { attachTo: document.body })
+    try {
+      await nextTick()
+      const loading = wrapper.get('[role="status"][aria-label="Loading tasks"]')
+      expect(wrapper.findAll('[role="status"][aria-label="Loading tasks"]')).toHaveLength(1)
+      expect(loading.get('.task-lanes--columns').attributes('aria-hidden')).toBe('true')
+      expect(loading.findAll('.task-lane-label').map(label => label.text())).toEqual(
+        expanded ? ['To do', 'In progress', 'In review', 'Done'] : ['To do', 'In progress', 'In review'],
+      )
+      expect(loading.findAll('.task-lane .task-cards')).toHaveLength(expanded ? 4 : 3)
+      for (const lane of loading.findAll('.task-lane')) {
+        expect(lane.findAll('li.task-card')).toHaveLength(2)
+      }
+      expect(loading.findAll('.task-done-toggle')).toHaveLength(expanded ? 0 : 1)
+      expect(loading.findAll('button, a, input, select, textarea, [tabindex], [draggable], [data-task-id]')).toHaveLength(0)
+      expect(loading.text()).not.toMatch(/\d/)
+      expect(wrapper.get('[aria-label="Filter by status"]').isVisible()).toBe(true)
+      expect(wrapper.find('.task-empty').exists()).toBe(false)
+      expect(wrapper.find('.task-filtered-empty').exists()).toBe(false)
+
+      const progress = wrapper.findAll('[aria-label="Filter by status"] button')
+        .find(button => button.text().startsWith('In progress'))!
+      await progress.trigger('click')
+      expect(loading.findAll('.task-lanes--list > .task-lane')).toHaveLength(1)
+      expect(loading.get('.task-lane-label').text()).toBe('In progress')
+      expect(loading.find('.task-done-toggle').exists()).toBe(false)
+
+      release({ workspace: 'personal', tasks: BOARD })
+      await flushPromises()
+      expect(wrapper.find('[aria-label="Loading tasks"]').exists()).toBe(false)
+      expect(wrapper.findAll('.task-card')).toHaveLength(1)
+      expect(wrapper.get('.task-card').text()).toContain('Wire the store')
+    } finally {
+      wrapper.unmount()
+      localStorage.removeItem('ciao.tasks.doneShown')
+    }
   })
 
   it('keeps the rows it has when a refresh fails, marked stale with a retry', async () => {
@@ -759,7 +801,7 @@ describe('TaskBoardView', () => {
     wrapper.unmount()
   })
 
-  it('opens the detail dialog from the keyboard and hands focus back on Escape', async () => {
+  it('opens the task as a page from the keyboard and hands focus back on Escape', async () => {
     apiGet.mockImplementation((url: string) => Promise.resolve(
       url.includes('/api/tasks?')
         ? { workspace: 'personal', tasks: BOARD }
@@ -777,9 +819,16 @@ describe('TaskBoardView', () => {
     await flushPromises()
     await nextTick()
 
+    // On the board's own route the open task is a page, not a modal dialog:
+    // the board steps aside (still mounted), nothing is made inert, and the
+    // header carries the shared close.
     const sheet = wrapper.get('.task-sheet')
-    expect(sheet.attributes('role')).toBe('dialog')
-    expect(sheet.attributes('aria-modal')).toBe('true')
+    expect(sheet.attributes('role')).toBe('region')
+    expect(sheet.attributes('aria-modal')).toBeUndefined()
+    expect(wrapper.get('.task-view > .page-grid').attributes('style')).toContain('display: none')
+    expect(document.querySelector('[inert]')).toBeNull()
+    expect(wrapper.get('.task-detail-page .close-btn').attributes('aria-label')).toBe('Close task')
+    expect(document.activeElement).toBe(sheet.get('#task-detail-name').element)
     expect(sheet.get<HTMLInputElement>('#task-detail-name').element.value).toBe('Ship the board')
     // The description the list row does not carry is read by id, at the
     // workspace being drawn.
@@ -907,7 +956,7 @@ describe('TaskBoardView', () => {
     await flushPromises()
     await nextTick()
     expect(wrapper.get('.task-body').text()).toBe('OLD')
-    await wrapper.get('.task-sheet-head .btn-icon').trigger('click')
+    await wrapper.get('.task-detail-page .close-btn').trigger('click')
     await nextTick()
 
     // Another writer edits the body. The board re-reads and reports the new
@@ -1164,7 +1213,7 @@ describe('TaskBoardView', () => {
     await nextTick()
 
     await wrapper.get('#task-detail-name').setValue('Renamed')
-    await wrapper.get('.task-sheet-head .btn-icon').trigger('click')
+    await wrapper.get('.task-detail-page .close-btn').trigger('click')
     await flushPromises()
     await nextTick()
     expect(apiPatch).toHaveBeenCalledTimes(1)
@@ -1175,7 +1224,7 @@ describe('TaskBoardView', () => {
       workspace: 'personal',
       task: { ...task({ title: 'Renamed' }), revision: THIRD_REVISION, body: '' },
     })
-    await wrapper.get('.task-sheet-head .btn-icon').trigger('click')
+    await wrapper.get('.task-detail-page .close-btn').trigger('click')
     await flushPromises()
     await nextTick()
     expect(wrapper.find('.task-sheet').exists()).toBe(false)
@@ -1411,7 +1460,7 @@ describe('TaskBoardView', () => {
     // different tasks, either of which can answer first.
     await card(wrapper, 'Ship the board').get('.task-open').trigger('click')
     await nextTick()
-    await wrapper.get('.task-sheet-head .btn-icon').trigger('click')
+    await wrapper.get('.task-detail-page .close-btn').trigger('click')
     await nextTick()
     await card(wrapper, 'Wire the store').get('.task-open').trigger('click')
     await nextTick()
@@ -2229,9 +2278,10 @@ describe('TaskBoardView', () => {
       const sheet = wrapper.get('.task-sheet')
       // The task's own project, not a guess: `project_id: 'p1'` on the card.
       expect(sheet.get('.task-preview-facts').text()).toContain('Website')
-      // The model and provider are the operator's own defaults, said as such
-      // rather than shown as a value the board cannot promise.
-      expect(sheet.get('.task-preview-facts').text()).toContain('workspace default')
+      // The provider and model are the workspace default, named as the
+      // provider (its model joins once the catalog has loaded), never "default".
+      expect(sheet.get('.task-delegate-model').text()).toMatch(/^(claude|Claude Code)\b/)
+      expect(sheet.get('.task-preview-facts').text()).not.toMatch(/\bdefault\b/i)
       // And the one fact a board cannot imply.
       expect(sheet.text()).toContain('Attended')
       // The description that goes into the chat, read by id because a row carries
@@ -2265,6 +2315,37 @@ describe('TaskBoardView', () => {
     wrapper.unmount()
   })
 
+  it('closes the sheet and lands on the delegated chat once the turn is running', async () => {
+    apiPost.mockResolvedValue(delegateAnswer())
+    const open = vi.spyOn(useProjectStore(), 'openChatFromDeepLink').mockResolvedValue(undefined)
+    const wrapper = await mountWithBody([plainTask({ project_id: 'p1' })])
+
+    await openPreview(wrapper, 'Draft the runbook')
+    expect(open).not.toHaveBeenCalled()
+    await wrapper.get('.task-sheet .btn-primary').trigger('click')
+    await flushPromises()
+
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(open).toHaveBeenCalledWith('chat-9')
+    expect(wrapper.find('#task-delegate-title').exists()).toBe(false)
+    expect(wrapper.find('.task-detail-sheet').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('stays on the sheet, and opens no chat, when the delegation is refused', async () => {
+    apiPost.mockRejectedValue(new Error('conflict'))
+    const open = vi.spyOn(useProjectStore(), 'openChatFromDeepLink').mockResolvedValue(undefined)
+    const wrapper = await mountWithBody([plainTask({ project_id: 'p1' })])
+
+    await openPreview(wrapper, 'Draft the runbook')
+    await wrapper.get('.task-sheet .btn-primary').trigger('click')
+    await flushPromises()
+
+    expect(open).not.toHaveBeenCalled()
+    expect(wrapper.find('#task-delegate-title').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('hands over the instructions typed into the sheet with the delegation', async () => {
     apiPost.mockResolvedValue(delegateAnswer())
     const wrapper = await mountWithBody([plainTask({ project_id: 'p1' })])
@@ -2284,6 +2365,7 @@ describe('TaskBoardView', () => {
 
   it('delegates on the model picked in the sheet', async () => {
     apiPost.mockResolvedValue(delegateAnswer())
+    useProjectStore().workspaceRegistryStatus = 'ready'
     useTaskStore().models = {
       models: ['opus', 'sonnet'], default: 'opus',
       provider_models: { claude: ['opus', 'sonnet'] },
@@ -2299,6 +2381,7 @@ describe('TaskBoardView', () => {
     expect(sonnet).toBeTruthy()
     sonnet!.click()
     await flushPromises()
+    expect(wrapper.get('.task-delegate-model').text()).toContain('Sonnet')
     await wrapper.get('.task-sheet .btn-primary').trigger('click')
     await flushPromises()
 
@@ -2312,6 +2395,7 @@ describe('TaskBoardView', () => {
   })
 
   it('closes an open model list on Escape before the sheet', async () => {
+    useProjectStore().workspaceRegistryStatus = 'ready'
     useTaskStore().models = {
       models: ['opus', 'sonnet'], default: 'opus',
       provider_models: { claude: ['opus', 'sonnet'] },
@@ -2828,7 +2912,7 @@ describe('TaskBoardView', () => {
       expect(switchChat).toHaveBeenCalledWith('chat-3')
 
       // Re-opening re-reads: a turn may have reported since.
-      await wrapper.get('.task-sheet-head .btn-icon').trigger('click')
+      await wrapper.get('.task-detail-page .close-btn').trigger('click')
       await flushPromises()
       await card(wrapper, 'Wire the store').get('.task-open').trigger('click')
       await flushPromises()
@@ -3029,7 +3113,7 @@ describe('TaskBoardView', () => {
   it('the editor\'s Open chat goes to the chat, not to a preview under the editor', async () => {
     const wrapper = await mountWithBody([liveTask({ attempt_state: 'needs_you' })])
     const switchChat = vi.fn()
-    useProjectStore().switchChat = switchChat
+    useProjectStore().openChatFromDeepLink = switchChat
     await card(wrapper, 'Wire the store').get('.task-open').trigger('click')
     await flushPromises()
     await nextTick()

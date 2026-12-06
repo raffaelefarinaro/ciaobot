@@ -1,35 +1,62 @@
 <template>
-  <div v-if="project" class="project-view">
-    <PaneHeader page-tag="Project" @open-sidebar="emit('open-sidebar')">
+  <div v-if="project" class="project-view" data-rail-host>
+    <!-- Like an open chat or automation: no brand or page tag, so on a phone
+         close, title and actions share one row. -->
+    <PaneHeader @open-sidebar="emit('open-sidebar')">
       <template #title>
         <div class="header-left">
-          <button class="btn-icon close-btn desktop-only" @click="$emit('close')" title="Close" aria-label="Close project">&times;</button>
-          <input
-            v-if="editingName"
-            class="title-input"
-            v-model="nameDraft"
-            aria-label="Project name"
-            @keyup.enter="saveName"
-            @keyup.escape="editingName = false"
-            @blur="saveName"
-            autofocus
-          />
-          <!-- The project name is the title. Its workspace is named once, in
-               the sidebar's workspace scope, so it is not repeated here. -->
-          <h2 v-else class="project-title" @dblclick="startEditName">{{ project.name }}</h2>
+          <!-- The same title row as an open chat: close, then the title rail of
+               the workspace's projects (swipe or arrow keys to move along it,
+               pull the title down to go back Home, double-click to rename), or
+               the plain title when there is nothing to move to. -->
+          <ItemTitleRow :rail="titleRailOn && !editingName" close-label="Close project" @close="$emit('close')">
+            <input
+              v-if="editingName"
+              class="title-input"
+              v-model="nameDraft"
+              aria-label="Project name"
+              @keyup.enter="saveName"
+              @keydown.escape.stop.prevent="cancelEditName"
+              @blur="saveName"
+              autofocus
+            />
+            <!-- Keyed by project and by a refused switch, so a slide still
+                 pending from the last project, or one the user cancelled, never
+                 leaves the strip resting on a neighbour. -->
+            <TitleRail
+              v-else-if="titleRailOn"
+              :key="`${project.project_id}:${railRemount}`"
+              ref="titleRailRef"
+              :items="titleRail.items.value"
+              :current-id="project.project_id"
+              group-label="Projects in this workspace"
+              :busy="titleRail.switching.value"
+              @select="onRailSelect"
+              @rename="startEditName"
+              @lean="railLean = $event"
+              @pull="emit('pull', $event)"
+              @pull-end="(dy: number, v: number) => emit('pull-end', dy, v)"
+            />
+            <!-- The project name is the title. Its workspace is named once, in
+                 the sidebar's workspace scope, so it is not repeated here. -->
+            <h2 v-else class="pane-title project-title" @dblclick="startEditName">{{ project.name }}<template v-if="inCodeMode(project.repo)"><CodeMark :repo="project.repo" class="project-title-code" /><span class="sr-only">, {{ projectCodeTitle(project.repo) }}</span></template></h2>
+          </ItemTitleRow>
         </div>
       </template>
       <template #actions>
-        <button type="button" class="btn-small project-new-chat" aria-haspopup="dialog" @click="newChat">New chat</button>
+        <!-- On a phone the header is one row like a chat's: New chat and
+             Complete fold into the ⋯ menu (headerFold.css), which every
+             project then has. -->
+        <button type="button" class="btn-small project-new-chat fold-wide" aria-haspopup="dialog" @click="newChat">New chat</button>
         <button
-          v-if="project.vault_folder && !project.is_auto"
-          class="btn-small"
+          v-if="canComplete"
+          class="btn-small fold-wide"
           @click="doComplete"
         >Complete</button>
         <div
-          v-if="!project.is_auto"
           ref="projectActionsEl"
           class="project-actions"
+          :class="{ 'fold-phone': project.is_auto }"
         >
           <button
             ref="projectActionsTrigger"
@@ -50,14 +77,25 @@
             aria-label="Project actions"
             @keydown="onProjectActionsKeydown"
           >
-            <button type="button" role="menuitem" class="danger" @click="doDelete">Delete project</button>
+            <button type="button" role="menuitem" class="fold-phone" aria-haspopup="dialog" @click="closeProjectActions(false); newChat()">New chat</button>
+            <button v-if="canComplete" type="button" role="menuitem" class="fold-phone" @click="closeProjectActions(false); doComplete()">Complete</button>
+            <button v-if="!project.is_auto" type="button" role="menuitem" class="danger" @click="doDelete">Delete project</button>
           </div>
         </div>
       </template>
     </PaneHeader>
 
-    <div class="page-grid project-grid">
-      <div class="page-main">
+    <!-- Keyed by project: a step from the rail mounts the page fresh, so its
+         arrival animation plays on every step, even two the same way. -->
+    <div
+      :key="project.project_id"
+      class="page-grid project-grid"
+      data-rail-lean
+      :class="railMotionClass(railLean, railArrival)"
+      :style="railLeanStyle(railLean)"
+      @animationend="onArrivalEnd"
+    >
+      <div class="page-main" data-rail-column>
         <section class="project-section project-context" aria-labelledby="project-context-title">
           <div class="section-head">
             <h3 id="project-context-title">Context</h3>
@@ -99,6 +137,9 @@
             Sent with every message in this project.
             <template v-if="project.vault_doc_path">
               Saved to <button type="button" class="link-btn" @click="openContextDoc">{{ project.vault_doc_path }}</button>
+            </template>
+            <template v-else-if="project.vault_folder_only">
+              Folder linked; add a note there to create a canonical project document.
             </template>
           </p>
         </section>
@@ -194,97 +235,6 @@
           <p v-else class="empty-row">No active chats in this project. <button type="button" class="link-btn" @click="newChat">Start one</button></p>
         </section>
 
-        <section
-          v-if="showFilesSection"
-          class="project-section project-files"
-          :class="{ 'drag-over': dragOver }"
-          aria-labelledby="project-files-title"
-          @dragover.prevent="onDragOver"
-          @dragleave="onDragLeave"
-          @drop.prevent="onDrop"
-        >
-          <div class="section-head">
-            <h3 id="project-files-title">Files<span v-if="files.length" class="section-count">{{ files.length }}</span></h3>
-            <div class="section-actions">
-              <span v-if="filesLoading" class="status">Loading…</span>
-              <span v-else-if="uploading" class="status">Uploading…</span>
-              <button type="button" class="text-action" @click="triggerUpload" :disabled="uploading">Upload</button>
-              <input
-                ref="uploadInput"
-                type="file"
-                multiple
-                class="hidden-input"
-                @change="onFilePicked"
-              />
-            </div>
-          </div>
-
-          <div v-if="filesError" class="upload-errors">
-            <div class="upload-error">{{ filesError }}</div>
-          </div>
-
-          <div v-if="uploadErrors.length" class="upload-errors">
-            <div v-for="(err, i) in uploadErrors" :key="i" class="upload-error">
-              {{ err.filename }}: {{ err.error }}
-            </div>
-            <button class="btn-tiny" @click="uploadErrors = []">Dismiss</button>
-          </div>
-
-          <p v-if="!files.length && !filesLoading && !filesError" class="empty-row">
-            No files yet. Drop one here or use Upload.
-          </p>
-
-          <div v-if="markdownFiles.length" class="file-group">
-            <div class="file-group-label">Markdown</div>
-            <button
-              v-for="f in markdownFiles"
-              type="button"
-              :key="f.path"
-              class="file-row"
-              @click="openFile(f)"
-            >
-              <AppIcon class="file-icon" name="doc" :size="18" />
-              <span class="file-name">{{ f.path }}</span>
-              <span class="file-meta">{{ formatSize(f.size) }} · {{ formatFileTime(f.mtime) }}</span>
-            </button>
-          </div>
-
-          <div v-if="imageFiles.length" class="file-group">
-            <div class="file-group-label">Images</div>
-            <button
-              v-for="f in imageFiles"
-              type="button"
-              :key="f.path"
-              class="file-row"
-              @click="openFile(f)"
-            >
-              <img
-                class="file-thumb"
-                :src="`/api/workspace-image?path=${encodeURIComponent(f.vault_path)}`"
-                :alt="f.path"
-                loading="lazy"
-              />
-              <span class="file-name">{{ f.path }}</span>
-              <span class="file-meta">{{ formatSize(f.size) }} · {{ formatFileTime(f.mtime) }}</span>
-            </button>
-          </div>
-
-          <div v-if="otherFiles.length" class="file-group">
-            <div class="file-group-label">Other</div>
-            <button
-              v-for="f in otherFiles"
-              type="button"
-              :key="f.path"
-              class="file-row"
-              @click="openFile(f)"
-            >
-              <AppIcon class="file-icon" name="file" :size="18" />
-              <span class="file-name">{{ f.path }}</span>
-              <span class="file-meta">{{ formatSize(f.size) }} · {{ formatFileTime(f.mtime) }}</span>
-            </button>
-          </div>
-        </section>
-
         <section class="project-section project-automations" aria-labelledby="project-automations-title">
           <div class="section-head">
             <div>
@@ -315,7 +265,22 @@
               <button type="button" class="btn-small" @click="loadAutomations">Retry</button>
             </div>
           </div>
-          <SkeletonLoader v-else-if="schedulesState === 'loading'" label="Loading automations" :count="2" />
+          <SkeletonLoader v-else-if="schedulesState === 'loading'" label="Loading automations" variant="custom">
+            <div class="automation-list" data-sk-automation-list>
+              <div
+                v-for="n in 2"
+                :key="n"
+                class="automation-row automation-row--skeleton"
+                data-sk-automation-row
+              >
+                <span class="automation-row-main">
+                  <span class="automation-title"><span class="sk-line" style="width: 46%"></span></span>
+                  <span class="automation-row-meta"><span class="sk-line sk-line--sub" style="width: 58%"></span></span>
+                </span>
+                <span class="automation-next"><span class="sk-line sk-line--sub" style="width: 64px"></span></span>
+              </div>
+            </div>
+          </SkeletonLoader>
           <p v-else-if="schedulesState === 'error'" class="empty-row" role="alert">
             Could not load automations.
             <button type="button" class="btn-small" @click="loadAutomations">Retry</button>
@@ -335,7 +300,14 @@
             >{{ archiveOpen ? 'Hide archived chats' : 'Show archived chats' }}</button>
           </div>
           <div v-if="archiveOpen" :id="`${uid}-archives`" :aria-busy="archiveLoading">
-            <SkeletonLoader v-if="archiveLoading" label="Loading archived chats" :count="3" />
+            <SkeletonLoader v-if="archiveLoading" label="Loading archived chats" variant="custom">
+              <div class="chat-list" data-sk-archive-list>
+                <div v-for="n in 3" :key="n" class="chat-row archived" data-sk-archive-row>
+                  <span class="chat-row-main"><span class="sk-line" style="width: 44%"></span></span>
+                  <span class="chat-row-time"><span class="sk-line sk-line--sub" style="width: 62px"></span></span>
+                </div>
+              </div>
+            </SkeletonLoader>
             <p v-else-if="archiveError" class="empty-row" role="alert">
               {{ archiveError }}
               <button type="button" class="btn-small" @click="loadArchives">Retry</button>
@@ -385,6 +357,16 @@
           <p v-if="project.vault_doc_path" class="rail-note">
             Project doc <button type="button" class="link-btn" @click="openContextDoc">{{ project.vault_doc_path }}</button>
           </p>
+          <p v-else-if="project.vault_folder_only" class="rail-note">
+            Folder linked; no project note has been found yet.
+          </p>
+          <!-- The project's files live in the folder browser, opened at this
+               project's folder, rather than in a list on this page. -->
+          <button v-if="project.vault_folder" type="button" class="btn-small rail-browse" @click="browseProjectFolder">
+            <AppIcon name="folder" :size="16" />
+            Browse files
+          </button>
+          <p v-if="browseError" class="rail-note rail-browse-error" role="alert">{{ browseError }}</p>
         </section>
       </aside>
     </div>
@@ -438,7 +420,7 @@
 <script setup lang="ts">
 import SkeletonLoader from './SkeletonLoader.vue'
 import { ref, computed, watch, onBeforeUnmount, onMounted, nextTick, useId } from 'vue'
-import { useRouter } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter, type RouteLocationNormalized } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
 import { useTaskStore } from '../stores/tasks'
 import { useFileViewerStore } from '../stores/fileViewer'
@@ -449,25 +431,29 @@ import { api } from '../lib/api'
 import { useModalFocus } from '../composables/useModalFocus'
 import { formatRelative } from '../lib/relativeTime'
 import { chatActivityTimestamp } from '../lib/homeLanes'
+import { runningShellsLabel } from '../lib/runningShellsLabel'
 import { colorForWorkspace } from '../lib/workspaceColors'
 import PaneHeader from './PaneHeader.vue'
+import TitleRail from './TitleRail.vue'
+import ItemTitleRow from './ItemTitleRow.vue'
+import { railLeanStyle, railMotionClass } from '../lib/titleRail'
+import { takeProjectRailArrival, useProjectRail } from '../composables/useProjectRail'
 import BrowserTerminalButton from './BrowserTerminalButton.vue'
 import RepoPickerDialog from './RepoPickerDialog.vue'
-import { branchLabel, findRepoInstructions } from '../lib/repo'
+import { branchLabel, findRepoInstructions, inCodeMode, projectCodeTitle } from '../lib/repo'
+import CodeMark from './CodeMark.vue'
 import ChatSignals from './ChatSignals.vue'
 import AppIcon from './AppIcon.vue'
 import type { ChatInfo, ChatArchivePage, Schedule } from '../lib/types'
 
-interface ProjectFile {
-  path: string
-  vault_path: string
-  kind: 'markdown' | 'image' | 'text' | 'binary'
-  size: number
-  mtime: string
-}
-
 const props = defineProps<{ projectId: string }>()
-const emit = defineEmits<{ close: [], 'open-sidebar': [] }>()
+const emit = defineEmits<{
+  close: []
+  'open-sidebar': []
+  // A downward drag on the title rail, and its release: ChatLayout's pull-to-close.
+  pull: [dy: number]
+  'pull-end': [dy: number, velocity: number]
+}>()
 
 const store = useProjectStore()
 const taskStore = useTaskStore()
@@ -548,7 +534,10 @@ function chatActivity(chat: ChatInfo): string {
 function chatStatusPhrase(chat: ChatInfo): string {
   if (store.chatNeedsInput(chat.chat_id)) return 'waiting for you'
   if (store.chatIsWorking(chat.chat_id)) return 'agent is working'
+  // After unread, as on Home: a fresh reply files a chat under Unread there too.
   if (store.chatUnread(chat.chat_id) > 0) return 'new reply'
+  const shells = store.chatRunningShells(chat.chat_id)
+  if (shells > 0) return runningShellsLabel(shells)
   return 'no new activity'
 }
 
@@ -580,7 +569,7 @@ function scheduleFrequencyLabel(schedule: Schedule): string {
 
 // Past timestamps go through the shared helper — this file already had a
 // private formatRelative removed once for forking the dialect (DESIGN_SYSTEM
-// §6), and the same options as formatFileTime keep the two readings identical.
+// §6).
 // formatRelative is past-only (it clamps negative elapsed time to zero), so a
 // future next_run would read as "just now" and gets an absolute date instead.
 function automationTimestamp(iso: string | null | undefined): string {
@@ -652,6 +641,80 @@ watch(() => allChats.value.filter(chat => chat.archived).map(chat => chat.chat_i
 })
 onBeforeUnmount(() => { archiveRequest++ })
 
+const canComplete = computed(() => !!project.value?.vault_folder && !project.value?.is_auto)
+
+// ── Title rail ─────────────────────────────────────────────────────────
+// The workspace's projects in the sidebar's order. The view stays mounted
+// across projects, so an arrival from the rail is read on each change of
+// project rather than at setup.
+const titleRail = useProjectRail(() => props.projectId)
+const titleRailOn = computed(() => titleRail.items.value.length > 1)
+const titleRailRef = ref<InstanceType<typeof TitleRail> | null>(null)
+const railLean = ref(0)
+const railArrival = ref<-1 | 1 | 0>(0)
+// Bumped when a switch is refused, so the rail remounts centred on this project.
+const railRemount = ref(0)
+// Only the page's own arrival ends it, not an animation bubbling up from inside it.
+function onArrivalEnd(e: AnimationEvent): void {
+  if (e.target === e.currentTarget) railArrival.value = 0
+}
+watch(() => props.projectId, () => {
+  railLean.value = 0
+  railArrival.value = takeProjectRailArrival()
+})
+
+/** An edit that moving to another project would throw away. */
+function holdsDraft(): boolean {
+  const nameDirty = editingName.value && !!project.value && nameDraft.value.trim() !== project.value.name
+  return nameDirty || (editingContext.value && contextDirty.value)
+}
+
+/**
+ * Every way off this project goes through the router: the rail (swipe, keys,
+ * chord), pull to close, ×, Escape, a sidebar row, Back. One guard asks before
+ * any of them drops an unsaved name or context, and a refusal keeps the
+ * project, its draft and its address.
+ */
+async function confirmLeave(to: RouteLocationNormalized): Promise<boolean> {
+  if (to.params.projectId === props.projectId || !holdsDraft()) return true
+  const leave = await askConfirm('Discard your unsaved changes to this project?', {
+    title: 'Unsaved changes',
+    confirmLabel: 'Discard changes',
+    destructive: true,
+  })
+  if (!leave) {
+    railLean.value = 0
+    railRemount.value++
+    return false
+  }
+  editingName.value = false
+  editingContext.value = false
+  return true
+}
+onBeforeRouteLeave(to => confirmLeave(to))
+onBeforeRouteUpdate(to => confirmLeave(to))
+
+// A swipe or a click on a neighbour: the route guard asks about a draft, and a
+// refused or failed switch remounts the rail centred on this project.
+async function onRailSelect(id: string): Promise<void> {
+  await titleRail.select(id).catch(() => {
+    railLean.value = 0
+    railRemount.value++
+  })
+}
+
+// Previous / next project (the previous / next chat chord): the rail slides the
+// neighbour in before switching, like a swipe. Never over a draft: the chord
+// does nothing while the name or the context is being edited.
+function selectAdjacent(direction: -1 | 1): boolean {
+  if (!titleRailOn.value || editingName.value || editingContext.value) return false
+  // A sheet or menu of this page is open: its action belongs to this project.
+  if (actionsOpen.value || closureOpen.value || repoPickerOpen.value) return false
+  return titleRailRef.value ? titleRailRef.value.slide(direction) : titleRail.step(direction)
+}
+
+defineExpose({ selectAdjacent })
+
 // ── Name edit ──────────────────────────────────────────────────────────
 const editingName = ref(false)
 const nameDraft = ref('')
@@ -659,6 +722,10 @@ function startEditName() {
   if (!project.value) return
   nameDraft.value = project.value.name
   editingName.value = true
+}
+function cancelEditName() {
+  if (project.value) nameDraft.value = project.value.name
+  editingName.value = false
 }
 async function saveName() {
   if (!project.value) return
@@ -682,19 +749,24 @@ function closeProjectActions(restoreFocus = false) {
   if (restoreFocus) void nextTick(() => projectActionsTrigger.value?.focus())
 }
 
+/** The menu's items as drawn: the phone-only ones (fold-phone) are in the DOM
+ *  at every width, but hidden on a wider pane, and focus must skip them. */
+function menuItems(): HTMLButtonElement[] {
+  return Array.from(projectActionsMenu.value?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])
+    .filter(item => getComputedStyle(item).display !== 'none')
+}
+
 function toggleProjectActions() {
   if (actionsOpen.value) {
     closeProjectActions(true)
     return
   }
   actionsOpen.value = true
-  void nextTick(() => {
-    projectActionsMenu.value?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus()
-  })
+  void nextTick(() => { menuItems()[0]?.focus() })
 }
 
 function onProjectActionsKeydown(event: KeyboardEvent) {
-  const items = Array.from(projectActionsMenu.value?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])
+  const items = menuItems()
   if (!items.length) return
   const current = items.indexOf(document.activeElement as HTMLButtonElement)
   if (event.key === 'Escape') {
@@ -787,6 +859,9 @@ const showRepoSection = computed(() => Boolean(project.value && (!project.value.
 watch(() => props.projectId, () => {
   repoPickerOpen.value = false
   repoError.value = ''
+  // A completion sheet belongs to the project it was opened on.
+  closureOpen.value = false
+  closureProjectId.value = ''
 })
 
 function openRepoPicker() {
@@ -847,6 +922,8 @@ function openArchive(chat: { archive_path?: string }) {
 }
 
 const closureOpen = ref(false)
+/** The project the open completion sheet is about, fixed when it opened. */
+const closureProjectId = ref('')
 const closureEl = ref<HTMLElement | null>(null)
 const closureNoteField = ref<HTMLTextAreaElement | null>(null)
 const closureOutcome = ref<'completed' | 'stopped'>('completed')
@@ -872,9 +949,12 @@ async function doComplete() {
   closureNote.value = ''
   closureError.value = ''
   openTaskCount.value = null
-  closureOpen.value = true
   const workspace = project.value.workspace
   const projectId = project.value.project_id
+  // The view stays mounted across projects (the rail, Back), so the sheet
+  // completes the project it was opened on, never whichever is showing now.
+  closureProjectId.value = projectId
+  closureOpen.value = true
   try {
     const data = await api.get<{ tasks?: Array<{ id?: string; project_id?: string; status?: string }> }>(
       `/api/tasks?workspace=${encodeURIComponent(workspace)}`,
@@ -889,14 +969,15 @@ async function doComplete() {
 }
 
 async function submitClosure() {
-  if (!project.value || closureBusy.value) return
+  const projectId = closureProjectId.value
+  if (!projectId || closureBusy.value) return
   // The note is optional in the field itself: a blank (or whitespace-only)
   // note closes the project without a note, like the task board's completion sheet.
   const note = closureNote.value.trim()
   closureBusy.value = true
   closureError.value = ''
   try {
-    await store.completeProject(project.value.project_id, {
+    await store.completeProject(projectId, {
       outcome: closureOutcome.value,
       note,
     })
@@ -946,54 +1027,12 @@ function formatDate(iso: string): string {
 
 // ── Files ──────────────────────────────────────────────────────────────
 const fileViewer = useFileViewerStore()
-const files = ref<ProjectFile[]>([])
-const filesLoading = ref(false)
-const uploading = ref(false)
-const uploadErrors = ref<{ filename: string; error: string }[]>([])
-const uploadInput = ref<HTMLInputElement | null>(null)
-const dragOver = ref(false)
+const browseError = ref('')
 
-// Folder-backed projects only. Single-file personal projects (the file
-// itself acts as the readme) and manual projects without a vault entry both
-// return an empty list from the API; we hide the section in those cases to
-// avoid a permanent "No files yet" with no way to add any.
-const showFilesSection = computed(() => Boolean(project.value?.vault_folder))
-
-const markdownFiles = computed(() => files.value.filter(f => f.kind === 'markdown'))
-const imageFiles = computed(() => files.value.filter(f => f.kind === 'image'))
-const otherFiles = computed(() =>
-  files.value.filter(f => f.kind !== 'markdown' && f.kind !== 'image')
-)
-
-// Surface the load status so a 404/500 (e.g. server hasn't been redeployed
-// after a backend change) shows in the UI instead of silently looking like
-// "no files". Empty list with no error == genuinely empty folder.
-const filesError = ref('')
-
-async function loadFiles(): Promise<void> {
-  if (!project.value || !project.value.vault_folder) {
-    files.value = []
-    filesError.value = ''
-    return
-  }
-  filesLoading.value = true
-  filesError.value = ''
-  try {
-    const resp = await fetch(`/api/projects/${project.value.project_id}/files`, {
-      credentials: 'same-origin',
-    })
-    if (resp.ok) {
-      files.value = await resp.json()
-    } else {
-      files.value = []
-      filesError.value = `Couldn't load files (HTTP ${resp.status}). Try redeploying the server.`
-    }
-  } catch (e) {
-    files.value = []
-    filesError.value = e instanceof Error ? e.message : String(e)
-  } finally {
-    filesLoading.value = false
-  }
+/** Rail › Browse files: the folder browser at this project's own folder. */
+async function browseProjectFolder(): Promise<void> {
+  if (!project.value) return
+  browseError.value = await fileViewer.openProjectFolder(project.value.project_id)
 }
 
 function openContextDoc(): void {
@@ -1001,96 +1040,10 @@ function openContextDoc(): void {
   if (path) fileViewer.open(path)
 }
 
-function openFile(f: ProjectFile): void {
-  const isDoc = f.kind === 'markdown' || f.kind === 'text' || /\.(pdf|pptx)$/i.test(f.vault_path)
-  if (f.kind === 'image') {
-    fileViewer.openImage(f.vault_path)
-  } else if (isDoc) {
-    fileViewer.open(f.vault_path)
-  } else {
-    // Binary: hand off to the workspace-binary endpoint. PDFs render
-    // inline in a new tab; everything else downloads with the original
-    // filename via Content-Disposition.
-    const url = `/api/workspace-binary?path=${encodeURIComponent(f.vault_path)}`
-    window.open(url, '_blank')
-  }
-}
-
-function triggerUpload(): void {
-  uploadInput.value?.click()
-}
-
-async function onFilePicked(e: Event): Promise<void> {
-  const input = e.target as HTMLInputElement
-  if (!input.files || !input.files.length) return
-  await uploadFiles(Array.from(input.files))
-  input.value = '' // reset so picking the same file again still fires change
-}
-
-async function uploadFiles(picked: File[]): Promise<void> {
-  if (!project.value || !picked.length) return
-  uploading.value = true
-  const form = new FormData()
-  picked.forEach((f, i) => form.append(`file${i}`, f, f.name))
-  try {
-    const resp = await fetch(`/api/projects/${project.value.project_id}/files`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      body: form,
-    })
-    if (!resp.ok) {
-      uploadErrors.value = [
-        ...uploadErrors.value,
-        { filename: '(upload)', error: `HTTP ${resp.status}` },
-      ]
-    } else {
-      const body = await resp.json()
-      if (body.errors?.length) {
-        uploadErrors.value = [...uploadErrors.value, ...body.errors]
-      }
-    }
-  } catch (e) {
-    uploadErrors.value = [
-      ...uploadErrors.value,
-      { filename: '(upload)', error: e instanceof Error ? e.message : String(e) },
-    ]
-  } finally {
-    uploading.value = false
-    await loadFiles()
-  }
-}
-
-function onDragOver(): void {
-  dragOver.value = true
-}
-
-function onDragLeave(): void {
-  dragOver.value = false
-}
-
-async function onDrop(e: DragEvent): Promise<void> {
-  dragOver.value = false
-  const dt = e.dataTransfer
-  if (!dt || !dt.files || !dt.files.length) return
-  await uploadFiles(Array.from(dt.files))
-}
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
-}
-
-// File mtimes read as prose and want an exact date once they are old enough,
-// so they pass suffix + absoluteAfterDays to the shared helper. There is
-// deliberately only one relative-time implementation in the app.
-function formatFileTime(iso: string): string {
-  return formatRelative(iso, { suffix: true, absoluteAfterDays: 7 })
-}
-
 async function reloadAll() {
   archivedPage.value = 0
-  await Promise.all([loadFiles(), loadAutomations()])
+  browseError.value = ''
+  await loadAutomations()
 }
 onMounted(() => {
   document.addEventListener('click', closeProjectActionsOnOutside)
@@ -1102,11 +1055,14 @@ onBeforeUnmount(() => {
 // Re-fetch when the user navigates between projects without unmounting
 // the component (Vue keeps it alive across :projectId changes), and when the
 // project itself arrives after mount: a deep link renders before the project
-// list has loaded, so the first load saw no vault folder and showed no files.
+// list has loaded.
 watch(() => [props.projectId, project.value?.vault_folder], async () => {
   await reloadAll()
 })
 </script>
+
+<style scoped src="./railMotion.css"></style>
+<style scoped src="./headerFold.css"></style>
 
 <style scoped>
 .project-view {
@@ -1172,7 +1128,7 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 }
 .closure-error {
   margin: 0;
-  color: var(--error);
+  color: var(--error-text);
   font-size: var(--text-sm);
 }
 
@@ -1181,44 +1137,18 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
   padding-bottom: var(--space-6);
 }
 
-.header-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  text-align: left;
-}
+/* The title row is ItemTitleRow (close, then the rail or the title); the left
+   cell only gives it the header's room. */
+.header-left { display: flex; align-items: center; min-width: 0; flex: 1; text-align: left; }
 
-.desktop-only { display: inline-flex; }
-@media (max-width: 768px) { .desktop-only { display: none; } }
-
-.close-btn {
-  background: none;
-  border: none;
-  color: var(--fg2);
-  cursor: pointer;
-  font-size: 20px;
-  line-height: 1;
-  font-family: var(--font);
-  min-width: 30px;
-  min-height: 30px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.close-btn:hover { color: var(--fg); }
-
+/* The plain title is the shared .pane-title, as on a chat or an automation. */
 .project-title {
-  min-width: 0;
   margin: 0;
-  overflow: hidden;
-  color: var(--fg);
-  font-size: var(--text-lg);
-  font-weight: 650;
-  letter-spacing: -0.01em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   cursor: text;
+}
+.project-title-code {
+  margin-left: 6px;
+  vertical-align: middle;
 }
 
 .title-input {
@@ -1272,7 +1202,7 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 }
 
 .project-actions-menu .danger {
-  color: var(--error);
+  color: var(--error-text);
 }
 
 /* Sections, not cards: a 16px heading with its one action on the right, then
@@ -1366,7 +1296,7 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 
 .status { font-size: var(--text-xs); color: var(--fg2); }
 .status.saved { color: var(--success); }
-.status.error { color: var(--error); }
+.status.error { color: var(--error-text); }
 
 .context-display {
   margin: 0;
@@ -1410,7 +1340,7 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 .repo-dirty-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warning); }
 .repo-clean { color: var(--fg3); }
 .repo-missing { margin: var(--space-1) 0 0; color: var(--warning); font-size: var(--text-sm); }
-.repo-error { margin: var(--space-2) 0 0; color: var(--error); font-size: var(--text-sm); }
+.repo-error { margin: var(--space-2) 0 0; color: var(--error-text); font-size: var(--text-sm); }
 
 .chat-list,
 .automation-list {
@@ -1618,113 +1548,6 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
   color: var(--fg2);
 }
 
-/* Files section ------------------------------------------------------- */
-.project-files {
-  border-radius: var(--radius-sm);
-  transition: background 120ms var(--ease), box-shadow 120ms var(--ease);
-}
-
-.project-files.drag-over {
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
-}
-
-.hidden-input {
-  display: none;
-}
-
-.btn-tiny {
-  background: transparent;
-  border: 1px solid var(--border);
-  color: var(--fg2);
-  border-radius: var(--radius-sm);
-  padding: 2px 8px;
-  font-size: var(--text-xs);
-  cursor: pointer;
-  font-family: var(--font);
-  align-self: flex-start;
-}
-.btn-tiny:hover { color: var(--fg); border-color: var(--fg2); background: var(--bg3); }
-
-.upload-errors {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: var(--space-2);
-  background: color-mix(in srgb, var(--error) 8%, transparent);
-  border: 1px solid var(--error);
-  border-radius: var(--radius-sm);
-  padding: 8px 10px;
-}
-.upload-error {
-  font-size: var(--text-sm);
-  color: var(--error);
-}
-
-.file-group {
-  display: flex;
-  flex-direction: column;
-  margin-top: var(--space-2);
-}
-
-.file-group-label {
-  padding: 6px 2px 4px;
-  border-bottom: 1px solid var(--border);
-  color: var(--fg3);
-  font-size: var(--text-xs);
-}
-
-.file-row {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  min-height: var(--touch);
-  gap: 10px;
-  padding: 6px 2px;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  background: transparent;
-  color: var(--fg);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  min-width: 0;
-}
-.file-row:hover .file-name { color: var(--accent); }
-
-.file-icon {
-  width: 24px;
-  text-align: center;
-  flex-shrink: 0;
-  color: var(--fg2);
-}
-
-.file-thumb {
-  width: 32px;
-  height: 32px;
-  object-fit: cover;
-  border-radius: var(--radius-xs);
-  background: var(--bg3);
-  flex-shrink: 0;
-}
-
-.file-name {
-  flex: 1;
-  font-size: var(--text-base);
-  color: var(--fg);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-}
-
-.file-meta {
-  font-size: var(--text-xs);
-  color: var(--fg3);
-  flex-shrink: 0;
-  font-variant-numeric: tabular-nums;
-}
-
 /* Rail ----------------------------------------------------------------- */
 .project-rail .rail-title {
   margin-top: 0;
@@ -1741,6 +1564,18 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
   font-size: var(--text-sm);
 }
 
+.rail-browse {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: var(--space-2);
+  min-height: var(--touch);
+}
+
+.rail-browse-error {
+  color: var(--error-text);
+}
+
 .project-rail .link-btn {
   overflow-wrap: anywhere;
   text-align: left;
@@ -1752,13 +1587,11 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 }
 
 @media (max-width: 768px) {
-  .file-meta { display: none; }
   .automation-row { flex-wrap: wrap; row-gap: 2px; }
   .automation-next { width: 100%; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .chat-name,
-  .project-files { transition: none; }
+  .chat-name { transition: none; }
 }
 </style>

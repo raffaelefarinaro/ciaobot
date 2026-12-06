@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { enablePush, isPushEnabled, pushSupported } from '../lib/push'
-import { installInstructions, isAndroid, isIos, isIpadDesktopMode, isStandalone, SETUP_CARD_DISMISSED_KEY } from '../lib/pwaPlatform'
+import { isAndroid, isDesktopClient, isIos, isIosClient, isIpadDesktopMode, isStandalone, SETUP_CARD_DISMISSED_KEY } from '../lib/pwaPlatform'
 import { canPromptInstall, installed, installedAppProbed, installedOnDevice, promptInstall } from '../lib/installPrompt'
+import { IOS_APP_STORE_URL, MAC_DOWNLOAD_URL, nativeAppForDevice } from '../lib/nativeApps'
 import { isLoopbackPage } from '../lib/loopback'
 import { errorMessage } from '../lib/errorMessage'
 import HomeNoticeWindow from './HomeNoticeWindow.vue'
@@ -41,19 +42,24 @@ const touched = ref(false)
  *  exist, because `pushOn` could never become true there. */
 const probed = ref(false)
 
+/** An iPhone, an iPad or a Mac is pointed at its native app instead of the
+ *  web app's install prompt (lib/nativeApps.ts). */
+const nativeApp = nativeAppForDevice()
 const installDone = computed(() => standalone.value || installed.value || installedOnDevice.value)
 /** Installed, but this is still a browser tab: say where the app is instead. */
 const installedHint = computed(() => standalone.value || installed.value
   ? 'Installed'
   : 'Installed on this device. Open it from its icon instead of this tab.')
-const needsInstallFirst = computed(() => isIos() && !standalone.value)
+/** iPhone and iPad notify from the iPhone app, which this card points to, so
+ *  a Safari tab there has no notification step of its own. */
+const pushStepShown = computed(() => pushAvailable.value && !(nativeApp === 'ios' && !standalone.value))
 /** Phone setup is something you do *from* the computer running Ciaobot: a
  *  phone or a remote browser is already the other device. Informational, so
  *  it never counts toward `complete`. */
 const showPhoneStep = isLoopbackPage() && !isIos() && !isAndroid() && !isIpadDesktopMode()
 
 /** Both real steps are finished (or cannot be finished here). */
-const complete = computed(() => installDone.value && (pushOn.value || !pushAvailable.value || denied.value))
+const complete = computed(() => installDone.value && (pushOn.value || !pushStepShown.value || denied.value))
 /** The card lingers a moment after the user completes it so the confirmation
  *  is readable, then goes away by itself. */
 const finished = ref(false)
@@ -63,7 +69,11 @@ watch(() => touched.value && complete.value, done => {
 })
 onBeforeUnmount(() => clearTimeout(finishTimer))
 
+const desktop = isDesktopClient() || isIosClient()
 const visible = computed(() => {
+  // Ciaobot for Mac and the iOS app are installed apps that notify natively;
+  // phone setup lives in Settings.
+  if (desktop) return false
   if (dismissed.value || finished.value) return false
   // Neither install prompts nor push subscriptions exist without a secure
   // origin, so the steps would be instructions for something impossible.
@@ -133,11 +143,24 @@ function hide() {
   <section v-if="visible && !noticeWindows.isClosed(SETUP_NOTICE_KEY)" class="home-setup" aria-label="Set up this device">
     <HomeNoticeWindow title="Set up this device" :notice-key="SETUP_NOTICE_KEY" close-label="Dismiss setup reminder on this device" @close="hide">
     <ol class="home-setup-steps">
-      <li class="home-setup-step" :data-done="installDone">
+      <li v-if="nativeApp && !installDone" class="home-setup-step">
+        <div class="home-setup-text">
+          <span class="home-setup-label">{{ nativeApp === 'ios' ? 'Get the iPhone app' : 'Get Ciaobot for Mac' }}</span>
+          <span class="hint">{{ nativeApp === 'ios' ? 'Notifications, widgets and sharing from any app.' : 'Runs the engine for you, lives in the menu bar and sends native notifications.' }}</span>
+        </div>
+        <a
+          class="btn-small btn-primary home-setup-action"
+          :href="nativeApp === 'ios' ? IOS_APP_STORE_URL : MAC_DOWNLOAD_URL"
+          target="_blank"
+          rel="noopener noreferrer"
+          @click="touched = true"
+        >{{ nativeApp === 'ios' ? 'App Store' : 'Download' }}</a>
+      </li>
+      <li v-else class="home-setup-step" :data-done="installDone">
         <div class="home-setup-text">
           <span class="home-setup-label">Install the app</span>
           <span v-if="installDone" class="hint">{{ installedHint }}</span>
-          <span v-else-if="!canPromptInstall" class="hint">{{ installInstructions() }}</span>
+          <span v-else-if="!canPromptInstall" class="hint">Use your browser's Install option in the address bar or menu.</span>
         </div>
         <button
           v-if="!installDone && canPromptInstall"
@@ -154,15 +177,14 @@ function hide() {
           to="/settings#install-app"
         >How to install</RouterLink>
       </li>
-      <li v-if="pushAvailable || needsInstallFirst" class="home-setup-step" :data-done="pushOn">
+      <li v-if="pushStepShown" class="home-setup-step" :data-done="pushOn">
         <div class="home-setup-text">
           <span class="home-setup-label">Turn on notifications</span>
           <span v-if="pushOn" class="hint">On for this device</span>
-          <span v-else-if="needsInstallFirst" class="hint">Install the app first; iPhone and iPad only notify from the Home Screen app.</span>
           <span v-else-if="denied" class="hint">Blocked. Allow notifications for this site in your system settings.</span>
         </div>
         <button
-          v-if="!pushOn && !needsInstallFirst && !denied"
+          v-if="!pushOn && !denied"
           class="btn-small btn-primary"
           type="button"
           :disabled="busy === 'notify'"
@@ -179,9 +201,9 @@ function hide() {
           <ol class="home-setup-substeps hint">
             <li>Install Tailscale on this computer and your phone, signed in to the same account.</li>
             <li>Make Ciaobot reachable from the phone: Settings shows the address and the one command.</li>
-            <li>On the phone, open the address or scan its QR code, sign in with your Ciaobot password, then Add to Home Screen.</li>
+            <li>On an iPhone, scan its QR code with the Ciaobot iPhone app; on another phone, open the address. Sign in with your Ciaobot password.</li>
           </ol>
-          <RouterLink class="btn-small home-setup-action" to="/settings/access#other-devices">Phone setup</RouterLink>
+          <RouterLink class="btn-small home-setup-action" to="/settings/devices#other-devices">Phone setup</RouterLink>
         </details>
       </li>
     </ol>

@@ -10,53 +10,85 @@
     </div>
     <p v-if="shareError" role="alert" class="hint">{{ shareError }}</p>
 
-    <form
+    <SlashCommandPicker
+      v-if="slash.visible.value"
+      class="home-intake-commands"
+      :commands="slash.matches.value"
+      :highlight="slash.highlight.value"
+      @pick="slash.insert($event)"
+      @highlight="slash.highlight.value = $event"
+    />
+
+    <ComposerSurface
+      as="form"
       class="home-intake-form"
-      :class="{ 'home-intake-form--drag': dragOver }"
       aria-label="Start a new chat"
       @submit.prevent="onSubmit"
-      @dragover.prevent="dragOver = true"
-      @dragleave.self="dragOver = false"
+      @dragover.prevent="onDragOver"
+      @dragleave="onDragLeave"
       @drop.prevent="onDrop"
     >
+      <ComposerDropOverlay
+        v-if="dragOver"
+        ref="dropOverlay"
+        :host="composer.dropHost"
+        :hover="hoverZone"
+      />
       <!-- Staged attachments. Nothing is uploaded until the chat exists:
            uploads belong to a chat, so they go out right after it is created
            and ride the first message. -->
-      <ul v-if="staged.length" class="home-intake-attachments" aria-label="Attachments">
-        <li v-for="item in staged" :key="item.id" class="home-intake-attachment">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path v-if="item.image" d="M4 5h16v14H4zM4 15l4-4 4 4 3-3 5 5" />
-            <path v-else d="M6 3h9l3 3v15H6z" />
-          </svg>
-          <span class="home-intake-attachment-name" :title="item.name">{{ item.name }}</span>
-          <button type="button" class="home-intake-attachment-remove" :aria-label="`Remove ${item.name}`" @click="removeStaged(item.id)">×</button>
-        </li>
-      </ul>
+      <ComposerUploadProgress v-if="uploads.length" :uploads="uploads" />
+      <div v-if="staged.length" class="pending-attachments" role="group" aria-label="Attachments">
+        <ComposerImageChip
+          v-for="(item, index) in stagedImages"
+          :key="item.id"
+          class="home-intake-attachment"
+          :source="item.file"
+          :label="`Image ${index + 1}`"
+          :title="item.name"
+          :removing-disabled="starting"
+          @remove="removeStaged(item.id)"
+        />
+        <ComposerAttachmentChip
+          v-for="item in staged.filter(item => !item.image)"
+          :key="item.id"
+          class="home-intake-attachment"
+          :name="item.name"
+          :in-place="item.mode === 'in_place'"
+          :removing-disabled="starting"
+          @remove="removeStaged(item.id)"
+        />
+      </div>
       <label class="sr-only" for="home-intake-prompt">Ask Ciao to do something</label>
       <textarea
         id="home-intake-prompt"
+        ref="promptEl"
         v-model="prompt"
-        rows="3"
+        class="chat-input"
+        rows="1"
         autocomplete="off"
         placeholder="Describe a task or ask a question"
         :disabled="starting"
+        @click="slash.refresh()"
+        @input="slash.refresh()"
         @keydown="onPromptKeydown"
-        @paste="onPaste"
+        @paste="composer.handlePaste"
       ></textarea>
 
-      <div class="home-intake-bottom">
+      <div class="composer-bar" role="group" aria-label="Message composer">
         <button
           type="button"
-          class="home-intake-chip home-intake-project"
+          class="composer-chip home-intake-project"
           :disabled="!hasProjects"
-          :aria-label="`Choose a project for the new chat — default ${defaultProjectLabel}`"
+          :aria-label="`Choose a project for the new chat — default ${defaultProjectLabel}${defaultProjectCode}`"
           aria-haspopup="dialog"
           @click="chooseProject"
         >
           <svg class="home-intake-chip-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M3.5 7.5h6l2-2h9v13h-17z" />
           </svg>
-          <span class="home-intake-chip-label">{{ defaultProjectLabel }}</span>
+          <span class="composer-chip-label">{{ defaultProjectLabel }}</span>
+          <CodeMark :repo="defaultProject?.repo" />
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="m7 9 5 5 5-5" />
           </svg>
@@ -64,18 +96,25 @@
 
         <!-- The model the next chat starts on. Unset means the workspace
              default, which the server resolves; a pick rides the create call. -->
-        <div class="home-intake-model">
+        <div ref="modelRegion" class="composer-model">
           <button
             ref="modelTrigger"
             type="button"
-            class="home-intake-chip home-intake-model-trigger"
+            class="composer-chip home-intake-model-trigger"
+            :class="{ 'composer-chip--named': !!modelView.modelLabel }"
+            :title="modelLabel"
             :aria-label="`Model for the new chat — ${modelLabel}`"
             aria-haspopup="listbox"
-            :aria-expanded="showModelPicker"
+            :aria-expanded="showModelPicker || modelPickerPending"
             @click="toggleModelPicker"
           >
-            <span class="home-intake-model-dot" aria-hidden="true" />
-            <span class="home-intake-chip-label">{{ modelLabel }}</span>
+            <span class="composer-model-dot" aria-hidden="true" />
+            <span v-if="modelView.providerLabel" class="composer-chip-provider">{{ modelView.providerLabel }}</span>
+            <template v-if="modelView.modelLabel">
+              <span class="composer-chip-sep"> · </span>
+              <span class="composer-chip-label">{{ modelView.modelLabel }}</span>
+            </template>
+            <span v-if="!modelView.providerLabel" class="composer-chip-label">Loading model…</span>
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="m7 9 5 5 5-5" />
             </svg>
@@ -83,31 +122,35 @@
           <ModelSelector
             v-if="showModelPicker"
             triggerless
-            :model-value="selectedModel?.model || DEFAULT_KEY"
+            mobile-sheet
+            :model-value="modelView.activeModel"
+            :active-models="modelView.activeModel ? [modelView.activeModel] : []"
             :sections="modelSections"
             placeholder="Model"
-            placement="bottom-start"
-            @select="selectModel"
-            @close="closeModelPicker"
+            placement="top-start"
+            v-on="{ select: modelSelectionHandler(tasks.modelTransition), close: modelCloseHandler(tasks.modelTransition) }"
           />
         </div>
 
-        <input ref="fileInput" type="file" multiple hidden @change="onFileInput" />
-        <button type="button" class="home-intake-icon-btn" title="Attach files" aria-label="Attach files" @click="fileInput?.click()">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 12 5-5a3 3 0 0 1 4 4l-7 7a5 5 0 0 1-7-7l7-7" /></svg>
-        </button>
-        <span class="home-intake-spacer" />
-        <span v-if="prompt.trim()" class="home-intake-kbd" aria-hidden="true"><kbd>{{ sendChord }}</kbd> send</span>
+        <input ref="fileInput" class="composer-attach-input" type="file" multiple hidden @change="composer.handleFileSelect" />
+        <ComposerAttachButton
+          :in-place-available="composer.dropHost === 'native'"
+          :disabled="starting"
+          @copy="fileInput?.click()"
+          @in-place="composer.pickInPlace"
+        />
+        <span class="composer-spacer" aria-hidden="true" />
+        <span v-if="prompt.trim()" class="composer-kbd" aria-hidden="true"><kbd>{{ sendChord }}</kbd> send</span>
         <!-- The accessible name is the title's wording: "Send" with a prompt,
              "New chat" without one (it opens an empty chat in the project the
              chip names). -->
         <button
           type="submit"
-          class="home-intake-new"
+          class="send-btn"
           :disabled="starting || !hasProjects"
-          :aria-label="starting ? 'Opening…' : prompt.trim() ? 'Send' : 'New chat'"
-          :aria-keyshortcuts="prompt.trim() ? sendKeyshortcuts : undefined"
-          :title="prompt.trim() ? `Send (${sendChord})` : 'New chat'"
+          :aria-label="starting ? 'Opening…' : hasDraft ? 'Send' : 'New chat'"
+          :aria-keyshortcuts="hasDraft ? sendKeyshortcuts : undefined"
+          :title="hasDraft ? `Send (${sendChord})` : 'New chat'"
         >
           <span v-if="starting" class="home-intake-spinner" aria-hidden="true" />
           <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -116,32 +159,68 @@
           </svg>
         </button>
       </div>
-    </form>
+    </ComposerSurface>
+    <template v-if="modelRequested">
+      <p v-if="store.workspaceRegistryStatus === 'error'" role="alert">Workspace list unavailable.
+        <button type="button" class="btn-small" aria-label="Retry workspace list for new chat models" @click="store.fetchWorkspaces()">Retry</button>
+      </p>
+      <p v-else-if="!tasks.modelWorkspaceEligible" role="status" aria-label="New chat models" aria-live="polite">New chat models unavailable until this workspace is registered.</p>
+      <p v-else-if="tasks.modelError" role="alert" aria-label="New chat models">New chat models unavailable: {{ tasks.modelError }}
+        <template v-if="tasks.modelStale"> Previously loaded models may be out of date.</template>
+        <button type="button" class="btn-small" aria-label="Retry new chat models" @click="tasks.fetchModels()">Retry</button>
+      </p>
+      <p v-else role="status" aria-label="New chat models" aria-live="polite" :class="{ 'sr-only': !tasks.modelLoading && !tasks.modelEmpty }">{{ tasks.modelLoading ? (tasks.modelStale ? 'Loading new chat models; previous models may be out of date.' : 'Loading new chat models…') : tasks.modelEmpty ? 'No models listed; availability is unknown.' : tasks.models ? 'New chat models loaded. Availability may be incomplete.' : 'New chat models not loaded.' }}</p>
+    </template>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useProjectStore, type NewChatRuntime } from '../stores/projects'
 import { useTaskStore } from '../stores/tasks'
 import { homeNewChatProjectId, openNewChatPicker } from '../lib/newChat'
 import { isApplePlatform } from '../lib/platform'
 import { isMemoryProject } from '../lib/memoryPass'
-import { providerForModelSection, sectionsFromModelsResponse, type ModelSection } from '../lib/modelSections'
-import ModelSelector from './ModelSelector.vue'
-import { importDesktopDrop, uploadChatAttachments } from '../lib/chatAttachments'
+import { inCodeMode, projectCodeTitle } from '../lib/repo'
+import CodeMark from './CodeMark.vue'
+import type { ModelSection } from '../lib/modelSections'
+import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
+import { importDesktopDrop, isImageUpload, sensitiveAttachmentNotice, uploadChatAttachments, type UploadProgressHandler } from '../lib/chatAttachments'
+import { writeChatDraft } from '../lib/chatDrafts'
+import { dragHasFiles, type NativeDropGrant } from '../lib/nativeDrop'
+import { resizeComposerInput, useComposerFileInputs, useComposerUploads } from '../composables/useComposerInputs'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
+import { useSlashCommands } from '../composables/useSlashCommands'
 import { readSharedContent, removeSharedContent, sharedPrompt, type SharedContent } from '../lib/sharedContent'
+import SlashCommandPicker from './SlashCommandPicker.vue'
+import ComposerAttachButton from './ComposerAttachButton.vue'
+import ComposerSurface from './ComposerSurface.vue'
 
-// Sentinel row for "no override": ModelSelector lists models, so the
-// workspace default is offered as its own one-model section.
-const DEFAULT_KEY = '__workspace-default__'
+// Home opens with an empty composer. Fetch the attachment tray and drag UI
+// the first time the user needs them, as chat's lazy panel does.
+const ComposerAttachmentChip = defineAsyncComponent(() => import('./ComposerAttachmentChip.vue'))
+const ModelSelector = defineAsyncComponent(() => import('./ModelSelector.vue'))
+const ComposerDropOverlay = defineAsyncComponent(() => import('./ComposerDropOverlay.vue'))
+const ComposerImageChip = defineAsyncComponent(() => import('./ComposerImageChip.vue'))
+const ComposerUploadProgress = defineAsyncComponent(() => import('./ComposerUploadProgress.vue'))
 
 const store = useProjectStore()
+const composer = useComposerFileInputs({
+  files: stageFiles,
+  native: stageNative,
+  error: store.pushErrorToast,
+  workspace: () => store.activeWorkspace,
+})
+const { dragOver, hoverZone } = composer
+const { uploads, trackUpload } = useComposerUploads()
 const prompt = ref('')
+const promptEl = ref<HTMLTextAreaElement>()
+watch(prompt, () => resizeComposerInput(promptEl.value), { flush: 'post' })
+const slash = useSlashCommands({ draft: prompt, input: promptEl })
 const incoming = ref<SharedContent | null>(null)
 const shareError = ref('')
 const starting = ref(false)
+let mounted = true
 const preferredProjectId = ref('')
 const draftsByWorkspace = new Map<string, string>()
 const hasProjects = computed(() => store.projects.some(
@@ -172,55 +251,126 @@ watch(
 )
 onBeforeUnmount(() => { homeNewChatProjectId.value = '' })
 const defaultProjectLabel = computed(() => defaultProject.value?.name || 'Choose a project')
-
-// The provider the workspace starts new chats on; names the default row.
-const providerLabel = computed(() => {
-  const provider = store.workspaceOptions.find(
-    workspace => workspace.name === store.activeWorkspace,
-  )?.default_provider
-  if (!provider) return ''
-  return store.workspaceProviderOptions.find(option => option.value === provider)?.label || provider
+// The chip's glyph is decorative; the repository joins the accessible name.
+const defaultProjectCode = computed(() => {
+  const repo = defaultProject.value?.repo
+  return inCodeMode(repo) ? `, ${projectCodeTitle(repo)}` : ''
 })
-const defaultModelLabel = computed(() => (providerLabel.value ? `${providerLabel.value} default` : 'Default model'))
+
+// The provider the workspace starts new chats on; empty means no filter.
+const defaultProvider = computed(() => store.workspaceOptions.find(
+  workspace => workspace.name === store.activeWorkspace,
+)?.default_provider || '')
 
 const tasks = useTaskStore()
 const showModelPicker = ref(false)
+const modelPickerPending = ref(false)
+let modelPickerRequest = 0
 const selectedModel = ref<NewChatRuntime | null>(null)
-const modelLabel = computed(() => selectedModel.value?.model || defaultModelLabel.value)
-const modelSections = computed<ModelSection[]>(() => [
-  {
-    key: 'default',
-    label: 'Workspace default',
-    models: [DEFAULT_KEY],
-    modelLabels: { [DEFAULT_KEY]: defaultModelLabel.value },
-  },
-  ...sectionsFromModelsResponse(tasks.models).map(section => (
-    section.key === 'anthropic' ? { ...section, label: 'Claude (Anthropic)' } : section
-  )),
-])
+const activeWorkspaceInfo = computed(() => store.workspaceOptions.find(
+  workspace => workspace.name === store.activeWorkspace,
+))
+// The chip and the list name the model concretely: "Claude Code · Opus 4.5"
+// for the workspace default as for a pick (lib/newChatModel.ts).
+const modelView = computed(() => newChatModelView(tasks.models, activeWorkspaceInfo.value, selectedModel.value, store.workspaceProviderOptions))
+const modelLabel = computed(() => (
+  modelView.value.providerLabel
+    ? [modelView.value.providerLabel, modelView.value.modelLabel].filter(Boolean).join(' · ')
+    : 'Loading model…'
+))
+const modelSections = computed<ModelSection[]>(() => modelView.value.sections)
 
 const modelTrigger = ref<HTMLButtonElement | null>(null)
+const modelRegion = ref<HTMLElement | null>(null)
+const modelRequested = ref(false)
 
 // The triggerless selector does not own the chip, so return focus to it
 // ourselves when the list closes (Escape, outside click, or a pick).
 function closeModelPicker(): void {
+  modelPickerRequest++
+  modelPickerPending.value = false
+  const focused = document.activeElement
+  const restore = !!focused && !!modelRegion.value?.querySelector('.model-selector__popover')?.contains(focused)
   showModelPicker.value = false
-  void nextTick(() => modelTrigger.value?.focus())
+  const transition = tasks.modelTransition
+  void nextTick(() => {
+    if (restore && transition === tasks.modelTransition && modelTrigger.value?.isConnected
+      && (document.activeElement === document.body || document.activeElement === focused)) modelTrigger.value.focus()
+  })
 }
 
 function toggleModelPicker(): void {
-  if (!showModelPicker.value && !tasks.models) void tasks.fetchModels()
-  showModelPicker.value = !showModelPicker.value
+  modelRequested.value = true
+  if (showModelPicker.value || modelPickerPending.value) {
+    closeModelPicker()
+    return
+  }
+  if (!tasks.models && !tasks.modelLoading) void tasks.fetchModels()
+  modelPickerPending.value = true
+  const request = ++modelPickerRequest
+  void import('./ModelSelector.vue').then(() => {
+    if (request !== modelPickerRequest) return
+    modelPickerPending.value = false
+    showModelPicker.value = true
+  }).catch(() => {
+    if (request !== modelPickerRequest) return
+    modelPickerPending.value = false
+    store.pushErrorToast('Could not load the model picker', 'Please try again.')
+  })
+}
+
+watch(() => tasks.modelTransition, transition => {
+  modelPickerRequest++
+  modelPickerPending.value = false
+  const focused = document.activeElement
+  const restore = !!focused && !!modelRegion.value?.querySelector('.model-selector__popover')?.contains(focused)
+  showModelPicker.value = false
+  void nextTick(() => {
+    if (restore && transition === tasks.modelTransition && modelTrigger.value?.isConnected
+      && (document.activeElement === document.body || document.activeElement === focused)) modelTrigger.value.focus()
+  })
+  // The chip names the new workspace's default model, so its catalog is read
+  // on every switch, opened or not; otherwise the chip would shrink to the
+  // provider alone until the picker is next opened.
+  if (tasks.modelWorkspaceEligible && !tasks.modelLoading && !tasks.models) void tasks.fetchModels()
+}, { flush: 'sync' })
+
+// Until the lazy selector mounts it cannot handle dismissal or guard its
+// autofocus. Cancel the pending open instead of stealing focus later.
+function dismissPendingModelPicker(event: Event): void {
+  if (!modelPickerPending.value) return
+  if (event instanceof KeyboardEvent) {
+    if (event.key !== 'Escape') return
+    event.preventDefault()
+    event.stopPropagation()
+  } else if (event.target instanceof Node && modelTrigger.value?.contains(event.target)) return
+  closeModelPicker()
+}
+onMounted(() => {
+  document.addEventListener('keydown', dismissPendingModelPicker, true)
+  document.addEventListener('pointerdown', dismissPendingModelPicker, true)
+  document.addEventListener('focusin', dismissPendingModelPicker, true)
+})
+onBeforeUnmount(() => {
+  modelPickerRequest++
+  document.removeEventListener('keydown', dismissPendingModelPicker, true)
+  document.removeEventListener('pointerdown', dismissPendingModelPicker, true)
+  document.removeEventListener('focusin', dismissPendingModelPicker, true)
+})
+
+function modelSelectionHandler(transition: number) {
+  return (value: string | string[], section: string) => {
+    if (transition === tasks.modelTransition && tasks.modelWorkspaceEligible) selectModel(value, section)
+  }
+}
+function modelCloseHandler(transition: number) {
+  return () => { if (transition === tasks.modelTransition) closeModelPicker() }
 }
 
 function selectModel(value: string | string[], sectionKey: string): void {
   const model = Array.isArray(value) ? value[0] : value
   closeModelPicker()
-  if (!model || model === DEFAULT_KEY || sectionKey === 'default') {
-    selectedModel.value = null
-    return
-  }
-  selectedModel.value = { model, provider: providerForModelSection(sectionKey) }
+  selectedModel.value = chosenRuntimeFor(model || '', sectionKey, selectedModel.value, tasks.models, activeWorkspaceInfo.value)
 }
 
 // Same send chord as the chat composer: bare Enter is a newline everywhere.
@@ -245,9 +395,20 @@ watch(
     // this one must not silently carry across.
     selectedModel.value = null
   },
-  { immediate: true },
+  { immediate: true, flush: 'sync' },
 )
 watch(prompt, value => draftsByWorkspace.set(store.activeWorkspace, value))
+
+// Commands and skills follow the provider the next chat starts on and the
+// workspace whose assets they come from.
+watch(
+  () => [selectedModel.value?.provider ?? defaultProvider.value, store.activeWorkspace] as const,
+  ([provider, workspace]) => {
+    slash.dismiss()
+    void slash.load(provider, workspace)
+  },
+  { immediate: true },
+)
 // A rename or delete can invalidate the remembered project while the chip is
 // still on screen; fall back to the workspace default rather than keep naming
 // a project that no longer exists here.
@@ -258,15 +419,30 @@ watch(() => store.projects, () => {
 }, { deep: true })
 
 // ── Attachments ──────────────────────────────────────────────────────
-type StagedItem = { id: number; name: string; image: boolean; file?: File; grantId?: string }
+type StagedItem = { id: number; name: string } & (
+  | { file: File; image: boolean; grantId?: never; mode?: never }
+  | { grantId: string; mode: 'import' | 'in_place'; file?: never; image: false }
+)
 const staged = ref<StagedItem[]>([])
+const stagedImages = computed(() => staged.value.flatMap(item => item.image && item.file
+  ? [{ id: item.id, name: item.name, file: item.file }]
+  : []))
+const stagedByWorkspace = new Map<string, StagedItem[]>()
+watch(() => store.activeWorkspace, (next, previous) => {
+  if (previous) stagedByWorkspace.set(previous, staged.value)
+  staged.value = stagedByWorkspace.get(next) ?? []
+}, { flush: 'sync' })
+const hasDraft = computed(() => !!prompt.value.trim() || staged.value.length > 0)
+const unregisterHomeDraftGuard = store.registerHomeDraftGuard(() => !!prompt.value || !!staged.value.length || !!incoming.value)
+onBeforeUnmount(unregisterHomeDraftGuard)
 const fileInput = ref<HTMLInputElement | null>(null)
-const dragOver = ref(false)
+const dropOverlay = ref<InstanceType<typeof ComposerDropOverlay>>()
 let stagedSeq = 0
 
 function stageFiles(files: File[]): void {
+  if (starting.value) return
   for (const file of files) {
-    staged.value.push({ id: ++stagedSeq, name: file.name || 'pasted image', image: file.type.startsWith('image/'), file })
+    staged.value.push({ id: ++stagedSeq, name: file.name || 'pasted image', image: isImageUpload(file), file })
   }
 }
 
@@ -274,60 +450,49 @@ function removeStaged(id: number): void {
   staged.value = staged.value.filter(item => item.id !== id)
 }
 
-function onDrop(e: DragEvent): void {
-  dragOver.value = false
-  const files: File[] = []
-  let folder = false
-  for (const item of Array.from(e.dataTransfer?.items || [])) {
-    if (item.kind !== 'file') continue
-    const entry = (item as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory?: boolean } | null }).webkitGetAsEntry?.()
-    if (entry?.isDirectory) { folder = true; continue }
-    const file = item.getAsFile()
-    if (file) files.push(file)
+function onDragOver(event: DragEvent): void {
+  if (starting.value || !dragHasFiles(event.dataTransfer?.types)) return
+  dragOver.value = true
+  hoverZone.value = dropOverlay.value?.zoneAt(event) ?? null
+}
+
+function onDragLeave(event: DragEvent): void {
+  const form = event.currentTarget as HTMLElement
+  if (event.relatedTarget instanceof Node && form.contains(event.relatedTarget)) return
+  composer.handleNativeFileDragLeave()
+}
+
+function onDrop(event: DragEvent): void {
+  if (starting.value) {
+    composer.handleNativeFileDragLeave()
+    return
   }
-  if (!files.length && e.dataTransfer?.files?.length) files.push(...Array.from(e.dataTransfer.files))
-  if (folder) store.pushErrorToast('Could not attach folder', 'Drop individual files instead.')
-  stageFiles(files)
-}
-
-function onPaste(e: ClipboardEvent): void {
-  const images = Array.from(e.clipboardData?.items || [])
-    .filter(item => item.type.startsWith('image/'))
-    .map(item => item.getAsFile())
-    .filter((file): file is File => Boolean(file))
-  if (!images.length) return
-  e.preventDefault()
-  stageFiles(images)
-}
-
-function onFileInput(e: Event): void {
-  const input = e.target as HTMLInputElement
-  stageFiles(Array.from(input.files || []))
-  input.value = ''
+  void composer.handleDrop(event, dropOverlay.value?.zoneAt(event))
 }
 
 // The desktop app delivers Finder drops as a short-lived grant (5 minutes)
 // rather than a DOM drop; hold it and import it once the chat exists.
-function onNativeDragEnter(): void { dragOver.value = true }
-function onNativeDragLeave(): void { dragOver.value = false }
-function onNativeDrop(event: Event): void {
-  dragOver.value = false
-  const detail = (event as CustomEvent<{ grantId?: string; names?: string[]; error?: string }>).detail || {}
-  if (detail.error || !detail.grantId) {
-    store.pushErrorToast('Could not attach file', detail.error || 'The native file-drop grant was missing.')
-    return
-  }
+function stageNative(grant: NativeDropGrant, mode: 'import' | 'in_place'): void {
+  if (starting.value) return
   staged.value.push({
     id: ++stagedSeq,
-    name: (detail.names || []).join(', ') || 'Dropped files',
+    name: grant.names.join(', ') || 'Dropped files',
     image: false,
-    grantId: detail.grantId,
+    grantId: grant.grantId,
+    mode,
   })
 }
 onMounted(() => {
-  window.addEventListener('ciao:native-file-drag-enter', onNativeDragEnter)
-  window.addEventListener('ciao:native-file-drag-leave', onNativeDragLeave)
-  window.addEventListener('ciao:native-file-drop', onNativeDrop)
+  // The chip names the workspace default's concrete model, which only the
+  // catalog knows, so read it now: the chip then reads the same open or
+  // closed instead of growing on the first open.
+  if (tasks.modelWorkspaceEligible && !tasks.models && !tasks.modelLoading) void tasks.fetchModels()
+  resizeComposerInput(promptEl.value)
+  window.addEventListener('ciao:native-file-drag-enter', composer.handleNativeFileDragEnter)
+  window.addEventListener('ciao:native-file-drag-leave', composer.handleNativeFileDragLeave)
+  window.addEventListener('ciao:native-file-drop', composer.handleNativeFileDrop)
+  window.addEventListener('dragend', composer.handleNativeFileDragLeave)
+  window.addEventListener('blur', composer.handleNativeFileDragLeave)
   const params = new URLSearchParams(window.location.search)
   const id = params.get('shared')
   if (id) {
@@ -379,45 +544,71 @@ async function discardSharedContent(): Promise<void> {
   clearShareQuery()
 }
 onBeforeUnmount(() => {
-  window.removeEventListener('ciao:native-file-drag-enter', onNativeDragEnter)
-  window.removeEventListener('ciao:native-file-drag-leave', onNativeDragLeave)
-  window.removeEventListener('ciao:native-file-drop', onNativeDrop)
+  mounted = false
+  window.removeEventListener('ciao:native-file-drag-enter', composer.handleNativeFileDragEnter)
+  window.removeEventListener('ciao:native-file-drag-leave', composer.handleNativeFileDragLeave)
+  window.removeEventListener('ciao:native-file-drop', composer.handleNativeFileDrop)
+  window.removeEventListener('dragend', composer.handleNativeFileDragLeave)
+  window.removeEventListener('blur', composer.handleNativeFileDragLeave)
 })
 
 /** Upload staged items into the new chat's pending attachments. */
-async function attachStaged(chatId: string, projectId: string, items: StagedItem[]): Promise<void> {
-  const images = items.filter(item => item.file && item.image).map(item => item.file as File)
-  const files = items.filter(item => item.file && !item.image).map(item => item.file as File)
-  const grants = items.filter(item => item.grantId)
+async function attachStaged(chatId: string, projectId: string, items: StagedItem[]): Promise<boolean> {
+  const images = items.flatMap(item => item.file && item.image ? [item.file] : [])
+  const files = items.flatMap(item => item.file && !item.image ? [item.file] : [])
+  const grants = items.flatMap(item => item.grantId ? [item] : [])
+  let ok = true
+  const trackFiles = <T,>(batch: File[], run: (onProgress: UploadProgressHandler) => Promise<T>) => {
+    const label = batch.length === 1 ? batch[0].name : `${batch.length} files`
+    return trackUpload(label, batch.reduce((total, file) => total + file.size, 0), run)
+  }
   const report = (failures: { filename: string; error: string }[]) => {
+    if (failures.length) ok = false
     for (const failure of failures) store.pushErrorToast(`Could not attach ${failure.filename}`, failure.error)
   }
   if (images.length) {
     try {
-      await store.uploadImages(chatId, images)
+      const filesBefore = store.pendingFilesFor(chatId).length
+      const refs = await trackFiles(images, onProgress => store.uploadImages(chatId, images, onProgress))
+      const convertedToFiles = store.pendingFilesFor(chatId).length - filesBefore
+      if (refs.length + convertedToFiles !== images.length) {
+        ok = false
+        store.pushErrorToast('Could not attach images', 'Some images did not finish uploading. Attach them again in the chat.')
+      }
     } catch (error) {
+      ok = false
       store.pushErrorToast('Could not attach images', error instanceof Error ? error.message : String(error))
     }
   }
   if (files.length) {
     try {
-      const result = await uploadChatAttachments(chatId, files)
+      const result = await trackFiles(files, onProgress => uploadChatAttachments(chatId, files, onProgress))
       report(result.failures)
       store.addPendingFiles(chatId, result.files)
     } catch (error) {
+      ok = false
       store.pushErrorToast('Could not attach files', error instanceof Error ? error.message : String(error))
     }
   }
   for (const grant of grants) {
     try {
-      const result = await importDesktopDrop(grant.grantId as string, { chatId, projectId })
+      const result = await trackUpload(grant.name, 0,
+        () => importDesktopDrop(grant.grantId, { chatId, projectId }, undefined, grant.mode))
       report(result.failures)
+      for (const notice of result.notices) store.pushUploadNotice(notice)
       store.addPendingFiles(chatId, result.files)
       store.addPendingImageRefs(chatId, result.imageRefs)
+      const notice = sensitiveAttachmentNotice(result.files)
+      if (notice) {
+        ok = false
+        store.pushToast(notice)
+      }
     } catch (error) {
+      ok = false
       store.pushErrorToast(`Could not attach ${grant.name}`, `${error instanceof Error ? error.message : String(error)} Drop the files again if this was more than five minutes ago.`)
     }
   }
+  return ok
 }
 
 function onSubmit(): void {
@@ -425,7 +616,27 @@ function onSubmit(): void {
 }
 
 function onPromptKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || showModelPicker.value) return
+  if (event.isComposing || event.keyCode === 229) return
+  if (showModelPicker.value) return
+  if (slash.visible.value) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      slash.move(event.key === 'ArrowDown' ? 1 : -1)
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      slash.dismiss()
+      return
+    }
+    if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey)) {
+      event.preventDefault()
+      const cmd = slash.current()
+      if (cmd) slash.insert(cmd)
+      return
+    }
+  }
+  if (event.key !== 'Enter') return
   const modifierSend = (event.metaKey || event.ctrlKey) && !event.altKey
   const enterSend = enterSends() && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey
   if (!modifierSend && !enterSend) return
@@ -446,6 +657,9 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
   if (starting.value || !hasProjects.value) return
   const message = options.rememberOnly ? '' : prompt.value.trim()
   const workspace = options.workspace || store.activeWorkspace
+  const items = staged.value.slice()
+  const runtime = selectedModel.value ?? undefined
+  const stillHere = () => mounted && store.activeWorkspace === workspace
   starting.value = true
   try {
     // The chip already names where this chat goes, so sending uses it
@@ -457,36 +671,43 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
         projectId: options.projectId || defaultProject.value?.project_id,
       })
       : defaultProject.value.project_id
-    if (!projectId) return
+    if (!projectId || !stillHere()) return
 
     if (options.rememberOnly) {
       preferredProjectId.value = projectId
       return
     }
 
-    const items = staged.value.slice()
-    if (message || items.length) {
-      const runtime = selectedModel.value ?? undefined
-      // The prompt is sent, not seeded as the new chat's draft: a seeded
-      // draft would sit in the composer after the message already went out.
+    if (items.length) {
+      const project = store.projects.find(project => project.project_id === projectId)
+      if (project?.workspace !== workspace) return
+      // Finish uploads before the chat composer mounts. If an upload fails
+      // or a path needs review, the new composer reads the unsent draft.
+      const chat = await store.createChat(projectId, undefined, undefined, runtime, { deferOpen: true })
+      if (!stillHere()) return
+      const attached = await attachStaged(chat.chat_id, projectId, items)
+      const remaining = (store.activeWorkspace === workspace ? staged.value : stagedByWorkspace.get(workspace) ?? [])
+        .filter(item => !items.includes(item))
+      if (store.activeWorkspace === workspace) staged.value = remaining
+      else stagedByWorkspace.set(workspace, remaining)
+      if (!attached || !stillHere() || !store.sendMessage(chat.chat_id, message)) {
+        writeChatDraft(chat.chat_id, message, undefined, { projectId, workspace })
+        if (!attached) store.pushErrorToast('First message not sent', 'Review the attachments in the new chat and send when ready.')
+      }
+      if (stillHere()) void store.switchChat(chat.chat_id, { skipHistory: true, shouldOpen: stillHere })
+    } else {
       const chat = runtime
         ? await store.newChatInProject(projectId, undefined, runtime)
         : await store.newChatInProject(projectId)
       if (!chat) return
-      // Attachments belong to a chat, so they upload now that it exists and
-      // go out with the first message: images and files are staged on the chat
-      // and go out with the first message.
-      if (items.length) await attachStaged(chat.chat_id, projectId, items)
-      await store.sendMessage(chat.chat_id, message)
-      staged.value = staged.value.filter(item => !items.includes(item))
-    } else if (selectedModel.value) {
-      await store.newChatInProject(projectId, undefined, selectedModel.value)
-    } else {
-      await store.newChatInProject(projectId)
+      if (message && !store.sendMessage(chat.chat_id, message)) return
     }
 
     draftsByWorkspace.delete(workspace)
-    if (store.activeWorkspace === workspace) prompt.value = ''
+    if (store.activeWorkspace === workspace) {
+      prompt.value = ''
+      slash.dismiss()
+    }
   } catch (error) {
     store.pushErrorToast(
       'Could not start the work',
@@ -521,257 +742,33 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
   text-align: left;
 }
 
-/* The command surface: the prompt, then one bar holding its context
-   (project, model) and the single forward action. */
-.home-intake-form {
-  display: flex;
-  flex-direction: column;
-  padding: 7px;
-  border: 1px solid var(--border-strong);
-  border-radius: 15px;
-  background: var(--bg2);
-  box-shadow: 0 18px 50px rgb(0 0 0 / 14%);
-  transition: border-color 160ms var(--ease), box-shadow 160ms var(--ease);
+.home-intake-commands {
+  margin-bottom: 6px;
 }
 
-.home-intake-form:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
-  box-shadow: 0 18px 50px rgb(0 0 0 / 14%), 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+/* The Home form's lid: the shared rule drops the bottom border so the chat
+   picker sits flush on its composer, but here the list closes above the form. */
+.home-intake-commands.commands-picker {
+  border-bottom: 1px solid var(--border);
+  border-radius: 10px;
 }
 
-.home-intake-form > textarea {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  min-height: 108px;
-  padding: 12px 12px 8px;
-  border: 0;
-  resize: none;
-  background: transparent;
-  color: var(--fg);
-  font: inherit;
-  font-size: calc(17px * var(--font-scale));
-  line-height: 1.5;
-}
-
-.home-intake-form > textarea::placeholder {
-  color: var(--fg3);
-}
-
-.home-intake-form > textarea:focus {
-  box-shadow: none;
-  outline: none;
-}
-
-.home-intake-bottom {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 6px 2px 0 4px;
-  border-top: 1px solid var(--border);
-}
-
-.home-intake-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  min-height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-elev);
-  color: var(--fg2);
-  font: inherit;
-  font-size: var(--text-sm);
-  cursor: pointer;
-  transition: border-color 120ms var(--ease), color 120ms var(--ease);
-}
-
-.home-intake-chip:hover:not(:disabled),
-.home-intake-chip[aria-expanded="true"] {
-  border-color: var(--border-strong);
-  color: var(--fg);
-}
-
-.home-intake-chip:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-
-.home-intake-chip svg {
-  flex: none;
-}
-
+.home-intake-form { position: relative; }
 .home-intake-chip-icon {
   color: var(--accent);
 }
+.home-intake-project { flex: 0 1 auto; }
+.home-intake-project:disabled { cursor: default; opacity: 0.6; }
+.home-intake-project .composer-chip-label { min-width: min(5ch, 100%); }
+.composer-model { display: flex; flex: 0 2 auto; }
 
-/* Long names ellipse inside the chip instead of widening the bar. */
-.home-intake-chip-label {
-  min-width: 0;
-  max-width: 24ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.home-intake-project {
-  flex: 0 1 auto;
-}
-
-.home-intake-model {
-  position: relative;
-  display: flex;
-  flex: 0 2 auto;
-  min-width: 0;
-}
-
-.home-intake-model-trigger {
-  max-width: 100%;
-}
-
-.home-intake-model-dot {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 7px;
-  border-radius: 50%;
-  background: var(--accent2);
-}
-
-.home-intake-form--drag {
-  border-color: var(--accent);
-  box-shadow: 0 18px 50px rgb(0 0 0 / 14%), 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
-}
-
-.home-intake-attachments {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 0;
-  padding: 4px 4px 0;
-  list-style: none;
-}
-
-.home-intake-attachment {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  min-height: 30px;
-  padding: 0 4px 0 9px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-elev);
-  color: var(--fg2);
-  font-size: var(--text-sm);
-}
-
-.home-intake-attachment svg { flex: none; color: var(--accent); }
-
-.home-intake-attachment-name {
-  min-width: 0;
-  max-width: 28ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.home-intake-attachment-remove {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border: 0;
-  border-radius: 5px;
-  background: none;
-  color: var(--fg3);
-  cursor: pointer;
-  font-size: 15px;
-}
-.home-intake-attachment-remove:hover { background: var(--bg3); color: var(--fg); }
-
-.home-intake-icon-btn {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 0;
-  border-radius: 8px;
-  background: none;
-  color: var(--fg2);
-  cursor: pointer;
-}
-.home-intake-icon-btn:hover { background: var(--bg3); color: var(--fg); }
-.home-intake-icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-.home-intake-spacer {
-  flex: 1;
-}
-
-.home-intake-kbd {
-  margin-right: 4px;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--fg3);
-  font-size: var(--text-sm);
-}
-/* A real keycap: readable glyphs at body size, bordered, so the chord is
-   legible next to the send button rather than a faint mono smudge. */
-.home-intake-kbd kbd {
-  display: inline-grid;
-  place-items: center;
-  min-width: 22px;
-  height: 22px;
-  padding: 0 6px;
-  box-sizing: border-box;
-  border: 1px solid var(--border-strong);
-  border-bottom-width: 2px;
-  border-radius: 5px;
-  background: var(--bg-elev);
-  color: var(--fg2);
-  font-family: var(--font);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  line-height: 1;
-}
-
-.home-intake-new {
-  display: grid;
-  place-items: center;
-  flex: 0 0 auto;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  border: 0;
-  border-radius: 9px;
-  background: var(--accent);
-  color: var(--on-accent);
-  cursor: pointer;
-  transition: background 120ms var(--ease), transform 60ms var(--ease);
-}
-
-.home-intake-new:hover:not(:disabled) {
-  background: var(--accent-strong);
-}
-
-.home-intake-new:active:not(:disabled) {
-  transform: scale(0.96);
-}
-
-.home-intake-new:disabled {
-  cursor: default;
-  opacity: 0.55;
-}
-
-.home-intake-new:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+/* On a phone the row has no room to spare: the glyph is decorative and the
+   chip's accessible name carries the repository, so the name and the model
+   label keep their width instead. */
+@media (max-width: 520px) {
+  .home-intake-project .code-mark {
+    display: none;
+  }
 }
 
 .home-intake-spinner {
@@ -787,44 +784,7 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
   to { transform: rotate(360deg); }
 }
 
-/* Touch layouts: the chips and the send button are real controls, so they
-   meet the 44px minimum even though they read as quiet labels. */
-@media (pointer: coarse), (max-width: 700px) {
-  .home-intake-chip {
-    min-height: var(--touch);
-  }
-
-  .home-intake-icon-btn,
-  .home-intake-attachment-remove {
-    width: var(--touch);
-    height: var(--touch);
-  }
-
-  .home-intake-new {
-    width: var(--touch);
-    height: var(--touch);
-  }
-}
-
-@media (max-width: 700px) {
-  .home-intake-form > textarea {
-    min-height: 92px;
-    /* 16px floor: iOS zooms the page into any smaller focused field. */
-    font-size: max(16px, calc(16px * var(--font-scale)));
-  }
-
-  .home-intake-kbd {
-    display: none;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .home-intake-form,
-  .home-intake-chip,
-  .home-intake-new {
-    transition: none;
-  }
-
   .home-intake-spinner {
     animation-duration: 2.4s;
   }

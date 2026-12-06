@@ -1,0 +1,1 @@
+assistant,ai,agent,chat,self-hosted,memory,notes,tasks,automation,remote,companion,productivity

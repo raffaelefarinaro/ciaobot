@@ -2,59 +2,158 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import json
 import os
 import re
 import secrets
-import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-# The one direction the dependency runs: `entity_types` imports no `ciao` module,
-# so the stock workspace-evidence set below can be derived from it (see
-# `_WORKSPACE_EVIDENCE_DIRS`) without a cycle.
-from ciao.entity_types import stock_entity_type_registry
-from ciao.execution_modes import HARNESS_DISABLED_SKILLS, credential_path_deny_rules
-from ciao.fs_sandbox import AGENT_FS_SCOPES
+INDEX_OWNERSHIP_CIAO = "ciao"
+INDEX_OWNERSHIP_EXTERNAL = "external"
+INDEX_OWNERSHIP_CONNECTED = "connected"
+INDEX_OWNERSHIP_AMBIGUOUS = "ambiguous"
+
+
+def _recorded_index_owner(ownership: Mapping[str, str], path: Path) -> str | None:
+    """The nearest explicit owner row for ``path``, if any."""
+    resolved = Path(path).expanduser().resolve()
+    best: tuple[int, str] | None = None
+    for raw, owner in ownership.items():
+        if owner not in {INDEX_OWNERSHIP_CIAO, INDEX_OWNERSHIP_EXTERNAL}:
+            continue
+        recorded = Path(raw).expanduser().resolve()
+        if resolved == recorded or recorded in resolved.parents:
+            rank = len(recorded.parts)
+            if best is None or rank > best[0]:
+                best = (rank, owner)
+    return best[1] if best else None
+
+
+def _has_external_index_ancestor(ownership: Mapping[str, str], path: Path) -> bool:
+    """An explicit external row on ``path`` or any ancestor overrides ciao."""
+    resolved = Path(path).expanduser().resolve()
+    return any(
+        owner == INDEX_OWNERSHIP_EXTERNAL
+        and (
+            resolved == Path(raw).expanduser().resolve()
+            or Path(raw).expanduser().resolve() in resolved.parents
+        )
+        for raw, owner in ownership.items()
+    )
+
+
+class RuntimeStateUnreadable(RuntimeError):
+    """Ciaobot's runtime state exists but this process may not read it (#1945).
+
+    Raised instead of guessing: a denied registry would otherwise read as
+    "no workspaces" and send the caller to the wrong vault. Check this account
+    can read it.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        super().__init__(
+            f"cannot read Ciaobot runtime state at {self.path}: permission denied. "
+            "Check this account can read it."
+        )
+
+
+def read_rooting_receipt(runtime_root: Path) -> dict[str, Any] | None:
+    """The receipt a 1.10 per-workspace re-rooting left, or None.
+
+    Only a ``status: "migrated"`` receipt counts. Its ``applied`` moves are
+    the proof that a workspace vault was moved by Ciao rather than adopted, which
+    :func:`classify_vault_index_destination` reads. Nothing writes it any more.
+    """
+    path = Path(runtime_root) / "migration" / "workspace-rooting.json"
+    try:
+        if not path.is_file():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except PermissionError as exc:
+        raise RuntimeStateUnreadable(path) from exc
+    except (OSError, ValueError, TypeError):
+        return None
+    return data if isinstance(data, dict) and data.get("status") == "migrated" else None
+
+
+def classify_vault_index_destination(
+    destination: Path,
+    *,
+    ownership: Mapping[str, str],
+    linked_roots: Iterable[Path] = (),
+    receipt: Mapping[str, Any] | None = None,
+    install_root: Path | None = None,
+) -> str:
+    """Classify one aggregate index destination exactly once.
+
+    Connected links are never Markdown-managed. A synchronized destination, an
+    explicit external row on the destination or an ancestor, overrides
+    everything else, including a receipt move. Otherwise setup's exact
+    ``ciao`` row for *this destination*, or a completed move whose source is
+    proven managed, is the only Ciao evidence. A generic scratch marker, an
+    ancestor row, a path spelling, UID or generated header is never enough.
+    Anything else is ambiguous and must use the private SQLite index only.
+    """
+    resolved = Path(destination).expanduser().resolve()
+    for link in linked_roots:
+        linked = Path(link).expanduser().resolve()
+        if resolved == linked or linked in resolved.parents:
+            return INDEX_OWNERSHIP_CONNECTED
+    if _has_external_index_ancestor(ownership, resolved):
+        return INDEX_OWNERSHIP_EXTERNAL
+    from ciao.setup_status import cloud_synced_location  # noqa: PLC0415
+
+    if cloud_synced_location(resolved):
+        return INDEX_OWNERSHIP_EXTERNAL
+    if ownership.get(str(resolved)) == INDEX_OWNERSHIP_CIAO:
+        return INDEX_OWNERSHIP_CIAO
+    if receipt is not None and install_root is not None:
+        install = Path(install_root).expanduser().resolve()
+        try:
+            relative = resolved.relative_to(install).as_posix()
+        except ValueError:
+            relative = ""
+        leaf = Path(str(receipt.get("vault_root") or "")).name
+        if relative and relative.count("/") == 1 and leaf:
+            workspace = relative.split("/", 1)[0]
+            for move in receipt.get("applied") or []:
+                if not isinstance(move, dict):
+                    continue
+                source = move.get("source")
+                if move.get("destination") != relative or source != f"{leaf}/{workspace}":
+                    continue
+                source_path = install / str(source)
+                if _has_external_index_ancestor(ownership, source_path):
+                    return INDEX_OWNERSHIP_EXTERNAL
+                if cloud_synced_location(source_path):
+                    return INDEX_OWNERSHIP_EXTERNAL
+                if _recorded_index_owner(ownership, source_path) == INDEX_OWNERSHIP_CIAO:
+                    return INDEX_OWNERSHIP_CIAO
+    return INDEX_OWNERSHIP_AMBIGUOUS
+
+
+from ciao.claude_trim import (
+    absorb_legacy_claude_ai_connectors,
+    claude_settings_layer,
+    load_claude_trim,
+    trim_tool_denies,
+)
 from ciao.models import THINKING_LEVELS, BridgeMode
 from ciao.os_support.paths import resolve_path
-from ciao.providers.opencode import OpencodeSettings
+from ciao.opencode_cli import OpencodeSettings
 
 if TYPE_CHECKING:
+    from ciao.memory_queue_maintenance import PreparedQueueRetirement
+    from ciao.os_support.folder_io import RegistrationIdentity
     from ciao.provider_registry import ProviderDescriptor
 
-
-# Harness tools that are irrelevant inside the Ciaobot PWA regardless of
-# workspace. The PWA is the notification, plan-approval, and scheduling
-# surface, so the CLI's own plan-mode, cron, /loop wakeup, routine-trigger,
-# desktop/phone push, notebook-edit, and design-system-sync tools just
-# duplicate it (or have no UI to render them). Denied as bare tool names so
-# their definitions drop out of the model payload, shrinking every request.
-# See "What I'd do next" in ciao-improvements and the aihero.dev
-# "kill the bloat in Claude Code's system prompt" guide for the rationale.
-_DEFAULT_HARNESS_DISALLOWED_TOOLS: tuple[str, ...] = (
-    "EnterPlanMode",
-    "ExitPlanMode",
-    "DesignSync",
-    "NotebookEdit",
-    "CronCreate",
-    "CronDelete",
-    "CronList",
-    "ScheduleWakeup",
-    "PushNotification",
-    "RemoteTrigger",
-    # The CLI's bundled `schedule` / `loop` skills. They're already hidden
-    # from the model by the `skillOverrides` settings layer (see
-    # HARNESS_DISABLED_SKILLS in ciao/execution_modes.py for why); these
-    # `Skill(<name>)` deny rules are the second lever, blocking execution
-    # ("Skill execution blocked by permission rules") if one is re-enabled
-    # downstream.
-    *(f"Skill({name})" for name in HARNESS_DISABLED_SKILLS),
-)
 
 # The self-hosted n8n MCP used to be denied by default in a workspace literally
 # named ``personal``. Ciaobot no longer ships an opinion about it: n8n is
@@ -68,12 +167,9 @@ _DEFAULT_HARNESS_DISALLOWED_TOOLS: tuple[str, ...] = (
 # value that does clear them drops the harness denies too.
 
 
-_REROOTED_CACHE: dict[str, bool] = {}
-
 # Runtime-root file recording that the retired ``CIAO_WORKSPACES`` variable
 # was imported into ``workspaces.json``. Its presence makes the import one-shot.
 LEGACY_WORKSPACES_IMPORT_MARKER = "workspaces-env-imported.json"
-LEGACY_GWS_PROFILE_IMPORT_MARKER = "gws-profile-env-imported.json"
 
 # Keys ``from_env`` has injected into ``os.environ`` from a workspace ``.env``.
 #
@@ -103,6 +199,16 @@ def without_ignored_dotenv_keys(values: Mapping[str, str | None]) -> dict[str, s
     }
 
 
+def resolve_engine_runtime_root(
+    workspace: Path, process_runtime: str = "", *, home: Path | None = None,
+) -> Path:
+    """Resolve the runtime from a process setting, never from workspace dotenv."""
+    runtime = process_runtime.strip()
+    if home is not None and (runtime == "~" or runtime.startswith("~/")):
+        runtime = str(home / runtime[2:])
+    return (workspace / Path(runtime or ".runtime").expanduser()).resolve()
+
+
 def _workspace_env(source: Any) -> str:
     """``CIAO_WORKSPACE`` as a usable path, or "" — never raw whitespace.
 
@@ -117,6 +223,46 @@ def _workspace_env(source: Any) -> str:
     return str(source.get("CIAO_WORKSPACE", "") or "").strip()
 
 
+def _overlay_workspace_env(
+    base: Mapping[str, str],
+    *,
+    workspace: str,
+    runtime_root: str | None = None,
+) -> dict[str, str]:
+    """``base`` with the workspace's ``.env`` overlaid and the workspace pinned.
+
+    The one merge for both workspace sources (the pointer file the app owns and
+    the service definition install discovery reads). The workspace's ``.env`` is
+    what the running server reads; a bare-shell invocation must see the same
+    values. The workspace is pinned absolutely so the file's relative
+    ``CIAO_WORKSPACE=.`` cannot rebase onto the shell cwd — pinned even when
+    that workspace has no ``.env``: a source naming a directory means a server
+    is installed there, and falling through to a freshly manufactured bootstrap
+    root beside it is the failure discovery exists to prevent. Precedence
+    matches ``load_dotenv``: the caller's environment wins over the file.
+
+    The pin is the merge's final word, not the overlay's: this is entered for an
+    *empty* ``CIAO_WORKSPACE`` as well as an unset one (``export
+    CIAO_WORKSPACE=`` in a shell profile), and the caller's environment wins the
+    merge, so an empty string would otherwise beat the pin. The result was the
+    hybrid this pinning exists to prevent — the installed workspace's auth and
+    provider settings applied to a freshly manufactured bootstrap root, because
+    ``bootstrap_mode`` still saw no workspace.
+    """
+    from dotenv import dotenv_values
+
+    try:
+        overlay: dict[str, str] = without_ignored_dotenv_keys(
+            dotenv_values(Path(workspace) / ".env")
+        )
+    except OSError:
+        overlay = {}
+    merged: dict[str, str] = {**overlay, **base, "CIAO_WORKSPACE": workspace}
+    if runtime_root is not None:
+        merged["CIAO_RUNTIME_ROOT"] = runtime_root
+    return merged
+
+
 def installed_workspace_env(base: Mapping[str, str]) -> dict[str, str]:
     """``base`` with the installed server's workspace and its ``.env`` applied.
 
@@ -127,58 +273,47 @@ def installed_workspace_env(base: Mapping[str, str]) -> dict[str, str]:
     manufactured beside it. ``base`` naming a workspace already is that answer,
     and it is returned untouched.
 
+    App mode answers differently: when this engine is the one Ciaobot for Mac
+    spawned, the app-owned workspace pointer is the only source, and the
+    LaunchAgent plist is never read at all. Before a takeover that plist still
+    names the old engine's workspace, and a bundled engine adopting it would
+    collide with the old engine's port and lock; after it, nothing names a
+    workspace, so an absent or unusable pointer is bootstrap and the setup
+    wizard runs.
+
     Read-only, like the ``export=False`` branch of :meth:`CiaoConfig.from_env`:
     the discovered ``.env`` is overlaid into a private mapping rather than loaded
     into ``os.environ``, because ``load_dotenv`` sets keys it has never seen and
     nothing restores them, so a read-only diagnostic would change its caller's
-    environment. No file is created and no secret is minted. Precedence matches
-    ``load_dotenv``: the caller's environment wins over the file.
+    environment. No file is created and no secret is minted.
     """
     if _workspace_env(base):
         return dict(base)
+    from ciao import package_version
+
+    if package_version.running_from_app_bundle():
+        from ciao import app_engine
+
+        pointer = app_engine.read_pointer()
+        if pointer is None:
+            # Nothing names a workspace in app mode: bootstrap, never the
+            # LaunchAgent the takeover is removing (or has removed).
+            return dict(base)
+        return _overlay_workspace_env(
+            base,
+            workspace=str(pointer.workspace),
+            runtime_root=str(pointer.runtime_root),
+        )
     # The platform branch, the definition it reads and the staleness guard all
-    # live in `ciao.install_discovery`; imported here so the seam stays the one
-    # place that knows the platform and the patch target the existing tests
+    # live in `ciao.workspace_discovery`; imported here so the seam stays the
+    # one place that knows the platform and the patch target the existing tests
     # install (`ciao.macos_service.discover_runtime`) is still reached.
-    from ciao.install_discovery import discover_workspace
+    from ciao.workspace_discovery import discover_workspace
 
     discovered = discover_workspace(base)
     if discovered is None:
         return dict(base)
-    # The discovered workspace's .env is what the running server reads; a
-    # bare-shell invocation must see the same values — auth settings first:
-    # `ciao run` against a stopped install must require the workspace's
-    # password, not fall back to an unauthenticated shell env. The discovered
-    # workspace is pinned absolutely so the file's relative CIAO_WORKSPACE=.
-    # cannot rebase onto the shell cwd. This must run before any field is
-    # parsed from the mapping, or it would see only the bare shell.
-    from dotenv import dotenv_values
-
-    discovered_workspace = str(discovered)
-    dotenv_path = Path(discovered_workspace) / ".env"
-    # Pinned even when that workspace has no `.env`: a service definition pointing
-    # at a directory means a server is installed there, and falling through to a
-    # freshly manufactured bootstrap root beside it is the failure discovery
-    # exists to prevent. (`from_env` used to pin only when the `.env` existed,
-    # while the CLI's own copy always pinned; this is the one rule for both.)
-    # A definition naming a directory that is no longer there is stale, and pinning
-    # it would recreate what the operator deleted (`_read_or_create_secret` mkdirs
-    # the runtime root), so `discover_workspace`'s `is_dir()` guard is part of
-    # this rule.
-    try:
-        overlay: dict[str, str] = without_ignored_dotenv_keys(dotenv_values(dotenv_path))
-    except OSError:
-        overlay = {}
-    # The pin is the merge's final word, not the overlay's: discovery is entered
-    # for an *empty* CIAO_WORKSPACE as well as an unset one
-    # (`export CIAO_WORKSPACE=` in a shell profile), and the caller's
-    # environment wins the merge, so an empty string would otherwise beat the
-    # pin. The result was the hybrid this pinning exists to prevent — the
-    # installed workspace's auth and provider settings applied to a freshly
-    # manufactured bootstrap root, because `bootstrap_mode` still saw no
-    # workspace.
-    merged: dict[str, str] = {**overlay, **base, "CIAO_WORKSPACE": discovered_workspace}
-    return merged
+    return _overlay_workspace_env(base, workspace=str(discovered))
 
 
 def reset_exported_dotenv() -> None:
@@ -199,17 +334,6 @@ def reset_exported_dotenv() -> None:
     _EXPORTED_DOTENV_KEYS.clear()
 
 
-def reset_reroot_cache() -> None:
-    """Forget whether an install has re-rooted.
-
-    Called by the migration after it writes its receipt, and by tests that build
-    several installs in one process. Without it, the first install's answer would
-    be reused for a later one that has a different runtime directory only if the
-    path matched, so this is mostly a same-path correctness hook.
-    """
-    _REROOTED_CACHE.clear()
-
-
 def agent_roots_for(workspace_root: Path, runtime_root: Path) -> list[tuple[Path, str]]:
     """Every agent root, from explicit paths. See ``CiaoConfig.agent_root_targets``.
 
@@ -217,15 +341,12 @@ def agent_roots_for(workspace_root: Path, runtime_root: Path) -> list[tuple[Path
     exists. Reads the registry off disk rather than through ``CiaoConfig``, and
     deliberately does NOT apply the bootstrap fallback: setup runs on installs
     that have no registry yet, and manufacturing two workspace names there would
-    scaffold two roots for an install that has none.
+    scaffold two roots for an install that has none. With no registry the only
+    root is the install root itself.
     """
-    from ciao.workspace_reroot import read_receipt, registry_file  # noqa: PLC0415
-
     workspace_root = Path(workspace_root)
-    if read_receipt(Path(runtime_root)) is None:
-        return [(workspace_root, "")]
     try:
-        entries = json.loads(registry_file(Path(runtime_root)).read_text(encoding="utf-8"))
+        entries = json.loads((Path(runtime_root) / "workspaces.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
         return [(workspace_root, "")]
     names = [
@@ -238,29 +359,21 @@ def agent_roots_for(workspace_root: Path, runtime_root: Path) -> list[tuple[Path
     return [(workspace_root / name, name) for name in sorted(names)]
 
 
-def logs_root_for(workspace_root: Path, vault_root: Path, runtime_root: Path) -> Path:
-    """Where the derived transcript archive lives, from explicit paths.
+def logs_root_for(workspace_root: Path) -> Path:
+    """Where the shared transcript archive lives, from explicit paths.
 
-    The same receipt gate ``CiaoConfig.logs_root`` uses, exposed as a function so
-    a CLI holding only paths cannot end up with a second copy of the rule. One
-    definition of "has this install re-rooted" is the whole point of the seam.
+    ``<install>/Logs`` holds what could not be attributed to a workspace; a
+    workspace's own chats archive under its agent root. A function so a CLI
+    holding only paths cannot end up with a second copy of the rule.
     """
-    from ciao.workspace_reroot import read_receipt  # noqa: PLC0415
-
-    if read_receipt(Path(runtime_root)) is not None:
-        return Path(workspace_root) / "Logs"
-    return Path(vault_root) / "Logs"
+    return Path(workspace_root) / "Logs"
 
 
-def logs_roots_for(workspace_root: Path, vault_root: Path, runtime_root: Path) -> list[Path]:
+def logs_roots_for(workspace_root: Path, runtime_root: Path) -> list[Path]:
     """Every transcript-archive Logs root, from explicit paths: each agent root's
     <root>/Logs (registry order from agent_roots_for), then the shared
-    logs_root_for(...). Pre-reroot: [<vault>/Logs]. De-duplicated, order kept."""
-    from ciao.workspace_reroot import read_receipt  # noqa: PLC0415
-
-    shared = logs_root_for(workspace_root, vault_root, runtime_root)
-    if read_receipt(Path(runtime_root)) is None:
-        return [shared]
+    logs_root_for(...). De-duplicated, order kept."""
+    shared = logs_root_for(workspace_root)
     roots = [root / "Logs" for root, name in agent_roots_for(workspace_root, runtime_root) if name]
     return list(dict.fromkeys([*roots, shared]))
 
@@ -363,54 +476,10 @@ def coerce_workspace_color(raw: object) -> str:
     )
 
 
-def default_agent_fs_scope() -> str:
-    """Filesystem scope for a workspace with none stored.
-
-    Windows has no sandbox, so workspace scope would refuse every chat there;
-    it defaults to whole machine. Elsewhere the sandbox exists and the default
-    is workspace. A stored value is never overridden by this.
-    """
-    return "machine" if sys.platform == "win32" else "workspace"
-
-
-def coerce_agent_fs_scope(raw: object) -> str | None:
-    """Normalize a workspace filesystem scope. Missing/empty → None (no choice made)."""
-    if raw is None:
-        return None
-    cleaned = str(raw).strip()
-    if not cleaned:
-        return None
-    if cleaned in AGENT_FS_SCOPES:
-        return cleaned
-    raise ValueError(
-        f"agent_fs_scope must be one of: {', '.join(AGENT_FS_SCOPES)}"
-    )
-
-
 # Execution (permission) modes a provider default may pin. ``manual`` is the
 # PWA-facing name for the BridgeMode ``normal`` (ask for every action);
 # ``plan`` stays chat-only and is not a settings default.
 PERMISSION_MODES: tuple[str, ...] = ("manual", "auto", "bypass")
-
-MEMORY_HANDOVERS: tuple[str, ...] = ("off", "dismiss", "all")
-DEFAULT_MEMORY_HANDOVER = "off"
-# New user-created workspaces start with predicted memory suggestions enabled.
-# Keep the registry/load default above conservative so older workspaces whose
-# files omit this field remain unchanged.
-DEFAULT_NEW_WORKSPACE_MEMORY_HANDOVER = "all"
-
-
-def coerce_memory_handover(raw: object) -> str:
-    """Normalize a workspace handover. Missing/empty -> "off"; anything else unknown raises ValueError."""
-    if raw is None:
-        return DEFAULT_MEMORY_HANDOVER
-    cleaned = str(raw).strip()
-    if not cleaned:
-        return DEFAULT_MEMORY_HANDOVER
-    if cleaned in MEMORY_HANDOVERS:
-        return cleaned
-    raise ValueError(f"memory_handover must be one of: {', '.join(MEMORY_HANDOVERS)}")
-
 
 PROVIDER_OVERRIDE_FIELDS: tuple[str, ...] = (
     "model",
@@ -488,6 +557,28 @@ def coerce_provider_overrides(raw: object) -> dict[str, dict[str, str]]:
     return cleaned
 
 
+#: Local name of a shared brain: a-z, 0-9 and "-", 1 to 32 characters.
+SHARED_BRAIN_NAME_PATTERN = r"^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$"
+
+
+@dataclass(frozen=True, slots=True)
+class SharedBrainLink:
+    """One linked shared brain: a Git checkout or ordinary folder a workspace reads."""
+
+    name: str  # stable local name, unique per workspace
+    path: str  # canonical absolute path of the Git checkout or ordinary folder
+    identity: str  # Git origin identity or canonical folder identity, unique per workspace
+    lifetime_id: str = field(default_factory=lambda: secrets.token_urlsafe(24), compare=False)
+    kind: str = "git"
+    # Off keeps the registration but hides the brain from chats and the memory pass.
+    enabled: bool = True
+    # Private proof of the exact destination approved at link time.
+    sync_approval: str | None = None
+    # Private filesystem evidence captured when the operator links a directory.
+    # A link without this evidence cannot authorize graph reads.
+    directory_identity: RegistrationIdentity | None = None
+
+
 @dataclass(slots=True)
 class WorkspaceConfig:
     """Config for one logical chat workspace."""
@@ -495,34 +586,25 @@ class WorkspaceConfig:
     name: str
     vault_root: str
     default_provider: str = "claude"
-    # Extra tools to deny (e.g. ``mcp__n8n_mcp``, ``Bash``). ``None`` = use
-    # the per-workspace default extras; ``[]`` = explicit opt-out (no extras).
+    # Stable engine lifetime for this registered workspace. A delete and
+    # recreate (or an archive restore) gets a fresh one, so private consent
+    # keyed by it is never inherited by a different workspace instance.
+    lifetime_id: str = field(default_factory=lambda: secrets.token_urlsafe(24), compare=False)
+    # True only once this lifetime was written to the workspace registry. A
+    # generated fallback is not authority until the registry CAS accepts it.
+    _lifetime_persisted: bool = field(default=False, repr=False, compare=False)
+    # Extra tools to deny on top of the trim catalog. None, [] and 'none' all mean no extras.
     disallowed_tools: list[str] | None = None
-    # Whether this workspace's Claude chats load the Claude account's claude.ai
-    # connectors (remote MCP servers). Off sets ENABLE_CLAUDEAI_MCP_SERVERS=false
-    # on the spawned Claude Code process. True keeps the behavior from before
-    # this switch existed, so a workspace that never set it is unchanged.
-    claude_ai_connectors: bool = True
-    gws_profile: str = ""
     # PWA accent preset id. Defaults to Ciao orange (amber).
     color: str = DEFAULT_WORKSPACE_COLOR
-    # Filesystem scope for agent tool execution: "workspace" confines the agent
-    # and its shell to the workspace; "machine" is the whole-machine escape
-    # hatch. ``None`` means the workspace never chose one: it follows
-    # default_agent_fs_scope() on whichever platform reads it. Only an explicit
-    # value is persisted, so the platform default is never frozen into storage.
-    agent_fs_scope: str | None = None
-    # Whether Workspace care may act on its own [memory]/[profile] verdicts
-    # (off, dismiss, all). Operator-only: never set from an agent surface.
-    memory_handover: str = DEFAULT_MEMORY_HANDOVER
+    # Operator-only: the workspace's shared brains (empty = none), in the order the operator gave.
+    shared_brains: list[SharedBrainLink] = field(default_factory=list)
     # Operator-only per-provider overrides of the Providers defaults for new
     # chats and schedules in this workspace. Empty/missing = engine default.
     # Never set from an agent surface.
     provider_overrides: dict[str, dict[str, str]] = field(default_factory=dict)
-
-    def effective_agent_fs_scope(self) -> str:
-        """The scope the agent runs under: the explicit choice, else the platform default."""
-        return self.agent_fs_scope or default_agent_fs_scope()
+    # Sparse per-workspace Claude context-trim overrides (ciao/claude_trim.py); only keys that differ from the catalog default.
+    claude_trim: dict[str, bool] = field(default_factory=dict)
 
 
 def _coerce_workspace_disallowed(raw: object) -> list[str] | None:
@@ -535,12 +617,100 @@ def _coerce_workspace_disallowed(raw: object) -> list[str] | None:
     return None
 
 
-def _coerce_claude_ai_connectors(raw: object) -> bool:
-    if isinstance(raw, bool):
-        return raw
-    if isinstance(raw, str):
-        return raw.strip().lower() not in {"false", "0", "no", "off"}
-    return True
+def _has_control(text: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
+
+
+def shared_brain_row(link: SharedBrainLink) -> dict[str, Any]:
+    """Private registry shape. Filesystem approval is local to the registry."""
+    row: dict[str, Any] = {
+        "name": link.name,
+        "path": link.path,
+        "identity": link.identity,
+        "lifetime_id": link.lifetime_id,
+        "kind": link.kind,
+    }
+    if not link.enabled:
+        row["enabled"] = False
+    if link.sync_approval is not None:
+        row["sync_approval"] = link.sync_approval
+    if link.directory_identity is not None:
+        row["directory_identity"] = list(link.directory_identity)
+    return row
+
+
+def shared_brains_from_rows(raw: object) -> list[SharedBrainLink]:
+    """Shared-brain rows from a registry or archive, with bad rows dropped.
+
+    A hand-edited file must not smuggle in a brain the setting could never have
+    saved: a row needs a valid name, an absolute path with no control characters
+    and a non-empty identity, and no two rows may share a name, path or
+    identity. Overlap with the install or a vault is checked where the config is
+    built (``CiaoConfig``), because only it knows those roots.
+    """
+    if not isinstance(raw, list):
+        return []
+    log = logging.getLogger(__name__)
+    links: list[SharedBrainLink] = []
+    seen: set[str] = set()
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        name, path, identity = row.get("name"), row.get("path"), row.get("identity")
+        kind = row.get("kind", "git")
+        lifetime_id = row.get("lifetime_id")
+        approval = row.get("sync_approval")
+        if not (isinstance(name, str) and isinstance(path, str) and isinstance(identity, str)):
+            continue
+        sound = (
+            re.fullmatch(SHARED_BRAIN_NAME_PATTERN, name) is not None
+            and os.path.isabs(path)
+            and not _has_control(path)
+            and not _has_control(identity)
+            and bool(identity.strip())
+            and kind in ("git", "folder")
+            and (
+                "sync_approval" not in row
+                or (kind == "git" and isinstance(approval, str) and re.fullmatch(r"[0-9a-f]{64}", approval))
+            )
+        )
+        clash = {f"name:{name}", f"path:{path}", f"id:{identity}"} & seen
+        if not sound or clash:
+            log.warning("Dropping an invalid shared brain row %r", name)
+            continue
+        seen |= {f"name:{name}", f"path:{path}", f"id:{identity}"}
+        effective_lifetime = (
+            lifetime_id if isinstance(lifetime_id, str) and lifetime_id
+            else secrets.token_urlsafe(24)
+        )
+        enabled = row.get("enabled", True)
+        directory_identity = row.get("directory_identity")
+        pinned_identity: RegistrationIdentity | None = None
+        if (
+            isinstance(directory_identity, list)
+            and len(directory_identity) == 3
+            and all(type(value) is int and value > 0 for value in directory_identity[1:])
+        ):
+            volume, file_id, birth_ns = directory_identity
+            if type(volume) is int and volume >= 0:
+                # Linux and old macOS rows. Only Linux still produces a device-number pin.
+                pinned_identity = (volume, file_id, birth_ns)
+            elif (
+                isinstance(volume, str)
+                and file_id < 2**64 and birth_ns < 2**63
+                and volume != "00000000-0000-0000-0000-000000000000"
+                and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", volume)
+            ):
+                pinned_identity = (volume, file_id, birth_ns)
+        links.append(SharedBrainLink(
+            name=name, path=path, identity=identity,
+            lifetime_id=effective_lifetime,
+            kind=kind,
+            enabled=enabled if isinstance(enabled, bool) else True,
+            sync_approval=approval,
+            directory_identity=pinned_identity,
+        ))
+    return links
 
 
 def _workspace_from_mapping(data: dict) -> WorkspaceConfig | None:
@@ -553,37 +723,32 @@ def _workspace_from_mapping(data: dict) -> WorkspaceConfig | None:
     except ValueError:
         color = DEFAULT_WORKSPACE_COLOR
     try:
-        agent_fs_scope = coerce_agent_fs_scope(data.get("agent_fs_scope"))
-    except ValueError:
-        agent_fs_scope = None
-    try:
-        memory_handover = coerce_memory_handover(data.get("memory_handover"))
-    except ValueError:
-        memory_handover = DEFAULT_MEMORY_HANDOVER
-    try:
         provider_overrides = coerce_provider_overrides(data.get("provider_overrides"))
     except ValueError as exc:
         logging.getLogger(__name__).warning(
             "Ignoring invalid provider_overrides for workspace %r: %s", name, exc
         )
         provider_overrides = {}
+    raw_lifetime = data.get("lifetime_id")
+    persisted_lifetime = isinstance(raw_lifetime, str) and bool(raw_lifetime)
+    lifetime_id: str = str(raw_lifetime) if persisted_lifetime else secrets.token_urlsafe(24)
     return WorkspaceConfig(
         name=name,
         vault_root=vault_root,
+        lifetime_id=lifetime_id,
+        _lifetime_persisted=persisted_lifetime,
         default_provider=str(data.get("default_provider", "claude")).strip() or "claude",
         disallowed_tools=_coerce_workspace_disallowed(data.get("disallowed_tools")),
-        claude_ai_connectors=_coerce_claude_ai_connectors(
-            data.get("claude_ai_connectors")
+        claude_trim=absorb_legacy_claude_ai_connectors(
+            data, load_claude_trim(data.get("claude_trim"))
         ),
-        gws_profile=str(data.get("gws_profile", "")).strip(),
         color=color,
-        agent_fs_scope=agent_fs_scope,
-        memory_handover=memory_handover,
+        shared_brains=shared_brains_from_rows(data.get("shared_brains")),
         provider_overrides=provider_overrides,
     )
 
 
-def _parse_workspaces_json(raw: str) -> dict[str, WorkspaceConfig]:
+def _parse_workspaces_json(raw: str, *, generation: tuple[int, ...] | None = None) -> dict[str, WorkspaceConfig]:
     if not raw.strip():
         return {}
     try:
@@ -604,104 +769,46 @@ def _parse_workspaces_json(raw: str) -> dict[str, WorkspaceConfig]:
         return {}
     out: dict[str, WorkspaceConfig] = {}
     for item in items:
+        # Independent readers of a legacy row must derive the same lifetime
+        # from this registry generation. Settings persists it on the next save.
+        links = item.get("shared_brains")
+        if generation is not None and isinstance(links, list):
+            for link in links:
+                if isinstance(link, dict) and not (isinstance(link.get("lifetime_id"), str) and link["lifetime_id"]):
+                    seed = [generation, item.get("name"), link.get("name"), link.get("path"), link.get("identity")]
+                    link["lifetime_id"] = hashlib.sha256(json.dumps(seed).encode()).hexdigest()
         workspace = _workspace_from_mapping(item)
         if workspace is not None:
             out[workspace.name] = workspace
     return out
 
 
-# A vault directory is a workspace when it CONTAINS one of these, not when it is
-# one. `memory-vault/personal/People/` makes `personal` a workspace;
-# `memory-vault/People/` is a note folder in a single-workspace vault and must
-# not become a workspace called "People". The nesting is what separates them.
-#
-# The entity categories' own folders come from the shipped registry
-# (`entity_types.stock_entity_type_registry()`), so a category is added here the
-# same way it is added to the indexer and the linter. The three extras are the
-# names a containment test needs that a category's single folder cannot express:
-# the agent's own `Workspace/`, the `journal/` folder, and the lower-case
-# `projects` (the historical name of `Projects/`). A containment test is not a
-# type mapping, which is also why the rest of the folders are absent —
-# `Documents/` is a category folder that is deliberately not evidence of a
-# workspace, and no entry could say otherwise.
-#
-# Stock-ONLY, and by construction: this runs in `CiaoConfig.__post_init__` while
-# the workspace registry is still being bootstrapped, so the
-# `<vault>/entity-types.yaml` that could answer a better question is itself
-# inside a directory this scan has not found yet. Reading one here would be the
-# chicken-and-egg the bootstrap exists to avoid, so an install that configured
-# nothing gets exactly the set it always got, and one that did is discovered by
-# the registry it already has rather than by this.
-_WORKSPACE_EVIDENCE_EXTRA_DIRS: frozenset[str] = frozenset({"Workspace", "journal", "projects"})
-
-_WORKSPACE_EVIDENCE_DIRS: frozenset[str] = (
-    frozenset(stock_entity_type_registry().entity_folders()) | _WORKSPACE_EVIDENCE_EXTRA_DIRS
-)
-
-
-def _looks_like_workspace_dir(path: Path) -> bool:
-    """Whether ``path`` is a workspace folder inside a shared vault."""
-    if not path.is_dir() or path.name.startswith("."):
-        return False
-    if (path / "MEMORY.md").is_file():
-        return True
-    try:
-        return any(
-            child.is_dir() and child.name in _WORKSPACE_EVIDENCE_DIRS
-            for child in path.iterdir()
-        )
-    except OSError:
-        return False
-
-
-def _bootstrap_registry(vault_root: Path | None = None) -> dict[str, WorkspaceConfig]:
-    """The registry an install gets before it has one, read off the vault.
+def _bootstrap_registry(workspace_root: Path, vault_root: Path) -> dict[str, WorkspaceConfig]:
+    """The registry an install gets before it has one, read off the install root.
 
     This is the bootstrap default, not a fallback — nothing else seeds a registry
     for an install that skipped ``ciao setup``, so returning nothing would yield
-    zero workspaces. It used to manufacture BOTH ``personal`` and ``work``
-    unconditionally, which was harmless while every workspace shared one vault
-    directory and is not harmless now:
-
-    - The re-rooting plan refuses when a registered workspace has no vault
-      directory, so a phantom ``work`` entry left such an install permanently
-      unable to migrate while the blocking gate kept telling it to.
-    - Hardcoding ONE instead, as the work order proposed, moves the same problem:
-      an install whose vault really does hold ``personal/`` and ``work/`` would
-      have ``work`` unregistered, and the plan refuses on an unregistered vault
-      directory. Also stuck, from the other side.
-
-    Neither guess is right because the answer is on disk, so read it: one
-    workspace per vault directory that looks like one, and ``personal`` when none
-    do (a fresh or single-workspace vault). The evidence test is deliberately
-    nested — see ``_WORKSPACE_EVIDENCE_DIRS`` — so a vault whose notes sit
-    directly under ``People/`` yields one workspace, not a workspace per folder.
-
-    The four ``*_PERSONAL`` / ``*_WORK`` environment variables that fed the
-    two-entry shape (default model and extra disallowed tools, one pair each)
-    went with it: they could only ever describe those two hardcoded names, and an
-    install that wants per-workspace settings puts them in ``workspaces.json``,
-    which is the supported path and works for any name.
+    zero workspaces. One workspace per install folder that holds a vault folder
+    (``<install>/<name>/<vault folder name>``, the per-root layout), and
+    ``personal`` when none do. The answer is on disk, so it is read rather than
+    guessed: manufacturing ``personal`` and ``work`` unconditionally would
+    register workspaces that have no vault.
     """
     names: list[str] = []
-    if vault_root is not None and Path(vault_root).is_dir():
+    root = Path(workspace_root)
+    if root.is_dir():
         names = sorted(
             child.name
-            for child in Path(vault_root).iterdir()
-            if _looks_like_workspace_dir(child)
+            for child in root.iterdir()
+            if not child.name.startswith(".") and (child / Path(vault_root).name).is_dir()
         )
     if not names:
         names = ["personal"]
-    profile = GWS_DEFAULT_PROFILE
     return {
         name: WorkspaceConfig(
             name=name,
             vault_root=name,
             default_provider="claude",
-            # The configured profile belongs to the workspace it was configured
-            # for; anything else derived from a directory name would be a guess
-            # about someone's Google account.
-            gws_profile=profile if name == "personal" else name,
         )
         for name in names
     }
@@ -712,12 +819,10 @@ def _split_csv(raw: str) -> list[str]:
 
 
 def _parse_disallowed_tools(raw: str) -> list[str] | None:
-    """Parse a CSV denylist. Empty/missing → None (use defaults);
-    ``"none"`` → ``[]`` (explicit opt-out); CSV → parsed list.
+    """Parse a CSV denylist. Empty/missing → None, ``"none"`` → ``[]`` — both mean no extras since trims moved to claude_trim.
 
-    The None vs []-empty distinction matters because every workspace has
-    built-in defaults (the harness tool denylist). Operators who want zero
-    denylist set the literal ``"none"``.
+    The None vs []-empty distinction is kept for callers, but the harness
+    trims now live in ``claude_trim``, so neither value drops a default deny.
     """
     cleaned = raw.strip()
     if not cleaned:
@@ -753,8 +858,8 @@ def _read_or_create_secret(path: Path) -> str:
 # place. Fixed: the shell loop hardcodes the same number.
 RESTART_EXIT_CODE = 75
 
-# Google account a workspace falls back to when it links none.
-GWS_DEFAULT_PROFILE = "personal"
+# The workspace name used when a chat or project names none.
+DEFAULT_WORKSPACE_NAME = "personal"
 
 # Upload size caps for chat attachments.
 MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024
@@ -771,13 +876,11 @@ class CiaoConfig:
     workspace_root: Path
     state_path: Path
     media_root: Path
-    # Developer controls and the source checkout for developer-only
-    # deploy/restart workflows. Both are Settings (`app_settings.json`), read at
-    # startup and overlaid live by `AppSettingsStore.apply_to_config`.
-    dev_mode: bool = False
+    # The source checkout Restart redeploys from on a source install. A Setting
+    # (`app_settings.json`), read at startup and overlaid live by
+    # `AppSettingsStore.apply_to_config`.
     app_repo: Path | None = None
     bootstrap_mode: bool = False
-    suggested_workspace: Path | None = None
     vault_root: Path = Path("memory-vault")
     claude_default_model: str = CLAUDE_MODELS[0]
     # Per-workspace default models and tool denylists live on the WorkspaceConfig
@@ -788,11 +891,11 @@ class CiaoConfig:
     _workspace_registry_changed: bool = field(
         init=False, default=False, repr=False
     )
+    _workspace_registry_bytes: bytes | None = field(default=None, repr=False, compare=False)
     # Raw value of the retired ``CIAO_WORKSPACES`` variable, if an install
     # still sets it. Never used as a workspace source; server startup imports
     # it into ``.runtime/workspaces.json`` once and then ignores it.
     legacy_workspaces_env: str = field(default="", repr=False)
-    legacy_gws_profile: str = field(default="", repr=False)
     # Raw values of the retired `.env` server variables
     # (`app_settings.LEGACY_ENV_SETTINGS`) this install still sets. Never read
     # as settings; server startup imports them into Settings once.
@@ -806,6 +909,7 @@ class CiaoConfig:
     # Models tab (runtime settings store). A missing entry uses the provider's
     # own catalog default.
     provider_default_models: dict[str, str] = field(default_factory=dict)
+    disabled_providers: tuple[str, ...] = ()
     # Per-provider default thinking level for new chats, set from the PWA
     # Settings → Providers tab. A missing entry uses the provider's own default.
     provider_default_thinking: dict[str, str] = field(default_factory=dict)
@@ -814,13 +918,12 @@ class CiaoConfig:
     # missing entry uses the source chat's model.
     provider_insights_models: dict[str, str] = field(default_factory=dict)
     pwa_port: int = 8443
-    # The server binds all interfaces by default so the PWA is reachable over
-    # LAN and Tailscale; the dashboard password + login rate limit are the
-    # access control. Settings → Access & devices → Network access sets "127.0.0.1"
-    # for loopback-only (`app_settings.DEFAULT_PWA_HOST` is this default).
+    # The server always binds every interface so the PWA is reachable over LAN
+    # and Tailscale; the dashboard password + login rate limit are the access
+    # control, and loopback-only routes check the actual TCP peer. Not a
+    # setting: only the app engine's pre-setup wizard pins "127.0.0.1" for its
+    # own process (`main._pin_app_engine_bootstrap_host`).
     pwa_host: str = "0.0.0.0"
-    # Root log level name (Settings → Advanced → Developer).
-    log_level: str = "info"
     # Per-provider default model for new chats, set from the PWA Settings →
     # Models tab. Empty means the provider's own default applies.
     opencode: OpencodeSettings = field(default_factory=OpencodeSettings)
@@ -837,8 +940,28 @@ class CiaoConfig:
             vault_root = self.workspace_root / vault_root
         self.vault_root = vault_root.resolve()
         if not self.workspaces:
-            self.workspaces = _bootstrap_registry(self.vault_root)
+            self.workspaces = _bootstrap_registry(self.workspace_root, self.vault_root)
         self._workspace_registry_changed = self._normalize_workspace_vault_roots()
+        self._note_unsafe_shared_brains()
+
+    def _note_unsafe_shared_brains(self) -> None:
+        """Log shared brains that point into the install, a vault or the runtime dir.
+
+        They are kept, not dropped: ``brain_state`` reports them as
+        ``problem: outside_install`` and the update loop skips them, so the
+        operator sees them and can remove them in Settings.
+        """
+        from ciao.shared_brain import overlaps_protected  # noqa: PLC0415
+
+        for workspace in self.workspaces.values():
+            for link in getattr(workspace, "shared_brains", None) or []:
+                if overlaps_protected(self, link.path):
+                    logging.getLogger(__name__).warning(
+                        "Shared brain %r of workspace %r points into the install or a vault; "
+                        "it is kept and reported, not updated",
+                        link.name,
+                        workspace.name,
+                    )
 
     def workspace(self, name: str | None) -> WorkspaceConfig | None:
         if not name:
@@ -889,36 +1012,17 @@ class CiaoConfig:
         return self._resolve_vault_root(raw_root)
 
     def canonical_workspace_vault_root(self, workspace: str) -> Path:
-        """Standard location for a user-named workspace's notes, in the layout
-        this install is actually in.
+        """Standard location for a user-named workspace's notes: the whole vault
+        of its agent root, ``<install>/<name>/<vault folder name>``.
 
-        Two layouts, one question. Shared: a folder per workspace under the one
-        vault (``memory-vault/<name>``). Per-root, after the re-rooting: the
-        whole vault of that workspace's agent root — which is what
-        :meth:`agent_vault_root` already derives from the same receipt.
-
-        Answering "shared" unconditionally made this a claim about the past.
-        The vault-location check compares the resolved vault against this and
-        raised "The personal vault is not in its standard folder" on a correctly
-        migrated install, for every workspace, permanently — with a chat prompt
-        telling the operator to move the vault back to where the migration had
-        just moved it from. A standard location that disagrees with the layout
-        is worse than no check at all.
+        Derived directly, not through :meth:`agent_vault_root`: that resolver
+        follows the registry, and a registered nonstandard root must not become
+        the canonical destination merely by being registered.
         """
         name = _clean_relative_path(workspace)
         if not name or len(Path(name).parts) != 1:
             raise ValueError("workspace name must identify one vault folder")
-        if self.agent_root(name) != self.workspace_root:
-            return self.agent_vault_root(name)
-        candidate = self.vault_root / name
-        if candidate.is_symlink():
-            raise ValueError("workspace vault folder must not be a symlink")
-        resolved = candidate.resolve()
-        if resolved.parent != self.vault_root:
-            raise ValueError("workspace vault folder must stay inside the vault root")
-        if resolved.exists() and not resolved.is_dir():
-            raise ValueError("workspace vault folder must be a directory")
-        return resolved
+        return self.agent_root(name) / self.vault_root.name
 
     def stored_workspace_vault_root(self, workspace: str) -> str:
         """Portable registry value for a workspace's standard vault folder."""
@@ -929,89 +1033,147 @@ class CiaoConfig:
             return str(root)
 
     def agent_root(self, name: str) -> Path:
-        """Per-workspace directory that will hold that workspace's agent assets.
+        """Per-workspace directory that holds that workspace's agent assets.
 
-        The future home of a workspace's own ``CLAUDE.md``, ``.mcp.json``,
-        ``.claude/`` assets, and ``memory-vault/``. The derivation is
-        ``workspace_root / name``, but the per-workspace subdirectory only
-        exists after the re-rooting release, so every workspace still resolves
-        to ``workspace_root`` itself for now. A later phase flips the return to
-        the derived path; this method is the single seam for that change.
+        The home of a workspace's own ``AGENTS.md``, ``.mcp.json``,
+        ``.claude/`` assets, and ``memory-vault/``: always
+        ``workspace_root / name``.
         """
         name = _clean_relative_path(name)
         if not name or len(Path(name).parts) != 1 or any(
             sep in name for sep in ("/", "\\")
         ):
             raise ValueError("workspace name must identify one folder")
-        # Flipped per install by the re-rooting migration, not by a release date.
-        # Gating on the migration's own receipt is what makes the change atomic:
-        # an install that has not re-rooted keeps resolving to workspace_root, so
-        # a half-flipped state cannot exist. Deleting the legacy filters before
-        # this returns a real subdirectory would leave no filter over a still
-        # prefixed index, which is fail-open and strictly worse than today.
-        if self._rerooted():
-            return self.workspace_root / name
-        return self.workspace_root
+        return self.workspace_root / name
 
     def agent_vault_root(self, name: str) -> Path:
         """The vault whose ``INDEX.md`` this workspace's agent root owns.
 
         Distinct from :meth:`workspace_vault_root`, and the difference matters:
 
-        ``workspace_vault_root`` is where a workspace's NOTES live. Before the
-        re-rooting that is a subtree of one shared vault
-        (``memory-vault/<name>``); after it, the whole vault of that root.
+        ``workspace_vault_root`` is where a workspace's NOTES live: the whole
+        vault of its root.
 
         This is where the aggregate FILES about those notes live — ``INDEX.md``
-        and ``VOCABULARY.md``. Before the re-rooting there is exactly one such
-        pair for the whole install, so every workspace resolves to the shared
-        vault root; after it, each root owns its own pair. Derived from
-        :meth:`agent_root`, so it flips on the same receipt and cannot disagree
-        with it.
+        and ``VOCABULARY.md``. Each root owns its own pair, derived from
+        :meth:`agent_root` so the two cannot disagree.
 
-        Written as ``agent_root / <vault dir name>`` because that is literally
-        what the migration produces: ``workspace_reroot.plan`` moves each vault
-        to ``<name>/<vault dir name>``.
+        Written as ``agent_root / <vault dir name>``, the standard per-root
+        vault ``<name>/<vault dir name>``. A registered workspace is the
+        exception: its registered root is its vault (notes ownership), so an
+        adopted folder such as ``work/brain`` or ``.`` owns its own aggregates.
         """
+        if self.adopted_workspace_vault(name):
+            return self.workspace_vault_root(name)
         return self.agent_root(name) / self.vault_root.name
+
+    def adopted_workspace_vault(self, name: str) -> bool:
+        """Whether a workspace's registered vault is an explicit adoption.
+
+        The registry is the evidence: a registered root that is neither the
+        per-root standard (``<agent root>/<vault folder name>``) nor the
+        superseded shared subfolder (``<vault root>/<name>``)
+        was chosen by setup or by the operator, such as ``work/brain``, a
+        nested clone vault, ``.`` or an absolute external folder. Ownership
+        (:meth:`agent_vault_root`) reads this, so the folder a workspace owns
+        is never the folder it is told to leave.
+        Always ``False`` for an unregistered name.
+        """
+        if self.workspace(name) is None:
+            return False
+        registered = self.workspace_vault_root(name)
+        return registered not in (
+            self.vault_root / name,
+            self.agent_root(name) / self.vault_root.name,
+        )
+
+    def vault_index_ownership(
+        self, workspace: str | None, destination: Path | None = None,
+    ) -> str:
+        """Classify one aggregate INDEX destination.
+
+        This is the single ownership decision for setup, startup, search,
+        refresh, CLI, archive and repair. Connected links, synchronized paths
+        and explicit external ancestors are never Markdown-managed. A persisted
+        exact ``ciao`` row or a completed migration move is direct proof; an
+        existing registered local workspace root is also refreshed by the
+        maintainer decision, even when older installs lack provenance. Only an
+        unregistered or adopted/ambiguous destination stays on SQLite.
+        """
+        from ciao.setup_marker import read_vault_index_ownership_status
+
+        runtime = self.state_path.parent
+        if destination is None:
+            try:
+                destination = self.agent_vault_root(workspace or self.primary_workspace())
+            except (ValueError, AttributeError):
+                return INDEX_OWNERSHIP_AMBIGUOUS
+        resolved = Path(destination).expanduser().resolve()
+        from ciao.workspaces import authoritative_shared_links
+
+        links = authoritative_shared_links(runtime)
+        if links is None:
+            return INDEX_OWNERSHIP_EXTERNAL
+        ownership, ownership_trusted = read_vault_index_ownership_status(runtime)
+        if not ownership_trusted:
+            return INDEX_OWNERSHIP_EXTERNAL
+        receipt = read_rooting_receipt(runtime)
+        decision = classify_vault_index_destination(
+            resolved,
+            ownership=ownership,
+            linked_roots=links,
+            receipt=receipt,
+            install_root=self.workspace_root,
+        )
+        if decision != INDEX_OWNERSHIP_AMBIGUOUS:
+            return decision
+        if not workspace or self.workspace(workspace) is None:
+            return decision
+        if self.adopted_workspace_vault(workspace):
+            return decision
+        try:
+            local_roots = {
+                Path(self.agent_vault_root(workspace)).expanduser().resolve(),
+            }
+        except (ValueError, AttributeError):
+            return decision
+        return (
+            INDEX_OWNERSHIP_CIAO
+            if resolved in local_roots
+            else decision
+        )
+
+    def ciao_owned_vault_index(self, workspace: str | None) -> bool:
+        """Whether Ciao owns the index destination for this scan target."""
+        return self.vault_index_ownership(workspace) == INDEX_OWNERSHIP_CIAO
 
     @property
     def logs_root(self) -> Path:
         """The shared logs root. See :func:`logs_root_for`.
 
-        Before the re-rooting it is the only archive, ``<vault>/Logs``. After it,
-        ``<install>/Logs`` holds what predates per-workspace archives and could not
-        be attributed to a workspace: loose files, ``CLI/``, ``Telegram/``,
-        ``Meetings/``, and chat ids not in the registry. New chat archives go to
-        :meth:`chats_root` for their workspace. Readers scan :meth:`logs_roots`.
-
-        Receipt-gated through the same ``_rerooted`` check as
-        :meth:`agent_root`, so the two can never disagree about which layout the
-        install is on.
+        ``<install>/Logs`` holds what could not be attributed to a workspace:
+        loose files, ``CLI/``, ``Telegram/``, ``Meetings/``, and chat ids not in the
+        registry. New chat archives go to :meth:`chats_root` for their
+        workspace. Readers scan :meth:`logs_roots`.
         """
-        return (
-            self.workspace_root / "Logs" if self._rerooted() else self.vault_root / "Logs"
-        )
+        return logs_root_for(self.workspace_root)
 
     def chats_root(self, workspace: str) -> Path:
         """Where a chat of *workspace* archives: ``<agent_root(workspace)>/Logs/Chats``
-        after the re-rooting; ``self.logs_root / "Chats"`` before it, and for
-        workspace ``""`` (a chat with no workspace has no agent root).
+        ; ``self.logs_root / "Chats"`` for workspace ``""`` (a chat with no
+        workspace has no agent root).
 
         ``agent_root``'s ``ValueError`` propagates for a malformed name. Callers pass
         registered names only.
         """
-        if not workspace or not self._rerooted():
+        if not workspace:
             return self.logs_root / "Chats"
         return self.agent_root(workspace) / "Logs" / "Chats"
 
     def logs_roots(self) -> list[Path]:
-        """Every archive Logs root a reader must scan: each agent root's ``Logs``
-        after the re-rooting, then the shared ``logs_root``. Before the re-rooting,
-        ``[logs_root]``. De-duplicated, order kept.
+        """Every archive Logs root a reader must scan: each agent root's ``Logs``,
+        then the shared ``logs_root``. De-duplicated, order kept.
         """
-        if not self._rerooted():
-            return [self.logs_root]
         roots = [root / "Logs" for root, _ in self.agent_root_targets()]
         return list(dict.fromkeys([*roots, self.logs_root]))
 
@@ -1022,41 +1184,32 @@ class CiaoConfig:
     def agent_root_targets(self) -> list[tuple[Path, str]]:
         """Every agent root in this install, as ``(root, workspace name)``.
 
-        One target before the re-rooting — the install root itself, unnamed,
-        because that is where the single set of provider assets lives. One per
-        workspace afterwards, because each root then owns its own ``AGENTS.md``,
-        ``.claude/``, ``skills/`` and mirrors. The install root is intentionally
-        absent after that transition: ``workspace_reroot`` moves the shared
-        guide into the primary root, and a root-level guide is no longer an
-        agent asset to rename or sync.
-
-        The seam for anything inspecting or listing agent assets. Reading
-        ``workspace_root`` directly still finds the install root's stale
-        ``.claude/`` after the migration, whose links point at a catalog that
-        moved — which is why the health panel reported every custom skill as
-        broken on a correctly migrated install.
+        One per workspace, because each root owns its own ``AGENTS.md``,
+        ``.claude/``, ``skills/`` and mirrors. The install root is not an agent
+        root. The seam for anything inspecting or listing agent assets.
         """
-        if not self._rerooted():
-            return [(self.workspace_root, "")]
         return [
             (self.agent_root(name), name) for name in self.workspace_names() if name
         ]
 
+    def index_source_roots(self) -> frozenset[Path]:
+        """Every notes tree that must remain outside the connected index store."""
+        return frozenset(
+            [root.resolve() for root, _, _ in self.vault_scan_targets()]
+            + [Path(link.path).resolve() for ws in self.workspaces.values() for link in ws.shared_brains]
+        )
+
     def vault_scan_targets(self) -> list[tuple[Path, str, Path]]:
         """Every vault in this install, as ``(root, workspace, path prefix)``.
 
-        One target before the re-rooting — the shared vault, unstamped, so the
-        first-path-segment inference labels the workspaces exactly as it does
-        today. One target PER ROOT afterwards, each stamped with its workspace
-        and rendering paths under ``<name>/memory-vault`` so two roots holding a
-        note of the same name do not render the same path.
+        One target PER ROOT, each stamped with its workspace and rendering paths
+        under ``<name>/memory-vault`` so two roots holding a note of the same
+        name do not render the same path.
 
         This is the seam for anything that means "all the notes in this install":
-        reading ``vault_root`` directly gives a directory that does not exist
-        after the migration, which is why the Memory Map came back empty.
+        ``vault_root`` is the install's own vault folder name, not a directory
+        that holds notes.
         """
-        if not self._rerooted():
-            return [(self.vault_root, "", Path("memory-vault"))]
         targets: list[tuple[Path, str, Path]] = []
         for name in self.workspace_names():
             if not name:
@@ -1064,24 +1217,6 @@ class CiaoConfig:
             root = self.agent_vault_root(name)
             targets.append((root, name, Path(name) / root.name))
         return targets
-
-    def _rerooted(self) -> bool:
-        """Whether this install has completed the per-workspace re-rooting.
-
-        Cached in a module-level map keyed by runtime directory, because
-        ``CiaoConfig`` uses slots and ``agent_root`` is called on hot paths: a
-        stat per call would be wasteful for a value that changes exactly once in
-        an install's life. ``reset_reroot_cache`` clears it, which the migration
-        itself calls after writing its receipt.
-        """
-        key = str(self.state_path.parent)
-        cached = _REROOTED_CACHE.get(key)
-        if cached is None:
-            from ciao.workspace_reroot import read_receipt
-
-            cached = read_receipt(self.state_path.parent) is not None
-            _REROOTED_CACHE[key] = cached
-        return cached
 
     def _resolve_vault_root(self, raw_root: str) -> Path:
         cleaned = _clean_relative_path(raw_root)
@@ -1244,15 +1379,40 @@ class CiaoConfig:
                 changed = True
         return changed
 
-    def persist_workspace_registry(self) -> None:
-        """Atomically persist the live workspace registry."""
-        path = self.state_path.parent / "workspaces.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
+    def persist_workspace_registry(
+        self, *, owner: Any | None = None, retirement: PreparedQueueRetirement | None = None,
+    ) -> None:
+        """Atomically persist the live registry if its loaded snapshot is current."""
+        from ciao.workspaces import (
+            replace_workspace_registry,
+            acquire_workspace_registry,
+            workspace_registry_lock,
+        )  # noqa: PLC0415
+
+        with workspace_registry_lock(self):
+            payload = self._workspace_registry_payload()
+            own_owner = owner is None
+            if owner is None:
+                owner = acquire_workspace_registry(self)
+            try:
+                self._workspace_registry_bytes = replace_workspace_registry(
+                    self, payload, expected=self._workspace_registry_bytes, owner=owner, retirement=retirement,
+                )
+                self._workspace_registry_changed = False
+                for workspace in self.workspaces.values():
+                    workspace._lifetime_persisted = True
+            finally:
+                if own_owner:
+                    owner.close()
+
+    def _workspace_registry_payload(self) -> bytes:
+        """Serialize the in-memory registry without writing it."""
         payload: list[dict[str, Any]] = []
         for workspace in self.workspaces.values():
             row: dict[str, Any] = {
                 "name": workspace.name,
                 "vault_root": workspace.vault_root,
+                "lifetime_id": workspace.lifetime_id,
                 # Persist the effective provider, not a stale registry value
                 # left behind after a provider was removed.  The route layer
                 # already serializes this way; keeping the config registry
@@ -1262,23 +1422,19 @@ class CiaoConfig:
                     workspace.name
                 ),
                 "disallowed_tools": workspace.disallowed_tools,
-                "claude_ai_connectors": workspace.claude_ai_connectors,
-                "gws_profile": workspace.gws_profile,
                 "color": workspace.color,
             }
-            # Only an explicit choice is stored; an unset scope keeps no key
-            # so it keeps following the platform it loads on.
-            if workspace.agent_fs_scope is not None:
-                row["agent_fs_scope"] = workspace.agent_fs_scope
-            if workspace.memory_handover != DEFAULT_MEMORY_HANDOVER:
-                row["memory_handover"] = workspace.memory_handover
+            # Sparse: a workspace on the catalog defaults keeps no key.
+            if workspace.claude_trim:
+                row["claude_trim"] = workspace.claude_trim
+            if workspace.shared_brains:
+                row["shared_brains"] = [
+                    shared_brain_row(link) for link in workspace.shared_brains
+                ]
             if workspace.provider_overrides:
                 row["provider_overrides"] = workspace.provider_overrides
             payload.append(row)
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8", newline="")
-        tmp.replace(path)
-        self._workspace_registry_changed = False
+        return (json.dumps(payload, indent=2) + "\n").encode("utf-8")
 
     def _archived_workspace_names(self) -> set[str]:
         """Casefolded names recorded in ``<install>/.archived-workspaces/*/archive.json``."""
@@ -1299,7 +1455,7 @@ class CiaoConfig:
                 names.add(str(data["name"]).casefold())
         return names
 
-    def import_legacy_workspaces_env(self) -> list[str]:
+    def import_legacy_workspaces_env(self, *, owner: Any = None) -> list[str]:
         """Import the retired ``CIAO_WORKSPACES`` variable into the registry, once.
 
         ``CIAO_WORKSPACES`` used to override ``.runtime/workspaces.json`` on
@@ -1326,6 +1482,11 @@ class CiaoConfig:
         raw = self.legacy_workspaces_env.strip()
         if not raw:
             return []
+        from ciao.workspaces import workspace_registry_claim, ensure_registry_current
+        if owner is None:
+            with workspace_registry_claim(self) as claim:
+                return self.import_legacy_workspaces_env(owner=claim)
+        ensure_registry_current(self)
         runtime_root = self.state_path.parent
         marker = runtime_root / LEGACY_WORKSPACES_IMPORT_MARKER
         if marker.exists():
@@ -1337,9 +1498,11 @@ class CiaoConfig:
             return []
         legacy = _parse_workspaces_json(raw)
         # Overrides can carry a permission mode and are operator-set in
-        # Settings only; an environment import never brings them in.
+        # Settings only; an environment import never brings them in. The same
+        # holds for Claude context trims.
         for imported_workspace in legacy.values():
             imported_workspace.provider_overrides = {}
+            imported_workspace.claude_trim = {}
         # A workspace archived in Settings left the registry on purpose; the
         # variable must not bring it back while its folder sits in the archive.
         archived = self._archived_workspace_names()
@@ -1351,25 +1514,22 @@ class CiaoConfig:
                 ", ".join(skipped),
             )
             legacy = {n: w for n, w in legacy.items() if n.casefold() not in archived}
-        registry_path = runtime_root / "workspaces.json"
-        on_disk: dict[str, WorkspaceConfig] = {}
-        try:
-            if registry_path.is_file():
-                on_disk = _parse_workspaces_json(
-                    registry_path.read_text(encoding="utf-8")
-                )
-        except OSError:
-            on_disk = {}
+        on_disk = _parse_workspaces_json((self._workspace_registry_bytes or b"").decode("utf-8"))
+        previous = self.workspaces
         if on_disk:
             imported = {n: w for n, w in legacy.items() if n not in self.workspaces}
-            self.workspaces.update(imported)
+            self.workspaces = {**self.workspaces, **imported}
         else:
             imported = dict(legacy)
             if imported:
                 self.workspaces = dict(imported)
         if imported:
             self._normalize_workspace_vault_roots()
-            self.persist_workspace_registry()
+            try:
+                self.persist_workspace_registry(owner=owner)
+            except BaseException:
+                self.workspaces = previous
+                raise
         runtime_root.mkdir(parents=True, exist_ok=True)
         marker.write_text(
             json.dumps(
@@ -1387,79 +1547,9 @@ class CiaoConfig:
             "Workspaces are managed in Settings now; remove CIAO_WORKSPACES "
             "from .env.",
             ", ".join(imported) if imported else "no new workspaces",
-            registry_path,
+            runtime_root / "workspaces.json",
         )
         return list(imported)
-
-    def import_legacy_gws_profile_env(self) -> list[str]:
-        profile = self.legacy_gws_profile.strip()
-        if not profile:
-            return []
-        runtime_root = self.state_path.parent
-        marker = runtime_root / LEGACY_GWS_PROFILE_IMPORT_MARKER
-        if marker.exists():
-            return []
-        registry_path = runtime_root / "workspaces.json"
-        if not registry_path.is_file():
-            return []
-        try:
-            entries = json.loads(registry_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError):
-            return []
-        if not isinstance(entries, list) or not entries:
-            return []
-        from ciao.gws_auth import known_profiles
-
-        try:
-            if profile not in set(known_profiles(self)):
-                return []
-        except Exception:
-            return []
-        imported: list[str] = []
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            if str(entry.get("gws_profile", "") or "").strip():
-                continue
-            name = str(entry.get("name", "") or "").strip()
-            workspace = self.workspaces.get(name)
-            if workspace is None or workspace.gws_profile.strip():
-                continue
-            entry["gws_profile"] = profile
-            imported.append(name)
-        if imported:
-            tmp = registry_path.with_suffix(".json.tmp")
-            try:
-                tmp.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8", newline="")
-                tmp.replace(registry_path)
-            except OSError:
-                logger.warning("Could not migrate the legacy GWS profile", exc_info=True)
-                return []
-            for name in imported:
-                self.workspaces[name].gws_profile = profile
-        try:
-            marker.write_text(
-                json.dumps(
-                    {
-                        "imported_at": datetime.now(UTC).isoformat(),
-                        "profile": profile,
-                        "workspaces": imported,
-                    },
-                    indent=2,
-                )
-                + "\n",
-                encoding="utf-8", newline="",
-            )
-        except OSError:
-            logger.warning("Could not record the legacy GWS profile migration", exc_info=True)
-        if imported:
-            logger.warning(
-                "GWS_PROFILE is no longer read; migrated %s to account %r once. "
-                "Google accounts are managed in Settings; remove GWS_PROFILE from .env.",
-                ", ".join(imported),
-                profile,
-            )
-        return imported
 
     def default_model_for_workspace(
         self, workspace: str | None, provider: str | None = None
@@ -1605,116 +1695,41 @@ class CiaoConfig:
             return cast(BridgeMode, mode)
         return self.claude_mode
 
-    def _declared_mcp_server_names(self, workspace: str | None = None) -> list[str]:
-        """Names of servers declared in the project ``.mcp.json`` files.
-
-        Returns the union of server names across the same candidate files the
-        MCP status panel discovers, with ``workspace``'s agent root first: a
-        chat runs with its agent root as cwd, so ``<install>/<name>/.mcp.json``
-        is the file that actually grants servers to it. A file that cannot be
-        parsed contributes no names; Claude Code cannot load servers from it
-        either.
-        """
-        workspace_root = self.workspace_root
-        candidates = [
-            workspace_root / ".mcp.json",
-            workspace_root.parent / ".mcp.json",
-            workspace_root.parent / "ciao" / ".mcp.json",
-        ]
-        if workspace:
-            try:
-                agent_root = self.agent_root(workspace)
-            except ValueError:
-                # An unusable workspace name names no root; the shared
-                # candidates still apply.
-                agent_root = workspace_root
-            if agent_root != workspace_root:
-                candidates.insert(0, agent_root / ".mcp.json")
-        names: list[str] = []
-        seen: set[str] = set()
-        for path in candidates:
-            if not path.is_file():
-                continue
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError, TypeError):
-                continue
-            if not isinstance(data, dict):
-                continue
-            mcp_dict = data.get("mcpServers") or data.get("mcp_servers") or {}
-            if not isinstance(mcp_dict, dict):
-                continue
-            for raw_name in mcp_dict:
-                name = str(raw_name)
-                if name and name not in seen:
-                    seen.add(name)
-                    names.append(name)
-        return names
-
     def disallowed_tools_for_workspace(self, workspace: str | None) -> list[str]:
         """Tools to deny for a chat in this workspace.
 
-        The effective denylist is the workspace's extra tools
-        (``disallowed_tools``), which defaults to the harness set
-        (``_DEFAULT_HARNESS_DISALLOWED_TOOLS``) for every workspace. Every chat
-        blocks the PWA-irrelevant harness tools (plan mode, cron, /loop wakeup,
-        routine trigger, push, notebook edit, design-system sync). MCP servers
-        are scoped by where they are declared — each workspace's own agent-root
-        ``.mcp.json`` and the provider's local scope — and every declared server
-        loads; an ``mcp__<server>`` entry in ``disallowed_tools`` blocks one.
-
-        Prepended to all of it, unconditionally, is
-        :func:`credential_path_deny_rules` — the ``.env`` / ``.runtime`` /
-        ``secrets`` file-tool denies. Those are not part of ``extras``, so a
-        workspace that overrides ``disallowed_tools`` (or opts out with the
-        literal ``none``) still gets them. See that function for what they do
-        and do not cover.
+        Denies are additive. The harness trims come from the workspace's
+        ``claude_trim`` map (see ``ciao/claude_trim.py``), with the catalog
+        defaults for every option it does not name. ``disallowed_tools`` adds
+        extra tools on top of them, and an ``mcp__<server>`` entry there blocks
+        one MCP server. MCP servers are otherwise scoped by where they are
+        declared — each workspace's own agent-root ``.mcp.json`` and the
+        provider's local scope — and every declared server loads.
 
         ``disallowed_tools`` is only applied when the chat's provider is
         ``claude`` (see the ``if chat.provider != "claude": return []`` guard in
-        project_chats). opencode is constrained by the equivalent session
-        permission rules its own provider builds
-        (``ciao/providers/opencode.py::mode_settings``), not by this list, so
-        the credential denies above exist in both places and must stay in sync.
+        project_chats).
 
         An unregistered workspace name — a stale reference, or a renamed or
-        deleted workspace — gets the defaults rather than an empty denylist. It
-        was the one input that reached the model with nothing denied.
+        deleted workspace — gets the catalog defaults rather than an empty
+        denylist. It was the one input that reached the model with nothing denied.
         """
         workspace_config = self.workspace(workspace)
-        extras = workspace_config.disallowed_tools if workspace_config else None
-        if extras is None:
-            extras = list(_DEFAULT_HARNESS_DISALLOWED_TOOLS)
-        # The resolved runtime root, not just the `**/.runtime/**` name: an
-        # operator who moved it with `CIAO_RUNTIME_ROOT` must not lose the
-        # guard on the stores it holds.
-        fixed = credential_path_deny_rules(self.state_path.parent)
-        return list(dict.fromkeys([*fixed, *extras]))
+        trim = workspace_config.claude_trim if workspace_config else {}
+        extras = (workspace_config.disallowed_tools or []) if workspace_config else []
+        return list(dict.fromkeys([*trim_tool_denies(trim), *extras]))
 
-    def memory_pass_denied_tools(self, workspace: str | None) -> list[str]:
-        """Tool denies carried only by the end-of-conversation memory pass.
+    def claude_settings_for_workspace(self, workspace: str | None) -> dict[str, Any]:
+        """The Claude CLI settings layer (``skillOverrides`` plus ``disable*`` keys) for this workspace.
 
-        Additive to :meth:`disallowed_tools_for_workspace`, not a replacement
-        for it: the pass keeps every workspace deny and adds two blocks a pass
-        must never have. First, all MCP — every ``mcp__<server>`` for every
-        server ``.mcp.json`` declares. Second, all shipped ``gws-*`` skills, as
-        ``Skill(<name>)`` denies, so the pass cannot reach Google Workspace.
-
-        The skill set is read from the packaged stock skills on disk, so a
-        newly shipped gws skill is denied without a code change.
+        Built from the workspace's ``claude_trim``; an unregistered workspace gets the catalog defaults.
         """
-        from ciao.gws_skills import shipped_gws_skills
-
-        mcp = [f"mcp__{name}" for name in self._declared_mcp_server_names(workspace)]
-        stock = Path(__file__).resolve().parent / "stock" / "skills"
-        skills = [f"Skill({name})" for name in shipped_gws_skills(stock)]
-        return list(dict.fromkeys([*mcp, *skills]))
+        workspace_config = self.workspace(workspace)
+        return claude_settings_layer(workspace_config.claude_trim if workspace_config else {})
 
     @classmethod
     def from_env(
         cls, env: dict[str, str] | None = None, *, export: bool = True,
-        installer_bootstrap: bool = False,
-        installer_suggest_workspace: str | None = None,
     ) -> "CiaoConfig":
         """Build a config from the environment.
 
@@ -1735,25 +1750,6 @@ class CiaoConfig:
         discovery branch below already uses. Use it for anything read-only —
         a diagnostic must not change its caller's environment.
         """
-        if installer_bootstrap:
-            root = Path.home() / ".ciao" / "installer-bootstrap"
-            launcher, runtime = root / "launcher", root / "runtime"
-            for path in (root, launcher, runtime):
-                if path.is_symlink():
-                    raise ValueError(f"installer bootstrap refuses symlink path: {path}")
-            launcher.mkdir(parents=True, exist_ok=True)
-            runtime.mkdir(parents=True, exist_ok=True)
-            return cls(
-                pwa_auth_token=secrets.token_urlsafe(32),
-                workspace_root=root,
-                state_path=runtime / "state.json",
-                media_root=runtime / "media",
-                vault_root=root / "memory-vault",
-                bootstrap_mode=True,
-                suggested_workspace=Path(installer_suggest_workspace) if installer_suggest_workspace is not None else None,
-                pwa_host="127.0.0.1",
-                pwa_port=8443,
-            )
         overlay: dict[str, str] = {}
         if env is None:
             workspace_env_val = os.environ.get("CIAO_WORKSPACE", "").strip() or "."
@@ -1808,8 +1804,7 @@ class CiaoConfig:
                 cwd = None
             if cwd is not None and is_set_up_workspace(cwd):
                 # Started inside a set-up workspace (`ciao run` from the
-                # workspace folder, or the Windows logon task, whose working
-                # directory is the workspace). Setup used to write
+                # workspace folder). Setup used to write
                 # CIAO_WORKSPACE=. into `.env` for this; the registry is the
                 # marker now. Checked before discovery, so a run inside a
                 # scratch workspace never attaches to the installed one.
@@ -1826,15 +1821,13 @@ class CiaoConfig:
         bootstrap_mode = not _workspace_env(source)
         if bootstrap_mode:
             workspace_root = _bootstrap_workspace(source)
-            runtime_default = workspace_root / ".runtime"
             pwa_auth_token = _read_or_create_secret(
-                runtime_default / "bootstrap-auth-token"
+                workspace_root / ".runtime" / "bootstrap-auth-token"
             )
         else:
             workspace_root = Path(
                 _workspace_env(source) or "."
             ).expanduser().resolve()
-            runtime_default = Path(".runtime")
             if not pwa_auth_token:
                 # A workspace .env with no password (hand-written; setup always
                 # writes one). Sessions still have to be signed, so persist a
@@ -1853,12 +1846,7 @@ class CiaoConfig:
             vault_root = vault_root.resolve()
         else:
             vault_root = (workspace_root / "memory-vault").resolve()
-        runtime_root = Path(
-            source.get("CIAO_RUNTIME_ROOT", "").strip() or str(runtime_default)
-        ).expanduser()
-        if not runtime_root.is_absolute():
-            runtime_root = workspace_root / runtime_root
-        runtime_root = runtime_root.resolve()
+        runtime_root = resolve_engine_runtime_root(workspace_root, source.get("CIAO_RUNTIME_ROOT", ""))
         state_path = runtime_root / "state.json"
         media_root = runtime_root / "telegram_media"  # keep old path for existing media
         # The runtime registry is the only source of the workspace list: it is
@@ -1866,26 +1854,24 @@ class CiaoConfig:
         # read as a source; its raw value is kept only so server startup can
         # import it once (see ``import_legacy_workspaces_env``).
         workspaces_json = ""
+        generation = None
         workspaces_path = runtime_root / "workspaces.json"
         try:
-            if workspaces_path.is_file():
-                workspaces_json = workspaces_path.read_text(encoding="utf-8")
-        except PermissionError as exc:
-            from ciao.workspace_reroot import RuntimeStateUnreadable  # noqa: PLC0415
-
+            with workspaces_path.open("rb") as stream:
+                registry_bytes = stream.read()
+                info = os.fstat(stream.fileno())
+                generation = (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size)
+            workspaces_json = registry_bytes.decode("utf-8")
+        except FileNotFoundError:
+            registry_bytes = None
+        except OSError as exc:
             raise RuntimeStateUnreadable(workspaces_path) from exc
-        except OSError:
-            workspaces_json = ""
 
-        workspaces = _parse_workspaces_json(workspaces_json) or _bootstrap_registry(vault_root)
+        workspaces = _parse_workspaces_json(workspaces_json, generation=generation) or _bootstrap_registry(workspace_root, vault_root)
 
-        # Settings the server needs before it exists (bind address, log level),
-        # read from the runtime root like the registry above. Read-only: the
-        # one-time import of their retired `.env` variables happens at server
-        # startup, which then overlays the result (`apply_to_config`).
+        # Read settings from the runtime root like the registry above. Only
+        # server startup imports the retired source checkout variable.
         from ciao.app_settings import (
-            DEFAULT_LOG_LEVEL,
-            DEFAULT_PWA_HOST,
             LEGACY_ENV_SETTINGS,
             read_app_settings,
         )
@@ -1898,24 +1884,23 @@ class CiaoConfig:
             if str(source.get(name, "") or "").strip()
         }
 
-        return cls(
+        config = cls(
             pwa_auth_token=pwa_auth_token,
             workspace_root=workspace_root,
             state_path=state_path,
             media_root=media_root,
-            dev_mode=stored.dev_mode,
             app_repo=app_repo,
             bootstrap_mode=bootstrap_mode,
             vault_root=vault_root,
             claude_mode="auto",
             pwa_port=int(source.get("PWA_PORT", "8443")),
-            pwa_host=stored.pwa_host or DEFAULT_PWA_HOST,
-            log_level=stored.log_level or DEFAULT_LOG_LEVEL,
             legacy_env_settings=legacy_env_settings,
+            disabled_providers=stored.disabled_providers,
             workspaces=workspaces,
+            _workspace_registry_bytes=registry_bytes,
             legacy_workspaces_env=str(source.get("CIAO_WORKSPACES", "") or "").strip(),
-            legacy_gws_profile=str(source.get("GWS_PROFILE", "") or "").strip(),
         )
+        return config
 
 
 logger = logging.getLogger(__name__)
@@ -1938,6 +1923,88 @@ def active_workspace_vault_root(env: Mapping[str, str]) -> Path | None:
     if config.workspace(active) is None:
         return None
     return Path(config.agent_vault_root(active)).resolve()
+
+
+def active_workspace_index_is_ciao_owned(env: Mapping[str, str]) -> bool | None:
+    """Ownership decision for the active workspace's aggregate index, if known."""
+    active = str(env.get("CIAO_ACTIVE_WORKSPACE", "") or "").strip()
+    if not active:
+        return None
+    source = installed_workspace_env(env)
+    if not source.get("PWA_AUTH_TOKEN", "").strip():
+        source["PWA_AUTH_TOKEN"] = "vault-root"
+    config = CiaoConfig.from_env(source, export=False)
+    if config.workspace(active) is None:
+        return None
+    return config.ciao_owned_vault_index(active)
+
+
+@dataclass(frozen=True)
+class ConnectedWorkspace:
+    link: SharedBrainLink | None
+    vault_base: Path
+    name: str
+    root: Path
+    source_roots: frozenset[Path]
+
+
+def configured_connected_workspace(env: Mapping[str, str], root: Path, *,
+                                   registered_brains_only: bool = False) -> ConnectedWorkspace | None:
+    """Identify a registered connected brain for CLI index and search operations."""
+    source = installed_workspace_env(env)
+    if not source.get("PWA_AUTH_TOKEN"):
+        source["PWA_AUTH_TOKEN"] = "vault-root"
+    config = CiaoConfig.from_env(source, export=False)
+    wanted = root.resolve()
+    active = str(env.get("CIAO_ACTIVE_WORKSPACE") or "")
+    targets = config.vault_scan_targets()
+    matches: list[str] = []
+    for target, name, _prefix in targets:
+        if not name or not wanted.is_relative_to(target.resolve()):
+            continue
+        if config.vault_index_ownership(name, target) == INDEX_OWNERSHIP_CIAO:
+            # The requested root is the aggregate Markdown destination itself;
+            # its search snapshot is the private install index, not a connected
+            # brain database.
+            return None
+        if registered_brains_only and not config.adopted_workspace_vault(name):
+            continue
+        matches.append(name)
+    links: dict[str, SharedBrainLink] = {}
+    for name, workspace in config.workspaces.items():
+        for link in workspace.shared_brains:
+            recorded = Path(link.path)
+            resolved = recorded.resolve()
+            if wanted.is_relative_to(resolved):
+                if recorded != resolved:
+                    raise OSError("linked brain path changed since registration")
+                if name not in links or len(link.path) > len(links[name].path):
+                    links[name] = link
+                if name not in matches:
+                    matches.append(name)
+    if active in matches:
+        return ConnectedWorkspace(links.get(active), config.vault_root, active, wanted, config.index_source_roots())
+    if len(matches) > 1:
+        raise ValueError("select a workspace for this shared connected folder")
+    return ConnectedWorkspace(links.get(matches[0]), config.vault_root, matches[0], wanted, config.index_source_roots()) if matches else None
+
+
+def configured_vault_index_ownership(
+    env: Mapping[str, str], destination: Path,
+) -> str:
+    """Classify one explicitly named aggregate destination for the CLI."""
+    source = installed_workspace_env(env)
+    if not source.get("PWA_AUTH_TOKEN", "").strip():
+        source["PWA_AUTH_TOKEN"] = "vault-root"
+    config = CiaoConfig.from_env(source, export=False)
+    return config.vault_index_ownership(None, destination)
+
+
+def configured_runtime_root(env: Mapping[str, str]) -> Path:
+    """Resolve the engine runtime directory using the installed-workspace contract."""
+    source = installed_workspace_env(env)
+    workspace = Path(_workspace_env(source) or ".").expanduser().resolve()
+    return resolve_engine_runtime_root(workspace, source.get("CIAO_RUNTIME_ROOT", ""))
 
 
 # Backward-compatible alias used by project_chats.py and other modules

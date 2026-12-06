@@ -6,7 +6,7 @@ This document is for agents and operators working inside an installed Ciaobot wo
 
 - `CIAO_CUSTOMIZATION.md`: this guide.
 - `.env`: server config (auth, host/port) and runtime paths.
-- `.runtime/workspaces.json`: logical workspaces, managed from Settings → Overview → All workspaces.
+- `.runtime/workspaces.json`: logical workspaces, managed from Settings → Workspace.
 - `.claude/agents/`: project agents available to Claude-backed chats.
 - `.claude/commands/`: slash commands available to Claude-backed chats.
 - `.claude/skills/`: skills available to Claude-backed chats.
@@ -23,7 +23,7 @@ Ciaobot has two workspace concepts:
 - `CIAO_WORKSPACE`: the filesystem root for this local Ciaobot instance. It contains `.env`, `.runtime/`, `.claude/`, and usually `memory-vault/`.
 - Logical workspaces: named chat spaces such as `default`, `personal`, `work`, or `client-a`. These appear in the PWA sidebar and route projects, chats, vault roots, model defaults, and integration profiles.
 
-Logical workspaces are managed from Settings → Overview → All workspaces and stored in `.runtime/workspaces.json`, the only source of the workspace list. `.env` does not configure them: the retired `CIAO_WORKSPACES` variable is ignored (a server start imports it into the registry once, then warns until it is removed from `.env`).
+Logical workspaces are managed from Settings → Workspace and stored in `.runtime/workspaces.json`, the only source of the workspace list. `.env` does not configure them: the retired `CIAO_WORKSPACES` variable is ignored (a server start imports it into the registry once, then warns until it is removed from `.env`).
 
 Example `.runtime/workspaces.json`:
 
@@ -33,7 +33,6 @@ Example `.runtime/workspaces.json`:
     "name": "default",
     "vault_root": "memory-vault",
     "default_provider": "claude",
-    "gws_profile": "personal",
     "color": "amber",
     "disallowed_tools": []
   },
@@ -41,7 +40,6 @@ Example `.runtime/workspaces.json`:
     "name": "client-a",
     "vault_root": "vaults/client-a",
     "default_provider": "opencode",
-    "gws_profile": "work",
     "color": "cyan",
     "disallowed_tools": ["mcp__claude_ai_Slack", "mcp__claude_ai_Salesforce"]
   }
@@ -56,7 +54,7 @@ Example `.runtime/workspaces.json`:
 
 Ciaobot supports two chat providers, each authenticating through its own CLI:
 
-- `claude`: Claude Code / Claude Agent SDK, against Anthropic.
+- `claude`: Claude Code, through the claude-agent-acp adapter, against Anthropic.
 - `opencode`: the open-source agent CLI, bring-your-own model provider. This is how you reach anything else — Ollama, OpenRouter, or any OpenAI-compatible endpoint. Configure it in opencode and its models appear in Ciaobot's pickers automatically; Ciaobot lists whatever opencode reports as connected.
 
 Each provider has its own default model, thinking level, and permission mode
@@ -81,7 +79,9 @@ Agents may check whether a key is set, but must not print the value.
 
 ## MCPs, Tools, Skills, and Agents
 
-Workspaces can limit tool access with `disallowed_tools`.
+Workspaces can limit tool access with `disallowed_tools`. It is added on top of Ciaobot's Claude trim defaults, so it never re-enables a trimmed tool.
+
+Settings → Providers → Claude context trimming toggles the built-in Claude Code tools, bundled skills and features Ciaobot hides; it is stored as `claude_trim`.
 
 Use this when a workspace should not see certain MCPs, connectors, or high-risk tools. Examples:
 
@@ -97,7 +97,7 @@ Use this when a workspace should not see certain MCPs, connectors, or high-risk 
 }
 ```
 
-Tool names follow Claude SDK naming:
+Tool names follow Claude Code's naming:
 
 - `mcp__server_name`: block an entire MCP server.
 - `mcp__server_name__tool_name`: block one MCP tool.
@@ -120,7 +120,7 @@ Common paths:
 - `memory-vault/projects/completed/`: completed projects.
 - `Logs/Chats/`: this workspace's archived chat transcripts, written by Ciaobot (derived; not part of the vault or of backups).
 
-Use `ciao vault-index` after larger vault edits. Use `ciao vault search` to search existing memory before adding duplicate facts.
+Use `ciao vault-index` after larger vault edits. Use `vault_search` to search existing memory before adding duplicate facts.
 
 ## Schedules and Automations
 
@@ -139,7 +139,7 @@ Important fields:
 
 Safe workspace-level changes:
 
-- Add, reorder and archive workspaces in Settings → Overview → All workspaces.
+- Add, reorder and archive workspaces in Settings → Workspace.
 - Add project docs, vault references, and memory pages.
 - Add or update canonical `skills/`, `subagents/`, and `commands/` assets, then run `ciao sync-skills`.
 

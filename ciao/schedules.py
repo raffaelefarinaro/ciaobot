@@ -13,30 +13,38 @@ re-homes or stops itself when the target chat is gone, and never replays
 intervals missed while the server was down. An interval entry bound to a
 ``web_project_id`` instead opens a fresh chat per run, which is the
 combination neither primitive offered before the merge.
+
+A chat-owned loop (``owner_chat_id``, made by :meth:`ScheduleStore.create_owned_loop`)
+is the exception to re-homing: it never moves to another chat, and it ends,
+which deletes its row, once its expiry or its run cap is reached.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
+import hashlib
 import json
 import logging
+import os
 import re
 import threading
+import time
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from importlib import resources
 from pathlib import Path
-from collections.abc import Collection, Sequence
-from typing import Any, Callable, Coroutine, Protocol, cast
+from collections.abc import Collection, Mapping, Sequence
+from typing import Any, Callable, Coroutine, Protocol
 from zoneinfo import ZoneInfo
 
 from ciao.jsonio import read_json_dict
+from ciao.os_support.locks import lock_exclusive, unlock
 from ciao.schedule_command import normalize_schedule_command
 from ciao.models import BridgeMode
 
-_BRIDGE_MODES = frozenset({"normal", "plan", "auto", "bypass"})
 
 DEFAULT_TIMEZONE = "Europe/Zurich"
 logger = logging.getLogger(__name__)
@@ -100,6 +108,35 @@ FREQUENCIES = {"daily", "weekly", "monthly", "manual", "once", INTERVAL_FREQUENC
 # 20 seconds, so anything finer would be cadence the scheduler cannot honour.
 MIN_INTERVAL_MINUTES = 1
 DEFAULT_INTERVAL_MINUTES = 10
+
+# Chat-owned loops: a bounded interval run that lives in one chat. The caps are
+# engine constants, not settings, so a model cannot widen them. Over-cap values
+# are refused rather than clamped, so the refusal can teach the caller the cap.
+LOOP_MIN_INTERVAL_MINUTES = MIN_INTERVAL_MINUTES
+LOOP_DEFAULT_DURATION_MINUTES = 60
+LOOP_MAX_DURATION_MINUTES = 24 * 60
+# With a one-minute interval the run cap binds first (about 4.8 hours).
+LOOP_MAX_RUNS = 288
+LOOP_MAX_PER_CHAT = 3
+LOOP_MAX_GLOBAL = 20
+LOOP_MAX_PROMPT_CHARS = 4000
+# Consecutive failed runs (an error, a denied permission included) that end a loop.
+LOOP_FAIL_LIMIT = 2
+# Fields that fix a loop's lifetime at creation. They never change afterwards.
+LOOP_LIFETIME_FIELDS = frozenset({"owner_chat_id", "expires_at", "max_runs"})
+
+
+class LoopRefused(ValueError):
+    """A chat-owned loop the engine will not create, keep or edit into.
+
+    ``code`` is stable (``loop_invalid``, ``loop_limit_chat``,
+    ``loop_limit_global``) so a caller can translate it without parsing text.
+    It is a ValueError, so the REST write routes already answer it as a 400.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 # Exactly what ``compute_next_run`` can parse out of ``daily_time_utc``.
 _VALID_DAILY_TIME = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
@@ -220,6 +257,16 @@ def system_base_id(schedule_id: str) -> str:
     return (schedule_id or "").split(SYSTEM_ID_SEPARATOR, 1)[0]
 
 
+# The packaged Workspace care routine, fanned out per workspace
+# (`system-memory-curation@<workspace>`).
+CARE_SCHEDULE_BASE_ID = "system-memory-curation"
+
+
+def is_care_schedule_id(schedule_id: str) -> bool:
+    """True for the Workspace care routine's id, bare or fanned out per workspace."""
+    return system_base_id(schedule_id) == CARE_SCHEDULE_BASE_ID
+
+
 def system_schedule_id(base_id: str, workspace: str) -> str:
     return f"{base_id}{SYSTEM_ID_SEPARATOR}{workspace}"
 
@@ -315,6 +362,9 @@ def stamp_fallback_project(entry: "ScheduleEntry", pcm: Any) -> bool:
     where its runs go, and a stale fallback under it would only mislead.
     Returns whether anything changed, so callers can skip a redundant write.
     """
+    if is_owned_loop(entry):
+        # A loop is never re-homed, so it never captures a fallback.
+        return False
     web_project_id = getattr(entry, "web_project_id", "") or ""
     web_chat_id = getattr(entry, "web_chat_id", "") or ""
     if web_project_id or not web_chat_id:
@@ -402,7 +452,7 @@ def migrate_loops(runtime_root: Path) -> int:
             prompt=str(item.get("prompt") or ""),
             chat_id=0,
             created_at=str(item.get("created_at") or _now_utc().isoformat()),
-            # Empty model/mode is what makes an interval run inherit the target
+            # Empty model is what makes an interval run inherit the target
             # chat's own settings, which is how loops always behaved.
             model="",
             frequency=INTERVAL_FREQUENCY,
@@ -434,8 +484,15 @@ def migrate_loops(runtime_root: Path) -> int:
             # already renamed aside. An imported loop is a user schedule.
             scope="user",
         )
-        store.replace(entry)
-        imported += 1
+        try:
+            added = store.add_if_absent(entry)
+        except ScheduleStoreCorrupt:
+            logger.exception(
+                "schedules.json is unreadable; leaving %s in place", source.name
+            )
+            return imported
+        if added:
+            imported += 1
 
     try:
         source.replace(source.with_name("loops.json.migrated"))
@@ -505,10 +562,12 @@ def restorable_user_schedule(
       workspace would otherwise run there. ``foreign_target(kind, id)`` lets
       the caller drop a chat or project id (``kind`` is ``"chat"`` or
       ``"project"``) that resolves into a different workspace.
-    - ``mode`` is empty, exactly as the create route leaves it: inherited at
-      dispatch, never pinned by the stored row.
     """
     if not isinstance(item, dict) or item.get("scope", "user") != "user":
+        return None
+    # A chat-owned loop is bound to a chat that does not survive the archive,
+    # and a rebuilt row would lose its expiry and cap: it is not restored.
+    if item.get("owner_chat_id"):
         return None
     schedule_id = item.get("schedule_id")
     if (
@@ -607,7 +666,6 @@ def restorable_user_schedule(
         created_at=texts["created_at"] or _now_utc().isoformat().replace("+00:00", "Z"),
         model=texts["model"].strip(),
         provider=provider,
-        mode="",
         timezone_name=timezone_name,
         days_of_week=list(days) if days else None,
         thread_id=thread_id,
@@ -626,9 +684,7 @@ def restorable_user_schedule(
         description=texts["description"].strip(),
     )
     normalize_auto_archive(entry)
-    payload = asdict(entry)
-    payload.pop("mode", None)
-    return payload
+    return asdict(entry)
 
 
 def normalize_archive_policy(value: str | None) -> str:
@@ -691,6 +747,186 @@ def parse_dispatch_stamp(entry: "ScheduleEntry") -> datetime | None:
     return dt
 
 
+def _parse_utc_stamp(raw: object) -> datetime | None:
+    """An ISO timestamp with an explicit offset (the stored ``...Z`` form), or None."""
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        when = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when if when.tzinfo is not None else None
+
+
+def _is_plain_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def is_owned_loop(entry: "ScheduleEntry") -> bool:
+    """True for a chat-owned loop: an interval entry bound to one chat, with a lifetime."""
+    return bool(entry.owner_chat_id)
+
+
+def interval_anchor(entry: "ScheduleEntry") -> datetime | None:
+    """The instant an interval's cadence is measured from, or None for "fire now".
+
+    The last dispatch when there is one. A loop that has never run is measured
+    from its creation, so a loop created during a turn cannot fire the moment
+    that turn ends, before the model has seen what it set up.
+    """
+    last = parse_dispatch_stamp(entry)
+    if last is None and is_owned_loop(entry):
+        return _parse_utc_stamp(entry.created_at)
+    return last
+
+
+def _owned_loop_violation(entry: "ScheduleEntry") -> str:
+    """Why an owned loop row is not a valid loop, or '' when it is one.
+
+    Checked on every write and on every tick, so a row that a raw edit or a
+    re-home has pushed off its shape ends instead of running unbounded.
+    """
+    if entry.frequency != INTERVAL_FREQUENCY:
+        return "a loop must be an interval"
+    if entry.web_chat_id != entry.owner_chat_id:
+        return "a loop must be bound to its owner chat"
+    if entry.web_project_id:
+        return "a loop cannot be bound to a project"
+    if entry.command:
+        return "a loop cannot run a command"
+    if entry.fallback_project_id:
+        return "a loop is never re-homed"
+    if entry.archive_policy != "manual":
+        return "a loop cannot be auto-archived"
+    if entry.scope != "user":
+        return "a loop must be a user schedule"
+    if entry.enabled is not True:
+        return "a loop cannot be paused"
+    if not _is_plain_int(entry.interval_minutes) or entry.interval_minutes < LOOP_MIN_INTERVAL_MINUTES:
+        return "a loop interval is below the floor"
+    if entry.interval_minutes > LOOP_MAX_DURATION_MINUTES:
+        return "a loop interval is above the duration cap"
+    prompt = entry.prompt.strip() if isinstance(entry.prompt, str) else ""
+    if not prompt or len(prompt) > LOOP_MAX_PROMPT_CHARS:
+        return "a loop needs a prompt of at most the limit"
+    created = _parse_utc_stamp(entry.created_at)
+    expires = _parse_utc_stamp(entry.expires_at)
+    if created is None:
+        return "a loop has no creation time"
+    if expires is None:
+        return "a loop has no expiry"
+    # Creation caps the duration at LOOP_MAX_DURATION_MINUTES; a row whose expiry
+    # is further out than that was edited by hand and would hold its slot for years.
+    if expires - created > timedelta(minutes=LOOP_MAX_DURATION_MINUTES):
+        return "a loop outlives its duration cap"
+    if not _is_plain_int(entry.max_runs) or not 1 <= entry.max_runs <= LOOP_MAX_RUNS:
+        return "a loop has no valid run cap"
+    if not _is_plain_int(entry.run_count) or entry.run_count < 0:
+        return "a loop has an unreadable run count"
+    return ""
+
+
+def _check_loop_row(entry: "ScheduleEntry") -> None:
+    """Raise :class:`LoopRefused` when ``entry`` is an owned loop that breaks its shape."""
+    if not is_owned_loop(entry):
+        return
+    reason = _owned_loop_violation(entry)
+    if reason:
+        raise LoopRefused("loop_invalid", f"invalid loop: {reason}")
+
+
+def _check_loop_lifetime(current: "ScheduleEntry", merged: "ScheduleEntry") -> None:
+    """Refuse a write that changes a loop's owner, expiry or run cap, or adds them.
+
+    Those are fixed at creation: extending a loop means stopping it and
+    creating a new one, which goes through the caps again. The run count only
+    goes up, since lowering it would hand a loop back its spent runs.
+    """
+    for name in LOOP_LIFETIME_FIELDS:
+        if getattr(current, name) != getattr(merged, name):
+            raise LoopRefused("loop_invalid", f"a loop's {name} is fixed when it is created")
+    if (
+        is_owned_loop(current)
+        and _is_plain_int(current.run_count)
+        and _is_plain_int(merged.run_count)
+        and merged.run_count < current.run_count
+    ):
+        raise LoopRefused("loop_invalid", "a loop's run count only goes up")
+
+
+# ASCII digits only, and at most four per part: Python's ``\d`` matches other
+# scripts, and an unbounded digit run is either a typo or a refusal to parse.
+_LOOP_SPAN = re.compile(r"(?:([0-9]{1,4})h)?(?:([0-9]{1,5})m)?", re.ASCII)
+_LOOP_CLOCK = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])", re.ASCII)
+# C0 controls other than tab and newline: a prompt is text a model reads, not a terminal stream.
+_PROMPT_CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def parse_loop_span(value: object) -> int | None:
+    """Whole minutes for a loop span written ``Nm``, ``Nh`` or ``NhMm``, or None.
+
+    Used for ``--every`` and for a duration ``--until``. Anything else, a bare
+    number included, is None so the caller can refuse it with an example.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip().lower()
+    match = _LOOP_SPAN.fullmatch(text)
+    if match is None or not text:
+        return None
+    hours, minutes = match.group(1), match.group(2)
+    if hours is None and minutes is None:
+        return None
+    total = int(hours or 0) * 60 + int(minutes or 0)
+    # Past a day is not a span any loop may take, so it is refused as a
+    # malformed value (the caller names the flag), not as a duration to clamp.
+    return total if total <= LOOP_MAX_DURATION_MINUTES else None
+
+
+def loop_until_minutes(value: object, now: datetime) -> int | None:
+    """Minutes from ``now`` until a loop's ``--until``, or None when it is neither form.
+
+    A duration is taken as written. A wall-clock ``HH:MM`` is its next
+    occurrence in :data:`DEFAULT_TIMEZONE`, strictly after ``now``, so a time
+    already past means tomorrow's. The result can be a day plus a DST hour;
+    the loop's own duration cap refuses that.
+    """
+    span = parse_loop_span(value)
+    if span is not None:
+        return span
+    if not isinstance(value, str):
+        return None
+    match = _LOOP_CLOCK.fullmatch(value.strip())
+    if match is None:
+        return None
+    zone = ZoneInfo(DEFAULT_TIMEZONE)
+    local_now = now.astimezone(zone)
+    target = local_now.replace(
+        hour=int(match.group(1)), minute=int(match.group(2)), second=0, microsecond=0
+    )
+    if target <= local_now:
+        target += timedelta(days=1)
+    return int((target.astimezone(UTC) - now.astimezone(UTC)).total_seconds() // 60)
+
+
+def loop_end_reason(entry: "ScheduleEntry", now: datetime) -> str:
+    """Why an owned loop must end now: ``invalid``, ``expired``, ``max-runs`` or ''.
+
+    An unreadable row counts as ended, never as a loop that may still run.
+    Ordinary schedules always return ''.
+    """
+    if not is_owned_loop(entry):
+        return ""
+    expires = _parse_utc_stamp(entry.expires_at)
+    if expires is None or _owned_loop_violation(entry):
+        return "invalid"
+    if now >= expires:
+        return "expired"
+    if entry.run_count >= entry.max_runs:
+        return "max-runs"
+    return ""
+
+
 def _matches_frequency(entry: "ScheduleEntry", dt_local: datetime) -> bool:
     if entry.frequency == "manual":
         return False  # manual schedules never auto-fire
@@ -729,7 +965,7 @@ def compute_next_run(
     if is_interval(entry):
         tz = ZoneInfo(entry.timezone_name)
         current = now or _now_utc()
-        last = parse_dispatch_stamp(entry)
+        last = interval_anchor(entry)
         if last is None:
             return current.astimezone(tz)
         return (last + interval_delta(entry)).astimezone(tz)
@@ -857,7 +1093,7 @@ def was_dispatched_since(entry: "ScheduleEntry", when: datetime) -> bool:
 # ``last_status`` values that mean the dispatch did not produce a completed
 # run. "skipped" is deliberately absent: it marks work the provider or the user
 # is still expected to finish (a quota-deferred retry, an approval card, an
-# AskUserQuestion, unsettled background subagents), and re-running that would
+# AskUserQuestion), and re-running that would
 # duplicate a turn nobody abandoned. "busy" and "missing-chat" belong to the
 # interval path, which has no expected slot to satisfy. "retrying" is in
 # neither set: the slot is still being worked on.
@@ -866,16 +1102,8 @@ FAILED_RUN_STATUSES = frozenset({"error"})
 # The mirror image: a dispatch whose run reached one of these needs no replay.
 # "skipped" is here for the same reason it is absent above — the turn was not
 # abandoned, somebody is still expected to finish it — so the occurrence it
-# served counts as served. "unfinished" is the subagent case split out of
-# "skipped" (see ``RUN_STATUS_UNFINISHED``) and counts the same way.
-COMPLETED_RUN_STATUSES = frozenset({"ok", "skipped", "unfinished"})
-
-# The row status for a run that ended with background subagents unsettled, or
-# on an interim message with no synthesis turn. Kept apart from "skipped"
-# because nothing in the chat is waiting on the operator: the PWA said "needs
-# you — check the chat" and the chat had no question or approval to answer.
-# The job-run log still records these as "skipped".
-RUN_STATUS_UNFINISHED = "unfinished"
+# served counts as served.
+COMPLETED_RUN_STATUSES = frozenset({"ok", "skipped"})
 
 # Row status for a run whose agent found an external service unreachable and
 # armed a network retry in its chat (`ciao chat retry --action set --kind
@@ -885,7 +1113,7 @@ RUN_STATUS_UNFINISHED = "unfinished"
 RUN_STATUS_RETRYING = "retrying"
 
 # Row statuses that point the operator at the run's chat.
-CHAT_ATTENTION_RUN_STATUSES = frozenset({"skipped", RUN_STATUS_UNFINISHED})
+CHAT_ATTENTION_RUN_STATUSES = frozenset({"skipped"})
 
 # Separates the occurrence a dispatch was made for from the token that makes it
 # unique, inside ``last_dispatch_id``. Same shape as SYSTEM_ID_SEPARATOR: one
@@ -1038,8 +1266,12 @@ def settle_retrying_runs(store: "ScheduleStore", chat_id: str, status: str) -> b
     for entry in store.list_entries():
         if entry.last_run_chat_id != chat_id or entry.last_status != RUN_STATUS_RETRYING:
             continue
+        base = dataclasses.replace(entry)
         if stamp_run_outcome(entry, entry.last_dispatch_id, status):
-            store.replace(entry)
+            try:
+                store.replace(entry, base=base)
+            except ScheduleNotFound:
+                continue
             changed = True
     return changed
 
@@ -1047,10 +1279,9 @@ def settle_retrying_runs(store: "ScheduleStore", chat_id: str, status: str) -> b
 def settle_runs_for_archived_chat(store: "ScheduleStore", chat_id: str) -> bool:
     """Clear the chat-attention flag on every entry whose run chat was archived.
 
-    "skipped" and "unfinished" tell the operator to check the run's chat: an
-    approval card, a question, unsettled subagents. Archiving that chat is the
-    operator's answer,
-    and the chat can no longer take one, so leaving the flag up pointed the
+    "skipped" tells the operator to check the run's chat: an approval card or
+    a question. Archiving that chat is the operator's answer, and the chat can
+    no longer take one, so leaving the flag up pointed the
     Automations page at an archived chat until the next run replaced it (a
     weekly entry stayed flagged for a week). The occurrence already counts as
     served (``COMPLETED_RUN_STATUSES``), so "ok" changes no catch-up decision.
@@ -1063,15 +1294,24 @@ def settle_runs_for_archived_chat(store: "ScheduleStore", chat_id: str) -> bool:
     for entry in store.list_entries():
         if entry.last_run_chat_id != chat_id:
             continue
+        base = dataclasses.replace(entry)
         if entry.last_status in CHAT_ATTENTION_RUN_STATUSES:
             entry.last_status = "ok"
         elif entry.last_status == RUN_STATUS_RETRYING:
             entry.last_status = "error"
         else:
             continue
-        store.replace(entry)
+        try:
+            store.replace(entry, base=base)
+        except ScheduleNotFound:
+            continue
         changed = True
     return changed
+
+
+#: Keys a stored row may still carry from before they were retired. Loading
+#: ignores them (ScheduleEntry has no such field); a scoped write removes them.
+RETIRED_ITEM_KEYS = ("mode",)
 
 
 @dataclass(slots=True)
@@ -1088,16 +1328,6 @@ class ScheduleEntry:
     # means "inherit the target chat's provider (existing web_chat_id) or use
     # the resolver's default (new web_project_id chat)".
     provider: str = ""
-    # "" means "inherit", exactly as an empty `model`/`provider` does: the
-    # permission mode is resolved from the operator's own per-provider pin
-    # (Settings -> Models & providers) on every dispatch. A hardcoded "auto" here was
-    # not a default, it was an override — truthy, so it won every dispatch and
-    # the inheritance fallback below it could never fire. A routine on a
-    # provider pinned to `bypass` still stamped its chat `auto`, and a reply
-    # to that chat then ran under different permission rules than the run it
-    # was answering (which `unattended` forces to bypass) — which on opencode
-    # rotates the session, because a session's rules are fixed at creation.
-    mode: str = ""
     timezone_name: str = DEFAULT_TIMEZONE
     last_triggered_on: str = ""
     # Full ISO timestamp of the most recent dispatch through any path
@@ -1114,7 +1344,6 @@ class ScheduleEntry:
     # "ok", "error", "busy" (skipped, the target chat had a turn in flight),
     # "missing-chat" (target gone and unrecoverable; the entry was disabled),
     # "skipped" (stopped on an approval, a question or a deferred retry) or
-    # "unfinished" (ended before its subagents' results were synthesized) or
     # "retrying" (waiting on a network retry in the run chat).
     # Wall-clock entries also carry it: "running" from their own dispatch, then
     # the run's outcome written back by the dispatch pipeline, which is what
@@ -1188,6 +1417,260 @@ class ScheduleEntry:
     scope: str = "user"
     editable: bool = True
     removable: bool = True
+    # A chat-owned loop (see ``create_owned_loop``). ``owner_chat_id`` names the
+    # one chat it runs in and is empty for every ordinary schedule. The lifetime
+    # is fixed at creation: ``expires_at`` (ISO UTC) and ``max_runs`` bound it,
+    # and ``run_count`` counts the turns it started. An ended loop is deleted.
+    owner_chat_id: str = ""
+    expires_at: str = ""
+    max_runs: int = 0
+    run_count: int = 0
+    # Consecutive runs that ended ``error``. A clean run resets it; a busy skip or
+    # a deferral leaves it alone. Reaching LOOP_FAIL_LIMIT ends the loop.
+    fail_streak: int = 0
+
+
+# Stored beside a row's own fields (inside the system overlay for a system
+# routine). Not a ``ScheduleEntry`` field, so it never reaches API payloads
+# except through :meth:`ScheduleStore.revision`.
+_REV_KEY = "_rev"
+# Fields the scheduler stamps while it runs. They are not editable content: a
+# dispatch must not invalidate the revision an editor is holding.
+RUN_STATE_FIELDS = frozenset({
+    "last_triggered_on",
+    "last_dispatched_at",
+    "last_run_chat_id",
+    "last_status",
+    "last_recovered_on",
+    "last_dispatch_id",
+    "last_completed_on",
+    "run_count",
+    "fail_streak",
+})
+
+
+# Not user content: ``created_at`` is a system row's read-time first-seen
+# fallback until the scheduler stamps it, and the rest are derived flags.
+_DIGEST_EXCLUDED = RUN_STATE_FIELDS | {"created_at", "scope", "editable", "removable"}
+
+
+def _editable_digest(entry: "ScheduleEntry") -> str:
+    # The loop fields are digest members only on a loop. An ordinary row's
+    # digest is the one it had before they existed, so an editor holding a
+    # revision token across this upgrade is not refused once for nothing.
+    excluded = _DIGEST_EXCLUDED if entry.owner_chat_id else _DIGEST_EXCLUDED | LOOP_LIFETIME_FIELDS
+    content = {k: v for k, v in asdict(entry).items() if k not in excluded}
+    raw = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _rev_value(raw: object) -> int:
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0 else 0
+
+
+def _revision_token(rev: int, entry: "ScheduleEntry") -> str:
+    return f"{rev}-{_editable_digest(entry)}"
+
+
+def _fresh_epoch() -> int:
+    """A rev no earlier incarnation of the same id can have held."""
+    return time.time_ns()
+
+
+class ScheduleStoreCorrupt(RuntimeError):
+    """A schedule store file is unreadable, so a write must not replace it.
+
+    Reads keep treating such a file as empty (the engine stays up); a write
+    would otherwise persist an empty store over data an operator may still be
+    able to repair.
+    """
+
+
+class ScheduleConflict(RuntimeError):
+    """The caller's revision no longer matches the row; nothing was written."""
+
+
+class ScheduleNotFound(LookupError):
+    """The row a scoped write targets no longer exists (deleted meanwhile)."""
+
+
+class _RootLock:
+    """Per-runtime-root writer lock shared by every ``ScheduleStore`` instance.
+
+    ``rlock`` gives in-process reentrancy across instances; ``hold`` adds an
+    exclusive advisory lock on a sidecar file so cooperating processes
+    serialize too. The sidecar is a stable path that is never unlinked and is
+    not the JSON file, whose inode every save replaces. Order is always rlock
+    then file lock. Nothing may await or call out while holding it.
+    """
+
+    def __init__(self, lock_path: Path) -> None:
+        self.lock_path = lock_path
+        self.rlock = threading.RLock()
+        self._depth = 0
+        self._fd: int | None = None
+
+    @contextlib.contextmanager
+    def hold(self):
+        with self.rlock:
+            if self._depth == 0:
+                self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+                try:
+                    lock_exclusive(fd)
+                except BaseException:
+                    os.close(fd)
+                    raise
+                self._fd = fd
+            self._depth += 1
+            try:
+                yield
+            finally:
+                self._depth -= 1
+                if self._depth == 0:
+                    fd, self._fd = self._fd, None
+                    assert fd is not None
+                    try:
+                        unlock(fd)
+                    finally:
+                        os.close(fd)
+
+
+_ROOT_LOCKS: dict[str, _RootLock] = {}
+_ROOT_LOCKS_GUARD = threading.Lock()
+
+
+def _root_lock(runtime_root: Path) -> _RootLock:
+    key = os.path.normcase(os.path.realpath(runtime_root))
+    with _ROOT_LOCKS_GUARD:
+        lock = _ROOT_LOCKS.get(key)
+        if lock is None:
+            lock = _ROOT_LOCKS[key] = _RootLock(Path(key) / "schedules.lock")
+        return lock
+
+
+def schedule_store_lock(runtime_root: Path):
+    """The store's writer lock, for callers that edit ``schedules.json`` raw.
+
+    Same shared in-process lock plus the ``schedules.lock`` sidecar every
+    ``ScheduleStore`` write takes, reentrant with them. Hold it only around a
+    short read-modify-write of the files, never across an await or an
+    external operation.
+    """
+    return _root_lock(runtime_root).hold()
+
+
+# The only fields ``update_fields`` may set: the system's own bookkeeping
+# stamps. Anything a user or agent edits goes through ``replace`` with an
+# authorization and a revision, never through here.
+_SCOPED_FIELDS = RUN_STATE_FIELDS | {"web_project_name", "fallback_project_id"}
+
+
+def _original_overlay_keys(raw: bytes | None) -> set[str]:
+    if raw is None:
+        return set()
+    try:
+        overlays = json.loads(raw.decode("utf-8")).get("schedules", {})
+    except (ValueError, AttributeError):
+        return set()
+    return {str(key) for key in overlays} if isinstance(overlays, dict) else set()
+
+
+def _original_user_ids(raw: bytes | None, workspace: str) -> set[str]:
+    if raw is None:
+        return set()
+    try:
+        rows = json.loads(raw.decode("utf-8")).get("schedules", [])
+    except (ValueError, AttributeError):
+        return set()
+    return {
+        str(row["schedule_id"])
+        for row in rows
+        if isinstance(row, dict)
+        and row.get("scope") != "system"
+        and row.get("workspace") == workspace
+        and row.get("schedule_id")
+    }
+
+
+def _original_overlay_bases(raw: bytes | None, workspace: str) -> set[str]:
+    if raw is None:
+        return set()
+    try:
+        overlays = json.loads(raw.decode("utf-8")).get("schedules", {})
+    except (ValueError, AttributeError):
+        return set()
+    bases: set[str] = set()
+    for key in overlays if isinstance(overlays, dict) else ():
+        base, separator, row_workspace = str(key).partition(SYSTEM_ID_SEPARATOR)
+        if separator and row_workspace == workspace:
+            bases.add(base)
+    return bases
+
+
+def bump_row_revision(row: dict) -> None:
+    """Advance a raw user row's revision counter after an editable change."""
+    row[_REV_KEY] = _rev_value(row.get(_REV_KEY)) + 1
+
+
+class ScheduleDraftUnavailable(LookupError):
+    """A draft or its saved schedule is unavailable."""
+
+
+SCHEDULE_DRAFT_RETENTION = timedelta(days=7)
+SCHEDULE_DRAFT_MAX_PENDING = 24
+# Pending slots reserve receipt space, so committing never fails due to this cap.
+SCHEDULE_DRAFT_MAX_RECORDS = 1024
+_DRAFT_ID = re.compile(r"^[0-9a-f]{32}$")
+_DRAFT_FIELDS = frozenset({
+    "title", "description", "prompt", "frequency", "daily_time", "timezone",
+    "days_of_week", "day_of_month", "run_at_date", "interval_minutes",
+    "project_id", "provider", "model", "archive_policy",
+})
+
+
+def _draft_fields(fields: Mapping[str, object]) -> dict[str, object]:
+    if set(fields) - _DRAFT_FIELDS:
+        raise ValueError("invalid draft fields")
+    limits = {"title": 256, "description": 2000, "prompt": 16384}
+    result: dict[str, object] = {}
+    for key, value in fields.items():
+        if key in {"day_of_month", "interval_minutes"} and type(value) is not int:
+            raise ValueError("invalid draft field")
+        if key == "days_of_week" and not isinstance(value, list):
+            raise ValueError("invalid draft field")
+        if isinstance(value, str):
+            value = value.strip()
+            if len(value) > limits.get(key, 128):
+                raise ValueError("draft field too long")
+            if any(
+                0xD800 <= ord(c) <= 0xDFFF or
+                (ord(c) < 32 and not (key in {"description", "prompt"} and c in "\n\t"))
+                or 0x7F <= ord(c) <= 0x9F
+                for c in value
+            ):
+                raise ValueError("invalid draft text")
+        elif key == "days_of_week" and isinstance(value, list):
+            if len(value) > 7 or any(not isinstance(x, str) or len(x) > 16 for x in value):
+                raise ValueError("invalid draft days")
+            value = list(value)
+        elif key not in {"day_of_month", "interval_minutes"} or type(value) is not int:
+            raise ValueError("invalid draft field")
+        result[key] = value
+    return result
+
+
+def _live_drafts(data: dict, now: datetime) -> dict:
+    drafts = data.get("schedule_drafts", {})
+    if not isinstance(drafts, dict):
+        raise ScheduleStoreCorrupt("invalid schedule drafts")
+    return {
+        key: value for key, value in drafts.items()
+        if isinstance(key, str) and _DRAFT_ID.fullmatch(key)
+        and isinstance(value, dict)
+        and (stamp := _parse_utc_stamp(value.get("stored_at"))) is not None
+        and now < stamp + SCHEDULE_DRAFT_RETENTION
+    }
 
 
 class ScheduleStore:
@@ -1211,7 +1694,101 @@ class ScheduleStore:
         # Packaged stock definitions, cached after the first successful read.
         # See _load_system_definitions for why this is not re-read per tick.
         self._system_definitions: list[dict] | None = None
-        self._lock = threading.RLock()
+        root = _root_lock(runtime_root)
+        # Reads and in-process reentrancy share the thread lock; every write
+        # goes through ``_txn`` so other processes are excluded as well.
+        self._lock = root.rlock
+        self._txn = root.hold
+
+    def create_draft(
+        self, *, source_chat_id: str, source_project_id: str, workspace: str, fields: Mapping[str, object],
+        edit_target: tuple[str, str] | None = None, now: datetime | None = None,
+    ) -> dict:
+        """Persist an inert proposal. The caller validates the live source and target."""
+        if (not source_chat_id or not source_project_id or not workspace
+                or len(source_chat_id) > 128 or len(source_project_id) > 128 or len(workspace) > 128):
+            raise ValueError("invalid draft binding")
+        cleaned = _draft_fields(fields)
+        current = now or datetime.now(UTC)
+        with self._txn():
+            data = self._load_for_write(now=current)
+            drafts = _live_drafts(data, current)
+            if len(drafts) >= SCHEDULE_DRAFT_MAX_RECORDS:
+                raise ValueError("draft capacity reached")
+            if sum(d.get("state") == "draft" and d.get("workspace") == workspace
+                   for d in drafts.values()) >= SCHEDULE_DRAFT_MAX_PENDING:
+                raise ValueError("draft capacity reached")
+            draft_id = uuid.uuid4().hex
+            record = {"state": "draft", "draft_id": draft_id, "source_chat_id": source_chat_id,
+                      "source_project_id": source_project_id,
+                      "workspace": workspace, "fields": cleaned, "stored_at": _utc_stamp(current)}
+            if edit_target is not None:
+                schedule_id, revision = edit_target
+                record["edit_target"] = {"schedule_id": schedule_id, "revision": revision}
+            drafts[draft_id] = record
+            data["schedule_drafts"] = drafts
+            self._save(data)
+            return dict(record)
+
+    def get_draft(self, draft_id: str, *, now: datetime | None = None) -> dict:
+        """Read a retained proposal or receipt; callers must validate pending bindings."""
+        if not _DRAFT_ID.fullmatch(draft_id):
+            raise ScheduleDraftUnavailable()
+        with self._lock:
+            data = self._load_for_write(now=now)
+            record = _live_drafts(data, now or datetime.now(UTC)).get(draft_id)
+            if not record:
+                raise ScheduleDraftUnavailable()
+            if record.get("state") == "created":
+                if not any(isinstance(row, dict) and row.get("schedule_id") == record.get("schedule_id")
+                           for row in data.get("schedules", [])):
+                    raise ScheduleDraftUnavailable()
+            elif record.get("state") != "draft":
+                raise ScheduleDraftUnavailable()
+            return dict(record)
+
+    def commit_draft(
+        self, draft_id: str, *, prepare: Callable[[dict], ScheduleEntry],
+        now: datetime | None = None,
+    ) -> tuple[ScheduleEntry, bool]:
+        """Atomically commit once; prepare validates source/target and builds the row.
+
+        Call synchronously on the registry-owning event loop, without an await
+        between validation in prepare and this transaction. Replays never call
+        prepare; they return the saved row and False, even for a changed body.
+        The caller publishes change events only when the returned bool is True.
+        """
+        if not _DRAFT_ID.fullmatch(draft_id):
+            raise ScheduleDraftUnavailable()
+        current = now or datetime.now(UTC)
+        with self._txn():
+            data = self._load_for_write(now=current)
+            drafts = _live_drafts(data, current)
+            record = drafts.get(draft_id)
+            if not record:
+                raise ScheduleDraftUnavailable()
+            rows = data.setdefault("schedules", [])
+            if record.get("state") == "created":
+                for row in rows:
+                    if isinstance(row, dict) and row.get("schedule_id") == record.get("schedule_id"):
+                        return self._entry_from_item(row), False
+                raise ScheduleDraftUnavailable()
+            if record.get("state") != "draft" or "edit_target" in record:
+                raise ScheduleDraftUnavailable()
+            entry = prepare(record.copy())
+            if entry.scope != "user" or is_owned_loop(entry) or any(
+                isinstance(row, dict) and row.get("schedule_id") == entry.schedule_id for row in rows
+            ):
+                raise ValueError("invalid schedule candidate")
+            self._finalize_entry(entry)
+            row = self._serialize_entry(entry)
+            row[_REV_KEY] = 0
+            rows.append(row)
+            drafts[draft_id] = {"state": "created", "draft_id": draft_id,
+                                "schedule_id": entry.schedule_id, "stored_at": _utc_stamp(current)}
+            data["schedule_drafts"] = drafts
+            self._save(data)
+            return entry, True
 
     def list_entries(self, *, chat_id: int | None = None) -> list[ScheduleEntry]:
         with self._lock:
@@ -1244,12 +1821,36 @@ class ScheduleStore:
         return None
 
     def create(
+        self, *, daily_time_utc: str, prompt: str, model: str, chat_id: int,
+        timezone_name: str = DEFAULT_TIMEZONE, days_of_week: list[str] | None = None,
+        thread_id: int | None = None, frequency: str = "weekly", interval_minutes: int = 0,
+        day_of_month: int | None = None, run_at_date: str | None = None,
+        web_chat_id: str | None = None, web_project_id: str | None = None,
+        web_project_name: str = "", provider: str = "", archive_policy: str = "manual",
+        workspace: str = "", title: str = "", description: str = "", command: str = "",
+    ) -> ScheduleEntry:
+        entry = self.prepare_create(
+            daily_time_utc=daily_time_utc, prompt=prompt, model=model, chat_id=chat_id,
+            timezone_name=timezone_name, days_of_week=days_of_week, thread_id=thread_id,
+            frequency=frequency, interval_minutes=interval_minutes, day_of_month=day_of_month,
+            run_at_date=run_at_date, web_chat_id=web_chat_id, web_project_id=web_project_id,
+            web_project_name=web_project_name, provider=provider, archive_policy=archive_policy,
+            workspace=workspace, title=title, description=description, command=command,
+        )
+        with self._txn():
+            data = self._load_for_write()
+            row = self._serialize_entry(entry)
+            row[_REV_KEY] = 0
+            data.setdefault("schedules", []).append(row)
+            self._save(data)
+        return entry
+
+    def prepare_create(
         self,
         *,
         daily_time_utc: str,
         prompt: str,
         model: str,
-        mode: BridgeMode,
         chat_id: int,
         timezone_name: str = DEFAULT_TIMEZONE,
         days_of_week: list[str] | None = None,
@@ -1277,7 +1878,6 @@ class ScheduleStore:
             prompt=prompt,
             model=model,
             provider=provider,
-            mode=mode,
             chat_id=chat_id,
             created_at=_now_utc().isoformat().replace("+00:00", "Z"),
             timezone_name=timezone_name,
@@ -1300,15 +1900,269 @@ class ScheduleStore:
             description=description or "",
             command=normalize_schedule_command(command),
         )
-        with self._lock:
-            data = self._load()
-            normalize_auto_archive(entry)
-            data.setdefault("schedules", []).append(self._serialize_entry(entry))
+        normalize_auto_archive(entry)
+        return entry
+
+    def create_owned_loop(
+        self,
+        *,
+        owner_chat_id: str,
+        prompt: str,
+        interval_minutes: int,
+        duration_minutes: int | None = None,
+        max_runs: int | None = None,
+        title: str = "",
+        workspace: str = "",
+        now: datetime | None = None,
+    ) -> ScheduleEntry:
+        """Create a chat-owned loop: the only door that makes one.
+
+        The caller gives a duration, never an absolute end, so a wrong clock on
+        the model's side cannot extend it. Over-cap values are refused. The caps
+        are counted under the writer lock, so two creators cannot both take the
+        last slot. A loop is never re-homed, so it has no project and no
+        fallback.
+        """
+        owner = (owner_chat_id or "").strip()
+        if not owner:
+            raise LoopRefused("loop_invalid", "a loop belongs to one chat")
+        text = _PROMPT_CONTROLS.sub("", prompt or "").strip()
+        if not text:
+            raise LoopRefused("loop_invalid", "a loop needs a prompt")
+        if len(text) > LOOP_MAX_PROMPT_CHARS:
+            raise LoopRefused(
+                "loop_invalid", f"a loop prompt is at most {LOOP_MAX_PROMPT_CHARS} characters"
+            )
+        if isinstance(interval_minutes, bool):
+            raise LoopRefused("loop_invalid", "interval_minutes must be an integer")
+        try:
+            interval = normalize_interval_minutes(interval_minutes)
+        except ValueError as exc:
+            raise LoopRefused("loop_invalid", str(exc)) from exc
+        if interval < LOOP_MIN_INTERVAL_MINUTES:
+            raise LoopRefused("loop_invalid", f"interval_minutes must be >= {LOOP_MIN_INTERVAL_MINUTES}")
+        duration = LOOP_DEFAULT_DURATION_MINUTES if duration_minutes is None else duration_minutes
+        if not _is_plain_int(duration) or not 1 <= duration <= LOOP_MAX_DURATION_MINUTES:
+            raise LoopRefused(
+                "loop_invalid",
+                f"duration_minutes must be from 1 to {LOOP_MAX_DURATION_MINUTES} (24 hours)",
+            )
+        runs = (
+            min(LOOP_MAX_RUNS, duration // interval + 1) if max_runs is None else max_runs
+        )
+        if not _is_plain_int(runs) or not 1 <= runs <= LOOP_MAX_RUNS:
+            raise LoopRefused("loop_invalid", f"max_runs must be from 1 to {LOOP_MAX_RUNS}")
+        start = now or _now_utc()
+        entry = ScheduleEntry(
+            schedule_id=f"sched-{uuid.uuid4().hex[:8]}",
+            daily_time_utc="",
+            prompt=text,
+            chat_id=0,
+            created_at=_utc_stamp(start),
+            frequency=INTERVAL_FREQUENCY,
+            interval_minutes=interval,
+            web_chat_id=owner,
+            title=title or "",
+            workspace=workspace or "",
+            owner_chat_id=owner,
+            expires_at=_utc_stamp(start + timedelta(minutes=duration)),
+            max_runs=runs,
+        )
+        with self._txn():
+            data = self._load_for_write()
+            items = data.setdefault("schedules", [])
+            owned = [i for i in items if isinstance(i, dict) and i.get("owner_chat_id")]
+            # The same prompt on the same cadence is a second copy of one loop, not a
+            # second loop: refuse it, and name the one already running.
+            for item in owned:
+                if (
+                    item.get("owner_chat_id") == owner
+                    and str(item.get("prompt") or "").strip() == text
+                    and item.get("interval_minutes") == interval
+                ):
+                    raise LoopRefused(
+                        "loop_duplicate",
+                        f"this chat already runs this loop as {item.get('schedule_id')}; "
+                        "stop it first, or change the prompt or the cadence",
+                    )
+            if sum(1 for i in owned if i.get("owner_chat_id") == owner) >= LOOP_MAX_PER_CHAT:
+                raise LoopRefused(
+                    "loop_limit_chat",
+                    f"this chat already has {LOOP_MAX_PER_CHAT} loops; wait for one to end",
+                )
+            if len(owned) >= LOOP_MAX_GLOBAL:
+                raise LoopRefused(
+                    "loop_limit_global",
+                    f"the engine already runs {LOOP_MAX_GLOBAL} loops; wait for one to end",
+                )
+            self._finalize_entry(entry)
+            row = self._serialize_entry(entry)
+            row[_REV_KEY] = 0
+            items.append(row)
             self._save(data)
         return entry
 
-    def replace(self, entry: ScheduleEntry, *, timing_fields: frozenset[str] = frozenset()) -> None:
-        # Both write doors normalise, so no caller can persist an auto-archive
+    def delete_owned_by(self, owner_chat_id: str) -> list[str]:
+        """Remove every chat-owned loop of one chat in a single write.
+
+        Engine-internal: the owner chat is leaving, so there is no user edit
+        to check a revision against and nothing to authorize. Raises
+        ``ScheduleStoreCorrupt`` on an unreadable store, like every write; the
+        caller decides whether that may fail the chat's removal.
+        """
+        owner = (owner_chat_id or "").strip()
+        if not owner:
+            return []
+        with self._txn():
+            data = self._load_for_write()
+            items = data.get("schedules", [])
+            owned = [
+                item for item in items
+                if isinstance(item, dict)
+                and item.get("owner_chat_id") == owner
+                and item.get("scope") != "system"
+            ]
+            if not owned:
+                return []
+            gone = {id(item) for item in owned}
+            data["schedules"] = [item for item in items if id(item) not in gone]
+            self._save(data)
+        return [str(item.get("schedule_id", "")) for item in owned]
+
+    def replace(
+        self,
+        entry: ScheduleEntry,
+        *,
+        timing_fields: frozenset[str] = frozenset(),
+        base: ScheduleEntry | None = None,
+        authorize: Callable[[ScheduleEntry], None] | None = None,
+        expected_revision: str | None = None,
+    ) -> None:
+        """Persist ``entry``.
+
+        Without ``base`` this is the legacy upsert of the whole row. With
+        ``base`` (the row as the caller read it before editing) only the fields
+        that differ from it are applied to the *current* row, under the writer
+        lock: another writer's edit to a different field is kept, a row deleted
+        meanwhile raises :class:`ScheduleNotFound` instead of coming back, and
+        unknown stored keys survive. Two edits to the same field still resolve
+        last-writer-wins. ``authorize`` runs on the current row before anything
+        is written and may raise to refuse. ``expected_revision`` (an opaque token
+        from :meth:`revision`) is checked after ``authorize``, on the current row,
+        and a mismatch raises :class:`ScheduleConflict` before anything changes.
+        """
+        if base is None:
+            self._replace_whole(
+                entry,
+                timing_fields=timing_fields,
+                authorize=authorize,
+                expected_revision=expected_revision,
+            )
+            return
+        with self._txn():
+            if entry.scope == "system":
+                current = self.get(entry.schedule_id)
+                if current is None:
+                    raise ScheduleNotFound(entry.schedule_id)
+                if authorize is not None:
+                    authorize(current)
+                self._check_revision(current, expected_revision)
+                merged = self._merge_changes(current, base, entry)
+                self._finalize_entry(merged)
+                self._replace_system_state(
+                    merged, timing_fields=timing_fields, base=base, changed=entry
+                )
+                return
+            data = self._load_for_write()
+            items = data.setdefault("schedules", [])
+            for index, item in enumerate(items):
+                if not isinstance(item, dict) or item.get("schedule_id") != entry.schedule_id:
+                    continue
+                current = self._entry_from_item(item)
+                if authorize is not None:
+                    authorize(current)
+                self._check_revision(current, expected_revision, item=item)
+                merged = self._merge_changes(current, base, entry)
+                _check_loop_lifetime(current, merged)
+                self._finalize_entry(merged)
+                before, after = asdict(current), asdict(merged)
+                updated = dict(item)
+                for retired in RETIRED_ITEM_KEYS:
+                    updated.pop(retired, None)
+                updated.update({k: v for k, v in after.items() if before.get(k) != v})
+                if _editable_digest(current) != _editable_digest(merged):
+                    updated[_REV_KEY] = _rev_value(item.get(_REV_KEY)) + 1
+                items[index] = updated
+                self._save(data)
+                return
+            raise ScheduleNotFound(entry.schedule_id)
+
+    def _stored_rev(self, entry: ScheduleEntry, item: dict | None = None) -> int:
+        if entry.scope == "system":
+            state = self._load_system_state()
+            overlay = self._system_overlay(
+                state, entry.schedule_id, system_base_id(entry.schedule_id)
+            )
+            return _rev_value(overlay.get(_REV_KEY))
+        if item is None:
+            item = next(
+                (i for i in self._runtime_items() if i.get("schedule_id") == entry.schedule_id),
+                {},
+            )
+        return _rev_value(item.get(_REV_KEY))
+
+    def revision(self, schedule_id: str) -> str | None:
+        """Opaque token for the row's editable content, or None when absent.
+
+        It combines the content digest with a stored counter that every editable
+        change (and every restore, via a fresh epoch) advances, so an edit that
+        is later reverted, or a row deleted and restored, yields a different
+        token. Run-state stamps do not move it. A caller that holds a token and
+        passes it as ``expected_revision`` is refused with
+        :class:`ScheduleConflict` if anything editable changed since. Restoring
+        an old ``schedules.json`` by hand can revive an old token: that needs
+        independently durable history and is not detected.
+        """
+        with self._lock:
+            entry = self.get(schedule_id)
+            return None if entry is None else _revision_token(self._stored_rev(entry), entry)
+
+    def snapshot(self) -> list[tuple[ScheduleEntry, str]]:
+        """Every listed row with its revision, read as one consistent snapshot.
+
+        Taken under the writer lock so a row and the token shown with it always
+        describe the same committed state, even against another process.
+        """
+        with self._txn():
+            return [(e, _revision_token(self._stored_rev(e), e)) for e in self.list_entries()]
+
+    def get_with_revision(self, schedule_id: str) -> tuple[ScheduleEntry, str] | None:
+        """One row and its revision from the same committed state."""
+        with self._txn():
+            entry = self.get(schedule_id)
+            if entry is None:
+                return None
+            return entry, _revision_token(self._stored_rev(entry), entry)
+
+    def _check_revision(
+        self, current: ScheduleEntry, expected: str | None, *, item: dict | None = None
+    ) -> None:
+        if expected is None:
+            return
+        if _revision_token(self._stored_rev(current, item), current) != expected:
+            raise ScheduleConflict(current.schedule_id)
+
+    @staticmethod
+    def _merge_changes(
+        current: ScheduleEntry, base: ScheduleEntry, edited: ScheduleEntry
+    ) -> ScheduleEntry:
+        base_values, edited_values = asdict(base), asdict(edited)
+        changes = {k: v for k, v in edited_values.items() if base_values.get(k) != v}
+        return dataclasses.replace(current, **changes)
+
+    @staticmethod
+    def _finalize_entry(entry: ScheduleEntry) -> None:
+        # Every write door normalises, so no caller can persist an auto-archive
         # policy the dispatcher will refuse to honour.
         normalize_auto_archive(entry)
         entry.command = normalize_schedule_command(entry.command)
@@ -1316,32 +2170,193 @@ class ScheduleStore:
             time_error = wall_clock_time_error(entry)
             if time_error:
                 raise ValueError(time_error)
-        with self._lock:
+        _check_loop_row(entry)
+
+    def _replace_whole(
+        self,
+        entry: ScheduleEntry,
+        *,
+        timing_fields: frozenset[str],
+        authorize: Callable[[ScheduleEntry], None] | None,
+        expected_revision: str | None = None,
+    ) -> None:
+        self._finalize_entry(entry)
+        with self._txn():
+            if authorize is not None or expected_revision is not None:
+                current = self.get(entry.schedule_id)
+                if current is None:
+                    raise ScheduleNotFound(entry.schedule_id)
+                if authorize is not None:
+                    authorize(current)
+                self._check_revision(current, expected_revision)
             if entry.scope == "system":
                 self._replace_system_state(entry, timing_fields=timing_fields)
                 return
-            data = self._load()
+            data = self._load_for_write()
             items = data.setdefault("schedules", [])
             for index, item in enumerate(items):
                 if item.get("schedule_id") == entry.schedule_id:
-                    items[index] = self._serialize_entry(entry)
+                    row = self._serialize_entry(entry)
+                    rev = _rev_value(item.get(_REV_KEY))
+                    stored = self._entry_from_item(item)
+                    _check_loop_lifetime(stored, entry)
+                    normalize_auto_archive(stored)
+                    if _editable_digest(stored) != _editable_digest(entry):
+                        rev += 1
+                    row[_REV_KEY] = rev
+                    items[index] = row
                     self._save(data)
                     return
-            items.append(self._serialize_entry(entry))
+            if is_owned_loop(entry):
+                raise LoopRefused("loop_invalid", "a loop is created with create_owned_loop")
+            row = self._serialize_entry(entry)
+            row[_REV_KEY] = _fresh_epoch()
+            items.append(row)
             self._save(data)
 
-    def delete(self, schedule_id: str) -> bool:
-        with self._lock:
+    def delete(
+        self,
+        schedule_id: str,
+        *,
+        authorize: Callable[[ScheduleEntry], None] | None = None,
+        expected_revision: str | None = None,
+    ) -> bool:
+        with self._txn():
             entry = self.get(schedule_id)
-            if entry is not None and entry.scope == "system":
-                return False
-            data = self._load()
+            if entry is not None:
+                if authorize is not None:
+                    authorize(entry)
+                if entry.scope == "system":
+                    return False
+                self._check_revision(entry, expected_revision)
+            data = self._load_for_write()
+            if (
+                entry is None
+                and authorize is not None
+                and any(isinstance(i, dict) and i.get("schedule_id") == schedule_id for i in data.get("schedules", []))
+            ):
+                # A stored row that cannot be listed cannot be authorized.
+                raise ScheduleNotFound(schedule_id)
             before = len(data.setdefault("schedules", []))
             data["schedules"] = [item for item in data["schedules"] if item.get("schedule_id") != schedule_id]
             if len(data["schedules"]) == before:
                 return False
             self._save(data)
             return True
+
+    def update_fields(
+        self,
+        schedule_id: str,
+        changes: Mapping[str, Any],
+        *,
+        only_if: Callable[[ScheduleEntry], bool] | None = None,
+    ) -> bool:
+        """Set just ``changes`` on the *current* row, under the writer lock.
+
+        ``only_if`` is checked on the freshly read row, so a guard such as "the
+        field is still blank" or "this dispatch still owns the row" holds at
+        write time. Returns False, writing nothing, when the row is gone or the
+        guard refuses: a row deleted meanwhile is never resurrected and another
+        writer's edit to any other field is kept.
+        """
+        unsupported = set(changes) - _SCOPED_FIELDS
+        if unsupported:
+            raise ValueError(f"update_fields cannot set: {', '.join(sorted(unsupported))}")
+        with self._txn():
+            current = self.get(schedule_id)
+            if current is None or (only_if is not None and not only_if(current)):
+                return False
+            updated = dataclasses.replace(current, **changes)
+            try:
+                self.replace(updated, base=current)
+            except ScheduleNotFound:
+                return False
+            return True
+
+    def add_if_absent(self, entry: ScheduleEntry) -> bool:
+        """Insert a user row unless its id exists; check and insert are one step."""
+        self._finalize_entry(entry)
+        if is_owned_loop(entry):
+            raise LoopRefused("loop_invalid", "a loop is created with create_owned_loop")
+        with self._txn():
+            data = self._load_for_write()
+            items = data.setdefault("schedules", [])
+            if any(isinstance(i, dict) and i.get("schedule_id") == entry.schedule_id for i in items):
+                return False
+            row = self._serialize_entry(entry)
+            # Caller-supplied ids repeat across delete and re-import (loop ids
+            # are deterministic), so start from a fresh epoch, not 0.
+            row[_REV_KEY] = _fresh_epoch()
+            items.append(row)
+            self._save(data)
+            return True
+
+    def ensure_store(self) -> None:
+        """Create an empty ``schedules.json`` if none exists; never touches one."""
+        with self._txn():
+            if not self._path.exists():
+                self._save({"schedules": []})
+
+    def revert_rename(
+        self,
+        old: str,
+        new: str,
+        *,
+        original_schedules: bytes | None,
+        original_state: bytes | None,
+    ) -> None:
+        """Undo :meth:`rename_workspace` for the rows it moved, keeping later edits.
+
+        ``original_*`` are the files' bytes from before the rename. Only rows
+        that were filed under ``old`` then, and sit under ``new`` now, move
+        back; a row that was already under ``new`` stays. Every other field of
+        a row, and every row added since, is left as it is now.
+        """
+        with self._txn():
+            try:
+                self._revert_user_rows(old, new, original_schedules)
+            finally:
+                # The overlay step runs even if the user-row step could not.
+                self._revert_overlays(old, new, original_state)
+
+    def _revert_user_rows(self, old: str, new: str, original: bytes | None) -> None:
+        moved_ids = _original_user_ids(original, old)
+        if moved_ids:
+            data = self._load_for_write()
+            dirty = False
+            for item in data.get("schedules", []):
+                if (
+                    isinstance(item, dict)
+                    and item.get("schedule_id") in moved_ids
+                    and item.get("workspace") == new
+                ):
+                    item["workspace"] = old
+                    bump_row_revision(item)
+                    dirty = True
+            if dirty:
+                self._save(data)
+
+    def _revert_overlays(self, old: str, new: str, original_state: bytes | None) -> None:
+        moved_keys = _original_overlay_bases(original_state, old)
+        if moved_keys:
+            state = self._load_system_state(strict=True)
+            existing = _original_overlay_keys(original_state)
+            changed = False
+            for base in moved_keys:
+                new_key = system_schedule_id(base, new)
+                old_key = system_schedule_id(base, old)
+                # An overlay already at the new name before the rename is
+                # not the rename's to move back.
+                if new_key in existing:
+                    continue
+                if new_key in state and old_key not in state:
+                    overlay = dict(state.pop(new_key))
+                    overlay["workspace"] = old
+                    overlay[_REV_KEY] = _rev_value(overlay.get(_REV_KEY)) + 1
+                    state[old_key] = overlay
+                    changed = True
+            if changed:
+                self._save_system_state(state)
 
     def take_user_items(self, predicate: Callable[[dict], bool]) -> list[dict]:
         """Remove the user schedules ``predicate`` selects and return them raw.
@@ -1354,8 +2369,8 @@ class ScheduleStore:
         be taken; per-workspace system routines stop by losing their workspace
         from the registry instead.
         """
-        with self._lock:
-            data = self._load()
+        with self._txn():
+            data = self._load_for_write()
             items = [item for item in data.get("schedules", []) if isinstance(item, dict)]
             taken = [
                 item for item in items
@@ -1374,8 +2389,8 @@ class ScheduleStore:
         A row whose ``schedule_id`` is already present is skipped rather than
         duplicated. Returns how many rows were added.
         """
-        with self._lock:
-            data = self._load()
+        with self._txn():
+            data = self._load_for_write()
             current = data.setdefault("schedules", [])
             present = {
                 str(item.get("schedule_id"))
@@ -1389,7 +2404,7 @@ class ScheduleStore:
                 schedule_id = str(item.get("schedule_id") or "")
                 if not schedule_id or schedule_id in present:
                     continue
-                current.append(dict(item))
+                current.append({**dict(item), _REV_KEY: _fresh_epoch()})
                 present.add(schedule_id)
                 added += 1
             if added:
@@ -1405,8 +2420,11 @@ class ScheduleStore:
         Idempotent: a second call sees no ``old`` rows and writes nothing.
         """
         renamed = 0
-        with self._lock:
-            data = self._load()
+        with self._txn():
+            data = self._load_for_write()
+            # Load both stores before writing either, so an unreadable overlay
+            # refuses the whole rename instead of leaving it half-applied.
+            state = self._load_system_state(strict=True)
             dirty = False
             for item in data.get("schedules", []):
                 if (
@@ -1415,11 +2433,11 @@ class ScheduleStore:
                     and item.get("workspace") == old
                 ):
                     item["workspace"] = new
+                    item[_REV_KEY] = _rev_value(item.get(_REV_KEY)) + 1
                     dirty = True
                     renamed += 1
             if dirty:
                 self._save(data)
-            state = self._load_system_state()
             rebuilt: dict[str, dict] = {}
             relocated = 0
             for schedule_id, overlay in state.items():
@@ -1429,6 +2447,7 @@ class ScheduleStore:
                 if separator and row_workspace == old:
                     moved_overlay = dict(overlay)
                     moved_overlay["workspace"] = new
+                    moved_overlay[_REV_KEY] = _rev_value(moved_overlay.get(_REV_KEY)) + 1
                     rebuilt[system_schedule_id(base, new)] = moved_overlay
                     relocated += 1
                 else:
@@ -1445,6 +2464,20 @@ class ScheduleStore:
             return data
         except json.JSONDecodeError:
             return {"schedules": []}
+
+    def _load_for_write(self, *, now: datetime | None = None) -> dict:
+        """Load for a read-modify-write; refuse a store that cannot be parsed."""
+        if not self._path.exists():
+            return {"schedules": []}
+        try:
+            data = read_json_dict(self._path)
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+            raise ScheduleStoreCorrupt(f"{self._path.name} is unreadable: {exc}") from exc
+        if not isinstance(data, dict) or not isinstance(data.get("schedules", []), list):
+            raise ScheduleStoreCorrupt(f"{self._path.name} is not a schedule store")
+        if "schedule_drafts" in data:
+            data["schedule_drafts"] = _live_drafts(data, now or datetime.now(UTC))
+        return data
 
     def _save(self, payload: dict) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -1467,6 +2500,18 @@ class ScheduleStore:
             entry.interval_minutes = int(entry.interval_minutes or 0)
         except (TypeError, ValueError):
             entry.interval_minutes = 0
+        try:
+            entry.max_runs = int(entry.max_runs or 0)
+        except (TypeError, ValueError):
+            entry.max_runs = 0
+        # A counter that is not an integer cannot bound a loop. It reads as -1,
+        # which ends the loop as invalid instead of letting it run uncounted.
+        if not _is_plain_int(entry.run_count):
+            entry.run_count = -1
+        # Unlike the run count, a streak that does not read as an integer is just
+        # a streak of zero: old rows have none, and it only ever ends a loop early.
+        if not _is_plain_int(entry.fail_streak):
+            entry.fail_streak = 0
         try:
             entry.command = normalize_schedule_command(entry.command)
         except ValueError:
@@ -1601,8 +2646,8 @@ class ScheduleStore:
         """
         if not self._include_system:
             return []
-        with self._lock:
-            state = self._load_system_state()
+        with self._txn():
+            state = self._load_system_state(strict=True)
             stamp = _utc_stamp(now)
             stamped: list[str] = []
             for entry in self._system_entries():
@@ -1650,10 +2695,18 @@ class ScheduleStore:
         except json.JSONDecodeError:
             logger.exception("Failed to parse stock system schedules")
             return []
+        from ciao.core_prompt import managed_mcp_care_prompt, resolve_prompt_asset_paths
+
         definitions = [
             item for item in data.get("schedules", [])
             if isinstance(item, dict) and item.get("scope") == "system"
         ]
+        for item in definitions:
+            prompt = item.get("prompt")
+            if isinstance(prompt, str):
+                if item.get("schedule_id") == CARE_SCHEDULE_BASE_ID:
+                    prompt = managed_mcp_care_prompt(prompt)
+                item["prompt"] = resolve_prompt_asset_paths(prompt)
         self._system_definitions = definitions
         return definitions
 
@@ -1681,15 +2734,21 @@ class ScheduleStore:
         )
         return {key: value for key, value in overlay.items() if key != "workspace"}
 
-    def _load_system_state(self) -> dict[str, dict]:
+    def _load_system_state(self, *, strict: bool = False) -> dict[str, dict]:
+        """Read the overlay file; ``strict`` (writers) refuses an unreadable one."""
+        name = self._system_state_path.name
         if not self._system_state_path.exists():
             return {}
         try:
             data = json.loads(self._system_state_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+            if strict:
+                raise ScheduleStoreCorrupt(f"{name} is unreadable: {exc}") from exc
             return {}
-        raw = data.get("schedules", {})
+        raw = data.get("schedules", {}) if isinstance(data, dict) else None
         if not isinstance(raw, dict):
+            if strict:
+                raise ScheduleStoreCorrupt(f"{name} is not a system state store")
             return {}
         return {
             key: self._normalized_overlay(value)
@@ -1745,7 +2804,20 @@ class ScheduleStore:
             f"'{requested or '(none)'}'.{hint}"
         )
 
-    def _replace_system_state(self, entry: ScheduleEntry, *, timing_fields: frozenset[str] = frozenset()) -> None:
+    def _replace_system_state(
+        self,
+        entry: ScheduleEntry,
+        *,
+        timing_fields: frozenset[str] = frozenset(),
+        base: ScheduleEntry | None = None,
+        changed: ScheduleEntry | None = None,
+    ) -> None:
+        """Write ``entry``'s overlay.
+
+        With ``base``/``changed`` (a scoped write) only the non-timing fields the
+        caller actually edited are written; the rest stay as the current overlay
+        has them.
+        """
         unknown_timing = timing_fields - SYSTEM_TIMING_FIELDS
         if unknown_timing:
             raise ValueError(f"unknown system timing fields: {', '.join(sorted(unknown_timing))}")
@@ -1756,42 +2828,49 @@ class ScheduleStore:
         # Validate before changing state; empty or malformed system defaults are
         # not accepted as an operator update either.
         validate_system_timing(entry.daily_time_utc, entry.timezone_name)
-        state = self._load_system_state()
+        state = self._load_system_state(strict=True)
         was_direct = entry.schedule_id in state
         current = state.setdefault(entry.schedule_id, {})
         if not was_direct:
+            # The new direct key shadows the legacy overlay entirely, so carry
+            # every inherited field across or a disabled routine comes back
+            # enabled and its last-run stamps are lost.
             inherited = state.get(system_base_id(entry.schedule_id), {})
-            for field in SYSTEM_TIMING_FIELDS:
+            for field in SYSTEM_STATE_FIELDS | {SYSTEM_FIRST_SEEN_KEY, _REV_KEY}:
                 if field in inherited:
                     current[field] = inherited[field]
+            # First materialization of this key: start from a fresh epoch so a
+            # key that is later removed and re-added cannot repeat a token.
+            current.setdefault(_REV_KEY, _fresh_epoch())
         for field in SYSTEM_STATE_FIELDS:
             if field in SYSTEM_TIMING_FIELDS:
                 if field in timing_fields or getattr(entry, field) != getattr(previous, field):
                     current[field] = getattr(entry, field)
                 continue
+            if (
+                base is not None
+                and changed is not None
+                and getattr(changed, field) == getattr(base, field)
+            ):
+                continue
             current[field] = getattr(entry, field)
         current.setdefault(SYSTEM_FIRST_SEEN_KEY, entry.created_at)
+        if any(
+            getattr(entry, f) != getattr(previous, f)
+            for f in SYSTEM_STATE_FIELDS - RUN_STATE_FIELDS
+        ):
+            current[_REV_KEY] = _rev_value(current.get(_REV_KEY)) + 1
         self._save_system_state(state)
 
     def _serialize_entry(self, entry: ScheduleEntry) -> dict:
-        # `mode` is stored as set: "" (every PWA-created row) inherits at
-        # dispatch, and a non-empty value is the ceiling an agent-created
-        # routine was pinned to, which must survive a restart.
         return asdict(entry)
 
 
-def entry_mode(entry: "ScheduleEntry") -> BridgeMode:
-    """The entry's own permission mode, narrowed for the no-resolver path.
-
-    ``ScheduleEntry.mode`` is a plain ``str`` because "" means "inherit", which
-    is not a ``BridgeMode``. Resolution normally happens in the manager's
-    ``resolve_target`` callback, which consults the operator's per-provider pin;
-    this is only the fallback for a manager constructed without one (tests, and
-    any standalone driver), where there is no config to consult and ``auto`` is
-    the safe read of "unset".
-    """
-    mode = getattr(entry, "mode", "")
-    return cast(BridgeMode, mode) if mode in _BRIDGE_MODES else "auto"
+#: The run mode for a manager built without a ``resolve_target`` (tests and
+#: standalone drivers, which have no config to consult). Production always
+#: resolves the run mode through the engine's per-provider default, and a
+#: schedule stores no mode of its own.
+NO_RESOLVER_RUN_MODE: BridgeMode = "auto"
 
 
 class _DispatchToWeb(Protocol):
@@ -1811,6 +2890,11 @@ class _DispatchToWeb(Protocol):
         *,
         target_chat_id: str | None = None,
     ) -> Coroutine[Any, Any, dict | None]: ...
+
+
+# (the loop as it was, the denied tool or "") for a loop the scheduler stopped
+# after LOOP_FAIL_LIMIT failed runs in a row.
+_OnLoopStopped = Callable[["ScheduleEntry", str], None]
 
 
 class ScheduleManager:
@@ -1833,16 +2917,31 @@ class ScheduleManager:
             [ScheduleEntry, str, str, BridgeMode, str], str | None
         ]
         | None = None,
-        is_node_active: Callable[[], bool] | None = None,
         chat_busy: Callable[[str], bool] | None = None,
         chat_dispatchable: Callable[[ScheduleEntry], bool] | None = None,
         target_refusal: Callable[[ScheduleEntry], str] | None = None,
+        admission_closed: Callable[[], bool] | None = None,
+        on_change: Callable[[], None] | None = None,
+        owner_alive: Callable[[str], bool | None] | None = None,
+        chat_awaiting_answer: Callable[[str], bool] | None = None,
+        on_loop_stopped: _OnLoopStopped | None = None,
     ) -> None:
         self._store = store
         self._resolve_target = resolve_target
+        # Told once each time a chat-owned loop ends, so open tabs refetch.
+        self._on_change = on_change
+        # Told once when a loop is stopped for failing LOOP_FAIL_LIMIT runs in a
+        # row: (the loop as it was, the last run's error, the denied tool or "").
+        self._on_loop_stopped = on_loop_stopped
+        # The state of a loop's owner chat: True runs it, False (gone or
+        # archived) ends it, None (its archive is in progress) skips this tick
+        # so a refused archive cannot lose the loop.
+        self._owner_alive = owner_alive
+        # Whether the chat holds an open question or approval for the person. A
+        # loop's wake would fail against it, so it skips and retries instead.
+        self._chat_awaiting_answer = chat_awaiting_answer
         self._dispatch_to_web = dispatch_to_web
         self._prepare_chat = prepare_chat
-        self._is_node_active = is_node_active
         self._chat_busy = chat_busy
         self._chat_dispatchable = chat_dispatchable
         # Why an entry's target is refused, or '' when it may run. The engine
@@ -1850,6 +2949,10 @@ class ScheduleManager:
         # scheduler asks before it dispatches: a run that never happens must
         # not consume a one-shot entry or run a command.
         self._target_refusal = target_refusal
+        # True while a restart drain holds admission closed. A deferred entry is
+        # left exactly as it was: not stamped, not consumed, still eligible when
+        # admission reopens, and never left in `_inflight`/`_claimed_chats`.
+        self._admission_closed = admission_closed
         # Interval runs are awaited (not fire-and-forget) so their outcome can
         # be stamped, which means a long run can still be in flight when the
         # next tick comes due. Tracked here so the cadence skips instead of
@@ -1880,15 +2983,60 @@ class ScheduleManager:
         if self._loop_task is None:
             self._loop_task = asyncio.create_task(self._loop(), name="schedule-loop")
 
-    async def stop(self) -> None:
+    async def stop(self, *, settle_timeout: float = 30.0) -> int:
+        """Stop the loop, then cancel and join every tracked run task.
+
+        Returns how many run tasks had **not** settled by ``settle_timeout``.
+        Cancelling a task is a request, not proof that its work ended, so a
+        task that is still running keeps its ``_inflight`` / claimed-chat marks:
+        a caller must treat a non-zero count as "scheduled work may still be
+        running" and not as an idle engine.
+        """
         if self._loop_task is not None:
             self._loop_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._loop_task
             self._loop_task = None
+        pending = [task for task in self._run_tasks if not task.done()]
+        for task in pending:
+            task.cancel()
+        unsettled = 0
+        if pending:
+            _done, still = await asyncio.wait(pending, timeout=settle_timeout)
+            unsettled = len(still)
+            if unsettled:
+                logger.warning(
+                    "%d scheduled run task(s) had not settled %.0fs after cancellation",
+                    unsettled, settle_timeout,
+                )
+        return unsettled
 
     def list_entries(self, *, chat_id: int | None = None) -> list[ScheduleEntry]:
         return self._store.list_entries(chat_id=chat_id)
+
+    def create_owned_loop(
+        self,
+        *,
+        owner_chat_id: str,
+        prompt: str,
+        interval_minutes: int,
+        duration_minutes: int | None = None,
+        max_runs: int | None = None,
+        title: str = "",
+        workspace: str = "",
+        now: datetime | None = None,
+    ) -> ScheduleEntry:
+        """See :meth:`ScheduleStore.create_owned_loop`."""
+        return self._store.create_owned_loop(
+            owner_chat_id=owner_chat_id,
+            prompt=prompt,
+            interval_minutes=interval_minutes,
+            duration_minutes=duration_minutes,
+            max_runs=max_runs,
+            title=title,
+            workspace=workspace,
+            now=now,
+        )
 
     def create(
         self,
@@ -1896,7 +3044,6 @@ class ScheduleManager:
         daily_time_utc: str,
         prompt: str,
         model: str,
-        mode: BridgeMode,
         chat_id: int,
         timezone_name: str = DEFAULT_TIMEZONE,
         days_of_week: list[str] | None = None,
@@ -1920,7 +3067,6 @@ class ScheduleManager:
             prompt=prompt,
             model=model,
             provider=provider,
-            mode=mode,
             chat_id=chat_id,
             timezone_name=timezone_name,
             days_of_week=days_of_week,
@@ -1959,9 +3105,14 @@ class ScheduleManager:
             name = resolve_name(entry.web_project_id)
             if not name:
                 continue
-            entry.web_project_name = name
-            self.replace(entry)
-            stamped += 1
+            project_id = entry.web_project_id
+            if self._store.update_fields(
+                entry.schedule_id,
+                {"web_project_name": name},
+                only_if=lambda cur: not cur.web_project_name
+                and cur.web_project_id == project_id,
+            ):
+                stamped += 1
         if stamped:
             logger.info("Recorded the target project name on %d schedule(s)", stamped)
         return stamped
@@ -1989,14 +3140,29 @@ class ScheduleManager:
             if not entry.web_chat_id:
                 continue
             if stamp_fallback_project(entry, pcm):
-                self.replace(entry)
-                stamped += 1
+                chat_id = entry.web_chat_id
+                if self._store.update_fields(
+                    entry.schedule_id,
+                    {"fallback_project_id": entry.fallback_project_id},
+                    only_if=lambda cur: not cur.fallback_project_id
+                    and not cur.web_project_id
+                    and cur.web_chat_id == chat_id,
+                ):
+                    stamped += 1
         if stamped:
             logger.info("Recorded the re-home fallback on %d schedule(s)", stamped)
         return stamped
 
-    def delete(self, schedule_id: str) -> bool:
-        return self._store.delete(schedule_id)
+    def delete(
+        self,
+        schedule_id: str,
+        *,
+        authorize: Callable[[ScheduleEntry], None] | None = None,
+        expected_revision: str | None = None,
+    ) -> bool:
+        return self._store.delete(
+            schedule_id, authorize=authorize, expected_revision=expected_revision
+        )
 
     def take_user_items(self, predicate: Callable[[dict], bool]) -> list[dict]:
         """See :meth:`ScheduleStore.take_user_items`."""
@@ -2006,9 +3172,29 @@ class ScheduleManager:
         """See :meth:`ScheduleStore.put_back_user_items`."""
         return self._store.put_back_user_items(items)
 
-    def replace(self, entry: ScheduleEntry, *, timing_fields: frozenset[str] = frozenset()) -> None:
+    def replace(
+        self,
+        entry: ScheduleEntry,
+        *,
+        timing_fields: frozenset[str] = frozenset(),
+        base: ScheduleEntry | None = None,
+        authorize: Callable[[ScheduleEntry], None] | None = None,
+        expected_revision: str | None = None,
+    ) -> None:
         """Persist a validated schedule update through the public manager API."""
-        self._store.replace(entry, timing_fields=timing_fields)
+        self._store.replace(
+            entry,
+            timing_fields=timing_fields,
+            base=base,
+            authorize=authorize,
+            expected_revision=expected_revision,
+        )
+
+    def snapshot(self) -> list[tuple[ScheduleEntry, str]]:
+        return self._store.snapshot()
+
+    def get_with_revision(self, schedule_id: str) -> tuple[ScheduleEntry, str] | None:
+        return self._store.get_with_revision(schedule_id)
 
     def _prepare_run_chat(
         self, entry: ScheduleEntry, model: str, mode: BridgeMode, provider: str
@@ -2033,6 +3219,38 @@ class ScheduleManager:
         if self._target_refusal is None:
             return ""
         return self._target_refusal(entry)
+
+    def _admission_refuses(self) -> bool:
+        """True while a restart drain holds admission closed.
+
+        Asked at the top of every path that can start work, before the chat is
+        prepared, the dispatch is stamped, a task is created or a one-shot is
+        deleted. A deferred entry is left untouched, so it is due again as soon
+        as admission reopens.
+        """
+        if self._admission_closed is None:
+            return False
+        return bool(self._admission_closed())
+
+    def _deferred_result(self, entry: ScheduleEntry) -> dict:
+        """A manual run's answer while admission is closed: retryable, nothing done."""
+        return {
+            "schedule_id": entry.schedule_id,
+            "archive_policy": entry.archive_policy,
+            "status": "busy",
+            "error": "a server update is pending; retry after the restart",
+        }
+
+    def work_count(self) -> int:
+        """How much scheduled work is running or about to start.
+
+        Counts in-flight runs, chats claimed for a dispatch that has not
+        streamed yet, and tracked tasks that are still alive. A drain polls it
+        next to the active chats: it is non-zero while a command-only run, or a
+        dispatch between its claim and its first stream, has no chat to show.
+        """
+        live_tasks = sum(1 for task in self._run_tasks if not task.done())
+        return len(self._inflight) + len(self._claimed_chats) + live_tasks
 
     def _begin_dispatch(
         self,
@@ -2116,14 +3334,41 @@ class ScheduleManager:
         # same tick has not reached the broker yet, so only the claim shows it.
         if chat_id in self._claimed_chats:
             return True
-        if self._chat_busy is None:
-            return False
-        return self._chat_busy(chat_id)
+        if self._chat_busy is not None and self._chat_busy(chat_id):
+            return True
+        return (
+            is_owned_loop(entry)
+            and self._chat_awaiting_answer is not None
+            and self._chat_awaiting_answer(chat_id)
+        )
 
     def _interval_dispatchable(self, entry: ScheduleEntry) -> bool:
         if self._chat_dispatchable is None:
             return True
         return self._chat_dispatchable(entry)
+
+    def _persist(self, entry: ScheduleEntry, base: ScheduleEntry) -> bool:
+        """Write only what changed on ``entry`` since ``base`` onto the current row.
+
+        ``base`` is the row as this code read it, taken before any mutation.
+        Another writer's edit to a different field is kept, and a row deleted
+        meanwhile is not brought back: returns False then, so callers that go on
+        to delete a one-shot or publish a result can tell.
+        """
+        try:
+            self._store.replace(entry, base=base)
+        except ScheduleNotFound:
+            return False
+        except LoopRefused as exc:
+            # A loop that a write has pushed off its shape (a re-home moved it
+            # off its chat, say) ends here, rather than raising out of the tick
+            # and stalling every other entry.
+            if not is_owned_loop(base):
+                raise
+            logger.warning("Loop %s cannot be kept: %s", base.schedule_id, exc)
+            self._end_loop(base, "invalid")
+            return False
+        return True
 
     def _stamp_interval_status(self, entry: ScheduleEntry, status: str) -> None:
         """Record a non-firing outcome, writing only when it actually changed.
@@ -2133,16 +3378,40 @@ class ScheduleManager:
         """
         if entry.last_status == status:
             return
+        base = dataclasses.replace(entry)
         entry.last_status = status
-        self._store.replace(entry)
+        self._persist(entry, base)
 
-    def _disable_interval(self, entry: ScheduleEntry, reason: str) -> None:
+    def _end_loop(self, entry: ScheduleEntry, reason: str) -> bool:
+        """End a chat-owned loop by deleting its row, the one terminal state.
+
+        Nothing is left behind to pause, resume or retry. The transcript and
+        the job runs record what ran. True when this call deleted the row.
+        """
+        if not self._store.delete(entry.schedule_id):
+            return False
+        logger.info(
+            "Loop %s ended: %s after %s runs", entry.schedule_id, reason, entry.run_count
+        )
+        if self._on_change is not None:
+            self._on_change()
+        return True
+
+    def _disable_interval(
+        self, entry: ScheduleEntry, reason: str, *, base: ScheduleEntry | None = None
+    ) -> None:
+        if is_owned_loop(entry):
+            # A loop whose target cannot run ends; it is never left disabled.
+            self._end_loop(entry, reason)
+            return
         logger.warning(
             "Interval schedule %s: %s; disabling it", entry.schedule_id, reason
         )
+        if base is None:
+            base = dataclasses.replace(entry)
         entry.enabled = False
         entry.last_status = "missing-chat"
-        self._store.replace(entry)
+        self._persist(entry, base)
 
     async def _fire_interval(self, entry: ScheduleEntry, now: datetime) -> str | None:
         """Start one interval run. Returns the target chat id, or None.
@@ -2152,10 +3421,32 @@ class ScheduleManager:
         so the entry is persisted here — otherwise the entry would forget the
         replacement and build a new chat every interval.
         """
+        if self._admission_refuses():
+            # Deferred, not skipped: nothing is stamped and the entry stays due,
+            # so the run happens after admission reopens.
+            return None
+        if is_owned_loop(entry):
+            # The callers check this first; a loop that reaches here still gets
+            # no run past its end.
+            reason = loop_end_reason(entry, now)
+            if reason:
+                self._end_loop(entry, reason)
+                return None
+            # Before prepare_chat: a gone owner must not get a replacement chat
+            # created for it, or that chat is left orphaned when the write is refused.
+            owner = self._owner_state(entry)
+            if owner is None:
+                return None
+            if owner is False:
+                self._end_loop(entry, "owner-gone")
+                return None
+        # As read, before prepare_chat may re-point the binding: the scoped
+        # write persists that re-home and nothing else.
+        base = dataclasses.replace(entry)
         _, model, mode, provider = (
             self._resolve_target(entry)
             if self._resolve_target is not None
-            else ("claude", entry.model, entry_mode(entry), entry.provider)
+            else ("claude", entry.model, NO_RESOLVER_RUN_MODE, entry.provider)
         )
         # The binding as it stood *before* prepare_chat, which is what
         # `_run_interval` needs to tell a re-home apart from a user edit.
@@ -2165,7 +3456,7 @@ class ScheduleManager:
         refusal = self._refused_target(entry)
         if refusal:
             # The entry is disabled rather than left to fail every tick.
-            self._disable_interval(entry, refusal)
+            self._disable_interval(entry, refusal, base=base)
             return None
         try:
             chat_id = self._prepare_run_chat(entry, model, mode, provider)
@@ -2173,10 +3464,10 @@ class ScheduleManager:
             # The target could not be prepared — the app refuses to run in its
             # own memory machinery, the project is gone, the model is unknown.
             # The entry is disabled rather than left to fail every tick.
-            self._disable_interval(entry, str(exc))
+            self._disable_interval(entry, str(exc), base=base)
             return None
         if chat_id is None and not entry.command:
-            self._disable_interval(entry, "no chat left to dispatch into")
+            self._disable_interval(entry, "no chat left to dispatch into", base=base)
             return None
         # Stamp before dispatching: the interval is measured from this value, so
         # a crash mid-run must not leave the entry due again immediately.
@@ -2184,11 +3475,17 @@ class ScheduleManager:
         if chat_id:
             entry.last_run_chat_id = chat_id
         entry.last_status = "running"
+        if is_owned_loop(entry):
+            # Counted here, in the same write as the stamp above: a turn that
+            # starts is a run, and a run that is refused, deferred or busy is not.
+            entry.run_count += 1
         # Interval entries have no expected slot (compute_last_expected_run
         # returns None for them), so the id carries no occurrence — it is here
         # purely so a superseded run cannot write its status over a newer one.
         dispatch_id = self._begin_dispatch(entry, now, slot_day="")
-        self._store.replace(entry)
+        if not self._persist(entry, base):
+            # Deleted since it was read: nothing may start for a row that is gone.
+            return None
         self._dispatched_ids.add(entry.schedule_id)
         self._inflight.add(entry.schedule_id)
         if chat_id:
@@ -2223,6 +3520,7 @@ class ScheduleManager:
         dispatch_id: str = "",
     ) -> None:
         status = "ok"
+        denied_tool = ""
         try:
             result = (
                 await self._dispatch_to_web(
@@ -2233,6 +3531,7 @@ class ScheduleManager:
             )
             if isinstance(result, dict) and result.get("status"):
                 status = str(result["status"])
+                denied_tool = str(result.get("denied_tool") or "")
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -2247,22 +3546,38 @@ class ScheduleManager:
         latest = self._store.get(entry.schedule_id)
         if latest is None:
             return
+        latest_base = dataclasses.replace(latest)
         if not dispatch_is_current(latest, dispatch_id):
             # A newer dispatch owns the entry's run state now. Record whatever
             # this run's outcome says about its *own* occurrence (nothing, for
             # an interval entry — it has no slot) and leave the fields that
             # describe the latest run to the dispatch that is now the latest.
             if stamp_run_outcome(latest, dispatch_id, status):
-                self._store.replace(latest)
+                self._persist(latest, latest_base)
             return
         if status == "missing-chat" and entry.command:
             # A command printed output but the dispatcher found no chat to
             # report it into. A prompt entry with no chat is disabled in
             # _fire_interval; a command entry only learns this here.
-            self._disable_interval(latest, "no chat left to dispatch into")
+            self._disable_interval(
+                latest, "no chat left to dispatch into", base=latest_base
+            )
         latest.last_status = status
+        if is_owned_loop(latest):
+            # Only a run that ran and failed, or ran clean, moves the streak; a busy
+            # skip, a deferral or a question leaves it as it stood.
+            if status == "error":
+                latest.fail_streak += 1
+            elif status == "ok":
+                latest.fail_streak = 0
+            if latest.fail_streak >= LOOP_FAIL_LIMIT:
+                if self._end_loop(latest, "repeated-failure") and self._on_loop_stopped is not None:
+                    self._on_loop_stopped(latest, denied_tool)
+                return
+        # A chat-owned loop is never re-homed (see project_chats._rehome_interval_chat),
+        # so there is nothing to carry over for it.
         rehomed = bool(entry.web_chat_id) and entry.web_chat_id != bound_before
-        if rehomed and latest.web_chat_id == bound_before:
+        if rehomed and not is_owned_loop(entry) and latest.web_chat_id == bound_before:
             # prepare_chat re-pointed us at a replacement chat (the target was
             # archived or gone) and nobody has retargeted the stored row since.
             # Without carrying that across, the entry forgets the replacement
@@ -2272,12 +3587,16 @@ class ScheduleManager:
             latest.web_chat_id = entry.web_chat_id
         if chat_id:
             latest.last_run_chat_id = chat_id
-        self._store.replace(latest)
+        self._persist(latest, latest_base)
 
     async def _tick_interval(self, entry: ScheduleEntry, now: datetime) -> None:
+        if self._admission_refuses():
+            # No status, no stamp, no inflight claim: the entry must look
+            # exactly as it did before the deferred tick.
+            return
         if entry.schedule_id in self._inflight:
             return
-        last = parse_dispatch_stamp(entry)
+        last = interval_anchor(entry)
         if last is not None and (now - last) < interval_delta(entry):
             return
         if not self._interval_dispatchable(entry):
@@ -2299,6 +3618,14 @@ class ScheduleManager:
             "schedule_id": entry.schedule_id,
             "archive_policy": entry.archive_policy,
         }
+        if self._admission_refuses():
+            return self._deferred_result(entry)
+        current = now or _now_utc()
+        if is_owned_loop(entry):
+            reason = loop_end_reason(entry, current)
+            if reason:
+                self._end_loop(entry, reason)
+                return {**result, "status": "refused", "error": "the loop has ended"}
         if not self._interval_dispatchable(entry):
             return {**result, "status": "missing-chat"}
         if self._interval_busy(entry):
@@ -2307,7 +3634,10 @@ class ScheduleManager:
                 "status": "busy",
                 "chat_id": entry.web_chat_id or "",
             }
-        chat_id = await self._fire_interval(entry, now or _now_utc())
+        chat_id = await self._fire_interval(entry, current)
+        if self._store.get(entry.schedule_id) is None:
+            # Deleted while the run was being started: nothing started.
+            return {**result, "status": "refused", "error": "the schedule was deleted"}
         if chat_id is None and not entry.command:
             return {**result, "status": "missing-chat"}
         return {**result, "status": "started", "chat_id": chat_id or ""}
@@ -2330,6 +3660,9 @@ class ScheduleManager:
         entry = self._store.get(schedule_id)
         if entry is None:
             raise ValueError(f"Schedule '{schedule_id}' not found.")
+        base = dataclasses.replace(entry)
+        if self._admission_refuses():
+            return self._deferred_result(entry)
         # Asked before the dispatch: a command entry is never prepared here,
         # so the dispatch's own check would come after a one-shot entry had
         # already been consumed.
@@ -2342,7 +3675,7 @@ class ScheduleManager:
         _, model, mode, provider = (
             self._resolve_target(entry)
             if self._resolve_target is not None
-            else ("claude", entry.model, entry_mode(entry), entry.provider)
+            else ("claude", entry.model, NO_RESOLVER_RUN_MODE, entry.provider)
         )
         # Prepare the chat synchronously so we can return its ID immediately.
         # Pass it through to dispatch so it doesn't create a second chat.
@@ -2375,8 +3708,8 @@ class ScheduleManager:
         # already started.
         entry.last_status = "running"
         if entry.frequency == "once":
-            self._store.replace(entry)
-            self._store.delete(entry.schedule_id)
+            if self._persist(entry, base):
+                self._store.delete(entry.schedule_id)
         result: dict = {
             "schedule_id": schedule_id,
             "archive_policy": entry.archive_policy,
@@ -2388,15 +3721,60 @@ class ScheduleManager:
         # For non-"once" entries, persist the stamp now. ("once" already
         # replaced above; replace-then-delete to leave a clean store.)
         if entry.frequency != "once":
-            self._store.replace(entry)
+            self._persist(entry, base)
         return result
 
+    def _record_first_seen(self, now: datetime) -> None:
+        # An unreadable overlay file blocks the stamp (writes fail closed) but
+        # must not stop the scheduler: due rows still fire and the stamp is
+        # retried on the next tick once the file is repaired.
+        try:
+            self._store.record_system_first_seen(now)
+        except ScheduleStoreCorrupt:
+            logger.exception("system schedule state is unreadable; not stamping first-seen")
+
+    async def _tick_owned_loop(self, entry: ScheduleEntry, now: datetime) -> None:
+        """One chat-owned loop's tick: end it when it is over, else run its cadence.
+
+        It runs before the ordinary enabled/manual skip, so a loop past its end
+        is swept whatever state its row is in. A run in flight is left to
+        finish, so it is never cut off by its own expiry.
+        """
+        if entry.schedule_id in self._inflight:
+            return
+        reason = loop_end_reason(entry, now)
+        if not reason:
+            owner = self._owner_state(entry)
+            if owner is None:
+                # Its owner is being archived: decide on the next tick, once the
+                # archive has either removed the loop or been refused.
+                return
+            if owner is False:
+                reason = "owner-gone"
+        if reason:
+            self._end_loop(entry, reason)
+            return
+        await self._tick_interval(entry, now)
+
+    def _owner_state(self, entry: ScheduleEntry) -> bool | None:
+        """True while the loop's owner chat runs it, False once it is gone, None mid-archive."""
+        if self._owner_alive is None:
+            return True
+        return self._owner_alive(entry.owner_chat_id)
+
     async def tick(self, now: datetime | None = None) -> None:
-        if self._is_node_active is not None and not self._is_node_active():
+        if self._admission_refuses():
+            # A claim holds admission closed. Nothing is evaluated, so nothing
+            # is stamped and no one-shot is consumed: every due entry is still
+            # due on the tick after the claim is released.
             return
         current = now or _now_utc()
-        self._store.record_system_first_seen(current)
+        self._record_first_seen(current)
         for entry in self._store.list_entries():
+            base = dataclasses.replace(entry)
+            if is_owned_loop(entry):
+                await self._tick_owned_loop(entry, current)
+                continue
             # Manual and disabled schedules never auto-fire.
             if entry.frequency == "manual" or not entry.enabled:
                 continue
@@ -2429,7 +3807,7 @@ class ScheduleManager:
             _, model, mode, provider = (
                 self._resolve_target(entry)
                 if self._resolve_target is not None
-                else ("claude", entry.model, entry_mode(entry), entry.provider)
+                else ("claude", entry.model, NO_RESOLVER_RUN_MODE, entry.provider)
             )
             # Prepare the chat synchronously (like dispatch_now) so
             # last_run_chat_id is durable in the same write as
@@ -2448,7 +3826,7 @@ class ScheduleManager:
                 )
                 if entry.last_status != "error":
                     entry.last_status = "error"
-                    self._store.replace(entry)
+                    self._persist(entry, base)
                 continue
             # A command entry is never prepared here, so the refusal has to be
             # asked for: the dispatch's own check runs after this entry has
@@ -2461,7 +3839,7 @@ class ScheduleManager:
                 )
                 if entry.last_status != "error":
                     entry.last_status = "error"
-                    self._store.replace(entry)
+                    self._persist(entry, base)
                 continue
             # The slot being served is the one this tick matched, whatever the
             # clock says by the time the run ends: a 23:55 daily dispatched at
@@ -2484,8 +3862,8 @@ class ScheduleManager:
                 entry.last_triggered_on = "done"
                 entry.last_dispatched_at = localized.isoformat(timespec="seconds")
                 entry.last_status = "running"
-                self._store.replace(entry)
-                self._store.delete(entry.schedule_id)
+                if self._persist(entry, base):
+                    self._store.delete(entry.schedule_id)
             else:
                 entry.last_triggered_on = current_day
                 entry.last_dispatched_at = localized.isoformat(timespec="seconds")
@@ -2496,7 +3874,7 @@ class ScheduleManager:
                 # that never reports back is still recognisable as interrupted
                 # after a restart (issue #486).
                 entry.last_status = "running"
-                self._store.replace(entry)
+                self._persist(entry, base)
 
     def reconcile_interrupted_runs(self) -> list[str]:
         """Record as failed any run that was still in flight when the process
@@ -2519,12 +3897,13 @@ class ScheduleManager:
         """
         repaired: list[str] = []
         for entry in self._store.list_entries():
+            base = dataclasses.replace(entry)
             if entry.last_status != "running":
                 continue
             if entry.schedule_id in self._dispatched_ids:
                 continue
             entry.last_status = "error"
-            self._store.replace(entry)
+            self._persist(entry, base)
             repaired.append(entry.schedule_id)
             logger.info(
                 "Schedule %s: run interrupted before it finished (dispatched %s); "
@@ -2567,18 +3946,12 @@ class ScheduleManager:
         replayed — and only once per slot (``last_recovered_on``), so a run
         that keeps failing cannot make every restart dispatch it again.
 
-        The startup pass is automatic, so it is gated on the same predicate
-        :meth:`tick` follows: an install whose legacy ``node_state.json`` reads
-        ``client``/``invalid`` must not dispatch every missed slot locally
-        against a vault it does not own. The guard sits ahead of
-        :meth:`reconcile_interrupted_runs` so such an install does not rewrite
-        persisted run state either. Manual "Run now" (:meth:`dispatch_now`)
-        stays available: that is a person asking, not an automation.
-
         Returns the list of schedule_ids that were fired.
         """
-        if self._is_node_active is not None and not self._is_node_active():
-            logger.info("Schedule catch-up skipped: legacy node state says this install is not the engine's own")
+        if self._admission_refuses():
+            # Deferred, not lost: a missed one-shot is still in the store and
+            # is caught up once admission reopens or on its next exact tick.
+            logger.info("Schedule catch-up deferred: a server update is pending")
             return []
         # Turns that were streaming when the previous process stopped are
         # indistinguishable from running ones until they are written down as
@@ -2587,9 +3960,10 @@ class ScheduleManager:
         current = now or _now_utc()
         # Even under skip_system: the post-setup grace startup is exactly when
         # a fresh install's rows must be stamped.
-        self._store.record_system_first_seen(current)
+        self._record_first_seen(current)
         fired: list[str] = []
         for entry in self._store.list_entries():
+            base = dataclasses.replace(entry)
             # Manual and disabled schedules never auto-fire.
             if entry.frequency == "manual" or not entry.enabled:
                 continue
@@ -2633,7 +4007,7 @@ class ScheduleManager:
             _, model, mode, provider = (
                 self._resolve_target(entry)
                 if self._resolve_target is not None
-                else ("claude", entry.model, entry_mode(entry), entry.provider)
+                else ("claude", entry.model, NO_RESOLVER_RUN_MODE, entry.provider)
             )
             logger.info(
                 "Schedule %s: catch-up fire (latest missed %s, now %s%s)",
@@ -2663,7 +4037,7 @@ class ScheduleManager:
                 # Spend this slot's one automatic recovery, whatever the run
                 # goes on to do.
                 entry.last_recovered_on = expected_day
-            self._store.replace(entry)
+            self._persist(entry, base)
             fired.append(entry.schedule_id)
         return fired
 

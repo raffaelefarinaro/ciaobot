@@ -15,7 +15,7 @@ const mounted: VueWrapper[] = []
 
 async function mountForm(): Promise<VueWrapper> {
   const tasks = useTaskStore()
-  tasks.fetchModels = vi.fn(async () => {}) as typeof tasks.fetchModels
+  tasks.fetchModels = vi.fn(async () => ({ status: 'success' as const, workspace: 'work', generation: 0 }))
   tasks.createSchedule = vi.fn(async () => {}) as unknown as typeof tasks.createSchedule
   const projects = useProjectStore()
   projects.activeWorkspace = 'work'
@@ -41,6 +41,22 @@ describe('NewScheduleForm', () => {
   })
   afterEach(() => {
     while (mounted.length) mounted.pop()?.unmount()
+  })
+
+  it('keeps focus on the prompt when dismissing the real model picker by clicking it', async () => {
+    const tasks = useTaskStore()
+    tasks.fetchModels = vi.fn(async () => ({ status: 'success' as const, workspace: 'personal', generation: 0 }))
+    const wrapper = mount(NewScheduleForm, { attachTo: document.body })
+    mounted.push(wrapper)
+    await flushPromises()
+    await wrapper.get('.model-selector__trigger').trigger('click')
+    await flushPromises()
+    const prompt = wrapper.get<HTMLTextAreaElement>('#nsf-prompt').element
+    prompt.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+    prompt.focus()
+    await flushPromises()
+    expect(wrapper.find('.model-selector__popover').exists()).toBe(false)
+    expect(document.activeElement).toBe(prompt)
   })
 
   it('uses the detail page sections, prompt first, with no uppercase field labels', async () => {
@@ -114,5 +130,77 @@ describe('NewScheduleForm', () => {
     const wrapper = await mountForm()
     await wrapper.find('.nsf-cancel').trigger('click')
     expect(wrapper.emitted('cancel')).toBeTruthy()
+  })
+
+  it('keeps omitted draft timing and target unresolved without writing', async () => {
+    const projects = useProjectStore()
+    projects.activeWorkspace = 'work'
+    projects.projects = [{ project_id: 'proj-1', name: 'General', workspace: 'work', is_auto: true } as ProjectInfo]
+    const tasks = useTaskStore()
+    tasks.createSchedule = vi.fn() as unknown as typeof tasks.createSchedule
+    const wrapper = mount(NewScheduleForm, {
+      props: { draft: { draftId: 'draft', workspace: 'work', fields: { prompt: 'Check launch' } }, commitDraft: vi.fn() },
+      global: { stubs: { ModelSelector: Stub } },
+    })
+    mounted.push(wrapper)
+    await flushPromises()
+    expect((wrapper.get('#nsf-frequency').element as HTMLSelectElement).value).toBe('')
+    expect((wrapper.get('#nsf-target').element as HTMLSelectElement).value).toBe('')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(tasks.createSchedule).not.toHaveBeenCalled()
+  })
+
+  it('sends title and description with ordinary creation', async () => {
+    const wrapper = await mountForm()
+    await wrapper.get('#nsf-title').setValue('Launch')
+    await wrapper.get('#nsf-description').setValue('Weekly review')
+    await wrapper.get('#nsf-time').setValue('08:00')
+    await wrapper.get('#nsf-prompt').setValue('Review')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(useTaskStore().createSchedule).toHaveBeenCalledWith(expect.objectContaining({ title: 'Launch', description: 'Weekly review' }))
+  })
+
+  it('retains edits after a refused draft creation and emits only the successful receipt', async () => {
+    const projects = useProjectStore()
+    projects.activeWorkspace = 'work'
+    projects.projects = [{ project_id: 'proj-1', name: 'General', workspace: 'work' } as ProjectInfo]
+    const receipt = { schedule: { id: 'saved' }, href: '/schedules/saved' }
+    const commitDraft = vi.fn().mockRejectedValueOnce(new Error('Refused')).mockResolvedValueOnce(receipt)
+    const wrapper = mount(NewScheduleForm, {
+      props: { draft: { draftId: 'draft', workspace: 'work', fields: { prompt: 'Check', frequency: 'manual', project_id: 'proj-1' } }, commitDraft },
+      global: { stubs: { ModelSelector: Stub } },
+    })
+    mounted.push(wrapper)
+    await wrapper.get('[aria-label="Model choice"]').setValue('default')
+    await wrapper.get('#nsf-prompt').setValue('Edited')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.findAll('[role="alert"]').some(alert => alert.text().includes('Refused'))).toBe(true)
+    expect((wrapper.get('#nsf-prompt').element as HTMLTextAreaElement).value).toBe('Edited')
+    expect(wrapper.emitted('created')).toBeUndefined()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.emitted('created')?.[0]).toEqual([receipt])
+    expect(commitDraft).toHaveBeenCalledWith('draft', expect.objectContaining({ prompt: 'Edited', workspace: 'work', webProjectId: 'proj-1' }))
+  })
+
+  it.each(['manual', 'interval'])('omits an unresolved timezone for a %s draft', async (frequency) => {
+    const projects = useProjectStore()
+    projects.activeWorkspace = 'work'
+    projects.projects = [{ project_id: 'proj-1', name: 'General', workspace: 'work' } as ProjectInfo]
+    const commitDraft = vi.fn().mockResolvedValue({ schedule: { id: 'saved' }, href: '/schedules/saved' })
+    const wrapper = mount(NewScheduleForm, {
+      props: { draft: { draftId: 'draft', workspace: 'work', fields: {
+        prompt: 'Check', frequency, project_id: 'proj-1', ...(frequency === 'interval' ? { interval_minutes: 10 } : {}),
+      } }, commitDraft },
+      global: { stubs: { ModelSelector: Stub } },
+    })
+    mounted.push(wrapper)
+    await wrapper.get('[aria-label="Model choice"]').setValue('default')
+    expect(wrapper.find('[aria-label="Timezone"]').exists()).toBe(false)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(commitDraft).toHaveBeenCalledWith('draft', expect.objectContaining({ timezone: undefined }))
   })
 })

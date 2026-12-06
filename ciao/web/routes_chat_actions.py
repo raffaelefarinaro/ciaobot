@@ -14,14 +14,14 @@ stands.
 from __future__ import annotations
 
 import json
+from urllib.parse import urlsplit
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from ciao.chat_actions import ChatActionError, action_payload
-from ciao.web.auth import is_loopback_client
+from ciao.web.auth import _same_origin, is_loopback_client
 from ciao.web.project_chats import ChatActionConflictError, ProjectChatManager
-
 
 def _action_error_response(
     pcm: ProjectChatManager,
@@ -57,6 +57,11 @@ async def chat_action_start(request: Request) -> JSONResponse:
         return JSONResponse({"error": "invalid_body", "action": None}, status_code=400)
     if not isinstance(body, dict):
         return JSONResponse({"error": "invalid_body", "action": None}, status_code=400)
+    action = pcm.get_action(chat_id, action_id)
+    if action is not None and action.kind == "provider_settings" and action.params.get("destination") == "cli_mcp":
+        from ciao.web.routes_api import host_browser_request
+        if not host_browser_request(request):
+            return JSONResponse({"error": "not_on_host"}, status_code=403)
     try:
         payload = await pcm.actions_runtime.start(
             chat_id, action_id, body, is_loopback=is_loopback_client(request)
@@ -90,3 +95,47 @@ async def chat_action_continue(request: Request) -> JSONResponse:
     except (ChatActionConflictError, ChatActionError) as exc:
         return _action_error_response(pcm, chat_id, action_id, exc)
     return JSONResponse({"actions": remaining, "delivery": delivery})
+
+
+async def chat_action_answer(request: Request) -> JSONResponse:
+    origin = request.headers.get("origin", "")
+    try:
+        parsed = urlsplit(origin)
+        valid_origin = (
+            bool(origin) and not parsed.path and not parsed.query and not parsed.fragment
+            and _same_origin(request, origin)
+        )
+    except ValueError:
+        valid_origin = False
+    if not valid_origin:
+        return JSONResponse({"error": "invalid_origin"}, status_code=403)
+
+    pcm: ProjectChatManager = request.app.state.project_chat_manager
+    chat_id = request.path_params["chat_id"]
+    action_id = request.path_params["action_id"]
+    if pcm.get_chat(chat_id) is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > 32 * 1024:
+            return JSONResponse({"error": "body_too_large"}, status_code=413)
+        raw.extend(chunk)
+    try:
+        body = json.loads(raw)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return JSONResponse({"error": "invalid_body"}, status_code=400)
+    if (
+        not isinstance(body, dict)
+        or set(body) != {"revision", "answers"}
+        or not isinstance(body["revision"], str)
+        or not isinstance(body["answers"], dict)
+    ):
+        return JSONResponse({"error": "invalid_body"}, status_code=400)
+    try:
+        receipt = await pcm.actions_runtime.answer_input(
+            chat_id, action_id, body["revision"], body["answers"]
+        )
+    except (ChatActionConflictError, ChatActionError) as exc:
+        return _action_error_response(pcm, chat_id, action_id, exc)
+    return JSONResponse(receipt)

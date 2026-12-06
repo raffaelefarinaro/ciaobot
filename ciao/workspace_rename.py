@@ -2,7 +2,7 @@
 
 The name is the identity key: the registry entry, the agent root directory on
 a re-rooted install, and the ``workspace`` field in projects, schedules,
-webhooks and import batches. There is no display label, so
+and webhooks. There is no display label, so
 renaming rewrites the key itself rather than adding a second string.
 
 Order matters. Everything refused is refused before anything is written. The
@@ -17,10 +17,12 @@ so a failed rollback never masquerades as a clean refusal.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import logging
 import os
 import stat
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -70,17 +72,29 @@ def rename_workspace(
     projects: Any,
     schedules: Any,
     webhooks: Any,
-    imports: Any,
+    owner: Any = None,
+    updated: Any = None,
 ) -> dict[str, str]:
     """Rename workspace ``old`` to ``new`` and return ``{"from": old, "to": new}``.
 
     ``projects`` is the project/chat manager, ``schedules`` its schedule
-    store, ``webhooks`` the webhook trigger store, ``imports`` the import
-    batch store. ``projects`` may be
+    store, ``webhooks`` the webhook trigger store. ``projects`` may be
     ``None`` when the caller has no chat registry; every other store is
     required. The caller holds the workspace archive lock: the registry is
     mutated here, on the event loop.
     """
+    from ciao.workspaces import ensure_registry_current, workspace_registry_claim
+    if owner is None:
+        from ciao.shared_brain import checkout_claims_nowait
+        links = [*getattr(config.workspace(old), "shared_brains", []), *getattr(updated, "shared_brains", [])]
+        with checkout_claims_nowait((link.path for link in links), config), workspace_registry_claim(config) as claim:
+            return rename_workspace(config, old=old, new=new, projects=projects, schedules=schedules,
+                                    webhooks=webhooks, owner=claim, updated=updated)
+    ensure_registry_current(config)
+    return _rename_owned(config, old, new, projects, schedules, webhooks, owner, updated)
+
+
+def _rename_owned(config: Any, old: str, new: str, projects: Any, schedules: Any, webhooks: Any, owner: Any, updated: Any) -> dict[str, str]:
     if not WORKSPACE_NAME_RE.match(new):
         raise ValueError(
             "workspace name must use letters, numbers, dashes, or underscores"
@@ -110,48 +124,56 @@ def rename_workspace(
             )
 
     move: tuple[Path, Path] | None = None
-    if config._rerooted():
-        source = Path(config.agent_root(old))
-        if source != Path(config.workspace_root):
-            dest = Path(config.workspace_root) / new
-            if dest.exists() or dest.is_symlink():
-                raise ValueError(
-                    f"cannot rename '{old}': '{dest}' is already in the way"
-                )
-            if source.is_symlink():
-                raise ValueError(
-                    f"cannot rename '{old}': '{source}' is a symlink; "
-                    "move its target by hand"
-                )
-            if source.exists():
-                try:
-                    same_device = (
-                        os.stat(source).st_dev == os.stat(source.parent).st_dev
-                    )
-                except OSError as exc:
-                    raise ValueError(
-                        f"cannot rename '{old}': cannot inspect '{source}' ({exc})"
-                    ) from exc
-                if not same_device:
-                    raise ValueError(
-                        f"'{old}' lives on another filesystem than the install; "
-                        "a move there cannot be atomic, so rename it by hand"
-                    )
-                move = (source, dest)
-
-    search_prefix: str | None = None
-    if config._rerooted():
-        from ciao.fts_search import vault_key_prefix  # noqa: PLC0415
-
-        search_prefix = vault_key_prefix(
-            Path(config.workspace_vault_root(old)), Path(config.workspace_root)
+    source = Path(config.agent_root(old))
+    dest = Path(config.workspace_root) / new
+    if dest.exists() or dest.is_symlink():
+        raise ValueError(
+            f"cannot rename '{old}': '{dest}' is already in the way"
         )
+    if source.is_symlink():
+        raise ValueError(
+            f"cannot rename '{old}': '{source}' is a symlink; "
+            "move its target by hand"
+        )
+    if source.exists():
+        try:
+            same_device = (
+                os.stat(source).st_dev == os.stat(source.parent).st_dev
+            )
+        except OSError as exc:
+            raise ValueError(
+                f"cannot rename '{old}': cannot inspect '{source}' ({exc})"
+            ) from exc
+        if not same_device:
+            raise ValueError(
+                f"'{old}' lives on another filesystem than the install; "
+                "a move there cannot be atomic, so rename it by hand"
+            )
+        move = (source, dest)
 
-    updated = preview_renamed_config(existing, old=old, new=new)
+    from ciao.file_kernel import QueueLockError
+    from ciao.fts_search import ConnectedWorkspaceChanged, vault_key_prefix
+    from ciao.memory_queue_external_care import confirm_rename_destination_cleanup, revoke_removed_links
+
+    search_prefix: str | None = vault_key_prefix(
+        Path(config.workspace_vault_root(old)), Path(config.workspace_root)
+    )
+
+    if updated is None:
+        updated = preview_renamed_config(existing, old=old, new=new)
+
+    # Old receipts at this destination can survive a failed post-commit scrub.
+    # They are dormant while the source name owns the registry. Leave the
+    # source's active evidence untouched until the entire rename succeeds.
+    try:
+        confirm_rename_destination_cleanup(config, owner, existing, updated)
+    except (OSError, ValueError, ConnectedWorkspaceChanged, QueueLockError) as exc:
+        raise WorkspaceRenameBusy("Could not clear old linked Queue evidence at the rename destination.") from exc
 
     snapshot = _take_snapshot(
-        config, projects, schedules, webhooks, imports
+        config, projects, schedules
     )
+    snapshot["rename_pair"] = (old, new)
     if projects is not None:
         # Cached providers were built with the old agent root and workspace
         # name. Evicted before the agent root and the project rows move: the
@@ -198,9 +220,13 @@ def rename_workspace(
             (new, updated) if name == old else (name, record)
             for name, record in config.workspaces.items()
         ]
-        config.workspaces.clear()
-        config.workspaces.update(renamed)
-        config.persist_workspace_registry()
+        from ciao.workspaces import workspace_registry_lock  # noqa: PLC0415
+
+        with workspace_registry_lock(config):
+            config.workspaces.clear()
+            config.workspaces.update(renamed)
+            config.persist_workspace_registry(owner=owner)
+            snapshot["registry_written_bytes"] = config._workspace_registry_bytes
         if projects is not None:
             entries = getattr(projects, "_projects", None)
             if isinstance(entries, dict):
@@ -210,12 +236,27 @@ def rename_workspace(
             save = getattr(projects, "_save", None)
             if callable(save):
                 save(reason="workspace_rename")
-        schedules.rename_workspace(old, new)
-        webhooks.rename_workspace(old, new)
-        imports.rename_workspace(old, new)
+        # Registered before the call, so a failure partway through it (the user
+        # rows saved, the overlay not) is still undone. The pre-rename bytes,
+        # the rename and the bytes it left are taken under one hold of the
+        # store's writer lock, so no other writer's edit falls between them: a
+        # rollback restores the pre-rename bytes only while the files still read
+        # exactly like what the rename wrote, and otherwise moves just the
+        # renamed rows back.
+        snapshot["schedule_store"] = schedules
+        with _schedule_lock(snapshot):
+            snapshot["schedule_bytes"] = _read_bytes_if_present(snapshot.get("schedule_path"))
+            snapshot["system_state_bytes"] = _read_bytes_if_present(snapshot.get("system_state_path"))
+            schedules.rename_workspace(old, new)
+            snapshot["schedule_written"] = _read_bytes_if_present(snapshot.get("schedule_path"))
+            snapshot["system_state_written"] = _read_bytes_if_present(snapshot.get("system_state_path"))
+        undo: list[tuple[bytes, bytes]] = []
+        snapshot["store_undo"].append((webhooks, undo))
+        webhooks.rename_workspace(old, new, undo=undo)
     except Exception:
-        _roll_back(config, projects, snapshot, move)
+        _roll_back(config, projects, snapshot, move, owner)
         raise
+    revoke_removed_links(config, owner, existing, updated)
     if search_prefix is not None:
         # Derived state, pruned only once every reference write succeeded: a
         # pruning failure must not unwind a completed rename, and is logged
@@ -272,8 +313,6 @@ def _take_snapshot(
     config: Any,
     projects: Any,
     schedules: Any,
-    webhooks: Any,
-    imports: Any,
 ) -> dict[str, Any]:
     """Record every piece of rename-mutated state, before anything is written."""
     project_workspaces: dict[Any, str] | None = None
@@ -284,11 +323,8 @@ def _take_snapshot(
                 key: str(getattr(info, "workspace", "") or "")
                 for key, info in entries.items()
             }
-    project_path = _store_path(projects, "_path") if projects is not None else None
     schedule_path = _store_path(schedules, "_path")
     system_state_path = _store_path(schedules, "_system_state_path")
-    webhook_path = _store_path(webhooks, "_path")
-    import_path = _store_path(imports, "_path")
     return {
         "workspaces": dict(config.workspaces),
         "onboarding_path": Path(config.state_path).parent / "onboarding.json",
@@ -298,20 +334,13 @@ def _take_snapshot(
         "onboarding_revision": _onboarding_revision(
             Path(config.state_path).parent / "onboarding.json"
         ),
-        "registry_bytes": _read_bytes_if_present(
-            Path(config.state_path).parent / "workspaces.json"
-        ),
+        "registry_bytes": config._workspace_registry_bytes,
         "project_workspaces": project_workspaces,
-        "project_path": project_path,
-        "project_bytes": _read_bytes_if_present(project_path),
         "schedule_path": schedule_path,
         "schedule_bytes": _read_bytes_if_present(schedule_path),
         "system_state_path": system_state_path,
         "system_state_bytes": _read_bytes_if_present(system_state_path),
-        "webhook_path": webhook_path,
-        "webhook_bytes": _read_bytes_if_present(webhook_path),
-        "import_path": import_path,
-        "import_bytes": _read_bytes_if_present(import_path),
+        "store_undo": [],
     }
 
 
@@ -334,13 +363,17 @@ def _restore_file(path: Path | None, snapshot: bytes | None) -> None:
     try:
         mode = stat.S_IMODE(os.stat(path).st_mode)
     except OSError:
-        # Secret-bearing stores (webhooks, imports) are owner-only; a
+        # The secret-bearing webhook store is owner-only; a
         # rollback must not widen them to the default umask mode.
         mode = 0o600
-    tmp = path.with_name(f".{path.name}.rename-rollback.tmp")
-    tmp.write_bytes(snapshot)
-    os.chmod(tmp, mode)
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".rename-")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            os.fchmod(stream.fileno(), mode)
+            stream.write(snapshot)
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
 
 
 def _roll_back(
@@ -348,6 +381,7 @@ def _roll_back(
     projects: Any,
     snapshot: dict[str, Any],
     move: tuple[Path, Path] | None,
+    owner: Any,
 ) -> None:
     """Restore every reference the failed rename may have rewritten.
 
@@ -355,31 +389,30 @@ def _roll_back(
     every failure is logged loudly: the original exception still propagates,
     so a failed rollback never masquerades as a clean refusal.
     """
+    from ciao.workspaces import WorkspaceRegistryConflict, read_workspace_registry_bytes, workspace_registry_lock
+
+    raw = snapshot["registry_bytes"]
+    written = snapshot.get("registry_written_bytes")
+    expected = written if written is not None else raw
+    if read_workspace_registry_bytes(config) != expected:
+        raise WorkspaceRegistryConflict("registry changed during rename; inspect the workspace before retrying")
+
     if move is not None:
         source, dest = move
-        try:
-            os.rename(dest, source)
-        except OSError:
-            logger.exception(
-                "Could not move the agent root back after a failed rename"
-            )
-    config.workspaces.clear()
-    config.workspaces.update(snapshot.get("workspaces", {}))
-    try:
-        config.persist_workspace_registry()
-    except Exception:
-        logger.exception(
-            "Could not restore the workspace registry after a failed rename"
-        )
-        try:
-            registry_path = Path(config.state_path).parent / "workspaces.json"
-            raw = snapshot.get("registry_bytes")
-            if isinstance(raw, bytes):
-                _restore_file(registry_path, raw)
-        except Exception:
-            logger.exception(
-                "Could not restore the workspace registry file after a failed rename"
-            )
+        if source.exists() or source.is_symlink():
+            raise FileExistsError(f"the old workspace path was recreated: {source}")
+        os.rename(dest, source)
+    with workspace_registry_lock(config):
+        if written is not None:
+            try:
+                owner.replace(raw, expected=written)
+            except Exception:
+                if move is not None and not dest.exists() and not dest.is_symlink():
+                    os.rename(source, dest)
+                raise
+            config._workspace_registry_bytes = raw
+        config.workspaces.clear()
+        config.workspaces.update(snapshot["workspaces"])
     if projects is not None:
         project_workspaces = snapshot.get("project_workspaces")
         if isinstance(project_workspaces, dict):
@@ -387,9 +420,10 @@ def _roll_back(
             if isinstance(entries, dict):
                 for key, workspace in project_workspaces.items():
                     info = entries.get(key)
-                    if info is not None:
+                    old, new = snapshot["rename_pair"]
+                    if info is not None and workspace == old and info.workspace == new:
                         try:
-                            info.workspace = workspace
+                            info.workspace = old
                         except Exception:  # noqa: BLE001 - keep restoring the rest
                             logger.exception(
                                 "Could not restore project %r after a failed rename",
@@ -403,29 +437,74 @@ def _roll_back(
                     logger.exception(
                         "Could not re-save projects after a failed workspace rename"
                     )
-        project_path = _store_path(projects, "_path")
-        if project_path is not None and snapshot.get("project_bytes") is not None:
-            try:
-                _restore_file(project_path, snapshot["project_bytes"])
-            except Exception:
-                logger.exception(
-                    "Could not restore the project registry file after a failed rename"
-                )
-    # File restores below run reverse to the forward writes (imports first,
-    # schedules last); each is independent, so one failing still leaves the
-    # others restored.
     _restore_snapshot_files(snapshot)
 
 
 def _restore_snapshot_files(snapshot: dict[str, Any]) -> None:
     """Write every snapshotted store file back, logging rather than raising."""
     _restore_onboarding_receipt(snapshot)
-    _restore_logged("import batches", snapshot.get("import_bytes"), snapshot)
-    _restore_logged("webhook triggers", snapshot.get("webhook_bytes"), snapshot)
-    _restore_logged("schedules", snapshot.get("schedule_bytes"), snapshot)
-    _restore_logged(
-        "system schedule state", snapshot.get("system_state_bytes"), snapshot
-    )
+    _restore_schedule_files(snapshot)
+    conflicts = []
+    for store, undo in reversed(snapshot["store_undo"]):
+        for before, written in undo:
+            if written == before:
+                continue
+            with store._mutation():
+                if store._path.read_bytes() != written:
+                    conflicts.append(store._path.name)
+                else:
+                    _restore_file(store._path, before)
+    if conflicts:
+        raise RuntimeError("Newer edits were preserved during rename rollback; inspect " + ", ".join(conflicts))
+
+
+def _schedule_lock(snapshot: dict[str, Any]) -> Any:
+    """The store's writer lock for the rename's schedule files, if it has files.
+
+    A store without a file (a test stub) has nothing to lock.
+    """
+    path = snapshot.get("schedule_path")
+    if not isinstance(path, Path):
+        return contextlib.nullcontext()
+    from ciao.schedules import schedule_store_lock  # noqa: PLC0415
+
+    return schedule_store_lock(path.parent)
+
+
+def _restore_schedule_files(snapshot: dict[str, Any]) -> None:
+    """Undo the schedule store's part of a failed rename.
+
+    Exact restore while nothing else has written the files since the rename;
+    once something has, only the renamed rows move back, so an unrelated edit
+    is never discarded. A rename that failed before the schedule step has no
+    store registered and restores nothing here; one that failed inside the step
+    has no ``schedule_written``, so it always takes the row-wise path.
+    """
+    store = snapshot.get("schedule_store")
+    pair = snapshot.get("rename_pair")
+    if store is None or pair is None:
+        return
+    paths = (snapshot.get("schedule_path"), snapshot.get("system_state_path"))
+    written = (snapshot.get("schedule_written"), snapshot.get("system_state_written"))
+    originals = (snapshot.get("schedule_bytes"), snapshot.get("system_state_bytes"))
+    try:
+        with _schedule_lock(snapshot):
+            untouched = all(
+                _read_bytes_if_present(path) == wrote
+                for path, wrote in zip(paths, written)
+                if isinstance(path, Path)
+            )
+            if untouched:
+                _restore_logged("schedules", originals[0], snapshot)
+                _restore_logged("system schedule state", originals[1], snapshot)
+            else:
+                store.revert_rename(
+                    pair[0], pair[1],
+                    original_schedules=originals[0],
+                    original_state=originals[1],
+                )
+    except Exception:
+        logger.exception("Could not restore schedules after a failed workspace rename")
 
 
 def _onboarding_revision(path: Path) -> int | None:
@@ -466,8 +545,6 @@ def _restore_logged(label: str, raw: Any, snapshot: dict[str, Any]) -> None:
     if not isinstance(raw, bytes):
         return
     key = {
-        "import batches": "import_path",
-        "webhook triggers": "webhook_path",
         "schedules": "schedule_path",
         "system schedule state": "system_state_path",
     }[label]

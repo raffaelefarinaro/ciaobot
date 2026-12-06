@@ -7,7 +7,6 @@ workspace claims. Readers scan every root.
 
 from __future__ import annotations
 
-import dataclasses
 import inspect
 import json
 import sys
@@ -18,45 +17,39 @@ import pytest
 
 from ciao import config as config_module
 from ciao import main
-from ciao.config import CiaoConfig, WorkspaceConfig, logs_roots_for, reset_reroot_cache
+from ciao.config import CiaoConfig, WorkspaceConfig, logs_roots_for
 from ciao.models import AgentRequest, ChatContext
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import ChatInfo, ProjectChatManager
-from ciao.workspace_reroot import mark_born_per_root, registry_file
 from tests.conftest import attach_stub_mcp
 
 
 @pytest.fixture(autouse=True)
 def _clean_reroot_cache() -> Iterator[None]:
-    reset_reroot_cache()
     yield
-    reset_reroot_cache()
 
 
-def _config(tmp_path: Path, *, rerooted: bool) -> CiaoConfig:
+def _config(tmp_path: Path) -> CiaoConfig:
     runtime = tmp_path / ".runtime"
     runtime.mkdir(parents=True, exist_ok=True)
-    if rerooted:
-        mark_born_per_root(tmp_path, runtime, ["personal", "work"])
-        registry_file(runtime).write_text(
-            json.dumps([{"name": "personal"}, {"name": "work"}]), encoding="utf-8"
-        )
-        reset_reroot_cache()
+    (runtime / "workspaces.json").write_text(
+        json.dumps([{"name": "personal"}, {"name": "work"}]), encoding="utf-8"
+    )
     return CiaoConfig(
         pwa_auth_token="test-token",
         workspace_root=tmp_path,
         state_path=runtime / "state.json",
         media_root=runtime / "media",
         workspaces={
-            name: WorkspaceConfig(name=name, vault_root=f"memory-vault/{name}")
+            name: WorkspaceConfig(name=name, vault_root=f"{name}/memory-vault")
             for name in ("personal", "work")
         },
     )
 
 
-def _manager(tmp_path: Path, *, rerooted: bool = True) -> ProjectChatManager:
-    config = _config(tmp_path, rerooted=rerooted)
+def _manager(tmp_path: Path) -> ProjectChatManager:
+    config = _config(tmp_path)
     runtime = config.state_path.parent
     return attach_stub_mcp(ProjectChatManager(
         config,
@@ -70,22 +63,14 @@ def _manager(tmp_path: Path, *, rerooted: bool = True) -> ProjectChatManager:
 
 
 def test_chats_root_is_per_workspace_after_the_re_rooting(tmp_path: Path) -> None:
-    config = _config(tmp_path, rerooted=True)
+    config = _config(tmp_path)
 
     assert config.chats_root("work") == tmp_path / "work" / "Logs" / "Chats"
     assert config.chats_root("") == tmp_path / "Logs" / "Chats"
 
 
-def test_chats_root_is_the_shared_root_before_the_re_rooting(tmp_path: Path) -> None:
-    config = _config(tmp_path, rerooted=False)
-
-    assert config.chats_root("work") == config.logs_root / "Chats"
-    assert config.chats_root("work") == tmp_path / "memory-vault" / "Logs" / "Chats"
-    assert config.logs_roots() == [config.logs_root]
-
-
 def test_logs_roots_lists_every_agent_root_then_the_shared_root(tmp_path: Path) -> None:
-    config = _config(tmp_path, rerooted=True)
+    config = _config(tmp_path)
     expected = [
         tmp_path / "personal" / "Logs",
         tmp_path / "work" / "Logs",
@@ -93,7 +78,7 @@ def test_logs_roots_lists_every_agent_root_then_the_shared_root(tmp_path: Path) 
     ]
 
     assert config.logs_roots() == expected
-    assert logs_roots_for(tmp_path, tmp_path / "memory-vault", tmp_path / ".runtime") == expected
+    assert logs_roots_for(tmp_path, tmp_path / ".runtime") == expected
 
 
 def test_an_agent_root_with_logs_is_not_vault_evidence(tmp_path: Path) -> None:
@@ -291,54 +276,6 @@ def test_reconcile_sees_a_per_workspace_archive(tmp_path: Path) -> None:
     assert healed.archive_path == archived_md.relative_to(tmp_path).as_posix()
 
 
-# --- memory-pass grant --------------------------------------------------------
-
-
-@pytest.fixture
-def workspace_scope_manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ProjectChatManager:
-    monkeypatch.setattr("ciao.fs_sandbox.gws_tool_read_roots", lambda path: [])
-    manager = _manager(tmp_path)
-    workspace = manager._config.workspace("personal")
-    assert workspace is not None
-    manager._config.workspaces["personal"] = dataclasses.replace(
-        workspace, agent_fs_scope="workspace"
-    )
-    return manager
-
-
-def _memory_pass_chat_for(manager: ProjectChatManager, source_chat_id: str, archive: Path) -> ChatInfo:
-    project = manager._memory_pass.ensure_project("personal")
-    return manager.create_chat(
-        project.project_id,
-        provider="claude",
-        helper={
-            "kind": "memory_pass",
-            "source_chat_id": source_chat_id,
-            "archive_path": str(archive),
-            "archive_policy": "when_clean",
-        },
-    )
-
-
-def test_memory_pass_grant_accepts_a_per_workspace_archive(
-    workspace_scope_manager: ProjectChatManager, tmp_path: Path
-) -> None:
-    manager = workspace_scope_manager
-    archive = tmp_path / "personal" / "Logs" / "Chats" / "src-1" / "claude" / "x.md"
-    archive.parent.mkdir(parents=True)
-    archive.write_text("transcript", encoding="utf-8")
-    chat = _memory_pass_chat_for(manager, "src-1", archive)
-
-    request = manager.build_agent_request(chat, prompt="hi")
-
-    assert str(archive.resolve()) in request.agent_read_only
-    # A helper pointing at a sibling chat's folder grants nothing.
-    (tmp_path / "personal" / "Logs" / "Chats" / "src-2").mkdir()
-    sibling = _memory_pass_chat_for(manager, "src-2", archive)
-    sibling_request = manager.build_agent_request(sibling, prompt="hi")
-    assert str(archive.resolve()) not in sibling_request.agent_read_only
-
-
 def test_chat_workspaces_is_gone() -> None:
     assert not hasattr(ProjectChatManager, "chat_workspaces")
 
@@ -361,47 +298,7 @@ def test_deleting_a_chat_removes_its_folder_in_every_root(tmp_path: Path) -> Non
     assert sibling.is_dir()
 
 
-def test_source_index_spans_every_chats_root(tmp_path: Path) -> None:
-    from ciao.web import routes_api
-
-    config = _config(tmp_path, rerooted=True)
-    for root, chat_id, stem in (
-        (tmp_path / "work" / "Logs" / "Chats", "c1", "a"),
-        (tmp_path / "Logs" / "Chats", "c2", "b"),
-    ):
-        transcript = root / chat_id / "claude" / f"{stem}.md"
-        transcript.parent.mkdir(parents=True)
-        transcript.write_text("x", encoding="utf-8")
-    routes_api._SOURCE_INDEX.clear()
-
-    index = routes_api._source_index(config)
-
-    assert index["a"] == str(tmp_path / "work" / "Logs" / "Chats" / "c1" / "claude" / "a.md")
-    assert index["b"] == str(tmp_path / "Logs" / "Chats" / "c2" / "claude" / "b.md")
-    routes_api._SOURCE_INDEX.clear()
-
-
 # --- first root wins (finding 2) ---------------------------------------------
-
-
-def test_source_index_first_root_wins(tmp_path: Path) -> None:
-    from ciao.web import routes_api
-
-    config = _config(tmp_path, rerooted=True)
-    work_root = tmp_path / "work" / "Logs" / "Chats"
-    shared_root = tmp_path / "Logs" / "Chats"
-    for stem in ("dup-a", "dup-b"):
-        for root in (work_root, shared_root):
-            transcript = root / f"c-{stem}" / "claude" / f"{stem}.md"
-            transcript.parent.mkdir(parents=True, exist_ok=True)
-            transcript.write_text("x", encoding="utf-8")
-    routes_api._SOURCE_INDEX.clear()
-
-    index = routes_api._source_index(config)
-
-    assert index["dup-a"] == str(work_root / "c-dup-a" / "claude" / "dup-a.md")
-    assert index["dup-b"] == str(work_root / "c-dup-b" / "claude" / "dup-b.md")
-    routes_api._SOURCE_INDEX.clear()
 
 
 def test_discovery_first_root_wins_for_a_duplicate_chat(tmp_path: Path) -> None:
@@ -420,52 +317,6 @@ def test_discovery_first_root_wins_for_a_duplicate_chat(tmp_path: Path) -> None:
 
 
 # --- pre-reroot manager (finding 3) ------------------------------------------
-
-
-def test_pre_reroot_archive_lands_in_the_shared_root(tmp_path: Path) -> None:
-    pcm = _manager(tmp_path, rerooted=False)
-    store = pcm._transcripts
-    store.set_archive_root_resolver(pcm.chat_archive_root)
-    project = pcm.create_project("Work project", workspace="work")
-    chat = pcm.create_chat(project.project_id, title="Pre-split chat")
-    ctx = _record_one_turn(store, chat.chat_id)
-
-    archived = store.archive_session(
-        ctx=ctx, active_model="sonnet", last_effective_model="sonnet", session_id="sess-w"
-    )
-
-    assert archived is not None
-    assert archived.parent == tmp_path / "memory-vault" / "Logs" / "Chats" / chat.chat_id / "claude"
-
-
-def test_pre_reroot_discovery_imports_from_the_shared_root(tmp_path: Path) -> None:
-    pcm = _manager(tmp_path, rerooted=False)
-    pcm.create_project("Work project", workspace="work")
-    _write_transcript(tmp_path / "memory-vault" / "Logs" / "Chats", "chat-pre")
-
-    pcm.list_projects()
-
-    chat = pcm.get_chat("chat-pre")
-    assert chat is not None
-    assert chat.archive_path == "memory-vault/Logs/Chats/chat-pre/claude/2026-06-10T12-00-00Z-s.md"
-
-
-def test_pre_reroot_prunes_an_archive_that_is_nowhere(tmp_path: Path) -> None:
-    pcm = _manager(tmp_path, rerooted=False)
-    project = pcm.create_project("Work project", workspace="work")
-    (tmp_path / "memory-vault" / "Logs" / "Chats").mkdir(parents=True)
-    pcm._chats["chat-old"] = ChatInfo(
-        chat_id="chat-old",
-        project_id=project.project_id,
-        title="Old",
-        archived=True,
-        archive_path="memory-vault/Logs/Chats/chat-old/claude/s.md",
-    )
-    pcm._save()
-
-    pcm.list_projects()
-
-    assert pcm.get_chat("chat-old") is None
 
 
 # --- delete through a symlinked chat folder (finding 4) ----------------------
@@ -525,63 +376,3 @@ def test_locate_archive_refuses_a_symlink_escaping_the_roots(tmp_path: Path) -> 
     assert pcm._locate_archive("chat-y", "Logs/Chats/chat-y/claude/s.md") is None
 
 
-# --- memory-pass grant edges (finding 6) -------------------------------------
-
-
-def test_memory_pass_grant_accepts_an_archive_in_the_shared_root(
-    workspace_scope_manager: ProjectChatManager, tmp_path: Path
-) -> None:
-    manager = workspace_scope_manager
-    archive = tmp_path / "Logs" / "Chats" / "src-s" / "claude" / "x.md"
-    archive.parent.mkdir(parents=True)
-    archive.write_text("transcript", encoding="utf-8")
-    chat = _memory_pass_chat_for(manager, "src-s", archive)
-
-    request = manager.build_agent_request(chat, prompt="hi")
-
-    assert str(archive.resolve()) in request.agent_read_only
-
-
-def test_memory_pass_grant_refuses_a_source_with_no_folder_in_any_root(
-    workspace_scope_manager: ProjectChatManager, tmp_path: Path
-) -> None:
-    manager = workspace_scope_manager
-    archive = tmp_path / "personal" / "Logs" / "Chats" / "src-1" / "claude" / "x.md"
-    archive.parent.mkdir(parents=True)
-    archive.write_text("transcript", encoding="utf-8")
-    chat = _memory_pass_chat_for(manager, "src-missing", archive)
-
-    request = manager.build_agent_request(chat, prompt="hi")
-
-    assert str(archive.resolve()) not in request.agent_read_only
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="needs a symlink privilege")
-def test_memory_pass_grant_refuses_a_symlinked_source_folder(
-    workspace_scope_manager: ProjectChatManager, tmp_path: Path
-) -> None:
-    manager = workspace_scope_manager
-    chats_root = tmp_path / "personal" / "Logs" / "Chats"
-    archive = chats_root / "src-real" / "claude" / "x.md"
-    archive.parent.mkdir(parents=True)
-    archive.write_text("transcript", encoding="utf-8")
-    (chats_root / "src-link").symlink_to(chats_root / "src-real", target_is_directory=True)
-    chat = _memory_pass_chat_for(manager, "src-link", archive)
-
-    request = manager.build_agent_request(chat, prompt="hi")
-
-    assert str(archive.resolve()) not in request.agent_read_only
-
-
-def test_memory_pass_grant_refuses_a_traversal_source_id(
-    workspace_scope_manager: ProjectChatManager, tmp_path: Path
-) -> None:
-    manager = workspace_scope_manager
-    archive = tmp_path / "personal" / "Logs" / "x" / "claude" / "x.md"
-    archive.parent.mkdir(parents=True)
-    archive.write_text("transcript", encoding="utf-8")
-    chat = _memory_pass_chat_for(manager, "../x", archive)
-
-    request = manager.build_agent_request(chat, prompt="hi")
-
-    assert str(archive.resolve()) not in request.agent_read_only

@@ -20,7 +20,6 @@ function seed() {
     local: true,
   }] as unknown as typeof store.chats
   store.projectStreaming = {}
-  store.backgroundAgents = {}
   const taskStore = useTaskStore()
   taskStore.schedules = [] as unknown as typeof taskStore.schedules
   return { store, taskStore }
@@ -57,81 +56,53 @@ describe('ChatSignals', () => {
     expect(working.find('.chat-signal--working').attributes('aria-label')).toBe('Working')
   })
 
-  // A shell is a process, not the chat's own work: it gets the run mark, never
-  // working, so a dev server left going is visible from the sidebar.
-  it('marks a running background shell in the row without counting it as working', () => {
+  it('marks an idle foreground chat whose native subagent remains active', () => {
     const { store } = seed()
-    store.runningSubagents = {
-      'chat-1': [{ agent_id: 'task:b1', description: 'npm run dev', subagent_type: 'shell' }],
-    } as unknown as typeof store.runningSubagents
-    const one = mount(ChatSignals, { props: { chatId: 'chat-1', density: 'card' } })
-    expect(one.find('.chat-signal--runs .activity-glyph--run').exists()).toBe(true)
-    expect(one.find('.chat-signal--runs').attributes('aria-label')).toBe('Background run: npm run dev')
-    expect(one.find('.chat-signal-count').exists()).toBe(false)
-    expect(one.find('.chat-signal--working').exists()).toBe(false)
-
-    store.runningSubagents = {
-      'chat-1': [
-        { agent_id: 'task:b1', description: 'npm run dev', subagent_type: 'shell' },
-        { agent_id: 'task:b2', description: 'tail log', subagent_type: 'monitor' },
-        { agent_id: 'a1', description: 'Explore', subagent_type: 'Explore' },
-      ],
-    } as unknown as typeof store.runningSubagents
-    const many = mount(ChatSignals, { props: { chatId: 'chat-1', density: 'card' } })
-    expect(many.find('.chat-signal--runs .chat-signal-count').text()).toBe('2')
-    expect(many.find('.chat-signal--runs').attributes('aria-label')).toBe('2 background runs')
-    expect(many.find('.chat-signal--working').attributes('aria-label')).toBe('1 agent running')
+    store.runningAgents = { 'chat-1': 2 }
+    const wrapper = mount(ChatSignals, { props: { chatId: 'chat-1', density: 'row' } })
+    expect(wrapper.find('.chat-signal--working').attributes('aria-label')).toBe('2 subagents running')
   })
 
-  it('keeps the run mark beside needs-you and working', () => {
+  // Background shells outlive the turn that started them, so the row keeps a mark
+  // for them from the engine's count: the run glyph, named with the count.
+  it('marks running background shells with the run glyph and a counted label', () => {
     const { store } = seed()
-    store.runningSubagents = {
-      'chat-1': [{ agent_id: 'task:b1', description: 'npm run dev', subagent_type: 'shell' }],
-    } as unknown as typeof store.runningSubagents
+    store.runningShells = { 'chat-1': 1 }
+    const one = mount(ChatSignals, { props: { chatId: 'chat-1', density: 'row' } })
+    expect(one.find('.chat-signal--shells .activity-glyph--run').exists()).toBe(true)
+    expect(one.find('.chat-signal--shells').attributes('aria-label')).toBe('1 shell running')
+    expect(one.find('.chat-signal--shells').attributes('title')).toBe('1 shell running')
+
+    store.runningShells = { 'chat-1': 3 }
+    const three = mount(ChatSignals, { props: { chatId: 'chat-1', density: 'card' } })
+    expect(three.find('.chat-signal--shells').attributes('aria-label')).toBe('3 shells running')
+    expect(three.text()).toBe('')
+  })
+
+  it('ranks shells under needs, memory and working, and over a scheduled retry', () => {
+    const { store } = seed()
+    store.runningShells = { 'chat-1': 2 }
+    store.chats[0].retry = { status: 'pending' } as never
+    const overRetry = mount(ChatSignals, { props: { chatId: 'chat-1', density: 'row' } })
+    expect(overRetry.find('.chat-signal--shells').exists()).toBe(true)
+    expect(overRetry.find('.chat-signal--retry').exists()).toBe(false)
+
+    store.projectStreaming = { 'chat-1': true }
+    const streaming = mount(ChatSignals, { props: { chatId: 'chat-1', density: 'row' } })
+    expect(streaming.find('.chat-signal--working').exists()).toBe(true)
+    expect(streaming.find('.chat-signal--shells').exists()).toBe(false)
+
     store.chats[0].pending_question = JSON.stringify({ questions: [{ question: 'Which option?' }] })
     const needs = mount(ChatSignals, { props: { chatId: 'chat-1', density: 'row' } })
     expect(needs.find('.chat-signal--needs').exists()).toBe(true)
-    expect(needs.find('.chat-signal--runs').exists()).toBe(true)
-
-    store.chats[0].pending_question = undefined
-    store.projectStreaming = { 'chat-1': true }
-    const working = mount(ChatSignals, { props: { chatId: 'chat-1', density: 'row' } })
-    expect(working.find('.chat-signal--working').exists()).toBe(true)
-    expect(working.find('.chat-signal--runs').exists()).toBe(true)
+    expect(needs.findAll('.activity-glyph')).toHaveLength(1)
   })
 
-  // Subagents are the chat's work: no mark of their own, just working, with
-  // the label naming them.
-  it('shows running agents as working, named only in the label', () => {
+  it('shows no shell mark for a chat the engine reports none for', () => {
     const { store } = seed()
-    store.backgroundAgents = { 'chat-1': 3 }
-    const many = mount(ChatSignals, { props: { chatId: 'chat-1', density: 'card' } })
-    expect(many.find('.chat-signal--working .activity-glyph--working').exists()).toBe(true)
-    expect(many.find('.chat-signal-count').exists()).toBe(false)
-    expect(many.find('.chat-signal--working').attributes('aria-label')).toBe('3 agents running')
-
-    store.backgroundAgents = { 'chat-1': 1 }
-    const one = mount(ChatSignals, { props: { chatId: 'chat-1', density: 'card' } })
-    expect(one.find('.chat-signal--working').attributes('aria-label')).toBe('1 agent running')
-
-    store.projectStreaming = { 'chat-1': true }
-    const turn = mount(ChatSignals, { props: { chatId: 'chat-1', density: 'card' } })
-    expect(turn.findAll('.activity-glyph--working')).toHaveLength(1)
-    expect(turn.find('.chat-signal--working').attributes('aria-label')).toBe('Working')
-  })
-
-  // The poll and the watcher tick on different clocks, so a row must not read
-  // idle just because the pushed count has not arrived yet.
-  it('counts running subagents the watcher has not announced yet', () => {
-    const { store } = seed()
-    store.runningSubagents = {
-      'chat-1': [
-        { agent_id: 'a1', description: 'Sweep', status: 'running' },
-        { agent_id: 'a2', description: 'Verify', status: 'running' },
-      ],
-    }
-    const wrapper = mount(ChatSignals, { props: { chatId: 'chat-1', density: 'card' } })
-    expect(wrapper.find('.chat-signal--working').attributes('aria-label')).toBe('2 agents running')
+    store.runningShells = { 'other-chat': 4 }
+    const wrapper = mount(ChatSignals, { props: { chatId: 'chat-1', density: 'row' } })
+    expect(wrapper.find('.chat-signal--shells').exists()).toBe(false)
   })
 
   it('renders the schedule clock and the retry alert with their accessible labels', () => {

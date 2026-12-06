@@ -28,7 +28,7 @@ export function useArchiveChat() {
         if (options.next) await store.switchChat(options.next)
         return true
       }
-    } else if (!await askConfirm(ARCHIVE_CONFIRM_MESSAGE, { title: 'Archive chat', confirmLabel: 'Archive' })) {
+    } else if (!await askConfirm(ARCHIVE_CONFIRM_MESSAGE, { title: 'Archive chat', confirmLabel: 'Archive', initialFocus: 'confirm' })) {
       return false
     }
     if (options.next) await store.archiveChat(chat.chat_id, { next: options.next })

@@ -1,58 +1,82 @@
 <template>
-  <section class="card" aria-labelledby="keyboard-shortcuts-title">
+  <section class="card keyboard-settings" aria-labelledby="keyboard-shortcuts-title">
     <div class="settings-card-header">
       <h2 id="keyboard-shortcuts-title" class="section-title">Keyboard shortcuts</h2>
-      <p class="hint">Shortcuts are shared by every device connected to this Ciaobot engine.</p>
+      <p class="hint">Choose how to send messages and browse the bindings shared by devices connected to this Ciaobot engine.</p>
     </div>
-    <details class="shortcut-disclosure">
-      <summary>Shortcut bindings</summary>
-      <div class="shortcut-setting-list">
-        <div v-for="id in shortcutIds" :key="id" class="shortcut-setting-row">
-          <span class="shortcut-setting-name">{{ SHORTCUT_LABELS[id] }}</span>
-          <kbd>{{ captureId === id ? 'Press a shortcut…' : displayBinding(effectiveBinding(settings, id), apple) }}</kbd>
-          <button class="btn-small" type="button" @click="captureId = captureId === id ? null : id">
-            {{ captureId === id ? 'Cancel' : 'Change' }}
-          </button>
-          <button class="btn-small" type="button" @click="toggleBinding(id)">{{ effectiveBinding(settings, id) === 'disabled' ? 'Enable' : 'Turn off' }}</button>
-          <button class="btn-small" type="button" :disabled="effectiveBinding(settings, id) === DEFAULT_SHORTCUTS[id]" @click="resetBinding(id)">Reset</button>
-        </div>
-      </div>
-    </details>
+    <h3 class="send-heading">Sending messages</h3>
     <label class="shortcut-send-setting">
       <span>
         <span class="shortcut-setting-name">Send a message with</span>
-        <span class="hint">On touch keyboards, Enter always inserts a newline.</span>
+        <span class="hint">On touch keyboards, Enter always inserts a new line.</span>
       </span>
-      <select :value="settings.keyboard_send_mode" :disabled="pending" @change="setSendMode">
-        <option value="modifier">Cmd/Ctrl+Enter</option>
-        <option value="enter">Enter (Shift+Enter for a newline)</option>
+      <select :value="settings.keyboard_send_mode" :disabled="pending || !!captureId" @change="setSendMode">
+        <option value="modifier">{{ modifier }} + Enter</option>
+        <option value="enter">Enter</option>
       </select>
     </label>
-    <label class="shortcut-send-setting">
-      <span>
-        <span class="shortcut-setting-name">While a reply is running, new messages</span>
-        <span class="hint">Steer sends it into the running reply; Queue sends it when the reply finishes.</span>
-      </span>
-      <select :value="settings.mid_turn_delivery" :disabled="pending" @change="setMidTurnDelivery">
-        <option value="queue">Queue for the next turn</option>
-        <option value="steer">Steer the running reply</option>
-      </select>
-    </label>
-    <p class="hint">Comment and file edit fields continue to save with Cmd/Ctrl+Enter.</p>
-    <button class="settings-disclosure" type="button" :disabled="pending" @click="restoreDefaults">Restore all defaults</button>
+    <p class="hint">
+      {{ settings.keyboard_send_mode === 'enter' ? 'Shift + Enter' : 'Enter' }} inserts a new line on a physical keyboard.
+      To save a comment or file edit, use {{ modifier }} + Enter.
+    </p>
+    <div class="shortcut-send-setting shortcut-heading">
+      <div>
+        <h3>Shortcut bindings</h3>
+        <p class="hint">Expand a group to see its shortcuts. Option on Mac is Alt on Windows and Linux.</p>
+      </div>
+      <label>Show keys for
+        <select v-model="platform" :disabled="!!captureId">
+          <option value="mac">Mac</option>
+          <option value="pc">Windows / Linux</option>
+        </select>
+      </label>
+    </div>
+    <details v-for="group in shortcutGroups" :key="group.title" class="shortcut-disclosure" @toggle="onGroupToggle($event, group.ids)">
+      <summary>
+        <span>{{ group.title }} <small>{{ group.ids.length }}</small></span>
+        <span class="hint">{{ group.detail }}</span>
+      </summary>
+      <div class="shortcut-setting-list">
+        <div v-for="id in group.ids" :key="id" class="shortcut-setting-row">
+          <span class="shortcut-setting-name">{{ SHORTCUT_LABELS[id] }}</span>
+          <kbd aria-live="polite">{{ captureId === id ? 'Press a shortcut…' : displayBinding(effectiveBinding(settings, id), platform === 'mac') }}</kbd>
+          <div class="shortcut-actions">
+            <button class="btn-small" type="button" :disabled="pending || (!!captureId && captureId !== id)"
+              :aria-label="`${captureId === id ? 'Cancel' : 'Change'}: ${SHORTCUT_LABELS[id]}`"
+              @click="changeBinding(id)" @blur="cancelCapture(id)">
+              {{ captureId === id ? 'Cancel' : 'Change' }}
+            </button>
+            <button class="btn-small" type="button" :disabled="pending || !!captureId"
+              :aria-label="`${effectiveBinding(settings, id) === 'disabled' ? 'Enable' : 'Turn off'}: ${SHORTCUT_LABELS[id]}`"
+              @click="toggleBinding(id)">{{ effectiveBinding(settings, id) === 'disabled' ? 'Enable' : 'Turn off' }}</button>
+            <button class="btn-small" type="button" :disabled="pending || !!captureId || effectiveBinding(settings, id) === DEFAULT_SHORTCUTS[id]"
+              :aria-label="`Reset: ${SHORTCUT_LABELS[id]}`" @click="resetBinding(id)">Reset</button>
+          </div>
+        </div>
+      </div>
+    </details>
+    <p class="hint shortcut-note">Shortcuts already owned by the browser stay with the browser.</p>
+    <button class="btn-small shortcut-note" type="button" :disabled="pending || !!captureId" @click="restoreDefaults">Restore all defaults</button>
     <p v-if="captureError || error" class="action-result" role="alert">{{ captureError || error }}</p>
   </section>
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useKeyboardSettings } from '../../composables/useKeyboardSettings'
 import { bindingFromEvent, DEFAULT_SHORTCUTS, displayBinding, effectiveBinding, SHORTCUT_LABELS, type KeyboardSettings, type ShortcutId } from '../../lib/keyboardShortcuts'
 import { isApplePlatform } from '../../lib/platform'
 
 const shortcutIds = Object.keys(DEFAULT_SHORTCUTS) as ShortcutId[]
+const shortcutGroups: { title: string; detail: string; ids: ShortcutId[] }[] = [
+  { title: 'Chats', detail: 'Start, move between and close chats.', ids: ['newChat', 'archiveChat', 'modelPicker', 'closeChat', 'previousChat', 'nextChat'] },
+  { title: 'Sidebar and text size', detail: 'Show the sidebar and adjust the text.', ids: ['toggleSidebar', 'fontIncrease', 'fontDecrease'] },
+  { title: 'Side-by-side chats', detail: 'Open two chats and move focus between them.', ids: ['splitChat', 'focusPaneLeft', 'focusPaneRight'] },
+  { title: 'Workspaces', detail: 'The default keys 1–9 follow sidebar order and don’t fire while you type.', ids: shortcutIds.filter(id => id.startsWith('workspace')) },
+]
 const { settings, load, save } = useKeyboardSettings()
-const apple = isApplePlatform()
+const platform = ref(isApplePlatform() ? 'mac' : 'pc')
+const modifier = computed(() => platform.value === 'mac' ? '⌘' : 'Ctrl')
 const pending = ref(false)
 const error = ref('')
 const captureError = ref('')
@@ -62,8 +86,27 @@ onMounted(() => { void load().catch(() => { error.value = 'Could not load keyboa
 onMounted(() => window.addEventListener('keydown', onCaptureKeydown, true))
 onBeforeUnmount(() => window.removeEventListener('keydown', onCaptureKeydown, true))
 
+function changeBinding(id: ShortcutId): void {
+  captureId.value = captureId.value === id ? null : id
+  captureError.value = ''
+}
+
+function cancelCapture(id: ShortcutId): void {
+  if (captureId.value === id) changeBinding(id)
+}
+
+function onGroupToggle(event: Event, ids: ShortcutId[]): void {
+  if (!(event.target as HTMLDetailsElement).open && captureId.value && ids.includes(captureId.value)) {
+    changeBinding(captureId.value)
+  }
+}
+
 function onCaptureKeydown(event: KeyboardEvent): void {
   if (!captureId.value || event.isComposing || event.keyCode === 229 || event.getModifierState('AltGraph')) return
+  if (event.key === 'Tab' && !(event.metaKey || event.ctrlKey || event.altKey)) {
+    changeBinding(captureId.value)
+    return
+  }
   event.preventDefault()
   event.stopImmediatePropagation()
   if (event.key === 'Escape' && !(event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)) {
@@ -105,40 +148,38 @@ function toggleBinding(id: ShortcutId): Promise<void> {
   return setBinding(id, effectiveBinding(settings.value, id) === 'disabled' ? DEFAULT_SHORTCUTS[id] : 'disabled')
 }
 
-function setSendMode(event: Event): void {
-  const mode = (event.target as HTMLSelectElement).value
-  if (mode === 'modifier' || mode === 'enter') void update({ keyboard_send_mode: mode })
-}
-
-function setMidTurnDelivery(event: Event): void {
-  const delivery = (event.target as HTMLSelectElement).value
-  if (delivery === 'queue' || delivery === 'steer') void update({ mid_turn_delivery: delivery })
+async function setSendMode(event: Event): Promise<void> {
+  const select = event.target as HTMLSelectElement
+  const mode = select.value
+  if (mode === 'modifier' || mode === 'enter') await update({ keyboard_send_mode: mode })
+  select.value = settings.value.keyboard_send_mode
 }
 
 function restoreDefaults(): Promise<void> {
-  return update({ keyboard_shortcuts: {}, keyboard_send_mode: 'modifier', mid_turn_delivery: 'queue' })
+  return update({ keyboard_shortcuts: {}, keyboard_send_mode: 'modifier' })
 }
 </script>
 
 <style scoped src="./settingsPanels.css"></style>
 
 <style scoped>
-.shortcut-setting-list { display: grid; gap: 8px; }
-.shortcut-disclosure { margin-bottom: 8px; }
-.shortcut-disclosure > summary { display: flex; align-items: center; min-height: 44px; color: var(--accent); font-size: var(--text-sm); cursor: pointer; }
-.shortcut-disclosure > summary::marker { color: var(--fg3); }
-.shortcut-setting-row { display: grid; grid-template-columns: minmax(180px, 1fr) auto auto auto auto; align-items: center; gap: 8px; min-height: 44px; }
-.shortcut-setting-row kbd { min-width: 94px; text-align: center; }
+.keyboard-settings { max-width: 48rem; }
+.keyboard-settings h1 { margin: 0; font-size: calc(24px * var(--font-scale)); letter-spacing: -0.025em; }
+.send-heading { padding-bottom: var(--space-2); border-bottom: 1px solid var(--border); }
+.shortcut-disclosure { border-top: 1px solid var(--border); }
+.shortcut-disclosure[open] > summary > span:first-child { color: var(--accent); }
+.shortcut-disclosure > summary { min-height: var(--touch); padding: var(--space-3) 0; font-size: var(--text-sm); font-weight: 600; cursor: pointer; }
+.shortcut-disclosure > summary .hint { display: block; margin-top: var(--space-1); font-weight: 400; }
+.shortcut-disclosure small { margin-inline-start: var(--space-2); color: var(--fg3); }
+.shortcut-setting-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) 0; border-top: 1px solid var(--border); }
+.shortcut-setting-row .shortcut-setting-name { flex: 1 1 12rem; }
+.shortcut-setting-row kbd { padding: 2px var(--space-2); color: var(--fg); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg-elev); }
+.shortcut-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .shortcut-setting-name { font-size: var(--text-sm); }
-.shortcut-send-setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; }
-.shortcut-send-setting > span { display: grid; gap: 4px; }
-.shortcut-send-setting select { min-height: 44px; width: 18rem; flex: none; max-width: 100%; }
-.shortcut-setting-row button { min-height: 44px; }
-@media (max-width: 680px) {
-  .shortcut-setting-row { grid-template-columns: 1fr auto auto; padding: 8px 0; border-bottom: 1px solid var(--border); }
-  .shortcut-setting-name { grid-column: 1 / -1; }
-  .shortcut-setting-row kbd { justify-self: start; }
-  .shortcut-send-setting { align-items: stretch; flex-direction: column; }
-  .shortcut-send-setting select { width: 100%; }
-}
+.shortcut-send-setting { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-3) 0; }
+.shortcut-send-setting > span, .shortcut-heading label { display: grid; gap: var(--space-1); }
+.shortcut-send-setting select { min-height: var(--touch); max-width: 100%; }
+.shortcut-heading { margin-top: var(--space-3); }
+.shortcut-note { margin-top: var(--space-3); }
+button.shortcut-note { align-self: flex-start; }
 </style>

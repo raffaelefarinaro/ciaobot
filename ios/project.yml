@@ -1,0 +1,140 @@
+name: Ciaobot
+options:
+  bundleIdPrefix: com.raffaelefarinaro
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    DEVELOPMENT_TEAM: AXBFS96Y9F
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "1.0.1"
+    CURRENT_PROJECT_VERSION: "7"
+    CIAOBOT_APP_GROUP: group.com.raffaelefarinaro.ciaobot
+targets:
+  Ciaobot:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: Shared
+      - path: ../mac/Sources/CiaobotMac/Resources/mark_template.png
+        buildPhase: resources
+      - path: ../mac/Sources/CiaobotWidgetData/GlanceHeader.swift
+      - path: ../mac/Sources/CiaobotWidgetData/NativeDisplayText.swift
+      - path: ../mac/Sources/CiaobotWidgetData/TaskGlance.swift
+      # Also in the app for its Debug widget preview (-CiaobotDebugWidgets).
+      - path: Widgets/ChatsWidgetView.swift
+    dependencies:
+      - target: CiaobotWidgets
+      - target: CiaobotShare
+    entitlements:
+      path: App/Ciaobot.entitlements
+      properties:
+        com.apple.security.application-groups: [$(CIAOBOT_APP_GROUP)]
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Ciaobot
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CiaobotAppGroup: $(CIAOBOT_APP_GROUP)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight, UIInterfaceOrientationPortraitUpsideDown]
+        NSCameraUsageDescription: Ciaobot uses the camera to scan the QR code shown in Settings → Devices on your Ciaobot server.
+        ITSAppUsesNonExemptEncryption: false
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [com.raffaelefarinaro.ciaobot.refresh]
+        CFBundleURLTypes:
+          - CFBundleURLName: com.raffaelefarinaro.ciaobot
+            CFBundleURLSchemes: [ciaobot]
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.raffaelefarinaro.ciaobot
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1,2"
+  CiaobotWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widgets
+      - path: ../mac/Sources/CiaobotMac/Resources/mark_template.png
+        buildPhase: resources
+      - path: ../mac/Sources/CiaobotWidgetData/TaskGlanceView.swift
+      - path: Shared
+      - path: ../mac/Sources/CiaobotWidgetData/GlanceHeader.swift
+      - path: ../mac/Sources/CiaobotWidgetData/NativeDisplayText.swift
+      - path: ../mac/Sources/CiaobotWidgetData/TaskGlance.swift
+    entitlements:
+      path: Widgets/CiaobotWidgets.entitlements
+      properties:
+        com.apple.security.application-groups: [$(CIAOBOT_APP_GROUP)]
+    info:
+      path: Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: Ciaobot
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CiaobotAppGroup: $(CIAOBOT_APP_GROUP)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.raffaelefarinaro.ciaobot.widgets
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1,2"
+  CiaobotShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Share
+      - path: Shared
+      - path: ../mac/Sources/CiaobotWidgetData/GlanceHeader.swift
+      - path: ../mac/Sources/CiaobotWidgetData/NativeDisplayText.swift
+      - path: ../mac/Sources/CiaobotWidgetData/TaskGlance.swift
+    entitlements:
+      path: Share/CiaobotShare.entitlements
+      properties:
+        com.apple.security.application-groups: [$(CIAOBOT_APP_GROUP)]
+    info:
+      path: Share/Info.plist
+      properties:
+        CFBundleDisplayName: Ciaobot
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CiaobotAppGroup: $(CIAOBOT_APP_GROUP)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsImageWithMaxCount: 10
+              NSExtensionActivationSupportsFileWithMaxCount: 10
+              NSExtensionActivationSupportsMovieWithMaxCount: 0
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.raffaelefarinaro.ciaobot.share
+        TARGETED_DEVICE_FAMILY: "1,2"
+  CiaobotTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: Ciaobot
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Ciaobot:
+    build:
+      targets:
+        Ciaobot: all
+    test:
+      targets: [CiaobotTests]

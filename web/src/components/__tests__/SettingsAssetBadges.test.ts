@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createApp, defineComponent, h, nextTick } from 'vue'
 import { api } from '../../lib/api'
+import type { AgentAssetsResponse } from '../../lib/types'
 import { useProjectStore } from '../../stores/projects'
 
 const responses: Record<string, unknown> = {
@@ -41,7 +42,6 @@ const responses: Record<string, unknown> = {
     }],
     health: { status: 'ok', checks: [] },
   },
-  '/api/mcp/status': { workspace: 'personal', agent_root: '/workspace/personal', providers: [] },
   '/api/mcp/usage': {},
   '/api/settings/providers': { connections: {} },
 }
@@ -74,7 +74,7 @@ async function mountSettings(tab: string) {
       { path: '/chat/:id', component: Stub },
     ],
   })
-  await router.push(`/settings/${tab}`)
+  await router.push(['skills', 'subagents', 'commands', 'mcp'].includes(tab) ? '/settings/extensions' : `/settings/${tab}`)
   await router.isReady()
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -98,6 +98,83 @@ function badgesOf(host: HTMLElement, name: string): string[] {
   return Array.from(row!.querySelectorAll('.skill-badges .badge')).map(b => b.textContent?.trim() ?? '')
 }
 
+const assetTabs = [
+  { tab: 'skills', endpoint: '/api/admin/skills', empty: 'No custom skills yet.', error: 'Failed to load skills' },
+  { tab: 'subagents', endpoint: '/api/agent-assets', empty: 'No subagents yet.', error: 'Failed to load workspace assets' },
+  { tab: 'commands', endpoint: '/api/agent-assets', empty: 'No slash commands yet.', error: 'Failed to load workspace assets' },
+]
+
+describe.each(assetTabs)('Settings $tab inventory state', ({ tab, endpoint, empty, error }) => {
+  it.each([
+    { state: 'omitted list', payload: {}, loaded: true },
+    { state: 'empty list', payload: { [tab]: [] }, loaded: true },
+    { state: 'invalid list', payload: { [tab]: null }, loaded: false },
+    { state: 'invalid entry', payload: { [tab]: [null] }, loaded: false },
+    { state: 'invalid response', payload: null, loaded: false },
+    { state: 'error response', payload: { error: 'Inventory unavailable' }, loaded: false },
+    { state: 'failed request', payload: new Error('Inventory unavailable'), loaded: false },
+  ])('agrees between the body and the jump bar for a $state', async ({ payload, loaded }) => {
+    vi.mocked(api.get).mockImplementation(async (raw: string) => {
+      const path = raw.split('?')[0]
+      if (path === endpoint) {
+        if (payload instanceof Error) throw payload
+        return payload as never
+      }
+      return (responses[path] ?? {}) as never
+    })
+    const { app, host } = await mountSettings(tab)
+    try {
+      const main = host.querySelector('.settings-main')!
+      const count = host.querySelector(`.extensions-jump-link[href="#${tab}"] .extensions-jump-count`)
+      if (loaded) {
+        expect(main.textContent).toContain(empty)
+        expect(count?.textContent).toBe('0')
+      } else {
+        expect(main.textContent).toContain(error)
+        expect(main.textContent).not.toContain(empty)
+        // No count is better than a wrong one.
+        expect(count).toBeNull()
+      }
+    } finally {
+      app.unmount()
+      host.remove()
+    }
+  })
+})
+
+it.each([
+  { validTab: 'subagents', invalidTab: 'commands', name: 'researcher', origin: 'Global' },
+  { validTab: 'commands', invalidTab: 'subagents', name: 'deploy', origin: 'Installed' },
+])('shows workspace health and valid $validTab when $invalidTab is malformed', async ({ validTab, invalidTab, name, origin }) => {
+  const assets = responses['/api/agent-assets'] as AgentAssetsResponse
+  const mixed = {
+    ...assets,
+    [invalidTab]: null,
+    health: { status: 'warn', checks: [{ id: 'asset-links', title: 'Asset links need repair', status: 'warn' }] },
+  }
+  vi.mocked(api.get).mockImplementation(async (raw: string) => {
+    const path = raw.split('?')[0]
+    if (path === '/api/workspace-health') return mixed.health as never
+    return (path === '/api/agent-assets' ? mixed : (responses[path] ?? {})) as never
+  })
+  const { app, router, host } = await mountSettings(validTab)
+  try {
+    expect(badgesOf(host, name)).toEqual([origin])
+    expect(host.querySelector(`.extensions-jump-link[href="#${validTab}"] .extensions-jump-count`)?.textContent).toBe('1')
+    expect(host.querySelector('.settings-main')?.textContent).toContain(`Invalid ${invalidTab} list.`)
+    expect(host.querySelector(`.extensions-jump-link[href="#${invalidTab}"] .extensions-jump-count`)).toBeNull()
+
+    await router.push('/settings/workspace')
+    await vi.waitFor(() => {
+      expect(host.querySelector('.health-title')?.textContent).toBe('Asset links need repair')
+      expect(host.querySelector('#workspace-health .badge')?.textContent).toContain('Needs attention')
+    })
+  } finally {
+    app.unmount()
+    host.remove()
+  }
+})
+
 describe('Settings asset rows show one origin badge', () => {
   it('labels a global subagent once', async () => {
     const store = useProjectStore()
@@ -107,7 +184,6 @@ describe('Settings asset rows show one origin badge', () => {
     const { app, host } = await mountSettings('subagents')
     try {
       expect(badgesOf(host, 'researcher')).toEqual(['Global'])
-      expect(Array.from(host.querySelectorAll('.settings-rail-assets .rail-kv')).map(row => row.textContent?.replace(/\s+/g, ' ').trim())).toContain('Global1')
     } finally {
       app.unmount()
       host.remove()
@@ -123,9 +199,8 @@ describe('Settings asset rows show one origin badge', () => {
 
     const { app, host } = await mountSettings('subagents')
     try {
-      const summary = Array.from(host.querySelectorAll('.settings-rail-assets .rail-kv')).map(row => row.textContent?.replace(/\s+/g, ' ').trim())
-      expect(summary).toContain('Global1')
-      expect(summary).toContain('Other1')
+      expect(badgesOf(host, 'researcher')).toEqual(['Global'])
+      expect(badgesOf(host, 'mystery')).not.toContain('Global')
     } finally {
       app.unmount()
       host.remove()
@@ -141,7 +216,6 @@ describe('Settings asset rows show one origin badge', () => {
     const { app, host } = await mountSettings('commands')
     try {
       expect(badgesOf(host, 'deploy')).toEqual(['Installed'])
-      expect(Array.from(host.querySelectorAll('.settings-rail-assets .rail-kv')).map(row => row.textContent?.replace(/\s+/g, ' ').trim())).toContain('Installed1')
     } finally {
       app.unmount()
       host.remove()

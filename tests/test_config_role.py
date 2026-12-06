@@ -5,32 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ciao.config import (
-    CiaoConfig,
-    _DEFAULT_HARNESS_DISALLOWED_TOOLS,
-    _WORKSPACE_EVIDENCE_DIRS,
-    _WORKSPACE_EVIDENCE_EXTRA_DIRS,
-)
-from ciao.entity_types import load_entity_types, stock_entity_type_registry
-from ciao.execution_modes import (
-    HARNESS_DISABLED_SKILLS,
-    credential_path_deny_rules,
-    harness_skill_overrides,
-)
-
-
-def _policy_denies(config: CiaoConfig, tools: list[str]) -> list[str]:
-    """The workspace-policy part of a denylist, without the credential denies.
-
-    ``credential_path_deny_rules`` is prepended unconditionally to every
-    workspace (covered by tests/test_credential_denies.py), so these
-    assertions strip it to keep testing what they are about: the harness
-    defaults, the per-workspace extras, and the derived ``mcp__<server>``
-    denies. The config is needed because the rules include patterns derived
-    from its resolved runtime root, not just the static names.
-    """
-    fixed = set(credential_path_deny_rules(config.state_path.parent))
-    return [tool for tool in tools if tool not in fixed]
+from ciao.claude_trim import claude_settings_layer, trim_tool_denies
+from ciao.config import CiaoConfig
 
 
 def _config(**overrides: str) -> CiaoConfig:
@@ -67,8 +43,8 @@ def test_vault_root_relative_override_is_workspace_relative(tmp_path: Path) -> N
     assert config.vault_root == (tmp_path / "notes").resolve()
 
 
-def test_the_bootstrap_registry_is_read_off_the_vault(tmp_path: Path) -> None:
-    """An install with no `workspaces.json` gets one workspace per vault folder.
+def test_the_bootstrap_registry_is_read_off_the_install(tmp_path: Path) -> None:
+    """An install with no `workspaces.json` gets one workspace per folder holding a vault.
 
     It used to manufacture `personal` AND `work` unconditionally, plus four
     `*_PERSONAL`/`*_WORK` env vars to configure them. Both are gone: a registered
@@ -82,7 +58,7 @@ def test_the_bootstrap_registry_is_read_off_the_vault(tmp_path: Path) -> None:
     whatever real workspaces.json exists in the checkout the tests run from.
     """
     for name in ("personal", "work"):
-        (tmp_path / "memory-vault" / name / "People").mkdir(parents=True)
+        (tmp_path / name / "memory-vault" / "People").mkdir(parents=True)
 
     config = _config(
         CIAO_WORKSPACE=str(tmp_path),
@@ -90,13 +66,12 @@ def test_the_bootstrap_registry_is_read_off_the_vault(tmp_path: Path) -> None:
     )
 
     assert list(config.workspaces) == ["personal", "work"]
-    assert config.workspace("personal").vault_root == "memory-vault/personal"
-    assert config.workspace("work").gws_profile == "work"
+    assert config.workspace("personal").vault_root == "personal/memory-vault"
 
 
 def test_the_bootstrap_registry_claims_only_what_exists(tmp_path: Path) -> None:
     """A vault with one workspace folder yields one workspace, not two."""
-    (tmp_path / "memory-vault" / "personal" / "People").mkdir(parents=True)
+    (tmp_path / "personal" / "memory-vault" / "People").mkdir(parents=True)
 
     config = _config(
         CIAO_WORKSPACE=str(tmp_path),
@@ -104,76 +79,6 @@ def test_the_bootstrap_registry_claims_only_what_exists(tmp_path: Path) -> None:
     )
 
     assert list(config.workspaces) == ["personal"]
-
-
-def test_a_note_folder_is_not_mistaken_for_a_workspace(tmp_path: Path) -> None:
-    """A single-workspace vault keeps its notes directly under `People/`.
-
-    The evidence test is nested for exactly this: `memory-vault/personal/People/`
-    makes `personal` a workspace, while `memory-vault/People/` is a note folder
-    and must not become a workspace called "People".
-    """
-    (tmp_path / "memory-vault" / "People").mkdir(parents=True)
-    (tmp_path / "memory-vault" / "People" / "Sam.md").write_text(
-        "---\ntype: person\n---\n# Sam\n", encoding="utf-8"
-    )
-
-    config = _config(
-        CIAO_WORKSPACE=str(tmp_path),
-        CIAO_RUNTIME_ROOT=str(tmp_path / ".runtime"),
-    )
-
-    assert list(config.workspaces) == ["personal"]
-
-
-def test_the_workspace_evidence_set_is_the_shipped_registry_and_only_that(
-    tmp_path: Path,
-) -> None:
-    """Bootstrap reads the stock categories, and cannot read a vault's.
-
-    `_WORKSPACE_EVIDENCE_DIRS` is the entity categories' own folders — taken from
-    the shipped registry, so a category is added here the way it is added to the
-    indexer and the linter — plus the three names a containment test cannot
-    express (`Workspace`, `journal`, the lower-case `projects`).
-
-    It is built ONCE, at import, and that is the documented half of the deal:
-    `_bootstrap_registry` runs inside `CiaoConfig.__post_init__`, before any
-    workspace has been discovered, so the `<vault>/entity-types.yaml` that could
-    answer a better question is itself inside a directory the scan has not found
-    yet. The second half is pinned below: a vault that names a new entity folder
-    does NOT get that folder claimed as evidence, which is the difference between
-    "a note folder" and "a workspace named after a note type".
-
-    The set is asserted against the literal it replaced, so a stock edit that
-    widened it has to be a decision somebody makes in this file.
-    """
-    assert _WORKSPACE_EVIDENCE_DIRS == frozenset(
-        {"People", "Projects", "Places", "Ideas", "Resources", "Workspace", "journal", "projects"}
-    )
-    assert _WORKSPACE_EVIDENCE_DIRS == (
-        frozenset(stock_entity_type_registry().entity_folders())
-        | _WORKSPACE_EVIDENCE_EXTRA_DIRS
-    )
-
-    (tmp_path / "memory-vault" / "Clients").mkdir(parents=True)
-    (tmp_path / "memory-vault" / "Clients" / "Acme.md").write_text(
-        "---\ntype: client\n---\n# Acme\n", encoding="utf-8"
-    )
-    (tmp_path / "memory-vault" / "entity-types.yaml").write_text(
-        "- id: client\n  label: Client\n  kind: entity\n  folder: Clients\n",
-        encoding="utf-8",
-    )
-
-    config = _config(
-        CIAO_WORKSPACE=str(tmp_path),
-        CIAO_RUNTIME_ROOT=str(tmp_path / ".runtime"),
-    )
-
-    assert load_entity_types(Path(config.vault_root)).dir_type_map()["Clients"] == "client"
-    assert _WORKSPACE_EVIDENCE_DIRS == frozenset(
-        {"People", "Projects", "Places", "Ideas", "Resources", "Workspace", "journal", "projects"}
-    )
-    assert list(config.workspaces) == ["personal"], "a category folder is not a workspace"
 
 
 def test_workspace_registry_file_defines_named_workspaces(tmp_path: Path) -> None:
@@ -184,13 +89,11 @@ def test_workspace_registry_file_defines_named_workspaces(tmp_path: Path) -> Non
                 "vault_root": "memory-vault/home",
                 "default_provider": "claude",
                 "disallowed_tools": ["Bash", "mcp__example"],
-                "gws_profile": "personal",
             },
             {
                 "name": "client",
                 "vault_root": "/tmp/client-vault",
                 "default_provider": "opencode",
-                "gws_profile": "work",
             },
         ]
     )
@@ -202,17 +105,18 @@ def test_workspace_registry_file_defines_named_workspaces(tmp_path: Path) -> Non
     assert list(config.workspaces) == ["home", "client"]
     assert config.workspace_names() == ["home", "client"]
     assert config.workspace("home").vault_root == "memory-vault/home"
-    assert config.workspace("home").gws_profile == "personal"
     assert config.default_provider_for_workspace("home") == "claude"
-    assert _policy_denies(config, config.disallowed_tools_for_workspace("home")) == [
+    # extras are additive, not a replacement
+    assert config.disallowed_tools_for_workspace("home") == [
+        *trim_tool_denies({}),
         "Bash",
         "mcp__example",
     ]
     assert config.default_provider_for_workspace("client") == "opencode"
     # A workspace with no explicit denylist gets the same defaults whatever it
     # is named — no branch on "personal"/"work" anywhere.
-    assert _policy_denies(config, config.disallowed_tools_for_workspace("client")) == list(
-        _DEFAULT_HARNESS_DISALLOWED_TOOLS
+    assert config.disallowed_tools_for_workspace("client") == (
+        trim_tool_denies({})
     )
 
 
@@ -252,8 +156,8 @@ def test_unknown_workspace_uses_global_defaults(tmp_path: Path) -> None:
     assert config.default_model_for_workspace("missing") == "opus"
     # A stale or renamed workspace name still gets the harness denies. Returning
     # [] made it the one input that reached the model with nothing denied.
-    assert _policy_denies(config, config.disallowed_tools_for_workspace("missing")) == list(
-        _DEFAULT_HARNESS_DISALLOWED_TOOLS
+    assert config.disallowed_tools_for_workspace("missing") == (
+        trim_tool_denies({})
     )
 
 
@@ -324,10 +228,41 @@ def test_harness_denylist_covers_superseded_bundled_skills() -> None:
     path open if a downstream settings file re-enables the skill; denying
     without hiding is what let the model pick `Skill(schedule)` in the first
     place."""
-    entries = set(_DEFAULT_HARNESS_DISALLOWED_TOOLS)
-    for name in HARNESS_DISABLED_SKILLS:
+    entries = set(trim_tool_denies({}))
+    for name in claude_settings_layer({})["skillOverrides"]:
         assert f"Skill({name})" in entries
-    assert harness_skill_overrides() == {name: "off" for name in HARNESS_DISABLED_SKILLS}
+
+
+def test_workspace_claude_trim_round_trips(tmp_path: Path) -> None:
+    runtime = tmp_path / ".runtime"
+    runtime.mkdir()
+    (runtime / "workspaces.json").write_text(
+        json.dumps(
+            [
+                {
+                    "name": "home",
+                    "vault_root": "memory-vault/home",
+                    "claude_trim": {"tool:NotebookEdit": False, "tool:Nope": True},
+                },
+                {"name": "work", "vault_root": "memory-vault/work"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    config = _config(CIAO_WORKSPACE=str(tmp_path))
+
+    assert config.workspace("home").claude_trim == {"tool:NotebookEdit": False}
+    assert "NotebookEdit" not in config.disallowed_tools_for_workspace("home")
+    assert config.claude_settings_for_workspace("home") == claude_settings_layer({})
+
+    config.persist_workspace_registry()
+    stored = {row["name"]: row for row in json.loads((runtime / "workspaces.json").read_text())}
+    assert stored["home"]["claude_trim"] == {"tool:NotebookEdit": False}
+    assert "claude_trim" not in stored["work"]
+
+    reloaded = _config(CIAO_WORKSPACE=str(tmp_path))
+    assert reloaded.workspace("home").claude_trim == {"tool:NotebookEdit": False}
+    assert reloaded.workspace("work").claude_trim == {}
 
 
 def test_operator_default_model_applies_to_claude(tmp_path: Path) -> None:
@@ -441,3 +376,33 @@ def test_process_runtime_root_still_moves_the_runtime(tmp_path, monkeypatch) -> 
     config = CiaoConfig.from_env(export=False)
 
     assert config.state_path.parent == (tmp_path / "isolated").resolve()
+
+
+def test_a_stale_gws_profile_key_is_ignored_and_dropped_on_next_write(tmp_path: Path) -> None:
+    (tmp_path / ".runtime").mkdir(parents=True)
+    registry = tmp_path / ".runtime" / "workspaces.json"
+    registry.write_text(
+        json.dumps(
+            [
+                {
+                    "name": "home",
+                    "vault_root": "memory-vault/home",
+                    "default_provider": "claude",
+                    "gws_profile": "personal",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    config = _config(
+        CIAO_WORKSPACE=str(tmp_path),
+        CIAO_RUNTIME_ROOT=str(tmp_path / ".runtime"),
+    )
+
+    assert config.workspace_names() == ["home"]
+    assert not hasattr(config.workspace("home"), "gws_profile")
+
+    config.persist_workspace_registry()
+    rows = json.loads(registry.read_text(encoding="utf-8"))
+    assert all("gws_profile" not in row for row in rows)
+    assert rows[0]["name"] == "home"

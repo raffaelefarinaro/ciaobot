@@ -15,7 +15,8 @@ from types import SimpleNamespace
 import pytest
 
 from ciao.config import CiaoConfig, WorkspaceConfig
-from ciao.control_plane import CiaoControlPlane, McpPrincipal
+from ciao.control_plane import CiaoControlPlane, ControlPlaneError, McpPrincipal
+from ciao.memory_tool import DEFAULT_MEMORY_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT
 from ciao.os_audit import run_os_audit
 
 
@@ -27,8 +28,8 @@ def _config(tmp_path: Path) -> CiaoConfig:
         state_path=tmp_path / ".runtime" / "state.json",
         media_root=tmp_path / ".runtime" / "media",
         workspaces={
-            "personal": WorkspaceConfig(name="personal", vault_root="memory-vault/personal"),
-            "work": WorkspaceConfig(name="work", vault_root="memory-vault/work"),
+            "personal": WorkspaceConfig(name="personal", vault_root="personal/memory-vault"),
+            "work": WorkspaceConfig(name="work", vault_root="work/memory-vault"),
         },
     )
 
@@ -66,7 +67,7 @@ def test_memory_status_resolves_the_guide_from_agent_root(tmp_path: Path) -> Non
     per-workspace guide without any change here.
     """
     config = _config(tmp_path)
-    _write_guide(config.workspace_root, memory=["one lesson"], profile=["terse"])
+    _write_guide(config.agent_root("personal"), memory=["one lesson"], profile=["terse"])
     plane = _plane(config)
 
     status = plane.memory_status(_principal("personal"))["data"]
@@ -79,7 +80,7 @@ def test_memory_status_resolves_the_guide_from_agent_root(tmp_path: Path) -> Non
 def test_memory_update_writes_the_guide_under_agent_root(tmp_path: Path) -> None:
     """memory_update edits the guide under ``agent_root(workspace)``."""
     config = _config(tmp_path)
-    _write_guide(config.workspace_root, memory=[], profile=[])
+    _write_guide(config.agent_root("personal"), memory=[], profile=[])
     plane = _plane(config)
 
     result = plane.memory_update(
@@ -89,12 +90,95 @@ def test_memory_update_writes_the_guide_under_agent_root(tmp_path: Path) -> None
     assert result["ok"] is True
 
 
+def _stamp_cap(root: Path, region: str, cap: int) -> None:
+    import re
+
+    guide = root / "CLAUDE.md"
+    text = guide.read_text(encoding="utf-8")
+    text = re.sub(
+        rf"(<!--\s*ciao:{region}:start)(?:\s+cap=\d+)?(\s*-->)", rf"\g<1> cap={cap}\g<2>", text
+    )
+    guide.write_text(text, encoding="utf-8", newline="")
+
+
+def test_memory_status_measures_against_the_marker_cap(tmp_path: Path) -> None:
+    """A region stamped cap=1000 holding 900 chars is 90%, not a share of the default."""
+    config = _config(tmp_path)
+    _write_guide(config.agent_root("personal"), memory=["m" * 899], profile=["p" * 10])
+    _stamp_cap(config.agent_root("personal"), "memory", 1000)
+    plane = _plane(config)
+
+    regions = plane.memory_status(_principal("personal"))["data"]["regions"]
+
+    assert regions["memory"]["char_limit"] == 1000
+    assert regions["memory"]["pct"] == 90.0
+    assert regions["profile"]["char_limit"] == DEFAULT_USER_CHAR_LIMIT
+
+
+def test_memory_update_reports_over_cap_against_the_marker_cap(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    _write_guide(config.agent_root("personal"), memory=["m" * 900], profile=[])
+    _stamp_cap(config.agent_root("personal"), "memory", 1000)
+    plane = _plane(config)
+
+    result = plane.memory_update(
+        _principal("personal"), "memory", action="add", entry=("note " * 40).strip()
+    )["data"]
+
+    assert result["char_limit"] == 1000
+    assert result["over_cap"] is True
+
+
+@pytest.mark.parametrize("cap", ["0", "-5", "abc", ""])
+def test_marker_cap_ignores_a_cap_it_cannot_use(tmp_path: Path, cap: str) -> None:
+    from ciao.memory_tool import marker_cap
+
+    guide = tmp_path / "CLAUDE.md"
+    guide.write_text(
+        f"<!-- ciao:memory:start cap={cap} -->\n## Agent memory\n\n<!-- ciao:memory:end -->\n",
+        encoding="utf-8",
+        newline="",
+    )
+
+    assert marker_cap(guide, "memory") is None
+    assert marker_cap(tmp_path / "missing.md", "memory") is None
+
+
+@pytest.mark.parametrize("cap", ["0", "-5", "abc"])
+def test_memory_update_with_an_unusable_marker_cap(tmp_path: Path, cap: str) -> None:
+    config = _config(tmp_path)
+    _write_guide(config.agent_root("personal"), memory=[], profile=[])
+    guide = config.agent_root("personal") / "CLAUDE.md"
+    guide.write_text(
+        guide.read_text(encoding="utf-8").replace(
+            f"cap={DEFAULT_MEMORY_CHAR_LIMIT}", f"cap={cap}"
+        ),
+        encoding="utf-8",
+        newline="",
+    )
+    plane = _plane(config)
+
+    if cap == "0":
+        # A zero cap is a valid marker with no usable budget: the default applies.
+        result = plane.memory_update(
+            _principal("personal"), "memory", action="add", entry="a new lesson"
+        )["data"]
+        assert result["char_limit"] == DEFAULT_MEMORY_CHAR_LIMIT
+    else:
+        # A malformed cap is not a region marker at all: nothing is written.
+        with pytest.raises(ControlPlaneError):
+            plane.memory_update(
+                _principal("personal"), "memory", action="add", entry="a new lesson"
+            )
+        assert "a new lesson" not in guide.read_text(encoding="utf-8")
+
+
 def test_audit_reports_one_entry_per_registered_guide(tmp_path: Path) -> None:
     """``run_os_audit`` emits one guide entry per registered workspace."""
     config = _config(tmp_path)
-    _write_guide(config.workspace_root, memory=["shared"], profile=[])
+    _write_guide(config.agent_root("personal"), memory=["shared"], profile=[])
     for name in ("personal", "work"):
-        (config.workspace_root / "memory-vault" / name).mkdir(parents=True, exist_ok=True)
+        (config.agent_root(name) / "memory-vault").mkdir(parents=True, exist_ok=True)
 
     report = run_os_audit(
         workspace_dir=config.workspace_root,
@@ -114,9 +198,9 @@ def test_audit_over_cap_is_attributed_per_workspace(tmp_path: Path) -> None:
     # Personal is over the memory cap; work is not. Seeded well above the
     # shipped default so a future default bump cannot silence this fixture.
     huge = ["x" * 3600]
-    _write_guide(config.workspace_root, memory=huge, profile=[])
-    (config.workspace_root / "memory-vault" / "personal").mkdir(parents=True, exist_ok=True)
-    (config.workspace_root / "memory-vault" / "work").mkdir(parents=True, exist_ok=True)
+    _write_guide(config.agent_root("personal"), memory=huge, profile=[])
+    (config.agent_root("personal") / "memory-vault").mkdir(parents=True, exist_ok=True)
+    (config.agent_root("work") / "memory-vault").mkdir(parents=True, exist_ok=True)
 
     report = run_os_audit(
         workspace_dir=config.workspace_root,
@@ -152,7 +236,7 @@ def _seeded(tmp_path: Path) -> CiaoConfig:
             f"---\ntype: note\ntitle: {name}\n---\n# {name}\n", encoding="utf-8", newline=""
         )
     (tmp_path / ".runtime").mkdir(parents=True, exist_ok=True)
-    _write_guide(config.workspace_root, memory=["one lesson"], profile=["terse"])
+    _write_guide(config.agent_root("personal"), memory=["one lesson"], profile=["terse"])
     return config
 
 
@@ -172,7 +256,6 @@ def test_workspace_scope_drops_the_sections_that_are_the_same_for_every_root(
     report = _audit(_seeded(tmp_path), workspace_name="personal", scope="workspace")
 
     assert "job_runs_audit" not in report
-    assert "upgrade_notices" not in report
     # Setup stays: it is a precondition on the roots this scope read, not a
     # finding, and a report that cannot say whether its roots were readable is
     # not a report.
@@ -189,7 +272,6 @@ def test_global_scope_drops_the_sections_that_describe_one_workspace(
     for key in ("vault_hygiene", "skill_audit", "rule_audit", "memory_hygiene"):
         assert key not in report
     assert "job_runs_audit" in report
-    assert "upgrade_notices" in report
 
 
 def test_a_section_outside_the_scope_is_absent_rather_than_zeroed(
@@ -215,7 +297,6 @@ def test_the_default_scope_is_unchanged(tmp_path: Path) -> None:
         "rule_audit",
         "memory_hygiene",
         "job_runs_audit",
-        "upgrade_notices",
     ):
         assert key in report, key
     assert report["scope"] == "all"
@@ -240,8 +321,8 @@ def test_a_named_workspace_audits_its_own_notes_and_not_the_others(
     personal = _audit(config, workspace_name="personal", scope="workspace")
     work = _audit(config, workspace_name="work", scope="workspace")
 
-    assert Path(personal["setup_audit"]["vault_root"]).as_posix().endswith("memory-vault/personal")
-    assert Path(work["setup_audit"]["vault_root"]).as_posix().endswith("memory-vault/work")
+    assert Path(personal["setup_audit"]["vault_root"]).as_posix().endswith("personal/memory-vault")
+    assert Path(work["setup_audit"]["vault_root"]).as_posix().endswith("work/memory-vault")
     assert work["vault_hygiene"]["broken_markdown_links"], "the defect must be found"
     assert personal["vault_hygiene"]["broken_markdown_links"] == [], (
         "a personal run must not report a defect that only exists in work"
@@ -263,17 +344,90 @@ def test_an_unregistered_scope_is_rejected(tmp_path: Path) -> None:
         _audit(_seeded(tmp_path), scope="everything")
 
 
-def test_agent_vault_root_is_the_shared_vault_until_the_install_re_roots(
-    tmp_path: Path,
-) -> None:
-    """The aggregate files, not the notes — and the distinction is the point.
+# -- #2501: a workspace-scoped audit reads only that workspace's MEMORY.md ----
 
-    ``workspace_vault_root`` is where a workspace's NOTES live, a subtree of one
-    shared vault today. ``agent_vault_root`` is where the INDEX.md ABOUT them
-    lives, which is one shared pair today and one pair per root afterwards.
+
+def _seed_memory_md(config: CiaoConfig, name: str, rule: str) -> Path:
+    memory = config.workspace_vault_root(name) / "MEMORY.md"
+    memory.parent.mkdir(parents=True, exist_ok=True)
+    memory.write_text(f"- {rule}\n", encoding="utf-8", newline="")
+    return memory
+
+
+def _deny_reads_under(
+    monkeypatch: pytest.MonkeyPatch, *denied: Path
+) -> list[Path]:
+    """Fail at the filesystem boundary a foreign vault read is denied.
+
+    Patched on ``Path.read_text`` rather than ``os_audit.read_source_text`` so
+    the denial lands on the read, and every attempt is
+    recorded: a scoped audit that never opens a foreign vault makes no attempts
+    there at all.
     """
-    config = _seeded(tmp_path)
+    real_read_text = Path.read_text
+    attempts: list[Path] = []
 
-    assert config.agent_vault_root("personal") == config.vault_root
-    assert config.agent_vault_root("work") == config.vault_root
-    assert config.workspace_vault_root("personal") != config.agent_vault_root("personal")
+    def guarded(self: Path, *args: object, **kwargs: object) -> str:
+        if any(self == root or self.is_relative_to(root) for root in denied):
+            attempts.append(self)
+            raise PermissionError(1, "Operation not permitted", str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", guarded)
+    return attempts
+
+
+def test_a_named_workspace_reads_only_its_own_memory_md(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scoped rule audit must not open another workspace's MEMORY.md (#2501)."""
+    config = _config(tmp_path)
+    _write_guide(
+        config.agent_root("personal"),
+        memory=["Never use rtk for shell commands."],
+        profile=[],
+    )
+    personal_memory = _seed_memory_md(
+        config, "personal", "Always use rtk for shell commands."
+    )
+    work_memory = _seed_memory_md(
+        config, "work", "Always use rtk for shell commands."
+    )
+    attempts = _deny_reads_under(monkeypatch, config.workspace_vault_root("work"))
+
+    report = _audit(config, workspace_name="personal", scope="workspace")
+
+    sources = [
+        source
+        for clash in report["rule_audit"]["clashes"]
+        for source in clash["sources"]
+    ]
+    assert any(f"MEMORY.md ({personal_memory})" in source for source in sources)
+    assert not any(f"MEMORY.md ({work_memory})" in source for source in sources)
+    assert attempts == [], f"the scoped audit read a foreign vault: {attempts}"
+
+
+def test_a_denied_memory_read_is_a_structured_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A denied MEMORY.md read is a scan error, not a traceback (#2501)."""
+    config = _config(tmp_path)
+    personal_memory = _seed_memory_md(
+        config, "personal", "Always use rtk for shell commands."
+    )
+    _seed_memory_md(config, "work", "Always use rtk for shell commands.")
+    _deny_reads_under(
+        monkeypatch,
+        config.workspace_vault_root("personal"),
+        config.workspace_vault_root("work"),
+    )
+
+    report = _audit(config, workspace_name="personal", scope="workspace")
+
+    denied = [
+        error
+        for error in report["rule_audit"]["errors"]
+        if error["type"] == "unreadable_rule_source"
+        and Path(error["path"]) == personal_memory
+    ]
+    assert denied, report["rule_audit"]["errors"]

@@ -4,6 +4,11 @@
     :class="{
       'pane-header--no-center': !hasCenter,
       'pane-header--tag-title': !hasTitle && !!pageTag,
+      'pane-header--compact-page': !hasTitle && !!pageTag,
+      'pane-header--compact-desktop': compactDesktop,
+      'pane-header--page-actions': !!$slots.actions,
+      'pane-header--overflow': phoneOverflow,
+      'pane-header--native': showServerChip,
     }"
   >
     <!-- Phones only (the sidebar is a drawer there, so its back / forward
@@ -30,12 +35,13 @@
       >
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
       </button>
+      <!-- The iOS app's server, as a tile only where a title needs the row. -->
+      <NativeServerChip v-if="showServerChip && hasTitle" compact />
     </div>
     <div v-if="hasTitle" class="header-title">
       <slot name="title" />
     </div>
     <div class="header-center" :class="{ 'header-center--with-title': hasTitle }">
-      <BrandMark v-if="brand" />
       <!-- Which view this is. Styled as a quiet marker, never as a heading: it
            answers "where am I", it is not the subject of the page, so it stays at
            --fg3 in an outlined chip. A fill would read as "needs you" (Rule S1).
@@ -44,9 +50,13 @@
            header used to give them, and a plain <span> where a title already
            names the page. -->
       <component :is="hasTitle ? 'span' : 'h2'" v-if="pageTag" class="page-tag">{{ pageTag }}</component>
+      <!-- The iOS app has no bar of its own: the server chip takes the middle
+           of the header. On a phone a titled view needs that row, so there the
+           compact tile in the lead stands in for it. -->
+      <NativeServerChip v-if="showServerChip" :compact="hasTitle" :class="{ 'header-native-chip--titled': hasTitle }" />
     </div>
     <div class="header-trail">
-      <div v-if="$slots.actions" class="header-actions" :key="activeBgAgents">
+      <div v-if="$slots.actions" class="header-actions">
         <slot name="actions" />
       </div>
       <!-- Phones only: the sidebar (and its bell) is a drawer there. The drawer
@@ -58,18 +68,25 @@
 </template>
 
 <script setup lang="ts">
-import { computed, useSlots } from 'vue'
-import BrandMark from './BrandMark.vue'
+import { computed, defineAsyncComponent, useSlots } from 'vue'
 import NotificationBell from './NotificationBell.vue'
+import { nativeServer } from '../lib/pwaPlatform'
 import { useHistoryNav } from '../composables/useHistoryNav'
 
+// Only older iOS clients publish the in-page switcher.
+const NativeServerChip = defineAsyncComponent(() => import('./NativeServerChip.vue'))
+
 const props = withDefaults(defineProps<{
-  activeBgAgents?: number
   /** Short marker for the current view: 'home', 'settings', 'automations', … */
   pageTag?: string
-  /** Off only where a second mark would duplicate the main pane's (split view). */
-  brand?: boolean
-}>(), { brand: true })
+  /** Keep the accessible page heading without desktop header chrome. */
+  compactDesktop?: boolean
+  /** A side panel beside a pane that already shows the iOS app's server chip. */
+  noServerChip?: boolean
+  /** Phones only: Back and the bell move into the view's own overflow menu, so
+   *  this header hides them. Other views keep both. */
+  phoneOverflow?: boolean
+}>(), { phoneOverflow: false })
 defineEmits<{ 'open-sidebar': [] }>()
 
 const slots = useSlots()
@@ -80,23 +97,14 @@ const historyNav = useHistoryNav()
 const hasTitle = computed(() => !!slots.title)
 // The middle track only earns its symmetric siblings when it has something
 // to centre.
-const hasCenter = computed(() => props.brand || !!props.pageTag)
+const showServerChip = nativeServer() !== null && !props.noServerChip
+const hasCenter = computed(() => !!props.pageTag || showServerChip)
 </script>
 
 <style scoped>
 .pane-header {
-  /* Three columns, so the brand in the middle one is genuinely centred on the
-     header rather than centred-by-eye with an absolute offset.
-       col 1  minmax(0, 1fr)  the title: may shrink to nothing, so it ellipses
-                              instead of pushing the middle column off centre
-       col 2  auto            the brand + page tag, sized by content
-       col 3  1fr             the actions: `1fr` is minmax(auto, 1fr), so its
-                              min is the icons' own width and they never crush
-     Both side tracks are `1fr`, so while there is free space they are equal and
-     the middle one lands dead centre. Once the actions need more than their
-     share they take it from col 1, which is the correct order of sacrifice: a
-     long chat title ellipses, no icon is clipped, and the mark drifts off centre
-     only in the layout where nothing could have stayed centred anyway. */
+  /* Keep the page-tag track between the shrinkable title and the actions.
+     The trailing 1fr has an automatic minimum so controls never get crushed. */
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto 1fr;
   align-items: center;
@@ -116,10 +124,8 @@ const hasCenter = computed(() => props.brand || !!props.pageTag)
 /* Nothing in the middle column to centre, so there is nothing for the symmetric
    side tracks to buy - and they are not free: `1fr` on the trailing track holds
    back half the spare width for actions that only need their own size, while
-   the title ellipses in the other half. The chat header is exactly this case
-   (`:brand="false"`, no page tag), which is where a title truncated to "Hourly
-   skills page m..." sat next to an empty stretch of header. Size the trail to
-   its content and give the remainder to the title. */
+   the title ellipses in the other half. Item headers have no page tag: size
+   the trail to its content and give the remainder to the title. */
 .pane-header--no-center {
   grid-template-columns: minmax(0, 1fr) auto auto;
 }
@@ -142,45 +148,8 @@ const hasCenter = computed(() => props.brand || !!props.pageTag)
   justify-content: flex-end;
   gap: var(--space-2);
 }
-/* In the split view the chat pane can be dragged down to its 240px floor, where
-   the header cannot hold a centred mark on top of a title and the action icons.
-   The middle column is the first thing to go: the mark is decoration plus a
-   reload shortcut that is one drag of the splitter away, whereas a clipped icon
-   is a lost action. `chat-split` is declared on the chat column in ChatLayout,
-   so this only applies inside the split view. */
-@container chat-split (max-width: 420px) {
-  .header-center { display: none; }
-}
-
-/* A wide viewport can still leave this pane narrow when the sidebar has been
-   dragged near its maximum. The header's action trail is unshrinkable, so
-   let the mark shrink to the available column rather than overflow into the
-   hamburger or actions. Same trade on mobile: the wordmark stays, sized down
-   so it fits between the hamburger and the action trail. Hiding it left the home
-   screen with an empty header strip and no click target to reload the app. */
-@container chat-pane (max-width: 460px) {
-  .header-center { min-width: 0; }
-}
-
-/* Same idea at viewport level: keep the wordmark on mobile (it is the only
-   reload entry point the home screen has), and shrink it instead of clipping.
-   font-size lands on --text-sm, the same size the mobile title uses. */
-@media (max-width: 460px) {
-  .header-center { min-width: 0; }
-  .header-center :deep(.brand) { font-size: var(--text-sm); }
-  .header-center :deep(.brand-label) { min-width: 5ch; }
-}
-
-/* A title plus three text actions needs the full pane. Hide the duplicate
-   centre mark first; pages without their own title keep it as the compact
-   reload affordance on tablet-sized panes. */
-@container chat-pane (max-width: 899px) {
-  .header-center--with-title :deep(.brand) { display: none; }
-}
-
-/* The expanded sidebar carries the product mark, so on a pane wide enough for
-   a real title the header drops its centred wordmark. A view with no title of
-   its own (Home, Settings, Automations, Memory) shows its page tag as that
+/* A view with no title of its own (Home, Settings, Automations, Memory)
+   shows its page tag as that
    title, on the left, where every other page's title sits - not as a pill in
    the middle of the header.
 
@@ -193,10 +162,9 @@ const hasCenter = computed(() => props.brand || !!props.pageTag)
    visible left-hand title *into the hamburger's own grid cell*, and the two
    printed on top of each other, at exactly the widths where the phone layout
    had just been given room to breathe. Below 600px the tag is screen-reader
-   only and the wordmark stays centred, which is the phone header working. */
+   only. */
 @container chat-pane (min-width: 600px) {
   @media (min-width: 769px) {
-    .header-center :deep(.brand) { display: none; }
     .pane-header--tag-title {
       grid-template-columns: minmax(0, 1fr) auto;
     }
@@ -224,9 +192,58 @@ const hasCenter = computed(() => props.brand || !!props.pageTag)
   }
 }
 
+/* The expanded desktop sidebar already names these pages. Keep their h2 in
+   the accessibility tree, but spend header space only on real actions. */
+@media (min-width: 769px) {
+  :global(.chat-layout.sidebar-open .pane-header--compact-page),
+  .pane-header--compact-desktop {
+    height: 0;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    gap: 0;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: 0;
+  }
+  :global(.chat-layout.sidebar-open .pane-header--compact-page .page-tag),
+  .pane-header--compact-desktop .page-tag {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  :global(.chat-layout.sidebar-open .pane-header--compact-page.pane-header--page-actions) {
+    height: auto;
+    grid-template-rows: auto;
+    padding: var(--space-2) var(--page-inset);
+  }
+  :global(.chat-layout.sidebar-open .pane-header--compact-page .header-trail) {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  /* The iOS app (iPad) keeps the row: the server chip is how it switches
+     servers, and a collapsed header would leave it under the status bar. */
+  :global(.chat-layout.sidebar-open .pane-header--compact-page.pane-header--native),
+  .pane-header--compact-desktop.pane-header--native {
+    height: calc(61px + var(--safe-top));
+    padding: calc(var(--space-2) + var(--safe-top)) var(--page-inset) var(--space-2);
+    border-bottom: 1px solid var(--border);
+    grid-template-columns: minmax(0, 1fr) auto 1fr;
+    grid-template-rows: auto;
+  }
+}
+@media (max-width: 768px) {
+  .header-native-chip--titled { display: none; }
+}
+
 /* Kept in the document, not on the screen. The page now names itself next to
    its own nav icon in the sidebar, which is where it was asked for, so a second
-   copy here beside the wordmark was the same fact twice. It stays rendered
+   copy here would say the same fact twice. It stays rendered
    because on home, settings and the automations list it is the pane's only
    heading, and dropping the element would cost those views their document
    outline. Same rule as .sr-only in App.vue. */
@@ -274,6 +291,11 @@ const hasCenter = computed(() => props.brand || !!props.pageTag)
 .header-trail :deep(.header-bell) { display: none; }
 @media (max-width: 767px) {
   .header-trail :deep(.header-bell) { display: inline-flex; }
+  /* Phones, opted in by the view (ChatPanel): Back and the bell live in the
+     view's ⋯ menu instead. Hidden, not removed, so the DOM and the bell's
+     anchoring stay as they are. */
+  .pane-header.pane-header--overflow .header-back { display: none; }
+  .pane-header--overflow .header-trail :deep(.header-bell) { display: none; }
 }
 .header-back,
 .header-hamburger {
@@ -341,32 +363,16 @@ const hasCenter = computed(() => props.brand || !!props.pageTag)
   background: transparent;
 }
 @media (max-width: 768px) {
-  /* Narrow: the hamburger joins the row, so a single row would have to fit
-      hamburger + title + brand + actions across ~360px and the title is
-     what would lose. Instead the chrome keeps row 1 - hamburger, brand, actions -
-     and the title gets row 2 to itself, full width, where its two-line clamp has
-     somewhere to go. Row 2 only exists when there is a title, because
-     `.header-title` is not rendered otherwise.
-     Same three tracks as the desktop header, and for the same reason: two `1fr`
-     side tracks are equal while there is slack, so the mark lands on the
-     header's centre rather than on the centre of whatever the hamburger and the
-     actions left over. Sizing the sides to their content instead put the mark
-     wherever the leftover gap happened to be - visibly right of centre, because
-     the 30px hamburger is narrower than the action trail. The trailing track is
-     plain `1fr` (= minmax(auto, 1fr)) so the actions are still never crushed;
-     when they need more than their share they take it from the leading track and
-     the mark drifts, which is the same order of sacrifice the desktop header
-     documents above. */
+  /* Narrow: keep lead, page tag and actions in row 1. A tagged view's title
+     gets row 2; untagged item headers use the single-row override below. */
   .pane-header {
     height: auto;
     grid-template-columns: minmax(0, 1fr) auto 1fr;
     /* Top padding matches the desktop/home 61px header's centring (12px here
        vs the 30px icon half-height) rather than --space-2: with 8px the
        touch-hit icons' -7px margin pulled their visual box to ~1px below the
-       safe-area line, which on a standalone iOS PWA put the row inside the
-       status bar's frosted-glass edge — the icons rendered as if something
-       translucent was covering them, while the title row below stayed crisp.
-       The extra 4px drops the icons below the glass like every other view. */
+       header edge. The extra 4px is touch-icon clearance, not room for a
+       status-bar material. */
     padding-top: calc(var(--space-3) + var(--safe-top));
     padding-left: calc(var(--space-3) + var(--safe-left));
     padding-right: calc(var(--space-3) + var(--safe-right));
@@ -386,12 +392,6 @@ const hasCenter = computed(() => props.brand || !!props.pageTag)
     grid-column: 2;
     grid-row: 1;
     justify-content: center;
-    /* The track shrinks but the wordmark does not, so on the tightest headers -
-       an automation detail at 375px, where the trail already holds Run now,
-       and worse again at a raised font scale - it
-       overran the hamburger and the actions. Let it disappear instead: it is
-       decoration plus a reload shortcut, and a clipped control is a lost
-       action. Same trade the split-view rule above makes. */
     min-width: 0;
     overflow: hidden;
   }
@@ -405,7 +405,7 @@ const hasCenter = computed(() => props.brand || !!props.pageTag)
     text-align: left;
     min-width: 0;
   }
-  /* Nothing to centre (the chat, a subagent, a pinned file): row 1 would hold
+  /* Nothing to centre (the chat, a pinned file): row 1 would hold
      only the menu, Back and the actions around an empty middle, spending a
      whole row of a phone screen on chrome. One row instead - lead, title,
      actions - with the title taking the slack between them. */

@@ -18,14 +18,6 @@ from collections.abc import Sequence
 from typing import Any
 
 from ciao.job_runs import JOB_RUNS_LATEST_NAME, JOB_RUNS_NAME
-from ciao.migration_notices import (
-    UNMIGRATED_LINKS_NOTICE,
-    UNREHOMED_PEOPLE_NOTICE,
-    VAULT_LOCATION_NOTICE,
-    rehomed_people_finding,
-    resolve_links,
-    vault_location_findings,
-)
 from ciao.memory_audit import audit_entries, find_stale_entries, find_stale_notes
 from ciao.memory_tool import (
     DEFAULT_MEMORY_CHAR_LIMIT,
@@ -39,9 +31,6 @@ from ciao.memory_tool import (
     region_usage,
     strip_region_blocks,
 )
-# Proposal kinds and bullet shape are owned by ciao.proposal_kinds; re-export
-# here so this counter stays in sync with the control plane and the web layer.
-from ciao.proposal_kinds import BULLET_RE
 # The 15 KiB SKILL.md budget is owned by ciao.skills_inventory, the module that
 # owns skills; the audit reports the owner's threshold rather than a second copy.
 from ciao.skills_inventory import MAX_SKILL_BYTES
@@ -49,11 +38,12 @@ from ciao.vault_lint import (
     _markdown_source_paths,
     run_validation as run_vault_validation,
 )
-from ciao.workspace_guide import GUIDE_NAME
 from ciao.workspace_guide import guide_path as workspace_guide_path
 
 logger = logging.getLogger(__name__)
 
+# An unticked Unsure-list item: the person has not decided it yet.
+_UNSURE_OPEN_RE = re.compile(r"^\s*-\s*\[ \]\s")
 _RULE_BULLET_RE = re.compile(r"^\s*[-*]\s+(.+?)\s*$")
 _RULE_NEGATION_RE = re.compile(
     r"\b(?:never|(?:do|does|must|should|can|cannot)\s+not|don't|doesn't|mustn't|shouldn't|can't)\b",
@@ -121,20 +111,6 @@ def audit_setup(
             continue
         checks.append({"name": name, "status": "ok", "path": str(path)})
 
-    if workspace_dir.is_dir():
-        # One guide, AGENTS.md. Requiring a CLAUDE.md beside it would report a
-        # correctly-migrated workspace as broken — the whole point of the
-        # rename is that the second file is gone (ciao/workspace_guide.py).
-        guide = workspace_guide_path(workspace_dir)
-        if not guide.is_file():
-            issues.append(
-                _diagnostic(
-                    "missing_instruction_file",
-                    workspace_dir / GUIDE_NAME,
-                    f"{GUIDE_NAME} is missing",
-                )
-            )
-
     return {
         "workspace_root": str(workspace_dir),
         "vault_root": str(vault_root),
@@ -149,8 +125,7 @@ def _user_skill_roots() -> tuple[Path, ...]:
     """User-global skill folders OpenCode also loads, in full, into every chat.
 
     OpenCode's own global folder (``$XDG_CONFIG_HOME/opencode/skills``) plus the
-    Claude Code and ``.agents`` folders it reads the same way; the same set the
-    OpenCode sandbox exposes read-only (``_sandboxed_server_dirs``).
+    Claude Code and ``.agents`` folders it reads the same way.
     """
     home = Path.home()
     config_home = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
@@ -510,10 +485,16 @@ def audit_rules(
             getattr(config, "vault_root", workspace_dir / "memory-vault")
         )
         try:
+            # A scoped audit names one workspace; without passing the name the
+            # helper answers for every registered workspace and the audit opens
+            # vaults outside the one it was scoped to (#2501).
             memory_md_paths = [
                 path
                 for path, _title in _workspace_memory_paths(
-                    config, workspace_dir, vault_for_paths
+                    config,
+                    workspace_dir,
+                    vault_for_paths,
+                    workspace=workspace_name,
                 )
             ]
         except Exception as exc:  # noqa: BLE001 — advisory source discovery
@@ -593,9 +574,9 @@ def _proposal_paths(
 ) -> tuple[list[Path], list[dict[str, str]]]:
     return _per_workspace_vault_paths(
         vault_root,
-        "Workspace/Memory-Proposals.md",
-        error_type="unreadable_proposal_root",
-        what="workspace proposal queues",
+        "Workspace/Unsure.md",
+        error_type="unreadable_unsure_root",
+        what="workspace Unsure lists",
         workspace=workspace,
     )
 
@@ -603,8 +584,8 @@ def _proposal_paths(
 def _memory_guide_specs(config: Any, workspace_dir: Path | None) -> list[tuple[str, Path]]:
     """(workspace name, guide path) pairs the audit must cover.
 
-    One entry per registered workspace, resolved through ``agent_root`` so a
-    future re-rooting install reports each guide separately. Over-cap and rot
+    One entry per registered workspace, resolved through ``agent_root`` so each
+    guide is reported separately. Over-cap and rot
     findings are then attributable to the workspace that owns them. Without a
     registry (``config`` is None) the caller's own workspace root is the one
     guide; its name is empty, meaning "the operating workspace".
@@ -651,7 +632,7 @@ def audit_memory(
         region_limits=region_limits,
     )
 
-    proposals_count, proposal_files, proposal_errors = _scan_proposals(
+    proposals_count, unsure_files, unsure_errors = _scan_proposals(
         vault_root, proposal_paths, workspace_name
     )
 
@@ -667,10 +648,10 @@ def audit_memory(
         "duplicate_entries": scan["duplicate_entries"],
         "invisible_unicode": scan["invisible_unicode"],
         "marker_errors": scan["marker_errors"],
-        "pending_memory_proposals": proposals_count,
-        "proposal_files": proposal_files,
+        "pending_unsure_items": proposals_count,
+        "unsure_files": unsure_files,
         **scan["rot"],
-        "errors": proposal_errors,
+        "errors": unsure_errors,
     }
 
 
@@ -679,50 +660,50 @@ def _scan_proposals(
     proposal_paths: list[Path] | None,
     workspace_name: str,
 ) -> tuple[int, list[dict[str, Any]], list[dict[str, str]]]:
-    """Count pending proposal bullets and surface queue discovery errors.
+    """Count unticked Unsure-list items and surface discovery errors.
 
-    Proposal queues are workspace-scoped, not per guide, so the scan is shared
+    The Unsure list is workspace-scoped, not per guide, so the scan is shared
     by the single-guide ``audit_memory`` and the per-guide aggregate. Returns
-    ``(pending_count, proposal_files, errors)``.
+    ``(pending_count, unsure_files, errors)``.
     """
     proposals_count = 0
-    proposal_files: list[dict[str, Any]] = []
-    proposal_errors: list[dict[str, str]] = []
+    unsure_files: list[dict[str, Any]] = []
+    unsure_errors: list[dict[str, str]] = []
     if vault_root is not None:
         if proposal_paths is None:
             paths, discovery_errors = _proposal_paths(vault_root, workspace_name)
-            proposal_errors.extend(discovery_errors)
+            unsure_errors.extend(discovery_errors)
         else:
             paths = proposal_paths
         for path in dict.fromkeys(paths):
             if not path.exists():
                 continue
             if not path.is_file():
-                proposal_errors.append(
+                unsure_errors.append(
                     _diagnostic(
-                        "invalid_proposal_file",
+                        "invalid_unsure_file",
                         path,
-                        "memory proposal path is not a file",
+                        "Unsure list path is not a file",
                     )
                 )
                 continue
             try:
                 content = path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as exc:
-                proposal_errors.append(
+                unsure_errors.append(
                     _diagnostic(
-                        "unreadable_proposal_file",
+                        "unreadable_unsure_file",
                         path,
-                        f"failed to read memory proposals: {exc}",
+                        f"failed to read the Unsure list: {exc}",
                     )
                 )
                 continue
             pending = sum(
-                1 for line in content.splitlines() if BULLET_RE.match(line)
+                1 for line in content.splitlines() if _UNSURE_OPEN_RE.match(line)
             )
             proposals_count += pending
-            proposal_files.append({"path": str(path), "pending": pending})
-    return proposals_count, proposal_files, proposal_errors
+            unsure_files.append({"path": str(path), "pending": pending})
+    return proposals_count, unsure_files, unsure_errors
 
 
 def _scan_memory_guide(
@@ -887,8 +868,8 @@ def _scan_note_staleness(
 def _aggregate_memory_guides(
     guides: list[dict[str, Any]],
     *,
-    pending_memory_proposals: int,
-    proposal_files: list[dict[str, Any]],
+    pending_unsure_items: int,
+    unsure_files: list[dict[str, Any]],
     errors: list[dict[str, str]],
 ) -> dict[str, Any]:
     """Fold per-guide scans and the workspace proposal queue into one report.
@@ -943,8 +924,8 @@ def _aggregate_memory_guides(
         "aging_state_entries": aging_state,
         "paths_checked": sum(g["rot"]["paths_checked"] for g in guides),
         "paths_unverifiable": sum(g["rot"]["paths_unverifiable"] for g in guides),
-        "pending_memory_proposals": pending_memory_proposals,
-        "proposal_files": proposal_files,
+        "pending_unsure_items": pending_unsure_items,
+        "unsure_files": unsure_files,
         "errors": errors,
     }
 
@@ -1144,8 +1125,80 @@ def audit_job_runs(
     }
 
 
+def unindexed_transcript_archive(
+    install_root: Path, *, db_path: Path | None = None
+) -> int:
+    """Files in the transcript archives when the transcript index holds nothing.
+
+    `stale_search_rows` answers "do the indexed paths still resolve" — which a
+    table with no rows at all passes trivially. So a rebuild that dropped the
+    database and re-indexed only the vaults left transcript search empty and
+    every check downstream called it clean. The count of what should have been
+    indexed is the signal, summed over the shared `Logs/` and each workspace's
+    `Logs/`; zero archive files means there is nothing to report.
+    """
+    import sqlite3
+
+    from ciao.config import agent_roots_for
+    from ciao.fts_search import get_db_path
+
+    install_root = Path(install_root).resolve()
+    logs_dirs = [install_root / "Logs"] + [
+        root / "Logs"
+        for root, name in agent_roots_for(install_root, install_root / ".runtime")
+        if name
+    ]
+    logs_dirs = [logs for logs in logs_dirs if logs.is_dir()]
+    if not logs_dirs:
+        return 0
+    db = Path(db_path) if db_path is not None else get_db_path(install_root / ".runtime")
+    if not db.exists():
+        return 0
+    conn = sqlite3.connect(db)
+    try:
+        rows = conn.execute("SELECT count(*) FROM transcript_meta").fetchone()[0]
+    except sqlite3.Error:
+        return 0
+    finally:
+        conn.close()
+    if rows:
+        return 0
+    return sum(1 for logs in logs_dirs for _ in logs.rglob("*.md"))
+
+
+def stale_search_rows(
+    install_root: Path, *, db_path: Path | None = None, limit: int = 5
+) -> list[str]:
+    """Indexed paths that no longer resolve under the install root.
+
+    Read only, and bounded: it stops at ``limit`` because the audit only needs
+    to know whether a rebuild is due and one example to name, not the whole list.
+    """
+    import sqlite3
+
+    from ciao.fts_search import get_db_path
+
+    db = Path(db_path) if db_path is not None else get_db_path(install_root / ".runtime")
+    if not db.exists():
+        return []
+    install_root = Path(install_root).resolve()
+    conn = sqlite3.connect(db)
+    stale: list[str] = []
+    try:
+        for (path,) in conn.execute("SELECT path FROM vault_meta"):
+            if not (install_root / str(path)).exists():
+                stale.append(str(path))
+                if len(stale) >= limit:
+                    break
+    except sqlite3.DatabaseError:
+        return []
+    finally:
+        conn.close()
+    return stale
+
+
 def _search_index_audit(
-    install_root: Path, workspaces: Sequence[str], runtime_dir: Path
+    install_root: Path, workspaces: Sequence[str], runtime_dir: Path, vault_leaf: str = "memory-vault"
 ) -> dict[str, Any]:
     """Whether the full-text index still describes the vault on disk.
 
@@ -1156,8 +1209,7 @@ def _search_index_audit(
     nothing then reports that search is silently answering from the old paths.
 
     Two findings, both cheap and read-only: the index is absent when notes exist,
-    and rows pointing at paths that no longer resolve. `ciao workspace-reroot
-    --repair` rebuilds it.
+    and rows pointing at paths that no longer resolve. `--repair` rebuilds it.
     """
     out: dict[str, Any] = {
         "missing": False,
@@ -1167,10 +1219,6 @@ def _search_index_audit(
     }
     try:
         from ciao.fts_search import get_db_path
-        from ciao.workspace_reroot import (
-            stale_search_rows,
-            unindexed_transcript_archive,
-        )
     except ImportError as exc:  # noqa: BLE001 — advisory section
         out["errors"].append({"type": "search_index_unavailable", "detail": str(exc)})
         return out
@@ -1178,7 +1226,7 @@ def _search_index_audit(
     root = Path(install_root)
     try:
         has_notes = any(
-            (root / name).is_dir() and any((root / name).rglob("*.md"))
+            (root / name / vault_leaf).is_dir() and any((root / name / vault_leaf).rglob("*.md"))
             for name in workspaces
         ) if workspaces else False
         db = get_db_path(runtime_dir)
@@ -1234,122 +1282,12 @@ def _vault_audit(vault_root: Path, install_root: Path | None = None) -> dict[str
     return result
 
 
-def audit_upgrade_notices(
-    config: Any | None, runtime_dir: Path | None = None
-) -> dict[str, Any]:
-    """Actions an upgrade left for the operator, detected from the install.
-
-    A release note only works if someone reads it and then remembers to act.
-    These are the same conditions stated as facts about *this* machine, so the
-    PWA can show them and the operator can act without consulting a changelog.
-
-    Each notice carries an interactive Ciaobot-chat remedy. Detected, never
-    applied: moving an existing vault can involve conflicts or user-owned
-    layout decisions, so a normal chat inspects it and asks before acting.
-    """
-    notices: list[dict[str, str]] = []
-    errors: list[dict[str, str]] = []
-    if config is None:
-        return {"notices": notices, "notices_found": 0, "errors": errors}
-
-    # Advisory section: a config that does not expose a workspace registry has
-    # nothing to report, and must not turn the whole audit red.
-    vault_raw = getattr(config, "vault_root", None)
-    workspace_raw = getattr(config, "workspace_root", None)
-    lister = getattr(config, "workspace_names", None)
-    if vault_raw is None or workspace_raw is None or not callable(lister):
-        return {"notices": notices, "notices_found": 0, "errors": errors}
-    # The registry is read inside each probe rather than listed here: the re-home
-    # notice counts the workspaces to decide whether it applies (#833), and a
-    # count taken beside the caller is one that can drift from the rule using it.
-
-    resolver = getattr(config, "workspace_vault_root", None)
-    if not callable(resolver):
-        return {"notices": notices, "notices_found": 0, "errors": errors}
-    standardizer = getattr(config, "canonical_workspace_vault_root", None)
-    if not callable(standardizer):
-        return {"notices": notices, "notices_found": 0, "errors": errors}
-
-    # The registry-resolved path against the standard folder config supplies, from
-    # the same probe the Home tile reads. Setup-created whole-vault roots, adopted
-    # external folders and pre-nesting siblings all remain usable until the user
-    # approves the managed relocation, but all get one shared description of it
-    # and one shared remedy — the audit used to carry its own copy here, including
-    # a remedy that described moving the folder and hand-editing the registry,
-    # which is the path the engine refuses.
-    for finding in vault_location_findings(config):
-        notices.append({
-            "type": VAULT_LOCATION_NOTICE,
-            "workspace": finding.workspace,
-            "detail": finding.detail,
-            "remedy": finding.remedy,
-        })
-
-    # The vault still speaks the retired link dialect. Surfaced, never applied:
-    # rewriting a user's own notes is not a decision an upgrade makes on their
-    # behalf, and this is the notice that makes the choice visible instead of
-    # leaving it in a release note nobody re-reads. Notices are pending actions
-    # the weekly hygiene routine surfaces without turning the audit red.
-    #
-    # Resolved here, by walking, rather than read from the cache the Home strip
-    # uses: the audit is already a full-install pass over every note, and a
-    # report that reused a stored verdict could report a stale one. What it finds
-    # is published, so a run of the audit warms the strip for free. There is no
-    # vault-mode gate, deliberately — a scratch vault is created conformant and so
-    # is clean, but it is also the vault an operator can hand a wikilink, and
-    # reporting that is what this notice is for.
-    try:
-        links = resolve_links(config, runtime_dir)
-    except Exception:  # noqa: BLE001 — advisory section, never fail the audit
-        logger.exception("upgrade notices: link-dialect check failed")
-        links = None
-    if links is not None:
-        notices.append({
-            "type": UNMIGRATED_LINKS_NOTICE,
-            "workspace": "",
-            "detail": links.detail,
-            "remedy": links.remedy,
-        })
-
-    # Person notes filed into the wrong workspace by the per-workspace curation
-    # bug. Surfaced, never applied, and detected from the receipt's presence
-    # only: `plan_rehome` walks every person note, and this routine runs on every
-    # app open, so a vault walk here is exactly the cost the receipt check exists
-    # to avoid. It can never auto-apply either: the judgement bucket is non-empty
-    # by construction, and a note with no workspace-naming tag has no single
-    # correct destination. A pending action like the link notice, never a defect.
-    #
-    # The condition and the wording now live in `migration_notices`, shared with
-    # #833's `unrehomed-people` update task, so the report and the Home card
-    # cannot come to disagree about one install. What is *not* shared is the
-    # suppression: nothing in that module reads an update-task record, so
-    # dismissing the card silences the card and never this line. An exception
-    # there is still logged and dropped rather than failing the report — a
-    # diagnostic that cannot read one receipt is a report with one fewer notice,
-    # not an audit that stops.
-    try:
-        rehome = rehomed_people_finding(config, runtime_dir)
-    except Exception:  # noqa: BLE001 — advisory section, never fail the audit
-        logger.warning("upgrade notices: person re-home check failed")
-        rehome = None
-    if rehome is not None:
-        notices.append({
-            "type": UNREHOMED_PEOPLE_NOTICE,
-            "workspace": "",
-            "detail": rehome.detail,
-            "remedy": rehome.remedy,
-        })
-
-    return {"notices": notices, "notices_found": len(notices), "errors": errors}
-
-
 def memory_actionable_count(memory_result: dict[str, Any]) -> int:
     """Findings in a memory report that a user can actually act on.
 
     One definition, shared by `run_os_audit`'s exit status and the standalone
     `ciao memory-audit` command. They previously each summed their own subset,
-    and `memory-audit` omitted `oversize_entries`, `invisible_unicode` and
-    `pending_memory_proposals` — so it reported "clean" (exit 0) for a region
+    and `memory-audit` omitted `oversize_entries` and `invisible_unicode` — so it reported "clean" (exit 0) for a region
     that `ciao os-audit` failed on, and the daily curation routine that reads
     the weaker verdict saw nothing to fix.
 
@@ -1370,7 +1308,6 @@ def memory_actionable_count(memory_result: dict[str, Any]) -> int:
         + len(memory_result["duplicate_entries"])
         + len(memory_result["invisible_unicode"])
         + len(memory_result["marker_errors"])
-        + memory_result["pending_memory_proposals"]
         # Both concretely fixable: move the entry to Learnings.md, or correct
         # the path.
         + len(memory_result["event_shaped_entries"])
@@ -1380,17 +1317,14 @@ def memory_actionable_count(memory_result: dict[str, Any]) -> int:
 
 # D2/P10.8. Which sections describe ONE workspace and which describe the whole
 # install. Measured on the reference install rather than assumed: with two
-# workspaces registered, six of the seven sections come back byte-identical,
-# because today one vault, one skill catalog and one CLAUDE.md are shared. The
-# re-rooting makes the first four genuinely per-root; these two never become
-# per-root, because their subject is the global runtime directory.
-GLOBAL_SECTIONS: tuple[str, ...] = ("job_runs_audit", "upgrade_notices")
+# workspaces registered, the workspace sections are per-root; this one never becomes
+# per-root, because its subject is the global runtime directory.
+GLOBAL_SECTIONS: tuple[str, ...] = ("job_runs_audit",)
 WORKSPACE_SECTIONS: tuple[str, ...] = (
     "vault_hygiene",
     "skill_audit",
     "rule_audit",
     "memory_hygiene",
-    "vocabulary_proposals",
 )
 AUDIT_SCOPES: tuple[str, ...] = ("all", "workspace", "global")
 
@@ -1409,10 +1343,7 @@ def _audit_roots(
     run that names a workspace narrows.
 
     ``workspace_vault_root`` is deliberate over ``agent_vault_root``: this is the
-    workspace's NOTES, which are a subtree of the shared vault before the
-    re-rooting and a whole vault after it. Before this change a named run still
-    audited the entire shared vault, so a personal hygiene chat reported every
-    defect in the work notes as its own.
+    workspace's NOTES: a whole vault.
     """
     if config is None or not workspace_name:
         return workspace, vault
@@ -1488,6 +1419,7 @@ def run_os_audit(
             workspace,
             list(getattr(config, "workspace_names", lambda: [])()),
             runtime,
+            Path(config.vault_root).name if config is not None else "memory-vault",
         )
         if want_global
         else {
@@ -1506,7 +1438,7 @@ def run_os_audit(
         else {**empty_errors, "rule_clashes_found": 0}
     )
     if want_workspace:
-        pending_memory_proposals, proposal_files, proposal_errors = _scan_proposals(
+        pending_unsure_items, unsure_files, unsure_errors = _scan_proposals(
             notes, proposal_paths, workspace_name
         )
         current = today or datetime.date.today()
@@ -1534,9 +1466,9 @@ def run_os_audit(
         ]
         memory_result = _aggregate_memory_guides(
             guides,
-            pending_memory_proposals=pending_memory_proposals,
-            proposal_files=proposal_files,
-            errors=proposal_errors,
+            pending_unsure_items=pending_unsure_items,
+            unsure_files=unsure_files,
+            errors=unsure_errors,
         )
         # Vault-note aging joins the same section: it is memory rot, just on
         # the on-demand surface instead of the always-loaded one. Informational
@@ -1549,53 +1481,13 @@ def run_os_audit(
         memory_result["errors"].extend(stale["errors"])
     else:
         memory_result = _aggregate_memory_guides(
-            [], pending_memory_proposals=0, proposal_files=[], errors=[]
+            [], pending_unsure_items=0, unsure_files=[], errors=[]
         )
     job_result = (
         audit_job_runs(workspace, runtime_dir=runtime)
         if want_global
         else {**empty_errors, "failed_runs": 0}
     )
-    upgrade_result = (
-        audit_upgrade_notices(config, runtime_dir=runtime)
-        if want_global
-        else {**empty_errors, "notices_found": 0, "notices": []}
-    )
-    # Vocabulary proposals: informational pending actions, not defects. A
-    # non-canonical type or a singleton tag's near-duplicate needs a human
-    # decision (promote to canonical vs alias), so the hygiene routine
-    # surfaces it without rewriting frontmatter or raising the audit status —
-    # mirroring the Memory-Proposals.md promote/dismiss pattern.
-    if want_workspace:
-        try:
-            from ciao.vocabulary_proposals import audit_vocabulary_proposals
-
-            vocabulary_result = audit_vocabulary_proposals(
-                notes, workspace_name, config=config
-            )
-        except Exception as exc:  # noqa: BLE001 — advisory section
-            vocabulary_result = {
-                "threshold": 5,
-                "type_promotions": [],
-                "tag_promotions": [],
-                "tag_merges": [],
-                "errors": [
-                    _diagnostic(
-                        "vocabulary_proposal_scan_failed",
-                        notes,
-                        f"vocabulary proposal scan failed: {exc}",
-                    )
-                ],
-            }
-    else:
-        vocabulary_result = {
-            "threshold": 5,
-            "type_promotions": [],
-            "tag_promotions": [],
-            "tag_merges": [],
-            "errors": [],
-        }
-
     collected_errors = [
         *setup_result["errors"],
         *vault_result["errors"],
@@ -1603,8 +1495,6 @@ def run_os_audit(
         *rule_result["errors"],
         *memory_result["errors"],
         *job_result["errors"],
-        *upgrade_result["errors"],
-        *vocabulary_result["errors"],
     ]
     scan_errors: list[dict[str, str]] = []
     seen_errors: set[tuple[str, ...]] = set()
@@ -1650,8 +1540,6 @@ def run_os_audit(
         + (1 if search_result.get("stale_rows") else 0)
         + (1 if search_result.get("transcripts_unindexed") else 0)
     )
-    pending_action_count = upgrade_result["notices_found"]
-    has_pending_actions = pending_action_count > 0
     total_errors = len(scan_errors)
     total_issues = defect_count + total_errors
     if total_errors:
@@ -1666,8 +1554,6 @@ def run_os_audit(
         "scope": scope,
         "total_issues": total_issues,
         "defect_count": defect_count,
-        "pending_action_count": pending_action_count,
-        "has_pending_actions": has_pending_actions,
         "total_errors": total_errors,
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "setup_audit": setup_result,
@@ -1676,9 +1562,7 @@ def run_os_audit(
         "skill_audit": skill_result,
         "rule_audit": rule_result,
         "memory_hygiene": memory_result,
-        "vocabulary_proposals": vocabulary_result,
         "job_runs_audit": job_result,
-        "upgrade_notices": upgrade_result,
         "scan_errors": scan_errors,
     }
     # A section outside this scope is REMOVED, not zeroed. An empty section
@@ -1717,13 +1601,6 @@ def format_audit_markdown(report: dict[str, Any]) -> str:
             f"**Scope**: {report_scope} — only the sections describing "
             + ("this workspace" if report_scope == "workspace" else "the whole install")
             + " are included."
-        )
-    # A pending action is optional and does not raise the status, so it must be
-    # visible on its own rather than folded into "Total Issues".
-    if report.get("has_pending_actions"):
-        lines.append(
-            f"**Pending actions**: {report['pending_action_count']} upgrade "
-            "action(s) you may decline; see Upgrade Actions below."
         )
     lines.extend([
         "",
@@ -1802,7 +1679,7 @@ def format_audit_markdown(report: dict[str, Any]) -> str:
                 f"- Duplicate entries: {len(memory['duplicate_entries'])}",
                 f"- Invisible Unicode entries: {len(memory['invisible_unicode'])}",
                 f"- Region marker errors: {len(memory['marker_errors'])}",
-                f"- Pending memory proposals: {memory['pending_memory_proposals']}",
+                f"- Unsure items awaiting you: {memory['pending_unsure_items']}",
                 (
                     "- Event-shaped entries (belong in a log): "
                     f"{len(memory.get('event_shaped_entries', []))}"
@@ -1818,7 +1695,7 @@ def format_audit_markdown(report: dict[str, Any]) -> str:
                     f"{len(memory.get('superseded_state_candidates', []))}"
                 ),
                 (
-                    "- Notes not verified within their type's horizon "
+                    "- Notes not verified within the review horizon "
                     "(informational): "
                     f"{len(memory.get('stale_notes', []))} of "
                     f"{memory.get('notes_checked', 0)} dated notes"
@@ -1929,64 +1806,6 @@ def format_audit_markdown(report: dict[str, Any]) -> str:
                     lines.append(f"  - … {len(stale) - 10} more")
             if unindexed:
                 lines.append(f"- ⚠️ {unindexed} transcript archive(s) unindexed")
-
-    vocab = report.get("vocabulary_proposals") or {}
-    if vocab and (vocab.get("type_promotions") or vocab.get("tag_promotions") or vocab.get("tag_merges")):
-        # Informational pending actions: promotion/merge needs a human decision
-        # (add to CANONICAL_TYPES vs alias), so it never raises the status.
-        lines.extend(["", "## 8. Vocabulary Proposals (informational)"])
-        thr = vocab.get("threshold", 5)
-        for promo in vocab.get("type_promotions", [])[:10]:
-            ws = f" — {', '.join(promo['workspaces'])}" if promo.get("workspaces") else ""
-            lines.append(
-                f"- ℹ️ Promote type `{promo['type']}` ({promo['count']} uses{ws}) "
-                f"to CANONICAL_TYPES? No alias target — human decision. "
-                f"Threshold {thr}."
-            )
-            for p in promo.get("paths", [])[:3]:
-                lines.append(f"  - {p}")
-        for promo in vocab.get("tag_promotions", [])[:10]:
-            ws = f" — {', '.join(promo['workspaces'])}" if promo.get("workspaces") else ""
-            lines.append(
-                f"- ℹ️ Tag `{promo['tag']}` ({promo['count']} uses{ws}) "
-                f"crossed threshold {thr} — candidate for established use."
-            )
-        for merge in vocab.get("tag_merges", [])[:10]:
-            ws = f" — {', '.join(merge['workspaces'])}" if merge.get("workspaces") else ""
-            near = ", ".join(f"`{t}`" for t in merge.get("near_duplicates", []))
-            count = merge.get("count", 1)
-            kind = merge.get("kind", "singleton")
-            if kind == "case_variant":
-                # A repeated case-only variant (e.g. ai 3x + AI 2x) is not a
-                # singleton; say so with its actual count.
-                lines.append(
-                    f"- ℹ️ Tag `{merge['tag']}` ({count} uses{ws}) is a case "
-                    f"variant of {near} — candidate for merging into that "
-                    "spelling."
-                )
-            else:
-                lines.append(
-                    f"- ℹ️ Singleton tag `{merge['tag']}`{ws} near-duplicate of {near} "
-                    f"— candidate for aliasing."
-                )
-        if len(vocab.get("type_promotions", [])) > 10 or len(vocab.get("tag_promotions", [])) > 10 or len(vocab.get("tag_merges", [])) > 10:
-            lines.append("  - … more proposals omitted")
-
-    notices = report.get("upgrade_notices", {}).get("notices", [])
-    if notices:
-        # Not a finding: these are optional actions a user may decline, so they
-        # render as pending work with an information icon, not as a ⚠️ defect.
-        lines.extend(["", "## Upgrade Actions (optional)"])
-        for notice in notices:
-            # A vault-wide notice has no workspace, and rendering the label
-            # unconditionally printed a bare `****:` in front of it.
-            scope = str(notice.get("workspace") or "").strip()
-            prefix = f"**{scope}**: " if scope else ""
-            lines.append(f"- ℹ️ {prefix}{notice['detail']}")
-            # The remedy is prose containing its own backticked commands, so
-            # wrapping the whole sentence in backticks nested them and broke the
-            # code spans it already had.
-            lines.append(f"  - Suggested: {notice['remedy']}")
 
     if report["scan_errors"]:
         lines.extend(["", "## Scan Errors"])

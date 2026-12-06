@@ -2,9 +2,10 @@
 
 The kinds of notes the agent keeps were hardcoded in six places that had to be
 edited in step: ``vault_index``'s ``DIR_TYPE_MAP`` / ``CANONICAL_TYPES`` /
-``TYPE_ALIASES``, ``config``'s ``_WORKSPACE_EVIDENCE_DIRS``,
+``TYPE_ALIASES``,
 ``vault_lint``'s orphan-candidate
-folders and ``memory_audit``'s ``STALE_NOTE_THRESHOLDS_DAYS``. Nothing showed
+folders and ``memory_audit``'s per-type staleness table (since replaced by one
+``NOTE_REVIEW_DAYS`` for every note). Nothing showed
 the user that list, and adding a category was an edit in five modules with no
 schema to fill in.
 
@@ -15,9 +16,9 @@ file over ``GET``/``PATCH /api/memory/entity-types`` (:func:`effective_payload`
 and :func:`write_vault_file`), and the generated ``VOCABULARY.md`` names the
 categories it holds. The consumers read the registry: ``vault_index``'s
 ``canonical_type`` / ``scan_vault``, ``vault_lint``'s ``run_validation``,
-``memory_audit``'s staleness predicates, the entity-note writer
-(``ciao.memory_proposals.write_entity_note``, #637) and, for the bootstrap and
-re-home folds, ``config`` and ``vault_rehome``. Most take an optional
+``memory_audit``'s staleness predicates, the note writer
+(``ciao.note_create``, #637) and, for the bootstrap and
+re-home folds and ``config``. Most take an optional
 ``registry=`` keyword and load one from the vault root they already hold when
 the caller passes none; the two that cannot — ``config``, which asks for the
 **stock** list (below), and the writer, which resolves two roots — ask the
@@ -28,8 +29,8 @@ constant it replaced.
 
 **Which vault.** ``<vault>`` is the *agent* vault root
 (``CiaoConfig.agent_vault_root(name)``) — the root that owns the generated
-``INDEX.md`` and ``VOCABULARY.md``, not a workspace's notes root. The two differ
-on a pre-re-rooting install (one shared vault, several workspaces), so
+``INDEX.md`` and ``VOCABULARY.md``, not a workspace's notes root. The two can differ
+for an adopted vault, so
 ``load_entity_types`` takes the directory explicitly and leaves that choice to
 the caller. The entity-note writer is the one consumer that has to name two: the
 note lands in a workspace's **notes** root while the category it files that note
@@ -44,10 +45,9 @@ same ``id``: only the keys it states change, so hand-writing
     - id: person
       label: Human
 
-relabels a category without dropping its folder, its aliases or its staleness.
+relabels a category without dropping its folder or its aliases.
 Stating a key with its default value is a real instruction — ``kind: note`` on
-a stock entity, or ``stale_after_days: 0`` on a project that should not age out
-at all — so the merge tracks which keys the file named rather than inferring it
+a stock entity — so the merge tracks which keys the file named rather than inferring it
 from the values. A vault ``id`` with no stock entry is appended as a custom one.
 ``builtin`` is never read from the file: a stock entry is builtin and a
 vault-only entry is not, whatever the file claims.
@@ -70,23 +70,6 @@ automation, whose note describes the thing rather than being it.
 **Two views are not fully derivable**, because the wire format they feed
 predates this file and must not change. They are stock-only and documented at
 their definitions: :data:`_LEGACY_DIR_TYPE_MAP` and :data:`_ORPHAN_EXTRA_DIRS`.
-
-``config._WORKSPACE_EVIDENCE_DIRS`` is the one consumer that asks for the
-**stock** registry rather than a vault's, and that is structural rather than a
-preference. It is a *containment* test — a directory that holds one of these is a
-workspace, which is how ``memory-vault/personal/People/`` makes ``personal`` a
-workspace — and it is built inside ``CiaoConfig.__post_init__``, while the
-workspace registry is still being discovered. The
-``<vault>/entity-types.yaml`` that could answer a better question therefore lives
-inside one of the directories that scan has not found yet, and reading one there
-is the chicken-and-egg the bootstrap exists to avoid.
-
-What it does take from the registry is the entity categories' own folders
-(:func:`stock_entity_type_registry`). The three names an entry's single folder
-cannot express — the agent's own ``Workspace``, the ``journal`` folder and the
-lower-case ``projects`` — are spelled out in ``config``, because a containment
-test is not a type mapping: ``Documents/`` is a category folder too, and is
-deliberately not evidence of a workspace.
 
 Loads are cached per vault against the vault file's mtime, so a caller in a hot
 path can ask on every read; :func:`clear_entity_types_cache` is the test hook,
@@ -114,8 +97,8 @@ logger = logging.getLogger(__name__)
 #: for the same pattern).
 STOCK_FILENAME = "entity-types.yaml"
 
-#: Categories stock used to ship. Not part of the effective list; see
-#: :func:`retired_stock_entries`.
+#: Categories stock used to ship. Not part of the effective list; a vault row
+#: that edits one lands on its retired definition (see ``_merge``).
 RETIRED_FILENAME = "retired-entity-types.yaml"
 
 #: Ids stock used to ship as categories and now resolves as an alias of another
@@ -162,12 +145,7 @@ class EntityTypeFileError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class EntityType:
-    """One category: a frontmatter ``type:`` value and where its notes live.
-
-    ``stale_after_days`` is an override, not a rule: ``0`` means "whatever the
-    caller applies by default", which is how a category with no opinion about
-    ageing says so.
-    """
+    """One category: a frontmatter ``type:`` value and where its notes live."""
 
     id: str
     label: str
@@ -175,7 +153,6 @@ class EntityType:
     folder: str = ""
     description: str = ""
     aliases: tuple[str, ...] = ()
-    stale_after_days: int = 0
     enabled: bool = True
     builtin: bool = True
     core: bool = False
@@ -191,9 +168,9 @@ class EntityType:
 class _Stated:
     """A parsed entry beside the keys its file actually stated.
 
-    The merge needs the difference. ``kind: note`` on a stock entity, or
-    ``stale_after_days: 0`` on a project, asks for the default and is
-    indistinguishable from staying silent if the merge only compares values.
+    The merge needs the difference. ``kind: note`` on a stock entity asks for
+    the default and is indistinguishable from staying silent if the merge only
+    compares values.
     """
 
     entry: EntityType
@@ -218,7 +195,6 @@ class EntityTypeRegistry:
         "_entries",
         "_entity_folders",
         "_orphan_dirs",
-        "_stale_thresholds",
     )
 
     def __init__(self, entries: Sequence[EntityType]) -> None:
@@ -242,11 +218,6 @@ class EntityTypeRegistry:
         self._entity_folders: tuple[str, ...] = tuple(
             sorted(entry.folder for entry in enabled if entry.is_entity and entry.folder)
         )
-        self._stale_thresholds: dict[str, int] = {
-            entry.id: entry.stale_after_days
-            for entry in enabled
-            if entry.stale_after_days > 0
-        }
         self._orphan_dirs: frozenset[str] = frozenset(self._entity_folders) | _ORPHAN_EXTRA_DIRS
 
     def __len__(self) -> int:
@@ -288,15 +259,6 @@ class EntityTypeRegistry:
         """The folders of the enabled ``kind: entity`` categories, sorted."""
         return self._entity_folders
 
-    def stale_thresholds(self) -> dict[str, int]:
-        """Type -> days before its facts count as unverified, where stated.
-
-        Only the categories that carry an opinion (a positive
-        ``stale_after_days``) appear; a caller applies its own default to the
-        rest and its own exempt set to the event surfaces.
-        """
-        return self._stale_thresholds
-
     def orphan_dirs(self) -> frozenset[str]:
         """Folders whose notes are candidates for the orphan check.
 
@@ -331,19 +293,6 @@ def _retired_stock_entries() -> tuple[EntityType, ...]:
     return tuple(stated.entry for stated in _parse(yaml.safe_load(text), builtin=False, partial=False))
 
 
-def retired_stock_entries() -> list[EntityType]:
-    """The categories stock no longer ships, as custom entries.
-
-    For the upgrade step that copies one into a vault that still has notes of
-    that type (``vault_migration.retain_retired_stock_types``). They are not
-    builtin: once written into a vault file they are the user's own categories,
-    which is what they become. A file that does not parse is our bug, so it is
-    raised rather than swallowed, unlike the stock list that must not take the
-    process down on import.
-    """
-    return list(_retired_stock_entries())
-
-
 def _parse(payload: object, *, builtin: bool, partial: bool) -> list[_Stated]:
     """Turn a parsed YAML document into entries, keeping the keys each stated.
 
@@ -355,7 +304,7 @@ def _parse(payload: object, *, builtin: bool, partial: bool) -> list[_Stated]:
     Raises :class:`EntityTypeFileError` on anything a reader should not have to
     guess about: a document that is not a list, an entry that is not a mapping, a
     missing or non-string ``id``, an empty ``label``, an unknown ``kind``, an
-    alias list that is not a list of names, a negative ``stale_after_days``, an
+    alias list that is not a list of names, an
     ``enabled`` that is not a boolean. The caller decides whether that means
     "drop the file" (it always does) or "raise" (only a direct parse does).
     """
@@ -412,7 +361,6 @@ def _entry(raw: Mapping[str, object], *, builtin: bool, partial: bool) -> _State
         folder=_as_str(values["folder"], "folder"),
         description=_as_str(values["description"], "description"),
         aliases=_as_names(values["aliases"], "aliases"),
-        stale_after_days=_as_days(values["stale_after_days"]),
         enabled=_as_bool(values["enabled"], "enabled"),
         builtin=builtin,
         core=_as_bool(values["core"], "core"),
@@ -440,16 +388,6 @@ def _as_names(value: object, name: str) -> tuple[str, ...]:
     ):
         raise EntityTypeFileError(f"{name} must be a list of names, got {value!r}")
     return tuple(value)
-
-
-def _as_days(value: object) -> int:
-    # bool is an int subclass, and `enabled: true` in the wrong field is a typo
-    # worth reporting rather than reading as a one-day threshold.
-    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-        raise EntityTypeFileError(
-            f"stale_after_days must be a non-negative integer, got {value!r}"
-        )
-    return value
 
 
 def _as_bool(value: object, name: str) -> bool:
@@ -557,12 +495,8 @@ def load_entity_types(vault: Path) -> EntityTypeRegistry:
 def stock_entity_type_registry() -> EntityTypeRegistry:
     """The shipped categories as a registry, with no vault file involved.
 
-    For the consumer that cannot reach a vault: ``config._WORKSPACE_EVIDENCE_DIRS``
-    is a module constant built while ``CiaoConfig`` is still discovering which
-    directories are workspaces, and the per-vault ``entity-types.yaml`` lives
-    inside one of those directories. ``load_entity_types`` would have to be given
-    a path to be honest about which vault it read, and there is no such path yet,
-    so this is the whole of what that consumer can know.
+    For a consumer that cannot reach a vault: ``load_entity_types`` would have to
+    be given a path to be honest about which vault it read.
 
     Built from the same cached stock list :func:`load_entity_types` merges, and
     dropped by :func:`clear_entity_types_cache` along with it, so it cannot
@@ -777,11 +711,6 @@ def validate_entries(entries: Sequence[EntityType]) -> None:
             problems.append(f"{name}: label must not be empty")
         if entry.kind not in _KINDS:
             problems.append(f"{name}: kind must be one of {sorted(_KINDS)}, got {entry.kind!r}")
-        days = entry.stale_after_days
-        # bool is an int subclass, and `enabled: true` in the wrong field is a
-        # typo worth reporting rather than reading as a one-day threshold.
-        if not isinstance(days, int) or isinstance(days, bool) or days < 0:
-            problems.append(f"{name}: stale_after_days must be a non-negative integer, got {days!r}")
         if not isinstance(entry.enabled, bool):
             problems.append(f"{name}: enabled must be a boolean, got {entry.enabled!r}")
 

@@ -31,10 +31,10 @@ def _events_app() -> Starlette:
     app.state.project_chat_manager = SimpleNamespace(
         active_stream_chat_ids=lambda: [],
         get_chat=lambda _cid: None,
-        background_agent_counts={},
         chat_pin_states={},
-        chat_terminal_offer_states={},
         chat_action_states={},
+        running_shells_by_chat=lambda: {},
+        running_agents_by_chat=lambda: {},
         events=SimpleNamespace(attach=_IdleSubscription),
     )
     return app
@@ -139,10 +139,10 @@ def test_event_published_while_the_snapshot_is_built_reaches_the_client() -> Non
     app.state.project_chat_manager = SimpleNamespace(
         active_stream_chat_ids=_ids,
         get_chat=lambda _cid: None,
-        background_agent_counts={},
         chat_pin_states={},
-        chat_terminal_offer_states={},
         chat_action_states={},
+        running_shells_by_chat=lambda: {},
+        running_agents_by_chat=lambda: {},
         events=hub,
     )
     with _signed_client(app).websocket_connect(
@@ -164,10 +164,10 @@ def test_snapshot_failure_detaches_the_events_subscription() -> None:
     app.state.project_chat_manager = SimpleNamespace(
         active_stream_chat_ids=_boom,
         get_chat=lambda _cid: None,
-        background_agent_counts={},
         chat_pin_states={},
-        chat_terminal_offer_states={},
         chat_action_states={},
+        running_shells_by_chat=lambda: {},
+        running_agents_by_chat=lambda: {},
         events=hub,
     )
     with pytest.raises(KeyError):
@@ -278,20 +278,12 @@ def test_pin_event_is_delivered_to_two_subscribers(tmp_path: Path) -> None:
             assert second.receive_json() == expected
 
 
-def test_events_snapshot_carries_the_active_terminal_offers(tmp_path: Path) -> None:
-    """The snapshot lists the chats that have an offer, and only those.
-
-    The map is sparse and complete: it replaces the client's cache, so a
-    chat that is missing from it has no offer. A chat with no offer must
-    not appear with an empty value, or "cleared" and "never offered" would
-    look like two different states.
-    """
+def test_events_snapshot_carries_no_terminal_offers(tmp_path: Path) -> None:
+    """The snapshot has no offer map: the retired offer never reaches the wire."""
     app = _real_events_app(tmp_path)
     manager = app.state.project_chat_manager
     project = manager.create_project("Offers", workspace="work")
-    offered = manager.create_chat(project.project_id, title="Offered")
-    quiet = manager.create_chat(project.project_id, title="Quiet")
-    payload = manager.set_terminal_offer(offered.chat_id, "npm install -g ciao")
+    manager.create_chat(project.project_id, title="Plain")
 
     with _signed_client(app).websocket_connect(
         "/ws/events", headers={"Origin": "http://testserver"}
@@ -299,39 +291,111 @@ def test_events_snapshot_carries_the_active_terminal_offers(tmp_path: Path) -> N
         snapshot = ws.receive_json()
 
     assert snapshot["type"] == "snapshot"
-    assert snapshot["chat_terminal_offers"] == {offered.chat_id: payload}
-    assert quiet.chat_id not in snapshot["chat_terminal_offers"]
+    assert "chat_terminal_offers" not in snapshot
+    assert snapshot["chat_actions"] == {}
 
 
-def test_a_cleared_terminal_offer_announces_null_and_leaves_the_snapshot(
-    tmp_path: Path,
-) -> None:
-    """The clear is an event with a null payload, and the map empties.
+class _ShellsService:
+    """A chat's provider service reduced to the one figure the rows read: shells running now."""
 
-    The event carries the complete state rather than a delta, so a client
-    that missed the offer still converges; and the next snapshot has no
-    entry, because the map replaces the cache.
+    def __init__(self, count: int) -> None:
+        self.running_shells = count
+        self.running_agents = 0
+
+
+def test_live_subagents_snapshot_and_events_follow_owner_and_completion(tmp_path: Path) -> None:
+    app = _real_events_app(tmp_path)
+    manager = app.state.project_chat_manager
+    project = manager.create_project("Work", workspace="work")
+    other_project = manager.create_project("Personal", workspace="personal")
+    chat = manager.create_chat(project.project_id, title="Owner")
+    other = manager.create_chat(other_project.project_id, title="Other")
+    service = _ShellsService(0)
+    service.running_agents = 2
+    manager._providers[chat.chat_id] = service
+    manager._providers[other.chat_id] = _ShellsService(0)
+    published: list[dict] = []
+    manager._events.publish = lambda payload: published.append(payload)  # type: ignore[method-assign]
+    manager._publish_running_shells(chat.chat_id)
+    with _signed_client(app).websocket_connect("/ws/events", headers={"Origin": "http://testserver"}) as ws:
+        assert ws.receive_json()["running_agents"] == {chat.chat_id: 2}
+    service.running_agents = 1
+    manager._publish_running_shells(chat.chat_id)
+    manager._pop_provider(chat.chat_id)
+    assert [event["running_agents"] for event in published if event["type"] == "chat_agents"] == [2, 1, 0]
+    assert all(event["project_id"] == project.project_id for event in published if event["type"] == "chat_agents")
+    assert manager.running_agents_by_chat() == {}
+
+
+def test_events_snapshot_carries_running_shells_read_from_live_providers(tmp_path: Path) -> None:
+    """The snapshot's map is sparse and complete, and read from the providers held right now.
+
+    A chat with no provider (the state after an engine restart) or one whose provider runs no
+    shell is absent, so a reconnecting client drops a mark it still showed.
     """
     app = _real_events_app(tmp_path)
     manager = app.state.project_chat_manager
-    project = manager.create_project("Offers", workspace="work")
-    chat = manager.create_chat(project.project_id, title="Offered")
-    payload = manager.set_terminal_offer(chat.chat_id, "npm install -g ciao")
+    project = manager.create_project("Shells", workspace="work")
+    running = manager.create_chat(project.project_id, title="Running")
+    idle = manager.create_chat(project.project_id, title="Idle")
+    manager.create_chat(project.project_id, title="No provider")
+    manager._providers[running.chat_id] = _ShellsService(3)
+    manager._providers[idle.chat_id] = _ShellsService(0)
 
-    client = _signed_client(app)
-    with client.websocket_connect(
-        "/ws/events", headers={"Origin": "http://testserver"}
-    ) as ws:
-        assert ws.receive_json()["type"] == "snapshot"
-        manager.dismiss_terminal_offer(chat.chat_id, payload["id"])
-        assert ws.receive_json() == {
-            "type": "chat_terminal_offer_changed",
-            "chat_id": chat.chat_id,
-            "terminal_offer": None,
-        }
-
-    with client.websocket_connect(
+    with _signed_client(app).websocket_connect(
         "/ws/events", headers={"Origin": "http://testserver"}
     ) as ws:
         snapshot = ws.receive_json()
-    assert snapshot["chat_terminal_offers"] == {}
+
+    assert snapshot["running_shells"] == {running.chat_id: 3}
+
+
+def test_running_shells_publish_on_change_only_and_drop_to_zero_with_the_provider(tmp_path: Path) -> None:
+    app = _real_events_app(tmp_path)
+    manager = app.state.project_chat_manager
+    project = manager.create_project("Shells", workspace="work")
+    chat = manager.create_chat(project.project_id, title="Running")
+    service = _ShellsService(2)
+    manager._providers[chat.chat_id] = service
+
+    published: list[dict] = []
+    original = manager._events.publish
+    manager._events.publish = lambda payload: (published.append(payload), original(payload))  # type: ignore[method-assign]
+
+    manager._publish_running_shells(chat.chat_id)
+    manager._publish_running_shells(chat.chat_id)  # unchanged: no second event
+    service.running_shells = 1
+    manager._publish_running_shells(chat.chat_id)
+    manager._pop_provider(chat.chat_id)  # the provider goes: the row loses the mark now
+
+    shells = [p for p in published if p["type"] == "chat_shells"]
+    assert shells == [
+        {"type": "chat_shells", "chat_id": chat.chat_id, "project_id": project.project_id, "running_shells": 2},
+        {"type": "chat_shells", "chat_id": chat.chat_id, "project_id": project.project_id, "running_shells": 1},
+        {"type": "chat_shells", "chat_id": chat.chat_id, "project_id": project.project_id, "running_shells": 0},
+    ]
+    assert manager.running_shells_by_chat() == {}
+
+
+def test_a_provider_shell_count_change_publishes_through_the_chat_provider(tmp_path: Path) -> None:
+    """The host wiring: the provider a chat gets from ``_get_provider`` reports to ``chat_shells``."""
+    app = _real_events_app(tmp_path)
+    manager = app.state.project_chat_manager
+    project = manager.create_project("Shells", workspace="work")
+    chat = manager.create_chat(project.project_id, title="Running")
+    service = manager._get_provider(chat.chat_id)
+    provider = service.ensure_provider(chat.provider or "claude")
+
+    published: list[dict] = []
+    original = manager._events.publish
+    manager._events.publish = lambda payload: (published.append(payload), original(payload))  # type: ignore[method-assign]
+
+    provider._session = SimpleNamespace(running_shells=2, running_agents=0)
+    provider._connection = SimpleNamespace(alive=True)
+    provider._shells_changed()  # what the session's hook calls
+
+    assert [p for p in published if p["type"] == "chat_shells"] == [
+        {"type": "chat_shells", "chat_id": chat.chat_id, "project_id": project.project_id, "running_shells": 2},
+    ]
+    provider._session = None
+    provider._connection = None

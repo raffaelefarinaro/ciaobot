@@ -89,12 +89,13 @@ def test_notify_permission_invokes_callback(tmp_path: Path) -> None:
         type="permission_request",
         tool_name="Bash",
         tool_input='{"command": "rm -rf /"}',
+        shell_command=True,
         message="Run risky shell?",
         request_id="req-42",
     )
     pcm._notify_permission(chat.chat_id, event)
 
-    assert calls == [(chat.chat_id, "Bash", "Run risky shell?", "req-42")]
+    assert calls == [(chat.chat_id, "Shell", "Shell command needs approval", "req-42")]
 
 
 def test_notify_permission_persists_pending_permission_on_chat(tmp_path: Path) -> None:
@@ -110,20 +111,43 @@ def test_notify_permission_persists_pending_permission_on_chat(tmp_path: Path) -
 
     event = PermissionRequestEvent(
         type="permission_request",
-        tool_name="Bash",
-        tool_input='{"command": "rm -rf /"}',
-        message="Approve use of Bash?",
+        tool_name="Bash: echo REGISTRY_SECRET",
+        tool_input='{"command": "echo REGISTRY_SECRET"}',
+        shell_command=True,
+        message="REGISTRY_SECRET in title too",
         request_id="req-42",
     )
     pcm._notify_permission(chat.chat_id, event)
 
     stored = pcm._chats[chat.chat_id].pending_permission
-    assert json.loads(stored) == {
+    marker = json.loads(stored)
+    assert marker == {
         "request_id": "req-42",
-        "tool_name": "Bash",
-        "message": "Approve use of Bash?",
-        "tool_input": '{"command": "rm -rf /"}',
+        "tool_name": "Shell",
+        "message": "Shell command needs approval",
+        "shell_command": True,
     }
+    assert "REGISTRY_SECRET" not in stored
+
+
+def test_shell_marker_is_cleared_after_engine_restart(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("General", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="t")
+    pcm._notify_permission(chat.chat_id, PermissionRequestEvent(
+        type="permission_request",
+        tool_name="Shell",
+        tool_input="echo PRIVATE_COMMAND",
+        message="PRIVATE_COMMAND",
+        request_id="restart-request",
+        session_id="restart-session",
+        shell_command=True,
+    ))
+
+    restarted = _make_manager(tmp_path)
+    assert restarted._chats[chat.chat_id].pending_permission == ""
+    saved = json.loads((tmp_path / ".runtime" / "web_projects.json").read_text())
+    assert saved["chats"][chat.chat_id]["pending_permission"] == ""
 
 
 def test_notify_permission_is_no_op_without_callback(tmp_path: Path) -> None:
@@ -275,3 +299,36 @@ def test_notify_question_silent_for_memory_pass(tmp_path: Path) -> None:
 
     pcm._notify_question(ordinary.chat_id, payload)
     assert calls == [(ordinary.chat_id, "Which project?")]
+
+
+async def test_permission_push_is_resent_only_while_the_request_is_pending() -> None:
+    """One re-send during the first wait, while the request is still open; the user answers
+    during the second wait, so no further re-send goes out."""
+    from types import SimpleNamespace
+
+    from ciao.main import PERMISSION_REFIRE_DELAY_S, _refire_permission_push
+
+    pending = {"req-1"}
+    provider = SimpleNamespace(has_permission_request=lambda rid, session_id="": rid in pending)
+    providers = {"chat-1": SimpleNamespace(provider=provider)}
+    sent: list[dict] = []
+    waits: list[float] = []
+
+    async def answer_on_second_wait(delay: float) -> None:
+        waits.append(delay)
+        if len(waits) == 2:
+            pending.discard("req-1")
+
+    payload = {"title": "Ciaobot needs approval", "chat_id": "chat-1"}
+    await _refire_permission_push(
+        payload,
+        chat_id="chat-1",
+        request_id="req-1",
+        providers=providers,
+        focused_chats={},
+        dispatch=sent.append,
+        sleep=answer_on_second_wait,
+    )
+
+    assert sent == [payload]
+    assert waits == [PERMISSION_REFIRE_DELAY_S, PERMISSION_REFIRE_DELAY_S]

@@ -1,84 +1,55 @@
 <template>
-  <div ref="panelEl" class="chat-panel" :class="{ 'chat-panel--rail': railShown }" @dragover.prevent="dragOver = true" @dragleave="dragOver = false" @drop.prevent="handleDrop" @click="handlePanelClick">
-    <div v-if="dragOver" class="drop-overlay">Drop images to attach, or files to add their accessible path</div>
+  <div ref="panelEl" class="chat-panel" data-rail-host :class="{ 'chat-panel--rail': railShown, 'chat-rise': riseOwned }" @dragover.prevent="onPanelDragOver" @dragleave="onPanelDragLeave" @drop.prevent="onPanelDrop" @click="handlePanelClick">
+    <ComposerDropOverlay v-if="dragOver" ref="dropOverlay" :host="dropHostKind" :hover="hoverZone" />
 
     <!-- Header. No page tag: the project context control below and the chat
          title already name this surface, so a "chat" marker beside them would
          repeat what the transcript underneath already says. This is also the
          most crowded header in the app, so the room goes to those two pieces
          and the action icons. -->
-    <!-- No brand mark here. This is the densest header in the app - breadcrumb,
-         model picker, agent pill, archive - and the centred wordmark was
-         squeezing the chat title down to a few characters. The breadcrumb
-         already says where you are, and the mark is a click-to-reload
-         shortcut available on every other view. -->
     <PaneHeader
-      :brand="false"
-      :active-bg-agents="view.activeBackgroundAgents"
+      phone-overflow
       @open-sidebar="$emit('open-sidebar')"
     >
       <template #title>
         <div class="header-left">
           <div class="header-breadcrumb">
-            <div class="chat-title-row" :class="{ 'chat-title-row--rail': titleRailOn && !editingTitle }">
-              <!-- Same 18px stroke icon in the same 30px box as the trailing header
-                   actions, so the close control reads as one of them. It used to be
-                   a `&times;` character at 20px, which is a different size from
-                   every icon around it and sits on the text baseline rather than in
-                   a box - visibly out of line beside the breadcrumb. It sits in the
-                   title row so it shares the title's vertical centre: with the
-                   project on a second line under the title, a close button outside
-                   the row centred itself against both lines and drifted below the
-                   title it belongs to. -->
-              <button class="btn-icon close-btn" @click="$emit('close')" :title="beside ? 'Close side chat' : 'Close chat'" :aria-label="beside ? 'Close side chat' : 'Close chat'">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <line x1="18" y1="6" x2="6" y2="18"/>
-                  <line x1="6" y1="6" x2="18" y2="18"/>
-                </svg>
-              </button>
+            <!-- The shared title row of an open item: close, then the rail or
+                 the title. The close sits in the row so it shares the title's
+                 vertical centre. -->
+            <ItemTitleRow
+              class="chat-title-row"
+              :class="{ 'chat-title-row--rail': !editingTitle, 'chat-title-row--editing': editingTitle }"
+              :rail="!editingTitle"
+              :close-label="beside ? 'Close side chat' : 'Close chat'"
+              @close="$emit('close')"
+            >
               <input
                 v-if="editingTitle"
+                ref="titleInputEl"
                 class="title-input"
                 v-model="titleValue"
                 @keyup.enter="saveTitle"
-                @keyup.escape="editingTitle = false"
+                @keydown.escape.stop.prevent="cancelEditTitle"
                 @blur="saveTitle"
                 @click.stop
                 autofocus
               />
-              <ChatTitleRail
-                v-else-if="titleRailOn"
+              <TitleRail
+                v-else
                 ref="titleRailRef"
                 class="title-rail"
-                :items="titleRail.items.value"
+                :items="headerItems"
+                group-label="Chats in this workspace"
                 :current-id="chat.chat_id"
-                @select="titleRail.select"
+                :busy="titleRail.switching.value"
+                @select="onTitleRailSelect"
                 @rename="startEditTitle"
                 @lean="railLean = $event"
                 @pull="emit('pull', $event)"
                 @pull-end="(dy: number, v: number) => emit('pull-end', dy, v)"
               />
-              <!-- While the engine names a brand new chat there is no title to
-                   show yet, and the placeholder the engine hands over ("New
-                   Chat") is not one either. The shared shimmer stands in for it
-                   until the real name arrives, and the close control and the
-                   code badge stay put meanwhile. -->
-              <span
-                v-else-if="chat.title_status === 'pending'"
-                class="chat-title-shimmer"
-                role="status"
-                aria-label="Naming conversation"
-                title="Naming conversation"
-              />
-              <span
-                v-else
-                class="pane-title chat-title"
-                :title="chat.title"
-                @dblclick.stop="startEditTitle"
-                @click.stop
-              >{{ chat.title }}</span>
-              <ChatSignals v-if="split" class="chat-title-signals" :chat-id="chat.chat_id" density="row" />
-            </div>
+            </ItemTitleRow>
           </div>
         </div>
       </template>
@@ -113,6 +84,15 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
           <span class="chat-archive-label">Archive</span>
         </button>
+        <!-- Phones only (CSS): one ⋯ control holds Chat details, Notifications,
+             Archive and Back, so the header keeps the title its width. -->
+        <ChatHeaderMoreMenu
+          ref="moreMenu"
+          class="chat-more"
+          :can-archive="!chat.archived"
+          @details="showDetailsFromMenu"
+          @archive="doArchive"
+        />
       </template>
     </PaneHeader>
     <!-- Narrow panes put the shared-pin opener here, under the header, so a pinned
@@ -140,10 +120,12 @@
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><line x1="12" y1="11" x2="12" y2="16" /><line x1="12" y1="8" x2="12.01" y2="8" /></svg>
     </button>
     <div
+      ref="chatColumnEl"
       class="chat-column"
-      :class="{ 'chat-column--leaning': railLean !== 0, [`chat-column--arrive-${railArrival > 0 ? 'next' : 'prev'}`]: railArrival !== 0 }"
-      :style="railLean !== 0 ? { transform: `translateX(${-railLean * 25}%)`, opacity: String(1 - Math.min(1, Math.abs(railLean)) * 0.5) } : undefined"
-      @animationend="railArrival = 0"
+      data-rail-lean
+      :class="railMotionClass(railLean, railArrival)"
+      :style="railLeanStyle(railLean)"
+      @animationend="e => { if (e.target === e.currentTarget) railArrival = 0 }"
     >
     <!-- What this chat is, when nothing else on the surface says it. A memory
          pass is an ordinary chat in a hidden project, so the transcript reads
@@ -161,7 +143,7 @@
       <!-- Selecting a message (click or Enter) outlines it and shows its
          actions, leaving the rest of the transcript readable; clicking the
          message again or pressing Esc puts it back. -->
-      <div class="messages-content">
+      <div class="messages-content" data-rail-column>
       <Transition name="history-loading">
         <!-- Placeholder for the transcript, in the transcript's own shape: a
              right-aligned user bubble, the left-aligned assistant bubbles with
@@ -199,7 +181,18 @@
         </div>
       </Transition>
       <section
-        v-if="!blockingHistoryLoad && transcriptEmpty && !inputText.trim()"
+        v-if="!blockingHistoryLoad && transcriptEmpty && !view.isStreaming && chat.schedule_id && chat.last_error"
+        class="chat-empty-state"
+        :aria-labelledby="domId('chat-empty-title')"
+      >
+        <h2 :id="domId('chat-empty-title')">Automation run failed</h2>
+        <p class="chat-empty-context">{{ chat.last_error }}</p>
+        <router-link :to="`/schedules/${chat.schedule_id}`" class="chat-empty-knowledge">
+          Open automation
+        </router-link>
+      </section>
+      <section
+        v-else-if="!blockingHistoryLoad && transcriptEmpty && !inputText.trim()"
         class="chat-empty-state"
         :aria-labelledby="domId('chat-empty-title')"
       >
@@ -230,12 +223,10 @@
         <ChatTurnActivity
           v-if="item.kind === 'trace'"
           :steps="item.steps"
-          :subs="item.subs"
           :outputs="item.outputs"
           :outputs-open="Boolean(openOutputs[i])"
           :outputs-id="domId(`outputs-${i}`)"
           :open="Boolean(openTraces[i])"
-          :chat-id="chat.chat_id"
           :thinking-expanded="thinkingExpanded"
           :render-markdown="renderMarkdown"
           :render-activity-line="renderActivityLine"
@@ -253,8 +244,10 @@
         <div v-else-if="item.kind === 'user' && taskHandover && item.msg === taskHandover.msg" class="message-wrap task-handover-wrap">
           <TaskHandoverCard :handover="taskHandover.handover" :prompt="item.msg.content" :known-paths="knownFilePaths" />
         </div>
-        <!-- A turn the engine wrote (a wake, an automation run, a resume, a webhook,
-             an update task) or a request the user retried reads as a notice, not
+        <!-- A retry that failed again is said once, on the failure's own card. -->
+        <template v-else-if="item.kind === 'user' && retryFailedAgain(i)"></template>
+        <!-- A turn the engine wrote (a wake, an automation run, a resume, a webhook)
+             or a request the user retried reads as a notice, not
              as something the reader typed. -->
         <div
           v-else-if="item.kind === 'user' && injectedPrompts.get(item.msg)"
@@ -277,17 +270,22 @@
           <div class="message-row">
             <div class="message user" :data-msg-id="item.msg.timestamp ? `msg-${item.msg.timestamp}` : `msg-user-${i}`" :data-msg-index="i" data-msg-role="user">
               <div class="message-content">
+                <!-- Sent images stay chips, as they were in the composer: a
+                     thumbnail plus the "Image N" the prompt refers to. Click
+                     opens the full image in the viewer. -->
                 <div v-if="item.msg.images?.length" class="message-images">
-                  <a
-                    v-for="img in item.msg.images"
+                  <button
+                    v-for="(img, ii) in item.msg.images"
                     :key="img"
-                    :href="img.startsWith('data:') ? img : `/api/images/${img}`"
-                    target="_blank"
-                    rel="noopener"
+                    type="button"
                     class="message-image-link"
+                    :aria-label="`Open image ${ii + 1}`"
+                    title="Open image"
+                    @click="openMessageImage(img)"
                   >
-                    <img :src="img.startsWith('data:') ? img : `/api/images/${img}`" :alt="img.startsWith('data:') ? 'image' : img" class="message-image" />
-                  </a>
+                    <img :src="img.startsWith('data:') ? img : `/api/images/${img}`" alt="" aria-hidden="true" class="message-image" />
+                    <span class="message-image-label">Image {{ ii + 1 }}</span>
+                  </button>
                 </div>
                 <ul v-if="userAttachments(item.msg.content).length" class="message-files" aria-label="Attached files">
                   <li v-for="(f, fi) in userAttachments(item.msg.content)" :key="fi" class="message-file" :title="f.path || f.name">
@@ -300,12 +298,6 @@
               <!-- An automation's tick, not something the reader typed.
                    Without this the two are indistinguishable in the
                    transcript. -->
-              <div v-if="item.msg.steered" class="message-meta">
-                <span
-                  class="steered-mark"
-                  title="Sent into the running reply"
-                >steered</span>
-              </div>
               <div v-if="item.msg.unattended && !item.msg.origin" class="message-meta">
                 <span
                   class="unattended-mark"
@@ -335,6 +327,9 @@
             </div>
           </div>
         </div>
+        <!-- The failure a pending retry already carries: the retry card below
+             draws it once, with the next try and the actions. -->
+        <template v-else-if="i === retryCoveredIdx" />
         <!-- A failed turn: the compact notice card, never a bubble. Both an
              assistant error and an `Error:` system row land here. The resend
              actions give way once any later item exists; see errorBubbleAction. -->
@@ -346,7 +341,7 @@
           :data-msg-role="item.kind"
         >
           <InjectedPromptCard
-            :prompt="errorNoticePrompt(item.msg.content)"
+            :prompt="errorNoticePrompt(item.msg.content, retryFailedFrom(i))"
             :raw="item.msg.content"
             :timestamp="item.msg.timestamp"
             :chat-title="chat.title"
@@ -355,20 +350,22 @@
             <template v-if="errorHasActions(i, item.msg.content)" #actions>
               <div class="error-actions">
                 <button
-                  v-if="lastUserBefore(i) && !hasLaterItem(i)"
+                  v-if="!hasPendingRetry && lastUserBefore(i) && !hasLaterItem(i)"
                   class="retry-btn"
+                  :disabled="!recoveryForError(i) || view.isStreaming"
                   @click="retryFromError(i)"
                 >Retry</button>
                 <!-- See errorBubbleAction for which fix a known error gets. -->
                 <button
                   v-if="errorBubbleAction(i, item.msg.content) === 'retry-hourly'"
                   class="retry-btn fix-btn"
+                  :disabled="!recoveryForError(i) || view.isStreaming"
                   @click="retryHourlyFromError(i)"
                 >Retry every hour</button>
                 <button
                   v-else-if="errorBubbleAction(i, item.msg.content) === 'switch-model'"
                   class="retry-btn fix-btn"
-                  :disabled="view.isStreaming"
+                  :disabled="view.isStreaming || !recoveryForError(i)"
                   @click="openRecoveryPicker(i)"
                 >Switch model</button>
                 <button
@@ -377,11 +374,14 @@
                   @click="openFixChat(i)"
                 >Fix this error</button>
               </div>
+              <p v-if="!recoveryForError(i) && !hasPendingRetry">Recovery is unavailable until this failure and its history are verified. Recovery sends “continue”, not the original request.</p>
+              <p v-else-if="recoveryForError(i) && !hasPendingRetry">Recovery sends “continue”, not the original request. The provider may no longer have the session.</p>
               <ProviderSignInHint
-                v-if="isProviderAuthError(item.msg.content) && lastUserBefore(i) && !hasLaterItem(i) && !chat.archived"
+                v-if="!hasPendingRetry && isProviderAuthError(item.msg.content) && lastUserBefore(i) && !hasLaterItem(i) && !chat.archived"
                 :provider="chat.provider"
                 action-label="Retry"
-                :action-disabled="view.isStreaming"
+                :action-disabled="view.isStreaming || !recoveryForError(i)"
+                :chat-id="chat.chat_id"
                 @action="retryFromError(i)"
               />
             </template>
@@ -391,7 +391,7 @@
         <div v-else-if="item.kind === 'assistant'" class="message-wrap assistant">
           <div class="message-row">
             <div class="message assistant" :data-msg-id="item.msg.timestamp ? `msg-${item.msg.timestamp}` : `msg-asst-${i}`" :data-msg-index="i" data-msg-role="assistant">
-              <div class="message-content" v-html="renderMarkdown(item.msg.content)"></div>
+              <div class="message-content" v-html="renderAssistantMarkdown(item.msg.content)"></div>
             </div>
             <!-- The reply's own footer: Outputs, Copy, Fork, and the turn's
                  facts. The row always takes its height; Copy, Fork and the
@@ -494,30 +494,36 @@
       </template>
       </template>
 
-      <div v-if="chat.retry?.status === 'pending' && !view.isStreaming" class="retry-card">
-        <div class="retry-card-main">
-          <AppIcon class="retry-card-icon" name="clock" :size="18" />
-          <div>
-            <div class="retry-card-title">{{ retryCardTitle }}</div>
-            <div class="retry-card-meta">
-              <span v-if="chat.retry.next_at">Next try {{ formatRetryTime(chat.retry.next_at) }}</span>
-              <span v-if="chat.retry.attempts"> · {{ chat.retry.attempts }} attempt{{ chat.retry.attempts === 1 ? '' : 's' }}</span>
-            </div>
-          </div>
-        </div>
-        <div class="retry-card-actions">
-          <button class="btn-small" :disabled="view.isStreaming" @click="openRecoveryPicker(null)">Continue with...</button>
-          <button class="btn-small" :disabled="view.isStreaming" @click="tryRetryNow">Try now</button>
-          <button class="btn-small" @click="stopRetry">Stop trying</button>
-        </div>
-        <ProviderSignInHint
-          v-if="isProviderAuthError(chat.retry.last_error)"
-          class="retry-card-hint"
-          :provider="chat.provider"
-          action-label="Try now"
-          :action-disabled="view.isStreaming"
-          @action="tryRetryNow"
-        />
+      <div v-if="store.unknownRecoveryOutcomes[chat.chat_id] || store.recoveryOutcomeStorageUnavailable" class="message-wrap" role="alert">
+        The recovery outcome is unknown. It may already be scheduled or have run. Check its status and reconcile the chat before trying again.
+        <button type="button" class="retry-btn" @click="checkUnknownRecovery">Check recovery status</button>
+        <button type="button" class="retry-btn" @click="stopObservedRecovery">Stop observed recovery</button>
+        <button v-if="!store.recoveryOutcomeStorageUnavailable" type="button" class="retry-btn" @click="acknowledgeUnknownRecovery">I checked the chat</button>
+      </div>
+      <!-- The stored reason does not prove that a transcript error owns this schedule. -->
+      <div v-if="retryPending && chat.retry" class="message-wrap injected-prompt-wrap">
+        <InjectedPromptCard
+          :prompt="retryNotice"
+          :raw="retryCoveredItem?.content ?? ''"
+          :timestamp="retryCoveredTimestamp"
+          :chat-title="chat.title"
+          :known-paths="knownFilePaths"
+        >
+          <template #actions>
+            <ChatRetryState
+              :retry="chat.retry"
+              :provider="chat.provider"
+              :streaming="view.isStreaming"
+              :recovery-ready="!!readyRecovery && readyRecovery.chatId === chat.chat_id && readyRecovery.failureId === chat.failure_id && !store.recoveryOutcomeStorageUnavailable && !store.unknownRecoveryOutcomes[chat.chat_id]"
+              :chat-id="chat.chat_id"
+              :can-fix="retryCoveredFixable"
+              @fix="openFixChat(retryCoveredIdx)"
+              @continue="openRecoveryPicker(null)"
+              @try-now="tryRetryNow"
+              @stop="stopRetry"
+            />
+          </template>
+        </InjectedPromptCard>
       </div>
 
       <!-- Live reasoning trace: shown from the moment streaming starts.
@@ -538,7 +544,7 @@
           <span class="trace-label">Working</span>
           <span class="live-preview" aria-live="polite" aria-atomic="true">
             <Transition name="live-step" mode="out-in">
-              <span :key="liveStepIdentity" class="live-preview-text">{{ liveStepPreview }}</span>
+              <span :key="liveStepIdentity" class="live-preview-text" :aria-hidden="liveStepPreview === LIVE_STEP_PLACEHOLDER ? 'true' : undefined">{{ liveStepPreview }}</span>
             </Transition>
           </span>
           <span v-if="liveTraceMetaParts.length" class="trace-meta">
@@ -554,7 +560,7 @@
           <span class="sr-only">, {{ liveTraceOpen ? 'expanded' : 'collapsed' }}</span>
         </button>
         <div
-          v-if="liveTraceOpen && (view.currentTimeline.length || view.currentStreamingText || view.currentStreamingThinking || liveSubagents.length)"
+          v-if="liveTraceOpen && (view.currentTimeline.length || view.currentStreamingText || view.currentStreamingThinking)"
           ref="liveTraceBodyEl"
           class="trace-body"
           @click="onLiveTraceBodyClick"
@@ -572,6 +578,14 @@
                   v-html="renderActivityLine(line)"
                 ></div>
               </div>
+            </div>
+            <div v-else-if="entry.kind === 'shell'" class="trace-step trace-step--shell">
+              <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 4 4-4 4M11 16h8" /></svg></span>
+              <ShellCard :card="entry.card" />
+            </div>
+            <div v-else-if="entry.kind === 'subagent'" class="trace-step trace-step--subagent">
+              <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11h14v8H5zM12 4v3M9 15h.01M15 15h.01" /></svg></span>
+              <SubagentCard :card="entry.card" @open-file="openFileCard" />
             </div>
             <div v-else-if="entry.kind === 'filecard'" class="trace-step trace-step--file">
               <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l3 3v15H6z" /></svg></span>
@@ -633,11 +647,6 @@
           <div v-if="view.currentStreamingText" class="trace-step trace-step--note trace-step--now">
             <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z" /></svg></span>
             <div class="trace-text trace-streaming" v-html="renderMarkdown(view.currentStreamingText)"></div>
-          </div>
-          <!-- Subagents for the in-flight turn nest in the live trace -->
-          <div v-if="liveSubagents.length" class="trace-step trace-step--subagent">
-            <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3" /><path d="M6 20a6 6 0 0 1 12 0" /></svg></span>
-            <SubagentPanel :subagents="liveSubagents" :chat-id="chat.chat_id" />
           </div>
         </div>
       </div>
@@ -714,16 +723,18 @@
       </button>
     </div>
 
+    <div v-if="!view.isStreaming && hasRunningWork" class="background-activity" role="status">Background work running</div>
     <!-- AskUserQuestion picker. The model paused mid-turn to ask the user
          a structured question; we render an interactive option list so the
          answer flows back as the next user message. The SDK's built-in CLI
          picker can't run headless, so this is the only path. -->
-    <div v-if="questionCardVisible" class="question-card">
+    <div v-if="questionCardVisible" ref="questionCardEl" class="question-card question-form-card">
       <div class="question-card-header">
         <AppIcon class="question-card-icon" name="question" :size="18" />
         <span class="question-card-title">The model has a question</span>
         <button class="question-card-dismiss" :disabled="questionSubmitting" @click="dismissQuestions" title="Dismiss">&times;</button>
       </div>
+      <div class="question-form-body" role="region" aria-label="Question details" tabindex="0">
       <p v-if="activeQuestions[0]?.stale" class="question-card-note">The engine restarted. Your answer will be sent as a message.</p>
       <template v-for="(q, qi) in activeQuestions" :key="qi">
         <div v-if="isQuestionActive(qi, q)" class="question-block">
@@ -785,9 +796,10 @@
         </div>
       </template>
       <div v-if="questionError" class="question-card-error">{{ questionError }}</div>
+      </div>
       <div class="question-card-actions">
-        <button class="btn-sm" type="button" :disabled="questionSubmitting" @click="dismissQuestions">Cancel</button>
-        <button class="btn-sm primary" type="button" :disabled="questionSubmitting || !allQuestionsAnswered" @click="submitQuestionAnswers">
+        <button class="btn-small" type="button" :disabled="questionSubmitting" @click="dismissQuestions">Cancel</button>
+        <button class="btn-primary btn-small" type="button" :disabled="questionSubmitting || !allQuestionsAnswered" @click="submitQuestionAnswers">
           {{ questionSubmitting ? 'Sending…' : 'Send answer' }}
         </button>
       </div>
@@ -822,7 +834,7 @@
       </div>
       <div class="question-card-actions">
         <button
-          class="btn-sm"
+          class="btn-small"
           type="button"
           :disabled="capabilityExpired(activeCapabilityQuestions[0])"
           @click="cancelCapability(activeCapabilityQuestions[0])"
@@ -853,13 +865,14 @@
              instead of a JSON wall that gets clipped by the scroll box and
              looks like the request failed to parse. Nested payloads and bare
              strings fall back to the raw text. -->
-        <dl v-if="permissionArgs(p.tool_input)" class="permission-args">
+        <dl v-if="!p.shell_command && permissionArgs(p.tool_input)" class="permission-args">
           <template v-for="f in permissionArgs(p.tool_input)" :key="f.key">
             <dt>{{ f.key }}</dt>
             <dd>{{ f.value }}</dd>
           </template>
         </dl>
-        <pre v-else-if="p.tool_input" class="permission-input">{{ formatToolInput(p.tool_input) }}</pre>
+        <pre v-else-if="p.tool_input" class="permission-input" tabindex="0" :aria-label="p.shell_command ? 'Exact shell command awaiting approval' : 'Permission request details'">{{ p.shell_command ? p.tool_input : formatToolInput(p.tool_input) }}</pre>
+        <div v-if="p.shell_command" class="permission-cwd"><span>Working directory</span><code>{{ p.shell_cwd || 'Unknown' }}</code></div>
         <div class="permission-actions">
           <button
             class="btn-deny"
@@ -878,31 +891,21 @@
       </div>
     </div>
 
-    <!-- The command the assistant suggested for this chat. A transient card
-         above the queue and the composer, so a suggestion waiting to be
-         reviewed is never buried under the transcript. It is shown, copied,
-         opened or dismissed — never run. -->
-    <TerminalOfferCard
-      v-if="terminalOffer"
-      :chat-id="chat.chat_id"
-      :offer="terminalOffer"
-    />
-
-    <!-- Needs-you cards: what this chat is waiting on the user for (an MCP
-         sign-in, ...). Above the queue and the composer, like the suggested
-         command. Keyed by id: a replaced action is a new card. -->
-    <NeedsYouCard v-for="action in needsYouActions" :key="action.id" :chat-id="chat.chat_id" :action="action" />
+    <!-- Needs-you cards: generic actions this chat is waiting on the user for.
+         Kept above the queue and composer, keyed by action id so a replaced
+         action becomes a new card. MCP recovery remains in Chat details. -->
+    <NeedsYouStack :chat-id="chat.chat_id" :actions="needsYouActions" />
 
     <!-- Queued messages (sent while a response was already streaming). -->
     <div v-if="view.currentQueued.length && (!dockPrimary || dockExpanded)" class="queued-messages">
-      <div v-if="steerAllIds.length >= 2" class="queued-head">
+      <div v-if="!view.isStreaming && waitingIds.length >= 2" class="queued-head">
         <span class="queued-count">{{ view.currentQueued.length }} queued</span>
         <button
           type="button"
-          class="queued-steer-all"
-          :title="view.isStreaming ? 'Send these into the running reply as one message' : 'Send these now as one message'"
-          @click="steerQueued($event, steerAllIds, 'steer')"
-        >{{ view.isStreaming ? 'Steer all' : 'Send all now' }}</button>
+          class="queued-send-all"
+          title="Send these now as one message"
+          @click="sendNow($event, waitingIds)"
+        >Send all now</button>
       </div>
       <div
         v-for="(q, i) in view.currentQueued"
@@ -910,47 +913,31 @@
         class="queued-chip"
         tabindex="-1"
         :data-queue-id="q.id"
-        :class="{ 'is-steering': q.steering }"
         :title="queuedChipTitle(q)"
       >
-        <span class="queued-steering">{{ q.steering ? 'Steering…' : '' }}</span>
         <div class="queued-body">
           <div v-if="q.images?.length" class="queued-images">
             <img v-for="img in q.images" :key="img" :src="`/api/images/${img}`" :alt="img" class="queued-image-thumb" />
           </div>
           <span class="queued-text">{{ queuedDisplayText(q.text) }}</span>
         </div>
-        <div v-if="!q.steering" class="queued-controls">
-          <div
-            v-if="view.isStreaming && !q.waiting"
-            class="queued-mode"
-            role="group"
-            :aria-label="`What “${queuedExcerpt(q.text)}” will do`"
-          >
-            <button
-              type="button"
-              class="queued-mode-option"
-              :aria-pressed="q.delivery === 'queue'"
-              title="Send as the next message when the reply finishes"
-              @click="q.delivery === 'queue' || steerQueued($event, [q.id], 'queue')"
-            >Queue</button>
-            <button
-              type="button"
-              class="queued-mode-option"
-              :aria-pressed="q.delivery === 'steer'"
-              title="Send into the running reply now"
-              @click="q.delivery === 'steer' || steerQueued($event, [q.id], 'steer')"
-            >Steer</button>
-          </div>
-          <span v-else class="queued-label">Waiting</span>
+        <div class="queued-controls">
+          <span v-if="view.isStreaming" class="queued-label">{{ q.waiting ? 'Waiting' : 'Queued' }}</span>
           <div class="queued-actions">
             <button
               v-if="q.waiting || !view.isStreaming"
               type="button"
               class="queued-send-now"
-              :title="view.isStreaming ? 'Send this into the running reply now' : 'Start a turn with this message now'"
-              @click="steerQueued($event, [q.id], 'steer')"
-            >{{ view.isStreaming ? 'Steer' : 'Send now' }}</button>
+              :title="view.isStreaming ? 'Run after this reply' : 'Start a turn with this message now'"
+              @click="sendNow($event, [q.id])"
+            >{{ view.isStreaming ? 'Send next' : 'Send now' }}</button>
+            <button
+              v-if="view.isStreaming"
+              type="button"
+              class="queued-stop-and-send"
+              title="Stop the current reply and send only this message"
+              @click="sendNow($event, [q.id], true)"
+            >Stop &amp; send now</button>
             <button
               class="queued-action"
               :disabled="i === 0"
@@ -976,20 +963,12 @@
         </div>
       </div>
     </div>
-    <!-- One live region for the whole queue, always mounted: a chip that
-         appears already in the Steering state is announced by this text
-         changing, not by a new element. -->
-    <span class="queue-live sr-only" aria-live="polite">{{ steeringAnnouncement }}</span>
-    <p v-if="queueEditNotice" class="queue-edit-notice steer-notice" role="status">{{ queueEditNotice }}</p>
-    <!-- Outside the queue block: the fallback reply usually empties it, and a
-         collapsed dock hides it, but the notice must still be read. -->
-    <p v-if="store.steerNotice[chat.chat_id]" class="steer-notice" role="status">{{ store.steerNotice[chat.chat_id] }}</p>
+    <p v-if="queueEditNotice" class="queue-edit-notice queue-notice" role="status">{{ queueEditNotice }}</p>
 
     <!-- Dock strip: one counted line for everything not expanded above, so the
          dock never grows past one card plus this. Rendered whenever there is
          anything to collapse OR anything already expanded, so the disclosure
-         works in both directions. Background agents and runs are not here: they
-         are the composer bar's activity cluster. -->
+         works in both directions. -->
     <div v-if="dockStripVisible" class="dock-strip-wrap">
       <!-- aria-live sits on an inner span: an explicit role="status" on the
            button would override its implicit button role and drop
@@ -1036,51 +1015,42 @@
 
     <!-- Slash-command picker. Skills can be picked from any slash token;
          Ciao-owned commands remain start-of-message only. -->
-    <div v-if="showCommandsPicker" class="commands-picker" role="listbox" aria-label="Slash commands">
-      <div
-        v-for="(cmd, i) in filteredCommands"
-        :key="cmd.name"
-        class="commands-picker-row"
-        :class="{ active: i === commandHighlightIdx }"
-        role="option"
-        :aria-selected="i === commandHighlightIdx"
-        @mousedown.prevent="applyCommand(cmd)"
-        @mouseenter="commandHighlightIdx = i"
-      >
-        <div class="commands-picker-head">
-          <span v-if="cmd.source === 'skill'" class="commands-picker-kind">skill</span>
-          <span class="commands-picker-name">/{{ cmd.name }}</span>
-          <span v-if="cmd.argument_hint" class="commands-picker-hint">{{ cmd.argument_hint }}</span>
-        </div>
-        <div v-if="cmd.description" class="commands-picker-desc">{{ cmd.description }}</div>
-      </div>
-    </div>
+    <SlashCommandPicker
+      v-if="slash.visible.value"
+      class="commands-picker"
+      :commands="slash.matches.value"
+      :highlight="slash.highlight.value"
+      @pick="slash.insert($event, autoResize)"
+      @highlight="slash.highlight.value = $event"
+    />
 
-    <div class="input-bar" :class="{ disabled: chat.archived }">
+    <div class="input-bar">
       <template v-if="chat.archived">
+        <!-- Sits where the composer was, in the composer's shape, so the
+             footer keeps its place and the way forward reads as the next step. -->
         <div class="archived-notice">
-          <div class="archived-notice-row">
-            <span>This chat is archived.</span>
-            <button class="btn-sm primary continue-chat-btn" @click="continueChat" :disabled="isContinuing">
-              {{ isContinuing ? 'Continuing...' : heldSettledTask ? 'Continue the task in a new chat' : 'Continue in new chat' }}
+          <p class="archived-notice-text">This chat is archived.</p>
+          <div class="archived-notice-actions">
+            <!-- The memory pass this chat spawned, if one did. The pass lives in
+                 a project the sidebar hides, so this is the durable way back to
+                 it. -->
+            <button
+              v-if="archiveMemoryPassChatId"
+              class="btn-small archive-memory-pass-btn"
+              type="button"
+              @click="openMemoryPass"
+            >Open memory pass</button>
+            <button class="btn-primary btn-small continue-chat-btn" type="button" @click="continueChat" :disabled="isContinuing">
+              {{ isContinuing ? 'Continuing…' : heldSettledTask ? 'Continue the task in a new chat' : 'Continue in new chat' }}
             </button>
           </div>
-          <!-- The memory pass this chat spawned, if one did. The pass lives in
-               a project the sidebar hides, so this is the durable way back to
-               it. -->
-          <button
-            v-if="archiveMemoryPassChatId"
-            class="btn-sm archive-memory-pass-btn"
-            type="button"
-            @click="openMemoryPass"
-          >Open memory pass</button>
         </div>
       </template>
       <template v-else>
         <!-- The command surface: staged attachments, the prompt, then one bar
              with the model, attach and the forward action. Same
              shape as Home's composer so the two read as one control. -->
-        <div class="composer-surface">
+        <ComposerSurface :class="{ 'composer-surface--question': questionCardVisible }">
           <!-- Staged attachments. Images, chat comments and file comments share one
                lifecycle (staged here, sent with the next message, cleared on send),
                so they share one row above the input. A chip is a summary; clicking a
@@ -1090,16 +1060,23 @@
             v-if="view.pendingImages.length || view.pendingFiles.length || view.pendingChatComments.length || view.pendingComments.length"
             class="pending-attachments"
           >
-            <span v-for="(ref, i) in view.pendingImages" :key="`img-${ref}`" class="image-preview">
-              <img :src="`/api/images/${ref}`" :alt="ref" class="image-preview-thumb" />
-              <button class="image-ref-chip" @click="insertImageRef(i + 1)" title="Insert reference at cursor">[Image {{ i + 1 }}]</button>
-              <button class="image-preview-remove" @click="removePendingImage(i)" title="Remove">&times;</button>
-            </span>
-            <span v-for="(f, i) in view.pendingFiles" :key="`file-${f.ref}`" class="comment-chip file-chip">
-              <AppIcon class="comment-chip-icon" name="doc" :size="14" />
-              <span class="file-chip-name" :title="f.name">{{ f.name }}</span>
-              <button type="button" class="comment-chip-remove" :aria-label="`Remove ${f.name}`" title="Remove" @click="removePendingFile(i)">&times;</button>
-            </span>
+            <ComposerImageChip
+              v-for="(ref, i) in view.pendingImages"
+              :key="`img-${ref}`"
+              :source="`/api/images/${ref}`"
+              :label="`Image ${i + 1}`"
+              :title="ref"
+              :chat-id="chat.chat_id"
+              @remove="removePendingImage(i)"
+            />
+            <ComposerAttachmentChip
+              v-for="(f, i) in view.pendingFiles"
+              :key="`file-${f.ref}`"
+              :name="f.name"
+              :in-place="f.inPlace"
+              :outside="f.outside"
+              @remove="removePendingFile(i)"
+            />
             <span
               v-for="c in view.pendingChatComments"
               :key="`cc-${c.id}`"
@@ -1160,99 +1137,119 @@
             <div class="model-picker-wrap composer-model" ref="modelPickerRef">
               <button
                 type="button"
+                ref="composerModelTrigger"
                 class="model-picker-summary composer-chip"
-                :title="`${routingProviderLabel(activeBucket, chat.provider)} · ${chipModelLabel}${chipThinkingLabel ? ' · ' + chipThinkingLabel : ''}`"
+                :class="{ 'composer-chip--named': !!chipModelLabel }"
+                :aria-label="chipTitle"
+                :title="chipTitle"
                 aria-haspopup="listbox"
                 :aria-expanded="showModelPicker"
                 @click.stop="toggleModelPicker"
               >
                 <span class="composer-model-dot" aria-hidden="true"></span>
-                <span class="composer-chip-label"><template v-if="chat.provider">{{ routingProviderLabel(activeBucket, chat.provider) }} · </template>{{ chipModelLabel }}<template v-if="chipThinkingLabel"> · {{ chipThinkingLabel }}</template></span>
+                <span class="composer-chip-provider">{{ chipProviderLabel }}</span>
+                <template v-if="chipModelLabel || chipThinkingLabel">
+                  <span class="composer-chip-sep"> · </span>
+                  <span class="composer-chip-label">{{ chipModelLabel }}<template v-if="chipThinkingLabel">{{ chipModelLabel ? ' · ' : '' }}{{ chipThinkingLabel }}</template></span>
+                </template>
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 9 5 5 5-5" /></svg>
               </button>
               <ModelSelector
                 v-if="showModelPicker"
                 triggerless
+                mobile-sheet
                 :model-value="canonicalTier(activeModelId)"
                 :active-models="activeModelHighlights"
-                :sections="chatModelSections"
+                :sections="pickerModelSections"
                 :filter-section="capabilityPickerSection"
                 placeholder="Model"
                 placement="top-start"
                 :labelled-by="isRecoveryPicker ? domId('model-picker-recovery-title') : ''"
                 :described-by="isRecoveryPicker ? domId('model-picker-recovery-note') : ''"
                 @select="selectModel"
-                @close="showModelPicker = false"
+                @close="handleModelPickerClose"
               >
-                <!-- Recovery only. Here a pick is not a model change but a
-                     retry of the turn that failed, so the picker says so
-                     before the user chooses. The thinking chips below it are
-                     the current model's set: a pick applies and retries in
-                     one go, so there is no moment where the chips could
-                     follow a model the user has not chosen yet. The note
-                     says so, and a staged level the chosen model does not
-                     offer is dropped when the pick is applied. -->
                 <template v-if="isRecoveryPicker" #header>
                   <div class="model-picker-recovery">
-                    <p :id="domId('model-picker-recovery-title')" class="model-picker-recovery__title">Choose a model to retry immediately</p>
+                    <p :id="domId('model-picker-recovery-title')" class="model-picker-recovery__title">Continue with the current model</p>
                     <p :id="domId('model-picker-recovery-note')" class="model-picker-recovery__note">
-                      Choosing a model retries the failed request and may incur usage charges. A Thinking level you pick here applies to that retry, within the levels the current model offers.
+                      Choose the current model to send “continue”; this may incur usage charges. Model and Thinking changes are unavailable during recovery.
                     </p>
                   </div>
                 </template>
-                <template #footer>
-                  <div
-                    v-if="showThinkingLevels"
-                    class="thinking-levels"
-                  >
-                    <span :id="domId('thinking-levels-label')" class="thinking-levels__label">Thinking</span>
-                    <div class="thinking-levels__chips" role="group" :aria-labelledby="domId('thinking-levels-label')">
-                      <button
-                        v-for="level in ['', ...filteredThinkingLevels]"
-                        :key="level"
-                        type="button"
-                        class="thinking-chip"
-                        :class="{ 'thinking-chip--active': thinkingChipLevel === level }"
-                        :aria-pressed="thinkingChipLevel === level"
-                        @click="selectThinking(level)"
-                      >
-                        {{ level ? level.charAt(0).toUpperCase() + level.slice(1) : 'Auto' }}
-                      </button>
+                <template v-if="showThinkingLevels || !isRecoveryPicker" #footer>
+                  <div class="picker-footer-groups">
+                    <div v-if="showThinkingLevels" class="thinking-levels">
+                      <span :id="domId('thinking-levels-label')" class="thinking-levels__label">Thinking</span>
+                      <div class="thinking-levels__chips" role="group" :aria-labelledby="domId('thinking-levels-label')">
+                        <button
+                          v-for="level in ['', ...filteredThinkingLevels]"
+                          :key="level"
+                          type="button"
+                          class="thinking-chip"
+                          :class="{ 'thinking-chip--active': thinkingChipLevel === level }"
+                          :aria-pressed="thinkingChipLevel === level"
+                          :disabled="isRecoveryPicker || modeWritePending"
+                          @click="selectThinking(level)"
+                        >
+                          {{ level ? level.charAt(0).toUpperCase() + level.slice(1) : 'Auto' }}
+                        </button>
+                      </div>
+                      <!-- A narrow footer swaps the segments for a menu button, so
+                           six levels never scroll sideways on a phone. -->
+                      <MenuSelect
+                        trigger-class="thinking-levels__menu"
+                        :model-value="thinkingChipLevel"
+                        :options="thinkingMenuOptions"
+                        :disabled="isRecoveryPicker || modeWritePending"
+                        :labelled-by="domId('thinking-levels-label')"
+                        @select="selectThinking"
+                      />
+                    </div>
+                    <div v-if="!isRecoveryPicker" class="permission-modes">
+                      <span :id="domId('permission-mode-label')" class="thinking-levels__label">Permission mode</span>
+                      <PermissionModeMenu
+                        :model-value="chat.mode"
+                        :modes="permissionModes"
+                        :disabled="modeWritePending"
+                        :labelled-by="domId('permission-mode-label')"
+                        :described-by="domId('permission-mode-note')"
+                        @select="selectPermissionMode"
+                      />
+                      <p v-if="!isBridgeMode(chat.mode)" class="permission-modes__unknown">Current mode is unknown.</p>
+                      <!-- One calm line; the full rule is the control's description
+                           and the line's tooltip. -->
+                      <p class="permission-modes__note" :title="MODE_CHANGE_NOTE">
+                        <span aria-hidden="true">Applies to your next message, not a reply already running.</span>
+                        <span :id="domId('permission-mode-note')" class="sr-only">{{ MODE_CHANGE_NOTE }}</span>
+                      </p>
+                      <p v-if="modeWritePending" class="permission-modes__status" role="status">Saving permission mode… Sending from this composer is paused.</p>
                     </div>
                   </div>
                 </template>
               </ModelSelector>
             </div>
-            <label class="image-btn" title="Attach files" aria-label="Attach files">
-              <input type="file" multiple hidden @change="handleFileSelect" />
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
-            </label>
-            <!-- Background work the turn left running: agents and shells, right
-                 against Send. Fills the bar's free space, so it is also the spacer. -->
+            <!-- A chat's own loops, beside its model: the loop's end and runs left,
+                 and a menu to open it in Automations or stop it. Renders nothing
+                 when the chat has no loop. -->
+            <ChatLoopChip :chat-id="chat.chat_id" :archived="chat.archived" />
+            <input ref="attachInput" class="composer-attach-input" type="file" multiple hidden @change="handleFileSelect" />
+            <!-- One paperclip for both ways in: a copy uploads, use in place
+                 hands over a path. A browser cannot see a path, so it stays a
+                 direct file picker there. -->
+            <ComposerAttachButton
+              :in-place-available="dropHostKind === 'native'"
+              @copy="openAttachPicker"
+              @in-place="pickInPlace"
+            />
+            <span class="composer-spacer" aria-hidden="true"></span>
             <ComposerActivity
-              :chat-id="chat.chat_id"
-              :agent-count="composerAgentCount"
-              :agents="runningRows"
+              :chat-id="chatId"
+              :agents="runningWork.agents"
+              :shells="runningWork.shells"
               :now="nowTs"
-              :stop-task="stopShell"
-              :stopping="store.stoppingTasks[chat.chat_id]"
-              :stop-errors="store.stopTaskErrors[chat.chat_id]"
-              @open-details="openRunDetails"
             />
             <span v-if="inputText.trim()" class="composer-kbd" aria-hidden="true"><kbd>{{ sendChordLabel }}</kbd> send</span>
-            <button
-              v-if="showMoveToBackground"
-              ref="moveBtnEl"
-              type="button"
-              class="composer-chip composer-move-bg"
-              :disabled="movingToBackground"
-              aria-label="Move to background"
-              title="Move the running command or subagent to the background. The reply ends now and the result arrives when it finishes."
-              @click="moveToBackground"
-            >
-              <span class="composer-move-bg-long">Move to background</span>
-              <span class="composer-move-bg-short" aria-hidden="true">Background</span>
-            </button>
             <!-- While streaming: empty composer → stop; any draft → queue. -->
             <button
               class="send-btn"
@@ -1266,7 +1263,7 @@
               <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 14-7-4 14-3-6z" /><path d="M12 13 19 5" /></svg>
             </button>
           </div>
-        </div>
+        </ComposerSurface>
       </template>
     </div>
     </div>
@@ -1298,46 +1295,75 @@
           @click="closeDetails"
         ><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
       </div>
-      <!-- Where this chat came from, above everything else: one line naming the
-           automation that runs here, the board task a delegated chat works on,
-           and — for the one app-owned chat — the conversation its memory pass
-           is distilling. Its cadence and controls live on the automation's own
-           page. -->
-      <p v-for="s in chatSchedules" :key="`rail-sched-${s.schedule_id}`" class="chat-rail-origin">
-        <AppIcon class="chat-rail-origin-icon" name="clock" :size="16" />
-        <span>This chat comes from the automation <router-link :to="`/schedules/${s.schedule_id}`">{{ s.title || 'Automation' }}</router-link>.</span>
-      </p>
-      <TaskOriginNote :chat="chat" @marked-done="archiveAfterTaskDone" />
-      <p v-if="memoryPassOrigin" class="chat-rail-origin">
-        <AppIcon class="chat-rail-origin-icon" name="spark" :size="16" />
-        <span>Memory insight for <button type="button" class="chat-origin-link" @click="openMemoryPassSource">{{ memoryPassOrigin.title }}</button>.</span>
-      </p>
-      <!-- The linked repository and its Code mode switch; the header's `code` badge opens here. -->
-      <div v-if="project?.repo" ref="railRepoEl" class="chat-rail-repo" tabindex="-1">
+      <!-- Where this chat came from, above everything else: the automation that
+           runs here, the board task a delegated chat works on (and tasks it is
+           linked to), and, for the one app-owned chat, the conversation its
+           memory pass is distilling. Cadence and controls live on the
+           automation's own page. -->
+      <section v-if="originShown" class="cd-section cd-block chat-rail-origin" :aria-labelledby="domId('chat-rail-origin')">
+        <div class="cd-head"><h3 :id="domId('chat-rail-origin')" class="cd-heading">Origin</h3></div>
+        <div class="cd-rows">
+          <router-link
+            v-for="s in chatSchedules"
+            :key="`rail-sched-${s.schedule_id}`"
+            :to="`/schedules/${s.schedule_id}`"
+            class="cd-row cd-row--link chat-rail-origin-row"
+          >
+            <AppIcon class="cd-icon" name="clock" />
+            <span class="cd-main">
+              <span class="cd-primary">{{ s.title || 'Automation' }}</span>
+              <span class="cd-detail">{{ isOwnedLoop(s) ? `Loop · ${loopEndsLabel(s, Date.now())}` : 'Automation' }}</span>
+            </span>
+            <span class="cd-trail" aria-hidden="true"><AppIcon name="arrow" /></span>
+          </router-link>
+          <TaskOriginNote :chat="chat" @marked-done="archiveAfterTaskDone" />
+          <button v-if="memoryPassOrigin" type="button" class="cd-row cd-row--link chat-rail-memory" @click="openMemoryPassSource">
+            <AppIcon class="cd-icon" name="spark" />
+            <span class="cd-main">
+              <span class="cd-primary">{{ memoryPassOrigin.title }}</span>
+              <span class="cd-detail">Memory insight</span>
+            </span>
+            <span class="cd-trail" aria-hidden="true"><AppIcon name="arrow" /></span>
+          </button>
+        </div>
+      </section>
+      <!-- Actions that leave the panel for another surface. Every chat has
+           them, repository or not: Terminal, and Browse files (the folder
+           browser at the chat's workspace folder). -->
+      <section class="cd-section cd-block chat-rail-open" :aria-labelledby="domId('chat-rail-open')">
+        <div class="cd-head"><h3 :id="domId('chat-rail-open')" class="cd-heading">Open</h3></div>
+        <div class="cd-rows">
+          <div class="chat-rail-terminal">
+            <BrowserTerminalButton :chat-id="chat.chat_id" variant="row" />
+          </div>
+          <button type="button" class="cd-row cd-row--link chat-rail-browse" aria-label="Browse files" @click="openWorkspaceFolder">
+            <AppIcon class="cd-icon" name="folder" />
+            <span class="cd-main">
+              <span class="cd-primary">Browse files</span>
+              <span class="cd-detail">Folders in this workspace</span>
+            </span>
+            <span class="cd-trail" aria-hidden="true"><AppIcon name="arrow" /></span>
+          </button>
+        </div>
+      </section>
+      <!-- The linked repository; the header's `code` badge opens here. -->
+      <div v-if="project?.repo" ref="railRepoEl" class="chat-rail-repo cd-block" tabindex="-1">
         <ChatRepoSection
           :repo="project.repo"
           :location="chat.repo_location ?? null"
           :chat-id="chat.chat_id"
-          :code-mode="codeModeOn"
-          :code-mode-locked="codeModeLocked"
-          :archived="!!chat.archived"
+          :eligible="!chat.archived"
         />
-      </div>
-      <!-- The terminal is not a repository feature. A chat with no linked
-           folder still needs a shell — a provider sign-in, an install, an MCP
-           server that stopped answering — so every chat has a terminal row,
-           outside the repository's block; the row is its own label. -->
-      <div class="chat-rail-terminal">
-        <BrowserTerminalButton :chat-id="chat.chat_id" variant="row" />
       </div>
       <!-- What the agent is given. The project also lives here on wide panes;
            the header only names it when this rail is hidden. -->
-      <div ref="railContextEl" class="chat-rail-agent-context" tabindex="-1">
+      <div ref="railContextEl" class="chat-rail-agent-context cd-block" tabindex="-1">
         <AgentContextSection
           :project="project"
-          :code-mode="codeModeOn"
           :context-pct="contextPct"
           :compacted="contextUsage.compacted"
+          :context-used="contextUsage.used"
+          :context-size="contextUsage.size"
           :compacting="compacting"
           :compact-disabled="compactDisabled"
           :reveal-key="contextRevealKey"
@@ -1345,105 +1371,58 @@
           @compact="compactContext"
         />
       </div>
-      <section
-        v-if="runningRows.length"
-        ref="railRunningEl"
-        class="rail-section chat-rail-running"
-        :aria-labelledby="domId('chat-rail-running')"
-        tabindex="-1"
-      >
-        <p :id="domId('chat-rail-running')" class="rail-label">Running</p>
-        <!-- Agents first: an agent has a transcript to open, a shell only a Stop. -->
-        <template v-if="runningSubagents.length">
-          <p class="chat-rail-subhead">Agents</p>
-          <div class="rail-list">
-            <router-link
-              v-for="sub in runningSubagents"
-              :key="sub.agent_id"
-              :to="subagentPath(chat.chat_id, sub.agent_id)"
-              class="rail-item chat-rail-agent"
-            >
-              <ActivityGlyph kind="working" />
-              <span class="chat-rail-subagent">{{ subagentLabel(sub) }}</span>
-              <small v-if="sub.subagent_type">{{ sub.subagent_type }}</small>
-              <span class="chat-rail-agent-arrow" aria-hidden="true">→</span>
-            </router-link>
-          </div>
-        </template>
-        <template v-if="runningShells.length">
-          <p class="chat-rail-subhead">Processes</p>
-          <ShellRows
-            variant="rail"
-            :rows="runningShells"
-            :now="nowTs"
-            :stop-task="stopShell"
-            :stopping="store.stoppingTasks[chat.chat_id]"
-            :errors="store.stopTaskErrors[chat.chat_id]"
-          />
-        </template>
-      </section>
-      <section v-if="toolUsage.skills.length || toolUsage.mcp.length" class="rail-section" :aria-labelledby="domId('chat-rail-tools')">
-        <p :id="domId('chat-rail-tools')" class="rail-label">Skills and MCP used</p>
-        <div class="rail-kvs">
-          <div v-for="tool in shownTools" :key="`${tool.kind}-${tool.name}`" class="rail-kv">
-            <span class="chat-rail-tool" :title="tool.tools?.join(', ')"><small>{{ tool.kind === 'skill' ? 'Skill' : 'MCP' }}</small> {{ tool.name }}</span>
-            <strong v-if="tool.count > 1" :title="`${tool.count} calls`">×{{ tool.count }}</strong>
+      <section v-if="railTools.length" class="cd-section cd-block chat-rail-tools" :aria-labelledby="domId('chat-rail-tools')">
+        <div class="cd-head">
+          <h3 :id="domId('chat-rail-tools')" class="cd-heading">Skills and MCP</h3>
+          <span class="cd-count">{{ railTools.length }}</span>
+        </div>
+        <div class="cd-rows">
+          <div v-for="tool in shownTools" :key="`${tool.kind}-${tool.name}`" class="cd-row chat-rail-tool" :title="tool.tools?.join(', ')">
+            <AppIcon class="cd-icon" :name="tool.kind === 'skill' ? 'skill' : 'plug'" />
+            <span class="cd-main">
+              <span class="cd-primary">{{ tool.name }}</span>
+              <span class="cd-detail">{{ tool.kind === 'skill' ? 'Skill' : 'MCP server' }}</span>
+            </span>
+            <span v-if="tool.count > 1" class="cd-trail cd-value" :title="`${tool.count} calls`">×{{ tool.count }}</span>
           </div>
         </div>
         <button
           v-if="railTools.length > RAIL_LIST_MAX"
           type="button"
-          class="chat-rail-more"
+          class="cd-action cd-more"
           :aria-expanded="railShowAll.tools"
           @click="railShowAll.tools = !railShowAll.tools"
         >{{ railShowAll.tools ? 'Show fewer' : `Show all ${railTools.length}` }}</button>
       </section>
-      <section class="rail-section" :aria-labelledby="domId('chat-rail-files')">
-        <p :id="domId('chat-rail-files')" class="rail-label">Files</p>
-        <div v-if="inspectorOutputs.length" class="rail-list">
+      <section class="cd-section cd-block chat-rail-files" :aria-labelledby="domId('chat-rail-files')">
+        <div class="cd-head">
+          <h3 :id="domId('chat-rail-files')" class="cd-heading">Files</h3>
+          <span v-if="railFiles.length" class="cd-count">{{ railFiles.length }}</span>
+        </div>
+        <div v-if="railFiles.length" class="cd-rows">
           <button
-            v-for="output in shownOutputs"
-            :key="`${output.action}:${output.file_path}`"
+            v-for="file in shownFiles"
+            :key="file.key"
             type="button"
-            class="rail-item chat-rail-file"
-            :title="output.file_path"
-            @click="openFileCard(output.file_path)"
+            class="cd-row cd-row--link chat-rail-file"
+            :title="file.path"
+            @click="openFileCard(file.path)"
           >
-            <span>{{ fileCardBasename(output.file_path) }}</span>
-            <small>{{ outputActionTag(output.action) }}<template v-if="shortDirname(output.file_path)"> · {{ shortDirname(output.file_path) }}</template></small>
+            <AppIcon class="cd-icon" name="file" />
+            <span class="cd-main">
+              <span class="cd-primary">{{ fileCardBasename(file.path) }}</span>
+              <span class="cd-detail">{{ file.detail }}</span>
+            </span>
           </button>
         </div>
         <button
-          v-if="inspectorOutputs.length > RAIL_LIST_MAX"
+          v-if="railFiles.length > RAIL_LIST_MAX"
           type="button"
-          class="chat-rail-more"
+          class="cd-action cd-more"
           :aria-expanded="railShowAll.files"
           @click="railShowAll.files = !railShowAll.files"
-        >{{ railShowAll.files ? 'Show fewer' : `Show all ${inspectorOutputs.length}` }}</button>
-        <p v-if="!inspectorOutputs.length && !mentionedFiles.length" class="rail-note">None yet.</p>
-        <template v-if="mentionedFiles.length">
-          <p class="rail-label chat-rail-sublabel">Mentioned in replies</p>
-          <div class="rail-list">
-            <button
-              v-for="path in shownMentioned"
-              :key="`mentioned-${path}`"
-              type="button"
-              class="rail-item chat-rail-file"
-              :title="path"
-              @click="openFileCard(path)"
-            >
-              <span>{{ fileCardBasename(path) }}</span>
-              <small>{{ shortDirname(path) || 'workspace' }}</small>
-            </button>
-          </div>
-          <button
-            v-if="railMentioned.length > RAIL_LIST_MAX"
-            type="button"
-            class="chat-rail-more"
-            :aria-expanded="railShowAll.mentioned"
-            @click="railShowAll.mentioned = !railShowAll.mentioned"
-          >{{ railShowAll.mentioned ? 'Show fewer' : `Show all ${railMentioned.length}` }}</button>
-        </template>
+        >{{ railShowAll.files ? 'Show fewer' : `Show all ${railFiles.length}` }}</button>
+        <p v-else-if="!railFiles.length" class="cd-empty">None yet.</p>
       </section>
     </aside>
     </div>
@@ -1455,41 +1434,58 @@
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useProjectStore } from '../stores/projects'
 import { errorMessage } from '../lib/errorMessage'
+import { nativeHaptic } from '../lib/pwaPlatform'
+import { isLandingLandmarkFocus } from '../lib/landingFocus'
 import { isApplePlatform } from '../lib/platform'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { memoryPassChatId, memoryPassSource } from '../lib/memoryPass'
 import { useFileViewerStore } from '../stores/fileViewer'
 import { useTerminalStore } from '../stores/terminal'
-// Subagent transcripts carry `turn_index` (the user turn that dispatched
-// them, parsed server-side from the session JSONL), so each panel anchors
-// under the turn that spawned its agents.
-import SubagentPanel from './SubagentPanel.vue'
 import AgentContextSection from './AgentContextSection.vue'
 import { latestContextUsage } from '../lib/contextUsage'
 import ChatTurnActivity from './ChatTurnActivity.vue'
+import ChatLoopChip from './ChatLoopChip.vue'
+import { isOwnedLoop, loopEndsLabel } from '../lib/loops'
+import SubagentCard from './SubagentCard.vue'
+import ShellCard from './ShellCard.vue'
+import ComposerActivity from './ComposerActivity.vue'
+import { NO_RUNNING_WORK } from '../lib/runningWork'
+import { composerRunningWork } from '../lib/composerRunningWork'
 import { api } from '../lib/api'
+import { withoutProviderCatalogs } from '../lib/modelCatalogs'
 import { askConfirm } from '../lib/confirm'
 import { recordSentPrompt } from '../lib/chatDrafts'
 import { splitAttachmentBlock, type AttachedFile } from '../lib/chatAttachments'
+import { dragHasFiles, type DropZone } from '../lib/nativeDrop'
 import { useModalFocus } from '../composables/useModalFocus'
 import { useArchiveChat } from '../composables/useArchiveChat'
-import type { AgentAssetsResponse, CommandsResponse, RuntimeProvider, ModelsResponse, ChatMessage, SlashCommand, SubagentTranscript } from '../lib/types'
+import type { AgentAssetsResponse, RuntimeProvider, ModelsResponse, ChatInfo, ChatMessage } from '../lib/types'
 import { useTaskStore } from '../stores/tasks'
 import PaneHeader from './PaneHeader.vue'
 import ChatRepoSection from './ChatRepoSection.vue'
-import ChatTitleRail from './ChatTitleRail.vue'
-import { markRailArrival, takeRailArrival, useChatRail } from '../composables/useChatRail'
+import TitleRail from './TitleRail.vue'
+import ItemTitleRow from './ItemTitleRow.vue'
+import { railLeanStyle, railMotionClass, type RailItem } from '../lib/titleRail'
+import ChatHeaderMoreMenu from './ChatHeaderMoreMenu.vue'
+import ComposerAttachButton from './ComposerAttachButton.vue'
+import ComposerAttachmentChip from './ComposerAttachmentChip.vue'
+import ComposerDropOverlay from './ComposerDropOverlay.vue'
+import ComposerImageChip from './ComposerImageChip.vue'
+import ComposerSurface from './ComposerSurface.vue'
+import { markChatRailArrival, takeChatRailArrival, useChatRail } from '../composables/useChatRail'
 import { chatDetailsClosed, rememberChatDetails } from '../lib/chatDetailsPref'
 import { useChatView } from '../composables/useChatView'
-import ChatSignals from './ChatSignals.vue'
+import { useFileMentions, type FileMentionContext } from '../composables/useFileMentions'
 import BrowserTerminalButton from './BrowserTerminalButton.vue'
-import TerminalOfferCard from './TerminalOfferCard.vue'
-import NeedsYouCard from './NeedsYouCard.vue'
+import NeedsYouStack from './NeedsYouStack.vue'
 import { actionCopy } from '../lib/chatActions'
 import ModelSelector from './ModelSelector.vue'
+import PermissionModeMenu from './PermissionModeMenu.vue'
+import MenuSelect from './MenuSelect.vue'
 import { ARCHIVE_ACTION_LABEL } from '../lib/archiveCopy'
 import AppIcon from './AppIcon.vue'
 import ProviderSignInHint from './ProviderSignInHint.vue'
+import ChatRetryState from './ChatRetryState.vue'
 import TaskOriginNote from './TaskOriginNote.vue'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import { isLiveAttemptState } from '../lib/taskBoard'
@@ -1497,19 +1493,16 @@ import type { TaskAttemptActionResponse } from '../lib/types'
 import TaskHandoverCard from './TaskHandoverCard.vue'
 import { parseTaskHandover, type TaskHandover } from '../lib/taskHandover'
 import InjectedPromptCard from './InjectedPromptCard.vue'
-import { errorNoticePrompt, parseInjectedPrompt, type InjectedPrompt } from '../lib/injectedPrompt'
-import { linkifyText } from '../lib/filePaths'
+import { errorNoticePrompt, parseInjectedPrompt, retryScheduledNotice, sameErrorMessage, type InjectedPrompt } from '../lib/injectedPrompt'
+import { linkifyText, type FileMentionTargets } from '../lib/filePaths'
 import { isChatId } from '../lib/chatLinks'
-import { sectionsFromModelsResponse } from '../lib/modelSections'
-import { canOfferMoveToBackground, shouldRestoreFocus } from '../lib/moveToBackground'
+import { AGENT_DEFAULT_MODEL, agentPickLabel, displayedModel, modelName, providerForModelSection, providerShortLabel, sectionKeyForProvider, sectionsFromModelsResponse } from '../lib/modelSections'
+import { isBridgeMode, type BridgeMode } from '../lib/permissionModes'
 import { renderMarkdown as renderSafeMarkdown, renderUserMarkdown as renderSafeUserMarkdown } from '../lib/safeMarkdown'
 import { handleCodeCopyClick, writeClipboard } from '../lib/codeCopy'
 import { handleOpenLocalFileClick } from '../lib/openWorkspaceFile'
 import { errorQuickAction, isProviderAuthError } from '../lib/errorAttribution'
 import { formatTime, formatDuration } from '../lib/time'
-import { isChatCodeModeOn, isCodeModeLocked } from '../lib/codeMode'
-import ShellRows from './ShellRows.vue'
-import ComposerActivity from './ComposerActivity.vue'
 import ComposerUploadProgress from './ComposerUploadProgress.vue'
 import ActivityGlyph from './ActivityGlyph.vue'
 import {
@@ -1547,19 +1540,19 @@ import {
 } from '../lib/commentHighlight'
 import { questionAnswerError, questionAnswerIsValid, questionIsActive, type ActiveQuestion } from '../lib/chatQuestions'
 import { clampAnchorLeft, clampAnchorTop } from '../lib/popoverAnchor'
-import {
-  useMentionPicker,
+import { useMentionPicker,
   type MentionAgent,
   type MentionChat,
   type MentionFile,
   type MentionProject,
 } from '../composables/useMentionPicker'
+import { useSlashCommands } from '../composables/useSlashCommands'
 import { useThinkingPreference } from '../composables/useThinkingPreference'
 import { useTypeToComment } from '../composables/useTypeToComment'
 import { useChatComposer } from '../composables/useChatComposer'
 import ChatCommentPopover from './ChatCommentPopover.vue'
 import CommentComposePopover from './CommentComposePopover.vue'
-import { isShellRow, subagentLabel, subagentPath } from '../lib/subagentIds'
+import SlashCommandPicker from './SlashCommandPicker.vue'
 import { handleAppLinkClick } from '../lib/appLinks'
 
 /** The footer facts for one turn: when it landed, how long it took, which
@@ -1576,7 +1569,7 @@ type RenderItemInput =
   | { kind: 'user'; msg: ChatMessage; turnIndex?: number }
   | { kind: 'assistant'; msg: ChatMessage; outputs?: TraceOutput[]; turnIndex?: number; meta?: TurnMeta }
   | { kind: 'system'; msg: ChatMessage }
-  | { kind: 'trace'; steps: ChatMessage[]; subs?: SubagentTranscript[]; outputs?: TraceOutput[]; turnIndex?: number }
+  | { kind: 'trace'; steps: ChatMessage[]; outputs?: TraceOutput[]; turnIndex?: number }
 
 type RenderItem = RenderItemInput & { key: string }
 
@@ -1631,18 +1624,37 @@ function dedupeRenderItemKeys(items: RenderItem[]): RenderItem[] {
 // `filePinned`: a file is docked beside this chat (ChatLayout's split view).
 // `beside`: this is the second pane of a split.
 // `inactive`: the other pane has the keyboard.
-// `split`: two chats are on screen.
-const props = defineProps<{ chatId: string; filePinned?: boolean; plainHeader?: boolean; beside?: boolean; inactive?: boolean; split?: boolean }>()
+// `riseForInstance`: the layout names the one panel instance whose arrival rise
+// is running. Compared against this instance's own token, so a same-id
+// replacement never carries the class (#3086).
+const props = defineProps<{ chatId: string; filePinned?: boolean; beside?: boolean; inactive?: boolean; riseForInstance?: symbol | null }>()
 const emit = defineEmits<{
   close: []
+  // The second pane's rail picked another chat: the layout shows it in this pane.
+  'select-chat': [chatId: string]
   'open-sidebar': []
   // The title is being pulled down (px), and the pull ended (px, px per ms):
   // the layout moves the pane and decides whether to close.
   pull: [dy: number]
   'pull-end': [dy: number, velocity: number]
+  // DOM lifecycle of this instance (not transcript readiness): the layout starts
+  // a chat's arrival rise only once the main panel of the selected chat mounts.
+  'pane-mounted': [pane: { chatId: string; instance: symbol; beside: boolean }]
+  'pane-unmounted': [pane: { chatId: string; instance: symbol; beside: boolean }]
 }>()
+const paneInstance = Symbol('chat-pane')
+const riseOwned = computed(() => !props.beside && props.riseForInstance === paneInstance)
+const paneIdentity = () => ({ chatId: props.chatId, instance: paneInstance, beside: !!props.beside })
+onMounted(() => emit('pane-mounted', paneIdentity()))
+onBeforeUnmount(() => emit('pane-unmounted', paneIdentity()))
 
 const store = useProjectStore()
+let unregisterMountedChat: (() => void) | undefined
+watch(() => props.chatId, chatId => {
+  unregisterMountedChat?.()
+  unregisterMountedChat = store.registerMountedChat(chatId)
+}, { immediate: true, flush: 'sync' })
+onBeforeUnmount(() => { unregisterMountedChat?.() })
 const view = useChatView(() => props.chatId)
 /** Element ids are per pane: the second pane prefixes its own so aria references stay unique. */
 const domId = (name: string) => (props.beside ? `beside-${name}` : name)
@@ -1665,6 +1677,26 @@ const inputText = composer.draft
 const inputEl = composer.input
 const dragOver = composer.dragOver
 const uploads = composer.uploads
+const dropHostKind = composer.dropHost
+const hoverZone = composer.hoverZone
+const dropOverlay = ref<InstanceType<typeof ComposerDropOverlay>>()
+function dropZoneUnder(e: DragEvent): DropZone | null {
+  return dropOverlay.value?.zoneAt(e) ?? null
+}
+function onPanelDragOver(e: DragEvent): void {
+  // Only a drag that carries files shows the zones; a dragged chat row or
+  // text selection does not.
+  if (!dragHasFiles(e.dataTransfer?.types)) return
+  dragOver.value = true
+  hoverZone.value = dropZoneUnder(e)
+}
+function onPanelDragLeave(): void {
+  dragOver.value = false
+  hoverZone.value = null
+}
+function onPanelDrop(e: DragEvent): void {
+  void handleDrop(e, dropZoneUnder(e))
+}
 const starterPrompts = [
   'Review the latest project notes and flag what needs a decision',
   'Turn the current research into a concise briefing',
@@ -1686,15 +1718,14 @@ const {
   handleNativeFileDrop,
   handlePaste,
   handlePromptHistoryKey,
-  insertImageRef,
+  pickInPlace,
   removePendingImage,
   removePendingFile,
 } = composer
 const isContinuing = ref(false)
 
-// Ticks once a second while streaming, a background run is going or a native
-// shell is listed (see the watch below `runningRows`), so the live
-// elapsed-time labels advance.
+// Ticks once a second while a turn is streaming, so the live elapsed-time
+// labels advance.
 const nowTs = ref(Date.now())
 let clockTimer: ReturnType<typeof setInterval> | null = null
 
@@ -1708,53 +1739,28 @@ const hasComposerContent = computed(() =>
 // Send waits for every upload in flight to settle, so a file is never sent
 // before the server has it.
 const uploadsInFlight = computed(() => uploads.value.length > 0)
-const canSend = computed(() => hasComposerContent.value && !uploadsInFlight.value)
+const modeWritePending = computed(() => (store.pendingChatModeWrites[chat.value?.chat_id || ''] || 0) > 0)
+const canSend = computed(() => !modeWritePending.value && hasComposerContent.value && !uploadsInFlight.value)
 // Empty composer while a turn is in flight → stop; otherwise the same
 // button queues/sends the draft.
-const showStopAction = computed(() => view.isStreaming && !hasComposerContent.value && !uploadsInFlight.value)
-const moveBtnEl = ref<HTMLButtonElement | null>(null)
+const showStopAction = computed(() => view.isStreaming && !hasComposerContent.value)
 const composerBarEl = ref<HTMLElement | null>(null)
-const movingToBackground = ref(false)
-const showMoveToBackground = computed(() =>
-  view.isStreaming && canOfferMoveToBackground(view.activeBackgroundableCalls, nowTs.value),
-)
-async function moveToBackground() {
-  if (movingToBackground.value || !chat.value) return
-  const chipEl = moveBtnEl.value
-  const hadFocus = document.activeElement === chipEl
-  movingToBackground.value = true
-  try {
-    await store.moveChatToBackground(chat.value.chat_id)
-  } finally {
-    movingToBackground.value = false
-  }
-  // The chip goes away the moment the turn ends, so focus has to be handed
-  // somewhere that is still there — but only when it is still ours, which
-  // `shouldRestoreFocus` decides.
-  if (hadFocus) {
-    const active = document.activeElement
-    if (shouldRestoreFocus(chipEl, active)) {
-      // Never the send/stop button. It is a single element in three states —
-      // enabled Stop while the turn runs, enabled Send once a draft exists,
-      // disabled Send with an empty draft — and the move we just asked for ends
-      // the turn, so it can be disabled a moment after we focus it; a disabled
-      // control cannot hold focus and it falls to <body> (rounds 1 and 3). The
-      // bar is the one target here that is always focusable and never raises
-      // the on-screen keyboard, which is why the textarea is not used below
-      // COMPOSER_FOCUS_MIN_WIDTH.
-      if (window.innerWidth >= COMPOSER_FOCUS_MIN_WIDTH) inputEl.value?.focus({ preventScroll: true })
-      else composerBarEl.value?.focus()
-    }
-  }
+// The one hidden picker both the Attach menu's copy choice and the browser's
+// direct Attach button open.
+const attachInput = ref<HTMLInputElement | null>(null)
+function openAttachPicker(): void {
+  attachInput.value?.click()
 }
 const primaryActionTitle = computed(() => {
   if (showStopAction.value) return 'Stop'
+  if (modeWritePending.value) return 'Wait for the permission mode to save'
   if (uploadsInFlight.value) return 'Wait for the upload to finish'
   if (view.isStreaming) return 'Queue message (sends when current turn finishes)'
   return 'Send'
 })
 const primaryActionLabel = computed(() => {
   if (showStopAction.value) return 'Stop generation'
+  if (modeWritePending.value) return 'Wait for the permission mode to save'
   if (uploadsInFlight.value) return 'Wait for the upload to finish'
   if (view.isStreaming) return 'Queue message'
   return 'Send message'
@@ -1767,139 +1773,35 @@ function primaryAction() {
   send()
 }
 
-// Slash-command picker: populated once on mount from /api/commands.
-const slashCommands = ref<SlashCommand[]>([])
-const commandHighlightIdx = ref(0)
-
-interface SlashCommandTrigger {
-  start: number
-  end: number
-  query: string
-}
-
-/** Find a slash token immediately before the textarea caret. */
-function findSlashCommandTrigger(text: string, cursor: number): SlashCommandTrigger | null {
-  const end = Math.max(0, Math.min(cursor, text.length))
-  const beforeCaret = text.slice(0, end)
-  const match = beforeCaret.match(/(?:^|\s)\/([^\s/]*)$/)
-  if (!match) return null
-
-  const start = end - match[0].length + match[0].lastIndexOf('/')
-  return { start, end, query: match[1] || '' }
-}
-
-const slashCommandTrigger = ref<SlashCommandTrigger | null>(null)
-
-function dismissSlashCommandPicker(): void {
-  slashCommandTrigger.value = null
-  commandHighlightIdx.value = 0
-}
-
-function refreshSlashCommandPicker(): void {
-  const el = inputEl.value
-  if (!el || el.selectionStart !== el.selectionEnd) {
-    dismissSlashCommandPicker()
-    return
-  }
-  slashCommandTrigger.value = findSlashCommandTrigger(inputText.value, el.selectionStart)
-  commandHighlightIdx.value = 0
-}
-
-async function loadSlashCommands(): Promise<void> {
-  try {
-    const provider = encodeURIComponent(chat.value.provider || '')
-    const workspace = encodeURIComponent(project.value?.workspace || store.activeWorkspace || '')
-    const response = await api.get<CommandsResponse>(`/api/commands?provider=${provider}&workspace=${workspace}`)
-    slashCommands.value = [
-      ...(response.commands || []),
-      ...(response.skills || []),
-    ]
-  } catch {
-    // Asset discovery is offline: leave the picker empty rather than stale.
-    slashCommands.value = []
-  }
-}
-
-const filteredCommands = computed<SlashCommand[]>(() => {
-  const active = slashCommandTrigger.value
-  if (!active) return []
-  const needle = active.query.toLowerCase()
-  return slashCommands.value.filter(command =>
-    command.name.toLowerCase().startsWith(needle),
-  )
-})
-
-const showCommandsPicker = computed(() => filteredCommands.value.length > 0)
-
-watch(filteredCommands, (list) => {
-  if (commandHighlightIdx.value >= list.length) commandHighlightIdx.value = 0
-})
-
-function applyCommand(cmd: SlashCommand) {
-  const active = slashCommandTrigger.value
-  if (!active) return
-
-  const before = inputText.value.slice(0, active.start)
-  const after = inputText.value.slice(active.end)
-  const token = `/${cmd.name}`
-  // Keep the existing separator when this replaces a token in the middle of
-  // a draft; otherwise leave room for command arguments as before.
-  const suffix = cmd.argument_hint && !(after && /^\s/.test(after)) ? ' ' : ''
-  inputText.value = before + token + suffix + after
-  const cursor = before.length + token.length + suffix.length
-  dismissSlashCommandPicker()
-  nextTick(() => {
-    const input = inputEl.value
-    if (!input) return
-    input.setSelectionRange(cursor, cursor)
-    input.focus()
-    autoResize()
-  })
-}
-
-watch(inputText, () => {
-  if (!slashCommandTrigger.value) return
-  const el = inputEl.value
-  const current = el && el.selectionStart === el.selectionEnd
-    ? findSlashCommandTrigger(inputText.value, el.selectionStart)
-    : null
-  if (current) slashCommandTrigger.value = current
-  else dismissSlashCommandPicker()
-})
+// Slash-command picker: the composable owns the trigger, matches and text
+// surgery; commands load from /api/commands on mount and when the provider
+// changes.
+const slash = useSlashCommands({ draft: inputText, input: inputEl })
 const messagesEl = ref<HTMLElement>()
 const scrollAnchor = ref<HTMLElement>()
 const editingTitle = ref(false)
 const titleValue = ref('')
+const titleInputEl = ref<HTMLInputElement | null>(null)
 const chat = computed(() => view.chat!)
-
-const titleRail = useChatRail(() => chat.value.chat_id)
-const titleRailOn = computed(() => !props.plainHeader && titleRail.items.value.length > 1)
+const titleRail = useChatRail(() => view.chat?.chat_id ?? '', props.beside ? id => emit('select-chat', id) : undefined)
+const titleRailOn = computed(() => titleRail.items.value.length > 1)
 // Mid-swipe the transcript leans toward the next chat (a quarter of the strip's
 // travel, fading); a panel opened from the rail slides its transcript in from that side.
 const railLean = ref(0)
-const railArrival = ref<-1 | 1 | 0>(props.plainHeader ? 0 : takeRailArrival())
-const titleRailRef = ref<InstanceType<typeof ChatTitleRail> | null>(null)
+const railArrival = ref<-1 | 1 | 0>(takeChatRailArrival(props.beside))
+const titleRailRef = ref<InstanceType<typeof TitleRail> | null>(null)
+async function onTitleRailSelect(id: string): Promise<void> {
+  try {
+    await titleRail.select(id)
+  } catch {
+    railLean.value = 0
+  }
+}
 // The rail slides the neighbour in before switching, like a swipe; without it mounted, step directly.
 function selectAdjacentChat(direction: -1 | 1): boolean {
   if (!titleRailOn.value) return false
   return titleRailRef.value ? titleRailRef.value.slide(direction) : titleRail.step(direction)
 }
-
-/**
- * The command the assistant suggested for this chat, if it holds one.
- *
- * The offer is transient and engine-owned: the browser keeps it in memory and
- * reads it from the store's map, never from the chat row, because a row's
- * copy is the payload the list was read at and the map is the live one. An
- * archived chat holds no offer — the command died with the chat — so the
- * card is not shown for one.
- */
-const terminalOffer = computed(() => {
-  const current = chat.value
-  if (!current || current.archived) return null
-  const offer = store.terminalOffers[current.chat_id]
-  return offer ? offer : null
-})
 
 // The needs-you actions this chat holds that have a card. A kind with no copy
 // yet has no card, so a half card never renders.
@@ -1910,44 +1812,21 @@ const needsYouActions = computed(() => {
 })
 
 // A needs-you card that holds the focus and goes away hands it to the
-// composer, like the offer card above.
+// composer.
 watch(
   () => needsYouActions.value.map(a => a.id),
   (ids) => {
     const held = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.needs-you-card')
     if (!held || ids.includes(held.dataset.actionId ?? '')) return
-    void nextTick(() => {
-      if (window.innerWidth >= COMPOSER_FOCUS_MIN_WIDTH) inputEl.value?.focus({ preventScroll: true })
-      else composerBarEl.value?.focus()
-    })
+    void nextTick(focusComposerAfterCard)
   },
   { flush: 'pre' },
 )
 
-// When the card that holds the focus goes away — dismissed by the user, or
-// dropped by the engine over the socket — it unmounts and the focus would
-// fall to <body>. Hand it to the composer instead, the way the queue hands
-// it over when a chip disappears. The watch is on the card's own render
-// condition, so the handoff also happens when the chat is archived or gone.
-// A replacement patches the card in place, so the focus belongs to the card
-// that is still there.
-watch(
-  () => terminalOffer.value,
-  (offer, previous) => {
-    // Only a removal unmounts the card.
-    if (offer !== null || previous === null) return
-    const held = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.terminal-offer')
-    if (!held) return
-    void nextTick(() => {
-      // The textarea would raise the soft keyboard on a phone and scroll the
-      // transcript out from under the reader, so the bar takes the focus
-      // there — the same rule the move-to-background chip follows.
-      if (window.innerWidth >= COMPOSER_FOCUS_MIN_WIDTH) inputEl.value?.focus({ preventScroll: true })
-      else composerBarEl.value?.focus()
-    })
-  },
-  { flush: 'pre' },
-)
+function focusComposerAfterCard(): void {
+  if (window.innerWidth >= COMPOSER_FOCUS_MIN_WIDTH) inputEl.value?.focus({ preventScroll: true })
+  else composerBarEl.value?.focus()
+}
 
 const archivePostprocess = computed(() => store.chatPostprocess(chat.value.chat_id))
 // The memory pass this chat spawned, recorded on its own postprocess record.
@@ -2010,24 +1889,20 @@ function openMemoryPassSource(): void {
   const archivePath = chat.value.memory_source?.archive_path
   if (archivePath) void fileViewer.open(archivePath)
 }
+/** Chat details › Open › Browse files: the folder browser at the chat's workspace folder. */
+function openWorkspaceFolder(): void {
+  void fileViewer.openFolder('', chat.value?.chat_id || '')
+}
 watch(() => chat.value.provider, () => {
-  void loadSlashCommands()
+  void slash.load(chat.value.provider || '', project.value?.workspace || store.activeWorkspace || '')
 })
 
 const queueEditNotice = ref('')
 
-// Entries that "Steer all" combines: queue-mode ones not already handed over,
-// in list order.
-const steerAllIds = computed(() =>
-  view.currentQueued.filter(q => q.delivery === 'queue' && !q.steering).map(q => q.id),
-)
+// Entries that "Send all now" combines, in list order.
+const waitingIds = computed(() => view.currentQueued.map(q => q.id))
 
-const steeringAnnouncement = computed(() => {
-  const n = view.currentQueued.filter(q => q.steering).length
-  return n ? `Steering ${n} ${n === 1 ? 'message' : 'messages'}` : ''
-})
-
-// When the chip that holds focus leaves the queue (it was steered, sent or
+// When the chip that holds focus leaves the queue (it was sent or
 // removed), focus would fall to <body>. Hand it to the composer instead.
 watch(
   () => view.currentQueued.map(q => q.id),
@@ -2058,20 +1933,18 @@ function queuedExcerpt(text: string): string {
 // The clicked button is replaced once the chip changes state, which would drop
 // keyboard focus to the page. Hand it to the chip (or the composer when the
 // chip is gone) so the next Tab starts from a sensible place.
-function steerQueued(event: Event, ids: string[], delivery: 'queue' | 'steer') {
+function sendNow(event: Event, ids: string[], interrupt = false) {
   const chip = (event.currentTarget as HTMLElement | null)?.closest<HTMLElement>('.queued-chip') ?? null
-  store.setQueuedDelivery(chat.value.chat_id, ids, delivery)
+  store.sendQueuedNow(chat.value.chat_id, ids, interrupt)
   void nextTick(() => {
     if (chip?.isConnected) chip.focus()
     else inputEl.value?.focus()
   })
 }
 
-function queuedChipTitle(q: { delivery: string; steering?: boolean }): string {
-  if (q.steering) return 'Handed to the running reply; waiting for it to take the message'
-  if (!view.isStreaming) return 'Held until you send it, edit it or remove it'
-  return q.delivery === 'steer'
-    ? 'Will be sent into the running reply'
+function queuedChipTitle(q: { waiting?: boolean }): string {
+  return !view.isStreaming || q.waiting
+    ? 'Held until you send it, edit it or remove it'
     : 'Will be sent when current response finishes'
 }
 
@@ -2207,12 +2080,37 @@ onMounted(() => {
 })
 
 const project = computed(() => view.project)
-const codeModeOn = computed(() => isChatCodeModeOn(chat.value, project.value?.repo))
-// The chat payload's turn count only refreshes on refetch, so a user row in the
-// loaded transcript locks the switch as soon as the first message is sent.
-const codeModeLocked = computed(() =>
-  isCodeModeLocked(chat.value)
-  || (codeModeOn.value && view.activeMessages.some(m => m.role === 'user')))
+// Archived and solitary chats have no swipe neighbours, but use the same title and project row.
+const headerItems = computed<RailItem[]>(() => {
+  if (titleRailOn.value) return titleRail.items.value
+  const { chat_id: id, title, title_status } = chat.value
+  const subtitle = project.value?.name ?? ''
+  const titlePending = title_status === 'pending'
+  const label = [titlePending ? 'Naming conversation' : title, subtitle].filter(Boolean).join(', ')
+  return [{ id, title, subtitle, titlePending, label, mark: null }]
+})
+
+// The layout a checked mention is confirmed against. Code mode is a project
+// linked to a repo, so the repo path is empty outside it; the sidebar's
+// workspace is never consulted.
+const fileMentionContext = computed<FileMentionContext | null>(() => {
+  const c = view.chat
+  const p = view.project
+  if (!c || !p || p.project_id !== c.project_id) return null
+  const location = c.repo_location ?? {}
+  return {
+    chatId: c.chat_id,
+    projectId: c.project_id,
+    workspace: p.workspace,
+    repoPath: p.repo?.path ?? '',
+    repoLocation: {
+      path: location.path ?? '',
+      exists: location.exists ?? false,
+      isWorktree: location.is_worktree ?? false,
+      branch: location.branch ?? '',
+    },
+  }
+})
 
 // A turn's duration lives on its closing bubble's footer meta. The Activity
 // row sits before that bubble, so look ahead within the same turn.
@@ -2240,6 +2138,14 @@ function turnMetaText(meta: { timestamp?: string; duration_ms?: number; effectiv
 /** Chat details opened as a drawer, on a pane too narrow to show it in place. */
 const inspectorOpen = ref(false)
 const inspectorTrigger = ref<HTMLButtonElement | null>(null)
+// On a phone the header's Chat details trigger is hidden and its ⋯ menu opens
+// the drawer instead, so closing the drawer returns focus to ⋯.
+const moreMenu = ref<InstanceType<typeof ChatHeaderMoreMenu> | null>(null)
+let detailsFromMenu = false
+function showDetailsFromMenu() {
+  detailsFromMenu = true
+  toggleWorkDetails()
+}
 // One row per file name: the same note shows up under several spellings
 // (relative, workspace-prefixed, before and after a move), and the reader
 // thinks of it as one file.
@@ -2252,8 +2158,8 @@ const inspectorOutputs = computed<TraceOutput[]>(() => collapseOutputsByName(mer
     .reverse()
     .map(outputs => outputs && [...outputs].reverse()),
 ).filter(output => !isScratchPath(output.file_path))))
-// Every activity line this chat has produced: its turns, the subagents they
-// ran, and the turn in flight. The rail reads skills and MCP tools from it.
+// Every activity line this chat has produced: its turns and the turn in
+// flight. The rail reads skills and MCP tools from it.
 const chatActivityLines = computed<string[]>(() => {
   const lines: string[] = []
   const take = (messages: ChatMessage[] | undefined) => {
@@ -2264,7 +2170,6 @@ const chatActivityLines = computed<string[]>(() => {
   for (const item of renderItems.value) {
     if (item.kind !== 'trace') continue
     take(item.steps)
-    for (const sub of item.subs ?? []) take(sub.messages)
   }
   for (const entry of view.currentTimeline) {
     if (entry.kind === 'tool') lines.push(...activityLines(entry.content))
@@ -2294,15 +2199,32 @@ const mentionedFiles = computed<string[]>(() => {
 // The rail's lists show the five most recent entries; the rest are one click
 // away. Turns are kept in order, so newest-first is the order reversed.
 const RAIL_LIST_MAX = 5
-const railShowAll = ref({ files: false, mentioned: false, tools: false })
-watch(() => chat.value?.chat_id, () => { railShowAll.value = { files: false, mentioned: false, tools: false } })
+const railShowAll = ref({ files: false, tools: false })
+watch(() => chat.value?.chat_id, () => { railShowAll.value = { files: false, tools: false } })
 const railMentioned = computed(() => [...mentionedFiles.value].reverse())
+/** Chat details' one Files list: what the chat touched, newest first, then
+ *  what its replies only mention (no turn recorded the write). */
+const railFiles = computed<{ key: string; path: string; detail: string }[]>(() => [
+  ...inspectorOutputs.value.map(output => {
+    const tag = outputActionTag(output.action)
+    const dir = shortDirname(output.file_path)
+    return {
+      key: `${output.action}:${output.file_path}`,
+      path: output.file_path,
+      detail: `${tag.charAt(0).toUpperCase()}${tag.slice(1)}${dir ? ` · ${dir}` : ''}`,
+    }
+  }),
+  ...railMentioned.value.map(path => ({
+    key: `mentioned-${path}`,
+    path,
+    detail: `Mentioned · ${shortDirname(path) || 'workspace'}`,
+  })),
+])
+const shownFiles = computed(() => railShowAll.value.files ? railFiles.value : railFiles.value.slice(0, RAIL_LIST_MAX))
 const railTools = computed(() => [
   ...toolUsage.value.skills.map(skill => ({ ...skill, kind: 'skill' as const, tools: undefined as string[] | undefined })),
   ...toolUsage.value.mcp.map(server => ({ ...server, kind: 'mcp' as const })),
 ])
-const shownOutputs = computed(() => railShowAll.value.files ? inspectorOutputs.value : inspectorOutputs.value.slice(0, RAIL_LIST_MAX))
-const shownMentioned = computed(() => railShowAll.value.mentioned ? railMentioned.value : railMentioned.value.slice(0, RAIL_LIST_MAX))
 const shownTools = computed(() => railShowAll.value.tools ? railTools.value : railTools.value.slice(0, RAIL_LIST_MAX))
 
 // How full the model's context window was at the end of the latest turn, from
@@ -2311,11 +2233,11 @@ const shownTools = computed(() => railShowAll.value.tools ? railTools.value : ra
 // as a meter, because a percentage means nothing without the window's size
 // beside it. Providers report it as text ("13.2%"), so parseFloat, not
 // Number. Null when it reported none. A compaction newer than the last usage
-// rescales it by the compaction's post/pre tokens, or hides the meter when
-// those are unknown.
+// hides the figure until the provider reports a new one. A compaction turn
+// leaves no reply, so its report comes from the store's live context reports.
 const contextUsage = computed(() => latestContextUsage(
   renderItems.value,
-  chat.value ? store.compactState[chat.value.chat_id]?.tokens ?? null : null,
+  chat.value ? store.contextReports[chat.value.chat_id] ?? null : null,
 ))
 const contextPct = computed<number | null>(() => contextUsage.value.pct)
 const compacting = computed(() => Boolean(
@@ -2327,16 +2249,13 @@ function compactContext() {
   void store.compactChat(chat.value.chat_id)
 }
 
-// The poll's rows include background shells (`subagent_type: "shell"`); the
-// composer lists those as processes, everything else counts as an agent.
-const runningRows = computed(() => (chat.value ? store.runningSubagentsFor(chat.value.chat_id) : []))
-const runningSubagents = computed(() => runningRows.value.filter(sub => !isShellRow(sub)))
-function stopShell(taskId: string) {
-  if (chat.value) void store.stopBackgroundTask(chat.value.chat_id, taskId)
-}
-const runningShells = computed(() => runningRows.value.filter(isShellRow))
+// What the chat is running now (its agents and background shells). Shown beside Send
+// whenever something runs, streaming or not, so a background shell keeps its place.
+const runningWork = computed(() => (props.chatId ? composerRunningWork(store, props.chatId) : NO_RUNNING_WORK))
+const hasRunningWork = computed(() => runningWork.value.agents.length > 0 || runningWork.value.shells.length > 0)
+
 watch(
-  () => view.isStreaming || runningShells.value.length > 0,
+  () => view.isStreaming || hasRunningWork.value,
   (ticking) => {
     if (ticking && !clockTimer) {
       nowTs.value = Date.now()
@@ -2348,9 +2267,6 @@ watch(
   },
   { immediate: true },
 )
-// Same rule as the sidebar row (ChatSignals): the watcher's pushed count and
-// the running-subagent poll tick on different clocks, so take the larger.
-const composerAgentCount = computed(() => Math.max(view.activeBackgroundAgents, runningSubagents.value.length))
 
 
 // On a pane wide enough for the rail beside a full reading column, Chat
@@ -2358,6 +2274,8 @@ const composerAgentCount = computed(() => Math.max(view.activeBackgroundAgents, 
 // a drawer. Measured on the panel rather than the window, because the sidebar
 // and a pinned file both take width from this pane.
 const panelEl = ref<HTMLElement | null>(null)
+const chatColumnEl = ref<HTMLElement | null>(null)
+const questionCardEl = ref<HTMLElement | null>(null)
 const railEl = ref<HTMLElement | null>(null)
 const railContextEl = ref<HTMLElement | null>(null)
 const railRepoEl = ref<HTMLElement | null>(null)
@@ -2374,17 +2292,23 @@ const drawerShown = computed(() => !isWidePane.value && inspectorOpen.value)
 let panelObserver: ResizeObserver | null = null
 onMounted(() => {
   if (typeof ResizeObserver === 'undefined' || !panelEl.value) return
+  let lastWidth = -1
   panelObserver = new ResizeObserver(entries => {
     const width = entries[0]?.contentRect.width ?? 0
     isWidePane.value = width > 940
     if (isWidePane.value) inspectorOpen.value = false
+    // The prompt's height is sized to its wrapped text; a new width (rotation,
+    // a pinned pane) rewraps it, so re-fit or it keeps the old line count.
+    if (width !== lastWidth) {
+      lastWidth = width
+      void nextTick(autoResize)
+    }
   })
   panelObserver.observe(panelEl.value)
 })
 onBeforeUnmount(() => { panelObserver?.disconnect() })
 
 const railHideButton = ref<HTMLButtonElement | null>(null)
-const railRunningEl = ref<HTMLElement | null>(null)
 
 /**
  * Show Chat details: in place on a wide pane, as the drawer otherwise. Focus
@@ -2392,10 +2316,9 @@ const railRunningEl = ref<HTMLElement | null>(null)
  * drops on a trigger that just unmounted. The drawer's focus trap places it,
  * so the named section has to be its initial focus rather than a later move.
  */
-type DetailsTarget = 'close' | 'running' | 'context' | 'repo'
+type DetailsTarget = 'close' | 'context' | 'repo'
 const detailsTarget = ref<DetailsTarget>('close')
 const detailsFocusEl = computed<HTMLElement | null>(() => {
-  if (detailsTarget.value === 'running') return railRunningEl.value ?? railHideButton.value
   if (detailsTarget.value === 'context') return railContextEl.value ?? railHideButton.value
   if (detailsTarget.value === 'repo') return railRepoEl.value ?? railHideButton.value
   return railHideButton.value
@@ -2428,15 +2351,11 @@ function showDetails(target: DetailsTarget = 'close') {
 function closeDetails() {
   if (isWidePane.value) { railOpen.value = false; rememberChatDetails(false) }
   else inspectorOpen.value = false
-  void nextTick(() => inspectorTrigger.value?.focus())
+  // Opened from ⋯: the drawerShown watch below returns focus there instead.
+  if (!detailsFromMenu) void nextTick(() => inspectorTrigger.value?.focus())
 }
 function toggleWorkDetails() {
-  showDetails()
-}
-// The composer bar's activity cluster opens Chat details at Running; a finished
-// run's notice can outlive the section it points at.
-function openRunDetails() {
-  showDetails('running')
+  showDetails('close')
 }
 function openProjectKnowledge() {
   showDetails('context')
@@ -2444,6 +2363,14 @@ function openProjectKnowledge() {
 useModalFocus(railEl, drawerShown, {
   initialFocus: detailsFocusEl,
   onEscape: () => { inspectorOpen.value = false },
+})
+// Chat details opened from the ⋯ menu return focus to ⋯ however they close (the
+// close button or Escape). Registered after useModalFocus, so this runs after
+// its restore of the opener, which is the menu item that has already gone.
+watch(drawerShown, (open) => {
+  if (open || !detailsFromMenu) return
+  detailsFromMenu = false
+  void nextTick(() => moreMenu.value?.focusTrigger())
 })
 
 // The browser terminal takes the screen on a narrow pane, and the chat
@@ -2503,6 +2430,14 @@ let messagesResizeObserver: ResizeObserver | null = null
 const showScrollBtn = computed(() => Boolean(messagesEl.value && view.activeMessages.length > 0 && !isNearBottom.value))
 const showModelPicker = ref(false)
 const modelPickerRef = ref<HTMLElement>()
+const composerModelTrigger = ref<HTMLButtonElement | null>(null)
+const permissionModes: BridgeMode[] = ['normal', 'auto', 'bypass', 'plan']
+// The whole rule behind the picker's one-line note: a change is a chat update,
+// so a running reply keeps its settings, and a turn queued (or sent from
+// elsewhere) before the write settles may still start with the old ones.
+const MODE_CHANGE_NOTE = 'Changes apply to subsequent turns, not the reply already running. Already queued or external turns may start before a change is saved.'
+let pickerGeneration = 0
+watch(showModelPicker, () => { pickerGeneration += 1 }, { flush: 'sync' })
 
 // Which picker is open. 'normal' is the composer's model chip: a pick there
 // only changes the model. 'recovery' is opened from a failed turn - the
@@ -2512,8 +2447,7 @@ type PickerMode = 'normal' | 'recovery'
 
 interface RecoveryContext {
   chatId: string
-  // The error bubble to resend. Null for a deferred retry, which the engine
-  // resumes on its own schedule.
+  failureId: string
   errorIdx: number | null
 }
 
@@ -2548,10 +2482,12 @@ function resetPickerState() {
 }
 
 watch(() => chat.value?.chat_id, () => {
+  pickerGeneration += 1
   resetPickerState()
 })
 
 onBeforeUnmount(() => {
+  pickerGeneration += 1
   resetPickerState()
 })
 
@@ -2601,7 +2537,7 @@ const showMentionPicker = mentionPicker.showPicker
 
 function refreshComposerPickers(): void {
   mentionPicker.refresh()
-  refreshSlashCommandPicker()
+  slash.refresh()
 }
 
 async function loadProjectFiles() {
@@ -2668,17 +2604,10 @@ type ProviderKey = RuntimeProvider
 type BucketKey = ProviderKey
 type TierAlias = 'haiku' | 'sonnet' | 'opus' | 'fable'
 
-const BUCKET_DEFS: { key: BucketKey; label: string; provider: ProviderKey }[] = [
-  { key: 'claude', label: 'Claude', provider: 'claude' },
-  { key: 'opencode', label: 'opencode', provider: 'opencode' },
-]
-
-// ModelSelector names the Claude section 'anthropic' (the models are Anthropic's,
-// the runner is Claude Code), so the two vocabularies need one hop between them.
-const SECTION_BY_BUCKET: Record<BucketKey, string> = {
-  claude: 'anthropic',
-  opencode: 'opencode',
-}
+// One bucket per registry provider, labelled by the registry's short label.
+const BUCKET_DEFS = computed<{ key: BucketKey; label: string }[]>(() =>
+  (modelsResponse.value?.providers ?? []).map(item => ({ key: item.id, label: item.short_label })),
+)
 
 
 function toggleTrace(i: number) {
@@ -2722,8 +2651,8 @@ function onLiveBodyScroll() {
 }
 
 // Click on an expanded activity/thinking bubble body collapses it, unless the
-// click landed on an interactive descendant (a link, file card/chip, subagent
-// panel, inline code, copy button, or anything stopPropagation-bearing).
+// click landed on an interactive descendant (a link, file card/chip,
+// inline code, copy button, or anything stopPropagation-bearing).
 // Selection drags that happen to end inside the body are ignored so users
 // can highlight text without accidentally closing the bubble.
 function isInteractiveTraceChild(target: EventTarget | null): boolean {
@@ -2731,7 +2660,6 @@ function isInteractiveTraceChild(target: EventTarget | null): boolean {
   if (target.closest('a')) return true
   if (target.closest('button, [role="button"]')) return true
   if (target.closest('.file-card, .answer-outputs')) return true
-  if (target.closest('.subagent-rows')) return true
   if (target.closest('code, pre, kbd')) return true
   return false
 }
@@ -2837,7 +2765,7 @@ function scrollToBottom() {
 // later. The height of the transcript keeps changing for a few hundred
 // milliseconds after its rows first paint — the history fetch resolves after
 // the skeleton has already been measured, images and avatars load, the
-// subagent fetch adds trace blocks, the composer resizes — and each of those
+// composer resizes — and each of those
 // growths leaves the viewport where it was, i.e. at the top. The
 // stick-to-bottom watcher only catches up on the *next* change, so the
 // correction was always visible as a scroll.
@@ -3315,7 +3243,7 @@ function cancelCapability(q: { request_id: string }) {
 // Section key (ModelSelector) for a bucket, used to preselect the backend when
 // the capability card opens the full picker.
 function capabilitySectionForBucket(bucket: BucketKey): string {
-  return SECTION_BY_BUCKET[bucket] || 'anthropic'
+  return sectionKeyForProvider(bucket)
 }
 
 const capabilityPickerSection = ref('')
@@ -3328,17 +3256,28 @@ const activeBucket = computed<BucketKey>(() => {
   return (chat.value?.provider as BucketKey) || 'claude'
 })
 
+// One section per provider, headed by the CLI's short name ("Claude Code").
+// When the CLI's own `default` is listed as the concrete row it runs, a chat
+// pinned to another model keeps a way back to it: a last row in its
+// provider's group, "Use Claude Code's pick (Opus 4.5)".
 const chatModelSections = computed(() => {
-  const baseSections = sectionsFromModelsResponse(modelsResponse.value)
-  // Name the Anthropic section for its vendor so it reads as a peer of the
-  // opencode section rather than as "the default".
-  return baseSections.map(section => {
-    if (section.key === 'anthropic') {
-      return { ...section, label: 'Claude (Anthropic)' }
+  const response = modelsResponse.value
+  const provider = activeBucket.value
+  const key = sectionKeyForProvider(provider)
+  const followsPick = (activeModelId.value || '') === AGENT_DEFAULT_MODEL
+  return sectionsFromModelsResponse(response).map(section => {
+    if (section.key !== key || followsPick || !section.modelAliases?.[AGENT_DEFAULT_MODEL]) return section
+    return {
+      ...section,
+      models: [...section.models, AGENT_DEFAULT_MODEL],
+      modelLabels: { ...section.modelLabels, [AGENT_DEFAULT_MODEL]: `Use ${agentPickLabel(response, provider)}` },
     }
-    return section
   })
 })
+const pickerModelSections = computed(() => chatModelSections.value.map(section => ({
+  ...section,
+  disabled: section.disabled || (pickerMode.value === 'normal' && modeWritePending.value),
+})))
 
 // The model id the chat is running on, as stored. A tier alias stays an alias
 // here: the provider resolves it per turn against its own catalog, so there is
@@ -3362,7 +3301,8 @@ const activeModelHighlights = computed(() => {
   if (!c) return []
   const model = activeModelId.value
   if (!model) return []
-  return [model]
+  // Claude Code's `default` is highlighted as the concrete row it stands for.
+  return [displayedModel(modelsResponse.value, activeBucket.value, model)]
 })
 
 const bucketLocked = computed(() => {
@@ -3390,6 +3330,12 @@ const filteredThinkingLevels = computed(() => {
   return levels
 })
 
+// The same levels for the narrow footer's menu button: '' is Auto.
+const thinkingMenuOptions = computed(() => ['', ...filteredThinkingLevels.value].map(level => ({
+  value: level,
+  label: level ? level.charAt(0).toUpperCase() + level.slice(1) : 'Auto',
+})))
+
 const showThinkingLevels = computed(() => {
   if (!filteredThinkingLevels.value.length) return false
   return true
@@ -3410,14 +3356,13 @@ const chipThinkingLabel = computed(() => {
 // The provider is already the chip's first segment, so a model id that
 // repeats it as a prefix ("opencode/deepseek-...") wastes the width budget.
 // The tooltip keeps the full id.
-const chipModelLabel = computed(() => {
-  const model = activeModelId.value || ''
-  const provider = chat.value?.provider || ''
-  if (!model) return 'select model'
-  return provider && model.startsWith(`${provider}/`)
-    ? model.slice(provider.length + 1)
-    : model
-})
+// The chip reads "<provider> · <model>": the provider is the CLI's short name
+// and the model its readable name, the agent's own "default" entry named by
+// the model it runs. While the catalog is loading (or the agent has not said
+// which model its default is) the chip shows the provider alone.
+const chipProviderLabel = computed(() => providerShortLabel(modelsResponse.value, activeBucket.value))
+const chipModelLabel = computed(() => modelName(modelsResponse.value, activeBucket.value, activeModelId.value || ''))
+const chipTitle = computed(() => [chipProviderLabel.value, chipModelLabel.value, chipThinkingLabel.value].filter(Boolean).join(' · '))
 
 const inputPlaceholder = computed(() => {
   const comments = view.pendingChatComments.length + view.pendingComments.length
@@ -3982,6 +3927,17 @@ if (typeof document !== 'undefined') {
 //     every chat you tap into, and iOS zooms the page on focus besides.
 const COMPOSER_FOCUS_MIN_WIDTH = 768
 
+// Startup may await slow assets; a newer interaction owns focus from then on.
+const startupFocusEvents = ['pointerdown', 'keydown', 'focusin'] as const
+let startupFocusCancelled = false
+function cancelStartupFocus(event?: Event): void {
+  if (event && isLandingLandmarkFocus(event)) return
+  startupFocusCancelled = true
+  for (const event of startupFocusEvents) {
+    document.removeEventListener(event, cancelStartupFocus, true)
+  }
+}
+
 function focusComposerOnOpen(): void {
   if (props.inactive) return
   if (window.innerWidth < COMPOSER_FOCUS_MIN_WIDTH) return
@@ -4005,26 +3961,52 @@ const onNativeDragLeave = () => { if (!props.inactive) handleNativeFileDragLeave
 const onNativeDrop = (e: Event) => { if (!props.inactive) handleNativeFileDrop(e) }
 
 let modelsSeq = 0
-async function loadModels(): Promise<void> {
+function applyModelsResponse(response: ModelsResponse): void {
+  modelsResponse.value = response
+  models.value = response.models
+  providerModels.value = response.provider_models || {}
+  providerDefaults.value = response.provider_defaults || {}
+  thinkingLevels.value = response.thinking_levels || {}
+}
+async function loadModels(authChangeProviders: readonly string[] = []): Promise<void> {
   const seq = ++modelsSeq
   try {
     const r = await api.get<ModelsResponse>('/api/models')
     // Quick reopens can resolve out of order; only the newest request lands.
     if (seq !== modelsSeq) return
-    modelsResponse.value = r
-    models.value = r.models
-    providerModels.value = r.provider_models || {}
-    providerDefaults.value = r.provider_defaults || {}
-    thinkingLevels.value = r.thinking_levels || {}
-  } catch { /* use defaults */ }
+    applyModelsResponse(withoutProviderCatalogs(r, taskStore.uncertainModelProviders))
+  } catch {
+    if (seq !== modelsSeq || !authChangeProviders.length) return
+    for (const provider of authChangeProviders) taskStore.markModelCatalogUncertain(provider)
+  }
 }
+watch(
+  () => taskStore.uncertainModelProviders.join('\0'),
+  (current, previous) => {
+    const uncertain = current ? current.split('\0') : []
+    const prior = previous ? previous.split('\0') : []
+    const added = uncertain.filter(provider => !prior.includes(provider))
+    const removed = prior.filter(provider => !uncertain.includes(provider))
+    if (added.length) {
+      modelsSeq++
+      if (modelsResponse.value) {
+        applyModelsResponse(withoutProviderCatalogs(modelsResponse.value, added))
+      }
+    }
+    if (removed.length) void loadModels(removed)
+  },
+  { flush: 'sync' },
+)
 
 onMounted(async () => {
+  for (const event of startupFocusEvents) {
+    document.addEventListener(event, cancelStartupFocus, true)
+  }
   window.addEventListener('ciao:native-file-drag-enter', onNativeDragEnter)
   window.addEventListener('ciao:native-file-drag-leave', onNativeDragLeave)
   window.addEventListener('ciao:native-file-drop', onNativeDrop)
   await loadModels()
-  await loadSlashCommands()
+  await slash.load(chat.value.provider || '', project.value?.workspace || store.activeWorkspace || '')
   await loadMentionAgents()
   notifyChatFocused(chat.value?.chat_id)
   messagesEl.value?.addEventListener('scroll', checkScroll, { passive: true })
@@ -4046,11 +4028,15 @@ onMounted(async () => {
       messagesEl.value.scrollTop = messagesEl.value.scrollHeight
       pinToBottom()
     }
-    focusComposerOnOpen()
+    if (!startupFocusCancelled) {
+      cancelStartupFocus()
+      focusComposerOnOpen()
+    }
   })
 })
 
 onBeforeUnmount(() => {
+  cancelStartupFocus()
   composer.persistDraft()
   window.removeEventListener('ciao:native-file-drag-enter', onNativeDragEnter)
   window.removeEventListener('ciao:native-file-drag-leave', onNativeDragLeave)
@@ -4115,6 +4101,10 @@ const mdCache = new Map<string, string>()
 // User bubbles render through a different pipeline (raw HTML is escaped, see
 // lib/safeMarkdown.ts), so the two renderings cannot share one text-keyed cache.
 const userMdCache = new Map<string, string>()
+// The final reply bubble alone takes the confirmed file mentions, so its
+// rendering has its own cache, keyed by the identity of the target map.
+const assistantMdCache = new Map<string, string>()
+let assistantCacheTargets: FileMentionTargets | null = null
 const MAX_MD_CACHE_SIZE = 500
 // Rendered output depends on the known-file-path set (for linkification), so
 // drop the cache whenever that set actually changes — keying on text alone is
@@ -4122,10 +4112,12 @@ const MAX_MD_CACHE_SIZE = 500
 watch(() => knownFilePaths.value.join('|'), () => {
   mdCache.clear()
   userMdCache.clear()
+  assistantMdCache.clear()
 })
 watch(knownChatLinksKey, () => {
   mdCache.clear()
   userMdCache.clear()
+  assistantMdCache.clear()
 })
 
 function renderMarkdown(text: string): string {
@@ -4133,13 +4125,33 @@ function renderMarkdown(text: string): string {
   const cached = mdCache.get(text)
   if (cached !== undefined) return cached
 
-  const rendered = renderSafeMarkdown(text, knownFilePaths.value, knownChatLinks.value, { openLocal: true })
+  const rendered = renderSafeMarkdown(text, knownFilePaths.value, knownChatLinks.value, { openLocal: true, chatId: props.chatId })
   if (mdCache.size >= MAX_MD_CACHE_SIZE) {
     // Plain FIFO eviction — fine for chat scroll-back.
     const firstKey = mdCache.keys().next().value
     if (firstKey !== undefined) mdCache.delete(firstKey)
   }
   mdCache.set(text, rendered)
+  return rendered
+}
+
+function renderAssistantMarkdown(text: string): string {
+  if (!text) return ''
+  // Read before the cache lookup so a confirmed target re-renders the text.
+  const targets = fileMentions.targets.value
+  if (targets !== assistantCacheTargets) {
+    assistantMdCache.clear()
+    assistantCacheTargets = targets
+  }
+  const cached = assistantMdCache.get(text)
+  if (cached !== undefined) return cached
+
+  const rendered = renderSafeMarkdown(text, knownFilePaths.value, knownChatLinks.value, { openLocal: true, chatId: props.chatId, fileMentionTargets: targets })
+  if (assistantMdCache.size >= MAX_MD_CACHE_SIZE) {
+    const firstKey = assistantMdCache.keys().next().value
+    if (firstKey !== undefined) assistantMdCache.delete(firstKey)
+  }
+  assistantMdCache.set(text, rendered)
   return rendered
 }
 
@@ -4216,11 +4228,7 @@ function handleFileLinkClick(e: MouseEvent): void {
   const lineAttr = a.getAttribute('data-line')
   const line = lineAttr ? parseInt(lineAttr, 10) : null
   const cid = chat.value?.chat_id || ''
-  if (isImageFilePath(path)) {
-    fileViewer.openImage(path, cid)
-  } else {
-    fileViewer.open(path, Number.isFinite(line as number) ? line : null, cid)
-  }
+  void fileViewer.openLink(path, Number.isFinite(line as number) ? line : null, cid)
 }
 
 // One delegated listener at the panel root serves every clickable thing the
@@ -4247,7 +4255,7 @@ const liveTraceMetaParts = computed(() => {
   return parts
 })
 
-// Live trace label: "Working..." when real tool work or visible text is in
+// Live trace detail: the step name, or an ellipsis when real tool work or visible text is in
 // progress, otherwise "Thinking..." while the model reasons.
 // What the agent is doing right now, for the live Activity line. Read from
 // the last timeline entry; empty when the timeline gives nothing concrete.
@@ -4264,11 +4272,13 @@ const liveStepLabel = computed(() => {
   if (last.kind !== 'tool') return ''
   return liveToolStep(activityLines(last.content), last.tool_use_ids, openPermissionLines.value, new Set(view.currentDeniedToolUseIds))
 })
+// The label already says Working, so a step with no detail shows only an ellipsis.
+const LIVE_STEP_PLACEHOLDER = '…'
 const liveStepPreview = computed(() => {
   if (view.currentStreamingThinking) return 'Thinking…'
   if (view.currentStreamingText) return 'Writing response…'
   const last = view.currentTimeline[view.currentTimeline.length - 1]
-  if (last?.kind === 'tool' || last?.kind === 'filecard') return liveStepLabel.value || 'Working…'
+  if (last?.kind === 'tool' || last?.kind === 'filecard' || last?.kind === 'subagent' || last?.kind === 'shell') return liveStepLabel.value || LIVE_STEP_PLACEHOLDER
   if (last?.kind === 'status') return last.content
   if (last?.kind === 'text') return 'Sharing an update…'
   return 'Thinking…'
@@ -4309,6 +4319,17 @@ function openFileCard(filePath: string): void {
   } else {
     fileViewer.open(filePath, null, cid)
   }
+}
+
+/** A message attachment is served at `/api/images/<ref>`, outside the
+ *  workspace sandbox, so the viewer opens the URL rather than a path. */
+function openMessageImage(ref: string): void {
+  const data = ref.startsWith('data:')
+  fileViewer.openImageUrl(
+    data ? ref : `/api/images/${ref}`,
+    data ? 'image' : ref,
+    chat.value?.chat_id || '',
+  )
 }
 
 /** Fold a turn's footer facts into one record.
@@ -4357,39 +4378,13 @@ function attachTurnMeta(items: RenderItem[], meta: TurnMeta | null): void {
   if (last && last.kind === 'assistant') last.meta = meta
 }
 
-const renderData = computed<{
-  items: RenderItem[]
-  liveSubs: SubagentTranscript[]
-  liveStandaloneSubs: SubagentTranscript[]
-}>(() => {
+const renderItems = computed<RenderItem[]>(() => {
   const items: RenderItem[] = []
   let buffer: ChatMessage[] = []
 
-  // Subagent transcripts grouped by the user turn that dispatched them.
-  // Entries without a resolvable turn (older sessions, remote chats) attach
-  // to the last turn so they stay visible.
-  const subsByTurn = new Map<number, SubagentTranscript[]>()
-  const unanchoredSubs: SubagentTranscript[] = []
-  for (const sub of view.activeSubagents) {
-    if (typeof sub.turn_index === 'number') {
-      const list = subsByTurn.get(sub.turn_index) || []
-      list.push(sub)
-      subsByTurn.set(sub.turn_index, list)
-    } else {
-      unanchoredSubs.push(sub)
-    }
-  }
   let currentTurnIndex: number | null = null
   // The current turn's footer facts, carried across flushes of one turn.
   let turnMeta: TurnMeta | null = null
-
-  const takeForegroundSubs = (turnIndex: number | null): SubagentTranscript[] => {
-    if (turnIndex === null) return []
-    const subs = subsByTurn.get(turnIndex)
-    if (!subs?.length) return []
-    subsByTurn.delete(turnIndex)
-    return subs
-  }
 
   const flushTurn = (isFinal = false) => {
     if (!buffer.length) return
@@ -4416,12 +4411,10 @@ const renderData = computed<{
     // a normal assistant bubble; the trailing tools just join the trace.
 
     if (finalMsg && isInterruptedTail(finalMsg, trailing)) {
-      const traceSubs = takeForegroundSubs(currentTurnIndex)
       items.push(withKey({
         kind: 'trace',
         steps: buffer.slice(),
         turnIndex: currentTurnIndex ?? undefined,
-        ...(traceSubs.length ? { subs: traceSubs } : {}),
         ...(turnOutputs.length ? { outputs: turnOutputs } : {}),
       }))
       buffer = []
@@ -4440,18 +4433,18 @@ const renderData = computed<{
       return
     }
 
-    const traceSubs = takeForegroundSubs(currentTurnIndex)
-    // Non-final text lives in the one trace; only the final reply is a bubble.
+    // Earlier explicitly completed replies are bubbles of their own; the rest
+    // is Activity. Only the final reply owns the turn footer and Outputs.
     const turnItems: RenderItem[] = buildTurnParts(buffer, finalIdx).map((part) =>
-      withKey({ kind: 'trace', steps: part.steps, turnIndex: currentTurnIndex ?? undefined }),
+      part.kind === 'assistant'
+        ? withKey({ kind: 'assistant', msg: part.msg, turnIndex: currentTurnIndex ?? undefined })
+        : withKey({ kind: 'trace', steps: part.steps, turnIndex: currentTurnIndex ?? undefined }),
     )
-    // Foreground subagents and (when there's no answer bubble) file outputs
-    // belong to the one Activity trace that sits right before the reply. Reuse
-    // the trailing trace if there is one; otherwise mint an empty one so those
-    // attachments still have a home adjacent to the answer.
-    const needsHost =
-      traceSubs.length > 0
-      || ((!finalMsg || finalMsg.is_error) && turnOutputs.length > 0)
+    // When there's no answer bubble, file outputs belong to the one Activity
+    // trace that sits right before the reply. Reuse the trailing trace if
+    // there is one; otherwise mint an empty one so the outputs still have a
+    // home adjacent to the answer.
+    const needsHost = (!finalMsg || finalMsg.is_error) && turnOutputs.length > 0
     const last = turnItems[turnItems.length - 1]
     let host = last && last.kind === 'trace' ? last : null
     if (!host && needsHost) {
@@ -4459,7 +4452,6 @@ const renderData = computed<{
       turnItems.push(host)
     }
     if (host) {
-      if (traceSubs.length) host.subs = traceSubs
       if ((!finalMsg || finalMsg.is_error) && turnOutputs.length) host.outputs = turnOutputs
     }
     for (const it of turnItems) items.push(it)
@@ -4488,6 +4480,8 @@ const renderData = computed<{
       && msg.tool_name !== '_activity'
       && msg.tool_name !== '_thinking'
       && msg.tool_name !== '_filecard'
+      && msg.tool_name !== '_subagent'
+      && msg.tool_name !== '_shell'
     ) {
       flushTurn()
       items.push(withKey({ kind: 'system', msg }))
@@ -4498,96 +4492,16 @@ const renderData = computed<{
     }
   }
   flushTurn(true)
-  // Only the latest messages are loaded, so subagents of older turns find no
-  // rendered turn to attach to. A finished one stays out of view until its turn
-  // loads; it must not pile into the live trace or the last turn's trace.
-  let firstRenderedTurn: number | null = null
-  for (const it of items) {
-    if (it.kind === 'user' && typeof it.turnIndex === 'number') { firstRenderedTurn = it.turnIndex; break }
-  }
-  const belongsToUnloadedTurn = (sub: SubagentTranscript): boolean =>
-    sub.status !== 'running'
-    && typeof sub.turn_index === 'number'
-    && firstRenderedTurn !== null
-    && sub.turn_index < firstRenderedTurn
-  // While streaming, the in-flight turn's subagents nest in the live trace,
-  // along with any still running from an earlier turn. Finished agents of
-  // earlier rendered turns were already placed by flushTurn.
-  if (view.isStreaming) {
-    const live = [...subsByTurn.values()].flat().concat(unanchoredSubs)
-      .filter(sub => !belongsToUnloadedTurn(sub))
-    return { items, liveSubs: live, liveStandaloneSubs: [] }
-  }
-  // Anything still unplaced (turn not in history yet, or no turn info):
-  // attach anchored subagents to their actual user-turn's trace block so a
-  // late-finishing agent doesn't drift to the most recent trace. Unanchored
-  // leftovers still fall back to the last trace block, or a fresh block if
-  // there is none.
-  const leftovers = [...subsByTurn.values()].flat().concat(unanchoredSubs)
-    .filter(sub => !belongsToUnloadedTurn(sub))
-  if (leftovers.length) {
-    const anchored = new Map<number, SubagentTranscript[]>()
-    const unanchored: SubagentTranscript[] = []
-    for (const sub of leftovers) {
-      if (typeof sub.turn_index === 'number') {
-        const list = anchored.get(sub.turn_index) || []
-        list.push(sub)
-        anchored.set(sub.turn_index, list)
-      } else {
-        unanchored.push(sub)
-      }
-    }
-
-    // Attach each anchored group to the matching turn's trace block. If the
-    // turn has no trace block (e.g. the model replied with plain text), mint
-    // one right before the first assistant/system item of that turn.
-    for (const [turnIdx, subs] of anchored) {
-      let turnStart = -1
-      for (let i = 0; i < items.length; i++) {
-        const it = items[i]
-        if (it.kind === 'user' && it.turnIndex === turnIdx) {
-          turnStart = i
-        }
-      }
-      if (turnStart === -1) {
-        // Matching user turn isn't rendered yet; keep with unanchored fallback.
-        unanchored.push(...subs)
-        continue
-      }
-      let traceIdx = -1
-      for (let i = turnStart + 1; i < items.length && items[i].kind !== 'user'; i++) {
-        if (items[i].kind === 'trace') traceIdx = i
-      }
-      if (traceIdx >= 0) {
-        const host = items[traceIdx]
-        if (host.kind === 'trace') {
-          host.subs = [...(host.subs || []), ...subs]
-        }
-      } else {
-        let insertAt = turnStart + 1
-        while (insertAt < items.length && items[insertAt].kind === 'user') insertAt++
-        items.splice(insertAt, 0, withKey({ kind: 'trace', steps: [], subs, turnIndex: turnIdx }))
-      }
-    }
-
-    if (unanchored.length) {
-      let lastTrace: RenderItem | undefined
-      for (let i = items.length - 1; i >= 0; i--) {
-        if (items[i].kind === 'trace') { lastTrace = items[i]; break }
-      }
-      if (lastTrace && lastTrace.kind === 'trace') {
-        lastTrace.subs = [...(lastTrace.subs || []), ...unanchored]
-      } else {
-        items.push(withKey({ kind: 'trace', steps: [], subs: unanchored }))
-      }
-    }
-  }
-  return { items: dedupeRenderItemKeys(items), liveSubs: [], liveStandaloneSubs: [] }
+  return dedupeRenderItemKeys(items)
 })
 
-const renderItems = computed<RenderItem[]>(() => renderData.value.items)
+// Completed final reply bubbles are the only discovery input; the trace,
+// system rows and an errored reply are never scanned for mentions.
+const assistantBubbleMessages = computed(() => renderItems.value
+  .filter((i): i is RenderItem & { kind: 'assistant' } => i.kind === 'assistant' && !i.msg.is_error)
+  .map(i => i.msg))
+const fileMentions = useFileMentions(() => fileMentionContext.value, () => assistantBubbleMessages.value, () => view.isStreaming)
 const transcriptEmpty = computed(() => renderItems.value.length === 0)
-const liveSubagents = computed<SubagentTranscript[]>(() => renderData.value.liveSubs)
 
 // One consistent full-screen state for "this chat isn't ready to show yet" —
 // previously this forked three ways depending on whether stale cached
@@ -4725,16 +4639,15 @@ function handleKeydown(e: KeyboardEvent) {
   if (mentionPicker.handleKeydown(e)) return
 
   // Slash-command picker navigation takes precedence over send/newline.
-  if (showCommandsPicker.value) {
+  if (slash.visible.value) {
     if (e.key === 'ArrowDown') {
       e.preventDefault()
-      commandHighlightIdx.value = (commandHighlightIdx.value + 1) % filteredCommands.value.length
+      slash.move(1)
       return
     }
     if (e.key === 'ArrowUp') {
       e.preventDefault()
-      const n = filteredCommands.value.length
-      commandHighlightIdx.value = (commandHighlightIdx.value - 1 + n) % n
+      slash.move(-1)
       return
     }
     if (e.key === 'Escape') {
@@ -4746,13 +4659,13 @@ function handleKeydown(e: KeyboardEvent) {
       // now, so the picker opens mid-message ("…and then run /rev"): clearing
       // inputText here wiped the whole message, and the draft-sync watcher
       // persisted the empty string, so it could not be recovered.
-      dismissSlashCommandPicker()
+      slash.dismiss()
       return
     }
     if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey)) {
       e.preventDefault()
-      const cmd = filteredCommands.value[commandHighlightIdx.value]
-      if (cmd) applyCommand(cmd)
+      const cmd = slash.current()
+      if (cmd) slash.insert(cmd, autoResize)
       return
     }
   }
@@ -4827,6 +4740,7 @@ function handleInputFocus() {
 
 function send() {
   if (chat.value.archived) return
+  if (modeWritePending.value) return
   if (uploadsInFlight.value) return
   const text = inputText.value.trim()
   const hasAttachments = view.pendingImages.length > 0 || view.pendingFiles.length > 0
@@ -4850,6 +4764,7 @@ function send() {
   // If the send was deferred (chat WS is down), keep the text in the composer
   // and draft so the user doesn't lose it when the page updates/reloads.
   if (!sent) return
+  nativeHaptic('send')
   // Sending implies following the reply: jump to the bottom even if the
   // user had scrolled up, so their bubble and the response are in view.
   // Double nextTick + rAF: the user bubble and streaming row render after
@@ -4889,36 +4804,185 @@ function lastUserBefore(errorIdx: number): { text: string; images: string[] } | 
 function hasLaterItem(errorIdx: number): boolean {
   return renderItems.value.slice(errorIdx + 1).some(it => it.kind !== 'trace')
 }
+const hasPendingRetry = computed(() => chat.value?.retry?.status === 'pending')
+const retryPending = computed(() => hasPendingRetry.value && !view.isStreaming)
+// An error with no known fix of its own keeps its diagnosis chat on the retry card.
+const retryCoveredFixable = computed(() => {
+  const msg = retryCoveredItem.value
+  return Boolean(msg) && errorQuickAction(msg!.content) === 'fix'
+})
+const readyRecovery = ref<{ chatId: string; failureId: string; rowIndex: number } | null>(null)
+let recoveryReadGeneration = 0
+watch(
+  () => [chat.value?.chat_id, chat.value?.failure_id, view.isStreaming,
+    renderItems.value.map(it => 'msg' in it ? `${it.kind}:${it.msg.i}:${it.msg.content}` : it.kind).join('|')],
+  async () => {
+    const generation = ++recoveryReadGeneration
+    readyRecovery.value = null
+    const chatId = chat.value?.chat_id
+    if (!chatId || view.isStreaming) return
+    const index = renderItems.value.findIndex((_it, i) => isErrorItem(i) && !hasLaterItem(i))
+    const item = renderItems.value[index]
+    if (!item || !('msg' in item) || typeof item.msg.i !== 'number') return
+    const displayed = item.msg
+    const rowIndex = item.msg.i
+    try {
+      const path = `/api/chats/${encodeURIComponent(chatId)}`
+      const before = await api.get<ChatInfo>(path)
+      type Page = { items: ChatMessage[]; total?: number; hasMore?: boolean; nextOffset?: number | null }
+      const history = await api.get<Page | ChatMessage[]>(`${path}/messages?limit=50`)
+      const rows = Array.isArray(history) ? history : [...history.items]
+      if (!Array.isArray(history)) {
+        let page = history
+        let offset = 0
+        while (!rows.some(row => row.role === 'user') && page.hasMore) {
+          if (typeof page.nextOffset !== 'number' || page.nextOffset <= offset) return
+          offset = page.nextOffset
+          page = await api.get<Page>(`${path}/messages?offset=${offset}&limit=50`)
+          if (page.total !== history.total) return
+          rows.unshift(...page.items)
+        }
+      }
+      const after = await api.get<ChatInfo>(path)
+      const last = [...rows].reverse().find(row => !row.tool_name && ['user', 'assistant', 'system'].includes(row.role))
+      const lastUser = [...rows].reverse().find(row => row.role === 'user')
+      if (generation !== recoveryReadGeneration || chat.value?.chat_id !== chatId || view.isStreaming
+          || !before.failure_id || before.failure_id !== after.failure_id || chat.value.failure_id !== after.failure_id || !after.recovery_eligible
+          || before.user_turn_count !== after.user_turn_count || typeof after.user_turn_count !== 'number'
+          || lastUser?.turn_index !== after.user_turn_count - 1
+          || !last || last.i !== displayed.i || last.content.trim() !== displayed.content.trim()
+          || !(last.is_error || (last.role === 'system' && isErrorMsg(last.content)))) return
+      readyRecovery.value = { chatId, failureId: after.failure_id, rowIndex }
+    } catch {
+      // A failed or lagging read cannot establish which failure is displayed.
+    }
+  }, { immediate: true },
+)
+function recoveryForError(errorIdx: number) {
+  const item = renderItems.value[errorIdx]
+  const ready = readyRecovery.value
+  return ready && !store.recoveryOutcomeStorageUnavailable && !store.unknownRecoveryOutcomes[ready.chatId] && item && 'msg' in item && item.msg.i === ready.rowIndex && !hasLaterItem(errorIdx)
+    ? ready : null
+}
+// The error row a pending retry replaces: the last item of the chat, when it
+// is a failed turn whose message is the retry's own reason. The retry card
+// then carries that failure, so the plain error card is not drawn beside it.
+// A retry whose reason differs from the transcript error (or any later item)
+// leaves both cards, and a stopped or exhausted retry brings the error card back.
+const retryCoveredIdx = computed(() => {
+  const reason = chat.value?.retry?.last_error
+  if (!retryPending.value || !reason) return -1
+  const items = renderItems.value
+  for (let k = items.length - 1; k >= 0; k--) {
+    const it = items[k]
+    if (it.kind === 'trace') continue
+    const failed = (it.kind === 'assistant' && it.msg.is_error) || (it.kind === 'system' && isErrorMsg(it.msg.content))
+    if (!failed) return -1
+    return sameErrorMessage(it.msg.content, reason) ? k : -1
+  }
+  return -1
+})
+const retryCoveredItem = computed(() => {
+  const it = retryCoveredIdx.value >= 0 ? renderItems.value[retryCoveredIdx.value] : undefined
+  return it && 'msg' in it ? it.msg : undefined
+})
+const retryCoveredTimestamp = computed(() => retryCoveredItem.value?.timestamp)
+// The card reads as the failure it replaced, including "Retry failed" for a retried turn.
+const retryNotice = computed(() => {
+  const msg = retryCoveredItem.value
+  if (msg) return errorNoticePrompt(msg.content, retryFailedFrom(retryCoveredIdx.value))
+  return retryScheduledNotice(chat.value?.retry?.last_error || '')
+})
+// When the retry ends (stopped or exhausted) its card, and the focus on it,
+// goes away: land on the first action of the error card that comes back, or
+// the composer when it has none. A retry that fired leaves focus alone.
+let stopFocusPending = false
+watch(
+  () => [retryCoveredIdx.value, hasPendingRetry.value] as const,
+  async ([idx, pending], [prevIdx]) => {
+    if (prevIdx < 0 || idx >= 0 || pending || view.isStreaming) return
+    // Only a stop the reader confirmed moves focus: the dialog has already
+    // handed it back to a button that is gone. A retry that cleared on its own
+    // leaves focus where it is.
+    const wanted = stopFocusPending
+    stopFocusPending = false
+    if (!wanted) return
+    await nextTick()
+    // This panel's rows only: a split pane renders its own rows with the same indexes.
+    const row = messagesEl.value?.querySelector<HTMLElement>(`[data-msg-index="${prevIdx}"]`)
+    const target = row?.querySelector<HTMLElement>('.error-actions button:not(:disabled)')
+      ?? row?.querySelector<HTMLElement>('.injected-card-toggle')
+    if (target) target.focus()
+    else focusComposer()
+  },
+  { flush: 'pre' },
+)
+async function checkUnknownRecovery() {
+  const chatId = chat.value.chat_id
+  try {
+    const status = await store.checkRecoveryStatus(chatId)
+    store.pushToast({ chat_id: chatId, title: 'Recovery status', body: `Status: ${status.status}; mode: ${status.mode}; state: ${status.recovery_state || 'not reported'}. Refresh and reconcile the chat before taking further action.` })
+  } catch (e) {
+    store.pushErrorToast('Recovery status unavailable', `Do not retry yet. Refresh and reconcile the chat. ${errorMessage(e)}`)
+  }
+}
+async function acknowledgeUnknownRecovery() {
+  const chatId = chat.value.chat_id
+  if (!await askConfirm('Check the chat history and recovery status first. A continuation may already have run. Clear this warning only after reconciling its effects.', {
+    title: 'Clear recovery warning?', confirmLabel: 'I checked the chat',
+  })) return
+  if (chat.value?.chat_id !== chatId) return
+  try {
+    await store.acknowledgeRecoveryReconciled(chatId)
+    store.pushToast({ chat_id: chatId, title: 'Recovery warning cleared', body: 'Refresh the chat to verify the current failure before continuing.' })
+  } catch (e) {
+    store.pushErrorToast('Recovery is not reconciled', errorMessage(e))
+  }
+}
+// The next row that is not a trace, or -1.
+function nextNonTraceIdx(idx: number): number {
+  const items = renderItems.value
+  for (let k = idx + 1; k < items.length; k++) if (items[k].kind !== 'trace') return k
+  return -1
+}
+function isErrorItem(k: number): boolean {
+  const it = renderItems.value[k]
+  return Boolean(it) && ((it.kind === 'assistant' && Boolean(it.msg.is_error))
+    || (it.kind === 'system' && isErrorMsg(it.msg.content)))
+}
+// A retry-origin turn whose next row is an error: the retry failed again.
+function retryFailedAgain(idx: number): boolean {
+  const it = renderItems.value[idx]
+  if (!it || it.kind !== 'user' || injectedPrompts.value.get(it.msg)?.kind !== 'retry') return false
+  const next = nextNonTraceIdx(idx)
+  return next !== -1 && isErrorItem(next)
+}
+// The error row at `idx` follows a retry-origin turn.
+function retryFailedFrom(errorIdx: number): boolean {
+  const items = renderItems.value
+  for (let k = errorIdx - 1; k >= 0; k--) {
+    if (items[k].kind === 'trace') continue
+    return retryFailedAgain(k)
+  }
+  return false
+}
 // Whether the notice's actions slot has anything to draw. The same
 // conditions the template uses for each button and the sign-in hint.
 function errorHasActions(errorIdx: number, content: string): boolean {
-  const canRetry = Boolean(lastUserBefore(errorIdx)) && !hasLaterItem(errorIdx)
+  const canRetry = !hasPendingRetry.value && Boolean(lastUserBefore(errorIdx)) && !hasLaterItem(errorIdx)
   const signIn = isProviderAuthError(content) && canRetry && !chat.value.archived
   return canRetry || errorBubbleAction(errorIdx, content) !== null || signIn
 }
-function retryFromError(errorIdx: number) {
-  if (chat.value.archived) return
-  const prior = lastUserBefore(errorIdx)
-  if (!prior) return
-  // Build a PreparedMessage so sendMessage sends the prior turn's image
-  // refs alongside the text. We bypass prepareMessage (which would pull
-  // from the live composer) and pass `prepared` to skip the
-  // consumePreparedAttachments drain — a retry must not erase whatever
-  // the user has currently staged for a fresh send.
-  // The turn is tagged as a retry: it is a new turn the user asked to run
-  // again, and the engine records the tag per turn. The tag is the only
-  // thing the client chooses; the text never decides it.
-  return store.sendMessage(
-    chat.value.chat_id,
-    prior.text,
-    {
-      composed: prior.text,
-      imageRefs: prior.images.length ? prior.images : undefined,
-      fileComments: [],
-      chatComments: [],
-      origin: 'retry',
-    },
-  )
+async function retryFromError(errorIdx: number) {
+  const ready = recoveryForError(errorIdx)
+  if (!ready || chat.value.archived || hasPendingRetry.value) return
+  try {
+    await store.continueRecovery(ready.chatId, ready.failureId, true)
+  } catch (e) {
+    store.pushErrorToast('Could not continue', store.unknownRecoveryOutcomes[ready.chatId]
+      ? 'The outcome is unknown. Check recovery status and reconcile the chat; do not retry yet.'
+      : `The failure may have changed or another retry is pending. Inspect the saved schedule. ${errorMessage(e)}`)
+  }
 }
 
 // A known error gets its own fix instead of a diagnosis chat: a usage limit
@@ -4931,23 +4995,25 @@ function retryFromError(errorIdx: number) {
 function errorBubbleAction(errorIdx: number, content: string): 'retry-hourly' | 'switch-model' | 'fix' | null {
   const action = errorQuickAction(content)
   if (action === 'fix') return 'fix'
+  if (hasPendingRetry.value) return null
   if (chat.value.archived) return 'fix'
   if (hasLaterItem(errorIdx)) return null
   if (action === 'switch-model') return 'switch-model'
   if (!lastUserBefore(errorIdx)) return 'fix'
   if (action === 'sign-in') return null
-  return chat.value.retry?.status === 'pending' ? null : 'retry-hourly'
+  return 'retry-hourly'
 }
 
 // Arm the chat's hourly deferred retry with the turn that hit the limit.
 async function retryHourlyFromError(errorIdx: number) {
-  if (chat.value.archived) return
-  const prior = lastUserBefore(errorIdx)
-  if (!prior) return
+  const ready = recoveryForError(errorIdx)
+  if (!ready || chat.value.archived || hasPendingRetry.value) return
   try {
-    await store.setChatRetry(chat.value.chat_id, prior.text, prior.images)
+    await store.continueRecovery(ready.chatId, ready.failureId, false)
   } catch (e) {
-    store.pushErrorToast('Could not schedule the retry', `${(e as Error)?.message || e}`)
+    store.pushErrorToast('Could not schedule the retry', store.unknownRecoveryOutcomes[ready.chatId]
+      ? 'The outcome is unknown. Check recovery status and reconcile the chat; do not retry yet.'
+      : `The failure may have changed or another retry is pending. Inspect the saved schedule. ${errorMessage(e)}`)
   }
 }
 
@@ -4966,32 +5032,75 @@ async function openFixChat(errorIdx: number) {
   }
 }
 
-function formatRetryTime(value: string): string {
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return ''
-  return formatTime(d.toISOString())
-}
-
-// Quota retries back off from an hour (1h, 2h, 4h, then 8h), weekly/monthly
-// limits wait a day; connection, startup and auth retries 30s.
-const retryCardTitle = computed(() => {
-  const retry = chat.value?.retry
-  if (retry && isProviderAuthError(retry.last_error)) return 'Signed out — retrying this turn'
-  const seconds = retry?.interval_seconds || 0
-  if (seconds && seconds < 3600) return 'Retrying this turn shortly'
-  if (seconds >= 86400) return 'Retrying this turn once a day'
-  if (seconds > 3600) return 'Retrying this turn every few hours'
-  return 'Retrying this turn every hour'
-})
-
 async function tryRetryNow() {
   if (!chat.value || view.isStreaming) return
-  await store.tryChatRetryNow(chat.value.chat_id)
+  const chatId = chat.value.chat_id
+  if (store.recoveryOutcomeStorageUnavailable || store.unknownRecoveryOutcomes[chatId]) {
+    store.pushErrorToast('Recovery outcome unknown', 'Check recovery status and reconcile the chat; do not retry yet.')
+    return
+  }
+  const ready = readyRecovery.value
+  if (chat.value.retry?.mode === 'continue_recovery') {
+    if (!ready || ready.chatId !== chatId) {
+      store.pushErrorToast('Cannot continue yet', 'Refresh the chat to verify the current failure.')
+      return
+    }
+    try { await store.continueRecovery(chatId, ready.failureId, true) }
+    catch (e) { store.pushErrorToast('Could not continue', errorMessage(e)) }
+    return
+  }
+  const scheduleId = chat.value.retry?.schedule_id
+  if (!scheduleId) {
+    store.pushErrorToast('Cannot run scheduled prompt', 'The saved schedule cannot be verified safely.')
+    return
+  }
+  if (!await askConfirm('This repeats the saved prompt and may repeat actions already performed.', {
+    title: 'Run scheduled prompt?', confirmLabel: 'Run scheduled prompt',
+  })) return
+  if (chat.value?.chat_id !== chatId) return
+  try { await store.tryChatRetryNow(chatId, scheduleId) }
+  catch (e) { store.pushErrorToast('Could not run scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`) }
 }
 
 async function stopRetry() {
   if (!chat.value) return
-  await store.stopChatRetry(chat.value.chat_id)
+  if (chat.value.retry?.mode !== 'continue_recovery') {
+    const chatId = chat.value.chat_id
+    const scheduleId = chat.value.retry?.schedule_id
+    if (!scheduleId) {
+      store.pushErrorToast('Cannot stop scheduled prompt', 'The saved schedule cannot be verified safely.')
+      return
+    }
+    if (!await askConfirm('Stop this scheduled prompt? A replacement schedule will not be stopped.', {
+      title: 'Stop scheduled prompt?', confirmLabel: 'Stop trying',
+    })) return
+    if (chat.value?.chat_id !== chatId) return
+    stopFocusPending = true
+    try { await store.stopChatRetry(chatId, scheduleId) }
+    catch (e) { stopFocusPending = false; store.pushErrorToast('Could not stop scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`) }
+    return
+  }
+  await stopObservedRecovery()
+}
+
+async function stopObservedRecovery() {
+  const chatId = chat.value.chat_id
+  try {
+    const status = await store.checkRecoveryStatus(chatId)
+    if (chat.value?.chat_id !== chatId || status.status !== 'pending' || status.mode !== 'continue_recovery' || !status.recovery_id) {
+      throw new Error('The saved recovery changed. Refresh the chat before stopping it.')
+    }
+    const recoveryId = status.recovery_id
+    if (!await askConfirm('Stop the currently observed continuation schedule? An in-flight or replaced recovery cannot be stopped here.', {
+      title: 'Stop continuation?', confirmLabel: 'Stop trying',
+    })) return
+    if (chat.value?.chat_id === chatId) {
+      stopFocusPending = true
+      try { await store.stopRecovery(chatId, recoveryId) } catch (e) { stopFocusPending = false; throw e }
+    }
+  } catch (e) {
+    store.pushErrorToast('Could not stop continuation', errorMessage(e))
+  }
 }
 
 // Open the picker for a recovery: the retry card's "Continue with..." or the
@@ -5000,31 +5109,91 @@ async function stopRetry() {
 // while the picker is open.
 function openRecoveryPicker(errorIdx: number | null) {
   if (!chat.value || chat.value.archived) return
+  if (errorIdx !== null && hasPendingRetry.value) return
   if (view.isStreaming) return
-  recoveryContext.value = { chatId: chat.value.chat_id, errorIdx }
+  const ready = errorIdx === null ? readyRecovery.value : recoveryForError(errorIdx)
+  if (!ready || ready.chatId !== chat.value.chat_id) return
+  recoveryContext.value = { chatId: ready.chatId, failureId: ready.failureId, errorIdx }
   pickerMode.value = 'recovery'
   stagedThinkingLevel.value = null
   showModelPicker.value = true
 }
 
-function startEditTitle() { titleValue.value = chat.value.title; editingTitle.value = true }
+async function startEditTitle() {
+  titleValue.value = chat.value.title
+  editingTitle.value = true
+  await nextTick()
+  titleInputEl.value?.focus()
+  titleInputEl.value?.select()
+}
+function cancelEditTitle() { titleValue.value = chat.value.title; editingTitle.value = false }
 async function saveTitle() {
   if (titleValue.value.trim() && titleValue.value !== chat.value.title) {
     await store.renameChat(chat.value.chat_id, titleValue.value.trim())
   }
   editingTitle.value = false
 }
+// A picker already open when the fold hides its chip closes with it.
+watch(() => questionCardVisible.value, visible => { if (visible && modelChipFolded()) showModelPicker.value = false })
+
+/** The short-pane fold (#2774) hides the composer's model chip while a
+ *  question card is open; the picker would open with no visible trigger. */
+const SHORT_PANE_QUERY = '(max-height: 500px)'
+function modelChipFolded(): boolean {
+  return questionCardVisible.value && typeof window.matchMedia === 'function' && window.matchMedia(SHORT_PANE_QUERY).matches
+}
+
 function toggleModelPicker() {
   if (showModelPicker.value) {
     showModelPicker.value = false
     return
   }
+  if (modelChipFolded()) return
   // The composer's chip is selection-only: a pick there changes the model
   // and never retries.
   pickerMode.value = 'normal'
   recoveryContext.value = null
   stagedThinkingLevel.value = null
   showModelPicker.value = true
+}
+
+function handleModelPickerClose(reason: 'escape' | 'other' | 'close') {
+  const chatId = chat.value?.chat_id
+  const mode = pickerMode.value
+  const generation = pickerGeneration
+  const focusedAtClose = document.activeElement
+  const closingPicker = modelPickerRef.value
+  const closingPopover = closingPicker?.querySelector('.model-selector__popover')
+  const focusWasInClosingPicker = !!focusedAtClose
+    && (!!closingPicker?.contains(focusedAtClose) || !!closingPopover?.contains(focusedAtClose))
+  showModelPicker.value = false
+  if ((reason !== 'escape' && reason !== 'close') || mode !== 'normal') return
+  void nextTick(() => {
+    const active = document.activeElement
+    const focusStillBelongsToPicker = (focusWasInClosingPicker && active === focusedAtClose)
+      || (!!active && !!closingPicker?.contains(active))
+      || (!!active && !!closingPopover?.contains(active))
+    const focusWasLost = !active || active === document.body
+    if (chat.value?.chat_id === chatId
+      && pickerMode.value === 'normal'
+      && pickerGeneration === generation + 1
+      && (focusStillBelongsToPicker || focusWasLost)
+      && composerModelTrigger.value?.isConnected
+      && !composerModelTrigger.value.disabled) composerModelTrigger.value.focus()
+  })
+}
+
+async function selectPermissionMode(mode: BridgeMode) {
+  const chatId = chat.value?.chat_id
+  if (!chatId || !isBridgeMode(mode) || chat.value.mode === mode || modeWritePending.value) return
+  try {
+    await store.updateChat(chatId, { mode })
+  } catch (e) {
+    store.pushErrorToast(
+      'Could not change permission mode',
+      `${errorMessage(e)} The server may have saved it. Reopen the chat to check.`,
+    )
+  }
 }
 
 function tierAlias(model: string): TierAlias | null {
@@ -5040,28 +5209,8 @@ function canonicalTier(model: string): string {
   return model
 }
 
-// Render the vendor behind the chat as the operator in the brain chip. Falls
-// back to the CLI provider when no bucket is set, so a chat in the legacy /
-// auto state still shows something sensible instead of going blank.
-function routingBucketLabel(bucket: string | undefined, provider: string): string {
-  if (!bucket) return provider
-  if (bucket === 'claude') return 'anthropic'
-  return bucket
-}
-
-// Vendor name for the header chip, from the chat's provider.
-function routingProviderLabel(bucket: string | undefined, provider: string): string {
-  const lower = routingBucketLabel(bucket, provider)
-  if (!lower) return ''
-  if (lower === 'anthropic') return 'Anthropic'
-  // Lower-case on purpose: that is how opencode brands itself.
-  if (lower === 'opencode') return 'opencode'
-  if (lower === 'claude') return 'Claude'
-  return lower.charAt(0).toUpperCase() + lower.slice(1)
-}
-
 function bucketLabel(bucket: BucketKey): string {
-  return BUCKET_DEFS.find((def) => def.key === bucket)?.label || 'Claude'
+  return BUCKET_DEFS.value.find((def) => def.key === bucket)?.label || bucket
 }
 
 // Which provider owns a model id. Membership in a provider's catalog is
@@ -5069,7 +5218,8 @@ function bucketLabel(bucket: BucketKey): string {
 // the catalog has not reported yet.
 function bucketForSelectedModel(model: string): BucketKey {
   const response = modelsResponse.value
-  if ((response?.opencode_models || []).includes(model)) return 'opencode'
+  const owner = (response?.providers ?? []).find(item => response?.provider_models?.[item.id]?.includes(model))
+  if (owner) return owner.id
   if (model.includes('/')) return 'opencode'
   return 'claude'
 }
@@ -5117,14 +5267,13 @@ async function runRecovery(recovery: RecoveryContext) {
   // The user may have moved to another chat while the picker was open: the
   // retry belongs to the chat it was captured in.
   if (chat.value?.chat_id !== recovery.chatId) return
-  if (recovery.errorIdx !== null) {
-    retryFromError(recovery.errorIdx)
-    return
-  }
-  await store.tryChatRetryNow(recovery.chatId)
+  await store.continueRecovery(recovery.chatId, recovery.failureId, true)
 }
 
 async function selectModel(value: string | string[], sectionKey = '') {
+  if (pickerMode.value === 'normal' && modeWritePending.value) return
+  const intentChatId = chat.value?.chat_id
+  const intentGeneration = pickerGeneration
   // One pick at a time: a second click while the first is still applying
   // must not start a second turn.
   if (modelSelectBusy.value) return
@@ -5137,17 +5286,23 @@ async function selectModel(value: string | string[], sectionKey = '') {
   // pick (which drops the recovery) and a confirmation dialog can sit over a
   // chat that changes.
   const recovery = pickerMode.value === 'recovery' ? recoveryContext.value : null
-  const chatId = chat.value.chat_id
-  const sectionBucket: Partial<Record<string, BucketKey>> = {
-    anthropic: 'claude',
-    opencode: 'opencode',
+  if (recovery?.errorIdx != null && hasPendingRetry.value) {
+    showModelPicker.value = false
+    return
   }
-  // Picking from the Anthropic section is an explicit handover to Claude Code,
+  const chatId = chat.value.chat_id
+  // Picking from a provider's section is an explicit handover to that provider,
   // never a tier change on whichever provider is active. To change tier while
   // staying on a provider, pick that provider's own model instead.
-  const targetBucket = sectionBucket[sectionKey] || bucketForSelectedModel(model)
+  const sectionProvider = sectionKey ? providerForModelSection(sectionKey) : ''
+  const targetBucket = BUCKET_DEFS.value.some(def => def.key === sectionProvider)
+    ? sectionProvider
+    : bucketForSelectedModel(model)
   const currentEntry = canonicalTier(chat.value.model)
-  const sameModelAndRoute = canonicalTier(model) === currentEntry && targetBucket === activeBucket.value
+  // The row a `default` chat shows as current is the same choice, not a pin.
+  const shownEntry = canonicalTier(displayedModel(modelsResponse.value, activeBucket.value, activeModelId.value || ''))
+  const sameModelAndRoute = (canonicalTier(model) === currentEntry || canonicalTier(model) === shownEntry)
+    && targetBucket === activeBucket.value
   if (sameModelAndRoute && !recovery) {
     // The composer's picker is selection-only: the model already in use is a
     // no-op. In a recovery the same model still retries.
@@ -5158,12 +5313,17 @@ async function selectModel(value: string | string[], sectionKey = '') {
   // CLI with its own session, so the new one has never seen this chat.
   const targetRoute = targetBucket
   const currentRoute = activeBucket.value
+  if (recovery && targetRoute !== currentRoute) {
+    showModelPicker.value = false
+    store.pushErrorToast('Cannot continue with another provider', 'The original provider session is required to continue this failure.')
+    return
+  }
   const updates: {
     provider: ProviderKey
     model: string
     thinking_level?: string
   } = {
-    provider: (BUCKET_DEFS.find(def => def.key === targetBucket)?.provider || 'claude') as ProviderKey,
+    provider: targetBucket,
     model,
   }
   const targetLevels = modelsResponse.value?.model_reasoning_levels?.[model]
@@ -5171,6 +5331,16 @@ async function selectModel(value: string | string[], sectionKey = '') {
   // when the catalog says that model cannot do it, the retry falls back to
   // the provider default.
   const staged = recovery ? stagedThinkingLevel.value : null
+  if (recovery && (recovery.chatId !== chatId || chat.value.failure_id !== recovery.failureId)) {
+    showModelPicker.value = false
+    store.pushErrorToast('Cannot continue this failure', 'The failure has changed. Refresh the chat before continuing.')
+    return
+  }
+  if (recovery && (!sameModelAndRoute || staged !== null)) {
+    showModelPicker.value = false
+    store.pushErrorToast('Cannot change model during recovery', 'Model and thinking changes cannot yet be guarded against a newer turn. Choose the current model to continue.')
+    return
+  }
   if (staged !== null) {
     const providerLevels = modelsResponse.value?.thinking_levels?.[updates.provider]
     const allowed = targetLevels?.length ? targetLevels : providerLevels
@@ -5199,6 +5369,7 @@ async function selectModel(value: string | string[], sectionKey = '') {
         if (!ok) return
         // The user answered a dialog: the chat may have moved under it.
         if (chat.value?.chat_id !== chatId) return
+        if (recovery?.errorIdx != null && hasPendingRetry.value) return
         const applied = await applyModelChoice(chatId, updates, true, staged)
         if (!applied) return
       } else {
@@ -5217,28 +5388,35 @@ async function selectModel(value: string | string[], sectionKey = '') {
     }
   } finally {
     modelSelectBusy.value = false
-    showModelPicker.value = false
+    if (chat.value?.chat_id === intentChatId && pickerGeneration === intentGeneration) {
+      showModelPicker.value = false
+    }
   }
 }
 
 async function selectThinking(level: string) {
+  const intentChatId = chat.value?.chat_id
+  const intentGeneration = pickerGeneration
   if (pickerMode.value === 'recovery') {
     // A recovery stages the level for the retry: the model that is about to
     // be picked may not support it, and the picker stays open until then.
     stagedThinkingLevel.value = level
     return
   }
+  if (modeWritePending.value) return
   // '' = provider default. Safe mid-chat: it never invalidates the
   // provider session, so no handover is involved.
   try {
     await store.updateChat(chat.value.chat_id, { thinking_level: level })
-    showModelPicker.value = false
+    if (chat.value?.chat_id === intentChatId && pickerGeneration === intentGeneration) {
+      showModelPicker.value = false
+    }
   } catch (e) {
     store.pushErrorToast('Could not change the thinking level', errorMessage(e))
   }
 }
 
-/* Close picker on click outside or Escape */
+/* Refresh available models on open and clear picker-specific state on close. */
 watch(showModelPicker, (open) => {
   if (!open) {
     // A capability-card "Open picker" filtered the sections; drop the filter
@@ -5253,20 +5431,6 @@ watch(showModelPicker, (open) => {
   // still loading when the chat opened would otherwise stay missing from the
   // picker until the chat is reopened. The server caches the list.
   void loadModels()
-  const clickHandler = (e: MouseEvent) => {
-    if (modelPickerRef.value && !modelPickerRef.value.contains(e.target as Node)) {
-      showModelPicker.value = false
-    }
-  }
-  const keyHandler = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      showModelPicker.value = false
-    }
-  }
-  setTimeout(() => {
-    window.addEventListener('click', clickHandler, { once: true })
-    window.addEventListener('keydown', keyHandler, { once: true })
-  }, 0)
 })
 
 /** The task note's Mark done already asked, and said the chat would be archived. */
@@ -5284,10 +5448,10 @@ const { archiveChatWithTaskCheck } = useArchiveChat()
 async function doArchive() {
   // With the title rail on, archiving moves to the next chat in its order (the
   // previous one at the end), sliding in like a swipe, rather than going Home.
-  const next = titleRailOn.value ? (titleRail.neighbours.value.next ?? titleRail.neighbours.value.previous) : null
-  if (next) markRailArrival(next === titleRail.neighbours.value.next ? 1 : -1)
+  const next = titleRailOn.value && !props.beside ? (titleRail.neighbours.value.next ?? titleRail.neighbours.value.previous) : null
+  if (next) markChatRailArrival(next === titleRail.neighbours.value.next ? 1 : -1)
   try {
-    if (!await archiveChatWithTaskCheck(chat.value, { next: next ?? undefined })) { if (next) markRailArrival(0); return }
+    if (!await archiveChatWithTaskCheck(chat.value, { next: next ?? undefined })) { if (next) markChatRailArrival(0); return }
   } catch {
     // archiveChat already reconnected the sockets and raised an error toast.
     // Keep the pane open so the still-live chat stays reachable.
@@ -5298,6 +5462,15 @@ async function doArchive() {
 }
 
 const taskSignals = useTaskSignalsStore()
+
+/** Chat details shows its Origin section only when one of its rows would
+ *  render: an automation, a task (as TaskOriginNote decides), or a memory pass. */
+const originShown = computed(() => {
+  const current = chat.value
+  if (chatSchedules.value.length || memoryPassOrigin.value) return true
+  const delegated = current.helper?.kind === 'task_delegation' && !!current.helper.task_id
+  return delegated || !!taskSignals.taskForChat(current) || taskSignals.linkedTasksForChat(current).length > 0
+})
 
 /**
  * The task this archived chat's attempt still holds, settled because the chat
@@ -5349,9 +5522,105 @@ function archiveActiveChat() {
 
 // Expose app-level shortcuts to the layout, which owns the global keydown.
 defineExpose({ toggleModelPicker, archiveActiveChat, handleQuestionShortcut, handlePermissionShortcut, handleSendShortcut, selectAdjacentChat, focusComposer })
+
+// Keep the focused draft or question field visible after layout changes.
+let composerFrame = 0
+function keepFocusedComposerVisible() { scheduleFocusedVisibility(false) }
+function keepFocusedFieldVisible() { scheduleFocusedVisibility(true) }
+function scheduleFocusedVisibility(includeQuestionField: boolean) {
+  cancelAnimationFrame(composerFrame)
+  composerFrame = requestAnimationFrame(() => {
+    const column = chatColumnEl.value, active = document.activeElement
+    if (!column?.isConnected || !(active instanceof HTMLElement) || !active.isConnected) return
+    const isComposer = active === inputEl.value
+    const body = includeQuestionField && !isComposer && active.matches('.question-other') ? active.closest<HTMLElement>('.question-form-body') : null
+    if (!isComposer && !body) return
+    const viewport = window.visualViewport
+    const bounds = column.getBoundingClientRect()
+    const top = Math.max(bounds.top, viewport?.offsetTop ?? 0)
+    const bottom = Math.min(bounds.bottom, (viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight))
+    if (body) {
+      const visible = body.getBoundingClientRect(), rect = active.getBoundingClientRect()
+      const bodyTop = Math.max(visible.top, top), bodyBottom = Math.min(visible.bottom, bottom)
+      const delta = rect.bottom > bodyBottom ? rect.bottom - bodyBottom : rect.top < bodyTop ? rect.top - bodyTop : 0
+      if (Math.abs(delta) > 1) body.scrollTop += delta
+    }
+    const rect = active.getBoundingClientRect()
+    const delta = rect.bottom > bottom ? rect.bottom - bottom : rect.top < top ? rect.top - top : 0
+    if (Math.abs(delta) > 1) column.scrollTop += delta
+  })
+}
+
+onMounted(() => {
+  const inputObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(keepFocusedComposerVisible)
+  const geometryObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(keepFocusedFieldVisible)
+  if (panelEl.value) geometryObserver?.observe(panelEl.value)
+  watch(inputEl, (input, previous) => {
+    if (previous) { inputObserver?.unobserve(previous); previous.removeEventListener('focus', keepFocusedComposerVisible) }
+    if (input) { inputObserver?.observe(input); input.addEventListener('focus', keepFocusedComposerVisible) }
+  }, { immediate: true, flush: 'post' })
+  watch(() => [questionCardVisible.value, visibleApprovals.value, needsYouActions.value, activeCapabilityQuestions.value, view.currentQueued, dockExpanded.value, slash.visible.value, slash.matches.value.length, showMentionPicker.value, filteredMentions.value.length], keepFocusedComposerVisible, { flush: 'post' })
+  const viewport = window.visualViewport
+  viewport?.addEventListener('resize', keepFocusedFieldVisible)
+  viewport?.addEventListener('scroll', keepFocusedFieldVisible)
+  onBeforeUnmount(() => {
+    cancelAnimationFrame(composerFrame)
+    inputEl.value?.removeEventListener('focus', keepFocusedComposerVisible)
+    inputObserver?.disconnect()
+    geometryObserver?.disconnect()
+    viewport?.removeEventListener('resize', keepFocusedFieldVisible)
+    viewport?.removeEventListener('scroll', keepFocusedFieldVisible)
+  })
+})
+
+// Keyboard selection must remain visible without scrolling the surrounding pane.
+function revealHighlightedPickerRow(selector: string) {
+  const picker = chatColumnEl.value?.querySelector<HTMLElement>(selector)
+  const row = picker?.querySelector<HTMLElement>('[aria-selected="true"]')
+  if (!picker || !row) return
+  const bounds = picker.getBoundingClientRect(), item = row.getBoundingClientRect()
+  const top = bounds.top + picker.clientTop, bottom = top + picker.clientHeight
+  const delta = item.bottom > bottom ? item.bottom - bottom : item.top < top ? item.top - top : 0
+  if (Math.abs(delta) > 1) picker.scrollTop += delta
+}
+watch(() => [slash.visible.value, slash.highlight.value, slash.matches.value.length], () => {
+  if (slash.visible.value) revealHighlightedPickerRow('.commands-picker:not(.mention-picker)')
+}, { flush: 'post' })
+watch(() => [showMentionPicker.value, mentionHighlightIdx.value, filteredMentions.value.length], () => {
+  if (showMentionPicker.value) revealHighlightedPickerRow('.mention-picker')
+}, { flush: 'post' })
+
+onMounted(() => {
+  let observer: ResizeObserver | null = null
+  watch(questionCardEl, card => {
+    observer?.disconnect()
+    if (!card || typeof ResizeObserver === 'undefined') return
+    const header = card.querySelector<HTMLElement>('.question-card-header')!
+    const actions = card.querySelector<HTMLElement>('.question-card-actions')!
+    const measure = () => {
+      const css = getComputedStyle(card)
+      const chrome = header.getBoundingClientRect().height + actions.getBoundingClientRect().height
+      const extra = parseFloat(css.paddingTop) + parseFloat(css.paddingBottom) + parseFloat(css.borderTopWidth) + parseFloat(css.borderBottomWidth) + 2 * parseFloat(css.rowGap)
+      const value = `${chrome + extra + 44}px`
+      if (card.style.getPropertyValue('--question-min') !== value) card.style.setProperty('--question-min', value)
+    }
+    observer = new ResizeObserver(measure)
+    observer.observe(card, { box: 'border-box' })
+    observer.observe(header, { box: 'border-box' })
+    observer.observe(actions, { box: 'border-box' })
+    measure()
+  }, { immediate: true, flush: 'post' })
+  onBeforeUnmount(() => observer?.disconnect())
+})
+
 </script>
 
 <style scoped>
+.background-activity {
+  color: var(--fg2);
+  font-size: var(--text-sm);
+  padding: var(--space-2) var(--space-3);
+}
 .chat-panel {
   flex: 1;
   display: flex;
@@ -5437,7 +5706,7 @@ defineExpose({ toggleModelPicker, archiveActiveChat, handleQuestionShortcut, han
 /* The header's own button rules set `position: relative`, which would let the
    floating trigger's `top` push this one below the header's centre line. */
 .work-inspector-trigger--header {
-  position: static;
+  position: relative;
   top: auto;
   right: auto;
   flex: none;
@@ -5471,6 +5740,7 @@ defineExpose({ toggleModelPicker, archiveActiveChat, handleQuestionShortcut, han
   padding: 7px;
   color: var(--fg2);
 }
+.chat-rail--drawer .chat-rail-hide { min-width: var(--touch); min-height: var(--touch); }
 @media (pointer: coarse) {
   .chat-rail-hide { min-width: var(--touch); min-height: var(--touch); }
 }
@@ -5481,7 +5751,9 @@ defineExpose({ toggleModelPicker, archiveActiveChat, handleQuestionShortcut, han
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow-y: auto;
 }
+.chat-column > .commands-picker { flex-shrink: 0; max-height: min(240px, 50%); box-sizing: border-box; }
 
 .chat-rail {
   flex: 0 0 var(--chat-rail-w);
@@ -5509,27 +5781,12 @@ defineExpose({ toggleModelPicker, archiveActiveChat, handleQuestionShortcut, han
   box-shadow: 0 10px 28px -14px rgb(26 26 46 / 28%);
 }
 
-.chat-rail-origin {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
-  margin: 0 0 18px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg2);
-  color: var(--fg2);
-  line-height: 1.45;
-}
-.chat-rail-origin-icon { flex: none; margin-top: 2px; color: var(--fg3); }
-.chat-rail-origin a {
-  color: var(--fg);
-  font-weight: 650;
-  text-decoration: underline;
-  text-decoration-color: var(--border-strong);
-  text-underline-offset: 3px;
-}
-.chat-rail-origin a:hover { text-decoration-color: currentColor; }
+/* Chat details' sections: each direct child section is a block with the
+   same padding, and one hairline rule separates two blocks (none above the
+   first). Rows and headings come from chatDetails.css. */
+.chat-rail > .cd-block { padding: 14px 0 12px; }
+.chat-rail > .cd-block + .cd-block { border-top: 1px solid var(--border); }
+.chat-rail-head + .cd-block { padding-top: 2px; }
 
 /* The same origin sentence for a chat whose Chat details rail is hidden, above
    the transcript. Flat, and sharing the rail's link treatment: one sentence in
@@ -5573,44 +5830,6 @@ defineExpose({ toggleModelPicker, archiveActiveChat, handleQuestionShortcut, han
   border-radius: var(--radius-xs);
 }
 
-.chat-rail-tool {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--fg);
-}
-.chat-rail-tool small {
-  margin-right: 4px;
-  color: var(--fg3);
-  font-size: var(--text-xs);
-}
-.chat-rail-sublabel { margin-top: var(--space-3); }
-/* The shared rail rhythm is `.rail-section + .rail-section`; this wrapper
-   (the focus target for "See what Ciao knows") sits between two of them. */
-.chat-rail-agent-context + .rail-section { margin-top: var(--space-5); }
-/* The terminal row closes the repository block, a little tighter than the
-   gap between sections; with no repository it starts the rail. */
-.chat-rail-repo + .chat-rail-terminal { margin-top: var(--space-3); }
-.chat-rail-terminal + .chat-rail-agent-context { margin-top: var(--space-5); }
-.chat-rail-more {
-  margin-top: var(--space-1);
-  padding: 4px 0;
-  border: 0;
-  background: none;
-  color: var(--fg2);
-  font: inherit;
-  font-size: var(--text-xs);
-  text-decoration: underline;
-  text-decoration-color: var(--border-strong);
-  text-underline-offset: 3px;
-  cursor: pointer;
-}
-.chat-rail-more:hover { color: var(--fg); text-decoration-color: currentColor; }
-.chat-rail-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
-@media (pointer: coarse) {
-  .chat-rail-more { min-height: var(--touch); }
-}
 .chat-rail-repo:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 4px;
@@ -5621,52 +5840,7 @@ defineExpose({ toggleModelPicker, archiveActiveChat, handleQuestionShortcut, han
   outline-offset: 4px;
   border-radius: var(--radius-xs);
 }
-.chat-rail-subagent {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.chat-rail-subhead {
-  margin: var(--space-3) 0 var(--space-1);
-  color: var(--fg3);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-.chat-rail-running .rail-label + .chat-rail-subhead { margin-top: var(--space-1); }
 
-.chat-rail-file { min-width: 0; max-width: 100%; }
-.chat-rail-file > span,
-.chat-rail-file > small { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-/* .rail-item stacks its children; an agent row reads as one line. */
-.chat-rail-agent {
-  flex-direction: row;
-  align-items: center;
-  justify-content: flex-start;
-  gap: var(--space-2);
-}
-.chat-rail-agent small { flex-shrink: 0; font-family: var(--font-mono); }
-.chat-rail-agent-arrow { flex-shrink: 0; margin-left: auto; color: var(--fg3); }
-
-
-.drop-overlay {
-  position: absolute;
-  inset: 0;
-  background: rgba(233, 69, 96, 0.1);
-  border: 2px dashed var(--accent);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--accent);
-  font-size: 18px;
-  z-index: 10;
-  pointer-events: none;
-}
 
 /* Scroll-to-bottom float button — centered inside .chat-with-sidebar
    (which ends at the top of the composer) so bottom:12px stays 12px
@@ -5723,13 +5897,6 @@ defineExpose({ toggleModelPicker, archiveActiveChat, handleQuestionShortcut, han
   text-align: left;
 }
 
-/* Sizing, hover fill and touch padding all come from PaneHeader's shared
-   .btn-icon rules, so this only sets the resting colour: the same quiet --fg3
-   as the trailing actions, since closing the chat is not the errand you came
-   here for. `flex: none` keeps the box its own size inside the title row. */
-.close-btn { color: var(--fg3); flex: none; }
-.close-btn:hover { color: var(--fg); }
-
 /* The title header names the conversation only; project context lives in
    Chat details and the sidebar rather than competing with the title. */
 .header-breadcrumb {
@@ -5741,55 +5908,12 @@ defineExpose({ toggleModelPicker, archiveActiveChat, handleQuestionShortcut, han
   position: relative;
 }
 
-.header-breadcrumb .chat-title {
-  flex: 0 1 auto;
-}
-.header-breadcrumb .chat-title-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 100%;
-}
-/* A long title wraps to at most two lines instead of pushing the code badge
-   out of the header. PaneHeader's shared .pane-title rules are `nowrap` with
-   an ellipsis, so they are overridden here rather than globally: the chat
-   title is the one title that may take a second line, and the full title
-   stays in the title attribute. `overflow-wrap: anywhere` breaks a title
-   that has no spaces in it (a URL, a path). */
-.chat-title-signals { flex: none; margin-left: var(--space-1); }
-
-.chat-title-row .chat-title {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  white-space: normal;
-  line-height: 1.25;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-}
 /* Rail mode: close and the title block share one vertical centre, and the row is
    the reading column's width (it starts where the column starts), so the rail can
    centre its title on the chat rather than on the whole header. */
-.chat-column--leaning { will-change: transform, opacity; }
-.chat-column:not(.chat-column--leaning) { transition: transform 280ms var(--ease), opacity 280ms var(--ease); }
-.chat-column--arrive-next { animation: chat-arrive 260ms var(--ease) both; --arrive-from: 12%; }
-.chat-column--arrive-prev { animation: chat-arrive 260ms var(--ease) both; --arrive-from: -12%; }
-@keyframes chat-arrive { from { transform: translateX(var(--arrive-from)); opacity: 0; } }
-@media (prefers-reduced-motion: reduce) {
-  .chat-column:not(.chat-column--leaning) { transition: none; }
-  .chat-column--arrive-next, .chat-column--arrive-prev { animation: none; }
-}
-.header-breadcrumb .chat-title-row--rail { flex: 1 1 auto; width: 100%; max-width: var(--chat-measure); align-items: center; }
-
-.chat-title {
-  cursor: pointer;
-}
+/* ItemTitleRow's rail row, capped at the chat's reading measure. */
+.header-breadcrumb .chat-title-row--rail { max-width: var(--chat-measure); }
+.header-breadcrumb .chat-title-row--editing { flex: 1 1 auto; width: 100%; }
 
 .title-input {
   font-weight: 600;
@@ -6126,7 +6250,7 @@ defineExpose({ toggleModelPicker, archiveActiveChat, handleQuestionShortcut, han
   padding: 0;
   background: transparent;
   border: 0;
-  line-height: 1.65;
+  line-height: 1.55;
 }
 
 /* A message's actions and the turn's facts. The row is always laid out, so it
@@ -6262,59 +6386,29 @@ defineExpose({ toggleModelPicker, archiveActiveChat, handleQuestionShortcut, han
 
 .retry-btn {
   margin-top: 6px;
-  padding: 4px 12px;
+  padding: 8px 16px;
   background: var(--bg3);
   color: var(--fg);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: var(--radius);
   font-family: var(--font);
-  font-size: 11px;
+  font-size: var(--text-sm);
+  font-weight: 600;
   cursor: pointer;
 }
 .retry-btn:hover { background: var(--border-strong); border-color: var(--fg2); }
 .retry-btn:active { transform: scale(0.97); }
+@media (pointer: coarse) {
+  .retry-btn { min-height: var(--touch); }
+}
 .error-actions {
   display: flex;
-  gap: 6px;
+  gap: var(--space-2);
   flex-wrap: wrap;
 }
 
 .fix-btn { color: var(--accent); border-color: var(--accent); }
 .fix-btn:hover { background: var(--accent); color: var(--bg); border-color: var(--accent); }
-
-.retry-card {
-  align-self: center;
-  width: min(680px, 90%);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-3);
-  background: rgba(255, 193, 7, 0.08);
-  border: 1px solid rgba(255, 193, 7, 0.28);
-  border-radius: var(--radius);
-  color: var(--fg);
-}
-
-.retry-card-main {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
-.retry-card-icon { flex-shrink: 0; }
-.retry-card-title { font-size: var(--text-sm); font-weight: 700; }
-.retry-card-meta { color: var(--fg2); font-size: var(--text-xs); margin-top: 2px; }
-.retry-card-actions { display: flex; gap: var(--space-2); flex-shrink: 0; }
-.retry-card-hint { flex-basis: 100%; margin-top: 0; }
-
-@media (max-width: 640px) {
-  .retry-card { align-items: stretch; flex-direction: column; }
-  .retry-card-actions { justify-content: flex-end; }
-  .retry-card-hint { flex-basis: auto; }
-}
 
 /* Activity blocks (live streaming) */
 .activity-block {
@@ -6371,33 +6465,6 @@ details[open] > .activity-summary::before {
 .activity-lines {
   padding: 4px 10px 6px;
   border-top: 1px solid var(--border);
-}
-
-/* "N agents" header pill: background subagents still running after the
-   parent turn ended (view.activeBackgroundAgents, fed by /ws/events). */
-.bg-agents-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 9px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  font-size: 11px;
-  color: var(--fg2);
-  white-space: nowrap;
-}
-
-.bg-agents-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent2);
-  animation: bg-agents-pulse 1.6s ease-in-out infinite;
-}
-
-@keyframes bg-agents-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.35; }
 }
 
 /* Message content (markdown) */
@@ -6524,7 +6591,7 @@ details[open] > .activity-summary::before {
 }
 
 .chat-panel :deep(.code-copy-btn[data-copy-state="failed"]) {
-  color: var(--error);
+  color: var(--error-text);
   border-color: color-mix(in srgb, var(--error) 45%, var(--border));
 }
 
@@ -6534,9 +6601,9 @@ details[open] > .activity-summary::before {
   line-height: 1.35;
   font-weight: 700;
 }
-.message-content :deep(h1) { font-size: 1.5em; }
-.message-content :deep(h2) { font-size: 1.25em; }
-.message-content :deep(h3) { font-size: 1.1em; }
+.message-content :deep(h1) { font-size: 1.35em; }
+.message-content :deep(h2) { font-size: 1.18em; }
+.message-content :deep(h3) { font-size: 1.08em; }
 
 .message-content :deep(p) { margin: 4px 0; }
 .message-content :deep(ul),
@@ -6636,7 +6703,7 @@ details[open] > .activity-summary::before {
   cursor: pointer;
 }
 /* A tool call whose result came back is_error (#1416). */
-.activity-line.failed { color: var(--error); }
+.activity-line.failed { color: var(--error-text); }
 .message-content :deep(a.file-link:hover),
 .activity-line :deep(a.file-link:hover),
 :deep(a.file-link:hover) {
@@ -6672,6 +6739,10 @@ details[open] > .activity-summary::before {
   overscroll-behavior-inline: contain;
   -webkit-overflow-scrolling: touch;
 }
+/* User bubbles are right-aligned, so there is no free space to their right. */
+.message.user .message-content :deep(.markdown-table-scroll) {
+  max-width: 100%;
+}
 .message-content :deep(.markdown-table-scroll:focus-visible) {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -6706,9 +6777,6 @@ details[open] > .activity-summary::before {
 .message-content :deep(tbody tr:nth-child(even) > td) {
   background: color-mix(in srgb, var(--fg) 2.5%, transparent);
 }
-.message-content :deep(tr > :first-child) {
-  white-space: nowrap;
-}
 .message-content :deep(tbody tr > td:first-child) {
   font-weight: 600;
 }
@@ -6732,15 +6800,6 @@ details[open] > .activity-summary::before {
   text-align: right;
 }
 
-/* Marks a request sent into the running reply. Same treatment as the
-   automation mark: a property of the message, not part of the timestamp. */
-.steered-mark {
-  color: var(--accent);
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  margin-right: 6px;
-}
-
 /* Marks a turn fired by an automation. Accent-coloured so it reads as a
    property of the message, not as part of the timestamp next to it. */
 .unattended-mark {
@@ -6759,129 +6818,47 @@ details[open] > .activity-summary::before {
 }
 
 .message-images { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
-.message-image-link { display: inline-block; line-height: 0; text-decoration: none; }
+.message-image-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  padding: 0 10px 0 3px;
+  border: 1px solid color-mix(in srgb, var(--accent2) 45%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent2) 12%, transparent);
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--text-xs);
+  line-height: 1.35;
+  cursor: zoom-in;
+}
+.message-image-link:hover .message-image-label { color: var(--accent2); }
+.message-image-link:focus-visible { outline: 2px solid var(--accent2); outline-offset: 1px; }
+.message-image-label { white-space: nowrap; }
+@media (pointer: coarse) { .message-image-link { min-height: var(--touch); } }
 .message-files { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 6px; padding: 0; list-style: none; }
 .message-file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg2); color: var(--fg); font-size: var(--text-xs); }
 .message-file-icon { flex: none; color: var(--accent2); }
 .message-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
 .message-image {
-  max-height: 160px;
-  max-width: 240px;
-  border-radius: 6px;
+  flex: none;
+  width: 24px;
+  height: 24px;
   object-fit: cover;
-  border: 1px solid var(--border);
-  cursor: zoom-in;
+  border-radius: 5px;
   background: var(--bg);
 }
 
-/* Pending attachments row: images, chat comments and file comments all stage
-   here above the input. The drawers hold the full text. */
-.pending-attachments {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 4px 2px;
-  flex-shrink: 0;
-  /* Comments wrap onto new rows, so cap the row before a long comment session
-     pushes the input off screen. */
-  max-height: 25vh;
-  overflow-y: auto;
-}
-
-.image-preview {
-  position: relative;
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-}
-
-.image-preview-thumb {
-  height: 56px;
-  width: 56px;
-  object-fit: cover;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-}
-
-.image-preview-remove {
-  position: absolute;
-  top: -12px;
-  right: -12px;
-  box-sizing: content-box;
-  width: 18px;
-  height: 18px;
-  padding: 13px;
-  border: none;
-  border-radius: 50%;
-  background: var(--bg3);
-  color: var(--fg);
-  font-size: 14px;
-  line-height: 16px;
-  cursor: pointer;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.3);
-}
-
-.image-ref-chip {
-  min-height: var(--touch);
-  padding: 2px 6px;
-  font-size: 11px;
-  font-family: var(--font-mono);
-  color: var(--fg2);
-  background: var(--bg3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  cursor: pointer;
-  transition: background 120ms var(--ease), color 120ms var(--ease);
-  line-height: 1;
-}
-.image-ref-chip:hover { background: var(--accent); color: var(--bg); border-color: var(--accent); }
-.image-ref-chip:active { background: var(--accent2); }
-
-.comment-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 100%;
-  min-height: 30px;
-  padding: 0 4px 0 8px;
-  border: 1px solid color-mix(in srgb, var(--accent2) 45%, var(--border));
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--accent2) 12%, transparent);
-  color: var(--fg);
-  font-size: var(--text-xs);
-  line-height: 1.35;
-  box-sizing: border-box;
-}
 /* The chip whose edit popover is open. */
 .comment-chip.is-editing {
   border-color: var(--accent2);
   background: color-mix(in srgb, var(--accent2) 20%, transparent);
 }
-.comment-chip-icon { flex: none; line-height: 1; color: var(--accent2); }
-.comment-chip-body {
-  display: flex;
-  flex-direction: row;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-  flex: 1;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.comment-chip-body > * { min-width: 0; }
 .comment-chip-file {
-  flex: 0 1 auto;
-  max-width: 180px;
+  /* Yields width before the note: the note is what the user wrote. */
+  flex: 0 4 auto;
+  max-width: 60%;
   color: var(--fg2);
   white-space: nowrap;
   overflow: hidden;
@@ -6889,39 +6866,13 @@ details[open] > .activity-summary::before {
 }
 .comment-chip-line { color: var(--fg2); font-weight: 400; }
 .comment-chip-quote {
-  flex: 0 1 auto;
-  max-width: 180px;
+  /* Yields width before the note: the note is what the user wrote. */
+  flex: 0 4 auto;
+  max-width: 60%;
   color: var(--fg2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.comment-chip-note {
-  flex: 0 1 auto;
-  max-width: 160px;
-  color: var(--fg);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.file-chip-name { flex: 0 1 auto; min-width: 0; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
-.comment-chip-remove {
-  position: relative;
-  flex-shrink: 0;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--fg3);
-  font-size: 14px;
-  line-height: 1;
-  cursor: pointer;
-}
-.comment-chip-remove:hover { background: var(--bg3); color: var(--fg); }
-@media (pointer: coarse) {
-  .comment-chip-remove::after { content: ''; position: absolute; inset: -10px; }
 }
 
 
@@ -6982,88 +6933,10 @@ details[open] > .activity-summary::before {
   background: none;
 }
 
-/* Focus lands here from the composer bar's activity cluster; the outline says where. */
-.chat-rail-running:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 4px;
-  border-radius: var(--radius-xs);
-}
-
-.bg-agents-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--accent);
-  flex-shrink: 0;
-  animation: bg-agents-pulse 1.4s ease-in-out infinite;
-}
-
-@keyframes bg-agents-pulse {
-  0%, 100% { opacity: 0.35; }
-  50% { opacity: 1; }
-}
 
 
-/* Slash-command picker */
-.commands-picker {
-  max-height: 240px;
-  overflow-y: auto;
-  margin: 0;
-  padding: 4px 0;
-  border: 1px solid var(--border);
-  border-bottom: none;
-  border-radius: 8px 8px 0 0;
-  background: var(--bg);
-  font-size: 0.9rem;
-}
-.commands-picker-row {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 12px;
-  cursor: pointer;
-}
-.commands-picker-row.active {
-  background: var(--bg3);
-}
-.commands-picker-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  white-space: nowrap;
-  overflow: hidden;
-}
-.commands-picker-name {
-  font-family: var(--font-mono);
-  font-weight: 600;
-  flex-shrink: 0;
-}
-.commands-picker-kind {
-  color: var(--accent2);
-  font-size: 0.72em;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  flex-shrink: 0;
-}
-.commands-picker-hint {
-  color: var(--fg3);
-  font-family: var(--font-mono);
-  font-size: 0.85em;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.commands-picker-desc {
-  color: var(--fg3);
-  font-size: 0.85em;
-  line-height: 1.35;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
+/* Slash-command picker styles are shared with SlashCommandPicker.vue through
+   slashCommands.css; the @-mention picker below reuses the same classes. */
 
 .mention-picker-row {
   min-height: var(--touch);
@@ -7098,240 +6971,41 @@ details[open] > .activity-summary::before {
 
 
 
-/* Buttons sit in a row at the bottom by default; once the textarea grows
-   tall enough they stack vertically. */
-.input-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-
-
-
-
-.chat-input {
-  display: block;
-  width: 100%;
-  box-sizing: border-box;
-  resize: none;
-  height: auto;
-  min-height: 56px;
-  max-height: 200px;
-  padding: 10px 12px 6px;
-  border: 0;
-  background: transparent;
-  color: var(--fg);
-  font: inherit;
-  font-size: calc(15px * var(--font-scale));
-  line-height: 1.45;
-}
-
-/* The command surface (same shape as Home's HomeIntake): attachments,
-   the prompt, then one bar of controls under a hairline. */
-.composer-surface {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  padding: 7px;
-  border: 1px solid var(--border-strong);
-  border-radius: 15px;
-  background: var(--bg2);
-  box-shadow: 0 12px 40px rgb(0 0 0 / 12%);
-  transition: border-color 160ms var(--ease), box-shadow 160ms var(--ease);
-}
-
-.composer-surface:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
-  box-shadow: 0 12px 40px rgb(0 0 0 / 12%), 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
-}
-
-.composer-surface .chat-input:focus {
-  outline: none;
-  box-shadow: none;
-}
-
-.composer-surface .chat-input::placeholder {
-  color: var(--fg3);
-}
-
-.composer-bar {
-  min-width: 0;
-  padding: 6px 2px 0 2px;
-  border-top: 1px solid var(--border);
-}
-
-.composer-bar:focus { outline: none; }
-.composer-bar:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-.composer-kbd {
-  margin-right: 6px;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--fg3);
-  font-size: var(--text-sm);
-}
-/* A real keycap: readable glyphs at body size, bordered, so the chord is
-   legible next to the send button rather than a faint mono smudge. It follows
-   the body font (--font), so Serif or Mono in Settings > Appearance changes it. */
-.composer-kbd kbd {
-  display: inline-grid;
-  place-items: center;
-  min-width: 22px;
-  height: 22px;
-  padding: 0 6px;
-  box-sizing: border-box;
-  border: 1px solid var(--border-strong);
-  border-bottom-width: 2px;
-  border-radius: 5px;
-  background: var(--bg-elev);
-  color: var(--fg2);
-  font-family: var(--font);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  line-height: 1;
-}
-
-.composer-model {
-  min-width: 0;
-  height: auto;
-}
-
-.composer-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  max-width: 100%;
-  min-height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-elev);
-  color: var(--fg2);
-  font: inherit;
-  font-size: var(--text-sm);
-  cursor: pointer;
-  transition: border-color 120ms var(--ease), color 120ms var(--ease);
-}
-
-.composer-chip:hover,
-.composer-chip[aria-expanded="true"] {
-  border-color: var(--border-strong);
-  color: var(--fg);
-}
-
-.composer-chip svg { flex: none; }
-
-.composer-chip-label {
-  min-width: 0;
-  max-width: 30ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.composer-move-bg { flex: none; margin-right: 6px; }
-.composer-move-bg:disabled { opacity: 0.6; cursor: progress; }
-.composer-move-bg:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.composer-move-bg-short { display: none; }
-
-.composer-model-dot {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 7px;
-  border-radius: 50%;
-  background: var(--accent2);
-}
-
-/* Touch layouts keep full 44px targets for every composer control. */
-@media (pointer: coarse), (max-width: 700px) {
-  .composer-chip { min-height: var(--touch); }
-  .composer-move-bg { min-width: var(--touch); }
-  .image-btn,
-  .send-btn { width: var(--touch); height: var(--touch); }
-}
-
-@media (max-width: 700px) {
-  .chat-input { font-size: max(16px, calc(16px * var(--font-scale))); }
-  .composer-kbd { display: none; }
-  .composer-chip-label { max-width: 16ch; }
-  .composer-move-bg-long { display: none; }
-  .composer-move-bg-short { display: inline; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .composer-surface { transition: none; }
-}
-
 .archived-notice {
   flex: 1;
-  color: var(--fg2);
-  font-size: var(--text-base);
-  text-align: center;
-  padding: 10px 12px;
+  min-width: 0;
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-2);
-}
-
-.archived-notice-row {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
   flex-wrap: wrap;
-}
-
-/* The link back to the memory pass this chat spawned. 44px like every control
-   in this footer. */
-.archive-memory-pass-btn {
-  min-height: 44px;
-  min-width: 44px;
-}
-
-.image-btn {
-  flex-shrink: 0;
-  cursor: pointer;
-  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 8px;
-  color: var(--fg2);
-  transition: background 120ms var(--ease), color 120ms var(--ease);
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  padding: 7px 7px 7px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-composer);
+  background: var(--bg2);
 }
-.image-btn:hover { background: var(--bg3); color: var(--fg); }
-.image-btn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-.send-btn {
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  border: none;
-  border-radius: 9px;
-  cursor: pointer;
-  transition: background 120ms var(--ease), transform 120ms var(--ease);
-  background: var(--accent);
-  color: var(--on-accent);
+.archived-notice-text {
+  margin: 0;
+  color: var(--fg2);
+  font-size: var(--text-sm);
 }
-.send-btn:hover { background: var(--accent-strong); }
-.send-btn:active { transform: scale(0.96); }
-.send-btn:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
-.send-btn.is-stop {
-  background: var(--bg3);
-  color: var(--fg);
+
+.archived-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-left: auto;
 }
-.send-btn.is-stop:hover { background: color-mix(in srgb, var(--error) 22%, var(--bg3)); }
+
+/* On a phone the actions take their own full-width row, as even buttons. */
+@media (max-width: 767px) {
+  .archived-notice { padding: 10px; }
+  .archived-notice-text { padding: 0 6px; }
+  .archived-notice-actions { flex: 1 1 100%; }
+  .archived-notice-actions .btn-small { flex: 1 1 auto; }
+}
+
 .send-glyph {
   font-size: 20px;
   font-weight: 700;
@@ -7346,7 +7020,7 @@ details[open] > .activity-summary::before {
 }
 
 /* Queued message chips. Each chip is the message text, then one control row:
-   the delivery toggle on the left, the edit actions on the right. In a wide
+   the status on the left, the edit actions on the right. In a wide
    pane the two share a line; in a narrow one the controls wrap under the text
    instead of the text being squeezed between them. */
 .queued-messages {
@@ -7386,14 +7060,6 @@ details[open] > .activity-summary::before {
   color: var(--fg2);
 }
 .queued-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.queued-chip.is-steering { opacity: 0.85; padding: 8px 12px; }
-.queued-steering {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--accent);
-  flex-shrink: 0;
-}
-.queued-steering:empty { display: none; }
 /* The body's grow factor dwarfs the controls': on a shared line the text takes
    the free space and the controls sit at their own width on the right; once
    wrapped, the controls are alone on their line and stretch to push the
@@ -7428,8 +7094,10 @@ details[open] > .activity-summary::before {
 .queued-controls {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
-  flex: 1 0 auto;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .queued-label {
   font-size: var(--text-xs);
@@ -7439,41 +7107,18 @@ details[open] > .activity-summary::before {
   color: var(--accent);
   flex-shrink: 0;
 }
-.queued-mode {
-  display: inline-flex;
-  flex-shrink: 0;
-  padding: 2px;
-  gap: 2px;
-  background: var(--bg);
-  border-radius: var(--radius-sm);
-}
-.queued-mode-option {
-  background: none;
-  border: none;
-  border-radius: calc(var(--radius-sm) - 2px);
-  color: var(--fg2);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  padding: 3px 10px;
-  cursor: pointer;
-}
-.queued-mode-option[aria-pressed="true"] { background: var(--accent); color: var(--bg); }
-.queued-mode-option:not([aria-pressed="true"]):hover { background: var(--bg2); color: var(--fg); }
-/* Inset and in --fg: the pressed option is filled with --accent, so an accent
-   ring would vanish on it. */
-.queued-mode-option:focus-visible {
-  outline: 2px solid var(--fg);
-  outline-offset: -2px;
-}
 .queued-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 0;
-  flex-shrink: 0;
+  min-width: 0;
   margin-left: auto;
 }
-.queued-steer-all,
-.queued-send-now {
+.queued-send-all,
+.queued-send-now,
+.queued-stop-and-send {
   background: none;
   color: var(--accent);
   border: none;
@@ -7484,9 +7129,10 @@ details[open] > .activity-summary::before {
   cursor: pointer;
   flex-shrink: 0;
 }
-.queued-steer-all:hover,
-.queued-send-now:hover { background: var(--bg2); }
-.queued-steer-all:disabled,
+.queued-send-all:hover,
+.queued-send-now:hover,
+.queued-stop-and-send:hover { background: var(--bg2); }
+.queued-send-all:disabled,
 .queued-send-now:disabled { opacity: 0.4; cursor: not-allowed; }
 .queued-action,
 .queued-remove {
@@ -7507,17 +7153,18 @@ details[open] > .activity-summary::before {
 .queued-remove:hover { color: var(--fg); background: var(--bg2); }
 .queued-action:disabled,
 .queued-remove:disabled { opacity: 0.3; cursor: not-allowed; }
-.queued-steer-all:focus-visible,
+.queued-send-all:focus-visible,
 .queued-send-now:focus-visible,
+.queued-stop-and-send:focus-visible,
 .queued-action:focus-visible,
 .queued-remove:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
 @media (pointer: coarse) {
-  .queued-steer-all,
+  .queued-send-all,
   .queued-send-now,
-  .queued-mode-option {
+  .queued-stop-and-send {
     min-height: 44px;
   }
   .queued-action,
@@ -7525,10 +7172,8 @@ details[open] > .activity-summary::before {
     width: 44px;
     height: 44px;
   }
-  .queued-mode { padding: 0; gap: 0; }
-  .queued-mode-option { min-width: 64px; }
 }
-.steer-notice {
+.queue-notice {
   padding: 0 0 6px;
   margin: 0;
   font-size: 12px;
@@ -7548,6 +7193,62 @@ details[open] > .activity-summary::before {
   flex-shrink: 0;
   max-height: 50vh;
   overflow-y: auto;
+}
+.question-form-card {
+  overflow: hidden;
+  height: max-content;
+  flex-shrink: 1;
+  min-height: var(--question-min, 0px);
+  max-height: 60dvh;
+}
+.question-form-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 44px;
+  overflow-y: auto;
+}
+.question-form-body > * { flex-shrink: 0; }
+.question-form-body:focus-visible,
+.question-form-body:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.question-form-card .question-card-actions .btn-small:focus-visible,
+.question-form-card .question-card-actions .btn-small:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.question-form-card > .question-card-header,
+.question-form-card > .question-card-actions { flex-shrink: 0; }
+:global(:root.keyboard-open .question-form-card) { max-height: calc(var(--app-h) * 0.6); }
+/* A short pane (a phone in landscape) cannot hold an open question card and
+   the two-row composer (#2774). While the question waits, the composer folds
+   to one row: the prompt and the send/stop action. The model picker, attach
+   and hints come back when the card closes (answer or cancel the question
+   first). Keep the media query in sync with
+   SHORT_PANE_QUERY in the script. */
+@media (max-height: 500px) {
+  .composer-surface--question {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 4px;
+  }
+  .composer-surface--question > .pending-attachments,
+  .composer-surface--question > .composer-uploads { flex: 1 0 100%; }
+  .composer-surface--question > .chat-input { flex: 1 1 0; width: auto; min-width: 0; }
+  .composer-surface--question > .composer-bar {
+    /* The folded bar takes its width from the action button. */
+    container-type: normal;
+    flex: none;
+    padding: 0;
+    border-top: 0;
+  }
+  .composer-surface--question .composer-model,
+  .composer-surface--question .image-btn,
+  .composer-surface--question .composer-kbd { display: none; }
 }
 .question-card-header {
   display: flex;
@@ -7682,13 +7383,13 @@ details[open] > .activity-summary::before {
 .question-other:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
 .question-card-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .question-card-error {
-  color: var(--error);
+  color: var(--error-text);
   font-size: 12px;
   line-height: 1.4;
 }
 .question-validation {
   margin: 0;
-  color: var(--error);
+  color: var(--error-text);
   font-size: 12px;
   line-height: 1.35;
 }
@@ -7715,7 +7416,7 @@ details[open] > .activity-summary::before {
   }
   .question-option,
   .question-other,
-  .question-card-actions .btn-sm {
+  .question-card-actions .btn-small {
     min-height: var(--touch);
   }
   .question-option { justify-content: center; }
@@ -7799,6 +7500,22 @@ details[open] > .activity-summary::before {
   word-break: break-word;
 }
 
+.permission-cwd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  color: var(--fg2);
+  font-size: var(--text-xs);
+}
+
+.permission-cwd code {
+  min-width: 0;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
 /* Labelled argument rows. Key column is sized to content and clamped so a
    long `prompt` value keeps most of the width; the whole block scrolls as one
    unit rather than each value clipping on its own. */
@@ -7838,7 +7555,7 @@ details[open] > .activity-summary::before {
 }
 
 .btn-approve, .btn-deny {
-  min-height: 36px;
+  min-height: 44px;
   padding: 8px 16px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -7909,12 +7626,55 @@ details[open] > .activity-summary::before {
   line-height: 1.4;
 }
 
-.thinking-levels {
-  display: flex;
+/* The picker's footer: two compact label/control rows under the model list,
+   then one note line. Labels share a column so the controls line up; a narrow
+   sheet stacks each label over its control. */
+.picker-footer-groups {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: 2px 4px;
+  column-gap: var(--space-3);
+  row-gap: var(--space-2);
+}
+
+.thinking-levels,
+.permission-modes {
+  display: contents;
+}
+
+/* The narrow footer's Thinking control is the menu button; the wide one is
+   the segmented row. Only one is ever rendered visible. */
+.thinking-levels :deep(.thinking-levels__menu) {
+  display: none;
+}
+
+@container (max-width: 420px) {
+  .picker-footer-groups {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--space-1);
+  }
+  .permission-modes > .thinking-levels__label {
+    margin-top: var(--space-1);
+  }
+}
+
+.permission-modes__note,
+.permission-modes__unknown,
+.permission-modes__status {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--fg2);
+  font-size: var(--text-xs);
+  line-height: 1.3;
+}
+
+/* On a short or very narrow screen the note line gives its room to the list;
+   the full rule stays the permission button's description. */
+@media (max-height: 500px), (max-width: 260px) {
+  .permission-modes__note {
+    display: none;
+  }
 }
 
 .thinking-levels__label {
@@ -7922,10 +7682,16 @@ details[open] > .activity-summary::before {
   color: var(--fg2);
 }
 
-/* Segmented control, the same shape as Settings → Providers' thinking picker. */
+/* Segmented control, the same shape as Settings → Providers' thinking picker.
+   One row at the popover width: segments keep their size and the row scrolls
+   sideways rather than wrapping Max onto a second line. */
 .thinking-levels__chips {
-  display: inline-flex;
-  flex-wrap: wrap;
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  max-width: 100%;
+  min-width: 0;
+  scrollbar-width: thin;
   padding: 2px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -7935,8 +7701,10 @@ details[open] > .activity-summary::before {
 .thinking-chip {
   display: inline-flex;
   align-items: center;
-  min-height: 28px;
-  padding: 0 10px;
+  /* With the track's padding and border the row is 40px, the model rows'
+     height; 44px segments on touch. */
+  min-height: 34px;
+  padding: 0 8px;
   border: 0;
   border-radius: 6px;
   background: none;
@@ -7947,8 +7715,23 @@ details[open] > .activity-summary::before {
   transition: background 120ms var(--ease), color 120ms var(--ease);
 }
 
-.thinking-chip:hover {
+.thinking-levels__chips .thinking-chip {
+  flex: 1 0 auto;
+  justify-content: center;
+}
+
+.thinking-chip:hover:not(:disabled) {
   color: var(--fg);
+}
+
+.thinking-chip:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.thinking-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .thinking-chip--active {
@@ -7959,6 +7742,16 @@ details[open] > .activity-summary::before {
 
 @media (pointer: coarse) {
   .thinking-chip { min-height: var(--touch); }
+}
+
+/* After the segmented control's own rules, which it overrides. */
+@container (max-width: 420px) {
+  .thinking-levels__chips {
+    display: none;
+  }
+  .thinking-levels :deep(.thinking-levels__menu) {
+    display: flex;
+  }
 }
 
 /* PaneHeader squares every header .btn-icon to 30px, which crushed this
@@ -7986,6 +7779,15 @@ details[open] > .activity-summary::before {
 @media (pointer: coarse) {
   .chat-archive-btn { min-height: var(--touch); }
   .chat-archive-btn.btn-icon.chat-archive-btn--icon { min-width: var(--touch); }
+}
+/* Phones: the ⋯ menu replaces the header's Chat details trigger and Archive,
+   which are hidden here (not removed: the drawer and the archive action stay
+   wired). Same breakpoint as the header bell. */
+.chat-more { display: none; }
+@media (max-width: 767px) {
+  .chat-more { display: inline-flex; }
+  .chat-panel .work-inspector-trigger--header { display: none; }
+  .chat-panel .chat-archive-btn { display: none; }
 }
 
 .model-picker-dropdown {
@@ -8075,13 +7877,6 @@ details[open] > .activity-summary::before {
   .message { padding: 8px 10px; }
 }
 
-/* Phones (the pane header bell's breakpoint): the title needs the room. Back and
-   the menu already leave the chat, so the close control is not lost. Hidden, not
-   removed, so desktop keeps it. */
-@media (max-width: 767px) {
-  .close-btn { display: none; }
-}
-
 @media (max-width: 768px) {
   /* Keep the title header compact while preserving safe tap targets. */
   :deep(.pane-header) {
@@ -8106,14 +7901,6 @@ details[open] > .activity-summary::before {
   }
   .chat-archive-btn:hover { color: var(--fg); }
   .chat-archive-label { display: none; }
-  /* PaneHeader drops every pane title to --text-sm on narrow screens, which is
-     right for a title competing with a page tag and a wordmark. This header has
-     neither, and the title has its own full-width row, so it keeps body size and
-     stays the anchor of the block. Two-line clamp is inherited from PaneHeader. */
-  .header-breadcrumb .pane-title.chat-title {
-    font-size: var(--text-base);
-    line-height: 1.25;
-  }
   /* Renaming keeps the layout it replaces: own row, same step as the title. */
   .title-input {
     flex: 1 1 100%;
@@ -8133,24 +7920,18 @@ details[open] > .activity-summary::before {
   .message-wrap { width: 96%; max-width: 96%; }
   .message-wrap.assistant { width: 100%; max-width: 100%; }
   .message { padding: 10px 14px; }
-  /* Keep input and placeholder at the same size so the text doesn't jump
-     when the user starts typing. 16px is the iOS auto-zoom floor: any
-     smaller and Safari zooms the page on focus, which is worse than a
-     slightly truncated placeholder. */
-  .chat-input { font-size: 16px; padding: 12px 12px; line-height: 1.25; }
-  .chat-input::placeholder { font-size: 16px; }
-  /* Keep every composer action at the shared touch-target minimum.
-     Preserve the 61px footer lock (44 + 8 + 8 + 1) used on desktop. */
-  .input-bar { min-height: 61px; padding-top: 8px; padding-bottom: 8px; }
-  .chat-input { height: var(--touch); min-height: var(--touch); }
-  .input-actions .send-btn {
-    min-width: var(--touch);
-    min-height: var(--touch);
-    width: var(--touch);
-    height: var(--touch);
-    padding: 0;
+  /* Keep every composer action at the shared touch-target minimum. The footer
+     lock is the 61px minimum. The bottom padding matches the 16px side gutter,
+     plus the platform's safe inset where it reports one (an installed app
+     without viewport-fit=cover reports 0). */
+  .input-bar {
+    min-height: 61px;
+    padding-top: 8px;
+    padding-bottom: calc(16px + var(--safe-bottom));
   }
-  .image-btn { min-height: var(--touch); min-width: var(--touch); }
+  /* The last transcript row sits 16px above the composer surface: this 8px
+     plus the bar's 8px top padding. */
+  .messages { padding-bottom: 8px; }
 }
 
 /* Chat comment selection trigger + composer */
@@ -8188,31 +7969,6 @@ details[open] > .activity-summary::before {
   inset: 0;
   z-index: 40;
   background: rgba(0, 0, 0, 0.32);
-}
-.btn-sm {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: var(--text-sm);
-  font-weight: 500;
-  padding: 8px 16px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--fg);
-  cursor: pointer;
-  transition: background 120ms var(--ease), border-color 120ms var(--ease);
-}
-.btn-sm:hover { background: var(--bg3); border-color: var(--fg2); }
-.btn-sm.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--on-accent);
-  font-weight: 600;
-}
-.btn-sm.primary:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 /* Messages container takes the full pane; comment surfaces are popovers. */
@@ -8319,10 +8075,15 @@ details[open] > .activity-summary::before {
 
 <style scoped src="./chatTrace.css"></style>
 
+<!-- The slash-command picker: the chat and Home's composer render the same
+     listbox, and the @-mention picker shares its classes. -->
+<style scoped src="./slashCommands.css"></style>
+
 <!-- The openable dead link: a `file:` path rendered as a button the engine
      can act on. Shared with the file viewer and the pinned-file panel. -->
 <style scoped src="./markdownDeadLink.css"></style>
 
 <!-- The shared naming placeholder: the same bar the sidebar shows while the
      engine names a chat. -->
-<style scoped src="./titleShimmer.css"></style>
+<style scoped src="./railMotion.css"></style>
+<style scoped src="./chatDetails.css"></style>

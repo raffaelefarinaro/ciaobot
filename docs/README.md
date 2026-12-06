@@ -4,8 +4,8 @@ Ciaobot is a persistent personal workspace for Claude Code and OpenCode: your ag
 
 ## Using Ciaobot
 
-- [Get started](https://www.raffaelefarinaro.com/ciaobot/guide.html): install, connect an agent, and complete your first task.
-- [Workspaces, projects, and chats](https://www.raffaelefarinaro.com/ciaobot/#blocks): organise personal, work, and client context.
+- [Get started](https://www.raffaelefarinaro.com/ciaobot/): download the Mac app, or install the engine on Linux with [docs/LINUX.md](LINUX.md); the app's onboarding does the rest.
+- [Workspaces, projects, and chats](https://www.raffaelefarinaro.com/ciaobot/features.html#organise): organise personal, work, and client context.
 - [Memory](https://www.raffaelefarinaro.com/ciaobot/memory.html): archiving, recall, proposals, history, and notes to revisit.
 - [Files and documents](https://www.raffaelefarinaro.com/ciaobot/features.html#documents): preview, pin, edit, and annotate outputs beside a chat.
 - [Tasks](https://www.raffaelefarinaro.com/ciaobot/features.html#tasks): track next steps, delegate to an agent, and review results before completing them.
@@ -16,17 +16,15 @@ Ciaobot is a persistent personal workspace for Claude Code and OpenCode: your ag
 
 - [Models and agents](https://www.raffaelefarinaro.com/ciaobot/models.html): why Ciaobot uses existing harnesses and what stays portable when you switch.
 - [Built-in skills and extensions](https://www.raffaelefarinaro.com/ciaobot/builtin.html#extend): skills, subagents, commands, and MCP.
-- [Google Workspace](https://www.raffaelefarinaro.com/ciaobot/features.html#google): Gmail, Calendar, Drive, and other Google workflows.
-- [Integration reference](../INTEGRATIONS.md): provider setup, OAuth, MCP configuration, and runtime settings.
+- [Google Workspace](https://www.raffaelefarinaro.com/ciaobot/companions.html#google): connecting Gmail, Calendar, Drive and other Google services through your agent.
+- [Integrations and environment variables](../INTEGRATIONS.md): the agent CLIs Ciaobot drives and the environment variables it reads or sets.
 
 ## Operating Ciaobot
 
-- [Install and update](../README.md#install): the engine installer and migration from the retired macOS app.
+- [Install and update](../README.md#install): the installers, and migration from the retired macOS app.
 - [Memory backup](https://www.raffaelefarinaro.com/ciaobot/memory.html#backup): connect a private repository and inspect backup status.
 - [Remote access](https://www.raffaelefarinaro.com/ciaobot/remote.html): browsers, the installed PWA, and HTTPS access from other devices.
 - [Linux hosting](LINUX.md): systemd deployment and server operation.
-- [Windows (preview)](WINDOWS.md): install, logon task, logs, providers, and uninstall on Windows 11.
-- [Troubleshooting and configuration](../INTEGRATIONS.md): setup checks and integration diagnostics.
 - [Security policy](../SECURITY.md) and [remote boundary audit](REMOTE_BOUNDARY.md): access controls and their limits.
 - [Report a problem](https://github.com/raffaelefarinaro/ciaobot/issues): include what you tried and what happened, without credentials or private workspace data.
 

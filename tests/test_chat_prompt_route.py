@@ -37,6 +37,9 @@ class _FakePCM:
             return SimpleNamespace(original_filename=ref)
         return None
 
+    def queue_background_followup(self, *_args, **_kwargs):
+        return None
+
     def start_stream(self, chat_id, prompt, images=None):
         self.stream_started = {
             "chat_id": chat_id,

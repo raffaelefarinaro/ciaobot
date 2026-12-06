@@ -45,12 +45,17 @@
  * that disagrees with itself is **flagged with what disagrees and the controls
  * that resolve it** rather than silently rewritten.
  */
-import SkeletonLoader from './SkeletonLoader.vue'
 import TaskNoteFeed from './TaskNoteFeed.vue'
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { focusLandingLandmark } from '../lib/landingFocus'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 import { routeLocationKey, routerKey } from 'vue-router'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
 import PaneHeader from './PaneHeader.vue'
+import TitleRail from './TitleRail.vue'
+import ItemTitleRow from './ItemTitleRow.vue'
+import ItemHeaderMenu from './ItemHeaderMenu.vue'
+import { railLeanStyle, railMotionClass, type RailItem } from '../lib/titleRail'
+import { markRailArrival, takeRailArrival, useTitleRail } from '../composables/useTitleRail'
 import { useDragSort, type DragCommit, type DragScope } from '../composables/useDragSort'
 import { canStep, placementAnchors, type PlacementAnchors } from '../lib/taskOrder'
 import { useMenuFocusReturn } from '../composables/useMenuFocusReturn'
@@ -59,9 +64,13 @@ import { useProjectStore, type NewChatRuntime } from '../stores/projects'
 import { useTaskBoardStore, type TaskChanges } from '../stores/taskBoard'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import { useTaskStore } from '../stores/tasks'
-import { providerForModelSection, sectionsFromModelsResponse, type ModelSection } from '../lib/modelSections'
+import type { ModelSection } from '../lib/modelSections'
+import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
 import ModelSelector from './ModelSelector.vue'
 import { askConfirm, askConfirmReason, pendingConfirm } from '../lib/confirm'
+import { pendingPrompt } from '../lib/prompt'
+import { useFileViewerStore } from '../stores/fileViewer'
+import { useItemPeekStore, type TaskDeleteReview } from '../stores/itemPeek'
 import { cleanReason } from '../lib/decisionReasons'
 import DecisionReason from './DecisionReason.vue'
 import { renderUserMarkdown } from '../lib/safeMarkdown'
@@ -88,6 +97,8 @@ import {
   taskReconcileBadgeClass,
   taskReconcileLabel,
   taskReconcileNotes,
+  taskRailLabel,
+  taskRailMark,
   titleSegments,
   splitTaskLog,
   joinTaskLog,
@@ -105,6 +116,7 @@ import type { Task, TaskAttempt, TaskDetail, TaskStatus, TaskUpdate } from '../l
 const props = withDefaults(defineProps<{
   mode?: 'board' | 'overlay'
   taskId?: string
+  deleteReview?: TaskDeleteReview
 }>(), {
   mode: 'board',
   taskId: '',
@@ -121,45 +133,20 @@ const emit = defineEmits<{
   'detail-close': []
   /** Overlay host: the surface is finished and should be unmounted. */
   close: []
+  /** Board: a downward drag on the open task's title rail, and its release (ChatLayout's pull-to-close). */
+  pull: [dy: number]
+  'pull-end': [dy: number, velocity: number]
 }>()
 
 const overlay = computed(() => props.mode === 'overlay')
 
 const projectStore = useProjectStore()
 const board = useTaskBoardStore()
+const fileViewer = useFileViewerStore()
+const itemPeek = useItemPeekStore()
 const workspace = computed(() => projectStore.activeWorkspace)
 
-/**
- * Where the skeleton switches from column rows to card rows.
- *
- * Only the loading placeholder reads this. The lanes stay side by side at every
- * width and scroll inside the board, so no gesture is gated on it. The pane root is
- * a block that fills the `chat-pane` container, so observing it measures the pane;
- * the window keeps a listener off this component entirely, since the pane resizes
- * when the sidebar drags.
- */
-const NARROW_PANE_PX = 940
 const paneEl = ref<HTMLElement | null>(null)
-const paneWidth = ref<number | null>(null)
-const isNarrow = computed(() => paneWidth.value !== null && paneWidth.value <= NARROW_PANE_PX)
-
-let paneObserver: ResizeObserver | null = null
-onMounted(() => {
-  const node = paneEl.value
-  if (!node) return
-  // jsdom has no ResizeObserver; the width stays null and the board draws its
-  // columns, which is what a test reads.
-  if (typeof ResizeObserver === 'undefined') return
-  paneObserver = new ResizeObserver((entries) => {
-    const entry = entries[entries.length - 1]
-    if (entry) paneWidth.value = entry.contentRect.width
-  })
-  paneObserver.observe(node)
-})
-onBeforeUnmount(() => {
-  paneObserver?.disconnect()
-  paneObserver = null
-})
 
 // ── Load states ───────────────────────────────────────────────────────────
 //
@@ -253,7 +240,7 @@ watch(workspace, () => {
   // the same id against a workspace that never had it.
   if (overlay.value) finishOverlayClose()
   load()
-})
+}, { flush: 'sync' })
 
 // ── Filters ───────────────────────────────────────────────────────────────
 
@@ -933,45 +920,42 @@ const delegatePreview = computed(() => {
   }
 })
 
-/** Sentinel row for "no override": the workspace default, offered as its own model row. */
-const DELEGATE_DEFAULT_KEY = '__workspace-default__'
 /** The provider and model the hand-over runs on; null keeps the workspace default. */
 const delegateRuntime = ref<NewChatRuntime | null>(null)
 const delegateModelPickerOpen = ref(false)
 const delegateModelTrigger = ref<HTMLButtonElement | null>(null)
+const delegateModelLabelId = useId()
+const delegateModelRegion = ref<HTMLElement | null>(null)
+const delegateModelWorkspace = ref('')
 const taskStore = useTaskStore()
 
-// The provider the workspace starts chats on; names the default row.
-const delegateProviderLabel = computed(() => {
-  const provider = projectStore.workspaceOptions.find(
-    option => option.name === workspace.value,
-  )?.default_provider
-  if (!provider) return ''
-  return projectStore.workspaceProviderOptions.find(option => option.value === provider)?.label || provider
-})
-const delegateDefaultModelLabel = computed(() => (
-  delegateProviderLabel.value
-    ? `Your workspace default (${delegateProviderLabel.value})`
-    : 'Your workspace default'
+// Named concretely, as on Home: "Claude Code · Opus 4.5" (lib/newChatModel.ts).
+// The default is resolved against the workspace whose catalog the task store
+// holds, the active one: the store only ever loads the active workspace's
+// models, and the hand-over sheet closes when the workspace switches, so the
+// task's workspace is the active one whenever this picker is open.
+const delegateWorkspaceInfo = computed(() => projectStore.workspaceOptions.find(
+  option => option.name === projectStore.activeWorkspace,
 ))
-const delegateModelLabel = computed(() => delegateRuntime.value?.model || delegateDefaultModelLabel.value)
-const delegateModelSections = computed<ModelSection[]>(() => [
-  {
-    key: 'default',
-    label: 'Workspace default',
-    models: [DELEGATE_DEFAULT_KEY],
-    modelLabels: { [DELEGATE_DEFAULT_KEY]: delegateDefaultModelLabel.value },
-  },
-  ...sectionsFromModelsResponse(taskStore.models).map(section => (
-    section.key === 'anthropic' ? { ...section, label: 'Claude (Anthropic)' } : section
-  )),
-])
+const delegateModelView = computed(() => newChatModelView(taskStore.models, delegateWorkspaceInfo.value, delegateRuntime.value, projectStore.workspaceProviderOptions))
+const delegateModelLabel = computed(() => (
+  delegateModelView.value.providerLabel
+    ? [delegateModelView.value.providerLabel, delegateModelView.value.modelLabel].filter(Boolean).join(' · ')
+    : 'Loading model…'
+))
+const delegateModelSections = computed<ModelSection[]>(() => delegateModelView.value.sections)
 
 // The triggerless selector does not own the chip, so return focus to it
 // ourselves when the list closes (Escape, outside click, or a pick).
 function closeDelegateModelPicker(): void {
+  const focused = document.activeElement
+  const restore = !!focused && !!delegateModelRegion.value?.querySelector('.model-selector__popover')?.contains(focused)
   delegateModelPickerOpen.value = false
-  void nextTick(() => delegateModelTrigger.value?.focus())
+  const transition = taskStore.modelTransition
+  void nextTick(() => {
+    if (restore && transition === taskStore.modelTransition && delegateModelTrigger.value?.isConnected
+      && (document.activeElement === document.body || document.activeElement === focused)) delegateModelTrigger.value.focus()
+  })
 }
 
 function toggleDelegateModelPicker(): void {
@@ -982,11 +966,30 @@ function toggleDelegateModelPicker(): void {
 function selectDelegateModel(value: string | string[], sectionKey: string): void {
   const model = Array.isArray(value) ? value[0] : value
   closeDelegateModelPicker()
-  if (!model || model === DELEGATE_DEFAULT_KEY || sectionKey === 'default') {
-    delegateRuntime.value = null
-    return
+  delegateRuntime.value = chosenRuntimeFor(model || '', sectionKey, delegateRuntime.value, taskStore.models, delegateWorkspaceInfo.value)
+}
+
+watch(() => projectStore.activeWorkspace, () => { delegateRuntime.value = null }, { flush: 'sync' })
+watch(() => taskStore.modelTransition, transition => {
+  const focused = document.activeElement
+  const restore = !!focused && !!delegateModelRegion.value?.querySelector('.model-selector__popover')?.contains(focused)
+  delegateModelPickerOpen.value = false
+  void nextTick(() => {
+    if (restore && transition === taskStore.modelTransition && delegateModelTrigger.value?.isConnected
+      && (document.activeElement === document.body || document.activeElement === focused)) delegateModelTrigger.value.focus()
+  })
+  if (delegateOpen.value && delegateModelWorkspace.value === projectStore.activeWorkspace
+    && delegateTakesInstructions.value && taskStore.modelWorkspaceEligible
+    && !taskStore.modelLoading && !taskStore.models) void taskStore.fetchModels()
+}, { flush: 'sync' })
+
+function delegateSelectionHandler(transition: number) {
+  return (value: string | string[], section: string) => {
+    if (transition === taskStore.modelTransition && taskStore.modelWorkspaceEligible) selectDelegateModel(value, section)
   }
-  delegateRuntime.value = { model, provider: providerForModelSection(sectionKey) }
+}
+function delegateCloseHandler(transition: number) {
+  return () => { if (transition === taskStore.modelTransition) closeDelegateModelPicker() }
 }
 
 const delegateFocusActive = computed(
@@ -1098,6 +1101,7 @@ async function openDelegate(task: Task, mode?: DelegateMode) {
   delegateBody.value = ''
   delegateRevision.value = ''
   delegateBodyState.value = 'loading'
+  delegateModelWorkspace.value = workspace.value
   delegateOpen.value = true
   const seq = ++delegateSeq
   const read = await board.get(workspace.value, task.id)
@@ -1173,11 +1177,8 @@ async function submitDelegate() {
   let outcome: TaskAttempt | null = null
   if (delegateMode.value === 'open_chat') {
     delegateBusy.value = false
-    openAttemptChat(task)
     resetDelegate()
-    // The preview was the last thing this overlay drew. Without this the host
-    // would keep a mounted, invisible surface after the chat opened.
-    if (overlay.value) finishOverlayClose()
+    await landOnChat(task.chat_id)
     return
   }
   if (delegateMode.value === 'resume' && task.attempt_id) {
@@ -1194,9 +1195,88 @@ async function submitDelegate() {
   delegateBusy.value = false
   if (!outcome) return
   board.clearError()
-  // The turn is running; the badge now says so, and there is nothing left to
-  // confirm. Closing is the honest end of the gesture.
+  // The turn is running in its own chat, and that chat is where the user goes:
+  // the sheet and the task page they came from both end here, so nothing of the
+  // task is left drawn over or behind the conversation.
+  if (outcome.chat_id) {
+    resetDelegate()
+    await landOnChat(outcome.chat_id)
+    return
+  }
   closeDelegate()
+}
+
+/**
+ * End this surface and arrive at a chat, with focus somewhere real.
+ *
+ * The task page, or the overlay over a chat, closes first, through the editor's
+ * own save: a draft that cannot be written keeps the page on screen with its
+ * sentence and the user stays put, as it does for every other close. Closing
+ * before the navigation is what leaves history clean: a board page has already
+ * replaced its `/tasks/<id>` address with `/tasks`, an overlay has already
+ * stepped back over its own entry, so the chat is one push on top of where the
+ * user was and Back returns there, never to a half-closed sheet or editor.
+ *
+ * The deep-link entry is used for every landing: it asks the engine about a chat
+ * this browser's list may not hold yet (one just created, or one opened from
+ * another device) and then falls through to `switchChat`.
+ */
+async function landOnChat(chatId: string): Promise<void> {
+  // Whichever chat the user is on now: if they move to another one while this
+  // landing resolves, that is their choice and not a failed opening.
+  const before = projectStore.activeChatId
+  if (detailOpen.value) {
+    await closeDetail()
+    // A refused close (blank title, failed save) keeps the editor on screen: the
+    // user stays with it and its sentence rather than being navigated away.
+    if (detailOpen.value) return
+  }
+  // The sheet was the last thing an overlay drew. Without this the host would
+  // keep a mounted, invisible surface after the chat opened.
+  if (overlay.value) finishOverlayClose()
+  if (!chatId) return
+  await projectStore.openChatFromDeepLink(chatId)
+  if (projectStore.activeChatId !== chatId) {
+    if (projectStore.activeChatId !== before) return
+    projectStore.pushToast({
+      chat_id: '',
+      title: 'Chat not opened',
+      body: 'The agent is working in its own chat. Find it in the sidebar.',
+      variant: 'info',
+    })
+    return
+  }
+  await keepFocus(chatId)
+}
+
+/**
+ * Keep focus out of `<body>` once the chat is drawn, without choosing for the chat.
+ *
+ * The arriving pane's own mount policy (ChatPanel `focusComposerOnOpen`) decides
+ * whether the composer takes focus: not on a phone, where it would raise the
+ * keyboard, and not over a question card, a pending approval or an open MCP
+ * drawer. When that left focus on nothing (the control that held it is gone), it
+ * moves to the pane's composer group, a landmark that is not a text field. The
+ * search is inside the main chat pane, never the document's first composer, which
+ * can belong to the beside pane, and it stops the moment the user switches chats:
+ * a helper that waited for this chat may not take focus from the one they chose.
+ */
+async function keepFocus(chatId: string): Promise<void> {
+  let pane: Element | null = null
+  for (let attempt = 0; attempt < 30 && !pane; attempt++) {
+    if (projectStore.activeChatId !== chatId) return
+    pane = [...document.querySelectorAll('.chat-panel')].find((el) => !el.closest('.chat-split-side')) ?? null
+    if (!pane) await new Promise<void>((resolve) => window.setTimeout(resolve, 50))
+  }
+  if (!pane || projectStore.activeChatId !== chatId) return
+  // Let the pane's own post-mount focus run first.
+  await nextTick()
+  await new Promise<void>((resolve) => window.setTimeout(resolve, 100))
+  if (projectStore.activeChatId !== chatId) return
+  const active = document.activeElement
+  if (active && active !== document.body && active.isConnected) return
+  const landmark = pane.querySelector<HTMLElement>('.composer-bar')
+  if (landmark) focusLandingLandmark(landmark)
 }
 
 /** One lifecycle gesture on a card's attempt. */
@@ -1460,9 +1540,6 @@ const resolutionDraft = ref('')
 const resolutionReason = ref('')
 const resolutionError = ref('')
 const resolutionBusy = ref(false)
-/** The result of the last "Review resolution for learnings", said beside the detail. */
-const reviewNote = ref('')
-const reviewBusy = ref(false)
 
 const resolutionTask = computed(() => tasks.value.find((task) => task.id === resolutionTaskId.value) ?? null)
 const resolutionFocusActive = computed(() => resolutionOpen.value && !pendingConfirm.value)
@@ -1703,21 +1780,6 @@ async function saveEditedProgress() {
   board.clearError()
 }
 
-/** Queue the agent's read of a done task's resolution for learnings. */
-async function reviewTaskResolution(task: Task) {
-  const revision = board.revisionOf(task.id)
-  if (!revision || reviewBusy.value) return
-  board.clearError()
-  reviewNote.value = ''
-  reviewBusy.value = true
-  const result = await board.reviewResolution(workspace.value, task.id, revision)
-  reviewBusy.value = false
-  if (!result) return
-  reviewNote.value = result.queued
-    ? 'Review queued.'
-    : result.reason || 'The review was not queued.'
-}
-
 const detailOpen = ref(false)
 /** A status write the server refused, said beside the control that made it. */
 const statusError = ref('')
@@ -1829,7 +1891,9 @@ const detailFocusActive = computed(
   () => detailOpen.value && !pendingConfirm.value && !resolutionOpen.value,
 )
 
-useModalFocus(detailEl, detailFocusActive, {
+// The board's editor is a page, not a dialog (see "Detail page" below): only an
+// overlay traps focus and makes the screen behind it inert.
+useModalFocus(detailEl, computed(() => overlay.value && detailFocusActive.value), {
   initialFocus: detailTitleField,
   onEscape: () => { if (pendingConfirm.value || detailSaving.value) return; void requestDetailClose() },
 })
@@ -2029,10 +2093,9 @@ function openDetail(task: Task) {
   draftCopyStatus.value = ''
   detailCloseError.value = ''
   savedAt.value = 0
-  reviewNote.value = ''
   editingBody.value = false
   detailOpen.value = true
-  if (!overlay.value) syncTaskAddress(task.id)
+  if (!overlay.value) void syncTaskAddress(task.id)
   void loadDescription(task.id)
   if (task.attempt_state) {
     // Re-read on every open: a turn may have reported since the last read.
@@ -2088,45 +2151,67 @@ const MAX_CLOSE_WRITES = 4
  * already writing, or a save the server refused. `requestClose` uses this to
  * commit the editor before it touches a nested sheet's draft.
  */
-async function closeDetailNow(options: { discard?: boolean } = {}): Promise<string | null> {
+async function closeDetailNow(options: { discard?: boolean; strict?: boolean } = {}): Promise<string | null> {
+  if (!(await commitDetail(options))) return null
+  return resetDetail()
+}
+
+/**
+ * The commit half of a close: write everything the editor holds and verify it,
+ * leaving the editor open either way. True when the draft is written (or
+ * discarded) and the editor may move on; false when it must stay on screen.
+ *
+ * `strict` holds the board to the overlay's rule: move on only from a verified
+ * clean draft. Switching to another task uses it, because a refused or blank
+ * edit must stay on screen rather than vanish behind the next task.
+ */
+async function commitDetail(options: { discard?: boolean; strict?: boolean } = {}): Promise<boolean> {
+  const strict = overlay.value || Boolean(options.strict)
   if (options.discard) {
     cancelAutosave()
-  } else {
-    // The board row vanished under an open editor. A draft cannot be written to
-    // a record that is gone, and it must not be recreated; keep it and say so.
-    if (!detailTask.value && hasUnsavedEdits()) {
-      detailRecordError.value = MISSING_RECORD
-      return null
-    }
+    return true
+  }
+  // The board row vanished under an open editor. A draft cannot be written to
+  // a record that is gone, and it must not be recreated; keep it and say so.
+  if (!detailTask.value && hasUnsavedEdits()) {
+    detailRecordError.value = MISSING_RECORD
+    return false
+  }
+  {
     for (let attempt = 0; ; attempt++) {
       // The title can go blank while the previous write is in flight.
-      if (overlay.value && !detailValid.value) {
+      if (strict && !detailValid.value) {
         refuseCloseForTitle()
-        return null
+        return false
       }
       if (!hasUnsavedEdits() && !autosaving.value) break
-      if (detailSaving.value) return null
+      if (detailSaving.value) return false
       if (attempt >= MAX_CLOSE_WRITES) {
-        if (overlay.value) return refuseIncompleteClose()
+        if (strict) { refuseIncompleteClose(); return false }
         break
       }
       const snapshot = detailDraft()
       const closing = detailId.value
-      if (!(await flushDetail())) return null
-      if (detailId.value !== closing) return null
+      if (!(await flushDetail())) return false
+      if (detailId.value !== closing) return false
       if (!hasUnsavedEdits() && !autosaving.value) break
       if (!detailDraftMoved(snapshot)) {
         // A write that reports success and leaves the draft untouched did not
         // write the text this editor still holds; unmounting would lose it.
-        if (overlay.value) return refuseIncompleteClose()
+        if (strict) { refuseIncompleteClose(); return false }
         break
       }
     }
     cancelAutosave()
     // Belt and braces: an overlay never closes over a draft it has not seen
     // written, even if every write above claimed success.
-    if (overlay.value && hasUnsavedEdits()) return refuseIncompleteClose()
+    if (strict && hasUnsavedEdits()) { refuseIncompleteClose(); return false }
   }
+  return true
+}
+
+/** The reset half of a close: drop the editor's state. Answers the id that closed. */
+function resetDetail(): string {
   const closed = detailId.value
   detailOpen.value = false
   detailId.value = ''
@@ -2162,7 +2247,7 @@ async function closeDetail(options: { discard?: boolean; internal?: boolean } = 
   if (closed === null) return
   // Only the address of the task that closed: one the user navigated to
   // while this dialog was still open is theirs to keep.
-  if (routeTaskId.value === closed) syncTaskAddress('')
+  if (routeTaskId.value === closed) await syncTaskAddress('')
   if (!overlay.value) return
   // The host decides whether this ends the overlay: a delegation preview
   // follows in its own sheet, so that close is not a final one.
@@ -2184,6 +2269,14 @@ async function closeDetail(options: { discard?: boolean; internal?: boolean } = 
  */
 const router = inject(routerKey, null)
 const currentRoute = inject(routeLocationKey, null)
+watch(() => currentRoute?.fullPath, () => {
+  const route = currentRoute
+  if (overlay.value || !router || route?.name !== 'tasks' || route.query?.compose !== '1') return
+  if (!createOpen.value) openCreate()
+  const { compose: _consumed, ...query } = route.query
+  void router.replace({ name: 'tasks', query })
+}, { immediate: true })
+
 watch(() => currentRoute?.fullPath, () => drag.cancel())
 const routeTaskId = computed(() => {
   const id = currentRoute?.params.taskId
@@ -2191,14 +2284,26 @@ const routeTaskId = computed(() => {
 })
 /** The linked task is not on this workspace's board. */
 const missingTaskId = ref('')
+/** A route-driven switch is writing the open task before it opens the next. */
+let routeSwitching = false
 
-function syncTaskAddress(taskId: string): void {
+function syncTaskAddress(taskId: string): Promise<unknown> {
   // An overlay is hosted over a screen the user is on; naming its task in that
   // screen's address would navigate the host out from under itself.
-  if (overlay.value) return
-  if (!router || routeTaskId.value === taskId) return
-  void router.replace(taskId ? { name: 'task-detail', params: { taskId } } : { name: 'tasks' })
+  if (overlay.value) return Promise.resolve()
+  if (!router || routeTaskId.value === taskId) return Promise.resolve()
+  addressInFlight = taskId
+  return router.replace(taskId ? { name: 'task-detail', params: { taskId } } : { name: 'tasks' })
+    .finally(() => { if (addressInFlight === taskId) addressInFlight = null })
 }
+
+/**
+ * The address this surface has asked the router for and not yet been given.
+ * Until it lands, the old address is this surface's own past, not the user
+ * navigating: a board re-read in that window must not reopen the task the
+ * page just moved away from.
+ */
+let addressInFlight: string | null = null
 
 watch(
   [routeTaskId, () => board.loadedWorkspace, tasks, () => board.loading],
@@ -2207,6 +2312,7 @@ watch(
     // task prop and must not open or drop anything because the host navigated.
     if (overlay.value) return
     const id = routeTaskId.value
+    if (addressInFlight !== null && id !== addressInFlight) return
     if (!id || board.loadedWorkspace !== workspace.value) return
     if (detailOpen.value && detailId.value === id) return
     const task = tasks.value.find(t => t.id === id)
@@ -2215,14 +2321,36 @@ watch(
       // is only missing once the fresh read has answered.
       if (board.loading) return
       missingTaskId.value = id
-      syncTaskAddress('')
+      void syncTaskAddress('')
       return
     }
     missingTaskId.value = ''
-    // Another task's pending edit is written before this one replaces it.
+    // Another task's pending edit is written before this one replaces it, under
+    // the strict rule a rail switch uses: a blank title or a refused write keeps
+    // that task on screen with its sentence, and the address goes back to it
+    // rather than naming a task the page is not showing.
     if (detailOpen.value) {
-      await closeDetail()
-      if (detailOpen.value) return
+      // One switch at a time: a refused write re-reads the board, which reruns
+      // this watcher while the first switch is still settling.
+      if (routeSwitching) return
+      const kept = detailId.value
+      routeSwitching = true
+      let committed: boolean
+      try {
+        committed = await commitDetail({ strict: true })
+      } finally {
+        routeSwitching = false
+      }
+      if (!committed) {
+        if (detailOpen.value && detailId.value === kept) void syncTaskAddress(kept)
+        return
+      }
+      // The address may have moved on while the write was settling. The page
+      // is not torn down between the two tasks: the next one opens in place.
+      const latest = tasks.value.find(t => t.id === routeTaskId.value)
+      if (latest) openDetail(latest)
+      else resetDetail()
+      return
     }
     openDetail(task)
   },
@@ -2464,8 +2592,7 @@ async function delegateFromDetail(task: Task) {
   await closeDetail({ internal: overlay.value && !openChat })
   if (detailOpen.value) return
   if (openChat) {
-    openAttemptChat(task)
-    if (overlay.value) finishOverlayClose()
+    await landOnChat(task.chat_id)
     return
   }
   void openDelegate(task)
@@ -2772,26 +2899,75 @@ async function saveDetail(): Promise<boolean> {
   return true
 }
 
-async function deleteTask() {
+const deleteReviewNotice = ref('')
+const cancelledDeleteReview = ref('')
+
+async function deleteTask(reviewRevision = '') {
   const task = detailTask.value
   if (!task || detailSaving.value) return
+  const originalWorkspace = workspace.value
+  if (reviewRevision && (reviewRevision !== board.revisionOf(task.id) || hasUnsavedEdits() || autosaving.value)) {
+    deleteReviewNotice.value = 'This task changed since deletion was requested. Review it before deleting.'
+    cancelledDeleteReview.value = ''
+    return
+  }
+  deleteReviewNotice.value = ''
+  cancelledDeleteReview.value = ''
   cancelAutosave()
   const { confirmed, reason } = await askConfirmReason(
     `"${task.title}" will be deleted from this workspace. The record is a file in your vault and this unlinks it — there is no trash.`,
     { title: 'Delete task', confirmLabel: 'Delete', destructive: true },
   )
-  if (!confirmed) return
+  if (workspace.value !== originalWorkspace || detailId.value !== task.id) return
+  if (!confirmed) {
+    cancelledDeleteReview.value = reviewRevision
+    return
+  }
   const revision = board.revisionOf(task.id)
   if (!revision) return
+  if (reviewRevision && revision !== reviewRevision) {
+    deleteReviewNotice.value = 'This task changed while you were confirming. Review it before deleting.'
+    return
+  }
   board.clearError()
   detailSaving.value = true
-  const removed = await board.remove(workspace.value, task.id, revision, reason)
+  const removed = await board.remove(originalWorkspace, task.id, revision, reason)
   detailSaving.value = false
-  if (removed) void closeDetail({ discard: true })
+  // Only the task that was deleted closes: the page may have moved on to
+  // another while the delete was in flight.
+  if (removed && workspace.value === originalWorkspace && detailOpen.value && detailId.value === task.id) {
+    void closeDetail({ discard: true })
+  }
   // A refused delete is a stale revision or a file already gone; re-read so the
   // row on screen matches the disk.
   else load()
 }
+
+const deleteReview = computed(() => {
+  if (overlay.value) return props.deleteReview
+  if (!routeTaskId.value) return undefined
+  const revision = currentRoute?.query?.reviewDelete
+  const reviewWorkspace = currentRoute?.query?.reviewWorkspace
+  return typeof revision === 'string' && /^[a-f0-9]{64}$/.test(revision) && typeof reviewWorkspace === 'string'
+    ? { revision, workspace: reviewWorkspace }
+    : undefined
+})
+let shownDeleteReview: TaskDeleteReview | undefined
+watch([detailId, workspace], () => {
+  deleteReviewNotice.value = ''
+  cancelledDeleteReview.value = ''
+}, { flush: 'sync' })
+watch([deleteReview, detailTask, () => board.loadedWorkspace, () => board.loading], ([review, task]) => {
+  const target = overlay.value ? props.taskId : routeTaskId.value
+  if (!review || !task || task.id !== target || board.loading || board.loadedWorkspace !== workspace.value) return
+  if (review === shownDeleteReview || pendingConfirm.value || pendingPrompt.value) return
+  shownDeleteReview = review
+  if (review.workspace !== workspace.value) {
+    deleteReviewNotice.value = 'This deletion review belongs to another workspace. Switch to it and reopen the link.'
+    return
+  }
+  void deleteTask(review.revision)
+}, { flush: 'post' })
 
 /** Re-read the description after a failed one, without closing the dialog. */
 function retryDescription() {
@@ -2881,20 +3057,182 @@ const today = localDateKey()
 
 // The host's awaited close. Exposed rather than emitted because it answers
 // whether the surface actually closed: a refused save keeps it open.
-defineExpose({ requestClose })
+// ── Detail page ───────────────────────────────────────────────────────────
+//
+// On the board's own route an open task is a page, like an open chat or
+// automation: the board steps aside, the header carries close and a title rail
+// over the tasks in board order within the current filter, and pulling the
+// title down closes back to the board. An overlay keeps the modal sheet.
+
+const detailPage = computed(() => detailOpen.value && !overlay.value)
+
+/** Where the autosave stands, said the same way in the header and its ⋯ menu. */
+const detailSaveLine = computed(() => (
+  !detailValid.value
+    ? 'Add a title to save.'
+    : autosaving.value || autosavePending.value
+      ? 'Saving…'
+      : savedAt.value
+        ? 'Saved'
+        : 'Changes save as you go.'
+))
+
+/** A sheet or confirm over the page: its keys and its draft come first. */
+const detailPageCovered = computed(
+  () => pendingConfirm.value || moveOpen.value || delegateOpen.value || createOpen.value || resolutionOpen.value,
+)
+
+// Focus enters the editor's title on open and goes back to what opened it (the
+// card) on close, as the dialog did; the page traps nothing and inerts nothing,
+// so the sidebar stays usable beside it.
+let detailPageOpener: HTMLElement | null = null
+watch(detailPage, async (open, was) => {
+  if (open) {
+    detailPageOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    await nextTick()
+    detailTitleField.value?.focus()
+    return
+  }
+  if (!was) return
+  const target = detailPageOpener
+  detailPageOpener = null
+  await nextTick()
+  if (target?.isConnected && !paneEl.value?.contains(document.activeElement)) target.focus()
+})
+
+/**
+ * Escape closes the page through the same save as ×, claimed in the capture
+ * phase like the dialog's, so the global Escape (which leaves Tasks for Home)
+ * never runs over an open task. Only a key aimed at the page (focus inside it,
+ * or on nothing): a popover or field outside it (the notification bell, the
+ * sidebar's workspace menu, a project rename) answers its own Escape. A sheet,
+ * a confirm, a prompt, the file viewer or a peek over the page owns it too.
+ */
+function onDetailPageKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' || !detailPage.value || detailPageCovered.value) return
+  const target = event.target instanceof Node ? event.target : null
+  // A key dispatched at the window has no node target: it is aimed at the page.
+  const aimedHere = !target || target === document.body || target === document.documentElement
+    || !!paneEl.value?.contains(target)
+  if (!aimedHere) return
+  if (pendingPrompt.value || fileViewer.isOpen || itemPeek.isOpen) return
+  if (event.defaultPrevented || event.isComposing || document.querySelector('[data-dismissable-layer]')) return
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  if (detailSaving.value) return
+  void requestDetailClose()
+}
+onMounted(() => window.addEventListener('keydown', onDetailPageKeydown, true))
+onBeforeUnmount(() => window.removeEventListener('keydown', onDetailPageKeydown, true))
+
+const TASK_RAIL = 'task'
+
+/** The rail's items: the board's tasks in lane order, within its current filter. */
+const taskRailEntries = computed<RailItem[]>(() => lanes.value.flatMap((lane) => lane.tasks.map((task) => {
+  const mark = taskRailMark(task)
+  return {
+    id: task.id,
+    title: task.title,
+    subtitle: lane.label,
+    mark,
+    titlePending: false,
+    label: taskRailLabel(task.title, lane.label, mark),
+  }
+})))
+
+/**
+ * Open another task in the page. The open one is written first under the
+ * overlay's strict rule: a blank title, a refused or an incomplete write keeps
+ * it on screen with its sentence, and the switch is abandoned rather than
+ * dropping the draft. A sheet or confirm over the page, or a write in flight,
+ * refuses outright.
+ */
+async function switchDetail(id: string): Promise<void> {
+  const task = tasks.value.find((entry) => entry.id === id)
+  if (!task || !detailPage.value) throw new Error('No such task on the board')
+  if (detailId.value === id) return
+  if (detailPageCovered.value || detailSaving.value) throw new Error('The open task is busy')
+  // Commit, not close: the page stays up and the next task opens in place, so
+  // the board never flickers back, the arrival plays and the rail keeps its
+  // travel order.
+  if (!(await commitDetail({ strict: true }))) throw new Error('The open task kept its draft')
+  const next = tasks.value.find((entry) => entry.id === id)
+  if (!next) throw new Error('No such task on the board')
+  openDetail(next)
+  // Like a chat's rail, the keys stay on the rail: the next arrow or chord
+  // moves on again instead of typing into the new task's title.
+  await nextTick()
+  await nextTick()
+  const field = paneEl.value?.querySelector('.task-detail-form')
+  if (!field?.contains(document.activeElement)) {
+    paneEl.value?.querySelector<HTMLElement>('.task-detail-page .title-rail-item[aria-current="page"]')?.focus()
+  }
+}
+
+const taskRail = useTitleRail(TASK_RAIL, {
+  scope: () => workspace.value,
+  currentId: () => detailId.value,
+  entries: taskRailEntries,
+  navigate: switchDetail,
+})
+const taskRailOn = computed(() => detailPage.value && taskRail.items.value.length > 1)
+const taskRailRef = ref<InstanceType<typeof TitleRail> | null>(null)
+const taskRailLean = ref(0)
+const taskRailArrival = ref<-1 | 1 | 0>(0)
+// Bumped when a switch is refused, so the rail remounts centred on this task.
+const taskRailRemount = ref(0)
+watch(detailId, () => {
+  taskRailLean.value = 0
+  taskRailArrival.value = takeRailArrival(TASK_RAIL)
+})
+// A plain open (a card, the sidebar, a link) arrives without a side.
+watch(detailPage, (open) => { if (!open) markRailArrival(TASK_RAIL, 0) })
+
+function onTaskRailArrivalEnd(event: AnimationEvent): void {
+  if (event.target === event.currentTarget) taskRailArrival.value = 0
+}
+
+async function onTaskRailSelect(id: string): Promise<void> {
+  try {
+    await taskRail.select(id)
+  } catch {
+    taskRailLean.value = 0
+    taskRailRemount.value++
+  }
+}
+
+/**
+ * Previous / next task (the previous / next chat chord) along the open task's
+ * rail. Nothing happens under a sheet, a confirm or a write in flight; the
+ * switch itself refuses a draft it cannot write.
+ */
+function selectAdjacent(direction: -1 | 1): boolean {
+  if (!taskRailOn.value || detailPageCovered.value || detailSaving.value) return false
+  return taskRailRef.value ? taskRailRef.value.slide(direction) : taskRail.step(direction)
+}
+
+/** The host's close: the page's ×, through the same save. */
+async function closeDetailPage(): Promise<void> {
+  if (!detailPage.value || detailPageCovered.value) return
+  await requestDetailClose()
+}
+
+defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
 </script>
 
 <template>
   <div ref="paneEl" class="task-view" :class="{ 'task-view--overlay': overlay }">
     <!-- Board chrome belongs to the route. An overlay draws only the editor
          and the sheets it opens, over whatever screen the host is showing. -->
-    <PaneHeader v-if="!overlay" page-tag="Tasks" @open-sidebar="emit('open-sidebar')">
+    <!-- The board steps aside while a task is open as a page (kept mounted, so
+         its filters, scroll and Done tab are where the user left them). -->
+    <PaneHeader v-if="!overlay" v-show="!detailPage" page-tag="Tasks" @open-sidebar="emit('open-sidebar')">
       <template #actions>
         <button type="button" class="btn-primary btn-small task-new" @click="openCreate">New task</button>
       </template>
     </PaneHeader>
 
-    <div v-if="!overlay" class="page-grid page-grid--single">
+    <div v-if="!overlay" v-show="!detailPage" class="page-grid page-grid--single">
       <div class="page-main">
         <!-- The filters sit outside the load branches: they describe what the
              board holds, not whether it has answered yet, so they are never the
@@ -2946,7 +3284,29 @@ defineExpose({ requestClose })
         </div>
 
         <!-- 1 · first load in flight -->
-        <SkeletonLoader v-if="firstLoad" label="Loading tasks" :variant="isNarrow ? 'cards' : 'board'" :count="3" />
+        <div v-if="firstLoad" class="task-loading" role="status" aria-label="Loading tasks">
+          <div
+            class="task-lanes"
+            :class="columnsShown ? 'task-lanes--columns' : 'task-lanes--list'"
+            aria-hidden="true"
+          >
+            <section v-for="lane in boardLanes" :key="lane.status || 'all'" class="task-lane">
+              <h3 class="task-lane-head">
+                <span class="task-lane-label">{{ lane.label }}</span>
+                <span class="task-loading-bar task-loading-bar--count"></span>
+              </h3>
+              <ul class="task-cards">
+                <li v-for="index in 2" :key="index" class="task-card">
+                  <span class="task-loading-bar"></span>
+                  <span class="task-loading-bar task-loading-bar--short"></span>
+                </li>
+              </ul>
+            </section>
+            <div v-if="columnsShown && !doneShown" class="task-done-toggle">
+              <span class="task-done-toggle-label">Done</span>
+            </div>
+          </div>
+        </div>
 
         <!-- 2 · first load failed: the server's sentence and a Retry. Never an
              "empty board" claim, which is what a failed GET would be read as. -->
@@ -3369,9 +3729,9 @@ defineExpose({ requestClose })
               <dd>{{ delegatePreview?.project }}</dd>
             </div>
             <div>
-              <dt>Provider &amp; model</dt>
+              <dt :id="delegateModelLabelId">Provider &amp; model</dt>
               <dd>
-                <div v-if="delegateTakesInstructions" class="task-delegate-model-wrap">
+                <div v-if="delegateTakesInstructions" ref="delegateModelRegion" class="task-delegate-model-wrap">
                   <button
                     ref="delegateModelTrigger"
                     type="button"
@@ -3385,13 +3745,23 @@ defineExpose({ requestClose })
                   <ModelSelector
                     v-if="delegateModelPickerOpen"
                     triggerless
-                    :model-value="delegateRuntime?.model || DELEGATE_DEFAULT_KEY"
+                    :model-value="delegateModelView.activeModel"
+                    :active-models="delegateModelView.activeModel ? [delegateModelView.activeModel] : []"
                     :sections="delegateModelSections"
+                    :labelled-by="delegateModelLabelId"
                     placeholder="Model"
                     placement="bottom-start"
-                    @select="selectDelegateModel"
-                    @close="closeDelegateModelPicker"
+                    v-on="{ select: delegateSelectionHandler(taskStore.modelTransition), close: delegateCloseHandler(taskStore.modelTransition) }"
                   />
+                  <span v-if="projectStore.workspaceRegistryStatus === 'error'" role="alert">Workspace list unavailable.
+                    <button type="button" class="btn-small" aria-label="Retry workspace list for delegation models" @click="projectStore.fetchWorkspaces()">Retry</button>
+                  </span>
+                  <span v-else-if="!taskStore.modelWorkspaceEligible" role="status" aria-label="Delegation models" aria-live="polite">Delegation models unavailable until this workspace is registered.</span>
+                  <span v-else-if="taskStore.modelError" role="alert" aria-label="Delegation models">Delegation models unavailable: {{ taskStore.modelError }}
+                    <template v-if="taskStore.modelStale"> Previously loaded models may be out of date.</template>
+                    <button type="button" class="btn-small" aria-label="Retry delegation models" @click="taskStore.fetchModels()">Retry</button>
+                  </span>
+                  <span v-else role="status" aria-label="Delegation models" aria-live="polite">{{ taskStore.modelLoading ? (taskStore.modelStale ? 'Loading delegation models; previous models may be out of date.' : 'Loading delegation models…') : taskStore.modelEmpty ? 'No models listed; availability is unknown.' : taskStore.models ? 'Delegation models loaded. Availability may be incomplete.' : 'Delegation models not loaded.' }}</span>
                 </div>
                 <template v-else>The attempt's own chat</template>
               </dd>
@@ -3527,18 +3897,75 @@ defineExpose({ requestClose })
       </div>
     </div>
 
-    <!-- Detail. Nearly the whole window: the title and description are what the
-         user came to read, so they get the width, and the fields that place the
-         task (status, project, due) sit in a side column beside them. -->
-    <div v-if="detailOpen" class="modal-backdrop task-detail-backdrop" @click.self="requestDetailClose()">
+    <!-- Detail. On the board's route it is a page, with the header an open chat
+         or automation has: close, the title rail over the board's tasks in
+         order within its filter, and the save line with Delete. Over another
+         screen (an overlay) it is the modal sheet, nearly the whole window.
+         Either way the title and description get the width, and the fields
+         that place the task (status, project, due) sit in a side column. -->
+    <div
+      v-if="detailOpen"
+      :class="overlay ? 'modal-backdrop task-detail-backdrop' : 'task-detail-page'"
+      :data-rail-host="overlay ? undefined : ''"
+      @click.self="overlay && requestDetailClose()"
+    >
+      <PaneHeader v-if="!overlay" phone-overflow @open-sidebar="emit('open-sidebar')">
+        <template #title>
+          <div class="header-left">
+            <ItemTitleRow :rail="taskRailOn" close-label="Close task" @close="requestDetailClose()">
+              <!-- Keyed by task and by a refused switch, so a slide still pending
+                   from the last task, or one whose draft could not be written,
+                   never leaves the strip resting on a neighbour. -->
+              <TitleRail
+                v-if="taskRailOn"
+                :key="`${detailId}:${taskRailRemount}`"
+                ref="taskRailRef"
+                :items="taskRail.items.value"
+                :current-id="detailId"
+                group-label="Tasks on this board"
+                :busy="taskRail.switching.value"
+                @select="onTaskRailSelect"
+                @rename="detailTitleField?.focus()"
+                @lean="taskRailLean = $event"
+                @pull="emit('pull', $event)"
+                @pull-end="(dy: number, v: number) => emit('pull-end', dy, v)"
+              />
+              <span v-else class="pane-title">{{ detailTask?.title || detailForm.title || 'Task' }}</span>
+            </ItemTitleRow>
+          </div>
+        </template>
+        <template #actions>
+          <!-- Wide: the save line and Delete sit in the header. A phone folds
+               both into the ⋯ menu (CSS only), so the title keeps the row; the
+               line stays the live region either way. -->
+          <p class="task-saved" role="status" aria-live="polite">{{ detailSaveLine }}</p>
+          <button
+            type="button"
+            class="btn-small task-delete fold-wide"
+            :disabled="detailSaving"
+            @click="deleteTask()"
+          >Delete</button>
+          <ItemHeaderMenu label="More task actions" phone-only>
+            <p class="item-header-menu-note" aria-hidden="true">{{ detailSaveLine }}</p>
+            <DropdownMenuItem as-child :disabled="detailSaving">
+              <button type="button" class="danger" @click="deleteTask()">Delete task…</button>
+            </DropdownMenuItem>
+          </ItemHeaderMenu>
+        </template>
+      </PaneHeader>
       <div
+        :key="overlay ? 'sheet' : detailId"
         ref="detailEl"
-        class="modal-sheet task-sheet task-detail-sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="task-detail-title"
+        :class="overlay ? 'modal-sheet task-sheet task-detail-sheet' : ['task-sheet', 'task-detail-pane', railMotionClass(taskRailLean, taskRailArrival)]"
+        :role="overlay ? 'dialog' : 'region'"
+        :aria-modal="overlay ? 'true' : undefined"
+        :aria-labelledby="overlay ? 'task-detail-title' : undefined"
+        :aria-label="overlay ? undefined : 'Edit task'"
+        :data-rail-lean="overlay ? undefined : ''"
+        :style="overlay ? undefined : railLeanStyle(taskRailLean)"
+        @animationend="onTaskRailArrivalEnd"
       >
-        <header class="task-sheet-head">
+        <header v-if="overlay" class="task-sheet-head">
           <h3 id="task-detail-title">Edit task</h3>
           <!-- No Save: every field writes itself (see the Autosave section), and
                this line says where that stands. -->
@@ -3555,12 +3982,19 @@ defineExpose({ requestClose })
             type="button"
             class="btn-small task-delete"
             :disabled="detailSaving"
-            @click="deleteTask"
+            @click="deleteTask()"
           >Delete</button>
           <button type="button" class="btn-icon" aria-label="Close" @click="requestDetailClose()">×</button>
         </header>
 
-        <form class="task-form task-detail-form" novalidate @submit.prevent="flushDetail">
+        <p v-if="deleteReviewNotice" class="task-stale" role="status">{{ deleteReviewNotice }}</p>
+        <button
+          v-if="cancelledDeleteReview"
+          type="button"
+          class="btn-small"
+          @click="deleteTask(cancelledDeleteReview)"
+        >Review deletion again</button>
+        <form class="task-form task-detail-form" novalidate data-rail-column @submit.prevent="flushDetail">
           <div class="task-detail-title">
             <label for="task-detail-name" class="sr-only">Title</label>
             <textarea
@@ -3752,15 +4186,7 @@ defineExpose({ requestClose })
                   :disabled="detailSaving || board.saving"
                   @click="editResolution(detailTask!)"
                 >{{ resolutionEditLabel }}</button>
-                <button
-                  v-if="detailHeld?.resolution"
-                  type="button"
-                  class="btn-chip task-chip"
-                  :disabled="reviewBusy || board.saving"
-                  @click="reviewTaskResolution(detailTask!)"
-                >Review resolution for learnings</button>
               </div>
-              <p v-if="reviewNote" class="hint" role="status">{{ reviewNote }}</p>
               <div v-if="detailHeld && detailHeld.completions.length > 1" class="task-completions">
                 <p class="task-field-label">Earlier completions</p>
                 <ol aria-label="Earlier completions, newest first">
@@ -4016,10 +4442,10 @@ defineExpose({ requestClose })
   </div>
 </template>
 
+<style scoped src="./railMotion.css"></style>
+<style scoped src="./headerFold.css"></style>
+
 <style scoped>
-/* The pane root. It is also the element `NARROW_PANE_PX` observes: a block
-   filling the `chat-pane` container, so its inline size IS the container's, and
-   the one number both the JS lanes and the CSS breakpoint agree on. */
 .task-view {
   display: flex;
   flex-direction: column;
@@ -4127,7 +4553,7 @@ defineExpose({ requestClose })
 .task-stale,
 .task-action-error {
   margin: 0;
-  color: var(--error);
+  color: var(--error-text);
   font-size: var(--text-sm);
   line-height: 1.5;
 }
@@ -4187,6 +4613,18 @@ defineExpose({ requestClose })
 .task-unreadable-msg { color: var(--fg2); min-width: 0; }
 
 /* ── Board ─────────────────────────────────────────────────────────────── */
+.task-loading { display: flex; flex: 1 1 auto; min-width: 0; }
+.task-loading .task-card,
+.task-loading .task-done-toggle { pointer-events: none; cursor: default; }
+.task-loading-bar {
+  display: block;
+  width: 80%;
+  height: var(--space-3);
+  border-radius: var(--radius-xs);
+  background: var(--border);
+}
+.task-loading-bar--short { width: 45%; }
+.task-loading-bar--count { width: var(--space-6); }
 .task-lanes {
   display: flex;
   /* Every lane fills the board: a short lane stretches to the tallest one, and
@@ -4548,7 +4986,7 @@ button.task-check:disabled { cursor: progress; opacity: 0.5; }
 .task-card :is(.task-meta, .task-agent-note, .task-changed, .task-reconcile) {
   margin-inline-start: var(--task-text-inset);
 }
-.task-due--over { color: color-mix(in srgb, var(--error), var(--fg) 25%); }
+.task-due--over { color: color-mix(in srgb, var(--error-text), var(--fg) 25%); }
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -4587,14 +5025,14 @@ button.task-check:disabled { cursor: progress; opacity: 0.5; }
   --band-tone: var(--success);
   background: color-mix(in srgb, var(--success) 6%, transparent);
 }
-.task-agent-band--settled { --band-tone: var(--error); }
+.task-agent-band--settled { --band-tone: var(--error); --band-text: var(--error-text); }
 .task-agent-status {
   display: inline-flex;
   align-items: center;
   gap: 0;
   min-width: 0;
   white-space: nowrap;
-  color: color-mix(in srgb, var(--band-tone), var(--fg) 25%);
+  color: color-mix(in srgb, var(--band-text, var(--band-tone)), var(--fg) 25%);
 }
 .task-agent-band--running .task-agent-status { color: var(--fg2); }
 .task-agent-dot {
@@ -4688,8 +5126,11 @@ button.task-check:disabled { cursor: progress; opacity: 0.5; }
 /* As wide as the task editor the sheet opens from. */
 .task-delegate-sheet { max-width: 1120px; }
 .task-delegate-sheet .task-form textarea { min-height: 12rem; }
-.task-delegate-model-wrap { position: relative; display: inline-flex; }
-.task-delegate-model { white-space: nowrap; }
+.task-delegate-model-wrap { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); min-width: 0; max-width: 100%; }
+.task-delegate-model { max-width: 100%; white-space: normal; text-align: left; overflow-wrap: anywhere; }
+.task-delegate-model-wrap [role="alert"],
+.task-delegate-model-wrap [role="status"] { max-width: 100%; overflow-wrap: anywhere; }
+.task-delegate-model-wrap [role="alert"] button { min-width: var(--touch); min-height: var(--touch); }
 .task-form textarea {
   width: 100%;
   min-width: 0;
@@ -5041,7 +5482,7 @@ button.task-check:disabled { cursor: progress; opacity: 0.5; }
 .task-detail-sheet .task-delete:hover:not(:disabled),
 .task-detail-sheet .task-delete:focus-visible {
   border-color: color-mix(in srgb, var(--error) 45%, transparent);
-  color: var(--error);
+  color: var(--error-text);
 }
 .task-detail-form {
   flex: 1;
@@ -5146,6 +5587,64 @@ button.task-check:disabled { cursor: progress; opacity: 0.5; }
   .task-detail-side .task-status-seg { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .task-detail-side .task-status-opt { text-align: center; padding: 4px 6px; }
 }
+/* ── The open task as a page (the board's route) ──────────────────────────
+   The header is ChatPanel's and SchedulePanel's: close and the title share one
+   vertical centre, and with the rail on the row takes the header's room so the
+   rail can centre the title on the form. The body scrolls under the header. */
+.task-detail-page {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.task-detail-page .header-left { display: flex; align-items: center; min-width: 0; flex: 1; }
+.task-detail-page .task-saved {
+  margin: 0;
+  max-width: 14rem;
+  overflow: hidden;
+  color: var(--fg3);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-detail-page .task-delete {
+  border-color: transparent;
+  background: none;
+  color: var(--fg3);
+}
+.task-detail-page .task-delete:hover:not(:disabled),
+.task-detail-page .task-delete:focus-visible {
+  border-color: color-mix(in srgb, var(--error) 45%, transparent);
+  color: var(--error-text);
+}
+.task-detail-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+/* The page grid's measure: centred, as wide as the other pages' content. */
+.task-detail-pane .task-detail-form {
+  width: 100%;
+  max-width: var(--page-max, 1180px);
+  margin: 0 auto;
+  box-sizing: border-box;
+}
+@media (max-width: 767px) {
+  /* A phone's header is one row (headerFold.css): the save line is still the
+     live region, but drawn only as the ⋯ menu's note. */
+  .task-detail-page .task-saved {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@media (pointer: coarse) {
+  .task-detail-page .task-delete { min-height: var(--touch); }
+}
+
 @media (max-width: 600px) {
   .task-detail-backdrop { padding: 0; }
   .task-detail-form textarea.task-title-field { font-size: calc(19px * var(--font-scale, 1)); }

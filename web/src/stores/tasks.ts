@@ -1,14 +1,37 @@
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { api } from '../lib/api'
+import { sectionsFromModelsResponse } from '../lib/modelSections'
+import { withoutProviderCatalogs } from '../lib/modelCatalogs'
+import { useProjectStore } from './projects'
 import type {
   RuntimeProvider,
   Schedule,
   StatusResponse,
   ModelsResponse,
-  CliStats,
   ScheduleArchivePolicy,
 } from '../lib/types'
+
+export interface ScheduleCreateInput {
+  title?: string
+  description?: string
+  prompt: string
+  frequency: string
+  time?: string
+  timezone?: string
+  daysOfWeek?: string[]
+  dayOfMonth?: number | null
+  runAtDate?: string | null
+  intervalMinutes?: number
+  webChatId?: string | null
+  webProjectId?: string | null
+  chatId?: number
+  threadId?: number | null
+  model?: string
+  provider?: RuntimeProvider
+  archivePolicy?: ScheduleArchivePolicy
+  command?: string
+}
 
 /**
  * Fields accepted by `PATCH /api/schedules/{id}`.
@@ -17,6 +40,8 @@ import type {
  * edit forms sent them through an `as any` cast. They are real Schedule fields.
  */
 export interface ScheduleUpdate {
+  // The `revision` the edit was made from; filled in from the cached row.
+  revision?: string
   time?: string
   prompt?: string
   timezone?: string
@@ -40,16 +65,85 @@ export interface ScheduleUpdate {
   command?: string
 }
 
+export type ModelFetchResult =
+  | { status: 'success'; workspace: string; generation: number }
+  | { status: 'error'; workspace: string; generation: number; error: string }
+  | { status: 'superseded'; workspace: string; generation: number | null }
+
 export const useTaskStore = defineStore('tasks', () => {
   const schedules = ref<Schedule[]>([])
   const status = ref<StatusResponse | null>(null)
   const models = ref<ModelsResponse | null>(null)
-  const stats = ref<CliStats | null>(null)
+  const modelLoading = ref(false)
+  const modelError = ref('')
+  const modelResult = ref<'success' | 'error' | null>(null)
+  const modelStale = ref(false)
+  const uncertainModelProviders = ref<string[]>([])
+  const modelCatalogUncertain = computed(() => uncertainModelProviders.value.length > 0)
+  const modelEmpty = computed(() => !!models.value && !sectionsFromModelsResponse(models.value).some(section => section.models.length))
+  const modelGeneration = ref(0)
+  onScopeDispose(() => { modelGeneration.value++ })
+  const modelTransition = ref(0)
+  function markModelCatalogUncertain(provider: string): void {
+    if (uncertainModelProviders.value.includes(provider)) return
+    uncertainModelProviders.value = [...uncertainModelProviders.value, provider]
+    modelGeneration.value++
+    if (models.value) models.value = withoutProviderCatalogs(models.value, [provider])
+    modelLoading.value = false
+    modelError.value = `Model availability for ${provider} is uncertain. Verify provider status before refreshing.`
+    modelResult.value = 'error'
+    modelStale.value = false
+  }
+  function clearModelCatalogUncertainty(provider: string): void {
+    if (!uncertainModelProviders.value.includes(provider)) return
+    uncertainModelProviders.value = uncertainModelProviders.value.filter(item => item !== provider)
+    if (!modelCatalogUncertain.value) {
+      modelError.value = ''
+      modelResult.value = null
+    }
+  }
+  const projects = useProjectStore()
+  const modelWorkspaceEligible = computed(() =>
+    projects.workspaceRegistryStatus === 'ready'
+    && !!projects.activeWorkspace
+    && projects.workspaces.some(workspace => workspace.name === projects.activeWorkspace),
+  )
+  watch(
+    () => [projects.activeWorkspace, projects.workspaceRegistryStatus, projects.workspaces.map(w => w.name).join('\0')],
+    () => {
+      modelGeneration.value++
+      models.value = null
+      modelLoading.value = false
+      modelError.value = ''
+      modelResult.value = null
+      modelStale.value = false
+      modelTransition.value++
+    },
+    { flush: 'sync' },
+  )
   const loading = ref(false)
   const scheduleLoading = ref(false)
   const scheduleLoadError = ref('')
   const schedulesLoaded = ref(false)
   let scheduleRequestId = 0
+  let scheduleUpdateVersion = 0
+  let activeScheduleRead: { promise: Promise<void>; supersede: () => void } | null = null
+  const scheduleUpdateOwners = new Map<string, symbol>()
+  const updatingSchedules = ref<Set<string>>(new Set())
+
+  function reserveScheduleUpdate(id: string): symbol | null {
+    if (scheduleUpdateOwners.has(id)) return null
+    const owner = Symbol(id)
+    scheduleUpdateOwners.set(id, owner)
+    updatingSchedules.value = new Set(scheduleUpdateOwners.keys())
+    return owner
+  }
+
+  function releaseScheduleUpdate(id: string, owner: symbol): void {
+    if (scheduleUpdateOwners.get(id) !== owner) return
+    scheduleUpdateOwners.delete(id)
+    updatingSchedules.value = new Set(scheduleUpdateOwners.keys())
+  }
 
   // Automations of any cadence bound to one existing chat. Kept as one shared
   // lookup because every list that shows a chat must agree about both the
@@ -67,47 +161,89 @@ export const useTaskStore = defineStore('tasks', () => {
     return byChat
   })
 
-  async function fetchSchedules(): Promise<void> {
+  function fetchSchedules(): Promise<void> {
     const requestId = ++scheduleRequestId
+    const previous = activeScheduleRead
+    let supersede!: () => void
+    const superseded = new Promise<void>(resolve => { supersede = resolve })
     scheduleLoading.value = true
     scheduleLoadError.value = ''
-    try {
-      const next = await api.get<Schedule[]>('/api/schedules')
-      if (requestId !== scheduleRequestId) return
-      schedules.value = next
-      schedulesLoaded.value = true
-    } catch (error: unknown) {
-      if (requestId === scheduleRequestId) {
+    const promise = (async () => {
+      try {
+        while (true) {
+          const version = scheduleUpdateVersion
+          const result = await Promise.race([
+            api.get<Schedule[]>('/api/schedules').then(
+              value => ({ kind: 'success' as const, value }),
+              error => ({ kind: 'error' as const, error }),
+            ),
+            superseded.then(() => ({ kind: 'superseded' as const })),
+          ])
+          if (requestId !== scheduleRequestId) return await activeScheduleRead!.promise
+          if (result.kind === 'superseded') return
+          if (result.kind === 'error') throw result.error
+          if (version !== scheduleUpdateVersion) continue
+          schedules.value = result.value
+          schedulesLoaded.value = true
+          return
+        }
+      } catch (error: unknown) {
+        if (requestId !== scheduleRequestId) return await activeScheduleRead!.promise
         scheduleLoadError.value = error instanceof Error
           ? error.message
           : 'Could not load automations.'
+        throw error
+      } finally {
+        if (requestId === scheduleRequestId) scheduleLoading.value = false
       }
-      throw error
-    } finally {
-      if (requestId === scheduleRequestId) scheduleLoading.value = false
-    }
+    })()
+    activeScheduleRead = { promise, supersede }
+    previous?.supersede()
+    return promise
   }
 
   async function fetchStatus() {
     status.value = await api.get<StatusResponse>('/api/status')
   }
 
-  async function fetchModels() {
-    models.value = await api.get<ModelsResponse>('/api/models')
-  }
-
-  async function fetchStats() {
+  async function fetchModels(workspace = projects.activeWorkspace): Promise<ModelFetchResult> {
+    if (!modelWorkspaceEligible.value || workspace !== projects.activeWorkspace) {
+      return { status: 'superseded', workspace, generation: null }
+    }
+    const generation = ++modelGeneration.value
+    const uncertainAtStart = uncertainModelProviders.value
+    const current = () => generation === modelGeneration.value
+      && modelWorkspaceEligible.value && workspace === projects.activeWorkspace
+    modelLoading.value = true
+    if (!modelCatalogUncertain.value) modelError.value = ''
+    modelResult.value = null
+    modelStale.value = models.value !== null
     try {
-      stats.value = await api.get<CliStats>('/api/stats')
+      const response = await api.get<ModelsResponse>(`/api/models?${new URLSearchParams({ workspace })}`)
+      if (!current()) return { status: 'superseded', workspace, generation }
+      models.value = withoutProviderCatalogs(response, [...new Set([...uncertainAtStart, ...uncertainModelProviders.value])])
+      modelResult.value = 'success'
+      modelStale.value = false
+      if (modelCatalogUncertain.value) {
+        modelError.value = `Model availability is uncertain for ${uncertainModelProviders.value.join(', ')}. Verify provider status before refreshing.`
+      }
+      return { status: 'success', workspace, generation }
     } catch {
-      stats.value = null
+      if (!current()) return { status: 'superseded', workspace, generation }
+      modelError.value = modelCatalogUncertain.value
+        ? `Model availability is uncertain for ${uncertainModelProviders.value.join(', ')}. Verify provider status before refreshing.`
+        : 'Could not load models.'
+      modelResult.value = 'error'
+      return { status: 'error', workspace, generation, error: modelError.value }
+    } finally {
+      if (current()) modelLoading.value = false
     }
   }
 
   async function fetchAll() {
     loading.value = true
     try {
-      await Promise.all([fetchSchedules(), fetchStatus(), fetchModels(), fetchStats()])
+      await Promise.all([fetchSchedules(), fetchStatus(), fetchModels()])
     } finally {
       loading.value = false
     }
@@ -124,25 +260,7 @@ export const useTaskStore = defineStore('tasks', () => {
    * it would have meant threading another `undefined` through the middle of
    * every call. One object, named at the call site instead.
    */
-  async function createSchedule(input: {
-    prompt: string
-    frequency: string
-    time?: string
-    timezone?: string
-    daysOfWeek?: string[]
-    dayOfMonth?: number | null
-    runAtDate?: string | null
-    // Required when frequency is 'interval'; ignored otherwise.
-    intervalMinutes?: number
-    webChatId?: string | null
-    webProjectId?: string | null
-    chatId?: number
-    threadId?: number | null
-    model?: string
-    provider?: RuntimeProvider
-    archivePolicy?: ScheduleArchivePolicy
-    command?: string
-  }) {
+  function scheduleCreateBody(input: ScheduleCreateInput) {
     const body: Record<string, unknown> = {
       time: input.time || '',
       prompt: input.prompt,
@@ -151,6 +269,8 @@ export const useTaskStore = defineStore('tasks', () => {
       frequency: input.frequency,
       day_of_month: input.dayOfMonth,
     }
+    if (input.title) body.title = input.title
+    if (input.description) body.description = input.description
     if (input.frequency === 'interval') body.interval_minutes = input.intervalMinutes
     if (input.archivePolicy) body.archive_policy = input.archivePolicy
     if (input.command) body.command = input.command
@@ -167,9 +287,22 @@ export const useTaskStore = defineStore('tasks', () => {
       if (input.chatId !== undefined) body.chat_id = input.chatId
       if (input.threadId !== undefined) body.thread_id = input.threadId
     }
-    const s = await api.post<Schedule>('/api/schedules', body)
+    return body
+  }
+
+  async function createSchedule(input: ScheduleCreateInput) {
+    const s = await api.post<Schedule>('/api/schedules', scheduleCreateBody(input))
     schedules.value.push(s)
     return s
+  }
+
+  async function createScheduleDraft(draftId: string, input: ScheduleCreateInput & { workspace: string }) {
+    const receipt = await api.post<{ schedule: Schedule; href: string }>(
+      `/api/schedule-drafts/${encodeURIComponent(draftId)}/create`,
+      { ...scheduleCreateBody(input), workspace: input.workspace },
+    )
+    if (!schedules.value.some(s => s.schedule_id === receipt.schedule.schedule_id)) schedules.value.push(receipt.schedule)
+    return receipt
   }
 
   async function runScheduleNow(
@@ -180,22 +313,55 @@ export const useTaskStore = defineStore('tasks', () => {
     )
   }
 
-  async function updateSchedule(scheduleId: string, updates: ScheduleUpdate) {
-    const s = await api.patch<Schedule>(`/api/schedules/${scheduleId}`, updates)
-    const idx = schedules.value.findIndex(x => x.schedule_id === scheduleId)
-    if (idx >= 0) schedules.value[idx] = s
-    return s
+  async function updateSchedule(scheduleId: string, updates: ScheduleUpdate, reservation?: symbol) {
+    const owner = reservation ?? reserveScheduleUpdate(scheduleId)
+    if (!owner || scheduleUpdateOwners.get(scheduleId) !== owner) throw new Error('This automation is already being updated.')
+    try {
+      const known = schedules.value.find(x => x.schedule_id === scheduleId)?.revision
+      const body = known && updates.revision === undefined ? { ...updates, revision: known } : updates
+      let s: Schedule
+      try {
+        s = await api.patch<Schedule>(`/api/schedules/${scheduleId}`, body)
+      } catch (error) {
+        await refetchOnScheduleConflict(error)
+        throw error
+      }
+      scheduleUpdateVersion++
+      const idx = schedules.value.findIndex(x => x.schedule_id === scheduleId)
+      if (idx >= 0) schedules.value[idx] = s
+      return s
+    } finally {
+      if (!reservation) releaseScheduleUpdate(scheduleId, owner)
+    }
   }
 
-  async function deleteSchedule(scheduleId: string) {
-    await api.del(`/api/schedules/${scheduleId}`)
+  // A 409 on an update or delete means the row changed since it was read:
+  // load the current rows so the screen shows what to review, and let the
+  // caller surface the error.
+  async function refetchOnScheduleConflict(error: unknown) {
+    if ((error as { status?: number } | null)?.status === 409) {
+      await fetchSchedules().catch(() => undefined)
+    }
+  }
+
+  async function deleteSchedule(scheduleId: string, revision?: string | null) {
+    const known = revision === undefined
+      ? schedules.value.find(x => x.schedule_id === scheduleId)?.revision
+      : revision
+    try {
+      await api.del(`/api/schedules/${scheduleId}${known ? `?revision=${encodeURIComponent(known)}` : ''}`)
+    } catch (error) {
+      await refetchOnScheduleConflict(error)
+      throw error
+    }
     schedules.value = schedules.value.filter(s => s.schedule_id !== scheduleId)
   }
 
   return {
-    schedules, schedulesByChat, status, models, stats, loading,
+    schedules, schedulesByChat, status, models, loading, modelLoading, modelError, modelResult, modelStale, uncertainModelProviders, modelCatalogUncertain, modelEmpty, modelTransition, modelWorkspaceEligible, updatingSchedules,
     scheduleLoading, scheduleLoadError, schedulesLoaded,
-    fetchSchedules, fetchStatus, fetchModels, fetchStats, fetchAll,
-    createSchedule, runScheduleNow, updateSchedule, deleteSchedule, updateStatus,
+    fetchSchedules, fetchStatus, fetchModels, fetchAll,
+    markModelCatalogUncertain, clearModelCatalogUncertainty,
+    createSchedule, createScheduleDraft, runScheduleNow, updateSchedule, reserveScheduleUpdate, releaseScheduleUpdate, deleteSchedule, updateStatus,
   }
 })

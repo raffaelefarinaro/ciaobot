@@ -1,4 +1,4 @@
-import { computed, nextTick, onScopeDispose, ref, watch, type ComputedRef, type InjectionKey, type Ref } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, watch, type InjectionKey, type Ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { apiErrorMessage, errorMessage } from '../lib/errorMessage'
 import { askConfirm } from '../lib/confirm'
@@ -10,6 +10,7 @@ import {
   type WorkspaceColorId,
 } from '../lib/workspaceColors'
 import { normalizeOverrides } from '../lib/workspaceOverrides'
+import { normalizeClaudeTrim, type ClaudeTrimOverrides } from '../lib/claudeTrim'
 import type { ArchivedWorkspace, ProviderOverrides, WorkspaceInfo, WorkspaceProvider } from '../lib/types'
 
 // The per-workspace admin state behind Settings: the workspace registry as
@@ -21,49 +22,33 @@ export type WorkspaceForm = {
   name: string
   vault_root: string
   default_provider: WorkspaceProvider
-  gws_profile: string
   disallowed_tools: string
-  // Whether the workspace's Claude chats load the claude.ai connectors.
-  claude_ai_connectors: boolean
   color: WorkspaceColorId
-  // '' is "no choice": the key is left out of a create, and an update sends
-  // null, so the engine keeps or returns the workspace to its default.
-  agent_fs_scope: FsScopeChoice
   // Sparse per-provider overrides of the engine defaults; always built with
   // normalizeOverrides/setOverride so JSON.stringify(form) stays a stable dirty check.
   provider_overrides: ProviderOverrides
+  // Sparse Claude context-trim overrides (option key -> trimmed); always built with
+  // normalizeClaudeTrim/setTrimmed so JSON.stringify(form) stays a stable dirty check.
+  claude_trim: ClaudeTrimOverrides
 }
-
-export type FsScopeChoice = 'workspace' | 'machine' | ''
-
-// Copy for the File access select. The default's name comes from the engine's
-// payload (default_agent_fs_scope), so the PWA never restates the platform rule.
-export const WORKSPACE_FS_SCOPE_LABEL: Record<'workspace' | 'machine', string> = {
-  workspace: 'Workspace only',
-  machine: 'Whole machine',
-}
-export const WORKSPACE_FS_SCOPE_COPY: Record<FsScopeChoice, string> = {
-  '': 'Uses the default this engine applies to workspaces with no File access choice.',
-  workspace: 'Workspace only. The agent and its shell cannot read outside this workspace.',
-  machine: 'Whole machine. The agent can read any file this user can read.',
-}
-export const WORKSPACE_FS_SANDBOX_NOTE = 'If the engine cannot sandbox, a workspace-only chat refuses to start until you choose whole machine.'
-
-export type GwsProfileOption = { name: string; label: string; email: string }
 
 export function useWorkspaceAdmin(deps: {
   notifySaved: (body: string, title?: string) => void
   notifyFailed: (title: string, detail: string) => void
-  gwsProfileOptions: ComputedRef<GwsProfileOption[]>
-  fetchGwsIntegration: () => Promise<void>
 }) {
-  const { notifySaved, notifyFailed, gwsProfileOptions, fetchGwsIntegration } = deps
+  const { notifySaved, notifyFailed } = deps
   const projectStore = useProjectStore()
   const router = useRouter()
   const workspaceProviderFieldLabel = 'Agent CLI/Runtime'
 
   const workspacesLoaded = ref(false)
   const workspacesError = ref('')
+  const workspaceRegistryStale = ref(false)
+  let workspaceRegistryGeneration = 0
+  function invalidateWorkspaceDraft(): void {
+    workspaceRegistryGeneration++
+    workspaceRegistryStale.value = true
+  }
   const workspacesSaving = ref<string | null>(null)
   const workspacesResult = ref('')
   const archivingWorkspace = ref<string | null>(null)
@@ -74,14 +59,6 @@ export function useWorkspaceAdmin(deps: {
   const restoringArchiveId = ref<string | null>(null)
   const showNewWorkspace = ref(false)
 
-  // The engine's default for File access, from /api/workspaces. Null until the
-  // list has loaded, when the default option carries no name yet.
-  const fsScopeEngineDefault = ref<'workspace' | 'machine' | null>(null)
-  const fsScopeDefaultOptionLabel = computed(() => {
-    const label = fsScopeEngineDefault.value ? WORKSPACE_FS_SCOPE_LABEL[fsScopeEngineDefault.value] : ''
-    return label ? `Default (${label})` : 'Default'
-  })
-
   function defaultWorkspaceProvider(): WorkspaceProvider {
     return projectStore.workspaceProviderOptions[0]?.value || 'claude'
   }
@@ -91,12 +68,10 @@ export function useWorkspaceAdmin(deps: {
       name: '',
       vault_root: '',
       default_provider: defaultWorkspaceProvider(),
-      gws_profile: '',
       disallowed_tools: '',
-      claude_ai_connectors: true,
       color: DEFAULT_WORKSPACE_COLOR,
-      agent_fs_scope: '',
       provider_overrides: {},
+      claude_trim: {},
     }
   }
 
@@ -110,26 +85,22 @@ export function useWorkspaceAdmin(deps: {
       : defaultWorkspaceProvider()
   }
 
-  // A workspace that never chose has no stored scope, so it reads as '' (the default).
-  function fsScopeChoice(raw: unknown): FsScopeChoice {
-    return raw === 'workspace' || raw === 'machine' ? raw : ''
-  }
-
   function workspaceToForm(ws: WorkspaceInfo): WorkspaceForm {
     return {
       name: ws.name,
       vault_root: ws.vault_root || '',
       default_provider: normalizeWorkspaceProvider(ws.default_provider),
-      gws_profile: ws.gws_profile || '',
       disallowed_tools: Array.isArray(ws.disallowed_tools) ? ws.disallowed_tools.join(', ') : '',
-      claude_ai_connectors: ws.claude_ai_connectors !== false,
       color: normalizeWorkspaceColor(ws.color),
-      agent_fs_scope: fsScopeChoice(ws.agent_fs_scope),
       provider_overrides: normalizeOverrides(ws.provider_overrides),
+      claude_trim: normalizeClaudeTrim(ws.claude_trim),
     }
   }
 
   const workspaceForms = ref<WorkspaceForm[]>([])
+  // An acknowledged PATCH remains tied to its submitted form until a
+  // successful, current registry read reconciles that exact draft.
+  const acknowledgedDrafts = new WeakMap<WorkspaceForm, { content: string; nameDraft: string }>()
   const newWorkspaceForm = ref<WorkspaceForm>(blankWorkspaceForm())
 
   // The baseline is the saved form, so Save appears only once something
@@ -139,18 +110,11 @@ export function useWorkspaceAdmin(deps: {
   // `form.name`, not bound to it: `form.name` is the form's identity (baseline,
   // key, PATCH path), and changing it mid-edit would re-key the card and lose focus.
   const workspaceNameDraft = ref('')
+  const removedWorkspaceDrafts = ref<Array<{ name: string; content: string }>>([])
 
-  // A File access link (`/settings/workspace?workspace=NAME#file-access`)
-  // switches the active workspace to NAME and focuses its File access control;
-  // it never selects a value and never saves. This is the status shown when it
-  // cannot: an unknown workspace, or unsaved changes the user chose to keep.
+  // Shown on the Overview when a created workspace could not be opened
+  // because unsaved changes to the active one were kept.
   const workspaceLinkStatus = ref('')
-  // The row being pointed at, so the CSS animation has one source of truth.
-  const workspaceLinkTarget = ref<string | null>(null)
-
-  function clearWorkspaceLinkHighlight(name: string): void {
-    if (workspaceLinkTarget.value === name) workspaceLinkTarget.value = null
-  }
 
   function workspaceDirty(form: WorkspaceForm): boolean {
     const saved = workspaceBaseline.value[form.name]
@@ -168,21 +132,10 @@ export function useWorkspaceAdmin(deps: {
     workspaceNameDraft.value = name
   }
 
-  // `provider · file access · Google email`, the one-line summary on the
-  // All workspaces rows. File access is the effective one (own choice, else
-  // the engine's default) and is dropped until the default has loaded.
+  // The provider label, the one-line summary on the All workspaces rows.
   function workspaceSummary(form: WorkspaceForm): string {
-    const provider = workspaceProviderOptions.value.find((option) => option.value === form.default_provider)?.label
+    return workspaceProviderOptions.value.find((option) => option.value === form.default_provider)?.label
       || form.default_provider
-    const effectiveScope = form.agent_fs_scope || fsScopeEngineDefault.value
-    const fsLabel = effectiveScope ? WORKSPACE_FS_SCOPE_LABEL[effectiveScope] : ''
-    const linked = form.gws_profile
-      ? gwsProfileOptions.value.find((option) => option.name === form.gws_profile)
-      : undefined
-    const google = form.gws_profile
-      ? linked?.email || linked?.label || linked?.name || form.gws_profile
-      : 'no Google'
-    return [provider, fsLabel, google].filter(Boolean).join(' · ')
   }
 
   const workspaceProviderOptions = computed(() =>
@@ -198,20 +151,34 @@ export function useWorkspaceAdmin(deps: {
   }
 
   async function fetchWorkspacesList() {
+    const generation = ++workspaceRegistryGeneration
+    if (workspacesLoaded.value) workspaceRegistryStale.value = true
     workspacesError.value = ''
     try {
       const res = await projectStore.fetchWorkspaces()
+      if (generation !== workspaceRegistryGeneration) return
       primaryWorkspace.value = res?.primary ?? null
-      fsScopeEngineDefault.value = res?.default_agent_fs_scope ?? null
-      workspaceForms.value = projectStore.workspaces.map(workspaceToForm)
-      workspaceBaseline.value = Object.fromEntries(
-        workspaceForms.value.map((form) => [form.name, JSON.stringify(form)]),
-      )
+      const active = workspaceForms.value.find(form => form.name === projectStore.activeWorkspace)
+      const savedDraft = active ? acknowledgedDrafts.get(active) : undefined
+      const sameSubmittedDraft = !!active && !!savedDraft
+      const laterEdit = sameSubmittedDraft
+        && (JSON.stringify(active) !== savedDraft.content || workspaceNameDraft.value !== savedDraft.nameDraft)
+      const keepDraft = active && (laterEdit || (!sameSubmittedDraft && workspaceDirty(active)))
+      const baseline = workspaceBaseline.value
+      const fresh = projectStore.workspaces.map(workspaceToForm)
+      const retainedBaseline = laterEdit ? savedDraft!.content : active ? baseline[active.name] : undefined
+      workspaceForms.value = fresh.map(form => keepDraft && form.name === active.name ? active : form)
+      workspaceBaseline.value = Object.fromEntries(fresh.map(form => [
+        form.name, keepDraft && form.name === active.name ? (retainedBaseline ?? JSON.stringify(form)) : JSON.stringify(form),
+      ]))
       newWorkspaceForm.value.default_provider = normalizeWorkspaceProvider(newWorkspaceForm.value.default_provider)
+      const freshActive = fresh.find(form => form.name === active?.name)
+      workspaceRegistryStale.value = !!keepDraft && (!freshActive || JSON.stringify(freshActive) !== retainedBaseline)
+      if (active && savedDraft && freshActive) acknowledgedDrafts.delete(active)
     } catch (e) {
-      workspacesError.value = `Failed to load workspaces: ${errorMessage(e)}`
+      if (generation === workspaceRegistryGeneration) workspacesError.value = `Failed to load workspaces: ${errorMessage(e)}`
     } finally {
-      workspacesLoaded.value = true
+      if (generation === workspaceRegistryGeneration) workspacesLoaded.value = true
     }
   }
 
@@ -227,9 +194,14 @@ export function useWorkspaceAdmin(deps: {
   }
 
   async function saveWorkspace(name: string) {
+    if (workspaceRegistryStale.value) return
     const form = workspaceForms.value.find((f) => f.name === name)
     if (!form) return
+    const saved = JSON.parse(workspaceBaseline.value[name]) as WorkspaceForm
     const target = workspaceNameDraft.value.trim()
+    const generation = workspaceRegistryGeneration
+    const content = JSON.stringify(form)
+    const nameDraft = workspaceNameDraft.value
     const renaming = target !== name
     // An empty name would otherwise be read by the server as "no rename" and
     // dropped silently, so refuse it here.
@@ -242,6 +214,9 @@ export function useWorkspaceAdmin(deps: {
       confirmLabel: 'Rename',
       destructive: false,
     })) return
+    if (workspaceRegistryStale.value || generation !== workspaceRegistryGeneration
+      || projectStore.activeWorkspace !== name || workspaceForms.value.find(f => f.name === name) !== form
+      || JSON.stringify(form) !== content || workspaceNameDraft.value !== nameDraft) return
     workspacesSaving.value = name
     workspacesResult.value = ''
     try {
@@ -251,26 +226,22 @@ export function useWorkspaceAdmin(deps: {
         // Send what the form holds. Overwriting it with the workspace name
         // silently discarded any vault path the user had set, and reset an
         // adopted workspace's `memory-vault/<name>` root to a bare name.
-        vault_root: form.vault_root.trim() || target,
-        default_provider: form.default_provider,
-        disallowed_tools: disallowedToolsPayload(form.disallowed_tools),
-        claude_ai_connectors: form.claude_ai_connectors,
-        color: form.color,
-        // Sent only when File access was changed. Picking the default again goes
-        // as null, which clears an earlier explicit choice.
-        ...(form.agent_fs_scope !== fsScopeChoice(projectStore.workspaces.find(w => w.name === name)?.agent_fs_scope)
-          ? { agent_fs_scope: form.agent_fs_scope || null }
-          : {}),
+        ...(form.vault_root !== saved.vault_root ? { vault_root: form.vault_root.trim() || target } : {}),
+        ...(form.default_provider !== saved.default_provider ? { default_provider: form.default_provider } : {}),
+        ...(form.disallowed_tools !== saved.disallowed_tools ? { disallowed_tools: disallowedToolsPayload(form.disallowed_tools) } : {}),
+        ...(form.color !== saved.color ? { color: form.color } : {}),
         // Sent whole only when changed; an emptied map goes as {} and clears.
-        ...(JSON.stringify(form.provider_overrides) !== JSON.stringify(normalizeOverrides(
-          projectStore.workspaces.find(w => w.name === name)?.provider_overrides,
-        ))
+        ...(JSON.stringify(form.provider_overrides) !== JSON.stringify(saved.provider_overrides)
           ? { provider_overrides: form.provider_overrides }
           : {}),
+        // Sent whole only when changed; Reset to defaults goes as {} and clears.
+        ...(JSON.stringify(form.claude_trim) !== JSON.stringify(saved.claude_trim)
+          ? { claude_trim: form.claude_trim }
+          : {}),
       })
+      acknowledgedDrafts.set(form, { content, nameDraft })
       notifySaved(renaming ? `Workspace "${name}" renamed to "${target}".` : `Workspace "${name}" saved.`, 'Workspaces')
       await fetchWorkspacesList()
-      void fetchGwsIntegration()
     } catch (e) {
       const detail = apiErrorMessage(e, 'The workspace could not be saved.')
       workspacesResult.value = `Error: ${detail}`
@@ -278,32 +249,6 @@ export function useWorkspaceAdmin(deps: {
     } finally {
       workspacesSaving.value = null
     }
-  }
-
-  // Mirrors a link made outside the Overview form (the Connect dialog, Stop
-  // using, Disconnect) into the form AND its baseline, so an unsaved edit is
-  // neither reset nor does the form turn dirty because of the link.
-  function mirrorGwsLink(name: string, profile: string): void {
-    const form = workspaceForms.value.find((f) => f.name === name)
-    if (!form) return
-    form.gws_profile = profile
-    const saved = workspaceBaseline.value[name]
-    if (saved !== undefined) {
-      workspaceBaseline.value[name] = JSON.stringify({ ...JSON.parse(saved), gws_profile: profile })
-    }
-  }
-
-  // PATCH { gws_profile } through projectStore.updateWorkspace. Throws on failure.
-  async function setWorkspaceGwsLink(name: string, profile: string): Promise<void> {
-    await projectStore.updateWorkspace(name, { gws_profile: profile })
-    mirrorGwsLink(name, profile)
-  }
-
-  // After profiles/remove, which unlinks every workspace that used the profile.
-  // Not fetchWorkspacesList: that rebuilds the forms and would drop a draft.
-  async function refreshGwsLinks(): Promise<void> {
-    await projectStore.fetchWorkspaces()
-    for (const ws of projectStore.workspaces) mirrorGwsLink(ws.name, ws.gws_profile || '')
   }
 
   async function createNewWorkspace() {
@@ -320,19 +265,14 @@ export function useWorkspaceAdmin(deps: {
         name: form.name.trim(),
         vault_root: form.name.trim(),
         default_provider: form.default_provider,
-        // Google is linked afterwards, in the new workspace's cards.
-        gws_profile: '',
         disallowed_tools: disallowedToolsPayload(form.disallowed_tools),
         color: form.color,
-        // Sent only when the user picked a value, so the server applies its default.
-        ...(form.agent_fs_scope ? { agent_fs_scope: form.agent_fs_scope } : {}),
       })
       const createdName = form.name.trim()
       notifySaved(`Workspace "${createdName}" created.`, 'Workspaces')
       showNewWorkspace.value = false
       newWorkspaceForm.value = blankWorkspaceForm()
       await fetchWorkspacesList()
-      void fetchGwsIntegration()
       created = createdName
     } catch (e) {
       const detail = apiErrorMessage(e, 'The workspace could not be created.')
@@ -370,6 +310,7 @@ export function useWorkspaceAdmin(deps: {
   }
 
   async function archiveWorkspace(name: string) {
+    if (name === projectStore.activeWorkspace && !await confirmWorkspaceSwitch(name)) return
     if (!await askConfirm(archiveConfirmMessage(name), {
       title: 'Archive workspace',
       confirmLabel: 'Archive workspace',
@@ -443,10 +384,22 @@ export function useWorkspaceAdmin(deps: {
   watch(
     () => projectStore.activeWorkspace,
     (next, prev) => {
-      if (prev && prev !== next) discardWorkspace(prev)
+      if (prev && prev !== next) {
+        const form = workspaceForms.value.find(f => f.name === prev)
+        const removed = !projectStore.workspaces.some(w => w.name === prev)
+        const dirty = form && (workspaceBaseline.value[prev] !== JSON.stringify(form) || workspaceNameDraft.value.trim() !== prev)
+        const savedRename = workspacesSaving.value === prev && next === workspaceNameDraft.value.trim() && next !== prev
+        if (form && removed && dirty && !savedRename && archivingWorkspace.value !== prev) {
+          removedWorkspaceDrafts.value.push({
+            name: prev,
+            content: JSON.stringify({ ...form, name: prev, workspace_name_draft: workspaceNameDraft.value }, null, 2),
+          })
+        }
+        discardWorkspace(prev)
+      }
       workspaceNameDraft.value = next || ''
     },
-    { immediate: true },
+    { immediate: true, flush: 'sync' },
   )
 
   // A switch the user starts while the active workspace has unsaved edits asks
@@ -469,6 +422,8 @@ export function useWorkspaceAdmin(deps: {
     workspaceProviderFieldLabel,
     workspacesLoaded,
     workspacesError,
+    workspaceRegistryStale,
+    invalidateWorkspaceDraft,
     workspacesSaving,
     workspacesResult,
     archivingWorkspace,
@@ -478,21 +433,17 @@ export function useWorkspaceAdmin(deps: {
     archivedLoadError,
     restoringArchiveId,
     showNewWorkspace,
-    fsScopeEngineDefault,
     workspaceForms,
     newWorkspaceForm,
     workspaceBaseline,
     workspaceNameDraft,
+    removedWorkspaceDrafts,
     workspaceLinkStatus,
-    workspaceLinkTarget,
-    fsScopeDefaultOptionLabel,
     defaultWorkspaceProvider,
     blankWorkspaceForm,
     normalizeWorkspaceProvider,
-    fsScopeChoice,
     workspaceToForm,
     activeWorkspaceForm,
-    clearWorkspaceLinkHighlight,
     workspaceDirty,
     discardWorkspace,
     openWorkspaceSettings,
@@ -508,9 +459,6 @@ export function useWorkspaceAdmin(deps: {
     fetchArchivedWorkspaces,
     formatArchivedAt,
     restoreWorkspace,
-    gwsProfileOptions,
-    setWorkspaceGwsLink,
-    refreshGwsLinks,
   }
 }
 

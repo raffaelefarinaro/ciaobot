@@ -1,6 +1,6 @@
 """The record of provider CLI versions a release was tested with.
 
-``ciao/stock/provider-versions.json`` ships in the wheel. ``ciao.release``
+``ciao/stock/provider-versions.json`` ships in the wheel. ``scripts/release.py``
 writes it on ``--apply``; this module owns the schema, the strict parser and
 the loader, plus the offline runtime comparison of the installed CLIs against
 the record (``release_check``, ``current_checks``). Nothing here touches the
@@ -22,6 +22,7 @@ from collections.abc import Callable, Mapping
 from datetime import date
 from typing import Any
 
+from ciao.os_support.child_env import child_env
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
@@ -193,7 +194,6 @@ def update_command(provider: str, tested: str, binary: str) -> str:
     ``tested`` is validated before it is interpolated and the binary is quoted,
     because the host terminal runs this string as shell text.
     """
-    from ciao import host_terminal
     from ciao.tool_path import resolve_on_terminal_path
 
     if provider not in PROVIDERS:
@@ -212,8 +212,6 @@ def update_command(provider: str, tested: str, binary: str) -> str:
         same = False
     if same:
         name = provider
-    elif host_terminal.host_platform() == host_terminal.PLATFORM_WINDOWS:
-        name = "& " + host_terminal._ps_quote(binary)
     else:
         name = shlex.quote(binary)
     return f"{name} upgrade {tested}" if provider == "opencode" else f"{name} update"
@@ -223,7 +221,6 @@ def release_check(
     provider: str,
     installed_text: str,
     *,
-    bundled: bool = False,
     binary: str = "",
     record: Mapping[str, Any] | None = None,
     running_version: str | None = None,
@@ -235,7 +232,7 @@ def release_check(
     the previous record. A develop checkout or dev install reports the last
     release's version until the next cut, so it compares against that release's
     record; that is safe because ``below_tested`` only ever points up to a
-    version a release was tested with, and bundled Claude never gets a command.
+    version a release was tested with.
     """
     if record is None:
         try:
@@ -251,14 +248,12 @@ def release_check(
     if tested is None or record.get("ciaobot") != running_version:
         return {"state": "untested"}
     if provider == "opencode":
-        from ciao.providers.opencode import _server_version_error
+        from ciao.opencode_cli import cli_version_error
 
-        if _server_version_error({"version": tested}) is not None:
+        if cli_version_error({"version": tested}) is not None:
             return {"state": "untested"}
-    if bundled:
-        return {"state": "bundled", "tested": tested}
     if provider == "opencode":
-        if _server_version_error({"version": installed_text}) is not None:
+        if cli_version_error({"version": installed_text}) is not None:
             return {"state": "unsupported", "tested": tested}
     installed = parse_cli_version(installed_text)
     order = compare_versions(installed, tested) if installed else None
@@ -293,6 +288,7 @@ def _probe_version(binary: str) -> str:
             errors="replace",
             timeout=3,
             check=False,
+            env=child_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -300,37 +296,33 @@ def _probe_version(binary: str) -> str:
     return lines[0] if lines else ""
 
 
-def current_checks() -> dict[str, dict[str, str]]:
+def current_checks(disabled: tuple[str, ...] = ()) -> dict[str, dict[str, str]]:
     """``release_check`` for each installed provider; absent providers have no row."""
     from ciao import setup_status
-    from ciao.providers.claude import get_bundled_claude_path
-    from ciao.providers.opencode import resolve_opencode_binary
+    from ciao.opencode_cli import resolve_opencode_binary
 
     checks: dict[str, dict[str, str]] = {}
     try:
-        opencode_binary = resolve_opencode_binary()
+        opencode_binary = None if "opencode" in disabled else resolve_opencode_binary()
     except OSError:
         opencode_binary = None
     if opencode_binary:
         checks["opencode"] = release_check(
             "opencode", _probe_version(opencode_binary), binary=opencode_binary
         )
-    claude_path = setup_status.claude_cli_path()
+    claude_path = None if "claude" in disabled else setup_status.claude_cli_path()
     if claude_path:
-        bundled_path = get_bundled_claude_path()
-        bundled = bool(bundled_path) and claude_path == str(bundled_path)
         checks["claude"] = release_check(
-            "claude",
-            "" if bundled else _probe_version(claude_path),
-            bundled=bundled,
-            binary=claude_path,
+            "claude", _probe_version(claude_path), binary=claude_path
         )
     return checks
 
 
 class CachedChecks:
-    def __init__(self, ttl: float, clock: Callable[[], float]) -> None:
+    def __init__(self, ttl: float, clock: Callable[[], float], config: object = None) -> None:
         self._ttl = ttl
+        self._config = config
+        self._disabled: tuple[str, ...] = ()
         self._clock = clock
         self._lock = threading.Lock()
         self._value: dict[str, dict[str, str]] | None = None
@@ -339,8 +331,10 @@ class CachedChecks:
     def __call__(self) -> dict[str, dict[str, str]]:
         with self._lock:
             now = self._clock()
-            if self._value is None or now >= self._expires:
-                self._value = current_checks()
+            disabled = getattr(self._config, "disabled_providers", ())
+            if self._value is None or now >= self._expires or disabled != self._disabled:
+                self._value = current_checks(disabled)
+                self._disabled = disabled
                 self._expires = now + self._ttl
             return self._value
 
@@ -350,6 +344,6 @@ class CachedChecks:
 
 
 def make_cached_checks(
-    *, ttl: float = 60.0, clock: Callable[[], float] = time.monotonic
+    *, ttl: float = 60.0, clock: Callable[[], float] = time.monotonic, config: object = None
 ) -> CachedChecks:
-    return CachedChecks(ttl, clock)
+    return CachedChecks(ttl, clock, config)

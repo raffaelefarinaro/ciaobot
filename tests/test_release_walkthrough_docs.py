@@ -78,7 +78,7 @@ def _omits(text: str, pattern: str) -> bool:
 
 
 def test_settings_walk_names_current_routes_and_scoped_checks() -> None:
-    """Settings is ten routes; the four asset lists are compared through the scoped API.
+    """Settings is six routes; the three asset lists are compared through the scoped API.
 
     The old task called Settings one scrolling page with an "On this page" rail
     and treated a bare `curl` 401 as proof the endpoint worked. Both are wrong:
@@ -92,14 +92,11 @@ def test_settings_walk_names_current_routes_and_scoped_checks() -> None:
     # All supported routes, including the default.
     for route in (
         "`/settings`",
-        "`/settings/appearance`",
-        "`/settings/access`",
+        "`/settings/devices`",
         "`/settings/advanced`",
         "`/settings/providers`",
-        "`/settings/skills`",
-        "`/settings/subagents`",
-        "`/settings/commands`",
-        "`/settings/mcp`",
+        "`/settings/workspace`",
+        "`/settings/extensions`",
     ):
         assert route in text, route
 
@@ -108,9 +105,10 @@ def test_settings_walk_names_current_routes_and_scoped_checks() -> None:
         "/api/admin/skills?workspace=",
         "/api/agent-assets?workspace=",
         "/api/commands?workspace=",
-        "/api/mcp/status?workspace=",
     ):
         assert endpoint in text, endpoint
+    # The MCP tab is one button per agent; there is no MCP status route to compare.
+    assert "/api/mcp/status" not in text
 
     # The old "one page" claim is gone; the rail is route-specific, not one scroll.
     assert "one long scrolling page" not in lowered
@@ -141,14 +139,13 @@ def test_settings_walk_names_current_routes_and_scoped_checks() -> None:
     # The before/after half is honest on a single-workspace install.
     assert "single-workspace" in lowered and "BLOCKED" in text
 
-    # Loads are scoped per visible tab, not a batch of four on workspace switch.
-    assert "currently visible scoped tab refetches" in lowered
-    assert "off-screen tabs" in lowered
+    # The three lists share the Extensions page, which refetches only while open.
+    assert "extensions page refetches immediately on a workspace switch" in lowered
     assert "when opened" in lowered
     assert "all four refetch together" not in lowered
 
-    # The route-specific rail cannot be claimed where a route has none.
-    assert "more than one section" in lowered
+    # The retired per-kind routes are named as redirects, not as pages to walk.
+    assert "redirect to their new home" in lowered
 
 
 def test_project_walk_separates_app_create_from_vault_completion() -> None:

@@ -485,9 +485,8 @@ async def test_start_stream_is_called_with_no_unattended_and_nothing_else(
 ) -> None:
     """The whole no-escalation property, asserted on the call itself.
 
-    ``ProjectChatManager._effective_mode_for_chat`` returns ``bypass`` for any
-    non-plan chat when ``unattended=True``, so a delegation that named it would run
-    a turn nobody could approve anything in. The recording fake pins the exact
+    ``unattended=True`` makes the permission broker deny every approval request,
+    so a delegation that named it would run a turn nobody could approve anything in. The recording fake pins the exact
     kwargs, so adding the flag later fails here rather than in production.
     """
     plane, pcm = _world(tmp_path)
@@ -2235,6 +2234,19 @@ async def test_stopping_a_released_attempt_is_refused_rather_than_rewriting_it(
 # ── Resume vs retry ─────────────────────────────────────────────────────
 
 
+async def test_candidate_delegation_and_resume_use_mcp_report_guidance(tmp_path: Path) -> None:
+    plane, pcm = _world(tmp_path)
+    task = _create(plane, title="Candidate reporting")
+    first = _delegate(plane, task)
+    assert "task_report" in _starts(pcm)[0][1]
+    assert "ciao task report" not in _starts(pcm)[0][1]
+    await _act(plane, first["attempt"]["attempt_id"], "stop")
+    await _act(plane, first["attempt"]["attempt_id"], "resume")
+    assert "task_report" in _starts(pcm)[-1][1]
+    assert "ciao task report" not in _starts(pcm)[-1][1]
+    await _end_turns(pcm)
+
+
 async def test_resume_continues_the_same_chat_under_the_same_attempt(
     tmp_path: Path,
 ) -> None:
@@ -2418,15 +2430,12 @@ async def test_the_agent_envelopes_are_the_shape_the_cli_prints(tmp_path: Path) 
 def test_the_operation_annotations_keep_the_auto_approved_split() -> None:
     """``task_delegate`` is allow-class like every other task write; the attempt
     gestures are ask-class because ``stop`` is irreversible."""
-    from ciao import behavioral_eval, mcp_server
+    from ciao import mcp_server
 
     declared = {op.name: op.annotations for op in mcp_server.OPERATIONS}
     assert declared["task_delegate"] == mcp_server._WRITE
     assert declared["task_delegate"].readOnlyHint is False
     assert declared["task_attempt_action"] == mcp_server._DESTRUCTIVE
-    # And it is genuinely in the destructive set, so the ask-class split the
-    # approval check reads is not cosmetic.
-    assert "task_attempt_action" in behavioral_eval.destructive_mcp_tool_names()
 
 
 # ── The agent's report, the task's log, archive and hand-off (#1064) ────
@@ -2638,27 +2647,27 @@ async def test_the_first_task_call_migrates_schema_1_and_rebinds_the_attempt(tmp
     assert "review_state" not in path.read_text(encoding="utf-8")
 
 
-async def test_approving_a_delegated_result_archives_its_chat_and_queues_a_learning_pass(
+async def test_approving_a_delegated_result_runs_normal_archive_postprocessing(
     tmp_path: Path,
 ) -> None:
-    """#1069: the approved conversation is a worked example. Approving archives it
-    and postprocesses it with an approved-task focus carrying the agent's summary."""
+    """Approval still archives via the engine loop when the route runs off-loop."""
     plane, pcm = _world(tmp_path)
     task = _create(plane, title="Learnable work")
     outcome = _delegate(plane, task)
     _agent_says_done(plane)
     await _end_turns(pcm)
     archived: list[str] = []
-    postprocessed: list[tuple[str, Any]] = []
+    postprocessed: list[str] = []
 
     async def archive_chat(chat_id: str) -> Any:
         archived.append(chat_id)
         return SimpleNamespace(path=tmp_path / "archive.md", turn_count=3)
 
     pcm.archive_chat = archive_chat  # type: ignore[attr-defined]
-    pcm.run_archive_postprocess = (  # type: ignore[attr-defined]
-        lambda chat_id, outcome, chat, project, focus=None: postprocessed.append((chat_id, focus))
-    )
+    async def _postprocess(chat_id, outcome, chat, project):  # type: ignore[no-untyped-def]
+        postprocessed.append(chat_id)
+
+    pcm.run_archive_postprocess = _postprocess  # type: ignore[attr-defined]
     current = _get_task(plane, task["id"])
 
     # The route runs the approval in a worker thread (`asyncio.to_thread`),
@@ -2671,42 +2680,30 @@ async def test_approving_a_delegated_result_archives_its_chat_and_queues_a_learn
         await asyncio.sleep(0)
 
     assert archived == [outcome["chat_id"]]
-    assert [chat_id for chat_id, _ in postprocessed] == [outcome["chat_id"]]
-    focus = postprocessed[0][1]
-    assert focus["focus"] == "approved_task"
-    assert focus["task_title"] == "Learnable work"
-    assert focus["task_summary"] == "Did the work."
-    # The approval sent no resolution: the key is still there, and empty, and the
-    # completion it snapshots is the one this approval wrote.
-    assert focus["user_resolution"] == ""
-    assert focus["completion_id"]
+    assert postprocessed == [outcome["chat_id"]]
 
 
-async def test_approving_with_an_over_length_resolution_drops_it_from_the_focus(
+async def test_approving_with_a_long_resolution_still_archives_the_chat(
     tmp_path: Path,
 ) -> None:
-    """#1182: a resolution over the pass limit is dropped, never cut to fit.
-
-    The approval still succeeds and the pass still runs on the transcript; only
-    the user's own words are left out, rather than a truncated copy passed on as
-    them.
-    """
+    """The retired pass's prompt limit does not affect normal archive handling."""
     plane, pcm = _world(tmp_path)
     task = _create(plane, title="Long resolution")
     outcome = _delegate(plane, task)
     _agent_says_done(plane)
     await _end_turns(pcm)
     archived: list[str] = []
-    postprocessed: list[tuple[str, Any]] = []
+    postprocessed: list[str] = []
 
     async def archive_chat(chat_id: str) -> Any:
         archived.append(chat_id)
         return SimpleNamespace(path=tmp_path / "archive.md", turn_count=3)
 
     pcm.archive_chat = archive_chat  # type: ignore[attr-defined]
-    pcm.run_archive_postprocess = (  # type: ignore[attr-defined]
-        lambda chat_id, outcome, chat, project, focus=None: postprocessed.append((chat_id, focus))
-    )
+    async def _postprocess(chat_id, outcome, chat, project):  # type: ignore[no-untyped-def]
+        postprocessed.append(chat_id)
+
+    pcm.run_archive_postprocess = _postprocess  # type: ignore[attr-defined]
     current = _get_task(plane, task["id"])
 
     await asyncio.to_thread(
@@ -2721,11 +2718,8 @@ async def test_approving_with_an_over_length_resolution_drops_it_from_the_focus(
     for _ in range(20):
         await asyncio.sleep(0)
 
-    assert [chat_id for chat_id, _ in postprocessed] == [outcome["chat_id"]]
-    focus = postprocessed[0][1]
-    assert focus["focus"] == "approved_task"
-    assert focus["user_resolution"] == ""
-    assert focus["completion_id"]
+    assert archived == [outcome["chat_id"]]
+    assert postprocessed == [outcome["chat_id"]]
 
 
 async def test_approving_a_review_records_the_resolution_on_the_same_write(

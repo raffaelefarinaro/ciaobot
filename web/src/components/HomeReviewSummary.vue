@@ -1,15 +1,31 @@
 <template>
-  <section class="home-review-summary" aria-labelledby="home-review-title">
-    <h2 id="home-review-title">At a glance</h2>
+  <DockedWindow id="home-review-title" title="At a glance" class="home-review-summary">
+    <HomeRuntimeErrors v-if="runtimeIssues?.count" :initial-summary="runtimeIssues" />
 
     <!-- Only what needs a look: an up-to-date queue is not news, so it drops
          out instead of holding a row that says "nothing here". -->
-    <div v-if="visibleItems.length" class="home-review-list">
+    <div v-if="visibleItems.length || careLine" class="home-review-list">
+      <!-- Workspace care stays with At a glance when the rail stacks. -->
+      <button
+        v-if="careLine"
+        type="button"
+        class="docked-row home-review-item home-review-item--care"
+        :class="{
+          'home-review-item--care-running': careLine.running,
+          'home-review-item--care-attention': careLine.tone === 'attention',
+          'home-review-item--care-error': careLine.tone === 'error',
+        }"
+        :aria-label="careLine.label"
+        @click="openCare"
+      >
+        <span class="docked-row-title home-review-title home-review-care-title"><CareGlyph :kind="careLine.glyph" />{{ careLine.title }}</span>
+        <span class="docked-row-detail home-review-detail">{{ careLine.detail }}</span>
+      </button>
       <button
         v-for="item in visibleItems"
         :key="item.key"
         type="button"
-        class="home-review-item"
+        class="docked-row home-review-item"
         :class="{
           'home-review-item--attention': item.state === 'error' || item.attention,
           'home-review-item--stale': item.state === 'stale',
@@ -17,29 +33,44 @@
         }"
         @click="openItem(item.key)"
       >
-        <span class="home-review-title">{{ item.title }}</span>
-        <span class="home-review-detail">{{ item.detail }}</span>
+        <span class="docked-row-title home-review-title">{{ item.title }}</span>
+        <span class="docked-row-detail home-review-detail">{{ item.detail }}</span>
       </button>
     </div>
-    <p v-else class="home-review-clear">Nothing to review.</p>
-  </section>
+    <HomeMemoryGlance />
+    <HomeTodayStats />
+  </DockedWindow>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
-import { useProposalsStore } from '../stores/proposals'
-import { useVaultReviewStore } from '../stores/vaultReview'
 import { useTaskStore } from '../stores/tasks'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import type { Schedule } from '../lib/types'
-import { reviewPath } from '../stores/memoryMap'
 import { scheduleInWorkspace, scheduleNeedsAttention } from '../lib/automationWorkspace'
+import HomeTodayStats from './HomeTodayStats.vue'
+import HomeMemoryGlance from './HomeMemoryGlance.vue'
+import { api } from '../lib/api'
+import CareGlyph from './CareGlyph.vue'
+import DockedWindow from './DockedWindow.vue'
+import { careGlyph, careRailDetail, careRailLabel, careRailTitle, careRailTone, careState } from '../lib/careReport'
+import { useCareReportStore } from '../stores/careReport'
+import { memorySectionPath } from '../stores/memoryMap'
+
+const HomeRuntimeErrors = defineAsyncComponent(() => import('./HomeRuntimeErrors.vue'))
+const runtimeIssues = ref<{ workspace: string; count: number } | null>(null)
+onMounted(async () => {
+  if (!['localhost', '127.0.0.1', '[::1]', '0.0.0.0'].includes(window.location.hostname)) return
+  try {
+    runtimeIssues.value = await api.get('/api/runtime-issues')
+  } catch { /* A failed read is not evidence of an engine error. */ }
+})
 
 type ReviewState = 'ready' | 'loading' | 'stale' | 'error'
 type ReviewItem = {
-  key: 'tasks' | 'memory' | 'retirement' | 'automations'
+  key: 'tasks' | 'automations'
   title: string
   detail: string
   count: number
@@ -49,8 +80,6 @@ type ReviewItem = {
 
 const router = useRouter()
 const projects = useProjectStore()
-const proposals = useProposalsStore()
-const retirement = useVaultReviewStore()
 const tasks = useTaskStore()
 const taskSignals = useTaskSignalsStore()
 
@@ -89,39 +118,7 @@ function automationProblem(s: Schedule): string {
 }
 
 const items = computed<ReviewItem[]>(() => {
-  const workspace = projects.activeWorkspace
   const inReview = tasksInReview.value
-  const proposalCount = proposals.scopedRows(workspace).length
-  let proposalState: ReviewState = 'ready'
-  let proposalDetail = proposalCount
-    ? `${proposalCount === 1 ? 'A durable fact is' : 'Durable facts are'} ready to accept, edit, or reject.`
-    : 'Up to date. No suggested memories are waiting in this workspace.'
-  if (!proposals.loaded && !proposals.loadError) {
-    proposalState = 'loading'
-    proposalDetail = 'Checking for suggested memories.'
-  } else if (proposals.loadError) {
-    proposalState = proposalCount ? 'stale' : 'error'
-    proposalDetail = proposalCount
-      ? `Showing the last successful load. ${proposals.loadError}`
-      : proposals.loadError
-  }
-
-  const hasCurrentRetirement = retirement.loadedWorkspace === workspace
-  const retirementCount = hasCurrentRetirement ? retirement.candidates.length : 0
-  let retirementState: ReviewState = 'ready'
-  let retirementDetail = retirementCount
-    ? `${retirementCount === 1 ? 'A note needs' : 'Notes need'} a freshness or duplication decision.`
-    : 'Up to date. No notes need a memory decision in this workspace.'
-  if (!hasCurrentRetirement && !retirement.loadError) {
-    retirementState = 'loading'
-    retirementDetail = 'Checking for notes that need review.'
-  } else if (retirement.loadError) {
-    retirementState = hasCurrentRetirement && retirementCount ? 'stale' : 'error'
-    retirementDetail = hasCurrentRetirement && retirementCount
-      ? `Showing the last successful load. ${retirement.loadError}`
-      : retirement.loadError
-  }
-
   const failing = failingAutomations.value
   const n = failing.length
   let automationState: ReviewState = 'ready'
@@ -153,26 +150,6 @@ const items = computed<ReviewItem[]>(() => {
       attention: false,
     },
     {
-      key: 'memory',
-      title: proposalCount && proposalState !== 'loading'
-        ? plural(proposalCount, 'memory proposal')
-        : 'Memory proposals',
-      detail: proposalDetail,
-      count: proposalCount,
-      state: proposalState,
-      attention: false,
-    },
-    {
-      key: 'retirement',
-      title: retirementCount && retirementState !== 'loading'
-        ? plural(retirementCount, 'note to revisit', 'notes to revisit')
-        : 'Notes to revisit',
-      detail: retirementDetail,
-      count: retirementCount,
-      state: retirementState,
-      attention: false,
-    },
-    {
       key: 'automations',
       title: n && automationState !== 'loading'
         ? plural(n, 'automation needs a look', 'automations need a look')
@@ -184,6 +161,45 @@ const items = computed<ReviewItem[]>(() => {
     },
   ]
 })
+
+const care = useCareReportStore()
+watch(() => projects.activeWorkspace, ws => care.show(ws), { immediate: true })
+let releaseCare: () => void = () => {}
+onMounted(() => { releaseCare = care.attach() })
+onBeforeUnmount(() => releaseCare())
+
+const careLine = computed(() => {
+  const workspace = projects.activeWorkspace
+  if (!workspace || care.workspace !== workspace) return null
+  const report = care.reviewReport
+  if (!report || report.workspace !== workspace) {
+    if (!care.error) return null
+    return {
+      glyph: 'blocked' as const,
+      title: 'Workspace care',
+      detail: 'Could not read the care report.',
+      label: 'Workspace care. Could not read the care report. Open the care report.',
+      running: false,
+      tone: 'error' as const,
+    }
+  }
+  const state = careState(report)
+  const tone = careRailTone(report)
+  return {
+    // A run that left something for the person wears the ring-and-exclamation
+    // shape; the report page keeps the tick for "done with things for you".
+    glyph: tone ? 'blocked' as const : careGlyph(state),
+    title: careRailTitle(report),
+    detail: careRailDetail(report),
+    label: careRailLabel(report),
+    running: state === 'running',
+    tone,
+  }
+})
+
+function openCare(): void {
+  void router.push(memorySectionPath('care'))
+}
 
 const visibleItems = computed(() => items.value.filter(
   item => item.state !== 'ready' || item.count > 0,
@@ -201,74 +217,13 @@ function openItem(key: ReviewItem['key']) {
     void router.push(only ? { name: 'task-detail', params: { taskId: only.id } } : '/tasks')
     return
   }
-  if (key === 'automations') {
-    const failing = failingAutomations.value
-    void router.push(failing.length === 1 ? `/schedules/${failing[0].schedule_id}` : '/schedules')
-    return
-  }
-  void router.push(reviewPath(key === 'retirement' ? 'revisit' : 'suggested'))
+  const failing = failingAutomations.value
+  void router.push(failing.length === 1 ? `/schedules/${failing[0].schedule_id}` : '/schedules')
 }
 </script>
 
 <style scoped>
-.home-review-summary {
-  width: 100%;
-  min-width: 0;
-}
-
-.home-review-summary h2 {
-  margin: 0 0 12px;
-  color: var(--fg);
-  font-size: var(--text-lg);
-  font-weight: 650;
-  letter-spacing: -0.02em;
-}
-
-/* Hairline rows, not cards: "what changed" reads as a short list, where a
-   stack of bordered tiles read as a second inbox to clear. */
-.home-review-list {
-  border-top: 1px solid var(--border);
-}
-
-.home-review-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  width: 100%;
-  min-height: var(--touch);
-  padding: 13px 0;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  background: transparent;
-  color: var(--fg);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.home-review-item:hover .home-review-title {
-  color: var(--accent);
-}
-
-.home-review-item:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: var(--radius-xs);
-}
-
-.home-review-title {
-  font-size: calc(13px * var(--font-scale));
-  font-weight: 650;
-  transition: color 120ms var(--ease);
-}
-
-.home-review-detail {
-  color: var(--fg2);
-  font-size: var(--text-sm);
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-
+/* The window and its rows are DockedWindow's; only Home's own registers here. */
 .home-review-item--stale .home-review-detail {
   color: var(--fg);
 }
@@ -277,22 +232,27 @@ function openItem(key: ReviewItem['key']) {
   color: var(--warning);
 }
 
+/* The care line is quiet in every state: the glyph's shape and the detail's
+   words carry the status. When care needs the person the docked row is the
+   only signal, so its title says so in words (*Care did not finish*) beside the
+   ring glyph, in the warning colour (error colour for did not finish); hover
+   and focus are the other rows'. The selector keeps the specificity that lets
+   the flex title (glyph beside text) beat DockedWindow's clamped box. */
+.home-review-item .home-review-care-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--fg2);
+}
+.home-review-item--care-running .home-review-care-title { color: var(--fg); }
+.home-review-item--care-attention .home-review-care-title { color: var(--warning); }
+.home-review-item--care-error .home-review-care-title { color: var(--error-text); }
+.home-review-item--care-error .home-review-care-title :deep(.care-glyph) { color: var(--error-text); }
+.home-review-item--care-attention .home-review-detail,
+.home-review-item--care-error .home-review-detail { color: var(--fg); }
+
 .home-review-item--loading .home-review-title {
   color: var(--fg2);
 }
 
-.home-review-clear {
-  margin: 0;
-  padding: 13px 0;
-  border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
-  color: var(--fg3);
-  font-size: var(--text-sm);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .home-review-title {
-    transition: none;
-  }
-}
 </style>

@@ -95,7 +95,7 @@ async function requestForm<T>(method: string, path: string, form: FormData): Pro
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   // The barrier sits here, next to the sink: resolve the caller's path against this page's origin and refuse anything
   // that would land on another host or scheme before a request can exist.
   const target = new URL(path, window.location.origin)
@@ -112,6 +112,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     // from its HTTP cache: a resumed PWA would render history from before the
     // reply it was just notified about.
     cache: 'no-store',
+    signal,
   }
   if (body !== undefined) {
     opts.body = JSON.stringify(body)
@@ -178,7 +179,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 export const api = {
-  get: <T>(path: string) => request<T>('GET', path),
+  get: <T>(path: string, signal?: AbortSignal) => request<T>('GET', path, undefined, signal),
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
   patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body),
   // A body is optional because most DELETEs carry none, but `/api/tasks/{id}`

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive } from 'vue'
 import { resetRunInTerminalSession, useRunInTerminal } from '../useRunInTerminal'
 
@@ -14,6 +14,8 @@ const terminal = reactive({
   open: vi.fn(),
   createSession: vi.fn(),
   sendInput: vi.fn(),
+  bracketedPasteMode: vi.fn(() => false),
+  liveOutputSeq: 0,
 })
 const projects = reactive({
   activeProject: null as { project_id: string } | null,
@@ -51,6 +53,7 @@ describe('useRunInTerminal', () => {
       return true
     })
     terminal.sendInput.mockReset().mockReturnValue(true)
+    terminal.bracketedPasteMode.mockReset().mockReturnValue(false)
     writeClipboard.mockReset().mockResolvedValue(true)
   })
 
@@ -63,6 +66,27 @@ describe('useRunInTerminal', () => {
     expect(decode(terminal.sendInput.mock.calls[0]![0])).toBe('claude mcp list\r')
     expect(writeClipboard).not.toHaveBeenCalled()
     expect(busy.value).toBe(false)
+  })
+
+  it('uses a fresh session in the explicit workspace instead of the active project', async () => {
+    projects.activeProject = { project_id: 'unrelated' }
+    const foreign = { session_id: 'foreign', exited: false }
+    terminal.sessions = [foreign]
+    terminal.activeSession = foreign
+    const { run } = useRunInTerminal(500)
+    expect(await run('claude', { workspace: 'work', isCurrent: () => true })).toBe('typed')
+    expect(terminal.open).toHaveBeenCalledWith({ workspace: 'work' })
+    expect(terminal.createSession).toHaveBeenCalledTimes(1)
+    expect(terminal.activeSession?.session_id).not.toBe('foreign')
+  })
+
+  it('does not type or copy when the request goes stale while opening', async () => {
+    let current = true
+    terminal.open.mockImplementation(async () => { current = false })
+    const { run } = useRunInTerminal(500)
+    expect(await run('claude', { workspace: 'work', isCurrent: () => current })).toBe('stale')
+    expect(terminal.sendInput).not.toHaveBeenCalled()
+    expect(writeClipboard).not.toHaveBeenCalled()
   })
 
   it('omits Enter when asked', async () => {
@@ -191,5 +215,167 @@ describe('useRunInTerminal', () => {
     expect(await run('two')).toBe('failed')
     expect(await first).toBe('typed')
     expect(terminal.sendInput).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens the chat\'s terminal when given a chat', async () => {
+    const { run } = useRunInTerminal(500, 50)
+    await run('ls', { chatId: 'c1', paste: true })
+    expect(terminal.open).toHaveBeenCalledWith({ chatId: 'c1' })
+  })
+
+  it('pastes in brackets without Enter when the shell accepts a paste', async () => {
+    terminal.bracketedPasteMode.mockReturnValue(true)
+    const { run } = useRunInTerminal(500, 50)
+    expect(await run('echo a\necho b', { chatId: 'c1', paste: true })).toBe('typed')
+    expect(decode(terminal.sendInput.mock.calls[0]![0])).toBe('\x1b[200~echo a\recho b\x1b[201~')
+  })
+
+  it('types a single line raw without Enter when the shell has no bracketed paste', async () => {
+    const { run } = useRunInTerminal(500, 50)
+    expect(await run('ls -la', { chatId: 'c1', paste: true })).toBe('typed')
+    expect(decode(terminal.sendInput.mock.calls[0]![0])).toBe('ls -la')
+  })
+
+  it('copies a multi-line command instead of typing it when the shell has no bracketed paste', async () => {
+    const { run } = useRunInTerminal(500, 50)
+    expect(await run('a\nb', { chatId: 'c1', paste: true })).toBe('copied_multiline')
+    expect(terminal.sendInput).not.toHaveBeenCalled()
+    expect(writeClipboard).toHaveBeenCalledWith('a\nb')
+  })
+
+  it('paste mode never presses Enter even when asked', async () => {
+    terminal.bracketedPasteMode.mockReturnValue(true)
+    const { run } = useRunInTerminal(500, 50)
+    await run('ls', { chatId: 'c1', paste: true, enter: true })
+    expect(decode(terminal.sendInput.mock.calls[0]![0])).toBe('\x1b[200~ls\x1b[201~')
+  })
+
+  it('keeps its chat session apart from a project session', async () => {
+    const { run } = useRunInTerminal(500, 50)
+    await run('x', { chatId: 'c1', paste: true })
+    await run('y')
+    expect(terminal.createSession).toHaveBeenCalledTimes(2)
+    await run('z', { chatId: 'c1', paste: true })
+    expect(terminal.createSession).toHaveBeenCalledTimes(2)
+    expect(terminal.selectSession).toHaveBeenCalledWith('s1')
+  })
+})
+
+describe('useRunInTerminal follow-up input', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    terminal.phase = 'closed'
+    terminal.activeSession = null
+    terminal.sessions = []
+    terminal.liveOutputSeq = 0
+    resetRunInTerminalSession()
+    projects.activeProject = null
+    projects.workspaceProjects = [{ project_id: 'p1' }]
+    projects.projects = []
+    terminal.open.mockReset().mockImplementation(async () => { terminal.phase = 'ready' })
+    terminal.createSession.mockReset().mockImplementation(async () => {
+      const created = { session_id: 's1', exited: false }
+      terminal.sessions = [created]
+      terminal.activeSession = created
+      terminal.phase = 'live'
+      return true
+    })
+    terminal.sendInput.mockReset().mockReturnValue(true)
+    terminal.bracketedPasteMode.mockReset().mockReturnValue(false)
+    writeClipboard.mockReset().mockResolvedValue(true)
+  })
+
+  afterEach(() => { vi.useRealTimers() })
+
+  const typed = () => terminal.sendInput.mock.calls.map(([bytes]) => decode(bytes as Uint8Array))
+  /** One line of CLI output, as the terminal store reports live output. */
+  const emitOutput = () => { terminal.liveOutputSeq += 1 }
+
+  it('types the launch command, then /mcp as its own input after output has gone quiet', async () => {
+    const { run } = useRunInTerminal(500, 50)
+    const result = run('claude', { followUp: '/mcp' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(typed()).toEqual(['claude\r'])
+
+    emitOutput()
+    await vi.advanceTimersByTimeAsync(300)
+    emitOutput()
+    await vi.advanceTimersByTimeAsync(599)
+    expect(typed()).toEqual(['claude\r'])
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(typed()).toEqual(['claude\r', '/mcp\r'])
+    expect(await result).toBe('typed')
+    expect(writeClipboard).not.toHaveBeenCalled()
+  })
+
+  it('never types /mcp before the CLI has produced any output', async () => {
+    const { run } = useRunInTerminal(500, 50)
+    const result = run('codex', { followUp: '/mcp' })
+    await vi.advanceTimersByTimeAsync(7999)
+    expect(typed()).toEqual(['codex\r'])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(typed()).toEqual(['codex\r'])
+    expect(await result).toBe('typed')
+    expect(writeClipboard).not.toHaveBeenCalled()
+  })
+
+  it('stops waiting at the cap and types /mcp once output has begun', async () => {
+    const { run } = useRunInTerminal(500, 50)
+    const result = run('claude', { followUp: '/mcp' })
+    await vi.advanceTimersByTimeAsync(0)
+    for (let elapsed = 0; elapsed < 7900; elapsed += 100) {
+      emitOutput()
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    expect(typed()).toEqual(['claude\r'])
+    await vi.advanceTimersByTimeAsync(100)
+    expect(typed()).toEqual(['claude\r', '/mcp\r'])
+    expect(await result).toBe('typed')
+  })
+
+  it('never types /mcp when the session ends before the CLI settles', async () => {
+    const { run } = useRunInTerminal(500, 50)
+    const result = run('opencode', { followUp: '/mcps' })
+    await vi.advanceTimersByTimeAsync(0)
+    emitOutput()
+    await vi.advanceTimersByTimeAsync(100)
+    terminal.phase = 'ended'
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(typed()).toEqual(['opencode\r'])
+    expect(await result).toBe('typed')
+  })
+
+  it('does not send the follow-up after the card becomes stale', async () => {
+    let current = true
+    const { run } = useRunInTerminal(500, 50)
+    const result = run('claude', { workspace: 'work', followUp: '/mcp', isCurrent: () => current })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(typed()).toEqual(['claude\r'])
+    emitOutput()
+    current = false
+    await vi.advanceTimersByTimeAsync(700)
+    expect(typed()).toEqual(['claude\r'])
+    expect(await result).toBe('typed')
+    expect(writeClipboard).not.toHaveBeenCalled()
+  })
+
+  it('never types /mcp when the session is switched away', async () => {
+    const { run } = useRunInTerminal(500, 50)
+    const result = run('claude', { followUp: '/mcp' })
+    await vi.advanceTimersByTimeAsync(0)
+    emitOutput()
+    terminal.activeSession = { session_id: 'users', exited: false }
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(typed()).toEqual(['claude\r'])
+    expect(await result).toBe('typed')
+  })
+
+  it('copies only the launch command when it cannot be typed, and types no follow-up', async () => {
+    terminal.sendInput.mockReturnValue(false)
+    const { run } = useRunInTerminal(500, 50)
+    expect(await run('claude', { followUp: '/mcp' })).toBe('copied')
+    expect(writeClipboard).toHaveBeenCalledTimes(1)
+    expect(writeClipboard).toHaveBeenCalledWith('claude')
   })
 })

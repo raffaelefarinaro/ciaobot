@@ -1,52 +1,62 @@
 <template>
   <button
     type="button"
-    class="brand wordmark wordmark--sm"
-    :class="{ 'brand--refreshing': refreshing }"
-    @click="onBrandClick"
+    class="brand"
     :title="refreshing ? 'Reloading...' : 'Click to reload the latest app build'"
+    aria-label="Reload Ciaobot"
     :aria-busy="refreshing"
-  ><span class="brand-label">{{ brandLabel }}</span></button>
+    @pointerenter="move(1)"
+    @pointerleave="move(0)"
+    @focus="move(1)"
+    @blur="move(0)"
+    @click="reload"
+  >
+    <CiaoMark :progress="progress" />
+  </button>
 </template>
 
 <script setup lang="ts">
-// The wordmark, and the click-to-reload behind it. This used to live inline in
-// ProjectSidebar's header; it is a component so the pane header can carry the
-// mark without the reload logic being copied to a second place.
+// The product mark, and the hard refresh behind it. Hovering (or focusing) it
+// closes the C into a ring; leaving opens it again from wherever it got to, so
+// the motion can be stopped midway and reversed.
 import { onBeforeUnmount, ref } from 'vue'
+import CiaoMark from './CiaoMark.vue'
 
+// Share of the remaining distance covered per frame: slow enough to read as a
+// slow close, and to leave room to turn around midway.
+const FOLLOW = 0.04
+
+const progress = ref(0)
 const refreshing = ref(false)
-const BRAND_TEXT = 'ciaobot'
-const PIXEL_CHARS = '█▓▒░▄▀▐▌▆▅▃▂▪▫◆●○·'
-const brandLabel = ref(BRAND_TEXT)
+let target = 0
+let frame = 0
 
-let brandPixelTimer: ReturnType<typeof setInterval> | null = null
-
-function startBrandPixelAnimation() {
-  stopBrandPixelAnimation()
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-  brandPixelTimer = setInterval(() => {
-    brandLabel.value = BRAND_TEXT
-      .split('')
-      .map((char) => (Math.random() < 0.18 ? char : PIXEL_CHARS[Math.floor(Math.random() * PIXEL_CHARS.length)]))
-      .join('')
-  }, 80)
+function reducedMotion(): boolean {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
-function stopBrandPixelAnimation() {
-  if (brandPixelTimer !== null) {
-    clearInterval(brandPixelTimer)
-    brandPixelTimer = null
+function tick() {
+  const next = progress.value + (target - progress.value) * FOLLOW
+  progress.value = Math.abs(target - next) < 0.0005 ? target : next
+  frame = progress.value === target ? 0 : requestAnimationFrame(tick)
+}
+
+function move(to: number) {
+  if (reducedMotion()) {
+    cancelAnimationFrame(frame)
+    frame = 0
+    progress.value = target = 0
+    return
   }
-  brandLabel.value = BRAND_TEXT
+  target = to
+  if (!frame) frame = requestAnimationFrame(tick)
 }
 
-onBeforeUnmount(stopBrandPixelAnimation)
+onBeforeUnmount(() => cancelAnimationFrame(frame))
 
-async function onBrandClick() {
+async function reload() {
   if (refreshing.value) return
   refreshing.value = true
-  startBrandPixelAnimation()
   try {
     // Force the service worker to update without unregistering it,
     // so push subscriptions survive across builds.
@@ -61,7 +71,7 @@ async function onBrandClick() {
   } catch (e) {
     console.warn('Hard refresh cleanup failed', e)
   }
-  // Bust HTTP cache too via a query string; replace so no back-button stale entry.
+  // Bust the HTTP cache too via a query string; replace so no back-button stale entry.
   const url = new URL(window.location.href)
   url.searchParams.set('_r', String(Date.now()))
   window.location.replace(url.toString())
@@ -70,47 +80,24 @@ async function onBrandClick() {
 
 <style scoped>
 .brand {
-  /* Inherits .wordmark base from App.vue; override size and add interaction.
-     --text-lg is the same 16px * font-scale the pane title uses, so the mark
-     and the title beside it move together when the font scale changes. */
-  font-size: var(--text-lg);
-  cursor: pointer;
-  transition: opacity 120ms var(--ease);
-  min-height: var(--touch);
-  align-items: center;
-  padding: 0 var(--space-1);
+  display: grid;
+  place-items: center;
+  box-sizing: content-box;
+  /* The mark draws at 27px (90% of the 30px layout box); the box keeps the
+     mark's position, the row spacing and a 44px touch target unchanged. */
+  width: 30px;
+  height: 30px;
+  flex: none;
+  padding: calc((var(--touch) - 30px) / 2);
+  margin: calc((30px - var(--touch)) / 2);
   border: 0;
   background: transparent;
+  color: inherit;
+  cursor: pointer;
 }
-.brand::before {
-  content: none;
-}
-.brand:hover { opacity: 0.85; }
-.brand:active { opacity: 0.7; }
-.brand-label {
-  display: inline-block;
-  /* Fixed character width so the pixel-jitter animation cannot change the
-     mark's width - in the pane header that would shift the centred column. */
-  min-width: 7ch;
-  text-align: left;
-}
-.brand--refreshing {
-  opacity: 1;
-  color: var(--accent);
-  pointer-events: none;
-}
-.brand--refreshing .brand-label {
-  animation: brand-pixel-jitter 0.12s steps(2, end) infinite;
-  text-shadow:
-    1px 0 color-mix(in srgb, var(--accent) 75%, transparent),
-    -1px 0 color-mix(in srgb, var(--accent2) 55%, transparent),
-    0 1px color-mix(in srgb, var(--fg) 35%, transparent);
-}
-@keyframes brand-pixel-jitter {
-  0%, 100% { transform: translate(0, 0); }
-  50% { transform: translate(1px, -1px); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .brand--refreshing .brand-label { animation: none; }
+
+.brand :deep(.ciao-mark) {
+  width: 27px;
+  height: 27px;
 }
 </style>

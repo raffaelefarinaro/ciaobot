@@ -95,13 +95,6 @@ export function memoryPassNeedsAttention(
   return passHelper(chat)?.state === 'attention'
 }
 
-/** The chat this pass was spawned for, or '' when *chat* is not a pass. */
-export function memoryPassSourceChatId(
-  chat: { helper?: ChatInfo['helper'] } | null | undefined,
-): string {
-  return passHelper(chat)?.source_chat_id || ''
-}
-
 /**
  * The pass chat an archived source recorded on its own postprocess record, or
  * '' when the source has not spawned one (yet). Guarded on the value's type:
@@ -117,4 +110,3 @@ export function memoryPassChatId(pp: ChatPostprocess | null | undefined): string
 export function isMemoryProject(project: { kind?: string } | null | undefined): boolean {
   return project?.kind === MEMORY_PROJECT_KIND
 }
-

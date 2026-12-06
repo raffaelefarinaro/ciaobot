@@ -7,7 +7,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
-import { useChatComposer, type ComposerAttachmentStore } from './useChatComposer'
+import { renumberImageRefs, useChatComposer, type ComposerAttachmentStore } from './useChatComposer'
 import { recordSentPrompt, readChatDraft, writeChatDraft } from '../lib/chatDrafts'
 import type { FormPoster, UploadProgressHandler } from '../lib/chatAttachments'
 
@@ -18,9 +18,12 @@ function makeStore() {
     uploadImages: vi.fn(async (_chatId: string, _files: File[], _onProgress?: UploadProgressHandler) => [] as string[]),
     addPendingImageRefs: vi.fn(),
     removePendingImage: vi.fn(),
+    pendingImagesFor: vi.fn((_chatId: string) => [] as string[]),
     addPendingFiles: vi.fn(),
     removePendingFile: vi.fn(),
     pushErrorToast: vi.fn(),
+    pushUploadNotice: vi.fn(),
+    pushToast: vi.fn(),
   } satisfies ComposerAttachmentStore & Record<string, unknown>
 }
 
@@ -175,6 +178,36 @@ describe('useChatComposer textarea sizing', () => {
     expect(el.style.height).toBe('200px')
   })
 
+  it('re-fits the height when the draft changes without typing (an inserted [Image N])', async () => {
+    const { composer } = makeComposer()
+    const el = attachTextarea(composer, 'Check these questions about the code mode')
+    pinScrollHeight(el, 44)
+    composer.autoResize()
+    expect(el.style.height).toBe('44px')
+
+    // The token wraps the prompt onto a second line; no input event fires.
+    pinScrollHeight(el, 70)
+    composer.insertTextAtCursor('[Image 1]')
+    await nextTick()
+    await nextTick()
+    expect(el.style.height).toBe('70px')
+  })
+
+  it('shrinks back and drops the tall bar when the draft is cleared after a send', async () => {
+    const { composer } = makeComposer()
+    const el = attachTextarea(composer, 'long', { tall: true })
+    const bar = el.parentElement as HTMLElement
+    pinScrollHeight(el, 150)
+    composer.draft.value = 'a long prompt'
+    await nextTick()
+    expect(bar.classList.contains('tall')).toBe(true)
+    pinScrollHeight(el, 44)
+    composer.draft.value = ''
+    await nextTick()
+    expect(el.style.height).toBe('44px')
+    expect(bar.classList.contains('tall')).toBe(false)
+  })
+
   it('applies hysteresis to the tall input bar so the buttons cannot flicker', () => {
     const { composer } = makeComposer()
     const el = attachTextarea(composer)
@@ -223,13 +256,6 @@ describe('useChatComposer cursor insertion', () => {
     expect(composer.draft.value).toBe('`/tmp/a.md` ')
   })
 
-  it('inserts a numbered image reference', () => {
-    const { composer } = makeComposer()
-    attachTextarea(composer, '')
-
-    composer.insertImageRef(2)
-    expect(composer.draft.value).toBe('[Image 2] ')
-  })
 })
 
 describe('useChatComposer attachments', () => {
@@ -371,6 +397,156 @@ describe('useChatComposer attachments', () => {
     expect(composer.dragOver.value).toBe(false)
   })
 
+  it('tells the user when a native drop kept a HEIC photo as a file', async () => {
+    const ref = `drop_${'d'.repeat(32)}`
+    const notice = { filename: 'IMG_1.HEIC', message: 'The agent can read it by path but cannot see it as an image: no converter.' }
+    const fetchImpl = vi.fn(async () => jsonResponse({
+      file_refs: [{ ref, name: 'IMG_1.HEIC' }], image_refs: [], errors: [], notices: [notice],
+    })) as unknown as typeof fetch
+    const { composer, store } = makeComposer({ fetchImpl })
+
+    composer.handleNativeFileDrop(new CustomEvent('ciao:native-file-drop', { detail: { grantId: 'grant-1' } }))
+    await vi.waitFor(() => expect(store.pushUploadNotice).toHaveBeenCalled())
+
+    expect(store.pushUploadNotice).toHaveBeenCalledWith(notice)
+    expect(store.pushErrorToast).not.toHaveBeenCalled()
+    expect(store.addPendingFiles).toHaveBeenCalledWith(CHAT_ID, [{ ref, name: 'IMG_1.HEIC' }])
+  })
+
+  describe('use in place', () => {
+    const GRANT = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    function nativeHost(reply: unknown) {
+      const postMessage = vi.fn(async (_body: unknown) => reply)
+      return { postMessage, hostWindow: { location: { hostname: '127.0.0.1' }, webkit: { messageHandlers: { ciaobotNativeDrop: { postMessage } } } } }
+    }
+
+    it('turns a drop on the in-place zone into path references, never an upload or a toast', async () => {
+      const ref = `drop_${'e'.repeat(32)}`
+      const { postMessage, hostWindow } = nativeHost({ grantId: GRANT, names: ['data/'] })
+      const fetchImpl = vi.fn(async () => jsonResponse({
+        file_refs: [{ ref, name: 'data/', kind: 'folder', outside: true }], image_refs: [], errors: [],
+      })) as unknown as typeof fetch
+      const postForm = fakePostForm({ file_refs: [] })
+      const { composer, store } = makeComposer({ fetchImpl, postForm, hostWindow })
+      expect(composer.dropHost).toBe('native')
+
+      await composer.handleDrop(dropEvent([textFile('data')]), 'in-place')
+
+      expect(postMessage).toHaveBeenCalledWith({ op: 'grant' })
+      expect(postForm).not.toHaveBeenCalled()
+      const [, init] = (fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } }).mock.calls[0]
+      expect(JSON.parse(init.body as string)).toMatchObject({ grant_id: GRANT, chat_id: CHAT_ID, mode: 'in_place' })
+      expect(store.addPendingFiles).toHaveBeenCalledWith(CHAT_ID, [{ ref, name: 'data/', inPlace: true, outside: true, sensitive: false }])
+      // The chip already labels the path, so a successful attachment is quiet.
+      expect(store.pushToast).not.toHaveBeenCalled()
+    })
+
+    it('says nothing extra for a path inside the chat folders', async () => {
+      const ref = `drop_${'f'.repeat(32)}`
+      const { hostWindow } = nativeHost({ grantId: GRANT, names: ['notes.md'] })
+      const fetchImpl = vi.fn(async () => jsonResponse({ file_refs: [{ ref, name: 'notes.md', outside: false }] })) as unknown as typeof fetch
+      const { composer, store } = makeComposer({ fetchImpl, hostWindow })
+
+      await composer.handleDrop(dropEvent([textFile('notes.md')]), 'in-place')
+
+      expect(store.addPendingFiles).toHaveBeenCalledWith(CHAT_ID, [{ ref, name: 'notes.md', inPlace: true, outside: false, sensitive: false }])
+      expect(store.pushToast).not.toHaveBeenCalled()
+    })
+
+    it('attaches a copy for a drop outside both zones, and tells the app to forget the drop', async () => {
+      const { postMessage, hostWindow } = nativeHost(null)
+      const postForm = fakePostForm({ file_refs: [] })
+      const { composer } = makeComposer({ postForm, hostWindow })
+
+      await composer.handleDrop(dropEvent([textFile('notes.md')]), null)
+
+      expect(postMessage).toHaveBeenCalledTimes(1)
+      expect(postMessage).toHaveBeenCalledWith({ op: 'clear' })
+      expect(postForm).toHaveBeenCalled()
+    })
+
+    it('keeps the validated path on the chip and warns about a secrets folder', async () => {
+      const ref = `drop_${'b'.repeat(32)}`
+      const { hostWindow } = nativeHost({ grantId: GRANT, names: ['id_ed25519'] })
+      const fetchImpl = vi.fn(async () => jsonResponse({
+        file_refs: [{ ref, name: 'id_ed25519', outside: true, sensitive: true, path: '/Users/me/.ssh/id_ed25519' }],
+      })) as unknown as typeof fetch
+      const { composer, store } = makeComposer({ fetchImpl, hostWindow })
+
+      await composer.handleDrop(dropEvent([textFile('id_ed25519')]), 'in-place')
+
+      expect(store.addPendingFiles).toHaveBeenCalledWith(CHAT_ID, [
+        { ref, name: 'id_ed25519', inPlace: true, path: '/Users/me/.ssh/id_ed25519', outside: true, sensitive: true },
+      ])
+      expect(store.pushToast).toHaveBeenCalledTimes(1)
+      expect(store.pushToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'id_ed25519 is in a folder that holds secrets' }))
+    })
+
+    it('never asks for a grant where the app is not the host', async () => {
+      const postForm = fakePostForm({ file_refs: [] })
+      const fetchImpl = vi.fn() as unknown as typeof fetch
+      const { composer } = makeComposer({ postForm, fetchImpl, hostWindow: { location: { hostname: '127.0.0.1' } } })
+      expect(composer.dropHost).toBe('loopback')
+
+      await composer.handleDrop(dropEvent([textFile('notes.md')]), 'in-place')
+      await composer.pickInPlace()
+
+      expect(fetchImpl).not.toHaveBeenCalled()
+      expect(postForm).toHaveBeenCalled()
+    })
+
+    it('reports a drop the app did not see', async () => {
+      const { hostWindow } = nativeHost(null)
+      const fetchImpl = vi.fn() as unknown as typeof fetch
+      const { composer, store } = makeComposer({ fetchImpl, hostWindow })
+
+      await composer.handleDrop(dropEvent([textFile('notes.md')]), 'in-place')
+
+      expect(fetchImpl).not.toHaveBeenCalled()
+      expect(store.pushErrorToast).toHaveBeenCalledWith('Could not use the file in place', 'The app did not see the dropped files. Drop them again.')
+    })
+
+    it('picks files in the app panel, and a cancelled panel is silent', async () => {
+      const ref = `drop_${'a'.repeat(32)}`
+      const picked = nativeHost({ grantId: GRANT, names: ['a.txt'] })
+      const fetchImpl = vi.fn(async () => jsonResponse({ file_refs: [{ ref, name: 'a.txt', outside: false }] })) as unknown as typeof fetch
+      const first = makeComposer({ fetchImpl, hostWindow: picked.hostWindow })
+      await first.composer.pickInPlace()
+      expect(picked.postMessage).toHaveBeenCalledWith({ op: 'pick' })
+      expect(first.store.addPendingFiles).toHaveBeenCalledWith(CHAT_ID, [{ ref, name: 'a.txt', inPlace: true, outside: false, sensitive: false }])
+
+      const cancelled = nativeHost(null)
+      const second = makeComposer({ fetchImpl: vi.fn() as unknown as typeof fetch, hostWindow: cancelled.hostWindow })
+      await second.composer.pickInPlace()
+      expect(second.store.pushErrorToast).not.toHaveBeenCalled()
+      expect(second.store.addPendingFiles).not.toHaveBeenCalled()
+    })
+
+    it('shows per-file refusals from the engine', async () => {
+      const { hostWindow } = nativeHost({ grantId: GRANT, names: ['bad'] })
+      const fetchImpl = vi.fn(async () => jsonResponse({
+        file_refs: [], errors: [{ filename: 'bad', error: 'only files and folders can be used where they are' }],
+      })) as unknown as typeof fetch
+      const { composer, store } = makeComposer({ fetchImpl, hostWindow })
+
+      await composer.handleDrop(dropEvent([textFile('bad')]), 'in-place')
+
+      expect(store.pushErrorToast).toHaveBeenCalledWith('Could not use bad', 'only files and folders can be used where they are')
+    })
+  })
+
+  it('uploads a picked HEIC photo with an empty type as an image, not a document', async () => {
+    const postForm = fakePostForm({ file_refs: [] })
+    const { composer, store } = makeComposer({ postForm })
+    attachTextarea(composer, '')
+    const photo = new File([new Uint8Array([1])], 'IMG_0001.HEIC', { type: '' })
+
+    await composer.handleFileSelect({ target: pickerInput([photo]) } as unknown as Event)
+
+    expect(store.uploadImages).toHaveBeenCalledWith(CHAT_ID, [photo], expect.any(Function))
+    expect(postForm).not.toHaveBeenCalled()
+  })
+
   it('surfaces a native drop that arrived without a grant', async () => {
     const { composer, store } = makeComposer()
 
@@ -407,6 +583,71 @@ describe('useChatComposer attachments', () => {
     const { composer, store } = makeComposer()
     composer.removePendingImage(2)
     expect(store.removePendingImage).toHaveBeenCalledWith(CHAT_ID, 2)
+  })
+
+  it('writes each uploaded image reference into the prompt', async () => {
+    const { composer, store } = makeComposer()
+    composer.draft.value = 'look at'
+    const el = attachTextarea(composer, 'look at')
+    store.uploadImages.mockResolvedValueOnce(['b', 'c'])
+    store.pendingImagesFor.mockReturnValue(['a', 'b', 'c'])
+    const input = document.createElement('input')
+    input.type = 'file'
+    Object.defineProperty(input, 'files', { value: [imageFile(), imageFile()], configurable: true })
+
+    await composer.handleFileSelect({ target: input } as unknown as Event)
+
+    expect(composer.draft.value).toBe('look at [Image 2] [Image 3] ')
+    el.parentElement?.remove()
+  })
+
+  it('inserts no reference when the chat changed during the upload', async () => {
+    let live = CHAT_ID
+    const { composer, store } = makeComposer({ chatId: () => live })
+    attachTextarea(composer, '')
+    store.uploadImages.mockImplementationOnce(async () => { live = 'other-chat'; return ['a'] })
+    store.pendingImagesFor.mockReturnValue(['a'])
+    const input = document.createElement('input')
+    input.type = 'file'
+    Object.defineProperty(input, 'files', { value: [imageFile()], configurable: true })
+
+    await composer.handleFileSelect({ target: input } as unknown as Event)
+
+    expect(composer.draft.value).toBe('')
+  })
+
+  it('does not move focus into an unfocused prompt when an upload lands', async () => {
+    const { composer, store } = makeComposer()
+    const el = attachTextarea(composer, '')
+    const other = document.createElement('button')
+    document.body.appendChild(other)
+    other.focus()
+    store.uploadImages.mockResolvedValueOnce(['a'])
+    store.pendingImagesFor.mockReturnValue(['a'])
+    const input = document.createElement('input')
+    input.type = 'file'
+    Object.defineProperty(input, 'files', { value: [imageFile()], configurable: true })
+
+    await composer.handleFileSelect({ target: input } as unknown as Event)
+    await nextTick()
+
+    expect(composer.draft.value).toBe('[Image 1] ')
+    expect(document.activeElement).toBe(other)
+    other.remove(); el.parentElement?.remove()
+  })
+
+  it('removing an image drops its reference and renumbers the later ones', () => {
+    const { composer, store } = makeComposer()
+    composer.draft.value = 'see [Image 1] vs [Image 2] and [Image 3]'
+    composer.removePendingImage(1)
+    expect(store.removePendingImage).toHaveBeenCalledWith(CHAT_ID, 1)
+    expect(composer.draft.value).toBe('see [Image 1] vs and [Image 2]')
+  })
+
+  it('renumberImageRefs leaves lower references and surrounding text alone', () => {
+    expect(renumberImageRefs('[Image 1] hi', 1)).toBe('hi')
+    expect(renumberImageRefs('[Image 1] [Image 2]', 3)).toBe('[Image 1] [Image 2]')
+    expect(renumberImageRefs('a [Image 12] b', 2)).toBe('a [Image 11] b')
   })
 
   it('forwards a pending-file removal to the store', () => {

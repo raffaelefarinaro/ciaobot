@@ -11,13 +11,14 @@ than about a literal one of them used to hold.
 
 from __future__ import annotations
 
+import datetime
 import logging
 from importlib import resources
 from pathlib import Path
 
 import pytest
 
-from ciao import config, entity_types, memory_audit, vault_index, vault_lint, vault_rehome
+from ciao import config, entity_types, memory_audit, vault_index, vault_lint
 
 
 @pytest.fixture(autouse=True)
@@ -44,9 +45,6 @@ def test_stock_registry_views(tmp_path: Path) -> None:
     assert len(registry.dir_type_map()) == 9
     assert registry.aliases() == vault_index.TYPE_ALIASES
     assert len(registry.aliases()) == 4
-
-    # The two aging overrides over memory_audit's default (which stays there).
-    assert registry.stale_thresholds() == memory_audit.STALE_NOTE_THRESHOLDS_DAYS
 
     # The folders the orphan linter watches: the entity categories' own folders
     # plus the lower-case names an entry cannot express. This used to be read
@@ -105,18 +103,14 @@ def test_a_vault_entry_overrides_a_stock_entry_by_id(tmp_path: Path) -> None:
         "- id: person\n"
         "  label: Human\n"
         "  folder: Humans\n"
-        "  stale_after_days: 45\n"
-        # Stating a key with its default is a real instruction, not a silence:
-        # a project the user does not want aged out at all.
-        "- id: project\n"
-        "  stale_after_days: 0\n",
+        # A key the registry no longer has is ignored, not an error.
+        "  stale_after_days: 45\n",
         encoding="utf-8",
     )
     registry = entity_types.load_entity_types(tmp_path)
 
     assert registry.dir_type_map()["Humans"] == "person"
     assert "People" not in registry.dir_type_map()
-    assert registry.stale_thresholds() == {"person": 45}
     assert registry.orphan_dirs() == frozenset(
         (stock.orphan_dirs() - {"People"}) | {"Humans"}
     )
@@ -148,7 +142,6 @@ def test_a_new_vault_entry_is_appended_as_custom(tmp_path: Path) -> None:
         "  folder: Customers\n"
         "  description: A company we sell to or support.\n"
         "  aliases: [client, account]\n"
-        "  stale_after_days: 60\n"
         "  builtin: true\n",
         encoding="utf-8",
     )
@@ -157,7 +150,6 @@ def test_a_new_vault_entry_is_appended_as_custom(tmp_path: Path) -> None:
     assert registry.canonical_types() == stock.canonical_types() | {"customer"}
     assert registry.dir_type_map()["Customers"] == "customer"
     assert registry.aliases() == {**stock.aliases(), "client": "customer", "account": "customer"}
-    assert registry.stale_thresholds() == {**stock.stale_thresholds(), "customer": 60}
     assert "Customers" in registry.entity_folders()
     assert "Customers" in registry.orphan_dirs(), "a new entity category joins the orphan watch"
 
@@ -183,7 +175,6 @@ def test_a_malformed_vault_file_fails_closed_to_stock(
         ("entry is not a mapping", "- just a string\n"),
         ("empty label", '- id: person\n  label: ""\n'),
         ("unknown kind", "- id: person\n  label: Person\n  kind: widget\n"),
-        ("negative threshold", "- id: person\n  label: Person\n  stale_after_days: -5\n"),
         ("aliases not names", "- id: person\n  label: Person\n  aliases: [1, 2]\n"),
     ):
         path.write_text(text, encoding="utf-8")
@@ -222,16 +213,13 @@ def test_disabling_a_category_removes_it_from_the_effective_views(tmp_path: Path
     ], "disabling never removes a builtin; a user can switch it back on"
 
 
-def test_no_vault_file_is_identical_for_the_bootstrap_and_rehome(tmp_path: Path) -> None:
-    """No `<vault>/entity-types.yaml`: bootstrap and re-home both read the
+def test_no_vault_file_is_identical_for_the_bootstrap(tmp_path: Path) -> None:
+    """No `<vault>/entity-types.yaml`: the bootstrap reads the
     shipped list.
 
     These are the consumers #635 put the registry in front of (the entity
     tagger was the third, removed in #723), and each is checked against the
-    constant it replaced. Re-home CAN be handed a registry and is also checked
-    against the same answer that way, because a caller that passes one has to
-    get what the consumer would have loaded for itself or the two forms of the
-    same call drift; that plumbing is pinned in `tests/test_vault_rehome.py`.
+    constant it replaced.
 
     The bootstrap is the exception, and cannot be handed a registry at all: it runs
     inside `CiaoConfig.__post_init__`, before any workspace is known, so its
@@ -256,37 +244,11 @@ def test_no_vault_file_is_identical_for_the_bootstrap_and_rehome(tmp_path: Path)
 
     registry = entity_types.load_entity_types(vault)
 
-    # Workspace bootstrap: a containment test, so it takes the entity categories'
-    # folders and adds the three names an entry's single folder cannot express.
-    assert config._WORKSPACE_EVIDENCE_DIRS == frozenset(
-        {"People", "Projects", "Places", "Ideas", "Resources", "Workspace", "journal", "projects"}
-    )
-    assert config._WORKSPACE_EVIDENCE_DIRS == (
-        frozenset(registry.entity_folders()) | config._WORKSPACE_EVIDENCE_EXTRA_DIRS
-    )
-    assert list(config._bootstrap_registry(vault)) == ["personal"], (
-        "one workspace per vault directory holding an evidence folder"
-    )
-
-
-    # Re-home: the person folder, and the folder map whose keys are not workspace
-    # names. Both are the shipped ones, and the misfiled note is still found.
-    assert vault_rehome.people_dirs(registry) == vault_rehome.people_dirs() == frozenset(
-        {"People"}
-    )
-    assert vault_rehome.dir_type_map(registry) == vault_rehome.dir_type_map()
-    assert vault_rehome.dir_type_map() == vault_index.DIR_TYPE_MAP
-    candidates = {c.path: c for c in vault_rehome.detect_misfiled_people(vault)}
-    assert [
-        (path, candidate.bucket, candidate.destination)
-        for path, candidate in candidates.items()
-    ] == [("personal/People/Alba.md", "mechanical", "work/People/Alba.md")]
-
 
 def test_no_vault_file_is_identical_for_the_index_lint_and_staleness(tmp_path: Path) -> None:
     """No `<vault>/entity-types.yaml`: the four consumers read the shipped list.
 
-    `scan_vault`, `canonical_type`, `run_validation` and `note_threshold_days`
+    `scan_vault`, `canonical_type`, `run_validation` and the note horizon
     are the modules #626 put the registry in front of, and each is checked
     twice: against the live constant it replaced, and against the same answer
     when the caller hands the loaded registry over explicitly. A caller that
@@ -311,7 +273,7 @@ def test_no_vault_file_is_identical_for_the_index_lint_and_staleness(tmp_path: P
     assert registry.canonical_types() == vault_index.CANONICAL_TYPES
     assert registry.dir_type_map() == vault_index.DIR_TYPE_MAP
     assert registry.aliases() == vault_index.TYPE_ALIASES
-    assert registry.stale_thresholds() == memory_audit.STALE_NOTE_THRESHOLDS_DAYS
+    assert not any(hasattr(entry, "stale_after_days") for entry in registry.entries())
 
     # Path -> type inference, read off the constant the shipped map is. The
     # workspace half is the same map read for a different question — is this
@@ -350,15 +312,12 @@ def test_no_vault_file_is_identical_for_the_index_lint_and_staleness(tmp_path: P
     )
     assert "note" in ben["message"]
 
-    # Every horizon, against the constant it replaced.
+    # The horizon is one constant for every note, whatever its type.
     for note_type in (*sorted(registry.canonical_types()), "client", "x"):
-        expected = memory_audit.STALE_NOTE_THRESHOLDS_DAYS.get(
-            note_type, memory_audit.STALE_NOTE_DEFAULT_DAYS
+        verdict = memory_audit.note_verification(
+            note_type, "2026-01-01", None, today=datetime.date(2026, 1, 31), registry=registry
         )
-        assert memory_audit.note_threshold_days(note_type) == expected
-        assert (
-            memory_audit.note_threshold_days(note_type, registry=registry) == expected
-        )
+        assert verdict is not None and verdict.threshold_days == memory_audit.NOTE_REVIEW_DAYS
 
 
 def test_stock_ships_only_the_trimmed_list(tmp_path: Path) -> None:
@@ -411,7 +370,7 @@ def test_effective_payload_carries_core_and_hidden(tmp_path: Path) -> None:
 
 
 def test_retired_entries_parse_and_do_not_collide_with_stock() -> None:
-    retired = entity_types.retired_stock_entries()
+    retired = list(entity_types._retired_stock_entries())
     stock = entity_types.stock_entity_type_registry()
 
     assert [entry.id for entry in retired] == [

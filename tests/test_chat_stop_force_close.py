@@ -2,7 +2,7 @@
 
 A provider-level stop (Claude interrupt / opencode abort) is the clean path,
 but it only ends the turn when the provider cooperates. When it doesn't — a
-hung CLI, a dead SSE subscription — the drive loop used to sit blocked in the
+hung CLI, a dead provider stream — the drive loop used to sit blocked in the
 event iterator forever with the UI stuck on "streaming". These tests pin the
 bounded grace + force-close contract: the turn always closes promptly, every
 client gets a terminal result event, and queued follow-ups still flush.
@@ -12,11 +12,15 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from ciao.config import CiaoConfig
-from ciao.models import AssistantTextDelta, ResultEvent
+from ciao.models import AssistantTextDelta, ManagedMcpAttachment, ResultEvent
+from ciao.mcp_server import AgentSessionRegistry
+from ciao.providers.acp.provider import AcpHandle
+from ciao.providers.base import ActiveHandle
 from ciao.sessions import ChatContext, StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import ChatInfo, ProjectChatManager
@@ -53,7 +57,7 @@ async def _wait_for(predicate, timeout: float = 30.0, step: float = 0.01) -> Non
     raise AssertionError(f"timed out waiting for predicate {predicate!r}")
 
 
-class _HangingHandle:
+class _HangingHandle(ActiveHandle):
     """A provider handle whose stop() never gets acked (wedged CLI)."""
 
     def __init__(self, acked: asyncio.Event) -> None:
@@ -63,9 +67,56 @@ class _HangingHandle:
         await self._acked.wait()
 
 
+async def test_stop_closes_exact_managed_window_before_cancel_ack(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("stop-mcp", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="stop-mcp")
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
+                                      workspace="work", provider="fake", audience="mcp")
+    assert registry.mark_discovered(token)
+    assert registry.begin_execution(token, unattended=False)
+    attachment = ManagedMcpAttachment("http://127.0.0.1/mcp", principal.token_id, token, registry)
+    entered, release, turn_release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def cancel() -> None:
+        entered.set()
+        await release.wait()
+
+    handle = AcpHandle(SimpleNamespace(cancel=cancel), attachment)
+    pcm._providers[chat.chat_id] = SimpleNamespace(active_handle=lambda: handle)  # type: ignore[assignment]
+
+    async def fake_stream_chat(chat_id, prompt, **kwargs):
+        await turn_release.wait()
+        yield ResultEvent(type="result", result="done", is_error=False)
+
+    pcm.stream_chat = fake_stream_chat  # type: ignore[assignment]
+    stream = pcm.start_stream(chat.chat_id, "hello")
+    stream.managed_mcp = attachment
+    await _wait_for(lambda: stream.turn_task is not None)
+    stop = asyncio.create_task(pcm.stop_chat(chat.chat_id))
+    observed = asyncio.get_running_loop().create_future()
+    asyncio.get_running_loop().call_soon(lambda: observed.set_result(registry.input_allowed(token)))
+    try:
+        assert not await observed
+        await asyncio.wait_for(entered.wait(), 2)
+        assert not registry.input_allowed(token)
+        newer, _ = registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
+                                  workspace="work", provider="fake", audience="mcp", fresh=True)
+        assert registry.mark_discovered(newer)
+        assert registry.begin_execution(newer, unattended=False)
+        turn_release.set()
+        assert await asyncio.wait_for(stop, 2)
+        assert registry.input_allowed(newer)
+    finally:
+        release.set()
+        turn_release.set()
+
+
 def _fake_provider_service(acked: asyncio.Event, disconnects: list[int]):
     class _FakeProviderService:
         can_drain = False
+        provider = None  # ProviderService.provider before a provider exists
 
         def active_handle(self):
             return _HangingHandle(acked)
@@ -345,6 +396,8 @@ async def test_stop_prefers_the_clean_provider_level_end(tmp_path: Path) -> None
             captured.append(ev)
 
     stream = pcm.start_stream(chat.chat_id, "initial")
+    drive = pcm._streaming.drive_task(chat.chat_id, stream)
+    assert drive is not None
     consumer = asyncio.create_task(consume(stream))
 
     await _wait_for(
@@ -368,6 +421,8 @@ async def test_stop_prefers_the_clean_provider_level_end(tmp_path: Path) -> None
     assert results[0].get("text") == "partial answer"
     assert disconnects == []
     await _wait_for(lambda: stream.done)
+    # The stream ends before drive()'s post-turn tail; await the tail too.
+    await asyncio.wait_for(drive, timeout=2.0)
     assert turn_calls == ["initial"]
 
     consumer.cancel()
@@ -405,7 +460,7 @@ async def test_stop_reaches_both_providers(tmp_path: Path, provider: str) -> Non
 
     stop_calls: list[str] = []
 
-    class _EndingHandle:
+    class _EndingHandle(ActiveHandle):
         async def stop(self) -> None:
             stop_calls.append(chat.chat_id)
             # The provider "acks" but the turn still never ends on its own,
@@ -615,7 +670,7 @@ async def test_stop_that_raises_still_publishes_a_terminal_result(
     consumer.cancel()
 
 
-class _CleanStopHandle:
+class _CleanStopHandle(ActiveHandle):
     """Provider handle whose stop() releases the clean empty-error terminal."""
 
     def __init__(self, release: asyncio.Event) -> None:
@@ -646,6 +701,8 @@ class _RealPathProviderService:
     """
 
     can_drain = False
+    background_work_outstanding = False
+    native_followups_unsettled = False
 
     def __init__(self, chat: ChatInfo, script, release: asyncio.Event) -> None:
         self._provider = _ScriptedProvider(chat, script)
@@ -729,7 +786,8 @@ async def test_clean_claude_stop_persists_partial_to_archive(
                 type="result",
                 result="",
                 session_id="sess-native",
-                is_error=True,
+                is_error=False,
+                stopped=True,
                 effective_model="opus",
                 usage={"input_tokens": "3", "output_tokens": "5"},
                 quota={"five_hour": "7"},
@@ -819,7 +877,8 @@ async def _stop_claude_with_usage(tmp_path: Path, usage: dict[str, str], name: s
                 type="result",
                 result="",
                 session_id="sess-native",
-                is_error=True,
+                is_error=False,
+                stopped=True,
                 effective_model="opus",
                 usage=usage,
             )
@@ -1027,102 +1086,6 @@ async def test_stop_exception_persists_partial_before_archive(
     consumer.cancel()
 
 
-async def test_stop_with_sdk_error_diagnostic_persists_streamed_partial(
-    tmp_path: Path,
-) -> None:
-    """A stop whose provider terminal is an SDK diagnostic keeps the partial.
-
-    The real SDK does not end an interrupted Claude turn on an *empty* error
-    frame: the CLI exits non-zero after reporting a diagnostic, and the SDK
-    surfaces it as a ``ResultError`` carrying ``[ede_diagnostic] ...``. #952
-    only normalized the empty-error shape, so the internal string replaced the
-    streamed partial in the durable turn. The streamed partial must win and no
-    SDK internal may reach the transcript or the archive.
-    """
-    from claude_agent_sdk._errors import ResultError
-
-    diagnostic = (
-        "Claude Code returned an error result: [ede_diagnostic] "
-        "result_type=user last_content_type=n/a stop_reason=null "
-        "(exit code: 1)"
-    )
-    release = asyncio.Event()
-
-    def script(request):
-        del request
-
-        async def gen():
-            yield AssistantTextDelta(type="text", text="partial answer")
-            await release.wait()
-            # The CLI reports the terminal diagnostic as a non-empty error
-            # result frame (``_convert_message`` joins ``ResultMessage.errors``
-            # into ``result``) and then exits non-zero, which the SDK surfaces
-            # as a ``ResultError``.
-            yield ResultEvent(
-                type="result",
-                result=(
-                    "[ede_diagnostic] result_type=user "
-                    "last_content_type=n/a stop_reason=null"
-                ),
-                session_id="sess-native",
-                is_error=True,
-                effective_model="opus",
-            )
-            raise ResultError(diagnostic, exit_code=1)
-
-        return gen()
-
-    (
-        pcm,
-        chat,
-        stream,
-        consumer,
-        captured,
-    ) = await _start_real_path_stream(
-        tmp_path,
-        provider="claude",
-        user_text="please answer",
-        release=release,
-        script=script,
-        project_name="stop-sdk-diagnostic",
-        title="stop-sdk-diagnostic",
-    )
-    await _wait_for(lambda: any(e.get("type") == "text_delta" for e in captured))
-
-    assert await asyncio.wait_for(pcm.stop_chat(chat.chat_id), timeout=3.0) is True
-    await _wait_for(lambda: stream.done)
-
-    results = [e for e in captured if e.get("type") == "result"]
-    assert len(results) == 1
-    assert results[0].get("stopped") is True
-    assert results[0].get("is_error") is False
-    assert results[0].get("text") == "partial answer"
-
-    ctx = ChatContext.for_web(chat.chat_id)
-    await _wait_for(lambda: bool(pcm._transcripts.current_messages(ctx, "claude")))
-    stored = pcm._transcripts._load_current(ctx, "claude")
-    assert len(stored["turns"]) == 1
-    turn = stored["turns"][-1]
-    assert turn["is_partial"] is True
-    assert turn["is_error"] is False
-    assert turn["response"] == "partial answer"
-    rows = pcm._transcripts.current_messages(ctx, "claude")
-    assert [row["role"] for row in rows] == ["user", "assistant"]
-    assert rows[1]["content"] == "partial answer"
-    assert rows[1].get("partial") is True
-    assert "is_error" not in rows[1]
-    assert "ede_diagnostic" not in rows[1]["content"]
-
-    archived = await pcm.archive_chat(chat.chat_id)
-    assert archived is not None
-    archive_text = archived.path.read_text(encoding="utf-8")
-    assert "partial answer" in archive_text
-    assert "ede_diagnostic" not in archive_text
-    assert "ResultError" not in archive_text
-
-    consumer.cancel()
-
-
 async def test_stop_parks_the_followup_instead_of_running_it(
     tmp_path: Path,
 ) -> None:
@@ -1148,7 +1111,8 @@ async def test_stop_parks_the_followup_instead_of_running_it(
                 type="result",
                 result="",
                 session_id="sess-native",
-                is_error=True,
+                is_error=False,
+                stopped=True,
                 effective_model="opus",
             )
 
@@ -1210,7 +1174,8 @@ async def test_stopped_followup_does_not_reannounce_previous_answer(
                     type="result",
                     result="",
                     session_id="sess-native",
-                    is_error=True,
+                    is_error=False,
+                    stopped=True,
                     effective_model="opus",
                 )
                 return
@@ -1327,7 +1292,8 @@ async def test_cancel_after_terminal_does_not_duplicate_result_or_transcript(
                 type="result",
                 result="",
                 session_id="sess-native",
-                is_error=True,
+                is_error=False,
+                stopped=True,
                 effective_model="opus",
             )
             await hold_open.wait()
@@ -1434,6 +1400,10 @@ async def test_stop_before_turn_task_prevents_turn(tmp_path: Path) -> None:
     assert len(results) == 1
     assert results[0].get("stopped") is True
     assert results[0].get("is_error") is False
+    # The prompt never reached the provider: it is a waiting chip, not a turn.
+    assert [e["text"] for e in pcm.get_chat(chat.chat_id).pending_queue] == ["initial"]
+    assert pcm.get_chat(chat.chat_id).user_turn_count == 0
+    assert len([e for e in captured if e.get("type") == "prompt_cancelled"]) == 1
 
     consumer.cancel()
 
@@ -1554,8 +1524,10 @@ async def test_a_board_stop_in_the_pre_task_window_parks_the_queue(
     results = [e for e in captured if e.get("type") == "result"]
     assert len(results) == 1
     assert results[0].get("stopped") is True
+    # The withdrawn prompt is the chip; the parked follow-up comes after it.
     assert [e["text"] for e in pcm.get_chat(chat.chat_id).pending_queue] == [
-        "follow-up"
+        "initial",
+        "follow-up",
     ]
 
     consumer.cancel()

@@ -8,6 +8,10 @@ from pathlib import Path
 # in PWA_API.md → Agent recipes. Each entry needs a one-line reason so future
 # contributors can decide whether their new route really belongs here.
 BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
+    "/api/memory/managed-queue": "signed browser session stages and reviews proposals as the user; no agent verb",
+    "/api/memory/proposal-decision": "Attended Queue reject/undo with an ephemeral receipt; agents do not receive the browser's undo receipt",
+    "/api/memory/unsure": "Memory · Unsure row actions; the agent edits Workspace/Unsure.md itself, so it has no verb here",
+    "/api/chats/search": "browser-only bounded read of saved chat text; workspace scoped and never agent initiated",
     "/api/tasks/{task_id}/order": "drag/menu reorder; signed session only, no agent verb, acts as the user",
     "/api/onboarding": "browser-only resumable lifecycle progress; signed session, no settings/readiness writes",
     "/api/onboarding/interview": "browser-only explicit first-run interview; signed session, creates only the interview chat",
@@ -28,16 +32,16 @@ BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
         "browser Open/Run in Terminal button; host-only (session + loopback peer + "
         "loopback Host), takes an action id or a chat/project id, never a command or a path"
     ),
+    "/api/chats/{chat_id}/file-paths/resolve": (
+        "browser-only bounded completed-reply file discovery; signed session and origin, "
+        "no file content/action or agent surface"
+    ),
     "/api/auth": "browser login flow; the recipe's auth step covers this",
     "/api/auth/host-sign-in": (
         "browser login page 'Sign in on this computer'; loopback-only, opens a one-time "
         "sign-in tab on the host, returns no credential"
     ),
     "/api/auth/logout": "browser logout; clears the session cookie",
-    "/api/chats/{chat_id}/background-tasks/{task_id}/stop": (
-        "Processes Stop button for a running native shell or Monitor; the agent that "
-        "started the task stops it from its own session"
-    ),
     "/api/chats/{chat_id}/actions/{action_id}/start": (
         "Needs-you card buttons (Sign in / Not now / Continue); signed session, browser-only. "
         "Agents raise actions with `ciao chat needs-action` but never start, dismiss or continue them"
@@ -50,12 +54,14 @@ BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
         "Needs-you card buttons (Sign in / Not now / Continue); signed session, browser-only. "
         "Agents raise actions with `ciao chat needs-action` but never start, dismiss or continue them"
     ),
+    "/api/chats/{chat_id}/actions/{action_id}/answer": (
+        "Needs-you input submission; signed browser session and matching Origin, no agent verb"
+    ),
     "/api/auth/settings": "browser Settings auth form; enable/disable or change PWA password",
     "/api/setup/finish": "browser first-run setup handoff; writes local config and requests restart",
     "/api/setup/mkdir": "browser first-run setup folder picker; creates a local folder (bootstrap + localhost only)",
     "/api/workspace-move": "browser Settings move of the install workspace (loopback only); agents run `ciao workspace-move`",
     "/api/workspace-move/plan": "browser Settings dry run for the workspace move (loopback only); agents run `ciao workspace-move`",
-    "/api/projects/{project_id}/files": "browser multipart upload; agents edit vault files directly",
     "/api/desktop-drop": "native app bridge; consumes a short-lived Finder-drop grant created outside HTTP",
     "/api/chats/{chat_id}/images": "browser image upload",
     "/api/chats/{chat_id}/attachments": "browser chat attachment upload",
@@ -63,6 +69,7 @@ BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
     "/api/chats/{chat_id}/prompt": "agents trigger prompts via ciao create-chat, not curl",
     "/api/chats/{chat_id}/compact": "browser Compact button beside the context meter; agents do not compact their own session",
     "/api/schedules": "agents create/edit schedules via the schedule_* MCP tools, not curl",
+    "/api/schedule-drafts/{draft_id}/create": "only a signed-in browser operator may commit a proposal",
     "/api/schedules/{schedule_id}": "agents edit schedules via the schedule_* MCP tools, not curl",
     "/api/status": "internal status PATCH",
     "/api/settings/keyboard": "user-owned keyboard preferences are managed through Settings",
@@ -73,7 +80,6 @@ BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
     "/api/admin/drain": "update coordinator drain (loopback-only CLI)",
     "/api/admin/drain/cancel": "update coordinator drain (loopback-only CLI)",
     "/api/package/update": "browser update action; production engine updates through the signed one-line installer",
-    "/api/update/start": "browser Settings update card; stages then applies a release for an installer-managed engine in one background job",
     "/api/workspace-health/fix": "browser Settings health Fix button; creates missing scaffold files and re-links skills",
     "/api/workspace-open": "browser file-viewer Open-in-default-app button; hidden and refused unless the PWA runs on the engine's own machine",
     "/api/workspaces": "browser workspaces list config",
@@ -81,12 +87,6 @@ BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
     "/api/settings/providers/{provider}/{action}": "browser-only handoff to provider CLI login, verification, or logout",
     "/api/admin/skills/add": "deprecated GitHub skill add; returns 410, replaced by /api/skills/import",
     "/api/skills/import": "browser skills import; uploads validated zip",
-    "/api/integrations/gws/client-secret": "browser GWS integration client_secret upload",
-    "/api/integrations/gws/auth-url": "browser GWS integration auth url request",
-    "/api/integrations/gws/exchange": "browser GWS integration oauth token exchange",
-    "/api/integrations/gws/profiles/add": "browser Settings action; registers a Google account for linking",
-    "/api/integrations/gws/profiles/remove": "browser Settings action; deletes a Google account and its local credentials",
-    "/api/import/preview": "browser Memory import selection; reads the chosen conversations on the engine host to state what would be processed",
 }
 
 
@@ -122,6 +122,17 @@ def test_pwa_api_documents_all_explicit_app_routes() -> None:
     ]
 
     assert missing == []
+
+
+def test_managed_mcp_route_inventory_describes_denied_aliases() -> None:
+    repo = Path(__file__).resolve().parents[1]
+    source = (repo / "ciao" / "web" / "app.py").read_text(encoding="utf-8")
+    docs = (repo / "PWA_API.md").read_text(encoding="utf-8")
+    for path in ("/agent/mcp", "/agent/mcp/", "/agent/mcp/{path:path}"):
+        assert f'Route("{path}", ManagedMcpEndpoint())' in source
+        assert path in docs
+    assert "Other methods at the exact path are 405" in docs
+    assert "are 404, not aliases" in docs
 
 
 def test_state_changing_routes_have_agent_recipe_or_allowlist() -> None:
@@ -177,3 +188,12 @@ def test_state_changing_routes_have_agent_recipe_or_allowlist() -> None:
         "BROWSER_OR_INTERNAL_ROUTES has entries for routes that no longer "
         f"exist or are no longer state-changing: {stale}"
     )
+
+
+def test_gws_integration_routes_are_gone() -> None:
+    repo = Path(__file__).resolve().parents[1]
+    app_source = (repo / "ciao" / "web" / "app.py").read_text(encoding="utf-8")
+
+    route_paths = re.findall(r'(?:Route|WebSocketRoute)\("([^"]+)"', app_source)
+    assert [path for path in route_paths if path.startswith("/api/integrations/gws")] == []
+    assert "/api/chats/{chat_id}/actions/{action_id}/callback" not in route_paths

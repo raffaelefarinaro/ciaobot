@@ -25,8 +25,9 @@ import re
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
+from ciao.jsonio import loads_untrusted
 from ciao.web.auth import authorize_websocket
-from ciao.web.chat_broker import QUEUE_DELIVERIES, STREAM_KEEPALIVE_SECONDS, ChatStream
+from ciao.web.chat_broker import STREAM_KEEPALIVE_SECONDS, ChatStream
 from ciao.web.connection_tracker import ConnectionTracker
 from ciao.models import ImageAttachment
 from ciao.web.project_chats import ChatInfo, RestartDrainingError
@@ -76,6 +77,8 @@ async def _forward_stream(websocket: WebSocket, stream: ChatStream) -> bool:
     """
     try:
         async for payload in stream.subscribe():
+            if payload.get("type") == "child_round":
+                continue  # Dispatch uses the round identity; the UI uses the existing child cards.
             try:
                 await websocket.send_json(payload)
             except (WebSocketDisconnect, RuntimeError):
@@ -93,7 +96,7 @@ async def _forward_stream(websocket: WebSocket, stream: ChatStream) -> bool:
 # events makes the poll gap lossless.
 _ATTACH_POLL_SECONDS = 0.5
 
-# Bounds on a `queue_set_delivery` frame: a queue is a handful of chips, and
+# Bounds on a `queue_send_now` frame: a queue is a handful of chips, and
 # entry ids are client-chosen short strings.
 _MAX_QUEUE_FRAME_IDS = 100
 _MAX_QUEUE_ENTRY_ID_LEN = 128
@@ -179,10 +182,19 @@ async def ws_chat(websocket: WebSocket) -> None:
         while True:
             raw = await websocket.receive_text()
             try:
-                msg = json.loads(raw)
-            except json.JSONDecodeError:
+                msg = loads_untrusted(raw)
+            except ValueError:
                 try:
                     await websocket.send_json({"type": "error", "message": "invalid json"})
+                except (WebSocketDisconnect, RuntimeError):
+                    break
+                continue
+            if not isinstance(msg, dict):
+                # Valid JSON that is not an object (`[1]`, `"x"`, `5`, `null`)
+                # has no fields to read; answer it rather than let `.get` end
+                # the socket.
+                try:
+                    await websocket.send_json({"type": "error", "message": "invalid frame"})
                 except (WebSocketDisconnect, RuntimeError):
                     break
                 continue
@@ -358,12 +370,15 @@ async def ws_chat(websocket: WebSocket) -> None:
                 if msg_type == "queue_take_ack":
                     pcm.queue_take_ack(chat_id, entry_id)
                     continue
-                request_id = msg.get("request_id")
-                if not isinstance(request_id, str) or not 0 < len(request_id) <= _MAX_QUEUE_ENTRY_ID_LEN:
+                take_request_id = msg.get("request_id")
+                if (
+                    not isinstance(take_request_id, str)
+                    or not 0 < len(take_request_id) <= _MAX_QUEUE_ENTRY_ID_LEN
+                ):
                     continue
                 taken = pcm.take_queue_for_edit(chat_id, entry_id)
                 await websocket.send_json({
-                    "type": "queue_take_result", "request_id": request_id,
+                    "type": "queue_take_result", "request_id": take_request_id,
                     "entry_id": entry_id, "ok": taken is not None,
                     "text": taken["text"] if taken else "",
                     "images": taken["images"] if taken else [],
@@ -377,12 +392,12 @@ async def ws_chat(websocket: WebSocket) -> None:
                 )
                 continue
 
-            if msg_type == "queue_set_delivery":
+            if msg_type == "queue_send_now":
                 # Same trust rules as the other queue frames: the socket is
                 # bound to this chat, so ids only ever match its own queue.
-                # Shape and size are checked here; the manager checks values.
+                # Shape and size are checked here.
                 raw_ids = msg.get("entry_ids")
-                delivery_value = msg.get("delivery")
+                interrupt = msg.get("interrupt", False)
                 if (
                     isinstance(raw_ids, list)
                     and 0 < len(raw_ids) <= _MAX_QUEUE_FRAME_IDS
@@ -390,10 +405,14 @@ async def ws_chat(websocket: WebSocket) -> None:
                         isinstance(x, str) and 0 < len(x) <= _MAX_QUEUE_ENTRY_ID_LEN
                         for x in raw_ids
                     )
-                    and delivery_value in QUEUE_DELIVERIES
+                    and isinstance(interrupt, bool)
+                    and (not interrupt or len(raw_ids) == 1)
                 ):
                     try:
-                        await pcm.set_queue_delivery(chat_id, raw_ids, delivery_value)
+                        if interrupt:
+                            await pcm.stop_and_send_queued(chat_id, raw_ids[0])
+                        else:
+                            await pcm.send_queued_now(chat_id, raw_ids)
                     except RestartDrainingError as exc:
                         # "Send now" can start a turn; same answer as a message.
                         try:
@@ -404,7 +423,7 @@ async def ws_chat(websocket: WebSocket) -> None:
                         except (WebSocketDisconnect, RuntimeError):
                             break
                     except Exception as exc:
-                        logger.exception("queue_set_delivery failed for %s", chat_id)
+                        logger.exception("queue_send_now failed for %s", chat_id)
                         try:
                             await websocket.send_json({"type": "error", "message": str(exc)})
                         except (WebSocketDisconnect, RuntimeError):
@@ -498,10 +517,8 @@ async def ws_chat(websocket: WebSocket) -> None:
                     continue
 
                 # Concurrent-send handling. A message sent while a stream is in
-                # flight is buffered. It flushes as the next turn, or, when the
-                # client marks it `delivery: "steer"`, is handed to the running
-                # turn now (an older PWA sends no delivery and gets the queue).
-                delivery = "steer" if msg.get("delivery") == "steer" else "queue"
+                # flight is buffered and flushes as the next turn. A `delivery`
+                # key is ignored.
                 # A client may tag a deliberate retry of its own turn, so the
                 # PWA draws a notice instead of a user bubble. The tag is
                 # presentation metadata: only the exact "retry" value is
@@ -514,13 +531,10 @@ async def ws_chat(websocket: WebSocket) -> None:
                     handled = pcm.queue_message(
                         chat_id, text, images=images or None,
                         entry_id=str(msg.get("entry_id")) if msg.get("entry_id") else None,
-                        delivery=delivery,
                         send_id=send_id,
                         **origin_kwargs,
                     )
                     if handled:
-                        if delivery == "steer":
-                            await pcm.steer_queue(chat_id)
                         continue
                     # Else: the stream raced-finish between check and queue;
                     # fall through to start a new stream below.
@@ -535,10 +549,17 @@ async def ws_chat(websocket: WebSocket) -> None:
                 # the turn never started and the client's optimistic bubble
                 # was wiped by the reconnecting history reload.
                 try:
-                    pcm.start_stream(
-                        chat_id, text, images=images or None, send_id=send_id,
+                    draft_intent = {"_memory_draft_intent": "foreground"} if getattr(target_chat, "memory_draft", None) else {}
+                    queued = pcm.queue_background_followup(
+                        chat_id, text, images or None, send_id=send_id,
+                        entry_id=str(msg["entry_id"]) if msg.get("entry_id") else None,
                         **origin_kwargs,
                     )
+                    if queued is None:
+                        pcm.start_stream(
+                            chat_id, text, images=images or None, send_id=send_id,
+                            **origin_kwargs, **draft_intent,
+                        )
                 except RestartDrainingError as exc:
                     # Not a chat failure — the server is draining for
                     # restart. Tell the client so it can show the restart
@@ -562,7 +583,7 @@ async def ws_chat(websocket: WebSocket) -> None:
                 # breaking only ends this connection, and the reconnecting
                 # client replays the buffered user_echo from the live stream.
                 try:
-                    await websocket.send_json({"type": "status", "message": "thinking"})
+                    await websocket.send_json(queued or {"type": "status", "message": "thinking"})
                 except (WebSocketDisconnect, RuntimeError):
                     break
                 # The attach loop picks the new stream up on its next tick;
@@ -590,13 +611,13 @@ async def ws_events(websocket: WebSocket) -> None:
     - `chat_streaming_started`  {chat_id, project_id, background?}  (background: a wake)
     - `chat_streaming_done`     {chat_id, project_id, is_error, last_error}
     - `chat_result_ready`       {chat_id, project_id, title, snippet}
-    - `chat_subagents_ready`    {chat_id, project_id, remaining}
     - `chat_read`               {chat_id, last_read_at}
     - `chat_unread`             {chat_id, last_read_at}  (marked unread on purpose)
     - `chat_pin_changed`        {chat_id, path, dismissed_paths, revision}
-    - `chat_terminal_offer_changed` {chat_id, terminal_offer}  (null = cleared)
     - `chat_actions_changed`    {chat_id, actions}  (the whole list; [] = none)
     - `chat_title`              {chat_id, title}
+    - `chat_shells`             {chat_id, project_id, running_shells}  (background shells running now)
+    - `chat_agents`             {chat_id, project_id, running_agents}  (live-session subagents tracked now)
     - `server_restarting`       {message}  (restart drain began; show overlay)
 
     On connect, sends a snapshot of currently-active streams so a fresh client
@@ -629,10 +650,6 @@ async def ws_events(websocket: WebSocket) -> None:
         await websocket.send_json({
             "type": "snapshot",
             "active_streams": snapshot,
-            # Chats with background subagents still running, so a fresh
-            # client can paint the "N agents running" indicator immediately
-            # (and clear a count left stale by a missed event during a gap).
-            "background_agents": pcm.background_agent_counts,
             # Late connectors that missed `server_restarting` still get the
             # overlay instead of a chat-level turn rejection.
             "restarting": bool(getattr(pcm, "_restart_draining", False)),
@@ -643,15 +660,12 @@ async def ws_events(websocket: WebSocket) -> None:
             # reconnecting after a gap has to be able to close a pin the engine
             # no longer holds, and it cannot do that for a chat that is absent.
             "chat_pins": pcm.chat_pin_states,
-            # The active terminal offer of every chat that has one, each
-            # value the same `{id, command}` payload the
-            # `chat_terminal_offer_changed` event carries. Sparse and
-            # COMPLETE: the map REPLACES the client's cache, so a chat that
-            # is missing from it has no offer and a stale offer is cleared
-            # by its absence.
-            "chat_terminal_offers": pcm.chat_terminal_offer_states,
-            # Sparse and COMPLETE like the offers: the map replaces the client's cache.
+            # Sparse and COMPLETE: the map replaces the client's cache, so a chat missing from it has no actions.
             "chat_actions": pcm.chat_action_states,
+            # Sparse and COMPLETE, like chat_actions: chat id -> background shells running now, read
+            # from the live sessions. A chat missing from it runs none (an engine restart empties it).
+            "running_shells": pcm.running_shells_by_chat(),
+            "running_agents": pcm.running_agents_by_chat(),
             "keyboard_shortcuts": (
                 websocket.app.state.app_settings.settings.keyboard_shortcuts or {}
                 if getattr(websocket.app.state, "app_settings", None) is not None else {}
@@ -659,10 +673,6 @@ async def ws_events(websocket: WebSocket) -> None:
             "keyboard_send_mode": (
                 websocket.app.state.app_settings.settings.keyboard_send_mode or "modifier"
                 if getattr(websocket.app.state, "app_settings", None) is not None else "modifier"
-            ),
-            "mid_turn_delivery": (
-                websocket.app.state.app_settings.settings.mid_turn_delivery or "queue"
-                if getattr(websocket.app.state, "app_settings", None) is not None else "queue"
             ),
             "appearance": (
                 websocket.app.state.app_settings.appearance_payload()
@@ -673,7 +683,6 @@ async def ws_events(websocket: WebSocket) -> None:
                     json.dumps([
                         websocket.app.state.app_settings.settings.keyboard_shortcuts or {},
                         websocket.app.state.app_settings.settings.keyboard_send_mode or "modifier",
-                        websocket.app.state.app_settings.settings.mid_turn_delivery or "queue",
                     ], sort_keys=True, separators=(",", ":")).encode("utf-8")
                 ).hexdigest()
                 if getattr(websocket.app.state, "app_settings", None) is not None else ""

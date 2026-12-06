@@ -8,7 +8,6 @@ raised params, never from the start body, so a click approves what the card show
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -19,8 +18,10 @@ from starlette.middleware import Middleware
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
+from ciao import agent_cli
 from ciao.chat_actions import ChatActionError, validate_params
 from ciao.config import CiaoConfig
+from ciao.mcp_server import OPERATIONS
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.auth import SESSION_COOKIE, AuthMiddleware
@@ -246,20 +247,15 @@ def test_no_agent_surface_starts_actions() -> None:
 
     names = [n for n in dir(control_plane.CiaoControlPlane) if "start_action" in n or "action_start" in n]
     assert names == []
-    commands = json.loads(
-        (Path(__file__).resolve().parents[1] / "ciao" / "stock" / "skills" / "ciao-cli" / "commands.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    assert not [key for key in commands if "needs-action start" in key]
+    assert not [op.name for op in OPERATIONS if "start_action" in op.name or "action_start" in op.name]
+    with pytest.raises(SystemExit) as excinfo:
+        agent_cli.build_parser().parse_args(["chat", "needs-action", "start"])
+    assert excinfo.value.code == 2
 
 
-def test_the_cli_skill_documents_the_permission_mode_request() -> None:
-    """The agent learns the request from its own skill, and the skill says it cannot apply it."""
-    skill = (
-        Path(__file__).resolve().parents[1] / "ciao" / "stock" / "skills" / "ciao-cli" / "SKILL.md"
-    ).read_text(encoding="utf-8")
-    assert "`permission_mode --mode plan|normal|auto|bypass [--note TEXT]`" in skill
-    assert "You can never apply it yourself." in skill
-    assert "Asking for the chat's current mode is refused with `invalid_action`." in skill
-    assert "Kinds not listed here refuse with `unsupported_kind` until they ship." in skill
+def test_operator_help_documents_the_permission_mode_request() -> None:
+    help_text = agent_cli._help_text("chat")
+    assert "`permission_mode --mode plan|normal|auto|bypass [--note TEXT]`" in help_text
+    assert "You can never apply it yourself." in help_text
+    assert "Asking for the chat's current mode is refused with `invalid_action`." in help_text
+    assert "Kinds not listed here refuse with `unsupported_kind` until they ship." in help_text

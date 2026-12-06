@@ -1,4 +1,4 @@
-import type { ChatMessage, SubagentTranscript } from './types'
+import type { ChatMessage } from './types'
 import { formatConnectorLabel } from './mcpLabels'
 import { isPlausibleFilePath } from './filePaths'
 
@@ -206,8 +206,12 @@ export function formatTokenUsage(usage?: Record<string, unknown>): string {
   return parts.join(' / ')
 }
 
-/** The Activity trace of a rendered turn: every step except the final reply. */
-export type TurnPart = { kind: 'trace'; steps: ChatMessage[] }
+/** One display part of a settled turn: an Activity trace segment or an
+ *  earlier reply the server explicitly marked as completed. The turn's closing
+ *  reply is never a part; the caller appends it with its outputs. */
+export type TurnPart =
+  | { kind: 'trace'; steps: ChatMessage[] }
+  | { kind: 'assistant'; msg: ChatMessage }
 
 /** Assistant prose step (not an Activity marker). Ignores `phase` so Claude
  *  mid-turn narration can still be found before we classify it. */
@@ -265,14 +269,20 @@ export function findFinalAnswerIndex(
     const m = buffer[k]
     if (!isAssistantTextStep(m)) continue
     if (m.phase === 'commentary') continue
-    // History rows carry no `phase`, but the server stamps a timestamp on the
-    // closing row of a completed turn. A stamped row with no tool call after
-    // it is the delivered reply even when it opens like narration ("Good —
-    // updated both files."); an unstamped trailing "Now the docs:" is not.
+    // History rows carry no `phase`, but the server stamps the turn's last
+    // assistant text with its completion time. A stamped row is the delivered
+    // closing reply only when no bookkeeping tool follows it, or when it is
+    // not progress commentary. Progress-shaped text plus a trailing tool is
+    // ongoing narration ("Now…", "Okay…", "Good…") and stays in Activity —
+    // there is no earlier-final exception: an explicit earlier completion does
+    // not turn later narration into an answer.
     if (
       fallback < 0
       && m.timestamp
-      && !buffer.slice(k + 1).some(r => r.tool_name === '_activity')
+      && (
+        !buffer.slice(k + 1).some(r => r.tool_name === '_activity')
+        || !isProgressCommentary(m.content || '')
+      )
     ) return k
     if (fallback < 0) fallback = k
     if (m.phase === 'final_answer') return k
@@ -283,19 +293,40 @@ export function findFinalAnswerIndex(
 
 /** Split one turn's buffered steps into display parts, EXCLUDING the final
  *  reply at `finalIdx` (the caller appends that itself, with the turn's
- *  outputs/subagents attached).
+ *  outputs attached).
  *
- *  Only the final reply is a bubble: every other step (mid-turn text,
+ *  Only an earlier assistant row the server explicitly marked completed
+ *  (`phase: 'final_answer'`, no tool call) is a bubble: a hidden continuation
+ *  (reload, or legacy code mode) separates two settled replies in one turn and the server
+ *  tags the first so both stay visible. Every other step (mid-turn text,
  *  thinking, tool calls, file cards, and bookkeeping after the reply) forms
- *  the one Activity trace shown before it, in buffer order. Returns `[]` when
- *  there are no such steps. Pass `finalIdx < 0` when the turn produced no
+ *  ordered Activity trace segments around those bubbles, in buffer order.
+ *  Never emits an empty trace. Pass `finalIdx < 0` when the turn produced no
  *  reply (in progress / interrupted / tools only): every step is then trace. */
 export function buildTurnParts(buffer: ChatMessage[], finalIdx: number): TurnPart[] {
-  const steps = buffer.filter((_, k) => k !== finalIdx)
-  return steps.length ? [{ kind: 'trace', steps }] : []
+  if (finalIdx < 0) {
+    return buffer.length ? [{ kind: 'trace', steps: buffer.slice() }] : []
+  }
+  const parts: TurnPart[] = []
+  let steps: ChatMessage[] = []
+  const flush = () => {
+    if (steps.length) parts.push({ kind: 'trace', steps })
+    steps = []
+  }
+  buffer.forEach((m, k) => {
+    if (k === finalIdx) return
+    if (m.role === 'assistant' && !m.tool_name && m.phase === 'final_answer') {
+      flush()
+      parts.push({ kind: 'assistant', msg: m })
+      return
+    }
+    steps.push(m)
+  })
+  flush()
+  return parts
 }
 
-export function traceSummaryMeta(steps: ChatMessage[], subs?: SubagentTranscript[]): string {
+export function traceSummaryMeta(steps: ChatMessage[]): string {
   let toolCount = 0
   let textCount = 0
   let thinkingCount = 0
@@ -316,9 +347,6 @@ export function traceSummaryMeta(steps: ChatMessage[], subs?: SubagentTranscript
   if (textCount) parts.push(`${textCount} note${textCount === 1 ? '' : 's'}`)
   if (toolCount) parts.push(`${toolCount} tool call${toolCount === 1 ? '' : 's'}`)
   if (fileCount) parts.push(`${fileCount} file${fileCount === 1 ? '' : 's'}`)
-  if (subs?.length) {
-    parts.push(`${subs.length} subagent${subs.length === 1 ? '' : 's'}`)
-  }
   return parts.join(' · ') || 'steps'
 }
 
@@ -329,7 +357,7 @@ export interface MetaPart {
   isImportant?: boolean
 }
 
-export function traceSummaryMetaParts(steps: ChatMessage[], subs?: SubagentTranscript[]): MetaPart[] {
+export function traceSummaryMetaParts(steps: ChatMessage[]): MetaPart[] {
   let toolCount = 0
   let textCount = 0
   let thinkingCount = 0
@@ -373,13 +401,6 @@ export function traceSummaryMetaParts(steps: ChatMessage[], subs?: SubagentTrans
       key: 'files',
       text: `${fileCount} file${fileCount === 1 ? '' : 's'}`,
       shortText: `${fileCount} f`
-    })
-  }
-  if (subs?.length) {
-    parts.push({
-      key: 'subagents',
-      text: `${subs.length} subagent${subs.length === 1 ? '' : 's'}`,
-      shortText: `${subs.length} sub${subs.length === 1 ? '' : 's'}`
     })
   }
   return parts
@@ -448,7 +469,7 @@ export function fileCardIcon(filePath: string): FileCardIcon {
  * trace renders ("<icon> <ToolName> <summary>", subagent lines prefixed
  * with ↳). Both providers write that shape; they differ in naming:
  *   Claude Code  Skill <name>          mcp__<server>__<tool>
- *   opencode     skill {"name": ...}   <server>_<tool> (no fixed separator)
+ *   opencode     skill {"id": ...}     <server>_<tool> (no fixed separator)
  * opencode's MCP names cannot be split into server and tool reliably, so
  * they are reported by their full tool name.
  * ------------------------------------------------------------------ */
@@ -484,7 +505,7 @@ function skillNameFrom(summary: string): string {
   if (summary.startsWith('{')) {
     try {
       const parsed = JSON.parse(summary) as Record<string, unknown>
-      const name = parsed.name ?? parsed.skill
+      const name = parsed.name ?? parsed.skill ?? parsed.id
       return typeof name === 'string' ? name.trim() : ''
     } catch {
       return ''
@@ -574,27 +595,33 @@ export function describeToolStep(line: string): string {
   if (!parsed) return ''
   const { name, summary } = parsed
   const lower = name.toLowerCase()
+  // The ACP adapter labels a call with its kind when the call has no input or
+  // title, so the summary can just repeat the tool name. That is no detail.
+  const detail = summary.toLowerCase() === lower ? '' : summary
   const base = (value: string) => value.split(/[\\/]/).filter(Boolean).pop() || value
-  const first = summary.split(/\s+/)[0] || ''
+  const first = detail.split(/\s+/)[0] || ''
   if (lower === 'read') return first ? `Reading ${base(first)}` : 'Reading a file'
   if (['write', 'edit', 'multiedit', 'patch', 'notebookedit'].includes(lower)) {
     return first ? `Editing ${base(first)}` : 'Editing a file'
   }
-  if (lower === 'grep' || lower === 'glob' || lower === 'codesearch') return summary ? `Searching ${summary}` : 'Searching'
-  if (lower === 'websearch') return summary ? `Searching the web for ${summary}` : 'Searching the web'
-  if (lower === 'webfetch') return summary ? `Reading ${summary}` : 'Reading a web page'
-  if (lower === 'bash') return summary || 'Running a command'
-  if (lower === 'agent' || lower === 'task') return summary ? `Delegating: ${summary}` : 'Delegating to an agent'
+  if (lower === 'grep' || lower === 'glob' || lower === 'codesearch') return detail ? `Searching ${detail}` : 'Searching'
+  if (lower === 'websearch') return detail ? `Searching the web for ${detail}` : 'Searching the web'
+  if (lower === 'webfetch') return detail ? `Reading ${detail}` : 'Reading a web page'
+  if (lower === 'bash') return detail || 'Running a command'
+  if (lower === 'agent' || lower === 'task' || lower === 'subagent') {
+    return detail ? `Subagent: ${detail}` : 'Running a subagent'
+  }
   if (lower === 'skill') {
-    const skill = skillNameFrom(summary)
-    return skill ? `Using the ${skill} skill` : 'Using a skill'
+    // A skill named "skill" is the echoed tool name, not a name.
+    const skill = skillNameFrom(detail)
+    return skill && skill.toLowerCase() !== 'skill' ? `Using the ${skill} skill` : 'Using a skill'
   }
   if (lower === 'todowrite' || lower === 'taskcreate' || lower === 'taskupdate') return 'Updating the plan'
   // Claude Code's deferred-tool loader: plumbing, not a step worth naming.
   if (lower === 'toolsearch') return 'Loading tools'
   const mcp = /^mcp__(.+?)__(.+)$/.exec(name)
   if (mcp) return `${mcp[1]} · ${mcp[2].replace(/_/g, ' ')}`
-  return summary ? `${name} ${summary}` : name
+  return detail ? `${name} ${detail}` : name
 }
 
 const PERMISSION_LINE_PREFIX = '\u{1F6A7} Permission: '

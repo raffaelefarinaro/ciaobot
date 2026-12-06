@@ -1,0 +1,359 @@
+import CiaobotWidgetData
+import Combine
+import Foundation
+import WidgetKit
+
+struct PinnedWidgetDestination: Equatable {
+    enum Action: Equatable { case chat(String), task(String, String?), newChat(String?) }
+    let origin: Origin
+    let expiresAt: Date
+    let action: Action
+
+    init?(origin: Origin, link: WidgetLink, snapshot: WidgetSnapshot, now: Date = Date()) {
+        let content = snapshot.visibleContent(at: now)
+        if case .tasks(let id, let key) = link,
+           let scoped = content.workspaceBoards?.first(where: { $0.routeKey == key }),
+           let tasks = scoped.tasks, tasks.workspace == scoped.name, tasks.containsDestination(id) {
+            self.origin = origin
+            self.expiresAt = snapshot.expiresAt
+            self.action = .task(tasks.workspace, id)
+            return
+        }
+        guard content.status == .ready else { return nil }
+        switch link {
+        case .chat(let id, let key) where key == snapshot.routeKey && content.rows.contains(where: { $0.id == id }):
+            action = .chat(id)
+        case .tasks(let id, let key) where key == snapshot.routeKey:
+            guard let tasks = content.tasks, tasks.containsDestination(id) else { return nil }
+            action = .task(tasks.workspace, id)
+        case .newChat(let key) where key == snapshot.routeKey: action = .newChat(content.workspace)
+        default: return nil
+        }
+        self.origin = origin
+        expiresAt = snapshot.expiresAt
+    }
+}
+
+@MainActor
+final class WidgetFeed {
+    private let localAvailable: Bool
+    private let ownPorts: () -> Set<Int>
+    private let hosts: HostListStoring?
+    private let file: URL
+    private let reload: () -> Void
+    private let defaults: UserDefaults
+    private static let workspacePreference = "CiaobotWidgetWorkspaces"
+    private var subscriptions = Set<AnyCancellable>()
+    private var currentOrigin: String?
+    private var currentList: ChatListState?
+    private var currentActivity: ChatActivityState?
+    private var appWorkspace: String?
+    private var routeKey: UUID?
+    private weak var session: AppSessionStatus?
+    private struct TaskRead {
+        let id = UUID()
+        let started = Date()
+        var glance: TaskGlance?
+    }
+    private var taskReads: [String: TaskRead] = [:]
+    private var routedSnapshots: [String: WidgetSnapshot] = [:]
+    private var pinnedReads = Set<String>()
+    private var published: WidgetSnapshot?
+    private(set) var displayedWorkspace: String?
+
+    init?(file: URL? = WidgetSnapshot.file(), defaults: UserDefaults = .standard, hosts: HostListStoring? = nil,
+          localAvailable: Bool = false, ownPorts: @escaping () -> Set<Int> = { [] }, reload: @escaping () -> Void = {
+        WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.kind)
+        WidgetCenter.shared.reloadTimelines(ofKind: TaskGlance.kind)
+    }) {
+        guard let file else { return nil }
+        self.localAvailable = localAvailable
+        self.ownPorts = ownPorts
+        self.hosts = hosts
+        self.file = file
+        self.defaults = defaults
+        self.reload = reload
+    }
+
+    func start(list: ChatListProviding, activity: ChatActivityProviding, session: AppSessionStatus) {
+        guard subscriptions.isEmpty else { return }
+        self.session = session
+        Timer.publish(every: 60, on: .main, in: .common).autoconnect().sink { [weak self] _ in self?.refreshPinned() }.store(in: &subscriptions)
+        NotificationCenter.default.publisher(for: UserDefaultsHostListStore.changed)
+            .sink { [weak self] _ in self?.publishCurrent() }.store(in: &subscriptions)
+        list.statePublisher.combineLatest(activity.statePublisher, session.$connection)
+            .sink { [weak self, weak session] list, activity, _ in
+                self?.update(list: list, activity: activity, origin: session?.currentOrigin?.canonicalKey)
+                session?.readWidgetWorkspace { name in
+                    guard let self, self.appWorkspace != name else { return }
+                    self.appWorkspace = name
+                    self.publishCurrent()
+                }
+            }
+            .store(in: &subscriptions)
+    }
+
+    func stop() {
+        subscriptions.removeAll()
+        routedSnapshots.removeAll()
+        session = nil
+        taskReads.removeAll()
+        currentOrigin = nil
+        currentList = nil
+        currentActivity = nil
+        displayedWorkspace = nil
+        appWorkspace = nil
+        routeKey = nil
+        publish(.init(status: .closed))
+    }
+
+    func accepts(_ key: UUID, origin: Origin?, chatID: String? = nil) -> Bool {
+        guard let published, published.routeKey == key, currentOrigin == origin?.canonicalKey,
+              published.visibleContent(at: .now).status == .ready else { return false }
+        if let chatID { return published.content.rows.contains { $0.id == chatID } }
+        return true
+    }
+
+    var workspaceChoices: [String] {
+        guard case .loaded(let list) = currentList, list.origin == currentOrigin else { return [] }
+        return list.widgetWorkspaces.map(\.name)
+    }
+
+    var selectedWorkspace: String? {
+        guard let currentOrigin else { return nil }
+        return defaults.dictionary(forKey: Self.workspacePreference)?[currentOrigin] as? String
+    }
+
+    func selectWorkspace(_ name: String?) {
+        guard let currentOrigin else { return }
+        if let name, !workspaceChoices.contains(name) { return }
+        var selections = defaults.dictionary(forKey: Self.workspacePreference) ?? [:]
+        selections[currentOrigin] = name
+        defaults.set(selections, forKey: Self.workspacePreference)
+        publishCurrent()
+    }
+
+    private func update(list: ChatListState, activity: ChatActivityState, origin: String?) {
+        if origin != currentOrigin {
+            taskReads.removeAll()
+            currentOrigin = origin
+            routeKey = nil
+            appWorkspace = nil
+        }
+        currentList = list
+        currentActivity = activity
+        publishCurrent()
+    }
+
+    private func publishCurrent() {
+        var content: WidgetContent
+        var workspace: WidgetWorkspaceFeed?
+        var requested: [String] = []
+        switch currentList {
+        case .loaded(let list) where list.origin == currentOrigin:
+            if let explicit = selectedWorkspace {
+                workspace = list.widgetWorkspaces.first { $0.name == explicit }
+                content = workspace.map { Self.content(list, activity: currentActivity, workspace: $0) } ?? .init(status: .unavailable)
+            } else {
+                workspace = list.widgetWorkspaces.first { $0.name == appWorkspace } ?? list.widgetWorkspaces.first
+                content = Self.content(list, activity: currentActivity, workspace: workspace)
+            }
+            let serverID = WidgetServerChoice(origin: list.origin, label: "").id
+            content.workspaceBoards = list.widgetWorkspaces.map { item in
+                var board = WidgetWorkspaceBoard(serverID: serverID, name: item.name, color: item.color)
+                if item.name == workspace?.name || WidgetServerShelf.isRequested(board.id) {
+                    requested.append(item.name)
+                    board.tasks = taskReads[item.name]?.glance
+                }
+                return board
+            }
+        case .unavailable(.notSignedIn):
+            content = .init(status: .signedOut)
+        case .unavailable:
+            content = .init(status: .unavailable)
+        default:
+            content = .init(status: .connecting)
+        }
+        taskReads = taskReads.filter { requested.contains($0.key) }
+        if displayedWorkspace != workspace?.name { routeKey = nil }
+        displayedWorkspace = workspace?.name
+        routeKey = content.status == .ready ? routeKey ?? UUID() : nil
+        content.tasks = workspace.flatMap { taskReads[$0.name]?.glance }
+        publish(content)
+        requested.forEach(refreshTasks)
+    }
+
+    private func refreshTasks(_ workspace: String) {
+        guard let session, taskReads[workspace].map({ Date().timeIntervalSince($0.started) >= 60 }) ?? true else { return }
+        let request = TaskRead(glance: taskReads[workspace]?.glance)
+        taskReads[workspace] = request
+        session.readWidgetTasks(workspace: workspace) { [weak self] glance in
+            guard let self, taskReads[workspace]?.id == request.id else { return }
+            taskReads[workspace]?.glance = glance
+            publishCurrent()
+        }
+    }
+
+    func workspaceForTask(_ id: String?, key: UUID, origin: Origin?) -> String? {
+        guard accepts(key, origin: origin), let tasks = published?.content.tasks,
+              tasks.containsDestination(id) else { return nil }
+        return tasks.workspace
+    }
+
+    func pinnedDestination(for link: WidgetLink) -> PinnedWidgetDestination? {
+        if let name = currentOrigin, let origin = Origin(name), let published,
+           case .tasks = link, let target = PinnedWidgetDestination(origin: origin, link: link, snapshot: published) {
+            return target
+        }
+        var origins = Set((hosts?.hosts ?? []).map(\.origin))
+        if let currentOrigin { origins.insert(currentOrigin) }
+        for name in origins {
+            guard let origin = Origin(name), let snapshot = routedSnapshots[name],
+                  let target = PinnedWidgetDestination(origin: origin, link: link, snapshot: snapshot) else { continue }
+            return target
+        }
+        return nil
+    }
+
+    static let overviewUpdated = Notification.Name("CiaobotServerOverviewUpdated")
+
+    func refreshPinned(forOverview: Bool = false) {
+        guard let hosts else { return }
+        let resolver = HostChatStoreResolver(hosts: hosts, signIn: .live)
+        for host in hosts.hosts where host.origin != currentOrigin {
+            let choice = WidgetServerChoice(origin: host.origin, label: host.label)
+            if !forOverview && !WidgetServerShelf.isRequested(choice.id) { continue }
+            guard let origin = Origin(host.origin),
+                  !pinnedReads.contains(choice.id) else { continue }
+            let preference = defaults.dictionary(forKey: Self.workspacePreference)?[host.origin] as? String
+            let binding = resolver.binding(for: origin)
+            pinnedReads.insert(choice.id)
+            Task { [weak self] in
+                guard let self else { return }
+                defer { pinnedReads.remove(choice.id) }
+                let content: WidgetContent
+                if let binding, let store = resolver.makeStore(for: origin, binding: binding) {
+                    do { content = try await PinnedWidgetReader(origin: origin, store: store).read(workspace: preference) }
+                    catch PinnedWidgetReader.Failure.signedOut { content = .init(status: .signedOut) }
+                    catch { content = .init(status: .unavailable) }
+                } else { content = .init(status: .signedOut) }
+                guard session != nil, currentOrigin != host.origin, hosts.hosts.contains(where: { $0.origin == host.origin }),
+                      (defaults.dictionary(forKey: Self.workspacePreference)?[host.origin] as? String) == preference,
+                      resolver.binding(for: origin) == binding, let url = WidgetServerShelf.file() else { return }
+                var shelf = WidgetServerShelf.read()
+                let previous = routedSnapshots[host.origin]
+                shelf.snapshots[choice.id] = Self.pinnedSnapshot(content, previous: previous)
+                do {
+                    try JSONEncoder().encode(shelf).write(to: url, options: .atomic)
+                    routedSnapshots[host.origin] = shelf.snapshots[choice.id]
+                    if previous?.content != shelf.snapshots[choice.id]?.content {
+                        NotificationCenter.default.post(name: Self.overviewUpdated, object: self)
+                        reload()
+                    }
+                } catch { return }
+            }
+        }
+    }
+
+    static func pinnedSnapshot(_ content: WidgetContent, previous: WidgetSnapshot?) -> WidgetSnapshot {
+        let reusable = previous?.content.workspace == content.workspace ? previous?.routeKey : nil
+        let key = content.status == .ready ? reusable ?? UUID() : nil
+        return WidgetSnapshot(content: routeBoards(content, previous: previous), routeKey: key, updatedAt: .now)
+    }
+
+    private static func routeBoards(_ value: WidgetContent, previous: WidgetSnapshot?) -> WidgetContent {
+        var content = value
+        let keys = (previous?.content.workspaceBoards ?? []).reduce(into: [String: UUID]()) { $0[$1.id] = $1.routeKey }
+        content.workspaceBoards = value.workspaceBoards?.map { value in
+            var board = value
+            if board.tasks != nil { board.routeKey = keys[board.id] ?? UUID() }
+            return board
+        }
+        return content
+    }
+
+    private func publish(_ value: WidgetContent) {
+        var content = Self.routeBoards(value, previous: published)
+        if let currentOrigin, let origin = Origin(currentOrigin) {
+            content.serverLabel = ServerSwitchChoices.isThisMac(origin, ownPorts: ownPorts(), localAvailable: localAvailable)
+                ? "This Mac" : hosts?.hosts.first { $0.origin == currentOrigin }?.label
+        }
+        let snapshot = WidgetSnapshot(content: content, routeKey: routeKey, updatedAt: Date())
+        do {
+            if let hosts {
+                let shelfFile = file.deletingLastPathComponent().appendingPathComponent("widget-servers.json")
+                var shelf = (try? JSONDecoder().decode(WidgetServerShelf.self, from: Data(contentsOf: shelfFile))) ?? WidgetServerShelf()
+                var origins = Set(hosts.hosts.map(\.origin))
+                if let currentOrigin { origins.insert(currentOrigin) }
+                routedSnapshots = routedSnapshots.filter { origins.contains($0.key) }
+                func isLocal(_ value: String) -> Bool {
+                    guard let origin = Origin(value) else { return false }
+                    return ServerSwitchChoices.isThisMac(origin, ownPorts: ownPorts(), localAvailable: localAvailable)
+                }
+                var choices = hosts.hosts.filter { !isLocal($0.origin) }.map { WidgetServerChoice(origin: $0.origin, label: $0.label) }
+                if localAvailable { choices.insert(.thisMac, at: 0) }
+                let changedChoices = shelf.choices != choices
+                shelf.choices = choices
+                let saved = Set(choices.map(\.id))
+                shelf.snapshots = shelf.snapshots.filter { saved.contains($0.key) && $0.value.expiresAt > Date() }
+                if currentOrigin.map(isLocal) != true { shelf.snapshots.removeValue(forKey: WidgetServerChoice.thisMac.id) }
+                if let currentOrigin {
+                    let id = isLocal(currentOrigin) ? WidgetServerChoice.thisMac.id : WidgetServerChoice(origin: currentOrigin, label: "").id
+                    if saved.contains(id) {
+                        let pinned = Self.pinnedSnapshot(content, previous: routedSnapshots[currentOrigin])
+                        shelf.snapshots[id] = pinned
+                        routedSnapshots[currentOrigin] = pinned
+                    }
+                }
+                if content.status == .closed { shelf.snapshots.removeAll() }
+                try JSONEncoder().encode(shelf).write(to: shelfFile, options: .atomic)
+                if changedChoices { reload() }
+            }
+            try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
+        } catch {
+            // Invalidate the old cache when possible; a failed write must
+            // never extend its lease or prevent the next update from retrying.
+            try? FileManager.default.removeItem(at: file)
+            published = nil
+            reload()
+            return
+        }
+        let changed = published?.content != content || published?.routeKey != routeKey
+        published = snapshot
+        if changed {
+            reload()
+        }
+    }
+
+    nonisolated static func content(_ list: ChatListSnapshot, activity: ChatActivityState?,
+                                    workspace: WidgetWorkspaceFeed? = nil) -> WidgetContent {
+        let chats = workspace?.chats ?? list.chats
+        let scopedList = ChatListSnapshot(origin: list.origin, chats: chats, attentionCount: nil,
+                                          fetchedAt: list.fetchedAt)
+        let sections = TrayChatList.sections(snapshot: scopedList, activity: activity)
+        let needsYou = sections.first { $0.tier == .needsYou }?.rows.map(\.chat) ?? []
+        let working = sections.first { $0.tier == .working }?.rows.map(\.chat) ?? []
+        var seen = Set((needsYou + working).map(\.chatID))
+        let recent = chats.sorted { $0.lastActivityAt > $1.lastActivityAt }
+            .filter { seen.insert($0.chatID).inserted }
+        func rows(_ chats: [MenubarChat], section: WidgetChat.Section) -> [WidgetChat] {
+            chats.lazy.filter { WidgetLink.isValidChatID($0.chatID) }.prefix(2).map { chat in
+                let title = MenuTextSanitizer.sanitize(
+                    chat.title, limit: 96, fallback: "Untitled chat"
+                )
+                let project = chat.projectName.map { MenuTextSanitizer.sanitize($0, limit: 48, fallback: "") }
+                return WidgetChat(id: chat.chatID, title: title, section: section, project: project)
+            }
+        }
+        let label = workspace?.name ?? (list.multipleWorkspaces || TrayChatList.servesMultipleWorkspaces(list)
+            ? nil : chats.first?.workspace)
+        var content = WidgetContent(
+            status: .ready, workspace: label.map { MenuTextSanitizer.sanitize($0, limit: 48, fallback: "Workspace") },
+            rows: rows(needsYou, section: .needsYou) + rows(working, section: .working) + rows(recent, section: .recent),
+            workingKnown: activity?.isLive(for: list.origin) == true,
+            color: workspace?.color
+        )
+        content.attention = needsYou.count
+        return content
+    }
+}

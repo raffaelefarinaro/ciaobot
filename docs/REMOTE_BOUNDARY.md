@@ -21,6 +21,7 @@ own origin or it does not. There is no relay, no mirrored bundle, and no
 capability header; the origin boundary that the relay used to need is now
 carried by the session.
 
+- After a configured, password-protected engine binds its network listener, it can serve its existing origin privately over Tailscale HTTPS. It reuses a private root proxy or starts a foreground Serve session on an unused port. It never enables Funnel. Bootstrap and loopback-only engines do not provision routes. Proxy requests still pass the session and actual-peer guards below.
 - `ciao/web/auth.py` is the whole boundary. `/api/*` requires the signed
   `ciao_session` cookie, minus a small public allowlist (`/api/auth`,
   `/api/auth/check`, `/api/startup-status`,
@@ -42,12 +43,48 @@ carried by the session.
 - `ApiRequestBodyLimitMiddleware` (`ciao/web/request_limits.py`) is inside
   `AuthMiddleware`, so session, origin and loopback-peer refusals never consume
   the body. HTTP `/api/*` gets a 1 MiB default; only exact upload/write
-  method-and-route pairs receive finite exceptions. It rejects both oversized
+  method-and-route pairs receive finite exceptions, plus one read-only exception:
+  `POST /api/chats/{chat_id}/file-paths/resolve` gets 32 KiB (#2118). It rejects both oversized
   declared lengths and actual streamed bytes, spools admitted bodies with a
   1 MiB in-memory threshold and replays them unchanged. `/ws/*`, `/hooks/*` and
   `/share-target` do not pass through it. Malformed or excessively nested JSON
   is refused as 400 before handler dispatch; application errors are not
   translated as parse failures.
+- `POST /agent/mcp` is a managed-agent Streamable HTTP endpoint on the engine's
+  existing listener, not a browser API or external MCP endpoint. Before reading
+  a body, `routes_mcp_agent.py` requires a real loopback TCP peer without proxy
+  headers, exactly one `Host` equal to `127.0.0.1:<pwa_port>`, an absent `Origin`
+  or exactly `http://127.0.0.1:<pwa_port>`, and one live MCP-audience bearer
+  with the `ciaobot` scope. Duplicate authority, authorization or length headers
+  are refused. Loopback alone is not authority: a proxy can connect from loopback,
+  and a browser or DNS-rebound page can also be local. A browser session cookie
+  and a CLI-audience grant confer no MCP access. Declared and streamed bodies
+  are capped at 1,048,576 bytes; malformed or excessively nested JSON is refused
+  before SDK dispatch. Discovery and calls recheck the live grant.
+  Attended `memory_update`, `note_create`, and `chat_archive` require the exact grant attached to the current,
+  unstopped stream and the same persisted workspace lifetime captured when
+  that attachment was issued. Workspace registry ownership is held through
+  the synchronous admission. Managed `chat_archive` only queues the caller's
+  own chat on a person-typed turn outside plan mode. The deferred request
+  must still match the workspace lifetime and the same successfully completed
+  turn with no Stop, newer send, queued messages, or outstanding background
+  work. The engine checks again under registry ownership at the metadata
+  commit, before disconnecting the provider or consuming the live transcript.
+  Schedule, loop, and webhook writes require a current active execution grant
+  and the same workspace and permission mode checks regardless of how the turn
+  started. A loop wake can omit the loop ID to stop its current dispatch.
+  Unattended `memory_update` is available during the initial
+  canonical workspace-scoped system Care dispatch: the live bearer, execution,
+  admitted turn, persisted workspace lifetime and stop generation must still
+  match that dispatch. Registry ownership is held through the synchronous edit.
+  Follow-ups and other unattended runs do not inherit it.
+  The SDK uses stateless JSON responses in the app lifespan; unsupported methods at the exact
+  endpoint are 405 and `/agent/mcp/` or `/agent/mcp/{path:path}` are 404.
+  There is no OAuth grant, legacy SSE endpoint, separate listener or wildcard CORS.
+- `GET /api/chats/{chat_id}/worktree-changes` is session and same-origin gated,
+  accepts no repository or command input, and reads only the registered chat
+  checkout. Git runs with isolated metadata and configuration; the endpoint
+  exposes bounded patch text and untracked names, never a write operation.
 - `_LOOPBACK_ONLY_API` is the only peer-scoped surface: the loopback-only
   local feed (`/api/menubar-chats`; legacy route
   name, no native client), the update
@@ -101,6 +138,11 @@ carried by the session.
   An SSH local forward counts as the host; that caller can already read `.env`.
   Any password change re-keys the session signer, so every other device is
   signed out and must sign in with the new password.
+- The `create_note` action on `POST /api/memory/managed-queue` requires
+  both the signed session and `host_browser_request`. Queue reads and review
+  decisions still use the normal session boundary. Its GET response reports
+  `note_creation_on_host` so the PWA can hide creation and recovery controls
+  for remote callers.
 - The browser terminal's grant (`ciao_terminal`) is revoked by the auth
   actions, and it is revoked by the *bearer*, never by the session. A
   `POST /api/auth/logout` revokes the grant that request presents and
@@ -142,6 +184,13 @@ carried by the session.
   between a signed-in tab and a shell on the engine; it is gone, so a
   signed-in browser is now enough. Anything that relied on that prompt as
   a second barrier has to rely on the session instead.
+- A workspace terminal uses the same signed session, same-origin/remote HTTPS
+  policy, grant and WebSocket checks as chat/project terminals. The registered
+  agent root is server-resolved, but workspace grouping is not authorization or
+  a filesystem sandbox. Revoking a grant disconnects the browser, not the shell
+  or its children. Sessions share the global four-session cap; replay is only
+  in memory (256 KiB per session) and detached sessions expire after 900 seconds.
+  The application supplies no command or input, although shell startup files run.
 - **Workspace diagnostics stop at the workspace.** `ciao context logs` and a
   user schedule's `{{ISSUE_REPORT}}` see only failed background-job runs
   whose recorded `extra.workspace` is exactly the caller's/target's
@@ -162,9 +211,11 @@ carried by the session.
   retarget during the report build withholds it rather than hand workspace A's
   failures to workspace B. A user schedule's `{{ERROR_LOG}}` becomes an
   omission notice, and a clean user run never clears the engine error log.
-  The trusted exceptions are the operator debug report (`GET /api/debug/issues`), startup
-  triage, and packaged `scope=system` routines: they may read engine-wide
-  evidence and clear the consumed error log after a clean run. An
+  Packaged `scope=system` routines may read engine-wide evidence and clear
+  the consumed error log after a clean run. Home’s `/api/runtime-issues` uses the
+  signed session plus the host-browser check, and returns only an error count
+  unless the host operator asks for the bounded, redacted draft. Home opens that
+  draft in the primary workspace and does not send it. An
   agent-created schedule is always `scope=user`; the control plane exposes no
   field that creates a system one.
 - The welcome card's `GET /api/welcome/password` and `POST /api/welcome/open-folder`
@@ -182,9 +233,9 @@ carried by the session.
 - Native Finder drops still send only a short-lived grant id, bounded display
   names, and opaque file references; the absolute path list stays in the
   server-side grant and is expanded only in the provider prompt.
-- There is no native capability of any kind left: the macOS app and its shell
-  are retired (`#579`), so a remote browser gets nothing a local one does not,
-  and `trigger_app_update` does not exist. A browser is a local control path only
+- An ordinary browser has no Mac bridge. Only the selected origin's committed
+  main frame in Ciaobot for Mac can request native device preferences (see
+  [Mac bridge boundaries](../mac/docs/reference.md)). A browser is a local control path only
   through session routes that also require the host: `/api/workspace-move/dirs`,
   `/api/workspace-move/plan`, `POST /api/workspace-move`,
   `/api/host/terminal`, `GET /api/welcome/password`, `POST /api/welcome/open-folder`,
@@ -194,25 +245,11 @@ carried by the session.
   (scheme, host and effective port);
   `GET /api/workspace-move` is session-only and reports `local: false` for a
   non-host browser;
-  `/api/workspace-open` checks the loopback peer only. Each refuses a non-host
+  `/api/workspace-open`, starting a `system_setting` needs-you card (which runs `open` on a constant System Settings URL), and `POST /api/desktop-drop` with `mode: "in_place"` (the Mac app's *Use in place*, whose reply carries real paths; the grant itself can only be written on this machine) check the loopback peer only. Each refuses a non-host
   peer; Connect answers a remote browser 403 `not_on_host` with the sign-in
   `command` to run on the host.
+- **Usage statistics are session-gated and workspace-checked.** `GET /api/stats` is an ordinary session-gated route, not loopback-only; its `workspace` query value is checked against the registry. The `usage_stats` agent operation is principal-scoped and takes no workspace argument. Both return aggregates, project names and ids only, never transcript text.
 
-- **Memory handover widens what unattended text can reach.** At `memory_handover: all`
-  (operator-only, `PATCH /api/workspaces/{name}`), the nightly run may accept a
-  queued `[memory]`/`[profile]` fact into the always-loaded `AGENTS.md` regions, and
-  that queued text can originate in untrusted sources (imported chats, fetched
-  pages). The exposure is bounded, not removed: the write goes through the
-  event-shape and duplicate guards, at most five facts per curation run (counted
-  from the sidecar's `via: agent` accepts since the live lease began, and only
-  while a lease is live), only for a row the run predicted accept and that is not
-  `decide: you`, and every accept leaves an undo receipt in History. The acting
-  commands read the setting only from the installed engine's registry (found
-  through the service definition, ignoring `--workspace`, `CIAO_WORKSPACE` and
-  `CIAO_RUNTIME_ROOT`) and refuse unless that registry maps the workspace to the
-  vault being written. A run that can already execute shell could end and retake
-  its lease to reset the cap, as it could edit the registry; the file-tool deny
-  patterns and the operator's Undo are the remaining controls.
 
 A second device installs its own engine and reads `GET /api/addresses` to find
 this one. There is nothing to unpair and no session to bridge.
@@ -221,17 +258,20 @@ this one. There is nothing to unpair and no session to bridge.
 
 An agent with vault write access can forge the `via=pwa` memory rows and `actor=user` task rows the weekly rules pass reads as operator decisions. This is bounded: the resulting `Memory-Review-Rules.md` and `Task-Rules.md` only shape what memory review proposes and how tasks are filed, are linted on write and again on read, and are fenced as evidence. They never accept, promote or change permissions.
 
-### Residual: writable Google credential directory (#1959)
+### Agent file access (2.0)
 
-A workspace-only chat's sandbox makes the linked Google account's credential directory (`<workspace>/secrets/gws-<profile>`) writable, because `gws` must write its token cache there. `client_secret.json` and `credentials.json` are write-denied by name, but `gws` ranks `credentials.enc`, per-account `credentials.*.enc`, `accounts.json` and `.encryption_key` above them, and those stay writable. A prompt-injected agent can therefore plant credentials for an account it controls. A later unsandboxed `gws` (the operator's terminal, a schedule, a whole-machine chat) would then act as that account, for example writing the operator's files to it. The agent can also read the linked account's refresh token, as it can with whole-machine access. The maintainer accepted this risk. The alternative was a per-chat copy of the directory under `.runtime`, refreshed at each chat start.
+Ciaobot applies no filesystem sandbox and no file-access scope. Every chat, schedule and webhook-triggered run has the same file access as the engine's user account, limited only by the CLI's own permission mode. Unattended runs keep their chat's own permission mode (`build_agent_request` in `ciao/web/project_chats.py` no longer forces `bypass`). Nobody watches an unattended turn, so the permission broker denies every approval request it would have to wait on (`ciao/providers/acp/permissions.py`): a scheduled prompt cannot escalate past what its chat's mode allows without asking, and an escalation in `auto` fails closed. A schedule stores no mode of its own; its chat takes the workspace default, so a `bypass` default gives a scheduled prompt an unconfined bypass agent.
 
-### Residual: readable gh token (#1961)
+What disappears: the Seatbelt (macOS) and bwrap (Linux) sandbox, Claude `sandbox.filesystem`, and the `claude_file_tool_guard` hook. There is no data-root grant and no engine-supplied `GH_TOKEN`. A stored `agent_fs_scope` is ignored on load and dropped on the next workspace save.
 
-A workspace-only chat's sandbox grants the `gh` config directory (`GH_CONFIG_DIR`, else `$XDG_CONFIG_HOME/gh`, else `~/.config/gh`) read-only. `hosts.yml` there may hold the operator's GitHub OAuth token, so the agent can read it, as it can with whole-machine access. The maintainer accepted this. Because the keychain is outside the sandbox, the engine also reads gh's token and passes it as `GH_TOKEN` in the chat's environment, where the agent can read it. An OpenCode server keeps the `GH_TOKEN` it started with until it restarts, while a Claude chat respawns on a changed token. A token the agent prints, for example via `env`, is stored in the chat transcript.
+What each CLI still enforces:
 
-### Claude task output readable by Read (#2201)
+- Claude Code: the permission mode passed per chat (`permission_mode`); `can_use_tool` routes asks to Ciaobot's permission cards with unattended auto-deny. The user's own `~/.claude/settings.json` and project `.claude/settings*.json` `permissions.deny` rules and its own `sandbox` settings still load because `setting_sources=["user","project","local"]` and Ciaobot no longer passes a `sandbox` value. In default mode, reads outside the working directory and all Bash commands ask; `auto` uses the CLI's classifier; `bypass` enforces nothing.
+- Ciaobot's own surfaces keep their guards: the `ciao` control plane (mode gates, `unattended_forbidden`, workspace confinement of its verbs), `is_credential_adjacent` on `ciao` CLI file flags, `/api/*` session auth, and loopback-only routes.
 
-A workspace-only Claude chat's file-tool guard (`claude_file_tool_guard`) also lets Claude's `Read` open `<tmp>/claude-<uid>/*/<session-id>/tasks/*.output` for the chat's own session only, where `<tmp>` is `CLAUDE_CODE_TMPDIR` or `/tmp`. The CLI's tool result for a native background Bash task tells the model to read that file. The session id comes from the hook input the CLI sets, not from the model, and must match `^[0-9A-Za-z-]{8,64}$`. The match is on the fully resolved path (symlinks followed, `..` collapsed), so a planted link or another session's or workspace's directory is refused. Write, Edit, Glob and Grep keep the confinement, so nothing there is writable or listable. The target must also be a regular file with a single link, reached without a final symlink, and a path with surrounding whitespace, a newline, a NUL or a trailing slash is refused. Sandboxed Bash cannot create files, symlinks or hardlinks in that `tasks/` directory (verified 2026-10-27), so a link cannot be planted there; the regular-file, hardlink and whitespace checks are defence in depth, and the remaining check-then-open race is bounded by that write denial. The CLI's own background-Agent outputs there are symlinks into `~/.claude/projects`, and stay denied. This does not widen the boundary: the sandboxed Bash can already read the temp directory, and the file holds output of commands this chat started. OpenCode has no file-tool guard and is unaffected.
+The PWA's file, binary and image viewers, the in-PWA editor and snapshot restore have no workspace sandbox either: they read (and the editor and restore write) any path on disk, with relative paths anchored to the workspace root. The extension allowlist (no `.env`, no key files) and the size caps are the only guards, so a secret in an allowlisted file elsewhere on the machine is reachable from an authenticated PWA session.
+
+`POST /api/chats/search` is a signed-session, same-origin, no-store read. Its body scopes a literal query to one registered workspace. The engine filters internal helper chats and system projects before scanning, then reads only registered active-chat transcripts and located archives through no-follow regular-file descriptors. Each request examines at most 100 chats, reads at most 8 MiB total and 512 KiB per transcript, and returns bounded plain-text excerpts; it stores no index or excerpts.
 
 ## Verification
 

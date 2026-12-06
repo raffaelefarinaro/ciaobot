@@ -61,6 +61,7 @@ Automations UI, and the CLI/skills/recipes that would describe all of it.
 from __future__ import annotations
 
 import errno
+import builtins
 import hashlib
 import hmac
 import json
@@ -79,6 +80,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from ciao.async_reads import keyed_lock
+from ciao.jsonio import loads_untrusted
 from ciao.os_support.files import open_fd, replace_file
 from ciao.os_support.links import is_link
 from ciao.os_support.locks import lock_exclusive, unlock
@@ -1004,7 +1006,9 @@ class WebhookStore:
                 self._write(records)
             return revoked
 
-    def rename_workspace(self, old: str, new: str) -> int:
+    def rename_workspace(
+        self, old: str, new: str, *, undo: builtins.list[tuple[bytes, bytes]] | None = None
+    ) -> int:
         """Point every trigger filed under ``old`` at ``new``.
 
         The trigger keeps its id, verifier and enabled state; only
@@ -1030,7 +1034,12 @@ class WebhookStore:
                 )
                 renamed += 1
             if renamed:
-                self._write(records)
+                before = self._path.read_bytes() if undo is not None else None
+                try:
+                    self._write(records)
+                finally:
+                    if undo is not None and before is not None:
+                        undo.append((before, self._path.read_bytes()))
             return renamed
 
     # -- authenticating ---------------------------------------------------
@@ -1121,7 +1130,7 @@ def _require_current(record: _StoredTrigger, expected: int) -> None:
 # duplicating and a crash is reviewable instead of a silent replay.
 #
 # The journal is append-only JSONL beside the store
-# (``<runtime>/webhook-receipts.jsonl``), modelled on ``ciao/memory_receipts.py``
+# (``<runtime>/webhook-receipts.jsonl``), modelled on the retired memory receipt journal
 # — a private lock, ``fsync`` per row, latest row per id wins — and not on
 # ``ciao/job_runs.py``, which is fail-open and unlocked. It carries the sender's
 # own event text, so it is created 0600 like the store.
@@ -1733,7 +1742,7 @@ def _event_text(body: bytes) -> str:
     means anything but the event.
     """
     try:
-        document = json.loads(body.decode("utf-8"))
+        document = loads_untrusted(body.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         raise WebhookReceiverError(
             "the request body must be a JSON object", code=INVALID_EVENT

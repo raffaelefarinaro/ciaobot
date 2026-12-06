@@ -8,9 +8,12 @@
       :style="sidebarStyle"
       @toggle="sidebarCollapsed = !sidebarCollapsed"
       @chat-selected="onChatSelected"
-      :can-open-beside="splitFits && !!activePinKey && !subagentRoute"
+      :can-open-beside="splitFits && !!activePinKey"
+      :focused-beside-chat-id="besideInTile && focusedPane === 'beside' ? besideChat?.chat_id ?? '' : ''"
       @new-schedule="showNewSchedule = true"
+      @new-task="taskBoardRef?.openCreate?.()"
       @open-beside="openBeside"
+      @select-beside="selectInBesidePane"
     />
     <div
       v-if="!sidebarCollapsed && !isMobile"
@@ -31,7 +34,6 @@
            and a second chat — and whichever wins it, the divider and the
            remembered ratio are the same. -->
       <div
-        ref="chatBodyEl"
         class="chat-body"
         :class="{
           'chat-body--split': sideSlotOccupied,
@@ -43,27 +45,22 @@
         @pointerdown.capture="focusPane('main')"
         @focusin="focusPane('main')"
       >
-        <!-- Behind a chat being pulled down by its title: where letting go leads. -->
-        <div v-if="pullY > 0" class="chat-pull-home" :style="{ opacity: String(Math.min(1, pullY / 120)) }" aria-hidden="true">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11l8-7 8 7v9H4z" /></svg>
-          <span>{{ pullY >= PULL_CLOSE_PX ? 'Release for Home' : 'Home' }}</span>
+        <!-- Behind an item being pulled down by its title: where letting go leads. -->
+        <div v-if="pullY > 0" class="chat-pull-home" :style="{ opacity: String(Math.min(1, pullY / PULL_CLOSE_PX)) }" aria-hidden="true">
+          <svg v-if="pullTarget === 'schedule'" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><rect x="3" y="3" width="18" height="18" /><polyline points="12 8 12 12 15 14" /></svg>
+          <svg v-else-if="pullTarget === 'task'" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter"><rect x="4" y="4" width="16" height="17" rx="1" /><line x1="4" y1="9" x2="20" y2="9" /><polyline points="8 15 11 18 16 13" /></svg>
+          <svg v-else width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11l8-7 8 7v9H4z" /></svg>
+          <span>{{ pullY >= PULL_CLOSE_PX ? `Release for ${pullHint}` : pullHint }}</span>
         </div>
         <!-- Split view when a file is pinned and holds the slot -->
         <template v-if="fileInTile">
-          <SubagentChatView
-            v-if="subagentRoute"
-            :key="subagentRoute.agentId"
-            :chat-id="subagentRoute.chatId"
-            :agent-id="subagentRoute.agentId"
-            @open-sidebar="sidebarCollapsed = false"
-          />
-          <ChatPanel v-else-if="store.activeChat" ref="chatPanelRef" :key="store.activeChat.chat_id" :chat-id="store.activeChat.chat_id" file-pinned :split="besideInTile" :inactive="besideInTile && focusedPane === 'beside'" :plain-header="besideInTile" @close="closeChat" :class="{ 'chat-rise': chatRising }" :style="pullStyle" @pull="onChatPull" @pull-end="onChatPullEnd" @open-sidebar="sidebarCollapsed = false" />
+          <ChatPanel v-if="store.activeChat" ref="chatPanelRef" :key="store.activeChat.chat_id" :chat-id="store.activeChat.chat_id" file-pinned :inactive="besideInTile && focusedPane === 'beside'" @close="closeChat" :rise-for-instance="risingMain?.instance ?? null" @pane-mounted="onMainPaneMounted" @pane-unmounted="onMainPaneUnmounted" :style="pullStyle" @pull="onItemPull" @pull-end="onItemPullEnd" @open-sidebar="sidebarCollapsed = false" />
           <!-- The route names a chat the catalog has not delivered yet: the
                pane is on its way, so it shows the skeleton rather than
                nothing (#1651). -->
           <ChatPaneSkeleton v-else-if="chatRoutePending" />
           <div v-else-if="!store.bootstrapped" class="empty-shell home-boot" aria-busy="true">
-            <PaneHeader page-tag="Home" @open-sidebar="sidebarCollapsed = false" />
+            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
             <div class="home-boot-body">
               <!-- Skeleton of the home screen this will become (lane header
                    with the status row inside it, housekeeping tile, chat
@@ -95,37 +92,19 @@
                homepage behind it after closing a chat would just duplicate the
                same list. Hide the empty-state whenever the mobile sidebar is open. -->
           <div v-else-if="!(isMobile && !sidebarCollapsed)" class="empty-shell">
-            <PaneHeader page-tag="Home" @open-sidebar="sidebarCollapsed = false" />
-            <div class="empty-state" :class="{ 'empty-state--active': hasHomeActivity }">
+            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
+            <div class="empty-state">
               <div class="home-workbench">
                 <div class="home-main">
+                  <HousekeepingStrip />
+                  <HomeNoticeReopen />
                   <HomeIntake />
-                  <template v-if="!homeAlertsInRail">
-                    <HomeNoticeReopen />
-                    <HousekeepingStrip />
-                  </template>
                   <HomeOnboardingResume />
                   <HomeWelcomeCard />
                   <HomeSetupCard />
                   <HomeRecentChats ref="homeRecentRef" @choose-new-chat="chooseNewChat" />
-                  <div v-if="showGlobalNewChatActions" class="empty-actions">
-                    <button
-                      v-for="action in generalWorkspaceActions"
-                      :key="action.workspace"
-                      class="btn-primary"
-                      :data-workspace-color="action.color"
-                      :disabled="action.isCreating"
-                      @click="chooseNewChat(action.workspace)"
-                    >
-                      {{ action.isCreating ? 'Creating...' : `+ ${action.label} chat` }}
-                    </button>
-                  </div>
                 </div>
                 <div class="home-rail">
-                  <template v-if="homeAlertsInRail">
-                    <HomeNoticeReopen />
-                    <HousekeepingStrip />
-                  </template>
                   <HomeReviewSummary />
                 </div>
               </div>
@@ -136,34 +115,43 @@
           <SettingsView v-if="viewMode === 'settings'" @open-sidebar="sidebarCollapsed = false" />
           <SchedulePanel
             v-else-if="viewMode === 'schedules'"
+            ref="schedulePanelRef"
             :show-new="showNewSchedule"
             @created="showNewSchedule = false"
+            @new="showNewSchedule = true"
+            :class="{ 'chat-rise': scheduleRising }"
+            :style="pullStyle"
             @close="showNewSchedule = false"
+            @pull="onItemPull"
+            @pull-end="onItemPullEnd"
             @open-sidebar="sidebarCollapsed = false"
           />
           <TaskBoardView
             v-else-if="viewMode === 'tasks'"
+            ref="taskBoardRef"
+            :style="pullStyle"
+            @pull="onItemPull"
+            @pull-end="onItemPullEnd"
             @open-sidebar="sidebarCollapsed = false"
           />
           <MemoryMapView
-            v-else-if="viewMode === 'memory' || viewMode === 'proposals'"
+            v-else-if="viewMode === 'memory'"
             @open-sidebar="sidebarCollapsed = false"
           />
+          <UsageView v-else-if="viewMode === 'stats'" @open-sidebar="sidebarCollapsed = false" />
           <ProjectView
             v-else-if="projectIdParam"
+            ref="projectViewRef"
             :project-id="projectIdParam"
+            :class="{ 'chat-rise': projectRising }"
+            :style="pullStyle"
             @close="closeProject"
-            @open-sidebar="sidebarCollapsed = false"
-          />
-          <SubagentChatView
-            v-else-if="subagentRoute"
-            :key="subagentRoute.agentId"
-            :chat-id="subagentRoute.chatId"
-            :agent-id="subagentRoute.agentId"
+            @pull="onItemPull"
+            @pull-end="onItemPullEnd"
             @open-sidebar="sidebarCollapsed = false"
           />
           <template v-else-if="store.activeChat">
-            <ChatPanel ref="chatPanelRef" :key="store.activeChat.chat_id" :chat-id="store.activeChat.chat_id" :split="besideInTile" :inactive="besideInTile && focusedPane === 'beside'" :plain-header="besideInTile" @close="closeChat" :class="{ 'chat-rise': chatRising }" :style="pullStyle" @pull="onChatPull" @pull-end="onChatPullEnd" @open-sidebar="sidebarCollapsed = false">
+            <ChatPanel ref="chatPanelRef" :key="store.activeChat.chat_id" :chat-id="store.activeChat.chat_id" :inactive="besideInTile && focusedPane === 'beside'" @close="closeChat" :rise-for-instance="risingMain?.instance ?? null" @pane-mounted="onMainPaneMounted" @pane-unmounted="onMainPaneUnmounted" :style="pullStyle" @pull="onItemPull" @pull-end="onItemPullEnd" @open-sidebar="sidebarCollapsed = false">
               <template #below-header>
                 <!-- Narrow shared pin: a compact native opener for the chat's
                      server-owned pin, not a forced split pane and never an
@@ -172,7 +160,7 @@
                   <button
                     type="button"
                     class="narrow-pin-btn"
-                    :aria-label="`Open pinned file ${narrowSharedPinBase}`"
+                    :aria-label="`Open pinned ${isFolderPin(narrowSharedPin) ? 'folder' : 'file'} ${narrowSharedPinBase}`"
                     :title="narrowSharedPin"
                     @click="openNarrowSharedPin"
                   >
@@ -182,7 +170,7 @@
                   <button
                     type="button"
                     class="narrow-pin-close btn-icon"
-                    aria-label="Unpin file"
+                    :aria-label="isFolderPin(narrowSharedPin) ? 'Unpin folder' : 'Unpin file'"
                     :disabled="pinWritePending"
                     @click="unpinCurrent"
                   >
@@ -197,7 +185,7 @@
                (#1651). -->
           <ChatPaneSkeleton v-else-if="chatRoutePending" />
           <div v-else-if="!store.bootstrapped" class="empty-shell home-boot" aria-busy="true">
-            <PaneHeader page-tag="Home" @open-sidebar="sidebarCollapsed = false" />
+            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
             <div class="home-boot-body">
               <!-- Same skeleton as the split-view copy above; only one is ever
                    mounted, so the two must stay identical. -->
@@ -227,37 +215,19 @@
                homepage behind it after closing a chat would just duplicate the
                same list. Hide the empty-state whenever the mobile sidebar is open. -->
           <div v-else-if="!(isMobile && !sidebarCollapsed)" class="empty-shell">
-            <PaneHeader page-tag="Home" @open-sidebar="sidebarCollapsed = false" />
-            <div class="empty-state" :class="{ 'empty-state--active': hasHomeActivity }">
+            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
+            <div class="empty-state">
               <div class="home-workbench">
                 <div class="home-main">
+                  <HousekeepingStrip />
+                  <HomeNoticeReopen />
                   <HomeIntake />
-                  <template v-if="!homeAlertsInRail">
-                    <HomeNoticeReopen />
-                    <HousekeepingStrip />
-                  </template>
                   <HomeOnboardingResume />
                   <HomeWelcomeCard />
                   <HomeSetupCard />
                   <HomeRecentChats ref="homeRecentRef" @choose-new-chat="chooseNewChat" />
-                  <div v-if="showGlobalNewChatActions" class="empty-actions">
-                    <button
-                      v-for="action in generalWorkspaceActions"
-                      :key="action.workspace"
-                      class="btn-primary"
-                      :data-workspace-color="action.color"
-                      :disabled="action.isCreating"
-                      @click="chooseNewChat(action.workspace)"
-                    >
-                      {{ action.isCreating ? 'Creating...' : `+ ${action.label} chat` }}
-                    </button>
-                  </div>
                 </div>
                 <div class="home-rail">
-                  <template v-if="homeAlertsInRail">
-                    <HomeNoticeReopen />
-                    <HousekeepingStrip />
-                  </template>
                   <HomeReviewSummary />
                 </div>
               </div>
@@ -296,10 +266,9 @@
           :key="`beside-${besideChat.chat_id}`"
           :chat-id="besideChat.chat_id"
           beside
-          split
-          plain-header
           :inactive="focusedPane !== 'beside'"
           @close="closeBeside"
+          @select-chat="selectInBesidePane"
           @open-sidebar="sidebarCollapsed = false"
         />
         <PinnedFilePanel v-if="fileInTile" ref="pinnedFilePanelRef" :key="activePinKey" :file-path="panelPath" :close-disabled="pinWritePending" @close="unpinCurrent" />
@@ -316,14 +285,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { automationsPageFor, automationsPagePath, isAutomationsPath } from '../lib/automationsNav'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import HomeNoticeReopen from './HomeNoticeReopen.vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter, type RouteLocationNormalized } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
 import { terminalPanelWanted } from '../lib/terminalPanel'
 import { readBesideChat, writeBesideChat } from '../lib/chatSplit'
 import { homeNewChatProjectId, openNewChatPicker, pendingNewChat } from '../lib/newChat'
-import { useFileViewerStore } from '../stores/fileViewer'
+import { isDesktopClient } from '../lib/pwaPlatform'
+import { isFolderPin, useFileViewerStore } from '../stores/fileViewer'
 import { useItemPeekStore } from '../stores/itemPeek'
 import { useTaskStore } from '../stores/tasks'
 import { useNotificationInboxStore } from '../stores/notificationInbox'
@@ -333,6 +304,8 @@ import type ChatPanelComponent from './ChatPanel.vue'
 import type PinnedFilePanelComponent from './PinnedFilePanel.vue'
 import { loadChatPanel, loadFileViewerModal, loadPinnedFilePanel, prefetchChatPanelForRoute } from '../lib/chatComponents'
 import ChatPaneSkeleton from './ChatPaneSkeleton.vue'
+import { PULL_CLOSE_PX, usePullToClose } from '../composables/usePullToClose'
+import { prefersReducedMotion } from '../lib/motion'
 // The destinations behind the rail are loaded on first visit, not on boot.
 // Statically imported they landed in the same chunk as the chat itself — a
 // third of a megabyte of Settings, Automations, the memory canvas and the
@@ -343,11 +316,11 @@ import ChatPaneSkeleton from './ChatPaneSkeleton.vue'
 // cache-first in the service worker after that), so the first switch is not
 // perceptibly slower.
 const MemoryMapView = defineAsyncComponent(() => import('./MemoryMapView.vue'))
-const SubagentChatView = defineAsyncComponent(() => import('./SubagentChatView.vue'))
 const ProjectView = defineAsyncComponent(() => import('./ProjectView.vue'))
 const SchedulePanel = defineAsyncComponent(() => import('./SchedulePanel.vue'))
 const TaskBoardView = defineAsyncComponent(() => import('./TaskBoardView.vue'))
 const SettingsView = defineAsyncComponent(() => import('./SettingsView.vue'))
+const UsageView = defineAsyncComponent(() => import('./UsageView.vue'))
 // The chat chunk is the biggest one, and the first chat opened after an
 // update is exactly when it has to be fetched: the hashed assets change with
 // every build, so nothing is warm. `defineAsyncComponent` renders nothing
@@ -388,7 +361,6 @@ import HomeSetupCard from './HomeSetupCard.vue'
 import HomeOnboardingResume from './HomeOnboardingResume.vue'
 import HomeWelcomeCard from './HomeWelcomeCard.vue'
 import { formatDocumentTitle, settingsTabTitle } from '../lib/appTitle'
-import { normalizeWorkspaceColor } from '../lib/workspaceColors'
 import { pendingConfirm } from '../lib/confirm'
 import { pendingPrompt } from '../lib/prompt'
 import { FONT_SCALE_STEP, useFontScale } from '../composables/useFontScale'
@@ -434,10 +406,18 @@ const pinnedFilePanelRef = ref<InstanceType<typeof PinnedFilePanelComponent> | n
 const homeRecentRef = ref<InstanceType<typeof HomeRecentChats> | null>(null)
 const projectSidebarRef = ref<InstanceType<typeof ProjectSidebar> | null>(null)
 const schedulePanelRef = ref<any>(null)
+// ProjectView is loaded on first visit, so the ref is typed by what is called on it.
+const projectViewRef = ref<{ selectAdjacent?: (direction: -1 | 1) => boolean } | null>(null)
+// The task board is loaded on first visit too.
+const taskBoardRef = ref<{
+  selectAdjacent?: (direction: -1 | 1) => boolean
+  closeDetailPage?: () => Promise<void>
+  openCreate?: () => void
+} | null>(null)
 
 // Reactive handle on the global font scale. Used by the Cmd/Ctrl+Shift+= and
 // Cmd/Ctrl+Shift+- shortcuts (below); the same composable is consumed by
-// Settings → Appearance so the +/- buttons and the shortcuts stay in sync.
+// Settings → General → Appearance so the +/- buttons and the shortcuts stay in sync.
 const fontScale = useFontScale()
 const keyboard = useKeyboardSettings()
 void keyboard.load().catch(() => {})
@@ -488,10 +468,11 @@ const isDraggingSidebar = ref(false)
 const isDraggingSplit = ref(false)
 
 const sidebarStyle = computed(() => {
-  if (isMobile.value) return {}
+  // The collapsed rail owns its width in ProjectSidebar's CSS.
+  if (isMobile.value || sidebarCollapsed.value) return {}
   return {
-    width: sidebarCollapsed.value ? '40px' : `${sidebarWidth.value}px`,
-    minWidth: sidebarCollapsed.value ? '40px' : `${sidebarWidth.value}px`,
+    width: `${sidebarWidth.value}px`,
+    minWidth: `${sidebarWidth.value}px`,
     transition: isDraggingSidebar.value ? 'none' : undefined
   }
 })
@@ -536,6 +517,8 @@ function stopSidebarDrag() {
 }
 
 function startSplitDrag(e: MouseEvent) {
+  const splitContainer = chatMainEl.value
+  if (!splitContainer) return
   e.preventDefault()
   isDraggingSplit.value = true
   dragStartX = e.clientX
@@ -543,15 +526,9 @@ function startSplitDrag(e: MouseEvent) {
   // The ratio is a share of the pane: the chat column takes that share and
   // the slot beside it takes the rest, whether a pinned file or the terminal
   // is in it.
-  const splitContainer = chatMainEl.value
-  if (splitContainer) {
-    const rect = splitContainer.getBoundingClientRect()
-    dragContainerWidth = rect.width
-    dragContainerLeft = rect.left
-  } else {
-    dragContainerWidth = window.innerWidth - (sidebarCollapsed.value ? 40 : sidebarWidth.value)
-    dragContainerLeft = sidebarCollapsed.value ? 40 : sidebarWidth.value
-  }
+  const rect = splitContainer.getBoundingClientRect()
+  dragContainerWidth = rect.width
+  dragContainerLeft = rect.left
   
   window.addEventListener('mousemove', handleSplitDrag)
   window.addEventListener('mouseup', stopSplitDrag)
@@ -606,15 +583,6 @@ const route = useRoute()
 const router = useRouter()
 prefetchChatPanelForRoute(route.path, route.params.chatId as string | undefined)
 const projectIdParam = computed(() => (route.params.projectId as string) || '')
-// /chat/:chatId/subagent/:agentId — a read-only view of one subagent's own
-// conversation. It replaces the chat pane rather than opening beside it: the
-// parent chat is one click away in the header, and the sidebar row stays
-// selected so the relationship is still visible.
-const subagentRoute = computed(() => {
-  const chatId = (route.params.chatId as string) || ''
-  const agentId = (route.params.agentId as string) || ''
-  return chatId && agentId ? { chatId, agentId } : null
-})
 // The route names a chat, but the catalog has not caught up with it yet:
 // `activeChat` is still null while the selection and the URL already point at
 // the conversation (a reload, a desktop deep link, a chat the poll has not
@@ -694,13 +662,13 @@ const chatRoutePending = computed(() => {
   if (!id || store.activeChat) return false
   return chatLookupPendingId.value === id
 })
-const viewMode = computed<'chat' | 'project' | 'schedules' | 'tasks' | 'settings' | 'memory' | 'proposals'>(() => {
+const viewMode = computed<'chat' | 'project' | 'schedules' | 'tasks' | 'settings' | 'memory' | 'stats'>(() => {
   const path = route.path
   if (path.startsWith('/settings')) return 'settings'
-  if (path.startsWith('/schedules')) return 'schedules'
+  if (isAutomationsPath(path)) return 'schedules'
   if (path.startsWith('/tasks')) return 'tasks'
+  if (path.startsWith('/stats')) return 'stats'
   if (path.startsWith('/memory')) return 'memory'
-  if (path.startsWith('/proposals')) return 'proposals'
   if (projectIdParam.value) return 'project'
   return 'chat'
 })
@@ -727,7 +695,7 @@ const viewShortcutsActive = computed(() =>
 // themselves. `1`–`9` keep switching workspaces from all of them: they are gated
 // on `viewShortcutsActive`, which the board does not exclude.
 const shortcutsActive = computed(() =>
-  viewShortcutsActive.value && viewMode.value !== 'schedules' && viewMode.value !== 'tasks' && viewMode.value !== 'memory' && viewMode.value !== 'proposals',
+  viewShortcutsActive.value && viewMode.value !== 'schedules' && viewMode.value !== 'tasks' && viewMode.value !== 'memory' && viewMode.value !== 'stats',
 )
 const sidebarCollapsed = ref(false)
 // On a phone the drawer slides out on close the way it slides in on open: for the
@@ -744,27 +712,15 @@ watch(sidebarCollapsed, (collapsed, was) => {
   if (!collapsed) { drawerOpened = isMobile.value; sidebarClosing.value = false; return }
   const opened = drawerOpened
   drawerOpened = false
-  const reduce = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  if (was || !opened || !isMobile.value || reduce) { sidebarClosing.value = false; return }
+  if (was || !opened || !isMobile.value || prefersReducedMotion()) { sidebarClosing.value = false; return }
   sidebarClosing.value = true
   sidebarClosingTimer = setTimeout(() => { sidebarClosing.value = false; sidebarClosingTimer = null }, SIDEBAR_SLIDE_MS)
 })
 const showNewSchedule = ref(false)
 const isMobile = ref(window.innerWidth < 768)
 
-/** Mirrors `@container chat-pane (max-width: 940px)` in the styles below: the
- *  same element (.chat-body), the same box (content inline size), the same
- *  threshold. Home's alerts sit in the rail only while the rail is beside the
- *  column; stacked, they stay under the composer instead of below every chat. */
-const HOME_RAIL_MIN_PANE_PX = 940
-/** The chat column: the route's content, and the box the panes answer to. */
-const chatBodyEl = ref<HTMLElement | null>(null)
 /** The pane: the chat column and the terminal's dock, side by side. */
 const chatMainEl = ref<HTMLElement | null>(null)
-const chatPaneWidth = ref<number | null>(null)
-const homeAlertsInRail = computed(() => chatPaneWidth.value === null
-  ? !isMobile.value
-  : chatPaneWidth.value > HOME_RAIL_MIN_PANE_PX)
 
 // The terminal's shape is decided by the room the pane actually has, not by
 // the window: a dock takes its own width, and a chat squeezed to a sliver
@@ -786,50 +742,8 @@ const terminalDockFits = computed(() => chatMainWidth.value !== null
   && chatMainWidth.value >= TERMINAL_DOCK_MIN_PANE_PX)
 /** Whether the terminal is on screen. The pane owns that, and says so. */
 const terminalOpen = ref(false)
-let chatPaneObserver: ResizeObserver | null = null
 let chatMainObserver: ResizeObserver | null = null
 let latestStatusSyncTimer: ReturnType<typeof setInterval> | null = null
-
-// Only for the true empty state. Every lane carries its own "+ new" and lanes
-// no longer collapse at narrow widths, so on a phone with chats these were a
-// second, louder copy of an action already on screen — and a saturated fill
-// spent on something non-blocking, which the design system reserves for
-// "needs the user".
-//
-// A memory-insight row counts as activity: a workspace whose only thing
-// happening is a memory pass is not empty — post-archive work is not part of
-// `activeChatsAll`, but it is still something this surface reports before the
-// user starts a new chat.
-const hasHomeActivity = computed(
-  () => store.activeChatsAll.length > 0 || store.memoryInsightRows.length > 0,
-)
-const showGlobalNewChatActions = computed(() => !hasHomeActivity.value)
-
-const generalWorkspaceActions = computed(() => {
-  return store.workspaceOptions
-    .map(workspace => {
-      const projectId = store.projects.find(
-        p => p.name === 'General' && p.workspace === workspace.name,
-      )?.project_id || ''
-      return {
-        workspace: workspace.name,
-        label: workspaceLabel(workspace.name),
-        projectId,
-        color: normalizeWorkspaceColor(workspace.color),
-        isCreating: Boolean(projectId && store.creatingChatProjectIds[projectId]),
-      }
-    })
-    .filter(action => action.projectId)
-})
-
-function workspaceLabel(name: string): string {
-  if (!name) return 'workspace'
-  return name
-    .split(/[-_\s]+/)
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase()
-}
 
 const pageDocumentTitle = computed(() => {
   if (viewMode.value === 'settings') {
@@ -842,11 +756,13 @@ const pageDocumentTitle = computed(() => {
       const schedule = taskStore.schedules.find(s => s.schedule_id === scheduleId)
       if (schedule?.title) return schedule.title
     }
+    if (route.path === '/automations/loops') return 'loops'
+    if (route.path === '/automations/webhooks') return 'webhooks'
     return 'automations'
   }
   if (viewMode.value === 'memory') return 'memory'
-  if (viewMode.value === 'proposals') return 'proposals'
   if (viewMode.value === 'tasks') return 'tasks'
+  if (viewMode.value === 'stats') return 'usage'
   if (projectIdParam.value) {
     const project = store.projects.find(p => p.project_id === projectIdParam.value)
     return project?.name || 'project'
@@ -876,6 +792,17 @@ async function chooseNewChat(workspace = store.activeWorkspace, projectId?: stri
 // Option+N and every visible New action use the same project picker.
 async function handleNewChatShortcut() {
   await chooseNewChat()
+}
+
+async function handleWidgetNewChat(request: Event) {
+  if (!isDesktopClient() || !store.bootstrapped) return
+  request.preventDefault()
+  if (pendingNewChat.value) return
+  const requested: unknown = request instanceof CustomEvent ? request.detail?.workspace : undefined
+  const workspace = store.workspaces.some(item => item.name === requested)
+    ? String(requested) : store.activeWorkspace
+  const project = await openNewChatPicker({ workspace })
+  if (project) await store.newChatInProject(project)
 }
 const activePinKey = computed(() => {
   // The pinned pane belongs to the route on screen, never to whatever chat is
@@ -955,7 +882,7 @@ function setBeside(chatId: string): void {
 /** The remembered chat, shown only beside a chat route and never as a copy of the main pane. */
 const besideChat = computed(() => {
   const id = besideWanted.value
-  if (!id || !activePinKey.value || id === activePinKey.value || subagentRoute.value) return null
+  if (!id || !activePinKey.value || id === activePinKey.value) return null
   return store.chats.find(c => c.chat_id === id && !c.archived && c.local !== false) || null
 })
 const splitFits = computed(() => !isMobile.value && chatMainWidth.value !== null
@@ -1021,6 +948,14 @@ async function openBeside(chatId: string): Promise<void> {
   focusedPane.value = 'beside'
   setBeside(chatId)
 }
+/** A chat picked for the second pane (a sidebar row while it has the keyboard, or its own
+ *  title rail): that pane shows it. The main pane's chat takes the keyboard back instead of
+ *  being shown twice. */
+function selectInBesidePane(chatId: string): void {
+  if (chatId === activePinKey.value) focusPane('main', true)
+  else if (chatId === besideChat.value?.chat_id) focusPane('beside', true)
+  else setBeside(chatId)
+}
 function closeBeside(): void {
   setBeside('')
   void nextTick(() => chatPanelRef.value?.focusComposer?.())
@@ -1031,7 +966,7 @@ function focusPane(pane: 'main' | 'beside', moveFocus = false): void {
   if (moveFocus) (pane === 'beside' ? besidePanelRef.value : chatPanelRef.value)?.focusComposer?.()
 }
 const narrowSharedPinBase = computed(() => {
-  const p = narrowSharedPin.value
+  const p = narrowSharedPin.value.replace(/[/\\]+$/, '')
   const idx = p.lastIndexOf('/')
   return idx === -1 ? p : p.slice(idx + 1)
 })
@@ -1039,6 +974,11 @@ function openNarrowSharedPin(): void {
   const key = activePinKey.value
   const path = narrowSharedPin.value
   if (!key || !path) return
+  if (isFolderPin(path)) {
+    // A folder is an ordinary viewer open here: openSharedPin would reconcile it as a file.
+    void fileViewer.openFolder(path.replace(/[/\\]+$/, ''), key)
+    return
+  }
   void fileViewer.openSharedPin(path, key)
 }
 async function unpinCurrent(): Promise<void> {
@@ -1137,7 +1077,7 @@ onMounted(async () => {
 })
 
 watch(() => route.path, (p) => {
-  if (!p.startsWith('/schedules')) showNewSchedule.value = false
+  if (!isAutomationsPath(p)) showNewSchedule.value = false
 })
 
 // React to route changes (e.g. clicking a chat link from ProjectView).
@@ -1145,8 +1085,7 @@ watch(() => route.path, (p) => {
 // The path is watched, not just `params.chatId`: a move from a secondary page
 // to `/` leaves chatId undefined on *both* routes, so a chatId-keyed watcher
 // never fired and the retained chat resurfaced on Home. Watching the path also
-// keeps the explicit `/chat/:chatId` and subagent routes working exactly as
-// before.
+// keeps the explicit `/chat/:chatId` route working exactly as before.
 watch(
   () => route.path,
   (path) => {
@@ -1191,90 +1130,216 @@ function onChatSelected() {
  * otherwise it springs back.
  */
 /**
- * Opening a chat from Home (or any page that is not a chat) raises it from below:
- * the reverse of pulling it down to close. Switching between chats (the title
- * rail, archive-to-next) does not, since those slide sideways.
- */
-const chatRising = ref(false)
-/**
  * Switching to a chat that has a pinned file: the chat slides in first, then its
  * file follows from the right (the tile stays hidden for the chat's slide).
+ *
+ * The switch only arms the arrival. The tile shows once the route and the
+ * selection agree (`activePinKey`), and switchChat moves the selection before
+ * the route lands, so the clock starts when the tile appears: timed from the
+ * selection, a slow route cut the slide short or skipped it (#2840).
  */
+const TILE_ARRIVAL_MS = 560
 const tileArriving = ref(false)
 let tileTimer: ReturnType<typeof setTimeout> | null = null
+let tileArrivalFor = ''
 watch(() => store.activeChat?.chat_id, (id, was) => {
+  tileArrivalFor = ''
   if (!id || !was || id === was) return
-  if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  if (prefersReducedMotion()) return
   tileArriving.value = false
-  if (tileTimer) clearTimeout(tileTimer)
-  void nextTick(() => {
-    tileArriving.value = true
-    tileTimer = setTimeout(() => { tileArriving.value = false; tileTimer = null }, 560)
-  })
+  if (tileTimer) { clearTimeout(tileTimer); tileTimer = null }
+  tileArrivalFor = id
 })
+// Post flush: `panelPath` (a pre-flush watcher) has settled, so `fileInTile` is final.
+watch([activePinKey, fileInTile], ([key, inTile]) => {
+  if (!key || key !== tileArrivalFor) return
+  // The switch has landed: its file slides in now, or not at all. A file pinned
+  // later in this chat opens without the arrival.
+  tileArrivalFor = ''
+  if (!inTile) return
+  tileArriving.value = true
+  tileTimer = setTimeout(() => { tileArriving.value = false; tileTimer = null }, TILE_ARRIVAL_MS)
+}, { flush: 'post' })
+// Opening a chat from Home (or any non-chat page) raises it from below, the
+// reverse of pulling it down. Switching between chats slides sideways instead.
+//
+// Selecting the chat only arms the rise (`pendingRise`). Its 340 ms starts when
+// the real main ChatPanel for that chat has mounted (`mountedMain`) and the route
+// has reached the chat: a lazy chunk slower than the window would otherwise spend
+// the whole rise on the unmarked skeleton (#3086). The class itself is owned by
+// the receiving panel instance (`riseForInstance`), never by a parent boolean.
+interface PaneRecord { chatId: string; instance: symbol }
+interface PendingRise { chatId: string; originPath: string; originEpoch: number }
+const RISE_MS = 340
+const pendingRise = shallowRef<PendingRise | null>(null)
+const mountedMain = shallowRef<PaneRecord | null>(null)
+const risingMain = shallowRef<PaneRecord | null>(null)
 let riseTimer: ReturnType<typeof setTimeout> | null = null
 let bootSettledAt = 0
+// Epochs: `routeEpoch` moves on each actual route.path edge; `selectionEpoch` on
+// each actual raw activeChatId edge. `failedSelectionEpoch` vetoes arming for a
+// selection whose navigation was refused, even if the catalog row arrives later.
+let routeEpoch = 0
+let selectionEpoch = 0
+let failedSelectionEpoch: number | null = null
 watch(() => store.bootstrapped, ready => { if (ready && !bootSettledAt) bootSettledAt = Date.now() }, { immediate: true })
+
+function stopRising(): void {
+  if (riseTimer) { clearTimeout(riseTimer); riseTimer = null }
+  risingMain.value = null
+}
+function cancelRise(): void {
+  pendingRise.value = null
+  stopRising()
+}
+function chatPath(chatId: string): string { return `/chat/${chatId}` }
+
+// Actual route edges only. Sync, so the epoch is current before any post-flush check.
+watch(() => route.path, path => {
+  routeEpoch += 1
+  if (pendingRise.value && path !== chatPath(pendingRise.value.chatId)) pendingRise.value = null
+  if (risingMain.value && path !== chatPath(risingMain.value.chatId)) stopRising()
+}, { flush: 'sync' })
+
+// Raw selection: each id edge invalidates its predecessor, even inside one tick.
+watch(() => store.activeChatId, id => {
+  selectionEpoch += 1
+  failedSelectionEpoch = null
+  if (pendingRise.value && pendingRise.value.chatId !== id) pendingRise.value = null
+  if (risingMain.value && risingMain.value.chatId !== id) stopRising()
+}, { flush: 'sync' })
+
+// Resolved eligibility: a chat appearing from nothing, after bootstrap settles.
 watch(() => store.activeChat?.chat_id, (id, was) => {
-  if (!id || was || !bootSettledAt || Date.now() - bootSettledAt < 800) return
-  if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-  chatRising.value = true
-  if (riseTimer) clearTimeout(riseTimer)
-  riseTimer = setTimeout(() => { chatRising.value = false; riseTimer = null }, 340)
+  if (id === was) return
+  cancelRise()
+  if (!id || was) return
+  if (!bootSettledAt || Date.now() - bootSettledAt < 800) return
+  if (prefersReducedMotion()) return
+  if (failedSelectionEpoch === selectionEpoch) return
+  pendingRise.value = { chatId: id, originPath: route.path, originEpoch: routeEpoch }
+  reconcileRise()
+}, { flush: 'post' })
+watch(() => route.path, reconcileRise, { flush: 'post' })
+
+/** Start only when the pending chat, the mounted main panel, the resolved and raw selection and the committed route all agree. */
+function reconcileRise(): void {
+  const pending = pendingRise.value
+  const mounted = mountedMain.value
+  if (!pending || !mounted) return
+  const resolved = store.activeChat?.chat_id
+  if (pending.chatId !== mounted.chatId || resolved !== mounted.chatId || store.activeChatId !== resolved) return
+  if (route.path !== chatPath(pending.chatId)) return
+  pendingRise.value = null
+  if (prefersReducedMotion()) return
+  stopRising()
+  const record: PaneRecord = { chatId: mounted.chatId, instance: mounted.instance }
+  risingMain.value = record
+  riseTimer = setTimeout(() => {
+    // Identity, not chat id or instance: an already queued callback never ends a newer rise.
+    if (risingMain.value === record) risingMain.value = null
+    riseTimer = null
+  }, RISE_MS)
+}
+
+function onMainPaneMounted(pane: { chatId: string; instance: symbol; beside: boolean }): void {
+  if (pane.beside) return
+  if (pane.chatId !== store.activeChat?.chat_id || pane.chatId !== store.activeChatId) return
+  // A replacement never inherits the running rise, even for the same chat id.
+  if (mountedMain.value && mountedMain.value.instance !== pane.instance) stopRising()
+  mountedMain.value = { chatId: pane.chatId, instance: pane.instance }
+  reconcileRise()
+}
+function onMainPaneUnmounted(pane: { chatId: string; instance: symbol; beside: boolean }): void {
+  if (pane.beside) return
+  // An old instance's unmount cannot clear a newer instance's readiness or rise.
+  if (mountedMain.value?.instance === pane.instance) mountedMain.value = null
+  if (risingMain.value?.instance === pane.instance) stopRising()
+}
+
+// A navigation the router refused (aborted, cancelled, superseded or thrown)
+// cancels the arrival for that chat: no route edge is guaranteed in these cases.
+function refuseChatNavigation(to: RouteLocationNormalized, fromPath: string): void {
+  if (to.path === fromPath) return
+  // Only the ordinary chat route (`/chat/<id>`) names a chat target; a subagent route under it does not.
+  const targetChatId = /^\/chat\/([^/]+)$/.exec(to.path)?.[1] ?? ''
+  if (!targetChatId || targetChatId !== store.activeChatId) return
+  const pending = pendingRise.value
+  // routeEpoch is kept with the origin path: any route edge bumps it, so "still at the origin"
+  // means no edge since arming, while a return to the same path after an edge does not match.
+  if (pending && pending.chatId === targetChatId && route.path === pending.originPath && routeEpoch === pending.originEpoch) {
+    pendingRise.value = null
+    failedSelectionEpoch = selectionEpoch
+  } else if (!pending && route.path === fromPath) {
+    failedSelectionEpoch = selectionEpoch
+  }
+}
+const removeNavigationOutcome = [
+  router.afterEach((to, from, failure) => { if (failure) refuseChatNavigation(to, from.path) }),
+  router.onError((_error, to, from) => refuseChatNavigation(to, from.path)),
+]
+onBeforeUnmount(() => {
+  for (const remove of removeNavigationOutcome) remove()
+  pendingRise.value = null
+  mountedMain.value = null
+  failedSelectionEpoch = null
+  stopRising()
+})
+// The same rise for an automation opened from the automation list; the title
+// rail moves between automations sideways instead.
+const scheduleRising = ref(false)
+let scheduleRiseTimer: ReturnType<typeof setTimeout> | null = null
+watch(() => (isAutomationsPath(route.path) ? (route.params.scheduleId as string) || '' : null), (id, was) => {
+  if (!id || was !== '') return
+  if (prefersReducedMotion()) return
+  scheduleRising.value = true
+  if (scheduleRiseTimer) clearTimeout(scheduleRiseTimer)
+  scheduleRiseTimer = setTimeout(() => { scheduleRising.value = false; scheduleRiseTimer = null }, 340)
 })
 
-const PULL_CLOSE_PX = 120
-const pullY = ref(0)
-const pullSettling = ref(false)
-let pullContext = 0
-function invalidatePull() {
-  pullContext++
-  pullY.value = 0
-  pullSettling.value = false
-}
-// A delayed pull belongs to the chat and view where it started, not whichever
-// chat happens to be selected when its animation finishes.
-watch(() => [store.activeChatId, store.activeWorkspace, route.path, besideInTile.value, fileInTile.value], invalidatePull, { flush: 'sync' })
-const pullStyle = computed(() => {
-  if (pullY.value <= 0 && !pullSettling.value) return undefined
-  const p = Math.min(1, pullY.value / 400)
-  return {
-    transform: `translateY(${pullY.value}px) scale(${1 - p * 0.12})`,
-    transformOrigin: '50% 0',
-    borderRadius: `${Math.min(28, pullY.value / 4)}px`,
-    overflow: 'hidden',
-    boxShadow: pullY.value > 0 ? '0 -10px 40px -10px rgb(0 0 0 / 45%)' : undefined,
-    transition: pullSettling.value ? 'transform 280ms var(--ease), border-radius 280ms var(--ease)' : 'none',
-    position: 'relative' as const,
-    zIndex: 1,
-  }
+// The same rise for a project opened from the sidebar or Home; the title rail
+// moves between projects sideways instead.
+const projectRising = ref(false)
+let projectRiseTimer: ReturnType<typeof setTimeout> | null = null
+watch(projectIdParam, (id, was) => {
+  if (!id || was) return
+  if (prefersReducedMotion()) return
+  projectRising.value = true
+  if (projectRiseTimer) clearTimeout(projectRiseTimer)
+  projectRiseTimer = setTimeout(() => { projectRising.value = false; projectRiseTimer = null }, 340)
 })
-function onChatPull(dy: number) {
-  if (besideInTile.value) return
-  if (pullSettling.value) pullContext++
-  pullSettling.value = false
-  pullY.value = dy
-}
-function onChatPullEnd(dy: number, velocity: number) {
-  if (besideInTile.value) return
-  const context = pullContext
-  const reduce = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  const close = dy >= PULL_CLOSE_PX || (velocity > 0.6 && dy > 40)
-  if (close && reduce) { pullY.value = 0; closeChat(); return }
-  pullSettling.value = true
-  if (close) {
-    pullY.value = Math.max(window.innerHeight, dy + 1)
-    setTimeout(() => {
-      if (context !== pullContext) return
-      pullSettling.value = false
-      pullY.value = 0
-      closeChat()
-    }, 280)
-  } else {
-    pullY.value = 0
-    setTimeout(() => { if (context === pullContext) pullSettling.value = false }, 280)
-  }
-}
+
+// One pull-to-close for whatever open item has the title rail: a chat and a
+// project close to Home, an automation to the automation list.
+const pullTarget = computed<'chat' | 'schedule' | 'project' | 'task'>(() =>
+  viewMode.value === 'schedules' ? 'schedule'
+    : viewMode.value === 'project' ? 'project'
+      : viewMode.value === 'tasks' ? 'task' : 'chat')
+const pullHint = computed(() => pullTarget.value === 'schedule' ? 'Automations' : pullTarget.value === 'task' ? 'Tasks' : 'Home')
+const {
+  pullY,
+  pullStyle,
+  onPull: onItemPull,
+  onPullEnd: onItemPullEnd,
+  invalidate: invalidatePull,
+} = usePullToClose(
+  target => {
+    // Back to the page that lists it: a loop closes to Loops.
+    if (target === 'schedule') {
+      const open = taskStore.schedules.find(s => s.schedule_id === route.params.scheduleId)
+      void router.push(automationsPagePath(automationsPageFor(route.path, open)))
+    }
+    else if (target === 'project') void router.push('/')
+    // The open task closes through its own save; a refused one stays open.
+    else if (target === 'task') void taskBoardRef.value?.closeDetailPage?.()
+    else closeChat()
+  },
+  () => pullTarget.value,
+  () => pullTarget.value === 'chat' && besideInTile.value,
+)
+// A delayed pull belongs to the item and view where it started, not whichever
+// one happens to be selected when its animation finishes.
+watch(() => [store.activeChatId, store.activeWorkspace, route.path, besideInTile.value, fileInTile.value], invalidatePull, { flush: 'sync' })
 
 function closeChat() {
   // With a second chat beside, closing the main one promotes that chat into the main pane.
@@ -1362,7 +1427,7 @@ function onUnreservedKeydown(e: KeyboardEvent) {
       // navigating to `/` would throw the user off the surface they pressed a
       // number on.
       void store.switchWorkspace(workspace.name, {
-        transition: viewMode.value !== 'schedules' && viewMode.value !== 'tasks' && viewMode.value !== 'memory',
+        transition: viewMode.value !== 'schedules' && viewMode.value !== 'tasks' && viewMode.value !== 'memory' && viewMode.value !== 'stats',
       })
       return
     }
@@ -1421,18 +1486,9 @@ function onUnreservedKeydown(e: KeyboardEvent) {
       memoryMapStore.selectNode(null)
       return
     }
-    if (viewMode.value === 'settings' || viewMode.value === 'schedules' || viewMode.value === 'tasks' || viewMode.value === 'memory' || viewMode.value === 'proposals') {
+    if (viewMode.value === 'settings' || viewMode.value === 'schedules' || viewMode.value === 'tasks' || viewMode.value === 'memory' || viewMode.value === 'stats') {
       e.preventDefault()
       void router.push('/')
-      return
-    }
-    // A subagent view is a mode within the chat, not a separate chat: the
-    // first Esc goes back to the chat that spawned it, and only the next one
-    // closes that chat. Closing outright would disconnect a chat the user
-    // never left.
-    if (subagentRoute.value) {
-      e.preventDefault()
-      void router.push(`/chat/${subagentRoute.value.chatId}`)
       return
     }
     // The second chat, when it has the keyboard, closes alone: the main chat stays.
@@ -1454,19 +1510,80 @@ function onUnreservedKeydown(e: KeyboardEvent) {
     return
   }
 
+  // Previous / next automation: the same chord as previous / next chat, along
+  // the open automation's title rail. Gated like the chat path: never with a
+  // confirm, prompt or viewer up, never while a menu or popover is open, and
+  // never from a text field (a card's draft would be thrown away).
+  // With an automation open the chord is the rail's even when it cannot move
+  // (either end, a sheet or a card edit): consumed, so Alt+Left never falls
+  // through to the browser's Back.
+  if (viewMode.value === 'schedules' && (matchesShortcut(e, 'previousChat') || matchesShortcut(e, 'nextChat'))) {
+    if (!viewShortcutsActive.value || e.defaultPrevented || isTypingTarget(e.target)
+      || document.querySelector('[data-dismissable-layer]')) return
+    if (route.params.scheduleId) e.preventDefault()
+    if (e.repeat) return
+    if (schedulePanelRef.value?.selectAdjacent?.(matchesShortcut(e, 'previousChat') ? -1 : 1)) invalidatePull()
+    return
+  }
+  // Previous / next project, along the open project's title rail, with the
+  // automation path's gates: never with a confirm, prompt or viewer up, never
+  // while a menu or popover is open, and never from a text field (the name or
+  // the context being edited). The project page renders instead of any chat
+  // still selected, so this comes before the chat chord.
+  if (viewMode.value === 'project' && (matchesShortcut(e, 'previousChat') || matchesShortcut(e, 'nextChat'))) {
+    if (!viewShortcutsActive.value || e.defaultPrevented || isTypingTarget(e.target)
+      || document.querySelector('[data-dismissable-layer]')) return
+    e.preventDefault()
+    if (e.repeat) return
+    if (projectViewRef.value?.selectAdjacent?.(matchesShortcut(e, 'previousChat') ? -1 : 1)) invalidatePull()
+    return
+  }
+  // Previous / next task, along the open task's title rail, with the same
+  // gates. The surface also refuses under its own sheets and while a write is
+  // in flight, and a switch writes the open task first, keeping it on screen
+  // if that write is refused.
+  // With a task open the chord is consumed even when the rail cannot move
+  // (either end, a sheet, a write in flight), so Alt+Left is never Back. On
+  // the bare board it is left to the browser.
+  if (viewMode.value === 'tasks' && (matchesShortcut(e, 'previousChat') || matchesShortcut(e, 'nextChat'))) {
+    if (!viewShortcutsActive.value || e.defaultPrevented || isTypingTarget(e.target)
+      || document.querySelector('[data-dismissable-layer]')) return
+    if (route.params.taskId) e.preventDefault()
+    if (e.repeat) return
+    if (taskBoardRef.value?.selectAdjacent?.(matchesShortcut(e, 'previousChat') ? -1 : 1)) invalidatePull()
+    return
+  }
+  // Tasks: arrows on a focused row of the sidebar's lanes roam those rows. The
+  // board and the open task keep their own keys.
+  if (viewMode.value === 'tasks' && bare && e.key.startsWith('Arrow')) {
+    if (isTypingTarget(e.target) || e.defaultPrevented) return
+    if (e.target instanceof Element && e.target.closest('.task-sidebar-list')
+      && projectSidebarRef.value?.onArrow?.(e.key)) e.preventDefault()
+    return
+  }
   // Automations: same arrow contract as home, but over the sidebar's
   // schedule lists and the overview pane. This lives outside the chat-only
   // gate because shortcutsActive deliberately excludes schedules — the
   // lists still want keyboard roaming.
   if (viewMode.value === 'schedules' && bare && e.key.startsWith('Arrow')) {
     if (isTypingTarget(e.target) || e.defaultPrevented) return
-    if (projectSidebarRef.value?.onArrow?.(e.key)) {
+    // The title rail owns the arrows on its focused title; at either end it has
+    // nothing to step to, and the key must not roam the sidebar instead.
+    if (e.target instanceof Element && e.target.closest('.title-rail')) {
       e.preventDefault()
       return
     }
-    if (schedulePanelRef.value?.onArrow?.(e.key)) {
-      e.preventDefault()
-      return
+    // Focus already on the overview's rows roams the overview; anywhere else
+    // the sidebar's list comes first, as the canonical list.
+    const inOverview = e.target instanceof Element && !!e.target.closest('.overview-body')
+    const lists = inOverview
+      ? [schedulePanelRef.value?.onArrow, projectSidebarRef.value?.onArrow]
+      : [projectSidebarRef.value?.onArrow, schedulePanelRef.value?.onArrow]
+    for (const roam of lists) {
+      if (roam?.(e.key)) {
+        e.preventDefault()
+        return
+      }
     }
     return
   }
@@ -1499,7 +1616,7 @@ function onShortcutKeydown(e: KeyboardEvent) {
   // would otherwise toggle back and forth for as long as the key was held.
   if (e.repeat) {
     if ((e.altKey || (!isTypingTarget(e.target) && !isTypingTarget(document.activeElement)))
-      && store.activeChat && !subagentRoute.value && !besideInTile.value
+      && store.activeChat && !besideInTile.value
       && (matchesShortcut(e, 'previousChat') || matchesShortcut(e, 'nextChat'))) e.preventDefault()
     return
   }
@@ -1537,7 +1654,7 @@ function onShortcutKeydown(e: KeyboardEvent) {
     // Only take the key when the chord acts: otherwise it stays with the page.
     if (besideInTile.value) { e.preventDefault(); closeBeside(); return }
     const next = store.recentChats.find(c => c.chat_id !== activePinKey.value)
-    if (next && store.activeChat && splitFits.value && !subagentRoute.value) {
+    if (next && store.activeChat && splitFits.value) {
       e.preventDefault()
       void openBeside(next.chat_id)
     }
@@ -1577,13 +1694,12 @@ function onShortcutKeydown(e: KeyboardEvent) {
   }
 
   // Previous / next chat in the header rail's order (Home's order, this workspace).
-  // The main pane's ChatPanel owns the rail. While a second chat sits beside it
-  // the rail is replaced by a plain header, so the chord does nothing.
+  // Each pane has its own rail; the chord steps the pane with the keyboard.
   const chatStep = matchesShortcut(e, 'previousChat') ? -1 : matchesShortcut(e, 'nextChat') ? 1 : 0
   if (chatStep) {
-    if (!store.activeChat || subagentRoute.value || besideInTile.value) return
+    if (!store.activeChat) return
     e.preventDefault()
-    if (chatPanelRef.value?.selectAdjacentChat?.(chatStep)) invalidatePull()
+    if (focusedPanel.value?.selectAdjacentChat?.(chatStep)) invalidatePull()
     return
   }
 
@@ -1686,16 +1802,7 @@ function onTouchEnd(e: TouchEvent) {
 
 onMounted(() => {
   if (typeof ResizeObserver !== 'undefined') {
-    // Two observers, one per box: the chat column and the pane that holds
-    // it. The column's width decides where Home's alerts sit; the pane's
-    // decides whether the terminal can dock beside the chat at all.
-    if (chatBodyEl.value) {
-      chatPaneObserver = new ResizeObserver(entries => {
-        const entry = entries[entries.length - 1]
-        if (entry) chatPaneWidth.value = entry.contentRect.width
-      })
-      chatPaneObserver.observe(chatBodyEl.value)
-    }
+    // The pane's width decides whether the terminal can dock beside the chat.
     if (chatMainEl.value) {
       chatMainObserver = new ResizeObserver(entries => {
         const entry = entries[entries.length - 1]
@@ -1710,11 +1817,11 @@ onMounted(() => {
   // Arrow keys and Esc are not browser-reserved, so they bind in the PWA too.
   window.addEventListener('keydown', onUnreservedKeydown)
   window.addEventListener('keydown', onShortcutKeydown)
+  window.addEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
 })
 
 onBeforeUnmount(() => {
-  pullContext++
-  chatPaneObserver?.disconnect()
+  invalidatePull()
   chatMainObserver?.disconnect()
   stopLatestStatusSync()
   notificationInbox.dispose()
@@ -1724,6 +1831,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('touchcancel', onTouchEnd)
   window.removeEventListener('keydown', onUnreservedKeydown)
   window.removeEventListener('keydown', onShortcutKeydown)
+  window.removeEventListener('ciaobot-widget-new-chat', handleWidgetNewChat)
   window.removeEventListener('mousemove', handleSidebarDrag)
   window.removeEventListener('mouseup', stopSidebarDrag)
   window.removeEventListener('mousemove', handleSplitDrag)
@@ -1970,65 +2078,28 @@ onBeforeUnmount(() => {
   }
 }
 
+/* Home is top-aligned: nothing here is vertically centred, so the composer and
+   the lists under it do not move when a row of "Needs you" appears, resolves or
+   is hidden. The workbench carries the page gutter itself (--page-gutter), so
+   the shell only keeps the device safe-area insets. */
 .empty-state {
   flex: 1;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-3);
-  color: var(--fg2);
-  /* PaneHeader already owns the top safe-area inset. Adding it here again
-     creates a large empty band above the home status row on mobile. */
-  padding: var(--space-4)
-           calc(var(--space-4) + var(--safe-right))
-           calc(var(--space-4) + var(--safe-bottom))
-           calc(var(--space-4) + var(--safe-left));
-  text-align: center;
-  /* `safe center` centers short content but falls back to start-alignment
-     (scrollable) when the full jump-back-in list overflows the viewport. */
-  justify-content: safe center;
-  overflow-y: auto;
-}
-
-.empty-state--active {
   align-items: stretch;
   justify-content: flex-start;
-  padding-top: var(--space-2);
-  /* The workbench carries the page gutter itself (--page-gutter), so the
-     shell only keeps the device safe-area insets. */
-  padding-left: var(--safe-left);
-  padding-right: var(--safe-right);
+  gap: var(--space-3);
+  color: var(--fg2);
+  padding: var(--space-2) var(--safe-right) 0 var(--safe-left);
   text-align: left;
-}
-
-.empty-state > .home-intake {
-  order: -1;
-}
-
-.empty-state .empty-hint {
-  color: var(--fg3);
-  font-size: var(--text-sm);
-  max-width: 100%;
-}
-
-.empty-actions {
-  /* Keep the genuine empty state aligned with the lane container. */
-  width: 100%;
-  max-width: 1040px;
-  margin: 0 auto;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 8px;
-}
-.empty-actions .btn-primary {
-  width: 100%;
+  overflow-y: auto;
 }
 
 /* Workbench composition (prototype A): the request column keeps the readable
    measure, and the memory pulse sits in a quiet side rail on wide panes
    instead of stacking another full-width band under the prompt. The rail holds
-   Home's alerts (operator notices, update tasks) above At a glance. */
+   At a glance only; the single "Needs you" list sits in the main column above
+   the composer. */
 .home-workbench {
   box-sizing: border-box;
   width: 100%;
@@ -2061,20 +2132,15 @@ onBeforeUnmount(() => {
    `:deep()` because these are other components' root elements (and
    HousekeepingStrip's are a fragment, which inherits no scope id). Card,
    heading and row spacing inside each section is untouched. */
-.home-main > :deep(.housekeeping),
-.home-main > :deep(.update-tasks),
+.home-main > :deep(.needs-you),
 .home-main > :deep(.home-welcome),
 .home-main > :deep(.home-setup),
 .home-main > :deep(.home-notice-reopen),
-.home-main > :deep(.home-recent),
-.home-rail > :deep(.housekeeping),
-.home-rail > :deep(.update-tasks),
-.home-rail > :deep(.home-notice-reopen) {
+.home-main > :deep(.home-recent) {
   margin-block: 0;
 }
 
-.home-workbench .home-main > .home-intake,
-.home-workbench .home-main > .empty-actions {
+.home-workbench .home-main > .home-intake {
   width: 100%;
   max-width: none;
 }
@@ -2092,7 +2158,7 @@ onBeforeUnmount(() => {
   gap: var(--space-5);
 }
 
-/* Notices scroll away, the glance stays. */
+/* The glance stays in view while the page scrolls. */
 .home-rail > :deep(.home-review-summary) {
   position: sticky;
   top: var(--space-2);
@@ -2100,13 +2166,11 @@ onBeforeUnmount(() => {
 
 /* Keyed to the pane, not the viewport: with the resizable sidebar open, a
    1280px window leaves the pane well under 980px, and a viewport query kept
-   the rail beside a request column too narrow for its own chips. The 940px
-   here and HOME_RAIL_MIN_PANE_PX in the script decide together where Home's
-   alerts live: keep them in sync. */
+   the rail beside a request column too narrow for its own chips. */
 @container chat-pane (max-width: 940px) {
   .home-workbench {
     grid-template-columns: minmax(0, 1fr);
-    gap: 25px;
+    gap: var(--space-5);
     padding: var(--space-5) var(--page-gutter) var(--space-4);
   }
 
@@ -2229,6 +2293,8 @@ onBeforeUnmount(() => {
 }
 @media (prefers-reduced-motion: reduce) {
   .chat-split-side { animation: none; }
+  /* Chat arrival only: the shared .chat-rise also moves project and schedule panels. */
+  .chat-panel.chat-rise { animation: none; }
 }
 
 .sidebar-resizer,

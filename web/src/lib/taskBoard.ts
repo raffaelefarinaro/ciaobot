@@ -9,6 +9,7 @@
 
 import { apiErrorMessage, errorPayload } from './errorMessage'
 import { orderTasks } from './taskOrder'
+import type { RailMark } from './titleRail'
 import type {
   Task,
   TaskAttempt,
@@ -31,23 +32,14 @@ export const TASK_COLUMNS: ReadonlyArray<{ status: TaskStatus; label: string }> 
   { status: 'done', label: 'Done' },
 ]
 
-export const TASK_STATUSES: ReadonlyArray<TaskStatus> = TASK_COLUMNS.map((c) => c.status)
+const TASK_STATUSES: ReadonlyArray<TaskStatus> = TASK_COLUMNS.map((c) => c.status)
 
-export function taskStatusLabel(status: TaskStatus): string {
+function taskStatusLabel(status: TaskStatus): string {
   return TASK_COLUMNS.find((c) => c.status === status)?.label ?? status
 }
 
 /** The statuses a `<select>` offers, in board order. */
 export const TASK_STATUS_OPTIONS = TASK_COLUMNS
-
-export const TASK_ASSIGNEE_LABELS: Record<string, string> = {
-  user: 'For me',
-  agent: 'For the agent',
-}
-
-export function taskAssigneeLabel(assignee: string): string {
-  return TASK_ASSIGNEE_LABELS[assignee] ?? assignee
-}
 
 /**
  * Whether a list row is one of the "this file is not a task" entries.
@@ -85,7 +77,7 @@ function asStatus(value: unknown): TaskStatus {
  * differently, and a build that has never heard of a state must read it as "this
  * task is not running" rather than as a state with no label.
  */
-export const TASK_ATTEMPT_STATES: ReadonlyArray<TaskAttemptState> = [
+const TASK_ATTEMPT_STATES: ReadonlyArray<TaskAttemptState> = [
   'running',
   'needs_you',
   'failed',
@@ -95,7 +87,7 @@ export const TASK_ATTEMPT_STATES: ReadonlyArray<TaskAttemptState> = [
 ]
 
 /** The badge wording for each attempt state, or the state itself when unknown. */
-export const TASK_ATTEMPT_LABELS: Record<string, string> = {
+const TASK_ATTEMPT_LABELS: Record<string, string> = {
   running: 'Running',
   needs_you: 'Needs you',
   failed: 'Failed',
@@ -105,7 +97,7 @@ export const TASK_ATTEMPT_LABELS: Record<string, string> = {
 }
 
 /** What the agent's own report is called (#1064). */
-export const TASK_OUTCOME_LABELS: Record<string, string> = {
+const TASK_OUTCOME_LABELS: Record<string, string> = {
   done: 'Agent says done',
   blocked: 'Blocked',
   needs_input: 'Needs input',
@@ -252,7 +244,7 @@ export function taskDetailFrom(json: unknown): TaskDetail {
  * than drawn as an undated completion.
  */
 /** Progress notes a get answers with, newest first as the server sends them. */
-export function taskUpdatesFrom(raw: unknown): TaskUpdate[] {
+function taskUpdatesFrom(raw: unknown): TaskUpdate[] {
   if (!Array.isArray(raw)) return []
   const out: TaskUpdate[] = []
   for (const entry of raw) {
@@ -271,7 +263,7 @@ export function taskUpdatesFrom(raw: unknown): TaskUpdate[] {
   return out
 }
 
-export function taskCompletionsFrom(raw: unknown): TaskCompletion[] {
+function taskCompletionsFrom(raw: unknown): TaskCompletion[] {
   if (!Array.isArray(raw)) return []
   const out: TaskCompletion[] = []
   for (const entry of raw) {
@@ -365,7 +357,7 @@ export function taskAttemptFrom(raw: unknown): TaskAttempt {
 // ── Reconciling a row that disagrees with itself ──────────────────────────
 
 /** One way a card's own fields can contradict each other. */
-export type TaskReconcileCode =
+type TaskReconcileCode =
   /** The card reads In progress for the agent while its attempt has ended. */
   | 'settled_attempt_holds_task'
   /** A Review badge with no delegation holding a result to review. */
@@ -511,20 +503,6 @@ export function taskAttemptWhen(attempt: TaskAttempt): string {
   })
 }
 
-/**
- * One attempt as its history row reads it: what happened, when, and why.
- *
- * The `detail` is the engine's own bounded sentence about the outcome, not the
- * agent's answer — a history row says how the turn ended, and the answer itself
- * is in the chat the row links.
- */
-export function taskAttemptSummary(attempt: TaskAttempt): string {
-  const state = taskAttemptLabel(attempt.state, attempt.outcome, attempt.detail)
-  const when = taskAttemptWhen(attempt)
-  const head = when ? `${state} · ${when}` : state
-  return attempt.detail ? `${head} — ${attempt.detail}` : head
-}
-
 // ── Filters ───────────────────────────────────────────────────────────────
 
 export const TASK_DUE_FILTERS = [
@@ -539,7 +517,7 @@ export type TaskDueFilter = (typeof TASK_DUE_FILTERS)[number]['value']
 
 /** Project filter values are project ids, `''` for every project, or
  *  {@link TASK_NO_PROJECT}. */
-export type TaskProjectFilter = string
+type TaskProjectFilter = string
 
 /**
  * Today's date as `YYYY-MM-DD` in the browser's own timezone.
@@ -556,7 +534,7 @@ export function localDateKey(date: Date = new Date()): string {
 }
 
 /** Whether a `due` value is a `YYYY-MM-DD` day this pane can compare. */
-export function isDueDate(value: unknown): value is string {
+function isDueDate(value: unknown): value is string {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
 }
 
@@ -596,7 +574,7 @@ export function formatShortDate(iso: string | null): string {
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 }
 
-export type CardAgentTone = 'running' | 'needs' | 'review' | 'settled'
+type CardAgentTone = 'running' | 'needs' | 'review' | 'settled'
 
 /**
  * What a card's agent band says: the status word and its tone, or `null` when the
@@ -622,6 +600,28 @@ export function cardAgentStatus(
     default:
       return null
   }
+}
+
+/**
+ * A task's mark on the open task's title rail, from its agent band: the agent
+ * needs you, is working, or has a result ready to review (news, like an unread
+ * reply); a task with no agent state, or done, has none.
+ */
+export function taskRailMark(task: Pick<Task, 'status' | 'attempt_state'>): RailMark | null {
+  const tone = cardAgentStatus(task)?.tone
+  if (tone === 'needs') return 'needs'
+  if (tone === 'running') return 'working'
+  if (tone === 'review') return 'unread'
+  return null
+}
+
+/** The rail's accessible name: "<title>, <lane>" plus ", needs you" | ", working" | ", ready to review". */
+export function taskRailLabel(title: string, lane: string, mark: RailMark | null): string {
+  const parts = [title, lane]
+  if (mark === 'needs') parts.push('needs you')
+  else if (mark === 'working') parts.push('working')
+  else if (mark === 'unread') parts.push('ready to review')
+  return parts.join(', ')
 }
 
 /** The project filter's value for General: "filed under no project". */
@@ -666,7 +666,7 @@ export function matchesDueFilter(task: Task, filter: TaskDueFilter, today: strin
 // ── Ordering ──────────────────────────────────────────────────────────────
 
 /** One lane of the board: a fixed column, or the one list a filter narrowed it to. */
-export interface TaskLane {
+interface TaskLane {
   /** The status this lane draws on either layout. */
   status: TaskStatus
   label: string
@@ -787,7 +787,7 @@ export function taskApiErrorMessage(error: unknown, fallback: string): string {
 // ── Links in a title ──────────────────────────────────────────────────────
 
 /** One run of a task title: plain text, or a link with a short label. */
-export interface TitleSegment {
+interface TitleSegment {
   text: string
   href?: string
 }

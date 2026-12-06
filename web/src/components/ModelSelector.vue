@@ -5,7 +5,9 @@ import {
   PopoverRoot,
   PopoverTrigger,
 } from 'reka-ui'
-import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+
+import AppIcon from './AppIcon.vue'
 
 export interface ModelSection {
   key: string
@@ -14,6 +16,8 @@ export interface ModelSection {
   badge?: string
   modelBadges?: Record<string, string[]>
   modelLabels?: Record<string, string>
+  /** A stored value shown as another row (lib/modelSections: Claude Code's `default`). */
+  modelAliases?: Record<string, string>
   disabled?: boolean
   hint?: string
 }
@@ -29,6 +33,7 @@ interface Props {
   placement?: 'bottom-start' | 'bottom-end' | 'top-start' | 'top-end'
   activeModels?: string[]
   triggerless?: boolean
+  mobileSheet?: boolean
   // When set, only the section with this key is shown. Used by the
   // image-capability card's "Open picker" to land the user on the current
   // backend instead of the full cross-provider list.
@@ -53,6 +58,7 @@ const props = withDefaults(defineProps<Props>(), {
   placement: 'bottom-start',
   activeModels: () => [],
   triggerless: false,
+  mobileSheet: false,
   labelledBy: '',
   describedBy: '',
 })
@@ -60,11 +66,21 @@ const props = withDefaults(defineProps<Props>(), {
 const emit = defineEmits<{
   'update:modelValue': [value: string | string[]]
   select: [value: string | string[], sectionKey: string]
-  close: []
+  close: [reason: 'escape' | 'other' | 'close']
 }>()
 
 const open = ref(false)
 const query = ref('')
+const optionsExpanded = ref(false)
+const footerId = useId()
+const footerRef = ref<HTMLElement | null>(null)
+async function toggleOptions(): Promise<void> {
+  optionsExpanded.value = !optionsExpanded.value
+  if (optionsExpanded.value) {
+    await nextTick()
+    footerRef.value?.scrollIntoView({ block: 'nearest' })
+  }
+}
 // The trigger's visible value, so its accessible name can be the row label
 // followed by the current model rather than the label alone.
 const triggerLabelId = useId()
@@ -75,6 +91,11 @@ const rootRef = ref<HTMLElement | null>(null)
 const triggerRef = ref<HTMLElement | null>(null)
 const searchRef = ref<HTMLInputElement | null>(null)
 const listRef = ref<HTMLElement | null>(null)
+let preserveFocusOnUnmount = false
+onBeforeUnmount(() => {
+  const active = document.activeElement
+  preserveFocusOnUnmount = !!active && active !== document.body && !rootRef.value?.contains(active)
+})
 
 const effectiveValue = computed<string | string[]>(() => {
   if (props.multiple) return Array.isArray(props.modelValue) ? props.modelValue : []
@@ -117,9 +138,20 @@ const hasAnyModels = computed(
   () => filteredSections.value.length > 0
 )
 
+/** The row a stored value is shown as: itself, or the row it is an alias of. */
+function shownModel(model: string): string {
+  if (normalizedSections.value.some((item) => item.models.includes(model))) return model
+  for (const item of normalizedSections.value) {
+    const target = item.modelAliases?.[model]
+    if (target) return target
+  }
+  return model
+}
+
 function displayModelLabel(model: string): string {
-  const section = normalizedSections.value.find((item) => item.models.includes(model))
-  return section?.modelLabels?.[model] || model
+  const shown = shownModel(model)
+  const section = normalizedSections.value.find((item) => item.models.includes(shown))
+  return section?.modelLabels?.[shown] || model
 }
 
 const triggerLabel = computed(() => {
@@ -132,14 +164,14 @@ const triggerLabel = computed(() => {
 })
 
 const explicitActiveModels = computed(() =>
-  props.activeModels.map((model) => model.trim()).filter(Boolean),
+  props.activeModels.map((model) => shownModel(model.trim())).filter(Boolean),
 )
 
 const activeModelSet = computed(() => {
   if (explicitActiveModels.value.length) return new Set(explicitActiveModels.value)
   return new Set(
     (props.multiple ? (effectiveValue.value as string[]) : [effectiveValue.value as string])
-      .map((model) => model.trim())
+      .map((model) => shownModel(model.trim()))
       .filter(Boolean),
   )
 })
@@ -155,15 +187,22 @@ function onPopoverOpenChange(nextOpen: boolean): void {
     })
     return
   }
-  close()
+  close('other')
 }
 
-function close() {
+function close(reason: 'escape' | 'other' | 'close' = 'other') {
   const returnFocus = !props.triggerless ? triggerRef.value : null
+  const active = document.activeElement
+  const shouldReturnFocus = !active || active === document.body || !!rootRef.value?.contains(active)
   open.value = false
   query.value = ''
-  if (returnFocus) nextTick(() => returnFocus.focus())
-  if (props.triggerless) emit('close')
+  if (returnFocus && shouldReturnFocus) nextTick(() => {
+    const current = document.activeElement
+    if (returnFocus.isConnected && (!current || current === document.body || rootRef.value?.contains(current))) {
+      returnFocus.focus()
+    }
+  })
+  if (props.triggerless) emit('close', reason)
 }
 
 function selectModel(model: string, sectionKey: string) {
@@ -181,7 +220,7 @@ function selectModel(model: string, sectionKey: string) {
   } else {
     emit('update:modelValue', model)
     emit('select', model, sectionKey)
-    close()
+    close('other')
   }
 }
 
@@ -221,14 +260,31 @@ function badgeClass(badge: string): string {
 }
 
 function scrollActiveIntoView() {
-  if (!listRef.value) return
-  const active = listRef.value.querySelector('.ms-item--active') as HTMLElement | null
-  if (active && typeof active.scrollIntoView === 'function') {
-    active.scrollIntoView({ block: 'nearest' })
-  }
+  // Scroll only the picker's own scroller (the list, or the whole popover on
+  // a short screen), never the page: Element.scrollIntoView also scrolls every
+  // ancestor, and it ran before Popper had placed the popover, which scrolled
+  // Home's page away under it on a phone.
+  const list = listRef.value
+  const active = list?.querySelector('.ms-item--active') as HTMLElement | null
+  if (!list || !active) return
+  const popover = list.closest('.model-selector__popover') as HTMLElement | null
+  const scroller = [list, popover].find((el): el is HTMLElement => (
+    !!el && el.scrollHeight > el.clientHeight && getComputedStyle(el).overflowY !== 'visible'
+  ))
+  if (!scroller) return
+  const box = scroller.getBoundingClientRect()
+  const row = active.getBoundingClientRect()
+  // Leave room for the sticky provider heading above the row.
+  const top = box.top + 36
+  if (row.top < top) scroller.scrollTop -= top - row.top
+  else if (row.bottom > box.bottom) scroller.scrollTop += row.bottom - box.bottom
 }
 
 function onKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) {
+    if (event.key === 'Escape') event.stopPropagation()
+    return
+  }
   if (event.key === 'Escape') {
     // Claim the key. Dismissing this popover is the whole meaning of the press,
     // and the global handler in ChatLayout treats an unclaimed Escape as "go
@@ -236,13 +292,34 @@ function onKeydown(event: KeyboardEvent) {
     // half-finished Settings edits.
     event.preventDefault()
     event.stopPropagation()
-    close()
-    triggerRef.value?.focus()
+    close('escape')
     return
   }
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     event.preventDefault()
     focusAdjacentItem(event.key === 'ArrowDown' ? 1 : -1)
+    return
+  }
+  const onItem = (document.activeElement as HTMLElement | null)?.classList.contains('ms-item')
+  if (onItem && (event.key === 'Home' || event.key === 'End')) {
+    event.preventDefault()
+    focusEdgeItem(event.key === 'Home' ? 'first' : 'last')
+    return
+  }
+  // Typing on a highlighted row keeps filtering: the character goes to the
+  // search field, which takes focus back, as in a combobox.
+  if (onItem && props.searchable && event.key.length === 1 && event.key !== ' '
+    && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    event.preventDefault()
+    query.value += event.key
+    searchRef.value?.focus()
+    return
+  }
+  if (onItem && props.searchable && event.key === 'Backspace') {
+    event.preventDefault()
+    query.value = query.value.slice(0, -1)
+    searchRef.value?.focus()
+    return
   }
   if (event.key === 'Enter' || event.key === ' ') {
     const focused = document.activeElement as HTMLElement | null
@@ -254,8 +331,19 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
+function enabledItems(): HTMLElement[] {
+  return (Array.from(listRef.value?.querySelectorAll('.ms-item') || []) as HTMLButtonElement[])
+    .filter((el) => !el.disabled)
+}
+
+function focusEdgeItem(edge: 'first' | 'last') {
+  const items = enabledItems()
+  const target = edge === 'first' ? items[0] : items[items.length - 1]
+  target?.focus()
+}
+
 function focusAdjacentItem(direction: 1 | -1) {
-  const items = Array.from(listRef.value?.querySelectorAll('.ms-item') || []) as HTMLElement[]
+  const items = enabledItems()
   if (!items.length) return
   const activeEl = document.activeElement as HTMLElement
   const currentIndex = items.findIndex((el) => el === activeEl)
@@ -290,21 +378,49 @@ function onOpenAutoFocus(event: Event): void {
   focusSearch()
 }
 
+function onCloseAutoFocus(event: Event): void {
+  // Never override focus that has already moved outside the picker.
+  const active = document.activeElement
+  if (preserveFocusOnUnmount || (active && active !== document.body && !rootRef.value?.contains(active))) {
+    event.preventDefault()
+  }
+}
+
+function onInteractOutside(event: Event): void {
+  // A menu opened from the footer (Permission mode, Thinking; MenuSelect marks
+  // its content data-model-picker-menu) is its own layer.
+  // Choosing in it with a pointer closes and unmounts it within the same
+  // gesture, so Reka's outside check meets a menu item that is already
+  // detached and reads it as outside this popover. A press or focus that
+  // came from a menu, or from anything no longer in the document, is not a
+  // dismissal of the picker.
+  const original = (event as CustomEvent<{ originalEvent?: Event }>).detail?.originalEvent
+  const target = (original?.target ?? event.target) as Node | null
+  if (!target) return
+  const element = target instanceof Element ? target : target.parentElement
+  if (!target.isConnected || element?.closest('[data-model-picker-menu]')) event.preventDefault()
+}
+
 function onEscapeKeyDown(event: KeyboardEvent): void {
+  if (event.isComposing || event.keyCode === 229) {
+    // Reka dismisses its layer unless this window-level event is prevented.
+    event.preventDefault()
+    return
+  }
   // Claim Escape locally. ChatLayout treats an unclaimed Escape as navigation
   // away from the current pane.
   event.preventDefault()
   event.stopPropagation()
-  close()
+  close('escape')
 }
 
 watch(popoverVisible, (visible) => {
   if (visible) focusSearch()
+  else optionsExpanded.value = false
 })
 
-// Auto-focus the search input and scroll active item into view whenever the
-// filtered list changes while open.
-watch(filteredSections, () => {
+// Search edits retain focus; prop/section changes must not steal footer focus.
+watch(query, () => {
   if (popoverVisible.value) {
     nextTick(() => {
       searchRef.value?.focus()
@@ -337,6 +453,7 @@ onMounted(() => {
           'model-selector--open': popoverVisible,
           'model-selector--disabled': disabled,
           'model-selector--triggerless': triggerless,
+          'model-selector--mobile-sheet': mobileSheet,
         }"
       >
         <PopoverTrigger v-if="!triggerless" as-child :disabled="disabled">
@@ -351,7 +468,7 @@ onMounted(() => {
           aria-haspopup="listbox"
         >
           <span :id="triggerLabelId" class="model-selector__label">{{ triggerLabel }}</span>
-          <span class="model-selector__chevron" aria-hidden="true">▾</span>
+          <svg class="model-selector__chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 9 5 5 5-5" /></svg>
         </button>
       </PopoverTrigger>
 
@@ -365,13 +482,33 @@ onMounted(() => {
         :position-strategy="'fixed'"
         :update-position-strategy="'always'"
         @open-auto-focus="onOpenAutoFocus"
+        @close-auto-focus="onCloseAutoFocus"
         @escape-key-down="onEscapeKeyDown"
+        @interact-outside="onInteractOutside"
       >
         <div
           class="model-selector__popover"
           :class="[`model-selector__popover--${placement}`, 'model-selector__popover--placed']"
           aria-label="Model selector"
         >
+          <div v-if="mobileSheet" class="model-selector__mobile-header">
+            <span>Choose model</span>
+            <button
+              v-if="$slots.footer"
+              type="button"
+              class="model-selector__options"
+              aria-label="Model options"
+              :aria-controls="footerId"
+              :aria-expanded="optionsExpanded"
+              @click="toggleOptions"
+            >Options <AppIcon name="chevron" :size="14" /></button>
+            <button
+              type="button"
+              class="model-selector__close"
+              aria-label="Close model picker"
+              @click.stop="close('close')"
+            ><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg></button>
+          </div>
           <div
             class="model-selector__listbox"
           role="listbox"
@@ -406,8 +543,10 @@ onMounted(() => {
               :key="section.key"
               class="model-selector__section"
               :class="{ 'model-selector__section--disabled': section.disabled }"
+              role="group"
+              :aria-label="section.label || undefined"
             >
-              <div class="model-selector__section-header">
+              <div v-if="section.label" class="model-selector__section-header">
                 <span class="model-selector__section-label">{{ section.label }}</span>
                 <span v-if="section.badge" class="model-selector__badge">{{ section.badge }}</span>
               </div>
@@ -429,11 +568,11 @@ onMounted(() => {
                 @click="selectModel(model, section.key)"
               >
                 <span v-if="multiple" class="model-selector__check" aria-hidden="true">
-                  <span v-if="isSelected(model)" class="model-selector__checkmark">✓</span>
+                  <svg v-if="isSelected(model)" class="model-selector__checkmark" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg>
                 </span>
                 <!-- Single select marks the current model with a check on the
                      hover surface, not a filled accent row that reads as a button. -->
-                <span v-else class="model-selector__tick" aria-hidden="true">{{ isActive(model) ? '✓' : '' }}</span>
+                <span v-else class="model-selector__tick" aria-hidden="true"><svg v-if="isActive(model)" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg></span>
                 <span class="model-selector__item-main">
                   <span class="model-selector__item-label">{{ modelLabel(section, model) }}</span>
                   <span v-if="modelBadges(section, model).length" class="model-selector__item-badges">
@@ -449,13 +588,13 @@ onMounted(() => {
             </div>
           </div>
 
-          <div v-else class="model-selector__empty">
-            No models match "{{ query }}"
+          <div v-else class="model-selector__empty" role="status">
+            {{ normalizedQuery ? `No models match "${query}"` : 'No models listed.' }}
           </div>
 
-          <div v-if="$slots.footer" class="model-selector__footer">
-            <slot name="footer" />
           </div>
+          <div v-if="$slots.footer" ref="footerRef" :id="footerId" class="model-selector__footer" :class="{ 'model-selector__footer--collapsed': !optionsExpanded }">
+            <slot name="footer" />
           </div>
         </div>
       </PopoverContent>
@@ -472,11 +611,18 @@ onMounted(() => {
   width: 100%;
 }
 
+/* A triggerless picker belongs to a chip its host draws. Its root only
+   anchors the popover over that chip's (positioned) wrapper and takes no room
+   in the row, so the chip keeps the same width open or closed. */
 .model-selector--triggerless {
-  width: 100%;
-  height: 100%;
-  min-height: 30px;
-  align-self: stretch;
+  position: absolute;
+  inset: 0;
+  width: auto;
+  pointer-events: none;
+}
+
+.model-selector--triggerless .model-selector__popover {
+  pointer-events: auto;
 }
 
 .model-selector__trigger {
@@ -521,7 +667,6 @@ onMounted(() => {
 .model-selector__chevron {
   flex: 0 0 auto;
   color: var(--fg2);
-  font-size: 12px;
   transition: transform 120ms var(--ease);
 }
 
@@ -533,20 +678,37 @@ onMounted(() => {
   /* Popper supplies the fixed placement and collision transform. The
      component's own styles only describe the elevated surface. */
   z-index: 300;
-  min-width: 320px;
-  max-width: min(480px, calc(100vw - 24px));
-  max-height: min(420px, calc(100dvh - var(--safe-top) - var(--safe-bottom) - 32px));
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  /* The model list is the task: a fixed, roomy width (long opencode ids fit)
+     and up to 640px of height where the viewport has it. */
+  /* 100cqw is the chat pane when the picker is in one (ChatLayout makes the
+     pane a container), so a narrow pane beside the sidebar never clips it;
+     with no container it is the viewport. */
+  width: min(520px, calc(100vw - 24px), calc(100cqw - 16px));
+  min-width: min(320px, calc(100vw - 24px), calc(100cqw - 16px));
+  max-width: min(calc(100vw - 24px), calc(100cqw - 16px));
+  /* Reka reports the room left on the chosen side (flipped above the trigger
+     on short landscape phones); the viewport bound alone can overflow it. */
+  max-height: min(
+    640px,
+    calc(100dvh - var(--safe-top) - var(--safe-bottom) - 32px),
+    calc(var(--reka-popper-available-height, 100dvh) - 8px)
+  );
   background: var(--bg2);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
 }
 
 .model-selector__listbox {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  max-height: inherit;
+  flex: 1 1 auto;
+  overflow: visible;
 }
 
 .model-selector__search-wrap {
@@ -574,32 +736,35 @@ onMounted(() => {
 
 .model-selector__list {
   overflow-y: auto;
-  padding: 6px;
+  overscroll-behavior: contain;
+  padding: 0 6px 6px;
   flex: 1 1 auto;
+  min-height: 0;
+  scroll-padding-top: 36px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
 }
 
-.model-selector__section {
-  margin-bottom: 8px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
-}
-
-.model-selector__section:last-child {
-  margin-bottom: 0;
-  padding-bottom: 0;
-  border-bottom: none;
+.model-selector__section + .model-selector__section {
+  margin-top: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
 }
 
 .model-selector__section--disabled {
   opacity: 0.55;
 }
 
+/* Provider headers stay pinned while their models scroll under them. */
 .model-selector__section-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 6px;
-  margin-bottom: 2px;
+  min-height: 32px;
+  padding: 8px 8px 4px;
+  background: var(--bg2);
 }
 
 .model-selector__section-label {
@@ -628,14 +793,14 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 34px;
-  padding: 7px 8px;
+  min-height: 40px;
+  padding: 8px 10px 8px 8px;
   border: none;
   border-radius: calc(var(--radius) - 2px);
   background: transparent;
   color: var(--fg);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-base);
   text-align: left;
   cursor: pointer;
   transition: background 120ms var(--ease);
@@ -645,10 +810,15 @@ onMounted(() => {
   cursor: not-allowed;
 }
 
-.model-selector__item:hover,
+.model-selector__item:hover:not(:disabled),
 .model-selector__item:focus {
   background: var(--bg3);
   outline: none;
+}
+
+.model-selector__item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 /* Must stay below the base .model-selector__* rules it overrides. */
@@ -669,11 +839,12 @@ onMounted(() => {
 }
 
 .model-selector__tick {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 16px;
   flex: 0 0 auto;
   color: var(--accent);
-  font-size: 12px;
-  text-align: center;
 }
 
 .model-selector__check {
@@ -694,7 +865,6 @@ onMounted(() => {
 }
 
 .model-selector__checkmark {
-  font-size: 11px;
   color: var(--on-accent);
 }
 
@@ -755,10 +925,34 @@ onMounted(() => {
 
 .model-selector__footer {
   flex: 0 0 auto;
-  padding: 8px 10px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px;
+  /* A control scrolled into view keeps clear of the footer's edge. */
+  scroll-padding: 8px;
   border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   background: var(--bg2);
   border-radius: 0 0 var(--radius) var(--radius);
+}
+
+/* A short or very narrow screen (a landscape phone, 200% zoom) has no room
+   for two scrollers: the whole popover scrolls as one, list and footer
+   together, instead of squeezing the footer into a strip of its own. */
+@media (max-height: 500px), (max-width: 260px) {
+  .model-selector__popover {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+
+  .model-selector__listbox,
+  .model-selector__list,
+  .model-selector__footer {
+    flex: 0 0 auto;
+    min-height: auto;
+    overflow: visible;
+  }
 }
 
 .model-selector__header {
@@ -769,7 +963,19 @@ onMounted(() => {
   border-radius: var(--radius) var(--radius) 0 0;
 }
 
-@media (max-width: 768px) {
+.model-selector__mobile-header {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .model-selector__trigger,
+  .model-selector__chevron,
+  .model-selector__item { transition: none; }
+}
+
+/* A phone, and a short landscape screen (844x390), get the sheet: a popover
+   anchored to the chip would have two rows of room above or below it. */
+@media (max-width: 768px), (max-height: 500px) {
   /* Header selectors have no trigger box of their own, so anchor their menu
      to the viewport below the shared top bar and keep both edges visible. */
   .model-selector--triggerless :deep([data-reka-popper-content-wrapper]) {
@@ -778,16 +984,30 @@ onMounted(() => {
        below the shared top bar. */
     position: fixed !important;
     top: 0 !important;
-    right: calc(12px + var(--safe-right)) !important;
     bottom: auto !important;
+    right: calc(12px + var(--safe-right)) !important;
     left: calc(12px + var(--safe-left)) !important;
     width: auto !important;
     min-width: 0 !important;
     max-width: none !important;
     transform: none !important;
   }
-  .model-selector--triggerless .model-selector__popover {
+  .model-selector--mobile-sheet :deep([data-reka-popper-content-wrapper]) {
+    bottom: 0 !important;
+    height: auto !important;
+    pointer-events: none;
+  }
+  .model-selector--mobile-sheet :deep([data-reka-popper-content-wrapper])::before {
+    position: fixed;
+    z-index: 0;
+    inset: 0 calc(-12px - var(--safe-right)) 0 calc(-12px - var(--safe-left));
+    background: color-mix(in srgb, var(--bg) 66%, transparent);
+    content: '';
+    pointer-events: auto;
+  }
+  .model-selector--mobile-sheet .model-selector__popover {
     position: absolute !important;
+    z-index: 1;
     top: calc(61px + var(--safe-top) + 4px);
     right: 0;
     bottom: auto;
@@ -795,7 +1015,66 @@ onMounted(() => {
     width: auto;
     min-width: 0;
     max-width: none;
-    max-height: calc(100dvh - 61px - var(--safe-top) - var(--safe-bottom) - 20px);
+    max-height: calc(var(--app-h, 100dvh) - 61px - var(--safe-top) - var(--safe-bottom) - 24px);
+    pointer-events: auto;
+  }
+  .model-selector--mobile-sheet .model-selector__mobile-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    flex: 0 0 auto;
+    min-height: 48px;
+    padding: 0 4px 0 10px;
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+    color: var(--fg);
+    font-size: var(--text-base);
+    font-weight: 600;
+  }
+  .model-selector--mobile-sheet .model-selector__footer--collapsed {
+    display: none;
+  }
+  .model-selector__options {
+    margin-inline-start: auto;
+    padding-inline: var(--space-2);
+    min-height: var(--touch, 44px);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--fg2);
+    font: inherit;
+    font-size: var(--text-sm);
+    cursor: pointer;
+  }
+  .model-selector__options svg { vertical-align: middle; }
+  .model-selector__options[aria-expanded="true"] svg { transform: rotate(90deg); }
+  .model-selector__options[aria-expanded="true"] { color: var(--fg); background: var(--bg3); }
+  .model-selector__options:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .model-selector__close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--touch, 44px);
+    min-width: var(--touch, 44px);
+    height: var(--touch, 44px);
+    min-height: var(--touch, 44px);
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--fg2);
+    font: inherit;
+    line-height: 1;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .model-selector__close:hover,
+  .model-selector__close:focus-visible {
+    background: var(--bg3);
+    color: var(--fg);
+  }
+  .model-selector__close:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 }
 </style>

@@ -8,7 +8,7 @@ and that the lookup leaves no trace (no search hits, no FTS database).
 from __future__ import annotations
 
 import asyncio
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,8 +17,7 @@ import pytest
 
 from ciao import async_reads
 from ciao import control_plane as cp
-from ciao import memory_receipts as mr
-from ciao import note_verification as nv
+from ciao.note_paths import NoteTargetRefused
 from ciao.note_related import (
     LINKED_FROM,
     LINKS_TO,
@@ -56,7 +55,7 @@ def _note(
 
 
 def _related(vault: Path, relative: str = TARGET, **kwargs: Any) -> Any:
-    return find_related_notes(vault, relative, workspace="personal", today=TODAY, **kwargs)
+    return find_related_notes(vault, relative, workspace="personal", **kwargs)
 
 
 def _by_path(result: Any) -> dict[str, Any]:
@@ -119,54 +118,6 @@ def test_bookkeeping_is_never_related(tmp_path: Path) -> None:
     assert _related(vault).related == ()
 
 
-def test_each_related_note_carries_its_revision_and_due_flag(tmp_path: Path) -> None:
-    vault = _vault(tmp_path)
-    _note(vault, TARGET)
-    checked = _note(vault, "People/Sofia.md", "Maurizio is VP Marketing.")
-    _note(vault, "People/Luca.md", "Maurizio is Head of Sales.")
-    text = checked.read_text(encoding="utf-8")
-    nv.record_note_check(
-        vault,
-        nv.NoteCheck(
-            relative_path="People/Sofia.md",
-            content_revision=mr.content_revision(text),
-            outcome="unverified",
-            checked_at=TODAY,
-            retry_after=TODAY + timedelta(days=30),
-        ),
-    )
-
-    found = _by_path(_related(vault))
-
-    assert found["People/Sofia.md"].revision == mr.content_revision(text)
-    assert found["People/Sofia.md"].due is False
-    assert found["People/Luca.md"].due is True
-
-
-def test_a_note_that_never_goes_stale_is_not_due(tmp_path: Path) -> None:
-    vault = _vault(tmp_path)
-    _note(vault, TARGET)
-    _note(vault, "journal/daily/2024-01-05.md", "Lunch with Maurizio.", type_="journal")
-
-    found = _by_path(_related(vault))
-
-    assert MENTIONS in found["journal/daily/2024-01-05.md"].relations
-    assert found["journal/daily/2024-01-05.md"].due is False
-
-
-def test_a_recently_updated_note_is_not_due(tmp_path: Path) -> None:
-    vault = _vault(tmp_path)
-    _note(vault, TARGET)
-    fresh = vault / "People/Sofia.md"
-    fresh.parent.mkdir(parents=True, exist_ok=True)
-    fresh.write_text(
-        f"---\ntype: person\nupdated: {TODAY.isoformat()}\n---\n\n# Sofia\n\nMaurizio is VP Marketing.\n",
-        encoding="utf-8",
-    )
-
-    assert _by_path(_related(vault))["People/Sofia.md"].due is False
-
-
 def test_link_relations_rank_before_mentions_and_the_rest_are_counted(tmp_path: Path) -> None:
     vault = _vault(tmp_path)
     _note(vault, TARGET, extra="related:\n  - People/Zed.md\n")
@@ -184,7 +135,7 @@ def test_a_path_outside_the_vault_is_refused(tmp_path: Path) -> None:
     vault = _vault(tmp_path)
     (tmp_path / "x.md").write_text("# x\n", encoding="utf-8")
 
-    with pytest.raises(mr.MemoryReceiptError):
+    with pytest.raises(NoteTargetRefused):
         _related(vault, "../x.md")
 
 
@@ -218,8 +169,11 @@ class _Install:
 class _Plane:
     def __init__(self, install: _Install) -> None:
         self.config = install
+        # No chat is visible to this stub, so every turn reads as attended.
+        self.pcm = SimpleNamespace(get_chat=lambda _chat_id: None)
 
     _workspace = cp.CiaoControlPlane._workspace
+    _unattended_turn = cp.CiaoControlPlane._unattended_turn
     note_related = cp.CiaoControlPlane.note_related
 
 

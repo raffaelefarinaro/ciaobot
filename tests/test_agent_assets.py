@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -195,22 +196,28 @@ def test_create_command_writes_canonical_file_vault_mirror_and_claude_link(tmp_p
     assert link_source(link) == target.resolve()
 
 
-def test_update_and_delete_custom_command(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["summarize-decision", "remember"])
+def test_update_and_delete_custom_command(tmp_path: Path, name: str) -> None:
     client = _client(tmp_path)
     create = client.post(
         "/api/agent-assets/commands",
         json={
             "workspace": TEST_WORKSPACE,
-            "name": "summarize-decision",
+            "name": name,
             "description": "Summarize a decision.",
             "argument_hint": "<notes>",
             "prompt": "Old prompt.",
         },
     )
     assert create.status_code == 201
+    target = tmp_path / "commands" / f"{name}.md"
+    claude = tmp_path / ".claude" / "commands" / f"{name}.md"
+    opencode = tmp_path / ".opencode" / "commands" / f"{name}.md"
+    assert is_link(claude) and link_source(claude) == target.resolve()
+    assert "Old prompt." in opencode.read_text(encoding="utf-8")
 
     update = client.patch(
-        "/api/agent-assets/commands/summarize-decision",
+        f"/api/agent-assets/commands/{name}",
         json={
             "workspace": TEST_WORKSPACE,
             "description": "Summarize a decision into the vault.",
@@ -220,59 +227,39 @@ def test_update_and_delete_custom_command(tmp_path: Path) -> None:
     )
 
     assert update.status_code == 200
-    target = tmp_path / "commands" / "summarize-decision.md"
     text = target.read_text(encoding="utf-8")
     assert "argument-hint: <decision notes>" in text
     assert "New prompt." in text
-    mirror = tmp_path / "memory-vault" / "Workspace" / "Commands" / "summarize-decision.md"
+    mirror = tmp_path / "memory-vault" / "Workspace" / "Commands" / f"{name}.md"
     assert "New prompt." in mirror.read_text(encoding="utf-8")
+    assert claude.read_text(encoding="utf-8") == text
+    opencode_text = opencode.read_text(encoding="utf-8")
+    assert "New prompt." in opencode_text
+    assert "Old prompt." not in opencode_text
 
     delete = client.delete(
-        f"/api/agent-assets/commands/summarize-decision?workspace={TEST_WORKSPACE}"
+        f"/api/agent-assets/commands/{name}?workspace={TEST_WORKSPACE}"
     )
 
     assert delete.status_code == 200
     assert not target.exists()
     assert not mirror.exists()
-    assert not (tmp_path / ".claude" / "commands" / "summarize-decision.md").exists()
+    assert not is_link(claude) and not claude.exists()
+    assert not opencode.exists()
 
 
-def test_agent_assets_labels_unmodified_stock_command_as_built_in(tmp_path: Path) -> None:
-    from importlib import resources
-
-    stock_text = (
-        resources.files("ciao.stock").joinpath("commands", "remember.md").read_text(encoding="utf-8")
-    )
+def test_agent_assets_labels_every_workspace_command_as_custom(tmp_path: Path) -> None:
     commands_dir = tmp_path / "commands"
     commands_dir.mkdir()
-    (commands_dir / "remember.md").write_text(stock_text, encoding="utf-8")
+    (commands_dir / "interrogation.md").write_text("# A copy of a retired stock command\n", encoding="utf-8")
 
     resp = _client(tmp_path).get("/api/agent-assets")
 
     assert resp.status_code == 200
-    remember = next(c for c in resp.json()["commands"] if c["name"] == "remember")
-    assert remember["scope"] == "built-in"
-    assert remember["source"] == "ciaobot"
-    assert remember["editable"] is True
-
-
-def test_agent_assets_labels_edited_stock_command_as_custom(tmp_path: Path) -> None:
-    from importlib import resources
-
-    stock_text = (
-        resources.files("ciao.stock").joinpath("commands", "remember.md").read_text(encoding="utf-8")
-    )
-    commands_dir = tmp_path / "commands"
-    commands_dir.mkdir()
-    (commands_dir / "remember.md").write_text(stock_text + "\nExtra local instruction.\n", encoding="utf-8")
-
-    resp = _client(tmp_path).get("/api/agent-assets")
-
-    assert resp.status_code == 200
-    remember = next(c for c in resp.json()["commands"] if c["name"] == "remember")
-    assert remember["scope"] == "custom"
-    assert remember["source"] == "workspace"
-    assert remember["editable"] is True
+    command = next(c for c in resp.json()["commands"] if c["name"] == "interrogation")
+    assert command["scope"] == "custom"
+    assert command["source"] == "workspace"
+    assert command["editable"] is True
 
 
 def test_create_subagent_rejects_installed_name_collision(tmp_path: Path) -> None:
@@ -295,15 +282,15 @@ def test_create_subagent_rejects_installed_name_collision(tmp_path: Path) -> Non
 
 
 def test_create_command_rejects_installed_name_collision(tmp_path: Path) -> None:
-    installed = tmp_path / ".claude" / "commands" / "remember.md"
+    installed = tmp_path / ".claude" / "commands" / "weekly-status.md"
     installed.parent.mkdir(parents=True)
-    installed.write_text("# System remember\n", encoding="utf-8")
+    installed.write_text("# System weekly status\n", encoding="utf-8")
 
     resp = _client(tmp_path).post(
         "/api/agent-assets/commands",
         json={
             "workspace": TEST_WORKSPACE,
-            "name": "remember",
+            "name": "weekly-status",
             "description": "Replacement.",
             "prompt": "Do something else.",
         },
@@ -401,7 +388,7 @@ def test_workspace_health_still_reports_broken_claude_skill_links(tmp_path: Path
     assert any(check["id"] == "broken-skill-stale" for check in data["checks"])
 
 
-def _rerooted_client(root: Path) -> TestClient:
+def _per_root_client(root: Path) -> TestClient:
     """A client on a re-rooted install: one real agent root per workspace.
 
     `agent_root` returns a per-workspace SUBDIRECTORY here, which is the only
@@ -453,7 +440,7 @@ def test_asset_lists_are_scoped_to_the_named_workspace(tmp_path: Path) -> None:
     Two workspaces each own a command of the same name. Scoping the read is
     what makes the write safe: an edit reaches the file the row came from.
     """
-    client = _rerooted_client(tmp_path)
+    client = _per_root_client(tmp_path)
     for workspace in ("personal", "work"):
         assert client.post(
             "/api/agent-assets/commands",
@@ -478,7 +465,7 @@ def test_asset_lists_are_scoped_to_the_named_workspace(tmp_path: Path) -> None:
 
 def test_creating_an_asset_writes_into_the_named_workspaces_root(tmp_path: Path) -> None:
     """The file is created under the workspace, not the install root."""
-    client = _rerooted_client(tmp_path)
+    client = _per_root_client(tmp_path)
 
     resp = client.post(
         "/api/agent-assets/commands",
@@ -504,7 +491,7 @@ def test_a_write_naming_an_unknown_workspace_is_refused(tmp_path: Path) -> None:
     Falling back to the install root would file the asset somewhere the user
     did not ask for, and a delete would remove a different workspace's file.
     """
-    client = _rerooted_client(tmp_path)
+    client = _per_root_client(tmp_path)
 
     created = client.post(
         "/api/agent-assets/commands",
@@ -525,7 +512,7 @@ def test_a_write_naming_an_unknown_workspace_is_refused(tmp_path: Path) -> None:
 
 def test_updating_an_asset_reaches_the_workspaces_own_copy(tmp_path: Path) -> None:
     """An edit updates the file behind the row, not the install root's."""
-    client = _rerooted_client(tmp_path)
+    client = _per_root_client(tmp_path)
     client.post(
         "/api/agent-assets/commands",
         json={
@@ -548,7 +535,7 @@ def test_updating_an_asset_reaches_the_workspaces_own_copy(tmp_path: Path) -> No
 
 
 def test_deleting_an_asset_removes_only_that_workspaces_copy(tmp_path: Path) -> None:
-    client = _rerooted_client(tmp_path)
+    client = _per_root_client(tmp_path)
     for workspace in ("personal", "work"):
         client.post(
             "/api/agent-assets/commands",
@@ -584,3 +571,36 @@ def test_frontmatter_string_round_trips_through_hand_reader(d: str) -> None:
 
     text = _frontmatter_string({"name": "x", "description": d}) + "\nbody"
     assert _parse_frontmatter(text)["description"] == d
+
+
+def test_adopted_per_root_vault_health_and_categories_use_registered_root(
+    tmp_path: Path,
+) -> None:
+    """A per-root workspace registered at an adopted folder: health, scan targets
+    and custom categories all read that folder, not the standard location."""
+    from ciao.config import CiaoConfig, WorkspaceConfig
+    from ciao.entity_types import load_entity_types
+    from ciao.web.agent_assets import workspace_health
+
+    root = tmp_path.resolve()
+    notes = root / "work" / "brain"
+    notes.mkdir(parents=True)
+    (notes / "entity-types.yaml").write_text(
+        "- id: client\n  label: Client\n  kind: entity\n  folder: Clients\n",
+        encoding="utf-8",
+    )
+    config = CiaoConfig(
+        pwa_auth_token="test-token",
+        workspace_root=root,
+        vault_root=root / "memory-vault",
+        state_path=root / ".runtime" / "state.json",
+        media_root=root / ".runtime" / "media",
+        workspaces={"work": WorkspaceConfig(name="work", vault_root="work/brain")},
+    )
+
+    checks = {c["id"]: c for c in workspace_health(config)["checks"]}
+
+    assert checks["vault-root-work"]["status"] == "ok"
+    assert checks["vault-writable-work"]["status"] == "ok"
+    assert config.vault_scan_targets() == [(notes, "work", Path("work/brain"))]
+    assert "client" in load_entity_types(config.agent_vault_root("work")).canonical_types()

@@ -8,7 +8,6 @@ import re
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -24,14 +23,17 @@ from ciao.package_version import make_cached_package_status
 from ciao.provider_versions import make_cached_checks
 from ciao.terminal_auth import TerminalGrantStore
 from ciao.terminal_sessions import TerminalSessionManager
-from ciao.web.routes_agent import agent_dispatch_endpoint, agent_status_endpoint
-from ciao.web.routes_chat_actions import chat_action_continue, chat_action_dismiss, chat_action_start
-from ciao.web.routes_mcp import (
-    mcp_status_endpoint,
-    mcp_usage_endpoint,
+from ciao.web.routes_agent import agent_dispatch_endpoint, agent_status_endpoint, mcp_usage_endpoint
+from ciao.web.routes_mcp_agent import ManagedMcpEndpoint, make_manager
+from ciao.web.routes_chat_actions import (
+    chat_action_continue,
+    chat_action_answer,
+    chat_action_dismiss,
+    chat_action_start,
 )
 from ciao.web.auth import AuthMiddleware, make_serializer
 from ciao.web.loop_watchdog import EventLoopWatchdog, InFlightRequests, RequestTimingMiddleware
+from ciao.web.managed_memory_queue import managed_memory_queue
 from ciao.web.request_limits import ApiRequestBodyLimitMiddleware
 from ciao.web.agent_assets import (
     agent_assets_endpoint,
@@ -45,7 +47,7 @@ from ciao.web.agent_assets import (
     workspace_health_endpoint,
     workspace_health_fix_endpoint,
 )
-from ciao.web.commands import list_commands_endpoint, rate_limits_endpoint
+from ciao.web.commands import list_commands_endpoint
 from ciao.web.routes_auth import (
     auth_check,
     auth_host_sign_in,
@@ -69,7 +71,9 @@ from ciao.web.routes_api import (
     chat_archive,
     chat_continue,
     chat_detail,
+    chat_worktree_changes,
     chat_file_path,
+    resolve_chat_file_paths,
     chat_fork,
     chat_handover,
     chat_images,
@@ -82,20 +86,17 @@ from ciao.web.routes_api import (
     chat_compact,
     chat_prompt,
     chat_stop,
-    chat_move_to_background,
-    chat_background_task_stop,
     chat_new_session,
-    chat_subagents,
-    running_subagents,
     chats_mark_all_read,
-    cli_stats,
+    usage_stats_endpoint,
     file_content,
     file_history,
     file_restore,
     create_project,
     create_project_chat,
     create_schedule,
-    debug_issues,
+    create_schedule_draft,
+    get_schedule_draft,
     desktop_drop_import,
     handover_merge,
     image_blob,
@@ -109,19 +110,11 @@ from ciao.web.routes_api import (
     local_backup_settings,
     local_backup_status,
     list_all_chats,
+    search_chats,
     list_models,
     archive_workspace_setting,
     list_archived_workspaces,
     restore_archived_workspace,
-    gws_integration_settings,
-    gws_save_client_secret,
-    gws_auth_url,
-    gws_exchange_code,
-    gws_add_profile,
-    gws_remove_profile,
-    gws_relogin_start,
-    gws_relogin_status,
-    gws_relogin_cancel,
     provider_connection_action,
     provider_config_settings,
     settings_appearance,
@@ -138,14 +131,9 @@ from ciao.web.routes_api import (
     setup_status_endpoint,
     list_completed_projects,
     list_projects,
-    list_proposals,
     list_housekeeping,
     run_housekeeping_action,
     dismiss_housekeeping_action,
-    list_update_tasks,
-    start_update_task,
-    dismiss_update_task,
-    reopen_update_task,
     list_schedules,
     list_workspaces,
     project_chats,
@@ -155,34 +143,36 @@ from ciao.web.routes_api import (
     libreoffice_status_endpoint,
     project_restore,
     project_files_list,
-    project_files_upload,
     repo_candidates,
-    dismiss_older_than,
-    memory_receipt_undo,
-    memory_receipt_detail,
-    memory_receipts,
     memory_entity_types,
-    proposal_action,
-    proposal_implement,
-    proposal_preview,
-    proposals_batch,
-    proposals_handover,
-    proposals_history,
     run_schedule_now,
     schedule_detail,
     startup_status_endpoint,
+    runtime_issues_endpoint,
     menubar_chats_endpoint,
     status_endpoint,
     reorder_workspaces,
     upsert_workspace_setting,
+    workspace_shared_brain_folders,
+    workspace_shared_brain_preview,
+    workspace_shared_brains,
+
     vault_backlinks,
     vault_delete_note,
     vault_graph,
-    vault_review,
+    vault_shared_brain_graph,
+    care_report,
+    memory_changes,
+    unsure_list,
+    skill_proposals,
+    memory_proposals,
+    proposal_decision,
     vault_markdown_paths,
     system_prompt,
     workspace_binary,
+    workspace_dir,
     workspace_file,
+    workspace_file_path,
     workspace_html,
     workspace_file_write,
     workspace_image,
@@ -193,8 +183,6 @@ from ciao.web.routes_node import (
     package_changelog_endpoint,
     package_status_endpoint,
     package_update_endpoint,
-    update_start_endpoint,
-    update_status_endpoint,
 )
 from ciao.web.routes_push import (
     push_public_key,
@@ -220,15 +208,6 @@ from ciao.web.routes_welcome import (
 )
 from ciao.web.routes_onboarding import complete_onboarding, get_onboarding, patch_onboarding
 from ciao.web.routes_api import onboarding_interview
-from ciao.web.routes_import import (
-    import_batch_cancel,
-    import_batch_delete,
-    import_batch_run,
-    import_batches_create,
-    import_batches_list,
-    import_preview,
-    import_sources,
-)
 from ciao.web.routes_service_login import service_login_status, service_login_update
 from ciao.web.routes_tasks import (
     task_add_update,
@@ -259,9 +238,6 @@ from ciao.web.security import SecurityHeadersMiddleware
 
 logger = logging.getLogger(__name__)
 
-if TYPE_CHECKING:
-    from ciao.native_installer import NativeBootstrapContext
-
 STATIC_DIR = Path(__file__).parent / "static"
 
 
@@ -278,8 +254,6 @@ class CacheControlStaticFiles(StaticFiles):
     """StaticFiles subclass that sets long-term caching for hashed assets."""
 
     def file_response(self, full_path, stat_result, scope, status_code=200) -> Response:
-        # Starlette guesses from the module-level mimetypes table, which on
-        # Windows reads the registry; see ciao.os_support.media_types.
         response = FileResponse(
             full_path,
             status_code=status_code,
@@ -341,7 +315,7 @@ class HashedAssetCompression:
             for name, _ in headers
         )
         should_compress = eligible and accepts_gzip and not has_range and not has_condition
-        # Starlette 1.7 checks for a lowercase substring. Normalize only a
+        # Starlette's GZipMiddleware checks for a lowercase substring. Normalize only a
         # valid gzip negotiation so q=0, xgzip and uppercase tokens behave
         # according to HTTP token and quality-value rules.
         headers = [(name, value) for name, value in headers if name.lower() != b"accept-encoding"]
@@ -405,23 +379,7 @@ def _spa_catchall(request):
     return FileResponse(STATIC_DIR / "index.html", status_code=404, headers=headers)
 
 
-def create_app(config, app_settings=None, mcp_service=None, *, installer_bootstrap: bool = False, installer_run_id: str | None = None, native_bootstrap: "NativeBootstrapContext | None" = None) -> Starlette:
-    import uuid
-    if installer_bootstrap and not config.bootstrap_mode:
-        raise ValueError("installer bootstrap requires bootstrap-mode config")
-    canonical_run_id: str | None = None
-    if installer_bootstrap:
-        try:
-            canonical_run_id = str(uuid.UUID(installer_run_id or ""))
-        except ValueError as exc:
-            raise ValueError("installer bootstrap requires a valid run id") from exc
-    elif installer_run_id is not None:
-        raise ValueError("installer run id requires installer bootstrap mode")
-    if native_bootstrap is not None:
-        if not installer_bootstrap:
-            raise ValueError("native bootstrap requires installer bootstrap mode")
-        if native_bootstrap.run_id != canonical_run_id:
-            raise ValueError("native bootstrap run id does not match the server run id")
+def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
     serializer = make_serializer(config.pwa_auth_token)
 
     routes = [
@@ -437,6 +395,9 @@ def create_app(config, app_settings=None, mcp_service=None, *, installer_bootstr
         Route("/api/workspaces", upsert_workspace_setting, methods=["POST"]),
         Route("/api/workspaces/reorder", reorder_workspaces, methods=["POST"]),
         Route("/api/workspaces/{name}", upsert_workspace_setting, methods=["PATCH"]),
+        Route("/api/workspaces/{name}/shared-brains", workspace_shared_brains, methods=["GET"]),
+        Route("/api/workspaces/{name}/shared-brains/preview", workspace_shared_brain_preview, methods=["GET"]),
+        Route("/api/shared-brain-folders", workspace_shared_brain_folders, methods=["GET"]),
         # Literal `archived` paths precede the {name} pattern. DELETE is kept as
         # an alias of archive for existing scripts: it no longer deletes.
         Route("/api/workspaces/archived", list_archived_workspaces, methods=["GET"]),
@@ -459,15 +420,17 @@ def create_app(config, app_settings=None, mcp_service=None, *, installer_bootstr
         Route("/api/projects/{project_id}/chats", project_chats, methods=["GET"]),
         Route("/api/projects/{project_id}/chats", create_project_chat, methods=["POST"]),
         Route("/api/projects/{project_id}/files", project_files_list, methods=["GET"]),
-        Route("/api/projects/{project_id}/files", project_files_upload, methods=["POST"]),
         Route("/api/repos/candidates", repo_candidates, methods=["GET"]),
         Route("/api/desktop-drop", desktop_drop_import, methods=["POST"]),
         # Chats
         Route("/api/chats", list_all_chats, methods=["GET"]),
+        Route("/api/chats/search", search_chats, methods=["POST"]),
         # /read-all must precede /{chat_id} so the literal isn't swallowed.
         Route("/api/chats/read-all", chats_mark_all_read, methods=["POST"]),
         Route("/api/chats/{chat_id}", chat_detail, methods=["GET", "PATCH", "DELETE"]),
+        Route("/api/chats/{chat_id}/worktree-changes", chat_worktree_changes, methods=["GET"]),
         Route("/api/chats/{chat_id}/file-path", chat_file_path, methods=["GET"]),
+        Route("/api/chats/{chat_id}/file-paths/resolve", resolve_chat_file_paths, methods=["POST"]),
         Route("/api/chats/{chat_id}/new", chat_new_session, methods=["POST"]),
         Route("/api/chats/{chat_id}/handover", chat_handover, methods=["POST"]),
         Route("/api/chats/{chat_id}/fork", chat_fork, methods=["POST"]),
@@ -477,27 +440,23 @@ def create_app(config, app_settings=None, mcp_service=None, *, installer_bootstr
         Route("/api/chats/{chat_id}/unread", chat_mark_unread, methods=["POST"]),
         Route("/api/chats/{chat_id}/retry", chat_retry, methods=["POST"]),
         Route("/api/chats/{chat_id}/stop", chat_stop, methods=["POST"]),
-        Route("/api/chats/{chat_id}/move-to-background", chat_move_to_background, methods=["POST"]),
         Route("/api/chats/{chat_id}/actions/{action_id}/start", chat_action_start, methods=["POST"]),
         Route("/api/chats/{chat_id}/actions/{action_id}/dismiss", chat_action_dismiss, methods=["POST"]),
         Route("/api/chats/{chat_id}/actions/{action_id}/continue", chat_action_continue, methods=["POST"]),
-        Route(
-            "/api/chats/{chat_id}/background-tasks/{task_id}/stop",
-            chat_background_task_stop,
-            methods=["POST"],
-        ),
+        Route("/api/chats/{chat_id}/actions/{action_id}/answer", chat_action_answer, methods=["POST"]),
         Route("/api/chats/{chat_id}/prompt", chat_prompt, methods=["POST"]),
         Route("/api/chats/{chat_id}/compact", chat_compact, methods=["POST"]),
         Route("/api/chats/{chat_id}/messages", chat_messages, methods=["GET"]),
         Route("/api/chats/{chat_id}/messages/part", chat_message_part, methods=["GET"]),
-        Route("/api/chats/{chat_id}/subagents", chat_subagents, methods=["GET"]),
-        Route("/api/subagents/running", running_subagents, methods=["GET"]),
         Route("/api/chats/{chat_id}/images", chat_images, methods=["POST"]),
         Route("/api/chats/{chat_id}/attachments", chat_attachments_upload, methods=["POST"]),
         Route("/api/images/{ref}", image_blob, methods=["GET"]),
         # Host file viewer/editor. Absolute paths are intentional; endpoints
         # enforce type and size allowlists rather than a workspace sandbox.
         Route("/api/workspace-file", workspace_file, methods=["GET"]),
+        Route("/api/workspace-file-path", workspace_file_path, methods=["GET"]),
+        # Read-only folder listing, confined to named roots (see workspace_dir).
+        Route("/api/workspace-dir", workspace_dir, methods=["GET"]),
         Route("/api/system-prompt", system_prompt, methods=["GET"]),
         # Preview side of the same file for artifacts: text/html under a
         # sandboxing CSP, so the panel can embed the rendered page.
@@ -505,8 +464,15 @@ def create_app(config, app_settings=None, mcp_service=None, *, installer_bootstr
         Route("/api/workspace-file", workspace_file_write, methods=["POST"]),
         Route("/api/vault-markdown-paths", vault_markdown_paths, methods=["GET"]),
         Route("/api/vault/backlinks", vault_backlinks, methods=["GET"]),
-        Route("/api/vault/review", vault_review, methods=["GET", "POST"]),
         Route("/api/vault/graph", vault_graph, methods=["GET"]),
+        Route("/api/vault/shared-brain-graph", vault_shared_brain_graph, methods=["GET"]),
+        Route("/api/care-report", care_report, methods=["GET"]),
+        Route("/api/memory/unsure", unsure_list, methods=["GET", "POST"]),
+        Route("/api/memory/changes", memory_changes, methods=["GET"]),
+        Route("/api/memory/skill-proposals", skill_proposals, methods=["GET"]),
+        Route("/api/memory/managed-queue", managed_memory_queue, methods=["GET", "POST"]),
+        Route("/api/memory/proposals", memory_proposals, methods=["GET"]),
+        Route("/api/memory/proposal-decision", proposal_decision, methods=["POST"]),
         Route("/api/vault/note", vault_delete_note, methods=["DELETE"]),
         Route("/api/workspace-image", workspace_image, methods=["GET"]),
         Route("/api/workspace-binary", workspace_binary, methods=["GET"]),
@@ -530,6 +496,7 @@ def create_app(config, app_settings=None, mcp_service=None, *, installer_bootstr
         ),
         # host-only reads/opens: session + host_browser_request; never in _LOOPBACK_ONLY_API
         Route("/api/welcome", welcome_status, methods=["GET"]),
+        Route("/api/runtime-issues", runtime_issues_endpoint, methods=["GET"]),
         Route("/api/welcome/password", welcome_password, methods=["GET"]),
         Route("/api/welcome/open-folder", welcome_open_folder, methods=["POST"]),
         Route("/api/welcome/dismiss", welcome_dismiss, methods=["POST"]),
@@ -541,6 +508,8 @@ def create_app(config, app_settings=None, mcp_service=None, *, installer_bootstr
         # Schedules
         Route("/api/schedules", list_schedules, methods=["GET"]),
         Route("/api/schedules", create_schedule, methods=["POST"]),
+        Route("/api/schedule-drafts/{draft_id}", get_schedule_draft, methods=["GET"]),
+        Route("/api/schedule-drafts/{draft_id}/create", create_schedule_draft, methods=["POST"]),
         Route("/api/schedule-run/{schedule_id}", run_schedule_now, methods=["POST"]),
         Route("/api/schedules/{schedule_id}", schedule_detail, methods=["PATCH", "DELETE"]),
         # Workspace task board (B3). Every route names a *workspace*, never a
@@ -585,27 +554,11 @@ def create_app(config, app_settings=None, mcp_service=None, *, installer_bootstr
         Route("/api/tasks/{task_id}", task_get, methods=["GET"]),
         Route("/api/tasks/{task_id}", task_update, methods=["PATCH"]),
         Route("/api/tasks/{task_id}", task_delete, methods=["DELETE"]),
-        # Runtime issue report (dev mode only) — Settings → Debug card
-        Route("/api/debug/issues", debug_issues, methods=["GET"]),
         # Slash commands (project + user level)
         Route("/api/commands", list_commands_endpoint, methods=["GET"]),
         # Agent-facing instruction, subagent, and command assets.
         Route("/api/agent-assets", agent_assets_endpoint, methods=["GET"]),
         Route("/api/agent-assets/audit", os_audit_endpoint, methods=["GET"]),
-        Route("/api/proposals", list_proposals, methods=["GET"]),
-        Route("/api/proposals/history", proposals_history, methods=["GET"]),
-        Route("/api/proposals/handover", proposals_handover, methods=["GET"]),
-        Route("/api/proposals/batch", proposals_batch, methods=["POST"]),
-        Route("/api/proposals/{id}/preview", proposal_preview, methods=["GET"]),
-        # Before the `{action}` route: Starlette matches in order, and
-        # `/api/proposals/{id}/implement` would otherwise be read as an `accept`
-        # or `dismiss` action and refused.
-        Route("/api/proposals/{id}/implement", proposal_implement, methods=["POST"]),
-        Route("/api/proposals/dismiss-older-than", dismiss_older_than, methods=["POST"]),
-        Route("/api/proposals/{id}/{action}", proposal_action, methods=["POST"]),
-        Route("/api/memory/receipts", memory_receipts, methods=["GET"]),
-        Route("/api/memory/receipts/{id}", memory_receipt_detail, methods=["GET"]),
-        Route("/api/memory/receipts/{id}/undo", memory_receipt_undo, methods=["POST"]),
         Route("/api/memory/entity-types", memory_entity_types, methods=["GET", "PATCH"]),
         Route("/api/workspace-health", workspace_health_endpoint, methods=["GET"]),
         Route("/api/workspace-health/fix", workspace_health_fix_endpoint, methods=["POST"]),
@@ -613,14 +566,6 @@ def create_app(config, app_settings=None, mcp_service=None, *, installer_bootstr
         Route("/api/housekeeping", list_housekeeping, methods=["GET"]),
         Route("/api/housekeeping/{action_id}/run", run_housekeeping_action, methods=["POST"]),
         Route("/api/housekeeping/{action_id}/dismiss", dismiss_housekeeping_action, methods=["POST"]),
-        # "After this update" tasks: the offered list, and the one idempotent
-        # launch that turns a task into a chat with the packaged prompt in it.
-        # Session-protected like every other /api route; not loopback-only,
-        # because a second device is exactly the race the idempotency is for.
-        Route("/api/update-tasks", list_update_tasks, methods=["GET"]),
-        Route("/api/update-tasks/{task_id}/start", start_update_task, methods=["POST"]),
-        Route("/api/update-tasks/{task_id}/dismiss", dismiss_update_task, methods=["POST"]),
-        Route("/api/update-tasks/{task_id}/reopen", reopen_update_task, methods=["POST"]),
         Route("/api/agent-assets/subagents", create_subagent_endpoint, methods=["POST"]),
         Route("/api/agent-assets/subagents/{name}", update_subagent_endpoint, methods=["PATCH"]),
         Route("/api/agent-assets/subagents/{name}", delete_subagent_endpoint, methods=["DELETE"]),
@@ -628,7 +573,6 @@ def create_app(config, app_settings=None, mcp_service=None, *, installer_bootstr
         Route("/api/agent-assets/commands/{name}", update_command_endpoint, methods=["PATCH"]),
         Route("/api/agent-assets/commands/{name}", delete_command_endpoint, methods=["DELETE"]),
         # Claude subscription rate-limit buckets (5h / weekly / overage)
-        Route("/api/rate-limits", rate_limits_endpoint, methods=["GET"]),
         # Models & Status
         Route("/api/models", list_models, methods=["GET"]),
         Route("/api/settings/routines", settings_routines, methods=["GET", "PATCH"]),
@@ -640,15 +584,6 @@ def create_app(config, app_settings=None, mcp_service=None, *, installer_bootstr
             provider_connection_action,
             methods=["POST"],
         ),
-        Route("/api/integrations/gws", gws_integration_settings, methods=["GET"]),
-        Route("/api/integrations/gws/client-secret", gws_save_client_secret, methods=["POST"]),
-        Route("/api/integrations/gws/auth-url", gws_auth_url, methods=["POST"]),
-        Route("/api/integrations/gws/exchange", gws_exchange_code, methods=["POST"]),
-        Route("/api/integrations/gws/profiles/add", gws_add_profile, methods=["POST"]),
-        Route("/api/integrations/gws/profiles/remove", gws_remove_profile, methods=["POST"]),
-        Route("/api/integrations/gws/relogin/start", gws_relogin_start, methods=["POST"]),
-        Route("/api/integrations/gws/relogin/status", gws_relogin_status, methods=["GET"]),
-        Route("/api/integrations/gws/relogin/cancel", gws_relogin_cancel, methods=["POST"]),
         Route("/api/status", status_endpoint, methods=["GET", "PATCH"]),
         Route("/api/startup-status", startup_status_endpoint, methods=["GET"]),
         Route("/api/menubar-chats", menubar_chats_endpoint, methods=["GET"]),
@@ -666,8 +601,6 @@ def create_app(config, app_settings=None, mcp_service=None, *, installer_bootstr
         # start an update from a browser, exactly as they may
         # POST /api/admin/restart. Stage and apply run chained in one background
         # job; the card polls the status route.
-        Route("/api/update/status", update_status_endpoint, methods=["GET"]),
-        Route("/api/update/start", update_start_endpoint, methods=["POST"]),
         Route("/api/setup/finish", setup_finish_endpoint, methods=["POST"]),
         Route("/api/setup/list-dirs", setup_list_dirs_endpoint, methods=["GET"]),
         Route("/api/setup/inspect-folder", setup_inspect_folder_endpoint, methods=["GET"]),
@@ -676,9 +609,8 @@ def create_app(config, app_settings=None, mcp_service=None, *, installer_bootstr
         Route("/api/workspace-move", workspace_move_start_endpoint, methods=["POST"]),
         Route("/api/workspace-move/dirs", workspace_move_dirs_endpoint, methods=["GET"]),
         Route("/api/workspace-move/plan", workspace_move_plan_endpoint, methods=["POST"]),
-        Route("/api/stats", cli_stats, methods=["GET"]),
+        Route("/api/stats", usage_stats_endpoint, methods=["GET"]),
         Route("/api/agent/status", agent_status_endpoint, methods=["GET"]),
-        Route("/api/mcp/status", mcp_status_endpoint, methods=["GET"]),
         Route("/api/mcp/usage", mcp_usage_endpoint, methods=["GET"]),
         # Push notifications
         Route("/api/push/public-key", push_public_key, methods=["GET"]),
@@ -707,30 +639,6 @@ def create_app(config, app_settings=None, mcp_service=None, *, installer_bootstr
         ),
         Route("/api/webhooks/{trigger_id}", webhook_update, methods=["PATCH"]),
         Route("/api/webhooks/{trigger_id}", webhook_delete, methods=["DELETE"]),
-        # Import consent (C5): discovery is metadata only and the preview reads
-        # the *selected* conversations, so neither answers before a person has
-        # chosen what to process. Session-protected like every other /api route;
-        # no extraction lives here (C7); the batch store (C6) is the routes below.
-        Route("/api/import/sources", import_sources, methods=["GET"]),
-        Route("/api/import/preview", import_preview, methods=["POST"]),
-        # Import batches (C6): the private per-workspace batch store, and the
-        # run (C7) that drives one into the review queue. The literal `cancel`
-        # and `run` segments precede the bare `{batch_id}` pattern so neither is
-        # read as a batch id. `run` schedules the extraction and starts no turn
-        # in the request; the batch is the one-running-at-a-time gate.
-        Route("/api/import/batches", import_batches_create, methods=["POST"]),
-        Route("/api/import/batches", import_batches_list, methods=["GET"]),
-        Route(
-            "/api/import/batches/{batch_id}/run",
-            import_batch_run,
-            methods=["POST"],
-        ),
-        Route(
-            "/api/import/batches/{batch_id}/cancel",
-            import_batch_cancel,
-            methods=["POST"],
-        ),
-        Route("/api/import/batches/{batch_id}", import_batch_delete, methods=["DELETE"]),
         # Per-device working-branch flow: commit-to-main + agent-merged handover
         Route("/api/local/status", local_status, methods=["GET"]),
         Route("/api/local/preflight", local_preflight, methods=["GET"]),
@@ -782,8 +690,11 @@ def create_app(config, app_settings=None, mcp_service=None, *, installer_bootstr
 
     # The agent CLI loopback is mounted before the SPA catch-all. Its own
     # bearer authentication is independent from the browser's signed session
-    # cookie. The MCP surface was removed in S6.
+    # cookie. The managed MCP transport has its own audience and boundary.
     routes.append(Route("/agent/v1/{op}", agent_dispatch_endpoint, methods=["POST"]))
+    routes.append(Route("/agent/mcp", ManagedMcpEndpoint()))
+    routes.append(Route("/agent/mcp/", ManagedMcpEndpoint()))
+    routes.append(Route("/agent/mcp/{path:path}", ManagedMcpEndpoint()))
 
     # The webhook ingress receiver (A3). Bearer-authenticated by one trigger's own
     # secret, so it is deliberately outside the PWA session cookie and outside
@@ -834,10 +745,12 @@ def create_app(config, app_settings=None, mcp_service=None, *, installer_bootstr
     async def _lifespan(_app):
         from ciao.setup_status import warm_claude_discovery_cache
 
-        # `claude mcp list` health-checks every connector and can take ~12s;
-        # warm the discovery cache at startup so the first Settings -> Models & providers
-        # visit serves a populated list instead of blocking on the probe.
-        warm_claude_discovery_cache(getattr(config, "workspace_root", None))
+        # Warm the Claude skill discovery cache at startup so the first
+        # Settings -> Models & providers visit does not block on it.
+        from ciao import provider_registry
+
+        if provider_registry.is_enabled(config, "claude"):
+            warm_claude_discovery_cache()
         # The first login-shell probe can take seconds; every chat start reads
         # this cached value, so pay for it here, off the event loop.
         from ciao.tool_path import login_shell_path
@@ -858,8 +771,14 @@ def create_app(config, app_settings=None, mcp_service=None, *, installer_bootstr
         watchdog = EventLoopWatchdog(in_flight_requests)
         watchdog.start()
         try:
-            yield
+            if _app.state.mcp_service is not None:
+                _app.state.mcp_manager = make_manager(_app.state.mcp_service)
+                async with _app.state.mcp_manager.run():
+                    yield
+            else:
+                yield
         finally:
+            _app.state.mcp_manager = None
             await watchdog.stop()
             # Shutdown runs even if the lifespan exits by raising or
             # cancellation (not just a normal shutdown message), so provider
@@ -887,9 +806,6 @@ def create_app(config, app_settings=None, mcp_service=None, *, installer_bootstr
     app.state.serializer = serializer
     app.state.in_flight_requests = in_flight_requests
     app.state.config = config
-    app.state.installer_bootstrap = installer_bootstrap
-    app.state.installer_run_id = installer_run_id
-    app.state.native_bootstrap = native_bootstrap
     app.state.terminal_clock = time.monotonic
     app.state.terminal_grants = TerminalGrantStore(clock=app.state.terminal_clock)
     # The one owner of every terminal shell the browser opens. It is built
@@ -900,11 +816,12 @@ def create_app(config, app_settings=None, mcp_service=None, *, installer_bootstr
     # tests that build the app without one; the route 503s in that case.
     app.state.app_settings = app_settings
     app.state.mcp_service = mcp_service
+    app.state.mcp_manager = None
     # Cache the GitHub release lookup so opening Settings repeatedly does not
     # exhaust the API rate limit (especially on shared/NAT egress IPs).
     app.state.package_status_fetcher = make_cached_package_status()
     # Offline provider-CLI check, cached for 10 min (Check again invalidates); backs the Home provider tile.
-    app.state.provider_checks_fetcher = make_cached_checks(ttl=600.0)
+    app.state.provider_checks_fetcher = make_cached_checks(ttl=600.0, config=config)
     # Filled in off the request path by /api/startup-status so the menu bar can
     # show an available release without that endpoint ever waiting on GitHub.
     app.state.update_hint = ("", False)

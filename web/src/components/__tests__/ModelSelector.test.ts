@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { defineComponent, nextTick, ref } from 'vue'
 import ModelSelector, { type ModelSection } from '../ModelSelector.vue'
 
 beforeEach(() => {
@@ -68,6 +68,25 @@ describe('ModelSelector', () => {
 
   afterEach(() => {
     document.body.innerHTML = ''
+  })
+
+  it.each([false, true])('preserves newly moved focus when an open selector is removed (triggerless=%s)', async (triggerless) => {
+    const key = ref(0)
+    const Host = defineComponent({
+      components: { ModelSelector },
+      setup: () => ({ key, triggerless, sections: SECTIONS }),
+      template: '<div><textarea /><ModelSelector v-if="!triggerless || !key" :key="key" :sections="sections" :triggerless="triggerless" /></div>',
+    })
+    const wrapper = mount(Host, { attachTo: document.body })
+    if (!triggerless) await wrapper.get('.model-selector__trigger').trigger('click')
+    await flushPromises()
+    wrapper.get<HTMLInputElement>('.model-selector__search').element.focus()
+    key.value++
+    const prompt = wrapper.get<HTMLTextAreaElement>('textarea').element
+    prompt.focus()
+    await flushPromises()
+    expect(document.activeElement).toBe(prompt)
+    wrapper.unmount()
   })
 
   it('exposes the full trigger label as a title, since the label ellipsizes', () => {
@@ -199,6 +218,40 @@ describe('ModelSelector', () => {
     expect(document.activeElement).toBe(trigger.element)
   })
 
+  it('keeps focus on a focusable outside click target', async () => {
+    const wrapper = mountSelector()
+    const outside = document.createElement('textarea')
+    document.body.appendChild(outside)
+    await wrapper.get('.model-selector__trigger').trigger('click')
+    await flushPromises()
+
+    outside.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+    outside.focus() // The browser's pointerdown default action.
+    await flushPromises()
+
+    expect(wrapper.find('.model-selector__popover').exists()).toBe(false)
+    expect(document.activeElement).toBe(outside)
+    wrapper.unmount()
+    outside.remove()
+  })
+
+  it.each([false, true])('does not restore focus over a navigation destination after selection (deferred=%s)', async (deferred) => {
+    const destination = document.createElement('button')
+    document.body.appendChild(destination)
+    const wrapper = mountSelector({ onSelect: () => {
+      if (deferred) nextTick(() => destination.focus())
+      else destination.focus()
+    } })
+    await wrapper.get('.model-selector__trigger').trigger('click')
+    await flushPromises()
+    await wrapper.get('.model-selector__item').trigger('click')
+    await flushPromises()
+
+    expect(document.activeElement).toBe(destination)
+    wrapper.unmount()
+    destination.remove()
+  })
+
   it('supports keyboard navigation and Enter selection without a pointer', async () => {
     const wrapper = mountSelector()
     await wrapper.find('.model-selector__trigger').trigger('click')
@@ -216,6 +269,46 @@ describe('ModelSelector', () => {
     expect(wrapper.find('.model-selector__popover').exists()).toBe(false)
   })
 
+  it.each([
+    { key: 'ArrowDown', isComposing: true },
+    { key: 'ArrowUp', isComposing: true },
+    { key: 'ArrowDown', keyCode: 229 },
+    { key: 'ArrowUp', keyCode: 229 },
+  ])('leaves IME arrow navigation to the input: %o', async init => {
+    const wrapper = mountSelector()
+    await wrapper.get('.model-selector__trigger').trigger('click')
+    await flushPromises()
+    const search = wrapper.get<HTMLInputElement>('.model-selector__search').element
+    search.focus()
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+    search.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(search)
+    expect(wrapper.find('.model-selector__popover').exists()).toBe(true)
+    const ordinary = new KeyboardEvent('keydown', { key: init.key, bubbles: true, cancelable: true })
+    search.dispatchEvent(ordinary)
+    expect(ordinary.defaultPrevented).toBe(true)
+    expect(document.activeElement?.classList.contains('model-selector__item')).toBe(true)
+  })
+
+  it.each([
+    { key: 'Enter', isComposing: true },
+    { key: ' ', isComposing: true },
+    { key: 'Enter', keyCode: 229 },
+    { key: ' ', keyCode: 229 },
+  ])('does not select an option during composition: %o', async init => {
+    const wrapper = mountSelector()
+    await wrapper.get('.model-selector__trigger').trigger('click')
+    await flushPromises()
+    const item = wrapper.get<HTMLButtonElement>('.model-selector__item').element
+    item.focus()
+    const event = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true })
+    item.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
+    expect(wrapper.emitted('select')).toBeUndefined()
+    expect(wrapper.find('.model-selector__popover').exists()).toBe(true)
+  })
+
   it('closes on Escape and restores the trigger', async () => {
     const wrapper = mountSelector()
     const trigger = wrapper.get<HTMLButtonElement>('.model-selector__trigger')
@@ -227,6 +320,42 @@ describe('ModelSelector', () => {
 
     expect(wrapper.find('.model-selector__popover').exists()).toBe(false)
     expect(document.activeElement).toBe(trigger.element)
+  })
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])('keeps the picker open during IME Escape: %o', async init => {
+    const wrapper = mountSelector()
+    await wrapper.get('.model-selector__trigger').trigger('click')
+    await flushPromises()
+    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...init })
+    wrapper.get('.model-selector__search').element.dispatchEvent(event)
+    await flushPromises()
+    expect(event.defaultPrevented).toBe(false)
+    expect(wrapper.find('.model-selector__popover').exists()).toBe(true)
+    const layerEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...init })
+    window.dispatchEvent(layerEvent)
+    await flushPromises()
+    expect(wrapper.find('.model-selector__popover').exists()).toBe(true)
+    await wrapper.get('.model-selector__search').trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(wrapper.find('.model-selector__popover').exists()).toBe(false)
+  })
+
+  it('does not restore the trigger when focus moves elsewhere after Escape', async () => {
+    const outside = document.createElement('textarea')
+    document.body.appendChild(outside)
+    const wrapper = mountSelector()
+    await wrapper.get('.model-selector__trigger').trigger('click')
+    await flushPromises()
+
+    const search = wrapper.get<HTMLInputElement>('.model-selector__search')
+    search.element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    outside.focus()
+    await flushPromises()
+
+    expect(wrapper.find('.model-selector__popover').exists()).toBe(false)
+    expect(document.activeElement).toBe(outside)
+    wrapper.unmount()
+    outside.remove()
   })
 
   it('renders disabled sections with hint', async () => {
@@ -271,16 +400,105 @@ describe('ModelSelector', () => {
   })
 
   it('can render as a triggerless popup and emit close', async () => {
-    const wrapper = mountSelector({ triggerless: true })
+    const wrapper = mountSelector({ triggerless: true, mobileSheet: true })
     await flushPromises()
 
     expect(wrapper.find('.model-selector__trigger').exists()).toBe(false)
     expect(wrapper.find('.model-selector__popover').exists()).toBe(true)
 
+    const closeButton = wrapper.get<HTMLButtonElement>('.model-selector__close')
+    expect(closeButton.attributes('aria-label')).toBe('Close model picker')
+    expect(closeButton.element.closest('[role="listbox"]')).toBeNull()
+    await closeButton.trigger('click')
+    expect(wrapper.emitted('close')).toEqual([['close']])
+  })
+
+  it('keeps the close button out of ordinary trigger-based pickers', async () => {
+    const wrapper = mountSelector()
+    await wrapper.get('.model-selector__trigger').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.model-selector__close').exists()).toBe(false)
+  })
+
+  it('keeps other triggerless pickers free of the mobile chat sheet header', async () => {
+    const wrapper = mountSelector({ triggerless: true })
+    await flushPromises()
+
+    expect(wrapper.find('.model-selector__mobile-header').exists()).toBe(false)
+  })
+
+  it('closes a triggerless picker on Escape', async () => {
+    const wrapper = mountSelector({ triggerless: true })
+    await flushPromises()
+
     await wrapper.find('.model-selector__search').trigger('keydown', { key: 'Escape' })
     await flushPromises()
 
-    expect(wrapper.emitted('close')).toEqual([[]])
+    expect(wrapper.emitted('close')).toEqual([['escape']])
+  })
+
+  it('keeps footer controls outside the listbox and keyboard operable', async () => {
+    const wrapper = mountSelector({ triggerless: true }, { footer: '<button class="footer-action">Continue</button>' })
+    await flushPromises()
+    const button = wrapper.get<HTMLButtonElement>('.footer-action')
+    expect(button.element.closest('[role="listbox"]')).toBeNull()
+    button.element.focus()
+    await button.trigger('keydown', { key: ' ' })
+    expect(wrapper.emitted('select')).toBeUndefined()
+    await button.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('select')).toBeUndefined()
+  })
+
+  it('preserves model arrow selection and Escape with a footer', async () => {
+    const wrapper = mountSelector({ triggerless: true }, { footer: '<button class="footer-action">Continue</button>' })
+    await flushPromises()
+    const search = wrapper.get<HTMLInputElement>('.model-selector__search')
+    search.element.focus()
+    await search.trigger('keydown', { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(wrapper.get('.model-selector__item').element)
+    await wrapper.get('.model-selector__item').trigger('keydown', { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(wrapper.findAll('.model-selector__item')[1].element)
+    await wrapper.get('.model-selector__list').trigger('keydown', { key: 'Escape' })
+    expect(wrapper.emitted('close')).toEqual([['escape']])
+
+    const selected = mountSelector({ triggerless: true })
+    await flushPromises()
+    await selected.get('.model-selector__item').trigger('click')
+    expect(selected.emitted('close')).toEqual([['other']])
+  })
+
+  it('section disabled changes do not steal footer focus', async () => {
+    const wrapper = mountSelector({ triggerless: true }, { footer: '<button class="footer-action">Continue</button>' })
+    await flushPromises()
+    const button = wrapper.get<HTMLButtonElement>('.footer-action')
+    button.element.focus()
+    await wrapper.setProps({ sections: [{ ...SECTIONS[0], disabled: true }] })
+    await nextTick()
+    expect(document.activeElement).toBe(button.element)
+    expect(wrapper.get('.model-selector__item').attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ sections: [{ ...SECTIONS[0], label: 'Updated' }] })
+    await nextTick()
+    expect(document.activeElement).toBe(button.element)
+  })
+
+  it('opening and changing the search query retain search behavior', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView')
+    const scrollIntoView = vi.fn()
+    HTMLElement.prototype.scrollIntoView = scrollIntoView
+    const wrapper = mountSelector({ triggerless: true, modelValue: 'sonnet' })
+    await flushPromises()
+    const search = wrapper.get<HTMLInputElement>('.model-selector__search')
+    expect(document.activeElement).toBe(search.element)
+    await search.setValue('glm')
+    await flushPromises()
+    expect(wrapper.findAll('.model-selector__item')).toHaveLength(1)
+    expect(document.activeElement).toBe(search.element)
+    // The list scrolls itself; nothing asks the page to scroll.
+    expect(scrollIntoView).not.toHaveBeenCalled()
+    wrapper.unmount()
+    if (descriptor) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', descriptor)
+    else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView
   })
 
   // The chat's recovery picker carries its heading and its warning in the
@@ -307,7 +525,7 @@ describe('ModelSelector model names', () => {
   const NAMED_SECTIONS: ModelSection[] = [
     {
       key: 'opencode',
-      label: 'opencode',
+      label: 'OpenCode',
       models: ['openai/gpt-5.6-luna'],
       modelLabels: { 'openai/gpt-5.6-luna': 'GPT-5.6 Luna' },
       modelBadges: { 'openai/gpt-5.6-luna': ['Default', 'openai'] },
@@ -388,5 +606,159 @@ describe('ModelSelector model names', () => {
     expect(wrapper.emitted('select')).toEqual([['openai/gpt-5.6-luna', 'opencode']])
     expect(fetchSpy).not.toHaveBeenCalled()
     fetchSpy.mockRestore()
+  })
+})
+
+describe('ModelSelector list keyboard and selection', () => {
+  beforeEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  async function openSelector(props: Record<string, unknown> = {}) {
+    const wrapper = mountSelector(props)
+    await wrapper.get('.model-selector__trigger').trigger('click')
+    await flushPromises()
+    return wrapper
+  }
+
+  it('keeps filtering when a character is typed on a highlighted row', async () => {
+    const wrapper = await openSelector()
+    const search = wrapper.get<HTMLInputElement>('.model-selector__search')
+    await search.trigger('keydown', { key: 'ArrowDown' })
+    const first = wrapper.get<HTMLButtonElement>('.model-selector__item')
+    expect(document.activeElement).toBe(first.element)
+    await first.trigger('keydown', { key: 'g' })
+    await flushPromises()
+    expect(search.element.value).toBe('g')
+    expect(document.activeElement).toBe(search.element)
+    expect(wrapper.findAll('.model-selector__item').map(item => item.attributes('data-model'))).toEqual(['glm-5.2:cloud'])
+  })
+
+  it('takes Backspace on a row back to the search field', async () => {
+    const wrapper = await openSelector()
+    const search = wrapper.get<HTMLInputElement>('.model-selector__search')
+    await search.setValue('son')
+    await search.trigger('keydown', { key: 'ArrowDown' })
+    const row = wrapper.get<HTMLButtonElement>('.model-selector__item')
+    expect(document.activeElement).toBe(row.element)
+    await row.trigger('keydown', { key: 'Backspace' })
+    await flushPromises()
+    expect(search.element.value).toBe('so')
+    expect(document.activeElement).toBe(search.element)
+  })
+
+  it('leaves modified keys alone on a row', async () => {
+    const wrapper = await openSelector()
+    await wrapper.get('.model-selector__search').trigger('keydown', { key: 'ArrowDown' })
+    const row = wrapper.get<HTMLButtonElement>('.model-selector__item').element
+    const event = new KeyboardEvent('keydown', { key: 'c', metaKey: true, bubbles: true, cancelable: true })
+    row.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(row)
+  })
+
+  it('jumps to the first and last enabled rows with Home and End', async () => {
+    const wrapper = await openSelector({
+      sections: [
+        ...SECTIONS,
+        { key: 'remote', label: 'Remote', models: ['offline-model'], disabled: true, hint: 'Sign in first' },
+      ],
+    })
+    await wrapper.get('.model-selector__search').trigger('keydown', { key: 'ArrowDown' })
+    const rows = wrapper.findAll<HTMLButtonElement>('.model-selector__item')
+    await rows[0].trigger('keydown', { key: 'End' })
+    expect((document.activeElement as HTMLElement).dataset.model).toBe('llama3.1:latest')
+    await wrapper.get('[data-model="llama3.1:latest"]').trigger('keydown', { key: 'Home' })
+    expect((document.activeElement as HTMLElement).dataset.model).toBe('haiku')
+  })
+
+  it('wraps Up from the first row to the last enabled row, skipping a disabled provider', async () => {
+    const wrapper = await openSelector({
+      sections: [
+        ...SECTIONS,
+        { key: 'remote', label: 'Remote', models: ['offline-model'], disabled: true },
+      ],
+    })
+    await wrapper.get('.model-selector__search').trigger('keydown', { key: 'ArrowDown' })
+    await wrapper.get('[data-model="haiku"]').trigger('keydown', { key: 'ArrowUp' })
+    expect((document.activeElement as HTMLElement).dataset.model).toBe('llama3.1:latest')
+  })
+
+  it('scrolls the current model into view in the list only, never the page', async () => {
+    const pageScrolls: string[] = []
+    const original = HTMLElement.prototype.scrollIntoView
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) { pageScrolls.push(this.dataset.model || '') }
+    // A 200px list holding 600px of rows; the current row sits at 450-490.
+    const height = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+      return this.classList.contains('model-selector__list') ? 600 : 0
+    })
+    const client = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+      return this.classList.contains('model-selector__list') ? 200 : 0
+    })
+    const setTop = vi.spyOn(Element.prototype, 'scrollTop', 'set')
+    // jsdom applies no stylesheet; the list is the scroller, as its CSS says.
+    const realStyle = window.getComputedStyle.bind(window)
+    const style = vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => (
+      (el as Element).classList?.contains('model-selector__list')
+        ? ({ ...realStyle(el, pseudo), overflowY: 'auto' } as CSSStyleDeclaration)
+        : realStyle(el, pseudo)
+    ))
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.classList.contains('model-selector__list')) return { top: 100, bottom: 300 } as DOMRect
+      if (this.getAttribute('data-model') === 'llama3.1:latest') return { top: 450, bottom: 490 } as DOMRect
+      return { top: 0, bottom: 0 } as DOMRect
+    })
+    try {
+      await openSelector({ modelValue: 'llama3.1:latest' })
+      await flushPromises()
+      // 490 - 300: just enough to bring the row's bottom into the list.
+      expect(setTop).toHaveBeenCalledWith(190)
+      expect(pageScrolls).toEqual([])
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original
+      height.mockRestore()
+      client.mockRestore()
+      setTop.mockRestore()
+      style.mockRestore()
+      rect.mockRestore()
+    }
+  })
+
+  it('marks the current model with a drawn check and aria-selected, not a text glyph', async () => {
+    const wrapper = await openSelector({ modelValue: 'sonnet' })
+    const current = wrapper.get('[data-model="sonnet"]')
+    expect(current.attributes('aria-selected')).toBe('true')
+    expect(current.find('.model-selector__tick svg').exists()).toBe(true)
+    expect(wrapper.get('[data-model="opus"]').find('.model-selector__tick svg').exists()).toBe(false)
+    expect(wrapper.get('.model-selector__popover').text()).not.toMatch(/[✓▾×]/)
+  })
+})
+
+describe('ModelSelector aliases', () => {
+  afterEach(() => { document.body.innerHTML = '' })
+
+  it('names and highlights a stored alias by the row it stands for, never the raw value', async () => {
+    const wrapper = mount(ModelSelector, {
+      attachTo: document.body,
+      props: {
+        modelValue: 'default',
+        sections: [{
+          key: 'anthropic', label: 'Claude Code', models: ['opus', 'sonnet'],
+          modelLabels: { opus: 'Opus 4.5', sonnet: 'Sonnet 4.5' }, modelAliases: { default: 'opus' },
+        }],
+      },
+    })
+    const trigger = wrapper.get('.model-selector__trigger')
+    expect(trigger.text()).toContain('Opus 4.5')
+    expect(trigger.text()).not.toMatch(/default/i)
+    await trigger.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-model="opus"]').attributes('aria-selected')).toBe('true')
+    expect(wrapper.get('[data-model="sonnet"]').attributes('aria-selected')).toBe('false')
+    wrapper.unmount()
   })
 })

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { boot, COMPOSER, isolate, quiesce } from '../support/app'
+import { boot, COMPOSER, horizontalOverflow, isolate, quiesce, seedInbox, TOUCH_FLOOR } from '../support/app'
 
 /**
  * #2274: the Chat details rail is docked from a ResizeObserver on
@@ -103,7 +103,7 @@ async function measureReadingColumn(
 /**
  * Prototype A at a desktop width: layout facts jsdom cannot see. The review
  * rail must sit beside the request column rather than under it, and the
- * sidebar's stacked top (workspace, New chat, destinations) must not collapse
+ * sidebar's utility row and destinations must not collapse
  * back into one crowded row - which is what it did at the default 340px
  * sidebar before the rail was restacked. The Home section gaps are here for the
  * same reason: one owner for the gap between sections is a claim about real
@@ -111,15 +111,252 @@ async function measureReadingColumn(
  */
 test.use({ viewport: { width: 1440, height: 900 } })
 
+async function openSidebar(page: Page): Promise<void> {
+  await quiesce(page)
+  if (await page.locator('.sidebar.collapsed').count()) {
+    await page.getByRole('button', { name: 'Open sidebar', exact: true }).filter({ visible: true }).first().click()
+  }
+  await quiesce(page)
+}
+
+async function longSidebarFixture(page: Page): Promise<void> {
+  await page.route('**/api/workspaces', async route => {
+    const response = await route.fetch()
+    const data = await response.json()
+    data.workspaces.push(...Array.from({ length: 24 }, (_, i) => ({
+      ...data.workspaces[0], name: `workspace-${i + 3}`,
+    })))
+    await route.fulfill({ response, json: data })
+  })
+  await page.route('**/api/vault/graph?*', async route => {
+    const response = await route.fetch()
+    const data = await response.json()
+    data.nodes.push(...Array.from({ length: 24 }, (_, i) => ({
+      ...data.nodes[0], id: `synthetic-${i}`, type: `category-${i}`, title: `Synthetic note ${i}`,
+    })))
+    await route.fulfill({ response, json: data })
+  })
+  const response = await page.request.post('/__fixture__/projects', {
+    data: { projects: [
+      { project_id: 'alpha-general', name: 'General', workspace: 'alpha', context: '', order: 0, is_auto: true },
+      ...Array.from({ length: 35 }, (_, i) => ({
+        project_id: `shell-project-${i}`, name: `Project ${i}`, workspace: 'alpha', context: '', order: i + 1,
+      })),
+    ] },
+  })
+  expect(response.ok()).toBe(true)
+}
+
+async function expectMenuWithinViewport(page: Page): Promise<void> {
+  await expect.poll(() => page.locator('.workspace-scope-menu').evaluate(el => {
+    const r = el.getBoundingClientRect()
+    const trigger = document.querySelector('.workspace-scope-trigger')!.getBoundingClientRect()
+    const vv = window.visualViewport
+    const top = vv?.offsetTop ?? 0
+    const bottom = top + (vv?.height ?? innerHeight)
+    return r.top >= top && r.bottom <= trigger.top - 3 && trigger.bottom <= bottom
+      && r.left >= 0 && r.right <= innerWidth
+  })).toBe(true)
+}
+
+test.describe('sidebar shell navigation', () => {
+  test.beforeEach(async ({ page }, testInfo) => {
+    await isolate(page, `shell-${testInfo.workerIndex}-${testInfo.title}`)
+  })
+
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 450 }]) {
+    test(`one context scroller and a fixed workspace footer at ${viewport.width}px`, async ({ page }, testInfo) => {
+      await longSidebarFixture(page)
+      await page.setViewportSize(viewport)
+      await boot(page)
+      await openSidebar(page)
+      const context = page.locator('.sidebar-context')
+      const trigger = page.locator('.workspace-scope-trigger')
+      for (const [path, ready] of [
+        ['/', '.project-header'],
+        ['/settings/general', '.settings-nav-list'],
+        ['/memory/map', '.mm-sidebar-scroll .mm-chip'],
+      ]) {
+        if (path !== '/') {
+          // The finite Settings index fits a 900px pane. A short pane makes
+          // its complete real index overflow without inventing extra links.
+          await page.setViewportSize({ ...viewport, height: path.includes('settings') ? 450 : viewport.height })
+          await page.goto(path)
+          // Context rows can be hidden by the initially collapsed phone drawer.
+          await expect(page.locator('.startup-overlay')).toHaveCount(0)
+          await openSidebar(page)
+          await expect(page.locator(ready).first()).toBeVisible()
+        }
+        await quiesce(page)
+        const y = (await trigger.boundingBox())!.y
+        await expect.poll(() => context.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
+        await context.evaluate(el => { el.scrollTop = el.scrollHeight })
+        expect((await trigger.boundingBox())!.y).toBeCloseTo(y, 1)
+        expect(await page.locator('.sidebar').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
+        expect(await context.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
+        if (path.includes('settings')) {
+          // Help and resources follow the workspace links in the Settings index.
+          await expect(context.locator('.settings-nav-list a').last()).toBeInViewport()
+          const last = context.locator('.settings-nav-item').last()
+          await last.scrollIntoViewIfNeeded()
+          await expect(last).toBeInViewport()
+          const href = await last.getAttribute('href')
+          await last.click()
+          await expect(page).toHaveURL(new RegExp(`${href}$`))
+          await openSidebar(page)
+          expect((await trigger.boundingBox())!.y).toBeCloseTo(y, 1)
+        }
+        if (path.includes('memory')) {
+          expect(await context.locator('.memory-nav-list').count()).toBe(1)
+          expect(await context.locator('.mm-sidebar-scroll').count()).toBe(1)
+          const last = context.locator('.mm-chip').last()
+          await last.click()
+          await expect(last).toHaveClass(/\boff\b/)
+          expect((await trigger.boundingBox())!.y).toBeCloseTo(y, 1)
+          await context.evaluate(el => { el.scrollTop = 0 })
+          await expect(context.locator('.memory-nav-item').first()).toBeInViewport()
+        }
+        await page.screenshot({ path: testInfo.outputPath(`${viewport.width}-${path.includes('settings') ? 'settings' : path.includes('memory') ? 'memory' : 'home'}.png`) })
+      }
+    })
+
+    test(`workspace menu stays upward, scrollable and keyboard reachable at ${viewport.width}px`, async ({ page }, testInfo) => {
+      await longSidebarFixture(page)
+      await page.setViewportSize(viewport)
+      await boot(page)
+      await openSidebar(page)
+      const trigger = page.locator('.workspace-scope-trigger')
+      await trigger.click()
+      const menu = page.locator('.workspace-scope-menu')
+      const items = menu.getByRole('menuitem')
+      await expect(items.first()).toBeFocused()
+      await expectMenuWithinViewport(page)
+      expect(await menu.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
+      await page.keyboard.press('End')
+      await expect(items.last()).toBeFocused()
+      await expect(items.last()).toBeInViewport()
+      expect(await menu.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+      await page.keyboard.press('Home')
+      await expect(items.first()).toBeFocused()
+      await expect(items.first()).toBeInViewport()
+      expect(await menu.evaluate(el => el.scrollTop)).toBe(0)
+      await page.screenshot({ path: testInfo.outputPath(`menu-${viewport.width}.png`) })
+      const oldTrigger = (await trigger.boundingBox())!
+      await page.evaluate(() => {
+        const viewport = window.visualViewport!
+        Object.defineProperty(viewport, 'height', { configurable: true, value: viewport.height / 2 })
+        viewport.dispatchEvent(new Event('scroll'))
+      })
+      expect(oldTrigger.y).toBeGreaterThan(viewport.height / 2)
+      await expectMenuWithinViewport(page)
+      await page.keyboard.press('End')
+      await expect(items.last()).toBeInViewport()
+      await page.evaluate(() => {
+        Reflect.deleteProperty(window.visualViewport!, 'height')
+        window.visualViewport!.dispatchEvent(new Event('scroll'))
+      })
+      await page.setViewportSize({ width: viewport.width, height: 320 })
+      await expectMenuWithinViewport(page)
+      expect(await page.locator('.sidebar-context').evaluate(el => el.clientHeight)).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+      expect(await page.locator('.sidebar-header').evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
+      await page.keyboard.press('End')
+      await expect(items.last()).toBeFocused()
+      await expect(items.last()).toBeInViewport()
+      await page.keyboard.press('Home')
+      await expect(items.first()).toBeInViewport()
+      await page.keyboard.press('Escape')
+      await expect(trigger).toBeFocused()
+      await expect(menu).toHaveCount(0)
+      await expect(trigger).toBeInViewport()
+      await trigger.click()
+      await menu.hover()
+      await page.mouse.wheel(0, 10000)
+      await expect(items.last()).toBeInViewport()
+      await menu.locator('.workspace-scope-link').click()
+      await expect(page).toHaveURL(/\/settings\/workspace$/)
+      if (viewport.width > 768) {
+        await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click()
+        await expect(trigger).toHaveCount(0)
+        await openSidebar(page)
+        await expect(trigger).toBeInViewport()
+      }
+    })
+  }
+
+  test('Home intake and the supported new-chat chord remain available from Settings', async ({ page }) => {
+    await page.route('**/api/projects/alpha-general/chats', route => route.fulfill({ json: {
+      chat_id: 'home-new-chat', project_id: 'alpha-general', title: 'New Chat',
+      provider: 'claude', model: 'sonnet', mode: 'default', session_id: '', created_at: '', archived: false,
+    } }))
+    await boot(page, '/settings/general', '.settings-nav-list')
+    await page.locator('.nav-links a[href="/"]').click()
+    await expect(page.locator('.home-intake-form')).toBeVisible()
+    await page.getByRole('button', { name: /^Choose a project for the new chat/ }).click()
+    await expect(page.getByRole('dialog', { name: 'New chat' })).toBeVisible()
+    await page.getByRole('option', { name: 'General' }).click()
+    const created = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/api/projects/alpha-general/chats'))
+    await page.locator('.home-intake').getByRole('button', { name: 'New chat', exact: true }).click()
+    await created
+    await expect(page).toHaveURL(/\/chat\/home-new-chat$/)
+    await expect(page.locator(COMPOSER)).toBeVisible()
+    await page.keyboard.press('Alt+n')
+    await expect(page.getByRole('dialog', { name: 'New chat' })).toBeVisible()
+    await page.keyboard.press('Escape')
+  })
+
+  test('200% reflow, coarse targets and visible keyboard focus keep the footer usable', async ({ browser }, testInfo) => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, hasTouch: true, reducedMotion: 'reduce', colorScheme: 'light' })
+    const page = await context.newPage()
+    try {
+      await isolate(page, `shell-touch-${testInfo.workerIndex}`)
+      await longSidebarFixture(page)
+      await boot(page)
+      // Same CSS viewport reflow as a 1440×900 browser window at 200%.
+      await page.setViewportSize({ width: 720, height: 450 })
+      await openSidebar(page)
+      for (const selector of ['.nav-links a', '.workspace-scope-trigger']) {
+        for (const control of await page.locator(selector).all()) {
+          const box = (await control.boundingBox())!
+          expect(box.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+          expect(box.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+        }
+      }
+      await page.locator('.workspace-scope-trigger').focus()
+      await page.keyboard.press('ArrowDown')
+      await expectMenuWithinViewport(page)
+      for (const control of await page.locator('.workspace-scope-menu [role="menuitem"]').all()) {
+        const box = (await control.boundingBox())!
+        expect(box.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+        expect(box.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+      }
+      const last = page.locator('.workspace-scope-menu [role="menuitem"]').last()
+      await page.keyboard.press('End')
+      await expect(last).toBeFocused()
+      await expect(last).toBeInViewport()
+      const focus = await last.evaluate(el => {
+        const style = getComputedStyle(el)
+        return { visible: el.matches(':focus-visible'), outline: style.outlineStyle }
+      })
+      expect(focus.visible).toBe(true)
+      expect(focus.outline).not.toBe('none')
+      await page.screenshot({ path: testInfo.outputPath('light-reduced-motion-200-percent.png') })
+    } finally {
+      await context.close()
+    }
+  })
+})
+
 test.describe('workbench layout', () => {
   test.beforeEach(async ({ page }, testInfo) => {
-    // A slice per test, not per worker: opting in to update tasks writes a
-    // session flag the fixture keeps, so a test that mutates must not share a
+    // A slice per test, not per worker: opting in to housekeeping rows writes a
+    // session value the fixture keeps, so a test that mutates must not share a
     // slice with one that asserts the mutation is absent.
     await isolate(page, `workbench-${testInfo.workerIndex}-${testInfo.title}`)
   })
 
   test('the review rail sits beside the command surface', async ({ page }) => {
+    // One automation that failed gives the rail the one row it can show here.
+    await seedInbox(page, { schedules: { 'alpha-daily-brief': { last_status: 'error' } } })
     await boot(page)
     const surface = await page.locator('.home-intake-form').boundingBox()
     const rail = await page.locator('.home-rail').boundingBox()
@@ -128,20 +365,32 @@ test.describe('workbench layout', () => {
     expect(rail!.x).toBeGreaterThan(surface!.x + surface!.width)
 
     // Rows, not a card grid: each row spans the rail's width. Up-to-date
-    // queues drop out. The fixture's one automation (`alpha-daily-brief`,
-    // `last_status: 'ok'`) is healthy, and an active automation is not news,
-    // so only proposals remain.
+    // queues drop out. The fixture's one automation (`alpha-daily-brief`) is
+    // healthy by default, and an active automation is not news, so the test
+    // fails it above and that failure is the one queue row, under the
+    // Workspace care line the rail always carries.
     const rows = page.locator('.home-review-item')
-    await expect(rows).toHaveCount(1)
+    await expect(rows).toHaveCount(2)
+    await expect(rows.first()).toContainText('Workspace care')
+    // The window insets its rows 16px and a 1px border per side.
+    const list = await page.locator('.home-review-list').boundingBox()
+    expect(list!.width).toBeGreaterThan(rail!.width - 40)
     for (const row of await rows.all()) {
       const box = await row.boundingBox()
-      expect(box!.width).toBeGreaterThan(rail!.width - 2)
+      expect(box!.width).toBeGreaterThan(list!.width - 2)
     }
+
+    // Today sits under the queues: five rows, averages on the first two.
+    const today = page.locator('.home-rail .home-today .rail-kv')
+    await expect(today).toHaveCount(5)
+    await expect(today.first()).toContainText('14')
+    await expect(today.first()).toContainText('avg 10')
   })
 
-  test('the sidebar stacks workspace, New chat and navigation without overlap', async ({ page }) => {
+  test('the sidebar keeps navigation above the context and workspace footer', async ({ page }) => {
     await boot(page)
-    const order = ['.workspace-scope-trigger', '.sidebar-new-chat', '.nav-links']
+    const order = ['.sidebar-brand-row', '.nav-links', '.sidebar-context', '.workspace-scope-trigger']
+    await expect(page.locator('.sidebar-new-chat')).toHaveCount(0)
     let previousBottom = -Infinity
     for (const selector of order) {
       const box = await page.locator(selector).first().boundingBox()
@@ -150,7 +399,7 @@ test.describe('workbench layout', () => {
       previousBottom = box!.y + box!.height
     }
     // Every destination shows its label at the default sidebar width.
-    for (const label of ['Home', 'Automations', 'Memory', 'Settings']) {
+    for (const label of ['Home', 'Automations', 'Memory', 'Tasks', 'Usage', 'Settings']) {
       await expect(page.locator('.nav-links .nav-item-label', { hasText: label })).toBeVisible()
     }
   })
@@ -226,8 +475,8 @@ test.describe('workbench layout', () => {
     // and the two summing wherever both applied. `.home-main` owns the gap now,
     // and this measures it in a real layout engine rather than trusting the
     // stylesheet — jsdom gives every rect 0x0.
-    await page.request.post('/__fixture__/update-tasks')
-    await boot(page, '/', '.update-tasks')
+    await page.request.post('/__fixture__/needs-you')
+    await boot(page, '/', '.needs-you')
 
     const measure = (selector: string) => page.evaluate((sel) => {
       const column = document.querySelector(sel)
@@ -247,13 +496,13 @@ test.describe('workbench layout', () => {
     const main = await measure('.home-main')
     const rail = await measure('.home-rail')
 
-    // On a wide pane the update group is in the rail, above At a glance; the
-    // composer stays in the request column.
+    // "Needs you" is in the request column above the composer at every width;
+    // the rail holds At a glance and nothing else.
+    expect(main.names).toContain('needs-you')
     expect(main.names).toContain('home-intake')
-    expect(main.names).not.toContain('update-tasks')
-    expect(rail.names).toContain('update-tasks')
-    expect(rail.names).toContain('home-review-summary')
-    expect(rail.names.indexOf('update-tasks')).toBeLessThan(rail.names.indexOf('home-review-summary'))
+    expect(main.names.indexOf('needs-you')).toBeLessThan(main.names.indexOf('home-intake'))
+    // At a glance is the shared docked window (DockedWindow.vue).
+    expect(rail.names).toEqual(['docked-window'])
     // Every boundary is the one token, not just the two ends being equal, which
     // a leftover section margin in the middle would still pass.
     for (const column of [main, rail]) {
@@ -272,37 +521,37 @@ test.describe('workbench layout', () => {
     // setup card — a root with no width of its own — collapsed to fit its text.
     // Neither is a gap, so the gap assertions above stayed green throughout; only
     // the edges say otherwise, and only a real layout engine has them.
-    await page.request.post('/__fixture__/update-tasks')
-    await boot(page, '/', '.update-tasks')
+    await page.request.post('/__fixture__/needs-you')
+    await boot(page, '/', '.needs-you')
 
-    // Closing a notice is how the recovery chip comes to be at all.
-    await page.locator('.update-tasks .home-notice-close').first().click()
+    // Hiding a row is how the recovery chip comes to be at all.
+    await page.locator('.needs-you-row').first().getByRole('button', { name: /More actions/ }).click()
+    await page.getByRole('menuitem', { name: 'Hide for now' }).click()
     await expect(page.locator('.home-notice-reopen')).toBeVisible()
     await expect(page.locator('.home-setup')).toBeVisible()
 
     const report = await page.evaluate(() => {
       const main = document.querySelector('.home-main')!.getBoundingClientRect()
-      const rail = document.querySelector('.home-rail')!.getBoundingClientRect()
       const read = (selector: string, column: DOMRect) => {
         const r = document.querySelector(selector)!.getBoundingClientRect()
         return { offset: Math.round(r.left - column.left), width: Math.round(r.width) }
       }
       return {
         column: Math.round(main.width),
-        chip: read('.home-rail .home-notice-reopen', rail),
+        chip: read('.home-main .home-notice-reopen', main),
         setup: read('.home-setup', main),
       }
     })
-    expect(report.chip.offset, 'the chip sits on the rail edge, not in its middle').toBe(0)
+    expect(report.chip.offset, 'the chip sits on the column edge, not in its middle').toBe(0)
     expect(report.setup, 'the setup card is as wide as the column').toEqual({ offset: 0, width: report.column })
   })
 
-  test('a Home with no update work has no phantom gap for it', async ({ page }) => {
-    // The group renders nothing at all when it has no open rows, so the gap the
+  test('a Home with no housekeeping rows has no phantom gap for them', async ({ page }) => {
+    // The list renders nothing at all when it has no rows, so the gap the
     // layout reserves must not survive it: a doubled gap above the recent list
     // is the exact artefact a margin-only reset leaves behind.
     await boot(page, '/', '.home-intake')
-    await expect(page.locator('.update-tasks')).toHaveCount(0)
+    await expect(page.locator('.needs-you')).toHaveCount(0)
 
     const report = await page.evaluate(() => {
       const main = document.querySelector('.home-main')!
@@ -322,41 +571,74 @@ test.describe('workbench layout', () => {
     }
   })
 
-  test('alerts sit in the rail above At a glance and fit its width', async ({ page }) => {
-    await page.request.post('/__fixture__/update-tasks')
-    await boot(page, '/', '.update-tasks')
-    await expect(page.locator('.home-rail .update-tasks')).toBeVisible()
-    await expect(page.locator('.home-main .update-tasks')).toHaveCount(0)
+  test('"Needs you" sits above the composer, fits the column and keeps its spacing tokens', async ({ page }) => {
+    await page.request.post('/__fixture__/needs-you')
+    await boot(page, '/', '.needs-you')
+    await expect(page.locator('.home-main .needs-you')).toBeVisible()
+    await expect(page.locator('.home-rail .needs-you')).toHaveCount(0)
 
+    const group = (await page.locator('.needs-you').boundingBox())!
     const form = (await page.locator('.home-intake-form').boundingBox())!
-    const group = (await page.locator('.update-tasks').boundingBox())!
-    const glance = (await page.locator('.home-review-summary').boundingBox())!
-    expect(group.x).toBeGreaterThan(form.x + form.width)
-    expect(group.y).toBeLessThan(glance.y)
+    const main = (await page.locator('.home-main').boundingBox())!
+    expect(group.y + group.height).toBeLessThanOrEqual(form.y)
+    expect(group.width).toBeGreaterThan(main.width - 2)
 
-    const overflow = await page.locator('.home-rail').evaluate(r => r.scrollWidth - r.clientWidth)
+    const overflow = await page.locator('.home-main').evaluate(r => r.scrollWidth - r.clientWidth)
     expect(overflow).toBeLessThanOrEqual(0)
 
-    // Stacked, not side by side: the 280px rail has no room for two columns.
-    const tile = await page.locator('.update-tasks .housekeeping-tile').first().evaluate(t => {
-      const body = t.querySelector('.housekeeping-body')!.getBoundingClientRect()
-      const actions = t.querySelector('.housekeeping-actions')!.getBoundingClientRect()
-      return { bodyBottom: body.bottom, actionsTop: actions.top }
-    })
-    expect(tile.actionsTop).toBeGreaterThanOrEqual(tile.bodyBottom - 1)
+    // Every control is a 44px target and no two are closer than 8px; the lead
+    // buttons share one width.
+    const report = await page.locator('.needs-you-row').evaluateAll(list => list.map((row) => {
+      const controls = Array.from(row.querySelectorAll('button, a')).map(el => el.getBoundingClientRect())
+      const lead = row.querySelector('.needs-you-primary button, .needs-you-primary a')!.getBoundingClientRect()
+      return {
+        heights: controls.map(c => Math.round(c.height)),
+        gaps: controls.slice(1).map((c, i) => Math.round(c.left - controls[i].right)),
+        lead: Math.round(lead.width),
+      }
+    }))
+    expect(report.length).toBeGreaterThan(0)
+    for (const row of report) {
+      for (const h of row.heights) expect(h).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+      for (const g of row.gaps) expect(g).toBeGreaterThanOrEqual(8)
+    }
+    expect(new Set(report.map(r => r.lead)).size).toBe(1)
   })
 
-  test('alerts follow the pane across 940px', async ({ page }) => {
-    await page.request.post('/__fixture__/update-tasks')
-    await boot(page, '/', '.update-tasks')
-    await expect(page.locator('.home-rail .update-tasks')).toBeVisible()
-
+  test('"Needs you" stays above the composer when the pane narrows past 940px', async ({ page }) => {
+    await page.request.post('/__fixture__/needs-you')
+    await boot(page, '/', '.needs-you')
     await page.setViewportSize({ width: 900, height: 900 })
-    await expect(page.locator('.home-main .update-tasks')).toBeVisible()
-    await expect(page.locator('.home-rail .update-tasks')).toHaveCount(0)
-    const group = (await page.locator('.update-tasks').boundingBox())!
-    const recent = (await page.locator('.home-recent').boundingBox())!
-    expect(group.y).toBeLessThan(recent.y)
+    await expect(page.locator('.home-main .needs-you')).toBeVisible()
+    const group = (await page.locator('.needs-you').boundingBox())!
+    const form = (await page.locator('.home-intake-form').boundingBox())!
+    expect(group.y + group.height).toBeLessThanOrEqual(form.y)
+  })
+
+  test('Home is top-aligned and the composer is stable once the first load has settled', async ({ page }) => {
+    await page.request.post('/__fixture__/needs-you')
+    await boot(page, '/', '.needs-you')
+    const form = page.locator('.home-intake-form')
+    const settled = (await form.boundingBox())!
+    // Poll the composer's y over a short window: it must never leave `settled`.
+    const expectComposerStill = async (windowMs: number) => {
+      const until = Date.now() + windowMs
+      do {
+        expect((await form.boundingBox())!.y).toBeCloseTo(settled.y, 0)
+        await page.waitForTimeout(50)
+      } while (Date.now() < until)
+    }
+    // The list is already in place; nothing arrives later to push the composer.
+    await expectComposerStill(1500)
+    // Re-reading the data (the 60s poll, a focus) does not move it either.
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expectComposerStill(500)
+
+    // Top-aligned: the content starts at the top of the pane, not centred in it.
+    const pane = (await page.locator('.empty-state').boundingBox())!
+    const bench = (await page.locator('.home-workbench').boundingBox())!
+    expect(bench.y - pane.y).toBeLessThan(80)
+    await expect(page.getByRole('button', { name: /^\+ .* chat$/ })).toHaveCount(0)
   })
 
   test('the selected chat row is marked by its fill, not by an accent bar', async ({ page }) => {
@@ -393,8 +675,8 @@ test.describe('home section gaps on a phone', () => {
   })
 
   test('one gap between every section, at both widths', async ({ page }) => {
-    await page.request.post('/__fixture__/update-tasks')
-    await boot(page, '/', '.update-tasks')
+    await page.request.post('/__fixture__/needs-you')
+    await boot(page, '/', '.needs-you')
 
     const report = await page.evaluate(() => {
       const main = document.querySelector('.home-main')!
@@ -408,20 +690,22 @@ test.describe('home section gaps on a phone', () => {
           Math.round((el.getBoundingClientRect().top - sections[i].getBoundingClientRect().bottom) * 100) / 100),
       }
     })
-    expect(report.names).toContain('update-tasks')
+    expect(report.names).toContain('needs-you')
     expect(report.gaps).toHaveLength(report.names.length - 1)
     for (const [i, gap] of report.gaps.entries()) {
       expect(gap, `${report.names[i]} → ${report.names[i + 1]}`).toBeCloseTo(report.rowGap, 0)
     }
     expect(report.rowGap).toBeGreaterThan(0)
 
-    // Stacked, the group stays under the composer and above the chat list.
-    await expect(page.locator('.home-rail .update-tasks')).toHaveCount(0)
+    // On a phone too the list leads the column: above the composer, which is
+    // above the chat list, so the 44px controls inside it never overflow.
+    await expect(page.locator('.home-rail .needs-you')).toHaveCount(0)
     const intake = (await page.locator('.home-intake').boundingBox())!
-    const group = (await page.locator('.update-tasks').boundingBox())!
+    const group = (await page.locator('.needs-you').boundingBox())!
     const recent = (await page.locator('.home-recent').boundingBox())!
-    expect(group.y).toBeGreaterThan(intake.y + intake.height)
-    expect(group.y).toBeLessThan(recent.y)
+    expect(group.y + group.height).toBeLessThanOrEqual(intake.y)
+    expect(intake.y).toBeLessThan(recent.y)
+    expect(await page.locator('.home-main').evaluate(r => r.scrollWidth - r.clientWidth)).toBeLessThanOrEqual(0)
   })
 })
 
@@ -454,7 +738,9 @@ test.describe('pane header at a narrow desktop window', () => {
         .filter((r) => r.right - r.x > 1 && r.bottom - r.y > 1),
     )
     // Without this the loop below would pass on a header that rendered nothing.
-    expect(regions.map((r) => r.name)).toEqual(expect.arrayContaining(['header-lead', 'header-center']))
+    expect(regions.map((r) => r.name)).toEqual(expect.arrayContaining(['header-lead', 'header-trail']))
+    await expect(page.getByRole('button', { name: 'Open sidebar', exact: true })).toBeVisible()
+    await expect(page.locator('.pane-header .notif-bell')).toBeVisible()
 
     for (let i = 0; i < regions.length; i++) {
       for (let j = i + 1; j < regions.length; j++) {
@@ -468,5 +754,193 @@ test.describe('pane header at a narrow desktop window', () => {
         ).toBe(false)
       }
     }
+  })
+})
+
+test.describe('expanded-sidebar page chrome', () => {
+  test.use({ viewport: { width: 1280, height: 900 } })
+
+  const taskId = '8'.repeat(32)
+  const pages = [
+    { path: '/', ready: '.home-intake-form', name: 'Home' },
+    { path: '/settings', ready: '.settings-main', name: 'General' },
+    { path: '/stats', ready: '.usage-view', name: 'Usage' },
+    { path: '/memory/categories', ready: '.memory-map', name: 'Memory · Categories' },
+    { path: '/schedules', ready: '.overview-body .ov-item', name: 'Automations' },
+    { path: '/tasks', ready: '.task-card[data-task-id]', name: 'Tasks' },
+  ]
+
+  test.beforeEach(async ({ page }, ti) => {
+    await isolate(page, `page-chrome-${ti.workerIndex}-${ti.title}`)
+    await seedInbox(page, { tasks: { alpha: [{
+      id: taskId, title: 'Prepare the offsite', status: 'backlog', project_id: '',
+      due: '', assignee: 'user', chat_id: '', attempt_id: '', linked_chats: [],
+      relative_path: 'Workspace/Tasks/offsite.md', revision: 'a'.repeat(64),
+      created_at: '2026-01-01T09:00:00+00:00', updated_at: '2026-01-01T09:00:00+00:00',
+    }] } })
+  })
+
+  for (const view of pages) {
+    test(`${view.name} keeps its heading without a redundant desktop strip`, async ({ page }) => {
+      await boot(page, view.path, view.ready)
+      await expect(page.locator('.chat-layout')).toHaveClass(/sidebar-open/)
+      const header = page.locator('.pane-header').first()
+      // Role lookup excludes aria-hidden/display:none ancestors: this is still
+      // the pane's semantic heading, not merely text left in the DOM.
+      await expect(header.getByRole('heading', { level: 2, name: view.name, exact: true })).toHaveCount(1)
+      await quiesce(page)
+      const geometry = await header.evaluate(el => {
+        const heading = el.querySelector('.page-tag')!
+        const tag = heading.getBoundingClientRect()
+        const css = getComputedStyle(heading)
+        return {
+          height: el.getBoundingClientRect().height, border: getComputedStyle(el).borderBottomWidth,
+          tagWidth: tag.width, tagHeight: tag.height, position: css.position, clip: css.clip,
+          paneWidth: el.parentElement!.getBoundingClientRect().width,
+        }
+      })
+      expect(geometry.paneWidth).toBeGreaterThanOrEqual(600)
+      expect(geometry).toMatchObject({
+        border: '0px', tagWidth: 1, tagHeight: 1, position: 'absolute', clip: 'rect(0px, 0px, 0px, 0px)',
+      })
+      if (view.name === 'Tasks') {
+        const action = header.getByRole('button', { name: 'New task', exact: true })
+        expect(geometry.height).toBeGreaterThan(0)
+        expect(geometry.height).toBeLessThan(61)
+        const inset = await header.evaluate(el => Number.parseFloat(getComputedStyle(el).paddingRight))
+        const box = (await header.boundingBox())!
+        const button = (await action.boundingBox())!
+        expect(box.x + box.width - button.x - button.width).toBeCloseTo(inset, 0)
+        await action.focus()
+        await expect(action).toBeFocused()
+        await page.keyboard.press('Enter')
+        await expect(page.getByRole('dialog', { name: 'New task', exact: true })).toBeVisible()
+        await page.keyboard.press('Escape')
+        await expect(page.getByRole('dialog', { name: 'New task', exact: true })).toBeHidden()
+      } else {
+        expect(geometry.height).toBe(0)
+      }
+      await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click()
+      await quiesce(page)
+      if (view.name === 'Home') {
+        expect((await header.boundingBox())!.height).toBe(0)
+        await expect(header.getByRole('heading', { level: 2, name: 'Home', exact: true })).toHaveCount(1)
+        await expect(header.locator('.page-tag')).toHaveCSS('position', 'absolute')
+        await expect(header.locator('.page-tag')).toHaveCSS('clip', 'rect(0px, 0px, 0px, 0px)')
+        await expect(header.locator('.page-tag')).toHaveCSS('width', '1px')
+        await expect(header.locator('.page-tag')).toHaveCSS('height', '1px')
+      } else {
+        expect((await header.boundingBox())!.height).toBe(61)
+        await expect(header.locator('.page-tag')).toHaveCSS('position', 'static')
+      }
+      await page.getByRole('button', { name: 'Open sidebar', exact: true }).first().click()
+      await quiesce(page)
+      expect((await header.boundingBox())!.height).toBe(geometry.height)
+      expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+    })
+  }
+
+  test('item titles and actions retain their geometry when the sidebar toggles', async ({ page }) => {
+    for (const [path, pane] of [
+      ['/chat/alpha-chat-2', '.chat-panel'],
+      ['/project/alpha-general', '.project-view'],
+      ['/schedules/alpha-daily-brief', '.schedule-panel'],
+      [`/tasks/${taskId}`, '.task-detail-page'],
+    ]) {
+      await boot(page, path, pane === '.task-detail-page' ? '#task-detail-name' : `${pane} .title-rail-item[aria-current="page"]`)
+      const header = page.locator(`${pane} .pane-header`)
+      await expect(header).not.toHaveClass(/pane-header--compact-page/)
+      const read = () => header.evaluate(el => {
+        const head = el.getBoundingClientRect()
+        return ['.header-title', '.header-trail'].map(sel => {
+          const r = el.querySelector(sel)!.getBoundingClientRect()
+          return { y: r.y - head.y, height: r.height, right: head.right - r.right, inset: Number.parseFloat(getComputedStyle(el).paddingRight) }
+        })
+      })
+      await quiesce(page)
+      const before = await read()
+      expect((await header.boundingBox())!.height).toBe(61)
+      await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click()
+      await quiesce(page)
+      const after = await read()
+      expect(after.map(r => ({ y: r.y, height: r.height }))).toEqual(before.map(r => ({ y: r.y, height: r.height })))
+      // Chat details may dock when collapse widens the pane; that existing
+      // layout changes the right inset from the page gutter to the rail inset.
+      expect(before[1].right).toBeCloseTo(before[1].inset, 0)
+      expect(after[1].right).toBeCloseTo(after[1].inset, 0)
+      await expect(header.locator('.header-title')).toBeVisible()
+      await expect(header.locator('.header-actions')).toBeVisible()
+      await page.getByRole('button', { name: 'Open sidebar', exact: true }).first().click()
+    }
+  })
+
+  test('an expanded sidebar still replaces the label in a narrow desktop pane', async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 700 })
+    await boot(page, '/', '.home-intake-form')
+    await quiesce(page)
+    await expect(page.locator('.chat-layout')).toHaveClass(/sidebar-open/)
+    const header = page.locator('.pane-header')
+    const box = (await header.boundingBox())!
+    expect(box.width).toBeLessThan(600)
+    expect(box.height).toBe(0)
+    await expect(header.getByRole('heading', { name: 'Home', exact: true })).toHaveCount(1)
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+  })
+
+  test('phone, intermediate and exact breakpoint controls keep the existing split', async ({ page }) => {
+    await boot(page, '/', '.home-intake-form')
+    // In-app navigation provides real Back history on the destination.
+    await page.locator('.nav-links a[href="/tasks"]').click()
+    await expect(page.locator('.task-card[data-task-id]')).toBeVisible()
+    const header = page.locator('.task-view > .pane-header')
+    for (const width of [390, 700, 767, 768, 769]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+      await quiesce(page)
+      const menu = header.getByRole('button', { name: 'Open sidebar', exact: true })
+      if (width <= 768) {
+        await expect(menu).toBeVisible()
+        await expect(header.locator('.header-back')).toBeVisible()
+        expect((await header.boundingBox())!.height).toBeGreaterThan(0)
+      } else {
+        await expect(menu).toBeHidden()
+        await expect(header.locator('.header-back')).toBeHidden()
+      }
+      if (width <= 767) await expect(header.locator('.notif-bell')).toBeVisible()
+      else await expect(header.locator('.notif-bell')).toBeHidden()
+      await expect(header.getByRole('heading', { name: 'Tasks', exact: true })).toHaveCount(1)
+      await expect(header.getByRole('button', { name: 'New task', exact: true })).toBeVisible()
+      expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+    }
+  })
+
+  test('the Tasks action survives 200% equivalent reflow and large text', async ({ page }) => {
+    await boot(page, '/tasks', '.task-card[data-task-id]')
+    await page.request.patch('/api/settings/appearance', { data: { font_scale: 1.5 } })
+    await page.reload()
+    await expect(page.locator('.task-card[data-task-id]')).toBeVisible()
+    // CSS viewport reflow, not a claim of native Chrome page zoom.
+    await page.setViewportSize({ width: 640, height: 450 })
+    await quiesce(page)
+    const action = page.locator('.pane-header .task-new')
+    await action.focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('dialog', { name: 'New task', exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog', { name: 'New task', exact: true })).toBeHidden()
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+  })
+})
+
+test.describe('compact page toolbar on a coarse pointer', () => {
+  test.use({ viewport: { width: 1280, height: 900 }, hasTouch: true })
+
+  test('New task keeps its 44px target on expanded desktop', async ({ page }, ti) => {
+    await isolate(page, `page-chrome-touch-${ti.workerIndex}`)
+    await boot(page, '/tasks', '.task-filters')
+    await quiesce(page)
+    expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true)
+    const button = (await page.locator('.pane-header .task-new').boundingBox())!
+    expect(button.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    expect(button.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
   })
 })

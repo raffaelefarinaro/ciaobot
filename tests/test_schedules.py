@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -22,7 +24,7 @@ def store(tmp_path: Path) -> ScheduleStore:
     return ScheduleStore(tmp_path)
 
 
-async def _make_manager(store: ScheduleStore, *, is_node_active=None):
+async def _make_manager(store: ScheduleStore):
     dispatched: list[str] = []
 
     async def dispatch(entry, model, mode, provider, *, target_chat_id=None):
@@ -31,7 +33,6 @@ async def _make_manager(store: ScheduleStore, *, is_node_active=None):
     mgr = ScheduleManager(
         store=store,
         dispatch_to_web=dispatch,
-        is_node_active=is_node_active,
     )
     return mgr, dispatched
 
@@ -72,7 +73,6 @@ def test_schedule_policy_fields_round_trip(store: ScheduleStore) -> None:
         daily_time_utc="01:00",
         prompt="curate",
         model="sonnet",
-        mode="auto",
         chat_id=0,
         frequency="daily",
         archive_policy="auto",
@@ -112,15 +112,16 @@ def test_system_schedules_load_from_stock_not_runtime(tmp_path: Path) -> None:
     schedules = store.list_entries()
 
     assert store.get("sched-user") is not None
+    assert store.get("sched-user").prompt == "user routine"
     assert store.get("system-old-copy") is None
     assert any(item.schedule_id == "system-memory-curation" for item in schedules)
 
 
 def _curation_text(prompt: str) -> str:
-    """The schedule prompt plus the `ciao-memory` curation reference files it points at (#1462)."""
+    """The schedule prompt plus the durable-memory curation reference files it points at (#1462)."""
     from importlib import resources
 
-    refs = resources.files("ciao.stock").joinpath("skills", "ciao-memory", "references")
+    refs = resources.files("ciao.stock").joinpath("skills", "ciao-capabilities", "references", "memory-operations", "references")
     return "\n\n".join([prompt, *(item.read_text(encoding="utf-8") for item in sorted(refs.iterdir(), key=lambda i: i.name) if item.name.endswith(".md"))])
 
 
@@ -159,6 +160,55 @@ def test_system_schedule_state_persists_separately(tmp_path: Path) -> None:
     assert reloaded.enabled is False
     assert reloaded.last_triggered_on == "2026-07-05"
     assert reloaded.workspace == "work"
+    assert "references/memory-operations/guide.md" in reloaded.prompt
+    assert "curation-pass-1-unsure.md" in reloaded.prompt
+
+
+def test_upgraded_store_resolves_packaged_care_paths_and_keeps_saved_state(tmp_path: Path) -> None:
+    from importlib import resources
+
+    old_state = {
+        "schedules": {
+            "system-memory-curation": {
+                "enabled": False,
+                "last_triggered_on": "2026-11-20",
+                "workspace": "work",
+            }
+        }
+    }
+    (tmp_path / "system_schedules_state.json").write_text(json.dumps(old_state), encoding="utf-8")
+    (tmp_path / "schedules.json").write_text(json.dumps({"schedules": [{
+        "schedule_id": "user-routine",
+        "daily_time_utc": "08:00",
+        "prompt": "user-authored prompt stays intact",
+        "chat_id": 0,
+        "created_at": "2026-01-01T00:00:00Z",
+    }]}), encoding="utf-8")
+
+    upgraded = ScheduleStore(tmp_path, include_system=True)
+    care = upgraded.get("system-memory-curation")
+    user_routine = upgraded.get("user-routine")
+    guide = Path(str(resources.files("ciao.stock").joinpath(
+        "skills/ciao-capabilities/references/memory-operations/guide.md"
+    ))).resolve()
+    procedures = guide.parent
+
+    assert care is not None
+    assert str(guide) in care.prompt
+    assert str(procedures) in care.prompt
+    assert re.search(r"(?<![\w./-])ciao-memory(?![\w./-])", care.prompt) is None
+    assert "curation-pass-1-unsure.md" in care.prompt
+    for retired in (
+        "drain-legacy-queues.md", "curation-pass-4-learnings.md",
+        "curation-pass-8-second-look.md", "curation-pass-9-closed-tasks.md", "chk memory learn",
+    ):
+        assert retired not in care.prompt
+    assert care.enabled is False
+    assert care.last_triggered_on == "2026-11-20"
+    assert care.workspace == "work"
+    assert user_routine is not None
+    assert user_routine.prompt == "user-authored prompt stays intact"
+    assert json.loads((tmp_path / "system_schedules_state.json").read_text(encoding="utf-8")) == old_state
 
 
 async def test_catch_up_fires_past_due_schedule(store: ScheduleStore):
@@ -168,7 +218,6 @@ async def test_catch_up_fires_past_due_schedule(store: ScheduleStore):
         daily_time_utc="08:00",
         prompt="morning",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="weekly",
         days_of_week=["mon", "tue", "wed", "thu", "fri"],
@@ -192,7 +241,6 @@ async def test_catch_up_skips_new_schedule_before_first_run(store: ScheduleStore
         daily_time_utc="18:00",
         prompt="evening",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="daily",
     )
@@ -211,7 +259,6 @@ async def test_catch_up_skips_already_triggered_today(store: ScheduleStore):
         daily_time_utc="08:00",
         prompt="morning",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="daily",
     )
@@ -233,7 +280,6 @@ async def test_catch_up_fires_latest_weekly_slot_from_previous_day(
         daily_time_utc="08:00",
         prompt="sunday-only",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="weekly",
         days_of_week=["sun"],
@@ -254,7 +300,6 @@ async def test_catch_up_monthly_matches_day(store: ScheduleStore):
         daily_time_utc="10:00",
         prompt="monthly",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="monthly",
         day_of_month=19,
@@ -274,7 +319,6 @@ async def test_catch_up_monthly_skips_other_days(store: ScheduleStore):
         daily_time_utc="10:00",
         prompt="monthly",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="monthly",
         day_of_month=25,
@@ -294,7 +338,6 @@ async def test_catch_up_runs_only_latest_missed_occurrence_once(
         daily_time_utc="08:00",
         prompt="daily summary",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="daily",
     )
@@ -318,7 +361,6 @@ async def test_previous_day_catch_up_does_not_suppress_todays_tick(
         daily_time_utc="08:00",
         prompt="daily summary",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="daily",
     )
@@ -349,7 +391,6 @@ async def test_manual_schedule_skipped_by_tick(store: ScheduleStore):
         daily_time_utc="",  # manual entries don't need a time
         prompt="monthly usage report",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="manual",
     )
@@ -367,7 +408,6 @@ async def test_manual_schedule_skipped_by_catch_up(store: ScheduleStore):
         daily_time_utc="",
         prompt="manual-only",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="manual",
     )
@@ -383,7 +423,6 @@ async def test_manual_schedule_runs_via_dispatch_now(store: ScheduleStore):
         daily_time_utc="",
         prompt="manual-only",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="manual",
     )
@@ -399,7 +438,6 @@ async def test_schedule_last_run_chat_id_is_recorded(store: ScheduleStore) -> No
         daily_time_utc="",
         prompt="record chat id",
         model="sonnet",
-        mode="auto",
         chat_id=0,
         frequency="manual",
     )
@@ -424,7 +462,6 @@ async def test_dispatch_now_interactive_run_returns_immediately(store: ScheduleS
         daily_time_utc="",
         prompt="manual interactive",
         model="sonnet",
-        mode="auto",
         chat_id=0,
         frequency="manual",
         archive_policy="manual",
@@ -454,7 +491,6 @@ async def test_dispatch_now_returns_chat_id_immediately_for_auto_archive(
         daily_time_utc="",
         prompt="manual background",
         model="sonnet",
-        mode="auto",
         chat_id=0,
         frequency="manual",
         archive_policy="auto",
@@ -494,7 +530,6 @@ def test_compute_next_run_returns_none_for_manual(store: ScheduleStore):
         daily_time_utc="",
         prompt="manual-only",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="manual",
     )
@@ -514,7 +549,6 @@ async def test_once_fires_on_exact_date_then_deletes(store: ScheduleStore):
         daily_time_utc="10:00",
         prompt="one-off",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="once",
         run_at_date="2026-01-19",
@@ -533,7 +567,6 @@ async def test_once_does_not_fire_before_date(store: ScheduleStore):
         daily_time_utc="10:00",
         prompt="one-off",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="once",
         run_at_date="2026-01-20",
@@ -552,7 +585,6 @@ async def test_once_does_not_fire_at_wrong_time_same_day(store: ScheduleStore):
         daily_time_utc="10:00",
         prompt="one-off",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="once",
         run_at_date="2026-01-19",
@@ -576,7 +608,6 @@ async def test_once_catch_up_does_not_fire_past_due_from_yesterday(store: Schedu
         daily_time_utc="10:00",
         prompt="one-off",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="once",
         run_at_date="2026-01-18",  # yesterday
@@ -596,7 +627,6 @@ async def test_once_dispatch_now_deletes_entry(store: ScheduleStore):
         daily_time_utc="10:00",
         prompt="one-off",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="once",
         run_at_date="2026-05-09",
@@ -616,7 +646,6 @@ def test_once_compute_next_run_returns_target_datetime(store: ScheduleStore):
         daily_time_utc="10:00",
         prompt="one-off",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="once",
         run_at_date="2026-01-19",
@@ -635,7 +664,6 @@ def test_once_compute_next_run_returns_none_if_past(store: ScheduleStore):
         daily_time_utc="10:00",
         prompt="one-off",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="once",
         run_at_date="2026-01-10",
@@ -767,7 +795,6 @@ async def test_dispatch_now_stamps_last_dispatched_at(
         daily_time_utc="",
         prompt="manual run",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="manual",
     )
@@ -800,7 +827,6 @@ async def test_enrich_schedule_manual_run_today_not_missed(
         daily_time_utc="14:30",
         prompt="daily kr update",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="daily",
         timezone_name="UTC",
@@ -920,55 +946,12 @@ def test_the_retired_skill_reflection_routine_is_not_installed(tmp_path: Path) -
     )
 
 
-def test_curation_consolidates_regions_only_under_guardrails(tmp_path: Path) -> None:
-    """Curation may consolidate bounded regions, but never promote into them.
-
-    An unattended promotion would rewrite what every session of the workspace
-    loads with nobody reviewing the judgement, so cross-project facts stay
-    queued for the user. Consolidation of existing entries used to be banned
-    too, which dead-ended over-cap regions at "needs a human pass"; it is now
-    allowed behind two guardrails: every removal is logged to the undo file,
-    and uncertain removals become [review] yes/no questions instead.
-    """
-    store = ScheduleStore(tmp_path, include_system=True)
-    entry = store.get("system-memory-curation")
-    assert entry is not None
-    prompt = _curation_text(entry.prompt)
-    # Promotion stays forbidden; consolidation is required when needed.
-    assert "Do not promote new facts into the bounded" in prompt
-    assert "unless `curation-begin` reports `handover: all`" in prompt
-    assert "consolidate that region now" in prompt
-    # Guardrail 1: nothing is dropped without an undo log entry.
-    assert "Workspace/Memory-Consolidations.md" in prompt
-    assert "undo log" in prompt
-    # Guardrail 2: judgment calls become reviewable questions, not deletions.
-    assert 'Keep "<entry text>" in ciao:<region>?' in prompt
-    assert "ciao memory-proposal-add --kind review --text-file" in prompt
-    assert "Memory-Proposals.md" in prompt
-    assert "ciao memory status" in prompt
-    # The old blanket ban must be gone, or the two instructions cancel out.
-    assert "Do not edit the bounded" not in prompt
-
-
-def test_workspace_care_runs_overdue_structured_os_audit(tmp_path: Path) -> None:
-    """Workspace care owns both nightly memory and the overdue weekly audit."""
-    store = ScheduleStore(tmp_path, include_system=True)
-    entry = store.get("system-memory-curation")
-    assert entry is not None
-    text = _curation_text(entry.prompt)
-    assert "ciao vault-index --write" in text
-    assert "ciao os-audit --json --scope workspace" in text
-    assert "last_full_pass" in text
-    assert text.index("vault-index --write") < text.index("os-audit --json")
-
-
 def test_user_schedule_description_round_trips(tmp_path: Path) -> None:
     store = ScheduleStore(tmp_path)
     entry = store.create(
         daily_time_utc="09:00",
         prompt="do a thing",
         model="",
-        mode="auto",
         chat_id=0,
         frequency="daily",
     )
@@ -985,7 +968,6 @@ def test_create_accepts_title_and_description(tmp_path: Path) -> None:
         daily_time_utc="09:00",
         prompt="do a thing",
         model="",
-        mode="auto",
         chat_id=0,
         frequency="daily",
         title="My Routine",
@@ -1231,7 +1213,6 @@ async def test_interrupted_run_is_recoverable_with_run_now(store: ScheduleStore)
         daily_time_utc="08:00",
         prompt="daily summary",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="daily",
         timezone_name="UTC",
@@ -1261,7 +1242,6 @@ async def test_catch_up_recovers_an_interrupted_run(store: ScheduleStore):
         daily_time_utc="08:00",
         prompt="daily summary",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="daily",
         timezone_name="UTC",
@@ -1288,7 +1268,6 @@ async def test_catch_up_recovers_an_interrupted_weekly_run(store: ScheduleStore)
         daily_time_utc="08:00",
         prompt="weekly review",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="weekly",
         days_of_week=["mon"],
@@ -1327,7 +1306,7 @@ def test_settle_retrying_runs_only_touches_this_chats_retrying_rows(
     for status, chat in (("retrying", "chat-a"), ("retrying", "chat-b"), ("skipped", "chat-a")):
         e = store.create(
             daily_time_utc="08:00", prompt=f"p {status} {chat}", model="sonnet",
-            mode="bypass", chat_id=0, frequency="daily", timezone_name="UTC",
+            chat_id=0, frequency="daily", timezone_name="UTC",
         )
         e.last_status = status
         e.last_run_chat_id = chat
@@ -1349,7 +1328,7 @@ def test_archiving_the_run_chat_fails_a_retrying_run(store: ScheduleStore):
     for status in ("retrying", "skipped"):
         e = store.create(
             daily_time_utc="08:00", prompt=f"p {status}", model="sonnet",
-            mode="bypass", chat_id=0, frequency="daily", timezone_name="UTC",
+            chat_id=0, frequency="daily", timezone_name="UTC",
         )
         e.last_status = status
         e.last_run_chat_id = "chat-x"
@@ -1374,7 +1353,6 @@ async def test_catch_up_never_refires_a_completed_run(store: ScheduleStore):
             daily_time_utc="08:00",
             prompt=f"daily summary {status}",
             model="sonnet",
-            mode="bypass",
             chat_id=0,
             frequency="daily",
             timezone_name="UTC",
@@ -1405,7 +1383,6 @@ async def test_catch_up_recovers_an_interrupted_run_only_once(
         daily_time_utc="08:00",
         prompt="daily summary",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="daily",
         timezone_name="UTC",
@@ -1443,7 +1420,6 @@ async def test_tick_marks_a_wall_clock_run_in_flight(store: ScheduleStore):
         daily_time_utc="08:00",
         prompt="daily summary",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="daily",
         timezone_name="UTC",
@@ -1473,7 +1449,6 @@ async def test_restart_turns_an_unfinished_run_into_a_recoverable_miss(
         daily_time_utc="08:00",
         prompt="daily summary",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="daily",
         timezone_name="UTC",
@@ -1506,7 +1481,6 @@ async def test_reconcile_leaves_this_process_runs_alone(store: ScheduleStore):
         daily_time_utc="08:00",
         prompt="daily summary",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="daily",
         timezone_name="UTC",
@@ -1525,46 +1499,14 @@ async def test_reconcile_leaves_this_process_runs_alone(store: ScheduleStore):
     assert dispatched == [entry.schedule_id]
 
 
-async def test_catch_up_fires_nothing_on_a_client_node(store: ScheduleStore):
-    """Automatic firing belongs to the host. A second machine in client mode
-    must not dispatch the missed slots the host owns — the startup catch-up
-    pass is an automation, not a person asking for a run.
-    """
-    entry = store.create(
-        daily_time_utc="08:00",
-        prompt="daily summary",
-        model="sonnet",
-        mode="bypass",
-        chat_id=0,
-        frequency="daily",
-        timezone_name="UTC",
-    )
-    _set_created_at(store, entry)
-    mgr, dispatched = await _make_manager(store, is_node_active=lambda: False)
-
-    fired = await mgr.catch_up(now=_AFTER_THE_SLOT)
-    await asyncio.sleep(0.05)
-
-    assert fired == []
-    assert dispatched == []
-    reloaded = store.get(entry.schedule_id)
-    assert reloaded.last_triggered_on is None or reloaded.last_triggered_on == ""
-    assert reloaded.last_status in ("", None)
-
-
-async def test_catch_up_on_a_client_node_leaves_persisted_run_state_alone(
+async def test_catch_up_recovers_a_stale_running_stamp(
     store: ScheduleStore,
 ):
-    """The guard sits ahead of `reconcile_interrupted_runs`: a client must not
-    rewrite the host's run state either. The "running" stamp it would find
-    belongs to a turn on the host, and converting it to "error" would both
-    mislabel it and make it look recoverable.
-    """
+    """An interrupted run is reconciled and recovered at catch-up."""
     entry = store.create(
         daily_time_utc="08:00",
         prompt="daily summary",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="daily",
         timezone_name="UTC",
@@ -1574,110 +1516,24 @@ async def test_catch_up_on_a_client_node_leaves_persisted_run_state_alone(
     entry.last_dispatched_at = "2026-06-15T08:00:00+00:00"
     entry.last_status = "running"
     store.replace(entry)
-    mgr, dispatched = await _make_manager(store, is_node_active=lambda: False)
-
-    assert await mgr.catch_up(now=_AFTER_THE_SLOT) == []
-    await asyncio.sleep(0.05)
-
-    assert dispatched == []
-    reloaded = store.get(entry.schedule_id)
-    assert reloaded.last_status == "running"
-    assert reloaded.last_triggered_on == "2026-06-15"
-    assert reloaded.last_dispatched_at == "2026-06-15T08:00:00+00:00"
-    assert reloaded.last_recovered_on in ("", None)
-
-
-async def test_catch_up_recovers_an_interrupted_run_on_a_host_node(
-    store: ScheduleStore,
-):
-    """The host side of the same guard: an explicitly active node still
-    reconciles and recovers exactly as it did without the callback.
-    """
-    entry = store.create(
-        daily_time_utc="08:00",
-        prompt="daily summary",
-        model="sonnet",
-        mode="bypass",
-        chat_id=0,
-        frequency="daily",
-        timezone_name="UTC",
-    )
-    _set_created_at(store, entry)
-    entry.last_triggered_on = "2026-06-15"
-    entry.last_dispatched_at = "2026-06-15T08:00:00+00:00"
-    entry.last_status = "running"
-    store.replace(entry)
-    mgr, dispatched = await _make_manager(store, is_node_active=lambda: True)
-
-    fired = await mgr.catch_up(now=_AFTER_THE_SLOT)
-    await asyncio.sleep(0.05)
-
-    assert fired == [entry.schedule_id]
-    assert dispatched == [entry.schedule_id]
-    reloaded = store.get(entry.schedule_id)
-    assert reloaded.last_status == "running"
-    assert reloaded.last_recovered_on == "2026-06-15"
-
-
-async def test_catch_up_without_a_node_callback_still_runs(store: ScheduleStore):
-    """Most callers (and every other test) build the manager without the node
-    callback; `is not None` is what keeps them catching up.
-    """
-    entry = store.create(
-        daily_time_utc="08:00",
-        prompt="daily summary",
-        model="sonnet",
-        mode="bypass",
-        chat_id=0,
-        frequency="daily",
-        timezone_name="UTC",
-    )
-    _set_created_at(store, entry)
     mgr, dispatched = await _make_manager(store)
-    assert mgr._is_node_active is None
 
     fired = await mgr.catch_up(now=_AFTER_THE_SLOT)
     await asyncio.sleep(0.05)
 
     assert fired == [entry.schedule_id]
     assert dispatched == [entry.schedule_id]
-
-
-def test_system_schedule_state_persists_the_recovery_marker(tmp_path: Path):
-    """The observed occurrence was four packaged system routines, whose mutable
-    state lives in its own overlay file — a field missing from
-    SYSTEM_STATE_FIELDS is written and then silently dropped on the next read.
-    """
-    from ciao.schedules import system_schedule_id
-
-    store = ScheduleStore(
-        tmp_path, include_system=True, workspace_names=lambda: ["personal"]
-    )
-    schedule_id = system_schedule_id("system-memory-curation", "personal")
-    entry = store.get(schedule_id)
-    assert entry is not None
-
-    entry.last_status = "error"
-    entry.last_recovered_on = "2026-06-15"
-    store.replace(entry)
-
-    reloaded = ScheduleStore(
-        tmp_path, include_system=True, workspace_names=lambda: ["personal"]
-    ).get(schedule_id)
-    assert reloaded is not None
-    assert reloaded.last_status == "error"
+    reloaded = store.get(entry.schedule_id)
+    assert reloaded.last_status == "running"
     assert reloaded.last_recovered_on == "2026-06-15"
 
 
-# ── Dispatch identity: one outcome per dispatch (issue #490) ────────────
-#
-# `last_dispatched_at` and `last_status` are separate fields, so two
 # non-interval dispatches that overlap (a manual "Run now" started shortly
 # before the cron slot) used to pair the newer timestamp with whichever run
 # happened to finish last. Every test below is an ordering of that overlap.
 
 
-async def _make_identified_manager(store: ScheduleStore, *, is_node_active=None):
+async def _make_identified_manager(store: ScheduleStore):
     """A manager whose dispatcher records the identity each run carries.
 
     This is exactly how the real pipeline learns it: `dispatch_schedule` reads
@@ -1693,7 +1549,6 @@ async def _make_identified_manager(store: ScheduleStore, *, is_node_active=None)
     mgr = ScheduleManager(
         store=store,
         dispatch_to_web=dispatch,
-        is_node_active=is_node_active,
     )
     return mgr, dispatched
 
@@ -1721,7 +1576,6 @@ def _daily_entry(store: ScheduleStore, prompt: str = "daily summary"):
         daily_time_utc="08:00",
         prompt=prompt,
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="daily",
         timezone_name="UTC",
@@ -1938,7 +1792,6 @@ async def test_a_run_crossing_midnight_belongs_to_the_slot_it_was_dispatched_for
         daily_time_utc="23:55",
         prompt="late night log",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="daily",
         timezone_name="UTC",
@@ -1979,7 +1832,6 @@ async def test_a_midnight_run_that_was_interrupted_recovers_its_own_slot(
         daily_time_utc="23:55",
         prompt="late night log",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="daily",
         timezone_name="UTC",
@@ -2019,7 +1871,6 @@ async def test_a_superseded_interval_run_does_not_restamp_the_entry(
         daily_time_utc="",
         prompt="poll",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="interval",
         interval_minutes=15,
@@ -2073,7 +1924,6 @@ def test_user_schedule_dispatch_identity_round_trips(tmp_path: Path) -> None:
         daily_time_utc="08:00",
         prompt="daily summary",
         model="sonnet",
-        mode="bypass",
         chat_id=0,
         frequency="daily",
     )
@@ -2114,6 +1964,17 @@ def test_a_completed_slot_marker_only_moves_forward():
     assert stamp_run_outcome(entry, "2026-06-14#a", "ok") is False
     assert entry.last_completed_on == "2026-06-15"
     assert entry.last_status == "running"
+
+
+def test_a_retired_unfinished_status_no_longer_counts_as_a_served_slot():
+    """"unfinished" is gone with the subagent settle wait. A stored row that
+    still says so is not a completed run, so it must not credit its slot."""
+    from ciao.schedules import COMPLETED_RUN_STATUSES, stamp_run_outcome
+
+    assert COMPLETED_RUN_STATUSES == {"ok", "skipped"}
+    entry = _entry(last_dispatch_id="2026-06-16#b", last_status="running")
+    assert stamp_run_outcome(entry, "2026-06-16#b", "unfinished") is True
+    assert entry.last_completed_on == ""
 
 
 async def test_tick_stamps_first_seen_for_system_routines(tmp_path: Path) -> None:
@@ -2164,3 +2025,132 @@ def test_an_unknown_day_is_refused_naming_the_accepted_ones(bad) -> None:
 def test_a_non_text_day_is_refused(bad) -> None:
     with pytest.raises(ValueError):
         normalize_days_of_week(bad)
+
+
+# ── Admission closed: an update claim defers, never consumes ────────────────
+#
+# An unattended update closes admission synchronously before it restarts the
+# engine. Every path that can start work has to defer on that flag *before* it
+# prepares a chat, stamps a dispatch, creates a task or deletes a one-shot:
+# a deferred run must be indistinguishable from one that was never due.
+
+
+async def test_admission_closed_defers_every_entry_path_without_consuming(
+    store: ScheduleStore,
+) -> None:
+    closed = {"value": True}
+    dispatched: list[str] = []
+    prepared: list[str] = []
+
+    async def dispatch(entry, model, mode, provider, *, target_chat_id=None):
+        dispatched.append(entry.schedule_id)
+
+    def prepare_chat(entry, prompt, model, mode, provider):
+        prepared.append(entry.schedule_id)
+        return f"chat-{entry.schedule_id}"
+
+    at_slot = datetime(2026, 6, 15, 8, 0, tzinfo=UTC)
+    once = store.create(
+        daily_time_utc="08:00",
+        prompt="one-shot due during the claim",
+        model="sonnet",
+        chat_id=0,
+        frequency="once",
+        run_at_date="2026-06-15",
+        timezone_name="UTC",
+    )
+    daily = store.create(
+        daily_time_utc="08:00",
+        prompt="daily slot due during the claim",
+        model="sonnet",
+        chat_id=0,
+        frequency="daily",
+        timezone_name="UTC",
+    )
+    interval = store.create(
+        daily_time_utc="",
+        prompt="interval due during the claim",
+        model="sonnet",
+        chat_id=0,
+        frequency="interval",
+        interval_minutes=15,
+        timezone_name="UTC",
+    )
+    for entry in (once, daily, interval):
+        _set_created_at(store, entry)
+
+    mgr = ScheduleManager(
+        store=store,
+        dispatch_to_web=dispatch,
+        prepare_chat=prepare_chat,
+        admission_closed=lambda: closed["value"],
+    )
+
+    # The clock tick and the startup catch-up both find due work.
+    await mgr.tick(now=at_slot)
+    assert await mgr.catch_up(now=at_slot) == []
+    # Run now, for an interval entry and for a one-shot, is refused rather than
+    # queued: the caller gets a retryable answer and nothing is dispatched.
+    interval_now = await mgr.dispatch_now(interval.schedule_id)
+    once_now = await mgr.dispatch_now(once.schedule_id)
+
+    assert dispatched == []
+    assert prepared == []
+    assert interval_now["status"] == "busy"
+    assert once_now["status"] == "busy"
+    assert "update" in once_now["error"]
+
+    # Nothing consumed, nothing stamped, nothing left claiming a chat.
+    assert store.get(once.schedule_id) is not None
+    assert store.get(once.schedule_id).last_triggered_on == ""
+    assert store.get(daily.schedule_id).last_triggered_on == ""
+    assert store.get(interval.schedule_id).last_dispatched_at == ""
+    assert store.get(interval.schedule_id).last_status == ""
+    assert mgr._inflight == set()
+    assert mgr._claimed_chats == set()
+
+    closed["value"] = False
+    await mgr.tick(now=at_slot)
+    await asyncio.sleep(0.05)
+
+    # Every deferred entry ran exactly once after admission reopened, and the
+    # one-shot that was due during the claim is consumed now, not twice.
+    assert dispatched.count(once.schedule_id) == 1
+    assert store.get(once.schedule_id) is None
+    assert dispatched.count(interval.schedule_id) == 1
+    assert dispatched.count(daily.schedule_id) == 1
+
+
+def test_schedule_entry_carries_no_permission_mode() -> None:
+    from dataclasses import fields
+
+    from ciao.schedules import ScheduleEntry
+
+    assert "mode" not in {f.name for f in fields(ScheduleEntry)}
+
+
+def test_a_stored_mode_key_is_ignored_on_load_and_dropped_on_the_next_write(
+    tmp_path: Path,
+) -> None:
+    """Rows saved before schedules lost their mode still load; the key goes on the next write."""
+    row = {
+        "schedule_id": "sched-legacy1",
+        "daily_time_utc": "09:00",
+        "prompt": "Old routine.",
+        "chat_id": 0,
+        "created_at": "2026-01-01T00:00:00Z",
+        "enabled": True,
+        "mode": "auto",
+    }
+    path = tmp_path / "schedules.json"
+    path.write_text(json.dumps({"schedules": [row]}), encoding="utf-8")
+    store = ScheduleStore(tmp_path)
+
+    current = store.get("sched-legacy1")
+    assert current is not None
+    # The edit path that keeps unknown stored keys, so the stale key is the test.
+    store.replace(dataclasses.replace(current, prompt="New routine."), base=current)
+
+    stored = json.loads(path.read_text(encoding="utf-8"))["schedules"][0]
+    assert "mode" not in stored
+    assert stored["prompt"] == "New routine."

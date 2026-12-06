@@ -3,6 +3,7 @@ import { createPinia } from 'pinia'
 import { router } from './router'
 import App from './App.vue'
 import { installViewportPlumbing } from './lib/viewport'
+import { installTapHaptics } from './lib/pwaPlatform'
 import { listenForInstallPrompt, probeInstalledApp } from './lib/installPrompt'
 import { restoreAppearanceFromCache } from './lib/appearance'
 import { DEFAULT_FONT_SCALE, FONT_SCALE_STORAGE_KEY } from './composables/useFontScale'
@@ -74,3 +75,4 @@ void probeInstalledApp()
 
 // iOS viewport / keyboard plumbing (--app-h, .keyboard-open, scroll lock).
 installViewportPlumbing()
+installTapHaptics()

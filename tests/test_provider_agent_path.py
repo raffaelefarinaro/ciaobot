@@ -10,33 +10,39 @@ opencode and the agent CLI transport) and on the one-shot env builder.
 The engine directory is ``sysconfig.get_path("scripts")``, deliberately not the
 resolved interpreter path: a venv's ``bin/python`` symlinks to the base
 interpreter, and resolving it names the base interpreter's bin dir — where no
-``ciao`` entry point lives. It is also not always ``Path(sys.executable).parent``:
-on a global Windows install the interpreter sits in ``...\\x64\\`` while the
-console script is written to the sibling ``...\\Scripts\\``. ``ciao/cli.py``
-documents the same rule.
+``ciao`` entry point lives.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
+import subprocess
 import sys
 import sysconfig
 from pathlib import Path
 
 import pytest
 
+from ciao import core_prompt
 from ciao.config import CiaoConfig, WorkspaceConfig
+from ciao.context import capsule as capsule_module
+from ciao.context.capsule import build_context_capsule
+from ciao.core_prompt import ENGINE_PATH_TOKEN
 from ciao.models import AgentRequest
+from ciao.os_support import tool_path as os_tool_path
+from ciao.os_support.tool_path import engine_powershell_export, powershell_path_export, shell_path_export
+from ciao.schedules import ScheduleStore
 from ciao.sessions import StateStore
-from ciao.tool_path import engine_bin_dir, prepend_engine_path
+from ciao.tool_path import engine_bin_dir, engine_path_export, prepend_engine_path
 from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import ProjectChatManager
 
 from tests.conftest import attach_stub_mcp
 
 
-def _make_manager(tmp_path: Path, *, gws_profile: str = "") -> ProjectChatManager:
+def _make_manager(tmp_path: Path) -> ProjectChatManager:
     runtime = tmp_path / ".runtime"
     runtime.mkdir(parents=True, exist_ok=True)
     config = CiaoConfig(
@@ -44,15 +50,10 @@ def _make_manager(tmp_path: Path, *, gws_profile: str = "") -> ProjectChatManage
         workspace_root=tmp_path,
         state_path=runtime / "state.json",
         media_root=runtime / "media",
-        # These tests check the turn env, not the sandbox: whole-machine scope
-        # keeps the spawn unwrapped on every platform (Linux CI has no bwrap,
-        # Windows has no sandbox).
         workspaces={
             "personal": WorkspaceConfig(
                 name="personal",
                 vault_root="memory-vault/personal",
-                agent_fs_scope="machine",
-                gws_profile=gws_profile,
             )
         },
     )
@@ -64,11 +65,9 @@ def _make_manager(tmp_path: Path, *, gws_profile: str = "") -> ProjectChatManage
     ))
 
 
-def _chat_extra_env(
-    tmp_path: Path, monkeypatch, *, provider: str = "claude", gws_profile: str = ""
-) -> dict:
+def _chat_extra_env(tmp_path: Path, monkeypatch, *, provider: str = "claude") -> dict:
     """A real chat turn's ``extra_env`` for one provider."""
-    manager = _make_manager(tmp_path, gws_profile=gws_profile)
+    manager = _make_manager(tmp_path)
     project = manager.create_project("path", workspace="personal")
     chat = manager.create_chat(project.project_id, provider=provider)
     return manager.build_agent_request(chat, prompt="hi").extra_env
@@ -78,15 +77,12 @@ def _chat_extra_env(
 
 
 def test_engine_bin_dir_is_the_script_dir_not_the_resolved_base() -> None:
-    """Guard the venv-symlink trap and the global-Windows split.
+    """Guard the venv-symlink trap.
 
-    The directory is the scripts dir, not ``Path(sys.executable).parent``: a
-    global Windows install keeps the interpreter in ``...\\x64\\`` and writes the
-    ``ciao`` console script to the sibling ``...\\Scripts\\``. And it is not the
-    ``.resolve()``d base interpreter's dir either: a venv's ``bin/python``
-    symlinks to the base interpreter, and that base dir holds no ``ciao`` entry
-    point. ``sysconfig.get_path("scripts")`` is venv-aware and does not resolve
-    symlinks, so both rules hold at once.
+    And it is not the ``.resolve()``d base interpreter's dir either: a venv's
+    ``bin/python`` symlinks to the base interpreter, and that base dir holds no
+    ``ciao`` entry point. ``sysconfig.get_path("scripts")`` is venv-aware and
+    does not resolve symlinks, so both rules hold at once.
     """
     engine = Path(engine_bin_dir())
     assert engine == Path(sysconfig.get_path("scripts"))
@@ -105,7 +101,7 @@ def test_the_engine_bin_dir_holds_the_entry_point_when_it_exists() -> None:
     interpreter this skips rather than asserting a shape the machine does not
     have, which is the very case the CI background test now covers.
     """
-    engine_ciao = Path(engine_bin_dir()) / ("ciao.exe" if sys.platform == "win32" else "ciao")
+    engine_ciao = Path(engine_bin_dir()) / "ciao"
     if not engine_ciao.exists():
         pytest.skip("no ciao entry point beside the test interpreter")
     assert shutil.which("ciao", path=engine_bin_dir()) is not None
@@ -191,15 +187,13 @@ def test_engine_ciao_resolves_first_despite_a_decoy_on_the_inherited_path(
 
     The decoy stands in for ``~/.local/bin/ciao`` pointing at an older install.
     """
-    engine_ciao = Path(engine_bin_dir()) / (
-        "ciao.exe" if sys.platform == "win32" else "ciao"
-    )
+    engine_ciao = Path(engine_bin_dir()) / "ciao"
     if not engine_ciao.exists():
         pytest.skip("no ciao entry point beside the test interpreter")
 
     decoy_dir = tmp_path / "stale-bin"
     decoy_dir.mkdir()
-    decoy = decoy_dir / ("ciao.exe" if sys.platform == "win32" else "ciao")
+    decoy = decoy_dir / "ciao"
     decoy.write_text("#!/bin/sh\necho 1.0.1\n")
     monkeypatch.setenv("PATH", os.pathsep.join([str(decoy_dir), "/user/bin"]))
 
@@ -213,105 +207,6 @@ def test_engine_ciao_resolves_first_despite_a_decoy_on_the_inherited_path(
 # ── per-provider spawn sites ──────────────────────────────────────────────
 
 
-@pytest.mark.asyncio
-async def test_claude_sdk_env_carries_the_engine_first_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Claude passes ``request.extra_env`` straight to the SDK subprocess."""
-    from ciao.providers.claude import ClaudeProvider
-
-    captured: dict = {}
-
-    class FakeClient:
-        def __init__(self, options):
-            captured["options"] = options
-
-    monkeypatch.setenv("PATH", os.pathsep.join(["/stale", "/user/bin"]))
-    monkeypatch.setattr(
-        "ciao.providers.claude.get_bundled_claude_path", lambda: "/fake/claude"
-    )
-    monkeypatch.setattr("ciao.providers.claude.ClaudeSDKClient", FakeClient)
-
-    manager = _make_manager(tmp_path)
-    project = manager.create_project("path", workspace="personal")
-    chat = manager.create_chat(project.project_id, provider="claude")
-    request = manager.build_agent_request(chat, prompt="hi")
-
-    provider = ClaudeProvider(tmp_path)
-    await provider._ensure_connected(request)
-
-    assert captured["options"].env["PATH"].split(os.pathsep)[0] == engine_bin_dir()
-
-
-@pytest.mark.asyncio
-async def test_opencode_server_env_carries_the_engine_first_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The opencode server subprocess inherits the turn env with PATH promoted."""
-    from ciao.providers.opencode import OpencodeProvider
-
-    monkeypatch.setenv("PATH", os.pathsep.join(["/stale", "/user/bin"]))
-
-    class _NoOpTree:
-        def __init__(self, pid: int, *, dies_with_engine: bool = False) -> None:
-            self.pid = pid
-
-        def terminate(self) -> None:
-            pass
-
-        def kill(self) -> None:
-            pass
-
-        def kill_descendants(self) -> None:
-            pass
-
-        def close(self) -> None:
-            pass
-
-    monkeypatch.setattr("ciao.providers.opencode.ProcessTree", _NoOpTree)
-
-    provider = OpencodeProvider(tmp_path)
-    captured: dict = {}
-
-    class FakeProcess:
-        returncode = None
-        pid = 4242
-        stderr = None
-
-        def terminate(self):
-            self.returncode = 0
-
-        async def wait(self):
-            return 0
-
-    async def fake_exec(*_args, **kwargs):
-        captured.update(kwargs)
-        return FakeProcess()
-
-    monkeypatch.setattr(
-        "ciao.providers.opencode.resolve_opencode_binary", lambda _env=None: "/bin/opencode"
-    )
-    monkeypatch.setattr("ciao.providers.opencode._free_port", lambda: 43123)
-    monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
-
-    async def noop(*_args):
-        return None
-
-    monkeypatch.setattr(provider, "_await_health", noop)
-    monkeypatch.setattr(provider, "_verify_contract", noop)
-
-    manager = _make_manager(tmp_path)
-    project = manager.create_project("path", workspace="personal")
-    chat = manager.create_chat(project.project_id, provider="opencode")
-    request = manager.build_agent_request(chat, prompt="hi")
-
-    await provider._ensure_server(request)
-    try:
-        assert captured["env"]["PATH"].split(os.pathsep)[0] == engine_bin_dir()
-    finally:
-        await provider.disconnect()
-
-
 # ── one-shot env builder (both provider branches) ─────────────────────────
 
 
@@ -320,61 +215,43 @@ async def test_oneshot_claude_env_carries_the_engine_first_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import ciao.providers.oneshot as oneshot
+    from ciao import setup_status
+    from ciao.providers.acp import oneshot as acp_oneshot
 
     captured: dict = {}
 
-    async def fake_query(*, prompt: str, options):
-        captured["options"] = options
-        if False:  # pragma: no cover - make this an async generator
-            yield None
+    async def fake_run(spec, prompt, **kwargs):
+        captured["env"] = kwargs["env"]
+        return "ok"
 
-    monkeypatch.setattr(oneshot, "query", fake_query)
+    monkeypatch.setattr(acp_oneshot, "run_acp_oneshot", fake_run)
+    monkeypatch.setattr(setup_status, "claude_cli_path", lambda: "")
     monkeypatch.setenv("PATH", os.pathsep.join(["/stale", "/user/bin"]))
 
     await oneshot.run_oneshot("hi", system_prompt="s", model="haiku")
 
-    assert (
-        captured["options"].env["PATH"].split(os.pathsep)[0] == engine_bin_dir()
-    )
+    assert captured["env"]["PATH"].split(os.pathsep)[0] == engine_bin_dir()
 
 
 @pytest.mark.asyncio
 async def test_oneshot_opencode_env_carries_the_engine_first_path(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import ciao.providers.opencode as opencode_mod
     import ciao.providers.oneshot as oneshot
+    from ciao.providers.acp import oneshot as acp_oneshot
 
     captured: dict = {}
 
-    class FakeOpencodeProvider:
-        def __init__(self, workspace_root, **_kw):
-            pass
+    async def fake_run(spec, prompt, **kwargs):
+        captured["env"] = kwargs["env"]
+        return "ok"
 
-        async def run_streaming(self, request, register_handle):
-            captured["request"] = request
-            register_handle(None)
-            if False:  # pragma: no cover - async generator
-                yield None
-
-        async def disconnect(self):
-            pass
-
-        async def delete_current_session(self):
-            return True
-
-    monkeypatch.setattr(
-        opencode_mod, "OpencodeProvider", FakeOpencodeProvider
-    )
+    monkeypatch.setattr(acp_oneshot, "run_acp_oneshot", fake_run)
     monkeypatch.setenv("PATH", os.pathsep.join(["/stale", "/user/bin"]))
 
-    await oneshot.run_oneshot(
-        "hi", system_prompt="s", model="x/y", provider="opencode", cwd=tmp_path
-    )
+    await oneshot.run_oneshot("hi", system_prompt="s", model="x/y", provider="opencode")
 
-    assert (
-        captured["request"].extra_env["PATH"].split(os.pathsep)[0] == engine_bin_dir()
-    )
+    assert captured["env"]["PATH"].split(os.pathsep)[0] == engine_bin_dir()
 
 
 # ── the shared helper is the single definition ────────────────────────────
@@ -390,58 +267,170 @@ def test_agent_request_default_extra_env_is_untouched() -> None:
     assert request.extra_env == {}
 
 
-# ── bare `gws` resolves the workspace's Google account ─────────────────────
+# ── the engine no longer sets the Google variables ───────────────────────
 
 
-def test_chat_turn_env_points_bare_gws_at_the_linked_account(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    creds = tmp_path / "secrets" / "gws-personal"
-    creds.mkdir(parents=True)
-    (creds / "credentials.json").write_text("{}", encoding="utf-8")
-
-    extra_env = _chat_extra_env(tmp_path, monkeypatch, gws_profile="personal")
-
-    assert extra_env["GWS_PROFILE"] == "personal"
-    assert extra_env["GOOGLE_WORKSPACE_CLI_CONFIG_DIR"] == str(creds.resolve())
-
-
-def test_chat_turn_env_isolates_bare_gws_for_an_unlinked_workspace(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    creds = tmp_path / "secrets" / "gws-personal"
-    creds.mkdir(parents=True)
-    (creds / "credentials.json").write_text("{}", encoding="utf-8")
-
-    extra_env = _chat_extra_env(tmp_path, monkeypatch)
-
-    assert extra_env["GWS_PROFILE"] == ""
-    # Pointed at a dir that holds no credentials, so a bare `gws` cannot fall
-    # back to the operator's ~/.config/gws login.
-    unlinked = Path(extra_env["GOOGLE_WORKSPACE_CLI_CONFIG_DIR"])
-    assert unlinked.parent.name == "gws-unlinked"
-    assert not unlinked.exists()
-    assert (tmp_path / "secrets") not in unlinked.parents
-
-
-def test_chat_turn_env_isolates_bare_gws_without_an_account(
+def test_chat_turn_env_has_no_google_workspace_variables(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     extra_env = _chat_extra_env(tmp_path, monkeypatch)
 
-    assert extra_env["GWS_PROFILE"] == ""
-    assert Path(extra_env["GOOGLE_WORKSPACE_CLI_CONFIG_DIR"]).parent.name == "gws-unlinked"
+    assert "GWS_PROFILE" not in extra_env
+    assert "GOOGLE_WORKSPACE_CLI_CONFIG_DIR" not in extra_env
+    assert extra_env["CIAO_ACTIVE_WORKSPACE"] == "personal"
 
 
-def test_unlinked_workspaces_get_separate_bare_gws_dirs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Credentials an agent logs in to one unlinked workspace must not serve another."""
-    manager = _make_manager(tmp_path, gws_profile="")
-    dirs = set()
-    for workspace in ("personal", "side-project"):
-        project = manager.create_project(workspace, workspace=workspace)
-        chat = manager.create_chat(project.project_id, provider="claude")
-        dirs.add(manager.build_agent_request(chat, prompt="hi").extra_env["GOOGLE_WORKSPACE_CLI_CONFIG_DIR"])
-    assert len(dirs) == 2
-    assert all(Path(d).parent.name == "gws-unlinked" for d in dirs)
+# ── the agent's own shell (rc files can put a stale ciao back in front) ──
+
+
+def test_the_shell_export_quotes_the_dir_and_keeps_the_rest_of_path() -> None:
+    line = shell_path_export("/Users/me/Library/Application Support/Ciaobot/bin", windows=False)
+    assert line == "export PATH='/Users/me/Library/Application Support/Ciaobot/bin':\"$PATH\""
+
+
+def test_the_shell_export_spells_a_windows_dir_the_git_bash_way() -> None:
+    line = shell_path_export(r"C:\Users\me\AppData\Local\Ciaobot\Scripts", windows=True)
+    assert line == 'export PATH=/c/Users/me/AppData/Local/Ciaobot/Scripts:"$PATH"'
+
+
+def test_the_engine_export_names_the_engine_bin_dir() -> None:
+    assert engine_path_export() == shell_path_export(engine_bin_dir(), windows=sys.platform == "win32")
+
+
+def test_the_powershell_form_quotes_the_dir() -> None:
+    assert powershell_path_export(r"C:\Users\o'b\Scripts") == "$env:PATH = 'C:\\Users\\o''b\\Scripts;' + $env:PATH"
+
+
+def test_on_windows_the_capsule_gives_the_git_bash_and_powershell_forms(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os_tool_path.sys, "platform", "win32")
+    monkeypatch.setattr(os_tool_path, "engine_bin_dir", lambda: r"C:\Ciaobot\Scripts")
+    assert engine_path_export() == shell_path_export(r"C:\Ciaobot\Scripts", windows=True)
+    assert engine_path_export() == 'export PATH=/c/Ciaobot/Scripts:"$PATH"'
+    line = capsule_module.engine_ciao_line()
+    assert '`export PATH=/c/Ciaobot/Scripts:"$PATH"`' in line
+    assert "(in PowerShell, with `$env:PATH = 'C:\\Ciaobot\\Scripts;' + $env:PATH;`)" in line
+
+
+def test_off_windows_there_is_no_powershell_form() -> None:
+    if sys.platform == "win32":
+        pytest.skip("POSIX only")
+    assert engine_powershell_export() == ""
+    assert "PowerShell" not in capsule_module.engine_ciao_line()
+
+
+def test_an_odd_install_path_cannot_break_the_capsule_into_lines(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os_tool_path, "engine_bin_dir", lambda: "/odd\npath/bin")
+    assert "\n" not in capsule_module.engine_ciao_line()
+
+
+def test_a_moved_engine_resends_the_stable_context_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A session primed under engine A gets the line again, with B, after the engine moves."""
+    monkeypatch.setattr(os_tool_path, "engine_bin_dir", lambda: "/engine/a/bin")
+    manager = _make_manager(tmp_path)
+    project = manager.create_project("path", workspace="personal")
+    chat = manager.create_chat(project.project_id)
+    manager.build_agent_request(chat, prompt="hi")
+    chat.session_id = "sess-1"
+    chat.context_digest, chat.context_session_id = manager._stable_context_marker(chat)
+    assert not manager._needs_stable_context(chat)
+
+    monkeypatch.setattr(os_tool_path, "engine_bin_dir", lambda: "/engine/b/bin")
+    assert manager._needs_stable_context(chat)
+    prefix = manager._build_prompt_prefix(chat)
+    assert "ciao_path=`export PATH=/engine/b/bin:" in prefix
+    assert "/engine/a/bin" not in prefix
+
+
+def test_the_engine_export_makes_a_shell_find_the_engine_ciao_first(tmp_path: Path) -> None:
+    """Run the line in a real shell whose PATH leads with a stale `ciao`."""
+    if sys.platform == "win32" or shutil.which("sh") is None:
+        pytest.skip("needs a POSIX sh")
+    stale = tmp_path / "stale"
+    stale.mkdir()
+    (stale / "ciao").write_text("#!/bin/sh\necho stale\n")
+    (stale / "ciao").chmod(0o755)
+    engine = tmp_path / "engine dir"
+    engine.mkdir()
+    (engine / "ciao").write_text("#!/bin/sh\necho engine\n")
+    (engine / "ciao").chmod(0o755)
+    line = shell_path_export(str(engine), windows=False)
+    out = subprocess.run(
+        ["sh", "-c", f"{line}; ciao"],
+        env={"PATH": os.pathsep.join([str(stale), "/usr/bin", "/bin"])},
+        capture_output=True, text=True, check=True,
+    )
+    assert out.stdout.strip() == "engine"
+
+
+def test_the_capsule_hands_the_agent_the_engine_export(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every chat, schedule and skill keeps saying `ciao`; the capsule makes it this engine."""
+    monkeypatch.setattr(capsule_module, "engine_path_export", lambda: "export PATH=/engine/bin:\"$PATH\"")
+    stable = build_context_capsule(workspace="personal")
+    line = next(line for line in stable.splitlines() if line.startswith("ciao_path="))
+    assert line.startswith('ciao_path=`export PATH=/engine/bin:"$PATH"`')
+    assert "in a POSIX shell start every shell command that runs `ciao`" in line
+    assert "subagent" in line
+    assert "ciao_path=" not in build_context_capsule(workspace="personal", include_stable=False)
+
+
+def test_a_chat_prompt_prefix_carries_the_real_engine_export(tmp_path: Path) -> None:
+    manager = _make_manager(tmp_path)
+    project = manager.create_project("path", workspace="personal")
+    chat = manager.create_chat(project.project_id)
+    for prefix in (manager._build_prompt_prefix(chat), manager._build_prompt_prefix(chat, unattended=True)):
+        assert f"ciao_path=`{engine_path_export()}`" in prefix
+
+
+def _care_prompt(store: ScheduleStore) -> str:
+    return next(d["prompt"] for d in store._load_system_definitions() if d["schedule_id"] == "system-memory-curation")
+
+
+def test_the_care_prompt_is_handed_the_engine_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """At the seam: the value `resolve_prompt_asset_paths` puts into the loaded care prompt."""
+    sentinel = "export PATH=/engine/bin:\"$PATH\""
+    monkeypatch.setattr(core_prompt, "engine_path_export", lambda: sentinel)
+    prompt = _care_prompt(ScheduleStore(tmp_path, include_system=True, workspace_names=lambda: ["personal"]))
+    assert ENGINE_PATH_TOKEN not in prompt
+    # The preflight tests the engine's ciao, and says which one it checked.
+    assert f"For local utilities only, run once: `{sentinel}; command -v ciao; chk()" in prompt
+    assert "On any `missing:` line, reply with one line, \"Care cannot run: ciao at <printed path or none> lacks <items>" in prompt
+    # Each inline step is given the same line.
+    assert f"use `{sentinel}` as your `ciao_path` line" in prompt
+
+
+def test_the_loaded_care_prompt_names_the_real_engine_bin_dir(tmp_path: Path) -> None:
+    prompt = _care_prompt(ScheduleStore(tmp_path, include_system=True, workspace_names=lambda: ["personal"]))
+    assert prompt.count(engine_path_export()) == 2
+
+
+def test_normal_care_uses_managed_preflight_and_preserves_schedule_overlay(tmp_path: Path) -> None:
+    def workspace_names() -> list[str]:
+        return ["personal"]
+
+    store = ScheduleStore(tmp_path, include_system=True, workspace_names=workspace_names)
+    default_row, = store.list_entries()
+    store.replace(dataclasses.replace(default_row, daily_time_utc="09:15", timezone_name="Europe/Zurich"), base=default_row)
+    reopened = ScheduleStore(tmp_path, include_system=True, workspace_names=workspace_names)
+    row, = reopened.list_entries()
+    prompt = row.prompt
+    preflight = prompt.split("## 0. Preflight\n", 1)[1].split("\n## 1.", 1)[0]
+    assert "call `memory_status`" in preflight
+    assert all(f"`{name}`" in preflight for name in ("note_related", "vault_search", "memory_update"))
+    assert "memory_update` by discovery only" in preflight
+    assert all(f"chk {command};" in preflight for command in (
+        "memory-audit", "os-audit", "vault-index", "decisions-digest",
+        "decision-rules-write", "proposal-check",
+    ))
+    assert "chk project list" not in prompt
+    assert all(command not in prompt for command in (
+        "ciao memory status", "ciao memory update", "chk note related", "chk vault search",
+        "FRESH subagent", "Re-dispatch a blocked step",
+    ))
+    assert "in this parent turn" in prompt
+    assert "Do not launch a subagent or background work" in prompt
+    assert "Retry a blocked step inline once" in prompt
+    assert "You may not tick without evidence and the verify output" in prompt
+    assert "## 5. Completion check" in prompt
+    assert row.schedule_id == "system-memory-curation@personal"
+    assert (row.daily_time_utc, row.timezone_name) == ("09:15", "Europe/Zurich")
+    assert row.prompt == default_row.prompt

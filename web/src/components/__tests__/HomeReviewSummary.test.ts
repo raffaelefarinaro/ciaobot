@@ -2,40 +2,41 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { flushPromises, mount } from '@vue/test-utils'
+import { RouterLinkStub, flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import HomeReviewSummary from '../HomeReviewSummary.vue'
-import { useProposalsStore } from '../../stores/proposals'
 import { useTaskStore } from '../../stores/tasks'
 import { useProjectStore } from '../../stores/projects'
-import { useVaultReviewStore } from '../../stores/vaultReview'
+import { useUnsureStore } from '../../stores/unsure'
 import { useTaskSignalsStore } from '../../stores/taskSignals'
 import { api } from '../../lib/api'
-import type { ProposalRow, Schedule, Task } from '../../lib/types'
+import type { Schedule, Task } from '../../lib/types'
+import type { CareReport } from '../../lib/careReport'
+import { careReports } from '../../lib/careReportFixture'
 
 const router = {
   push: vi.fn(() => Promise.resolve()),
 }
 
-vi.mock('vue-router', () => ({ useRouter: () => router }))
+vi.mock('vue-router', () => ({ useRouter: () => router, useRoute: () => ({ fullPath: '/' }) }))
 vi.mock('../../lib/api', () => ({
   api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), del: vi.fn() },
+}))
+vi.mock('../../lib/usageStats', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/usageStats')>()),
+  fetchUsageStats: vi.fn(() => new Promise(() => {})),
 }))
 
 const get = vi.mocked(api.get)
 
-function proposal(id: string, workspace: string): ProposalRow {
-  return {
-    id,
-    kind: 'memory',
-    text: `Fact for ${workspace}`,
-    source: `${workspace}-chat`,
-    workspace,
-    path: 'MEMORY.md',
-    line: 1,
-    region: 'memory',
-    leak_warning: false,
-  } as ProposalRow
+function mountSummary(options: Parameters<typeof mount>[1] = {}) {
+  return mount(HomeReviewSummary, {
+    ...options,
+    global: {
+      ...options?.global,
+      stubs: { RouterLink: RouterLinkStub, ...options?.global?.stubs },
+    },
+  })
 }
 
 function schedule(id: string, workspace: string, overrides: Partial<Schedule> = {}): Schedule {
@@ -54,15 +55,10 @@ function schedule(id: string, workspace: string, overrides: Partial<Schedule> = 
 describe('HomeReviewSummary', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    // The rail is docked beside the request column unless a test drops it.
     router.push.mockClear()
     get.mockReset()
-    get.mockImplementation((url: string) => {
-      if (url === '/api/proposals') return Promise.resolve({ rows: [] })
-      if (url.includes('/api/vault/review')) {
-        return Promise.resolve({ candidates: [], trashed: [], cleared: [] })
-      }
-      return Promise.resolve({})
-    })
+    get.mockImplementation(() => Promise.resolve({}))
 
     const projects = useProjectStore()
     projects.activeWorkspace = 'personal'
@@ -72,32 +68,20 @@ describe('HomeReviewSummary', () => {
       { project_id: 'work-general', name: 'General', workspace: 'work' },
     ] as unknown as typeof projects.projects
 
-    const proposals = useProposalsStore()
-    proposals.loaded = true
-    proposals.rows = [proposal('personal-one', 'personal')]
-
     const tasks = useTaskStore()
     tasks.schedulesLoaded = true
     tasks.schedules = [schedule('personal-briefing', 'personal')]
-
-    const retirement = useVaultReviewStore()
-    retirement.loadedWorkspace = 'personal'
   })
 
   it('counts only the active workspace and refreshes on scope changes', async () => {
-    const wrapper = mount(HomeReviewSummary)
+    const wrapper = mountSummary()
     expect(wrapper.get('#home-review-title').text()).toBe('At a glance')
-    // Up-to-date queues drop out; only what needs a look is listed.
+    // A healthy workspace drops out; only what needs a look is listed.
     let titles = wrapper.findAll('.home-review-title').map(node => node.text())
-    expect(titles).toEqual(['1 memory proposal'])
+    expect(titles).toEqual([])
 
     const projects = useProjectStore()
-    const proposals = useProposalsStore()
     const tasks = useTaskStore()
-    proposals.rows.push(
-      proposal('work-one', 'work'),
-      proposal('work-two', 'work'),
-    )
     tasks.schedules.push(
       schedule('work-one', 'work', { last_status: 'error' }),
       schedule('work-two', 'work', { last_status: 'error' }),
@@ -107,7 +91,6 @@ describe('HomeReviewSummary', () => {
     await flushPromises()
 
     titles = wrapper.findAll('.home-review-title').map(node => node.text())
-    expect(titles).toContain('2 memory proposals')
     expect(titles).toContain('2 automations need a look')
 
     projects.activeWorkspace = 'personal'
@@ -117,88 +100,175 @@ describe('HomeReviewSummary', () => {
     wrapper.unmount()
   })
 
-  it('says so when nothing needs review', () => {
-    useProposalsStore().rows = []
+  it('omits the review group without making an all-clear claim', () => {
     useTaskStore().schedules = []
-    const wrapper = mount(HomeReviewSummary)
-    expect(wrapper.findAll('.home-review-item')).toHaveLength(0)
-    expect(wrapper.get('.home-review-clear').text()).toBe('Nothing to review.')
+    const wrapper = mountSummary()
+    expect(wrapper.find('.home-review-list').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Nothing to review.')
     wrapper.unmount()
   })
 
-  it('leaves review queue loading to the shared sidebar', async () => {
-    const retirement = useVaultReviewStore()
-    retirement.loadedWorkspace = null
-    get.mockImplementation((url: string) => {
-      if (url === '/api/proposals') return Promise.resolve({ rows: [] })
-      if (url.includes('/api/vault/review')) {
-        return Promise.resolve({
-          candidates: [{ id: 'note-1', signals: ['unlinked'] }],
-          trashed: [],
-          cleared: [],
-        })
-      }
-      return Promise.resolve({})
-    })
-
-    const wrapper = mount(HomeReviewSummary)
-    await flushPromises()
-
-    expect(get).not.toHaveBeenCalled()
+  it('keeps Memory and Today in the same window when there are no review rows', () => {
+    useTaskStore().schedules = []
+    const wrapper = mountSummary()
+    // The shared docked window (DockedWindow.vue): a title bar and no close.
+    const root = wrapper.get('.home-review-summary')
+    expect(root.classes()).toContain('docked-window')
+    const title = root.get('.docked-window-head #home-review-title')
+    expect(title.text()).toBe('At a glance')
+    expect(title.classes()).toContain('rail-title')
+    expect(root.find('.docked-window-head button').exists()).toBe(false)
+    expect(root.find('.home-memory').exists()).toBe(true)
+    expect(root.find('.home-today').exists()).toBe(true)
+    const html = wrapper.html()
+    expect(html.indexOf('home-memory')).toBeLessThan(html.indexOf('home-today'))
     wrapper.unmount()
   })
 
   it('marks retained rows as stale and shows loading before a snapshot exists', async () => {
-    const proposals = useProposalsStore()
     const tasks = useTaskStore()
-    const retirement = useVaultReviewStore()
-    proposals.loadError = 'proposal refresh failed'
     tasks.scheduleLoadError = 'schedule refresh failed'
-    retirement.loadError = 'retirement refresh failed'
 
-    const stale = mount(HomeReviewSummary)
+    const stale = mountSummary()
     expect(stale.text()).toContain('Showing the last successful load')
-    expect(stale.findAll('.home-review-item--stale')).toHaveLength(2)
-    expect(stale.findAll('.home-review-item--attention')).toHaveLength(1)
+    expect(stale.findAll('.home-review-item--stale')).toHaveLength(1)
     stale.unmount()
 
-    proposals.loaded = false
-    proposals.rows = []
-    proposals.loadError = ''
     tasks.schedulesLoaded = false
     tasks.schedules = []
     tasks.scheduleLoadError = ''
-    retirement.loadedWorkspace = null
-    retirement.loadError = ''
     get.mockReturnValue(new Promise(() => {}))
 
-    const loading = mount(HomeReviewSummary)
+    const loading = mountSummary()
     expect(loading.findAll('.home-review-item').map(card => card.text())).toEqual([
-      expect.stringContaining('Checking'),
-      expect.stringContaining('Checking'),
       expect.stringContaining('Checking'),
     ])
     loading.unmount()
   })
 
-  it('renders rows with real counts', () => {
-    const proposals = useProposalsStore()
-    proposals.rows.push(proposal('personal-two', 'personal'))
-
-    const wrapper = mount(HomeReviewSummary)
-    const rows = wrapper.findAll('.home-review-item')
-    expect(rows).toHaveLength(1)
-    expect(rows[0].find('.home-review-title').text()).toBe('2 memory proposals')
-    expect(wrapper.text()).not.toContain('active automation')
-    expect(wrapper.find('.home-review-icon').exists()).toBe(false)
+  it('reads engine error status and the three workspace-scoped sources it shows', async () => {
+    const wrapper = mountSummary()
+    await flushPromises()
+    expect(get.mock.calls.map(call => call[0])).toEqual([
+      '/api/care-report?workspace=personal',
+      '/api/memory/unsure?workspace=personal',
+      '/api/memory/changes?workspace=personal',
+      '/api/runtime-issues',
+    ])
     wrapper.unmount()
+  })
+
+
+  describe('workspace care', () => {
+    function serveCare(report: CareReport) {
+      get.mockImplementation((path: string) => Promise.resolve(
+        path.startsWith('/api/care-report') ? { ...report, workspace: 'personal' } : {},
+      ) as never)
+    }
+
+    it.each([
+      ['complete', 'done', 'Workspace care', /^Done .* · 5 of 5 steps$/],
+      ['needsYou', 'blocked', 'Care needs you', /^4 things need you$/],
+      ['blocked', 'blocked', 'Care did not finish', /^4 of 6 steps · 2 blocked$/],
+      ['interrupted', 'blocked', /^Care was cut off/, /^Interrupted · 2 of 6 steps$/],
+      ['running', 'running', 'Care is running', /^Running now · step 3 of 6: Learnings$/],
+      // The previous run's blocked step and open item are not shown while the new run starts.
+      ['runningStale', 'running', 'Care is running', /^Running now$/],
+      ['never', 'open', 'Workspace care', /^Not run yet\. It runs every day\.$/],
+    ] as const)('shows one line for %s with its glyph, title and words', async (state, glyph, title, detail) => {
+      serveCare(careReports[state])
+      useTaskStore().schedules = []
+      const wrapper = mountSummary()
+      await flushPromises()
+      const line = wrapper.get('.home-review-item--care')
+      const shown = line.get('.home-review-care-title').text()
+      if (typeof title === 'string') expect(shown).toBe(title)
+      else expect(shown).toMatch(title)
+      expect(line.find(`.care-glyph--${glyph}`).exists()).toBe(true)
+      expect(line.get('.home-review-detail').text()).toMatch(detail)
+      // The care line has its own attention class, never the automations' one.
+      expect(line.classes()).not.toContain('home-review-item--attention')
+      // Warning tone for needs you and cut off, error tone for did not finish, none otherwise.
+      expect(line.classes().includes('home-review-item--care-attention')).toBe(['needsYou', 'interrupted'].includes(state))
+      expect(line.classes().includes('home-review-item--care-error')).toBe(state === 'blocked')
+      wrapper.unmount()
+    })
+
+    it('opens Memory → Workspace care', async () => {
+      serveCare(careReports.blocked)
+      const wrapper = mountSummary()
+      await flushPromises()
+      await wrapper.get('.home-review-item--care').trigger('click')
+      expect(router.push).toHaveBeenCalledWith('/memory/care')
+      wrapper.unmount()
+    })
+
+    it('clears the care attention signal when Unsure is empty in this workspace', async () => {
+      const report = {
+        ...careReports.needsYou,
+        needs_you: careReports.needsYou.needs_you.filter(item => item.path === 'Workspace/Unsure.md'),
+      }
+      serveCare(report)
+      const wrapper = mountSummary()
+      await flushPromises()
+      const line = wrapper.get('.home-review-item--care')
+      expect(line.text()).toContain('1 thing needs you')
+      const empty = { workspace: 'work', path: 'Workspace/Unsure.md', found: true, items: [], counts: { waiting: 0, ticked: 0 } }
+      const unsure = useUnsureStore()
+      unsure.list = empty
+      await nextTick()
+      expect(line.text()).toContain('1 thing needs you')
+      unsure.list = { ...empty, workspace: 'personal' }
+      await nextTick()
+      expect(line.text()).toContain('Workspace care')
+      expect(line.text()).not.toContain('needs you')
+      expect(line.classes()).not.toContain('home-review-item--care-attention')
+      wrapper.unmount()
+    })
+
+    it.each([
+      ['needsYou', /^Care needs you\. 4 things need you\. Open the care report\.$/],
+      ['blocked', /^Care did not finish\. 4 of 6 steps · 2 blocked\. Open the care report\.$/],
+      ['complete', /^Workspace care\. Done .* · 5 of 5 steps\. Open the care report\.$/],
+    ] as const)('names the %s state once, in the visible words, on a keyboard-reachable row', async (state, label) => {
+      serveCare(careReports[state])
+      const wrapper = mountSummary({ attachTo: document.body })
+      await flushPromises()
+      const line = wrapper.get('.home-review-item--care')
+      expect(line.element.tagName).toBe('BUTTON')
+      expect(line.attributes('type')).toBe('button')
+      expect(line.attributes('tabindex')).toBeUndefined()
+      expect(line.attributes('aria-label')).toMatch(label)
+      ;(line.element as HTMLElement).focus()
+      expect(document.activeElement).toBe(line.element)
+      wrapper.unmount()
+    })
+
+    it('keeps a single Care row alongside the Memory links', async () => {
+      serveCare(careReports.blocked)
+      useTaskStore().schedules = []
+      const wrapper = mountSummary()
+      await flushPromises()
+      expect(wrapper.findAll('.home-review-item--care')).toHaveLength(1)
+      expect(wrapper.find('[data-glance="queue"]').exists()).toBe(true)
+      wrapper.unmount()
+    })
+
+    it('shows no care line before the report is read', async () => {
+      get.mockImplementation(() => new Promise(() => {}))
+      useTaskStore().schedules = []
+      const wrapper = mountSummary()
+      await flushPromises()
+      expect(wrapper.find('.home-review-item--care').exists()).toBe(false)
+      expect(wrapper.find('.home-review-list').exists()).toBe(false)
+      wrapper.unmount()
+    })
   })
 
   describe('automations', () => {
     function mountWith(schedules: Schedule[]) {
-      useProposalsStore().rows = []
       useTaskStore().schedules = schedules
-      return mount(HomeReviewSummary)
+      return mountSummary()
     }
 
     it('flags one failed automation by name and opens it', async () => {
@@ -252,7 +322,7 @@ describe('HomeReviewSummary', () => {
         schedule('once', 'personal', { frequency: 'once', missed: true }),
       ])
       expect(wrapper.findAll('.home-review-item')).toHaveLength(0)
-      expect(wrapper.get('.home-review-clear').text()).toBe('Nothing to review.')
+      expect(wrapper.find('.home-review-list').exists()).toBe(false)
       wrapper.unmount()
     })
 
@@ -293,7 +363,7 @@ describe('HomeReviewSummary', () => {
     ] as unknown as typeof projects.chats
 
     const switchChat = vi.spyOn(projects, 'switchChat').mockResolvedValue(undefined)
-    const wrapper = mount(HomeReviewSummary)
+    const wrapper = mountSummary()
     expect(wrapper.text()).not.toContain('Open Memory')
     expect(wrapper.text()).not.toContain('memory pass')
     expect(switchChat).not.toHaveBeenCalled()
@@ -310,7 +380,7 @@ describe('HomeReviewSummary', () => {
       // Moved to In review by hand: no attempt, so nothing for the agent to approve.
       { id: 't2', title: 'Manual', status: 'in_review', attempt_state: '', live_attempt_id: '' } as unknown as Task,
     ]
-    const wrapper = mount(HomeReviewSummary)
+    const wrapper = mountSummary()
     const first = wrapper.findAll('.home-review-item')[0]
     expect(first.get('.home-review-title').text()).toBe('1 task in review')
     expect(first.get('.home-review-detail').text()).toContain('Check the Q4 status')
