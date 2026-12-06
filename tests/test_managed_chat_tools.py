@@ -835,6 +835,31 @@ async def test_rearming_an_agent_retry_keeps_its_spent_attempts(tmp_path, monkey
 # ---- lows ----------------------------------------------------------------------
 
 
+async def test_agent_titles_and_prompts_are_bounded(tmp_path, monkeypatch) -> None:
+    from ciao.control_plane import AGENT_PROMPT_MAX_CHARS, AGENT_TITLE_MAX_CHARS
+
+    world = _world(tmp_path, monkeypatch)
+    async with _session(world, execution="unattended") as session:
+        title = await _call(session, "chat_update", {
+            "chat_id": world.target.chat_id, "title": "T" * (AGENT_TITLE_MAX_CHARS + 1),
+        })
+        prompt = await _call(session, "chat_send", {
+            "chat_id": world.target.chat_id, "prompt": "p" * (AGENT_PROMPT_MAX_CHARS + 1),
+        })
+    assert title["error"]["code"] == "input_too_long"
+    assert prompt["error"]["code"] == "input_too_long"
+    assert world.pcm.get_chat(world.target.chat_id).title == "Target"
+    assert world.started == []
+
+
+async def test_an_agent_title_is_not_stamped_as_the_users(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    async with _session(world, execution="unattended") as session:
+        renamed = await _call(session, "chat_update", {"chat_id": world.target.chat_id, "title": "Renamed"})
+    assert renamed["ok"] is True
+    assert world.pcm.get_chat(world.target.chat_id).title_origin == "adapter"
+
+
 async def test_a_superseded_grant_can_no_longer_act(tmp_path, monkeypatch) -> None:
     world = _world(tmp_path, monkeypatch)
     service = world.pcm._mcp_service

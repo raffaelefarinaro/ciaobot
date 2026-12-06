@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo
 from ciao import decision_rules
 from ciao.async_reads import keyed_lock, run_read
 from ciao.execution_modes import MODE_RANK
+from ciao.note_create import MAX_TITLE_CHARS
 from ciao.fts_search import (
     connected_db_path,
     connected_index_connection,
@@ -233,6 +234,18 @@ _MODE_RANK = MODE_RANK
 # more than the turn that asked for it. Past this depth the call is refused with
 # ``agent_hop_limit``, which also ends an A -> B -> A ping-pong.
 MAX_AGENT_HOPS = 3
+# Bounds on what an agent may write into a chat: a title as long as a note's,
+# and a prompt far past any brief but short of filling a context window.
+AGENT_TITLE_MAX_CHARS = MAX_TITLE_CHARS
+AGENT_PROMPT_MAX_CHARS = 20_000
+
+
+def _bounded(title: str | None = None, prompt: str | None = None) -> None:
+    """Refuse an agent-written title or prompt past its bound."""
+    if title is not None and len(title) > AGENT_TITLE_MAX_CHARS:
+        raise ControlPlaneError("input_too_long", f"A title is at most {AGENT_TITLE_MAX_CHARS} characters.")
+    if prompt is not None and len(prompt) > AGENT_PROMPT_MAX_CHARS:
+        raise ControlPlaneError("input_too_long", f"A prompt is at most {AGENT_PROMPT_MAX_CHARS} characters.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1850,6 +1863,7 @@ class CiaoControlPlane:
                     or getattr(source, "archived", False)
                     or getattr(source_project, "archived", False)):
                 raise ControlPlaneError("chat_not_found", "The source chat is unavailable.")
+        _bounded(title, prompt)
         project = self._resolve_project(principal, project_id)
         text = (prompt or "").strip()
         # Checked before the chat exists, so a refused prompt creates nothing.
@@ -1902,6 +1916,7 @@ class CiaoControlPlane:
         thinking_level: str | None = None,
         project_id: str | None = None,
     ) -> dict[str, Any]:
+        _bounded(title)
         target = self._chat(principal, chat_id)
         chat_id = str(target.chat_id)
         if project_id is not None:
@@ -1941,6 +1956,8 @@ class CiaoControlPlane:
                 mode=mode,
                 thinking_level=thinking_level,
                 project_id=project_id,
+                # An agent wrote it: its own later session title may replace it.
+                title_origin="adapter",
             )
         except MemoryProjectRefused as exc:
             # The Memory project is app-owned: it holds the engine's own
@@ -1965,6 +1982,7 @@ class CiaoControlPlane:
         text = prompt.strip()
         if not text:
             raise ControlPlaneError("empty_prompt", "Prompt is required.")
+        _bounded(prompt=text)
         turn = self._agent_turn(principal)
         # ``agent_send``: the turn is the calling agent's text, not the user's,
         # so ``_person_typed_turn`` refuses it the actions only a person's own
@@ -2136,6 +2154,7 @@ class CiaoControlPlane:
         prompt: str = "",
         kind: str = "",
     ) -> dict[str, Any]:
+        _bounded(prompt=prompt)
         target = self._chat(principal, chat_id)
         chat_id = str(target.chat_id)
         if action in ("set", "try_now"):

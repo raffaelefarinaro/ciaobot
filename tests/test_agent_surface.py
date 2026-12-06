@@ -773,7 +773,7 @@ def test_chat_update_resolves_both_the_chat_title_and_the_project_name(tmp_path:
         )
     assert response.status_code == 200
     # The stored change carries the resolved id, not the name the agent typed.
-    assert pcm.updated == [("chat-1", {"title": "Renamed", "project_id": "project-2"})]
+    assert pcm.updated == [("chat-1", {"title": "Renamed", "project_id": "project-2", "title_origin": "adapter"})]
 
 
 def test_chat_handover_turns_a_teardown_refusal_into_a_tool_error(

@@ -4539,6 +4539,7 @@ class ProjectChatManager:
         mode: str | None = None,
         project_id: str | None = None,
         thinking_level: str | None = None,
+        title_origin: Literal["user", "adapter"] = "user",
     ) -> ChatInfo | None:
         chat = self._chats.get(chat_id)
         if chat is None:
@@ -4621,7 +4622,7 @@ class ProjectChatManager:
             chat.repo_location = {}
         if title is not None:
             chat.title = title
-            chat.title_origin = "user"
+            chat.title_origin = title_origin
         if changes_model:
             new_provider = provider if provider is not None else chat.provider
             # Cross-provider switches mid-chat would silently break: the
