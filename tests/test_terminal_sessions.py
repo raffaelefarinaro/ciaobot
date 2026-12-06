@@ -868,9 +868,12 @@ async def test_partial_nonblocking_writes_are_retried_with_bounded_pending_bytes
 
 
 async def test_the_pending_ceiling_admits_exactly_its_size_and_refuses_one_more(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The backlog is bounded to the byte, not to a rounded number."""
+    # The full backlog is never taken, so shutdown would wait out the whole
+    # stall guard; that guard has its own tests below.
+    monkeypatch.setattr("ciao.terminal_sessions._FLUSH_STALL_S", 0.05)
     factory = FakeFactory()
     manager = _manager(factory)
 
