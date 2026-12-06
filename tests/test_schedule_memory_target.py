@@ -30,6 +30,7 @@ from ciao.transcripts import TranscriptStore
 from ciao.web.memory_pass import MemoryProjectRefused
 from ciao.web.project_chats import ProjectChatManager
 from ciao.web.routes_api import create_schedule, run_schedule_now, schedule_detail
+from tests.legacy_memory import legacy_memory_project
 
 
 def _make_manager(tmp_path: Path) -> ProjectChatManager:
@@ -79,7 +80,7 @@ def _entry(**overrides) -> ScheduleEntry:
 
 
 def _memory_project(manager: ProjectChatManager):
-    return manager._memory_pass.ensure_project("personal")
+    return legacy_memory_project(manager, "personal")
 
 
 def test_a_routine_never_runs_in_the_memory_project(tmp_path: Path) -> None:

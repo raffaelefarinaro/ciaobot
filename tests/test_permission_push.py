@@ -22,6 +22,7 @@ from ciao.models import PermissionRequestEvent
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import ProjectChatManager
+from tests.legacy_memory import legacy_memory_project
 
 
 def _make_manager(tmp_path: Path) -> ProjectChatManager:
@@ -49,7 +50,7 @@ def _pass(pcm: ProjectChatManager, title: str):
     The engine only opens a chat there for a pass, so this is the only way to
     get one: an ordinary chat in that project would be refused.
     """
-    memory_project = pcm._memory_pass.ensure_project("personal")
+    memory_project = legacy_memory_project(pcm, "personal")
     return pcm.create_chat(
         memory_project.project_id,
         title=title,

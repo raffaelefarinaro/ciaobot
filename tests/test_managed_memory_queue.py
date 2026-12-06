@@ -30,6 +30,7 @@ from ciao.workspaces import WorkspaceRegistryBusy, active_registry_owner, acquir
 from tests.test_chat_stop_force_close import _RealPathProviderService, attach_stub_mcp
 from tests.test_shared_brain_graph import approved_identity
 from tests.test_workspace_archive import _app, _manager
+from tests.legacy_memory import legacy_memory_project
 
 
 @pytest.fixture(autouse=True)
@@ -824,7 +825,7 @@ async def test_persisted_legacy_memory_retries_retire_but_current_care_and_other
     stale.schedule_id = "system-memory-curation"
     legacy = manager.create_chat(project.project_id, title="Old pass")
     # Project identity also catches fail-closed legacy helpers.
-    legacy.project_id = manager._memory_pass.ensure_project("work").project_id
+    legacy.project_id = legacy_memory_project(manager, "work").project_id
     normal = manager.create_chat(project.project_id, title="Unrelated chat")
     for chat, prompt in ((stale, "Replay old Learnings writes"), (legacy, "Continue old memory pass"),
                          (current, entry.prompt), (normal, "Keep normal retries")):
@@ -998,12 +999,6 @@ async def test_attended_draft_uses_normal_provider_and_reply_has_no_queue_author
 @pytest.mark.asyncio
 async def test_real_sources_can_be_staged_and_reviewed_in_the_managed_queue(tmp_path: Path, monkeypatch):
     _, config, manager, _ = _app(tmp_path)
-    attempts = []
-    def unexpected_pass(*args, **kwargs):
-        attempts.append((args, kwargs))
-        raise AssertionError("A source event must not create a writing pass")
-
-    monkeypatch.setattr(manager, "enqueue_memory_pass", unexpected_pass)
     manager._transcripts.set_archive_root_resolver(manager.chat_archive_root)
     config.persist_workspace_registry()
     app = create_app(config)
@@ -1059,7 +1054,6 @@ async def test_real_sources_can_be_staged_and_reviewed_in_the_managed_queue(tmp_
     await manager.run_archive_postprocess(chat.chat_id, archive, chat, project)
     manager.complete_project(project.project_id, note="Use separate test accounts.")
     await asyncio.sleep(0)
-    assert attempts == []
     assert history.read_bytes() == original
     assert unsure.read_bytes() == prior_decisions
 
@@ -1244,10 +1238,7 @@ def _record(manager, chat) -> None:
 async def test_real_attended_wake_never_becomes_archived_human_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delivery: str,
 ) -> None:
-    from ciao.web import memory_pass
-
     mixed = delivery in {"mixed", "mixed-legacy"}
-    monkeypatch.setattr(memory_pass, "MEMORY_PASS_CHATS", mixed)
     _, config, manager, _ = _app(tmp_path)
     attach_stub_mcp(manager)
     config.persist_workspace_registry()
@@ -1259,8 +1250,6 @@ async def test_real_attended_wake_never_becomes_archived_human_evidence(
     entered = asyncio.Event()
     release = asyncio.Event()
     received: list[str] = []
-    passes = []
-    monkeypatch.setattr(manager, "enqueue_memory_pass", lambda *args: passes.append(args[2]))
     co_selected = "A co-selected human message.\n\n### Notice\n\nThis heading is literal."
 
     async def script(request):
@@ -1311,7 +1300,6 @@ async def test_real_attended_wake_never_becomes_archived_human_evidence(
     client = TestClient(create_app(config))
     assert client.post("/api/auth", json={"token": config.pwa_auth_token}).status_code == 200
     captures = client.get("/api/memory/managed-queue?workspace=work").json()["captures"]
-    assert passes == []
     if mixed:
         rows = _messages_from_archived_transcript(manager, config, chat)
         assert rows is not None
@@ -1329,20 +1317,15 @@ async def test_real_attended_wake_never_becomes_archived_human_evidence(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_human", [False, True], ids=["wake-only", "mixed"])
-async def test_foreground_wake_archive_does_not_start_a_writing_pass(
+async def test_foreground_wake_archive_keeps_the_wake_out_of_human_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_human: bool,
 ) -> None:
-    from ciao.web import memory_pass
-
-    monkeypatch.setattr(memory_pass, "MEMORY_PASS_CHATS", True)
     _, config, manager, _ = _app(tmp_path)
     attach_stub_mcp(manager)
     config.persist_workspace_registry()
     manager._transcripts.set_archive_root_resolver(manager.chat_archive_root)
     project = manager.create_project("Fixture project", workspace="work")
     chat = manager.create_chat(project.project_id, title="Fixture chat")
-    queued = []
-    monkeypatch.setattr(manager, "enqueue_memory_pass", lambda *args: queued.append(args[2]))
 
     async def script(_request):
         yield ResultEvent(type="result", result="Checked.", session_id="wake-fixture")
@@ -1363,7 +1346,6 @@ async def test_foreground_wake_archive_does_not_start_a_writing_pass(
     archive = await manager.archive_chat(chat.chat_id)
     assert archive is not None and archive.path is not None
     await manager.run_archive_postprocess(chat.chat_id, archive, chat, project)
-    assert queued == []
     assert transcript_has_human_turn(archive.path) is with_human
     assert archive.queue_evidence == (human if with_human else "")
     rows = _messages_from_archived_transcript(manager, config, chat)
@@ -1386,9 +1368,7 @@ async def test_reloaded_retry_archives_only_proven_human_input(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str,
 ) -> None:
     from ciao.transcripts import parse_archive_turns
-    from ciao.web import memory_pass
 
-    monkeypatch.setattr(memory_pass, "MEMORY_PASS_CHATS", True)
     _, config, manager, _ = _app(tmp_path)
     config.persist_workspace_registry()
     monkeypatch.setattr(manager, "_ensure_retry_task", lambda *args, **kwargs: None)
@@ -1430,8 +1410,6 @@ async def test_reloaded_retry_archives_only_proven_human_input(
     monkeypatch.setattr(manager, "_ensure_retry_task", lambda *args, **kwargs: None)
     chat = manager.get_chat(chat.chat_id)
     assert chat is not None
-    queued = []
-    monkeypatch.setattr(manager, "enqueue_memory_pass", lambda *args: queued.append(args[2]))
     seen = []
 
     async def script(request):
@@ -1466,7 +1444,6 @@ async def test_reloaded_retry_archives_only_proven_human_input(
         human_inputs.append(human)
     expected = "\n\n".join(human_inputs)
     assert archive.queue_evidence == expected
-    assert queued == []
     turns = parse_archive_turns(archive.path.read_text(encoding="utf-8"))
     assert [turn["user"] for turn in turns if turn["user"] is not None] == human_inputs
     if kind != "human-only":
@@ -1484,9 +1461,6 @@ async def test_reloaded_retry_archives_only_proven_human_input(
 async def test_reloaded_legacy_parked_message_sends_without_becoming_human_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delivery: str,
 ) -> None:
-    from ciao.web import memory_pass
-
-    monkeypatch.setattr(memory_pass, "MEMORY_PASS_CHATS", False)
     _, config, original, _ = _app(tmp_path)
     config.persist_workspace_registry()
     project = original.create_project("Fixture project", workspace="work")

@@ -17,7 +17,7 @@ from ciao.config import CiaoConfig
 from ciao.models import ResultEvent
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
-from ciao.web import memory_pass, project_chats
+from ciao.web import project_chats
 from ciao.web.chat_broker import ChatStream
 from ciao.web.project_chats import ProjectChatManager, SEND_ID_HISTORY_TURNS
 from tests.conftest import attach_stub_mcp
@@ -561,47 +561,37 @@ def test_admission_without_running_loop_rejects_before_mutation(admission_case):
     assert not manager._turn_perf_started
 
 
-async def test_recovery_cas_refusal_rolls_back_staged_memory_and_failure_fields(admission_case, monkeypatch):
-    # Synthetic legacy pass exercises rollback of both state records.
-    monkeypatch.setattr(memory_pass, "MEMORY_PASS_CHATS", True)
+async def test_recovery_cas_refusal_rolls_back_staged_failure_fields(admission_case, monkeypatch):
     manager, chat, registry = admission_case
-    source = manager.create_chat(chat.project_id, title="archived source")
-    source.archived = True
-    source.postprocess = {"steps": {"other": {"state": "done"}}}
-    chat.helper = {"kind": "memory_pass", "state": "attention", "source_chat_id": source.chat_id,
-                   "archive_policy": "when_clean"}
     chat.session_id, chat.last_error, chat.last_response_status, chat.failure_id = "session", "failure", "error", "failure-id"
     manager._save()
     assert manager.schedule_continue_recovery(chat.chat_id, "session", "failure", 0, "failure-id")
     manager._cancel_retry_task(chat.chat_id)
-    before_chat, before_source = state_checkpoint(chat), state_checkpoint(source)
-    prepare = manager._memory_pass.prepare_turn_start
+    before_chat = state_checkpoint(chat)
+    release = manager._release_shell_finished_waiting
     competitors = []
 
-    def stage_then_claim(target, **kwargs):
-        changed = prepare(target, **kwargs)
-        assert target.helper["state"] == "running"
-        assert source.postprocess["steps"]["memory_pass"]["status"] == "running"
+    def stage_then_claim(chat_id):
+        release(chat_id)
+        if competitors:
+            return
         other = ProjectChatManager(manager._config, state_store=manager._state,
                                    transcript_store=manager._transcripts, path=registry)
         competitors.append(other)
         monkeypatch.setattr(other, "start_stream", lambda *args, **kwargs: object())
         assert other.try_chat_retry_now(chat.chat_id) is not None
-        return changed
 
-    monkeypatch.setattr(manager._memory_pass, "prepare_turn_start", stage_then_claim)
+    monkeypatch.setattr(manager, "_release_shell_finished_waiting", stage_then_claim)
     drive = Mock(wraps=manager._streaming.start_drive)
     monkeypatch.setattr(manager._streaming, "start_drive", drive)
     with pytest.raises(ValueError, match="recovery is in flight"):
         manager.start_stream(chat.chat_id, "not admitted", send_id="rejected")
     assert_restored(chat, before_chat)
-    assert_restored(source, before_source)
     drive.assert_not_called()
     assert manager._broker.get(chat.chat_id) is None
     assert not manager._turn_perf_started
     persisted = json.loads(registry.read_bytes())["chats"]
     assert persisted[chat.chat_id]["retry_recovery"]["claim"]
-    assert persisted[source.chat_id]["postprocess"] == before_source[0]["postprocess"]
     for other in competitors:
         other._cancel_retry_task(chat.chat_id)
         other._release_recovery_claim(chat.chat_id)

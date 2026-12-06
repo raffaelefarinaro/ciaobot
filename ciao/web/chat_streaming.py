@@ -7,8 +7,8 @@ the between-turns drain, and the transient state those lifecycles need.
 
 The manager-facing methods remain delegating seams. The collaborator calls those
 seams through :class:`ChatStreamingHost`, so tests and integrations that patch
-``stream_chat``, ``_drive_stream``, ``_spawn_detached``, or a drain method on the
-manager still patch the code that executes.
+``stream_chat``, ``_drive_stream``, or a drain method on the manager
+still patch the code that executes.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -298,8 +298,6 @@ class ChatStreamingHost(Protocol):
         self, chat_id: str, project_id: str, title: str, snippet: str
     ) -> None: ...
 
-    async def _memory_pass_turn_finished(self, chat_id: str) -> bool: ...
-
     def _discard_result_announce(self, chat_id: str) -> None: ...
 
     def _settle_stop_notice(self, chat_id: str) -> None: ...
@@ -316,10 +314,6 @@ class ChatStreamingHost(Protocol):
     def _take_claimed_notice(self, chat_id: str, *, adopt: bool) -> str | None: ...
     def _keep_unsent_echo(self, chat_id: str, text: str) -> None: ...
     def _take_unsent_echo(self, chat_id: str) -> str | None: ...
-
-    def _spawn_detached(
-        self, coro: Coroutine[object, object, object], name: str
-    ) -> asyncio.Task[object]: ...
 
     def stream_chat(
         self,
@@ -1585,15 +1579,6 @@ class ChatStreaming:
                 self._host._settle_schedule_retry(
                     chat_id, succeeded=not had_error and bool(last_assistant_text.strip())
                 )
-            # A memory pass settles on EVERY terminal turn, not only a clean one.
-            # An errored or empty pass is exactly what `attention` is for: left
-            # `running`, it holds its workspace slot forever and every pass
-            # queued behind it never starts. Scheduled once here, below the
-            # announce, so a clean turn still runs it once rather than twice.
-            self._host._spawn_detached(
-                self._host._memory_pass_turn_finished(chat_id),
-                f"memory-pass-{chat_id}",
-            )
             self._host._background_followup_terminal(
                 chat_id, park=had_error or question_paused or refresh_cancelled
                 or (not_started is not None and not_started.reason == "scope_changed"),
@@ -2539,12 +2524,6 @@ class ChatStreaming:
                             self._host._save()
                         if settled:
                             self._host._flush_result_announce(chat_id)
-                    # A pass that was waiting on background work ends here, and
-                    # ends once per terminal result whatever that result was.
-                    self._host._spawn_detached(
-                        self._host._memory_pass_turn_finished(chat_id),
-                        f"memory-pass-{chat_id}",
-                    )
         except asyncio.CancelledError:
             cancelled = True
             raise

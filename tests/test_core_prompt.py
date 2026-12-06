@@ -29,19 +29,9 @@ def test_core_has_no_native_background_tool_advice() -> None:
     assert "native subagent and background tools" not in mi._system_instructions()
 
 
-def test_system_prompt_payload_returns_instructions_for_empty() -> None:
-    payload = mi.system_prompt_payload("")
-    assert payload is not None
-    assert payload["type"] == "preset"
-    assert payload["preset"] == "claude_code"
-    assert "<ciaobot_core>" in payload["append"]
-
-
 def test_system_prompt_has_no_google_workspace_rule() -> None:
     """The core keeps no Google routing rule; service detail lives outside it."""
-    payload = mi.system_prompt_payload("")
-    assert payload is not None
-    append = payload["append"]
+    append = mi._system_instructions()
     assert "ciao gws" not in append
     assert "GWS_PROFILE" not in append
     assert "Google Workspace" not in append
@@ -50,17 +40,13 @@ def test_system_prompt_has_no_google_workspace_rule() -> None:
 
 def test_system_prompt_keeps_provider_sandbox_detail_out_of_the_core() -> None:
     """Provider-specific retry mechanics belong outside the core prompt."""
-    payload = mi.system_prompt_payload("")
-    assert payload is not None
-    append = payload["append"]
+    append = mi._system_instructions()
     assert "no native root CA certificates found" not in append
     assert "sandbox_permissions: require_escalated" not in append
 
 
 def test_system_prompt_routes_urls_to_provider_fetch_and_gh() -> None:
-    payload = mi.system_prompt_payload("")
-    assert payload is not None
-    append = payload["append"]
+    append = mi._system_instructions()
     assert "installed skills" in append
     assert "When the user provides a URL" in append
     # URL reading is the provider's own web-fetch, not a bundled reader: the
@@ -75,18 +61,14 @@ def test_system_prompt_routes_urls_to_provider_fetch_and_gh() -> None:
 
 
 def test_system_prompt_delegates_issue_labeling_to_skills() -> None:
-    payload = mi.system_prompt_payload("")
-    assert payload is not None
-    append = payload["append"]
+    append = mi._system_instructions()
     assert "installed skills" in append
     assert "Issue labeling" not in append
 
 
 def test_system_prompt_keeps_diagnostic_entrypoint_compact() -> None:
     """Installed agents learn the workspace-scoped entry point, not log paths."""
-    payload = mi.system_prompt_payload("")
-    assert payload is not None
-    append = payload["append"]
+    append = mi._system_instructions()
     assert "When diagnosing Ciaobot itself" in append
     assert "scoped evidence" in append
     assert "do not interpret omitted logs as a clean bill of health" in append
@@ -100,9 +82,7 @@ def test_system_prompt_keeps_diagnostic_entrypoint_compact() -> None:
 
 def test_system_prompt_includes_project_canonical_doc_notes() -> None:
     """Vault-backed project chats should instruct agents to maintain canonical docs."""
-    payload = mi.system_prompt_payload("")
-    assert payload is not None
-    append = payload["append"]
+    append = mi._system_instructions()
     assert "canonical document" in append
     assert "meaningful decisions" in append
     assert "do not duplicate or rename the supplied canonical path" in append
@@ -111,9 +91,7 @@ def test_system_prompt_includes_project_canonical_doc_notes() -> None:
 
 
 def test_system_prompt_includes_native_memory_and_vault_routing() -> None:
-    payload = mi.system_prompt_payload("")
-    assert payload is not None
-    append = payload["append"]
+    append = mi._system_instructions()
     assert "`AGENTS.md` is the authoritative native workspace guide and bounded-memory source" in append
     assert "Do not duplicate its memory" in append
     assert "competing `CLAUDE.md`" in append
@@ -127,10 +105,7 @@ def test_system_prompt_includes_native_memory_and_vault_routing() -> None:
 
 def test_the_core_prompt_carries_no_cli_recipes() -> None:
     """The core routes managed operations to the current CLI, not old recipes."""
-    payload = mi.system_prompt_payload("memory block")
-    assert payload is not None
-
-    append = payload["append"]
+    append = mi._system_instructions()
     assert "ciao create-chat" not in append
     assert "ciao provider-chat" not in append
     assert "ciao vault-search" not in append
@@ -161,64 +136,13 @@ def test_managed_mcp_guides_attended_task_edits_and_signed_delegation():
     assert "provider and model" in _MCP_DESCRIPTIONS["task_delegate"]
 
 
-def test_system_prompt_payload_appends_to_claude_code_preset() -> None:
-    payload = mi.system_prompt_payload("hello memory")
-    assert payload is not None
-    assert payload["type"] == "preset"
-    assert payload["preset"] == "claude_code"
-    assert payload["exclude_dynamic_sections"] is True
-    assert "<ciaobot_core>" in payload["append"]
-    assert "hello memory" in payload["append"]
-
-
-def test_system_prompt_payload_preserves_existing_append() -> None:
-    base = {
-        "type": "preset",
-        "preset": "claude_code",
-        "append": "operator hint",
-    }
-    payload = mi.system_prompt_payload("memory block", base_system_prompt=base)
-    assert payload is not None
-    assert payload["append"].startswith("operator hint")
-    assert "<ciaobot_core>" in payload["append"]
-    assert "memory block" in payload["append"]
-
-
-def test_conversational_scope_rule_reaches_provider_append() -> None:
-    """The chat-first rule reaches every provider payload (#1599).
-
-    The rule lives in the always-loaded core, so the ordinary payload and the
-    payload that already carries an operator append must both keep it, and
-    neither may lose the append that was already there.
-    """
-    instructions = mi._system_instructions()
-    assert "stay in the chat" in instructions
-
-    ordinary = mi.system_prompt_payload("")
-    assert ordinary is not None
-    assert "stay in the chat" in ordinary["append"]
-    assert ordinary["type"] == "preset"
-    assert ordinary["preset"] == "claude_code"
-
-    with_append = mi.system_prompt_payload(
-        "memory block",
-        base_system_prompt={
-            "type": "preset",
-            "preset": "claude_code",
-            "append": "operator hint",
-        },
-    )
-    assert with_append is not None
-    append = with_append["append"]
-    assert append.startswith("operator hint")
-    assert "stay in the chat" in append
-    assert "memory block" in append
+def test_conversational_scope_rule_is_in_the_core() -> None:
+    """The chat-first rule lives in the always-loaded core (#1599)."""
+    assert "stay in the chat" in mi._system_instructions()
 
 
 def test_core_sections_are_tag_delimited() -> None:
-    payload = mi.system_prompt_payload("memory block")
-    assert payload is not None
-    append = payload["append"]
+    append = mi._system_instructions()
     assert "[SYSTEM EXPERTISE" not in append
     for tag in (
         "ciaobot_core",
@@ -258,9 +182,7 @@ def test_rules_carry_a_reason_in_the_same_bullet() -> None:
 
 
 def test_system_prompt_task_bullet_runs_task_rules_before_filing() -> None:
-    payload = mi.system_prompt_payload("")
-    assert payload is not None
-    append = payload["append"]
+    append = mi._system_instructions()
     assert append.count("ciao task-rules") == 1
     assert "Workspace/Task-Rules.md" not in append
 
@@ -324,8 +246,6 @@ def test_disclosed_memory_procedures_remain_available() -> None:
 
 
 def test_system_prompt_points_operator_steps_to_sidebar_terminal() -> None:
-    payload = mi.system_prompt_payload("")
-    assert payload is not None
-    text = payload["append"]
+    text = mi._system_instructions()
     for fact in ("Chat details → Open → Terminal", "engine's computer", "cannot drive", "bypass permissions", "dedicated sign-in", "provider TUI"):
         assert fact in text
