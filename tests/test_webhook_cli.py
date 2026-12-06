@@ -45,7 +45,7 @@ async def test_managed_webhook_lifecycle_uses_the_same_mode(tmp_path, unattended
 
     service = _service_over(tmp_path, mode="bypass")
     pcm = service.control_plane.pcm
-    pcm.chat = SimpleNamespace(mode="bypass", provider="claude", project_id="project-1", archived=False)
+    pcm.chat = SimpleNamespace(**{**vars(pcm.chat), "mode": "bypass", "project_id": "project-1"})
     pcm.get_project = lambda project_id: SimpleNamespace(workspace="personal") if project_id == "project-1" else None
     dispatcher = AgentDispatcher(service)
     token, _ = service.registry.issue(
@@ -76,7 +76,10 @@ class _Pcm:
     """Only what the webhook path reads: this chat's mode, and the roots."""
 
     def __init__(self, mode: str = "auto") -> None:
-        self.chat = SimpleNamespace(mode=mode, provider="claude", project_id="project-personal", archived=False)
+        self.chat = SimpleNamespace(
+            mode=mode, provider="claude", project_id="project-personal", archived=False, helper=None,
+            user_turn_count=0, user_turn_unattended={}, user_turn_origin={}, user_turn_hops={},
+        )
 
     def _workspace_vault_root(self, workspace: str) -> Path:
         return workspace

@@ -1428,12 +1428,19 @@ class ScheduleEntry:
     # Consecutive runs that ended ``error``. A clean run resets it; a busy skip or
     # a deferral leaves it alone. Reaching LOOP_FAIL_LIMIT ends the loop.
     fail_streak: int = 0
+    # How many agent hops each run's turn is from a person's own message: 0 for
+    # a row a person made (or asked for on a turn they typed), else one more
+    # than the agent turn that created or last edited it. Runs start at this
+    # depth, so a routine an agent arms cannot reset the agent hop limit.
+    agent_hops: int = 0
 
 
 # Stored beside a row's own fields (inside the system overlay for a system
 # routine). Not a ``ScheduleEntry`` field, so it never reaches API payloads
 # except through :meth:`ScheduleStore.revision`.
 _REV_KEY = "_rev"
+# The hop count a malformed ``agent_hops`` loads as: past any agent hop limit.
+_UNREADABLE_AGENT_HOPS = 99
 # Fields the scheduler stamps while it runs. They are not editable content: a
 # dispatch must not invalidate the revision an editor is holding.
 RUN_STATE_FIELDS = frozenset({
@@ -1451,7 +1458,7 @@ RUN_STATE_FIELDS = frozenset({
 
 # Not user content: ``created_at`` is a system row's read-time first-seen
 # fallback until the scheduler stamps it, and the rest are derived flags.
-_DIGEST_EXCLUDED = RUN_STATE_FIELDS | {"created_at", "scope", "editable", "removable"}
+_DIGEST_EXCLUDED = RUN_STATE_FIELDS | {"created_at", "scope", "editable", "removable", "agent_hops"}
 
 
 def _editable_digest(entry: "ScheduleEntry") -> str:
@@ -1828,6 +1835,7 @@ class ScheduleStore:
         web_chat_id: str | None = None, web_project_id: str | None = None,
         web_project_name: str = "", provider: str = "", archive_policy: str = "manual",
         workspace: str = "", title: str = "", description: str = "", command: str = "",
+        agent_hops: int = 0,
     ) -> ScheduleEntry:
         entry = self.prepare_create(
             daily_time_utc=daily_time_utc, prompt=prompt, model=model, chat_id=chat_id,
@@ -1837,6 +1845,7 @@ class ScheduleStore:
             web_project_name=web_project_name, provider=provider, archive_policy=archive_policy,
             workspace=workspace, title=title, description=description, command=command,
         )
+        entry.agent_hops = agent_hops
         with self._txn():
             data = self._load_for_write()
             row = self._serialize_entry(entry)
@@ -1914,6 +1923,7 @@ class ScheduleStore:
         title: str = "",
         workspace: str = "",
         now: datetime | None = None,
+        agent_hops: int = 0,
     ) -> ScheduleEntry:
         """Create a chat-owned loop: the only door that makes one.
 
@@ -1967,6 +1977,7 @@ class ScheduleStore:
             owner_chat_id=owner,
             expires_at=_utc_stamp(start + timedelta(minutes=duration)),
             max_runs=runs,
+            agent_hops=agent_hops,
         )
         with self._txn():
             data = self._load_for_write()
@@ -2512,6 +2523,10 @@ class ScheduleStore:
         # a streak of zero: old rows have none, and it only ever ends a loop early.
         if not _is_plain_int(entry.fail_streak):
             entry.fail_streak = 0
+        # Old rows have no hop count: a person made them. A value that is not a
+        # count reads as deep enough that its runs cannot start agent turns.
+        if not _is_plain_int(entry.agent_hops) or entry.agent_hops < 0:
+            entry.agent_hops = _UNREADABLE_AGENT_HOPS
         try:
             entry.command = normalize_schedule_command(entry.command)
         except ValueError:
@@ -3023,6 +3038,7 @@ class ScheduleManager:
         title: str = "",
         workspace: str = "",
         now: datetime | None = None,
+        agent_hops: int = 0,
     ) -> ScheduleEntry:
         """See :meth:`ScheduleStore.create_owned_loop`."""
         return self._store.create_owned_loop(
@@ -3034,6 +3050,7 @@ class ScheduleManager:
             title=title,
             workspace=workspace,
             now=now,
+            agent_hops=agent_hops,
         )
 
     def create(
@@ -3059,6 +3076,7 @@ class ScheduleManager:
         title: str = "",
         description: str = "",
         command: str = "",
+        agent_hops: int = 0,
     ) -> ScheduleEntry:
         return self._store.create(
             daily_time_utc=daily_time_utc,
@@ -3081,6 +3099,7 @@ class ScheduleManager:
             title=title,
             description=description,
             command=command,
+            agent_hops=agent_hops,
         )
 
     def backfill_project_names(self, resolve_name) -> int:
@@ -3641,7 +3660,7 @@ class ScheduleManager:
         return {**result, "status": "started", "chat_id": chat_id or ""}
 
     async def dispatch_now(
-        self, schedule_id: str, *, now: datetime | None = None
+        self, schedule_id: str, *, now: datetime | None = None, agent_hops: int = 0
     ) -> dict:
         """Trigger a schedule immediately through the chat pipeline.
 
@@ -3654,10 +3673,15 @@ class ScheduleManager:
         both the dispatch stamp and the occurrence this run is credited to are
         read from, so a caller that has to place a manual run relative to a
         slot (the overlap tests) can say when it happened.
+
+        ``agent_hops`` is the depth of the agent turn that asked for this run;
+        this run alone starts at least that deep, and the row keeps its own.
         """
         entry = self._store.get(schedule_id)
         if entry is None:
             raise ValueError(f"Schedule '{schedule_id}' not found.")
+        # Before `base` is taken, so the per-run depth is never written back.
+        entry.agent_hops = max(entry.agent_hops, agent_hops)
         base = dataclasses.replace(entry)
         if self._admission_refuses():
             return self._deferred_result(entry)

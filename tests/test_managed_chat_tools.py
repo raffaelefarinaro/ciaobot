@@ -948,3 +948,117 @@ async def test_an_agent_retry_does_not_wash_off_its_release(tmp_path, monkeypatc
         "personal", task["id"], expected_revision=current_task["revision"], actor="user",
     )
     assert again["attempt"]["agent_released"] is False
+
+
+# ---- N2: a routine an agent arms runs one hop deeper ------------------------------
+
+
+def _with_schedules(world: World, tmp_path: Path) -> Any:
+    from ciao.schedules import ScheduleManager, ScheduleStore
+
+    store = ScheduleStore(tmp_path)
+    world.pcm.schedule_store = store
+
+    async def dispatch(entry, model, mode, provider, *, target_chat_id):
+        return await world.pcm.dispatch_schedule(
+            entry, entry.prompt, model, mode, provider, target_chat_id=target_chat_id,
+        )
+
+    manager = ScheduleManager(
+        store, dispatch_to_web=dispatch, prepare_chat=world.pcm.prepare_schedule_chat,
+        chat_busy=world.pcm.chat_stream_active, owner_alive=lambda _: True,
+    )
+    world.plane.schedules = manager
+    return manager
+
+
+_ROUTINES = {
+    "loop_start": {"every": "5m", "prompt": "Check the build.", "max_runs": 2},
+    "schedule": {
+        "action": "create", "name": "Daily check", "prompt": "Check the build.",
+        "schedule_type": "interval", "interval_minutes": 60, "chat_id": None,
+    },
+    "webhook_create": {"name": "Deploys", "instructions": "Report the deploy."},
+}
+
+
+@pytest.mark.parametrize("tool", sorted(_ROUTINES))
+async def test_an_agent_at_the_hop_limit_cannot_arm_a_routine(tmp_path, monkeypatch, tool) -> None:
+    from ciao.control_plane import MAX_AGENT_HOPS
+
+    world = _world(tmp_path, monkeypatch)
+    manager = _with_schedules(world, tmp_path)
+    world.caller.user_turn_hops["0"] = MAX_AGENT_HOPS
+    async with _session(world, execution="unattended") as session:
+        armed = await _call(session, tool, _ROUTINES[tool])
+    assert armed["ok"] is False, armed
+    assert armed["error"]["code"] == "agent_hop_limit"
+    assert manager.list_entries() == []
+    assert world.plane.workspace_webhook_list("personal") == []
+
+
+@pytest.mark.parametrize("tool", sorted(_ROUTINES))
+async def test_a_routine_counts_against_the_turn_budget(tmp_path, monkeypatch, tool) -> None:
+    from ciao.mcp_server import MAX_TURN_STARTS_PER_GRANT
+
+    world = _world(tmp_path, monkeypatch)
+    _with_schedules(world, tmp_path)
+    async with _session(world, execution="unattended") as session:
+        for i in range(MAX_TURN_STARTS_PER_GRANT):
+            assert (await _call(session, "chat_send", {"chat_id": world.target.chat_id, "prompt": f"{i}"}))["ok"]
+        armed = await _call(session, tool, _ROUTINES[tool])
+        await _settle()
+    assert armed["error"]["code"] == "turn_start_limit"
+
+
+async def test_a_loop_an_agent_turn_arms_wakes_one_hop_deeper(tmp_path, monkeypatch) -> None:
+    """N2: a chat at hop 2 arms a loop; its wake is hop 3 and cannot start another agent turn."""
+    from datetime import UTC, datetime, timedelta
+
+    world = _world(tmp_path, monkeypatch)
+    manager = _with_schedules(world, tmp_path)
+    world.caller.user_turn_hops["0"] = 2
+    async with _session(world, execution="unattended") as session:
+        armed = await _call(session, "loop_start", _ROUTINES["loop_start"])
+    assert armed["ok"] is True, armed
+    (entry,) = manager.list_entries()
+    assert entry.agent_hops == 3
+    await manager.tick(datetime.now(UTC) + timedelta(minutes=6))
+    await asyncio.wait_for(asyncio.gather(*manager._run_tasks), timeout=5)
+    await _settle()
+    assert world.started and world.started[-1][0] == world.caller.chat_id
+    assert _turn(world, world.caller.chat_id)[2] == 3
+
+
+async def test_a_routine_a_person_asks_for_stays_at_hop_zero(tmp_path, monkeypatch) -> None:
+    """N2: "set up a daily routine" typed by the person keeps working as before."""
+    world = _world(tmp_path, monkeypatch)
+    manager = _with_schedules(world, tmp_path)
+    world.caller.user_turn_count = 1
+    async with _session(world) as session:
+        created = await _call(session, "schedule", _ROUTINES["schedule"])
+        looped = await _call(session, "loop_start", _ROUTINES["loop_start"])
+        hooked = await _call(session, "webhook_create", _ROUTINES["webhook_create"])
+    assert created["ok"] and looped["ok"] and hooked["ok"], (created, looped, hooked)
+    assert sorted(e.agent_hops for e in manager.list_entries()) == [0, 0]
+    assert [w["agent_hops"] for w in world.plane.workspace_webhook_list("personal")] == [0]
+
+
+async def test_an_agent_at_the_hop_limit_can_still_pause_a_routine(tmp_path, monkeypatch) -> None:
+    from ciao.control_plane import MAX_AGENT_HOPS
+
+    world = _world(tmp_path, monkeypatch)
+    manager = _with_schedules(world, tmp_path)
+    world.caller.user_turn_count = 1
+    async with _session(world) as session:
+        created = await _call(session, "schedule", _ROUTINES["schedule"])
+    schedule_id = created["data"]["schedule_id"]
+    world.caller.user_turn_hops["0"] = MAX_AGENT_HOPS
+    async with _session(world, execution="unattended") as session:
+        paused = await _call(session, "schedule_action", {"schedule_id": schedule_id, "action": "pause"})
+        resumed = await _call(session, "schedule_action", {"schedule_id": schedule_id, "action": "resume"})
+        ran = await _call(session, "schedule_action", {"schedule_id": schedule_id, "action": "run"})
+    assert paused["ok"] is True, paused
+    assert resumed["error"]["code"] == "agent_hop_limit"
+    assert ran["error"]["code"] == "agent_hop_limit"
+    assert manager.get_with_revision(schedule_id)[0].enabled is False

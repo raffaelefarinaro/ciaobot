@@ -1053,7 +1053,9 @@ async def _op_schedule(service: CiaoMcpService, action: str, prompt: str | None 
         }
         if action == "preview":
             return await service._invoke("schedule", lambda cp, p: cp.schedule_preview(p, **values))
-        return await service._invoke("schedule", lambda cp, p: cp.schedule_create(p, **values), mutating=True)
+        return await service._invoke(
+            "schedule", lambda cp, p: cp.schedule_create(p, **values), mutating=True, starts_turn=True
+        )
     if action == "update":
         if not schedule_id:
             raise ControlPlaneError("invalid_action", "schedule_id is required for update.")
@@ -1109,6 +1111,7 @@ async def _op_loop_start(
         "loop_start",
         lambda cp, p: cp.loop_start(p, every=every, prompt=prompt, until=until, max_runs=max_runs),
         mutating=True,
+        starts_turn=True,
     )
 
 
@@ -1157,7 +1160,7 @@ async def _op_schedule_action(
         raise ControlPlaneError(
             "invalid_action", "action must be pause, resume, run, or delete."
         )
-    return await service._invoke("schedule_action", op, mutating=True)
+    return await service._invoke("schedule_action", op, mutating=True, starts_turn=action == "run")
 
 
 async def _op_task_list(
@@ -1470,6 +1473,7 @@ async def _op_webhook_create(service: CiaoMcpService, name: str, instructions: s
             project_id=project_id,
         ),
         mutating=True,
+        starts_turn=True,
     )
 
 

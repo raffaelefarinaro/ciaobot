@@ -1146,6 +1146,17 @@ class CiaoControlPlane:
             )
         return TurnProvenance(unattended=self._unattended_turn(principal), hops=hops)
 
+    def _automation_hops(self, principal: AgentPrincipal) -> int:
+        """The agent hops the runs of a routine this caller creates or re-aims start at.
+
+        0 when the person asked for it on a turn they typed, so "set up a daily
+        routine" works as it always has; otherwise one more than the turn asking,
+        refused past ``MAX_AGENT_HOPS`` like any other agent-started turn.
+        """
+        if not self._unattended_turn(principal) and self._person_typed_turn(principal):
+            return 0
+        return self._agent_turn(principal).hops
+
     def _require_person_typed_turn(self, principal: AgentPrincipal, what: str) -> None:
         """Refuse *what* unless the person asked for it in this chat themselves."""
         if self._unattended_turn(principal) or not self._person_typed_turn(principal):
@@ -5193,6 +5204,7 @@ class CiaoControlPlane:
         name: str,
         instructions: str,
         project_id: str | None = None,
+        agent_hops: int = 0,
     ) -> dict[str, Any]:
         """Store a new trigger in one workspace and return it with its secret.
 
@@ -5209,6 +5221,7 @@ class CiaoControlPlane:
             "name": str(name or ""),
             "workspace": scope,
             "instructions": str(instructions or ""),
+            "agent_hops": agent_hops,
         }
         if project_id is not None:
             arguments["project_id"] = project_id
@@ -5226,6 +5239,7 @@ class CiaoControlPlane:
         name: str | None = None,
         instructions: str | None = None,
         enabled: bool | None = None,
+        agent_hops: int | None = None,
     ) -> dict[str, Any]:
         """Edit one trigger of one workspace at the revision the caller read.
 
@@ -5243,6 +5257,7 @@ class CiaoControlPlane:
                 name=name,
                 instructions=instructions,
                 enabled=enabled,
+                agent_hops=agent_hops,
             )
         )
         return updated.to_dict()
@@ -5305,6 +5320,7 @@ class CiaoControlPlane:
                 name=name,
                 instructions=instructions,
                 project_id=project_id,
+                agent_hops=self._automation_hops(principal),
             )
         )
 
@@ -5339,8 +5355,13 @@ class CiaoControlPlane:
         below that default: it could otherwise hand an outside sender a
         stronger chat than its own. Renaming and disabling stay open.
         """
+        agent_hops: int | None = None
         if enabled or instructions is not None:
             self._require_webhook_mode(principal)
+            hops = self._automation_hops(principal)
+            current = self._webhook_of(self._workspace(principal), trigger_id).agent_hops
+            # The person's own request resets the depth; an agent's edit deepens it.
+            agent_hops = hops and max(hops, current)
         return _ok(
             self.workspace_webhook_update(
                 self._workspace(principal),
@@ -5349,6 +5370,7 @@ class CiaoControlPlane:
                 name=name,
                 instructions=instructions,
                 enabled=enabled,
+                agent_hops=agent_hops,
             )
         )
 
@@ -5655,6 +5677,7 @@ class CiaoControlPlane:
 
     def schedule_create(self, principal: AgentPrincipal, **values: Any) -> dict[str, Any]:
         self._require_schedule_operator(principal)
+        hops = self._automation_hops(principal)
         preview = self.schedule_preview(principal, **values)["data"]
         entry = self.schedules.create(
             daily_time_utc=preview["daily_time_utc"],
@@ -5676,6 +5699,7 @@ class CiaoControlPlane:
             title=preview["title"],
             description=str(values.get("description") or ""),
             command=preview["command"],
+            agent_hops=hops,
         )
         # Where a chat-bound entry re-homes once its chat is deleted; only
         # capturable while that chat still exists. See stamp_fallback_project.
@@ -5739,8 +5763,14 @@ class CiaoControlPlane:
         **changes: Any,
     ) -> dict[str, Any]:
         entry = self._schedule(principal, schedule_id)
+        run_hops: int | None = None
         if any(changes.get(field) is not None for field in self._SCHEDULE_RUN_FIELDS):
             self._require_schedule_operator(principal)
+            if changes.get("enabled") is not False or any(
+                changes.get(field) is not None for field in ("prompt", "command", "provider")
+            ):
+                # Pausing is always allowed; anything that makes it run re-stamps its depth.
+                run_hops = self._automation_hops(principal)
         system_timing_fields: frozenset[str] = frozenset()
         if entry.scope == "system":
             try:
@@ -5870,6 +5900,10 @@ class CiaoControlPlane:
         unknown = sorted(set(normalized) - known)
         if unknown:
             raise ControlPlaneError("invalid_fields", f"Unknown schedule fields: {', '.join(unknown)}")
+        if run_hops is not None and entry.scope != "system":
+            # Changing what a routine runs re-stamps its depth: the person's own
+            # request resets it, an agent's edit can only deepen it.
+            normalized["agent_hops"] = run_hops and max(run_hops, entry.agent_hops)
         if "days_of_week" in normalized:
             try:
                 normalized["days_of_week"] = normalize_days_of_week(normalized["days_of_week"])
@@ -5946,7 +5980,8 @@ class CiaoControlPlane:
 
     async def schedule_run(self, principal: AgentPrincipal, schedule_id: str) -> dict[str, Any]:
         self._schedule(principal, schedule_id)
-        result = self._raise_if_run_refused(await self.schedules.dispatch_now(schedule_id))
+        hops = self._automation_hops(principal)
+        result = self._raise_if_run_refused(await self.schedules.dispatch_now(schedule_id, agent_hops=hops))
         publish_automations_changed(self.pcm)
         return _ok(result)
 
@@ -6008,6 +6043,7 @@ class CiaoControlPlane:
         Plan chats are refused by the same gate as schedule creation.
         """
         self._require_schedule_operator(principal)
+        hops = self._automation_hops(principal)
         now = datetime.now(UTC).replace(second=0, microsecond=0)
         interval = parse_loop_span(every)
         if interval is None or interval < 1:
@@ -6043,6 +6079,7 @@ class CiaoControlPlane:
                 title=f"Loop: {collapsed[:40]}",
                 workspace=principal.workspace,
                 now=now,
+                agent_hops=hops,
             )
         except LoopRefused as exc:
             message = str(exc)

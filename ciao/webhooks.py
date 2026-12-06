@@ -158,7 +158,10 @@ _TRIGGER_FIELDS = (
     "created_at",
     "updated_at",
     "revision",
+    "agent_hops",
 )
+# Fields a record written before they existed may lack, with the value they read as.
+_OPTIONAL_TRIGGER_FIELDS = {"agent_hops": 0}
 _ENTRY_FIELDS = frozenset({"trigger", "secret_sha256"})
 
 # The registry's own workspace-name rule, reused for the project half of a
@@ -223,6 +226,10 @@ class WebhookTrigger:
     #: record, not the file: two records can be written without either caller
     #: naming the other's revision.
     revision: int
+    #: How many agent hops an event's turn is from a person: 0 for a trigger a
+    #: person configured, else one more than the agent turn that created it or
+    #: last changed what it runs. Its turns start at this depth.
+    agent_hops: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         """The public record as JSON stores it. Never contains a secret."""
@@ -237,6 +244,7 @@ class WebhookTrigger:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "revision": self.revision,
+            "agent_hops": self.agent_hops,
         }
 
 
@@ -414,6 +422,7 @@ def _decode_trigger(raw: Any, *, trigger_id: str, path: Path) -> WebhookTrigger:
             code=CORRUPT_STORE,
         )
     fields = set(_TRIGGER_FIELDS)
+    raw = {**_OPTIONAL_TRIGGER_FIELDS, **raw}
     missing = [name for name in _TRIGGER_FIELDS if name not in raw]
     if missing or set(raw) != fields:
         unexpected = sorted(set(raw) - fields)
@@ -444,7 +453,19 @@ def _decode_trigger(raw: Any, *, trigger_id: str, path: Path) -> WebhookTrigger:
             raw["updated_at"], field_name="updated_at", path=path, trigger_id=trigger_id
         ),
         revision=_stored_revision(raw["revision"], path=path, trigger_id=trigger_id),
+        agent_hops=_stored_agent_hops(raw["agent_hops"], path=path, trigger_id=trigger_id),
     )
+
+
+def _stored_agent_hops(value: Any, *, path: Path, trigger_id: str) -> int:
+    """A stored agent hop count: a non-negative integer."""
+    if type(value) is not int or value < 0:
+        raise WebhookStoreError(
+            f"webhook trigger {trigger_id} in {path.name} has an agent_hops that is "
+            "not a non-negative integer",
+            code=CORRUPT_STORE,
+        )
+    return value
 
 
 def _stored_instant(value: Any, *, field_name: str, path: Path, trigger_id: str) -> str:
@@ -795,6 +816,7 @@ class WebhookStore:
         workspace: str,
         project_id: str | None = None,
         instructions: str,
+        agent_hops: int = 0,
     ) -> tuple[WebhookTrigger, str]:
         """Store a new trigger and mint its first secret.
 
@@ -831,6 +853,7 @@ class WebhookStore:
                 created_at=stamp,
                 updated_at=stamp,
                 revision=1,
+                agent_hops=agent_hops,
             )
             records[trigger.trigger_id] = _StoredTrigger(
                 trigger=trigger, secret_sha256=_verifier(secret)
@@ -846,6 +869,7 @@ class WebhookStore:
         name: str | None = None,
         instructions: str | None = None,
         enabled: bool | None = None,
+        agent_hops: int | None = None,
     ) -> WebhookTrigger:
         """Change a trigger's configuration under an optimistic revision check.
 
@@ -896,10 +920,12 @@ class WebhookStore:
                 else checked_instructions
             )
             next_enabled = current.enabled if checked_enabled is None else checked_enabled
-            if (next_name, next_instructions, next_enabled) == (
+            next_hops = current.agent_hops if agent_hops is None else agent_hops
+            if (next_name, next_instructions, next_enabled, next_hops) == (
                 current.name,
                 current.instructions,
                 current.enabled,
+                current.agent_hops,
             ):
                 return current
             updated = replace(
@@ -907,6 +933,7 @@ class WebhookStore:
                 name=next_name,
                 instructions=next_instructions,
                 enabled=next_enabled,
+                agent_hops=next_hops,
                 revision=current.revision + 1,
                 updated_at=self._stamp(),
             )

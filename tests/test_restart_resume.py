@@ -149,6 +149,7 @@ async def test_an_interrupted_turn_is_resumed_once_in_the_chats_own_mode(
         "chat_id": chat.chat_id,
         "prompt": restart_resume.RESTART_RESUME_PROMPT,
         "origin": "restart_resume",
+        "hops": 0,
     }]
     assert reloaded.get_chat(chat.chat_id).turn_owner == ""
     assert _make_manager(tmp_path).get_chat(chat.chat_id).turn_owner == ""

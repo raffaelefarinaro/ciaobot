@@ -738,3 +738,14 @@ def test_delete_removes_the_record_under_a_revision_check(
         ).code
         == webhooks.NOT_FOUND
     )
+
+
+def test_a_trigger_stored_before_agent_hops_loads_at_hop_zero(path: Path, clock: _Clock) -> None:
+    """N2: a record without ``agent_hops`` reads as a person-configured trigger."""
+    trigger, _secret = _store(path, clock).create(
+        name="CI push", workspace="personal", instructions="Run the intake", agent_hops=2,
+    )
+    document = _document(path)
+    assert document["triggers"][trigger.trigger_id]["trigger"].pop("agent_hops") == 2
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert _store(path, clock).get(trigger.trigger_id).agent_hops == 0

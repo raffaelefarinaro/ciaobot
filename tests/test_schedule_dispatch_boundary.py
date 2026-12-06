@@ -220,6 +220,7 @@ class _ScheduleHost:
         is_retry: bool = False,
         unattended: bool = False,
         origin: str = "",
+        hops: int = 0,
         _care_dispatch_token: object | None = None,
         _loop_dispatch: tuple[str, str] | None = None,
     ) -> ChatStream:
@@ -747,7 +748,7 @@ async def test_schedule_dispatch_workspace_does_not_change_during_run(
     )
     rows = _capture_run_records(monkeypatch)
     host.start_stream = (  # type: ignore[method-assign]
-        lambda chat_id, prompt, images=None, *, is_retry=False, unattended=False, origin="": cast(
+        lambda chat_id, prompt, images=None, *, is_retry=False, unattended=False, origin="", hops=0: cast(
             ChatStream, _MutatingStream(host, host._stream_events)
         )
     )
@@ -1691,7 +1692,7 @@ async def test_managed_care_reads_a_real_drain_that_finished_before_subscription
             async for frame in super().subscribe():
                 yield frame
 
-    def start(chat_id, prompt, *, unattended, origin, _care_dispatch_token):
+    def start(chat_id, prompt, *, unattended, origin, hops, _care_dispatch_token):
         assert chat_id == chat.chat_id and unattended and origin == "schedule"
         started.append(chat_id)
         chat.user_turn_ids["0"] = "care-admission"

@@ -8273,6 +8273,13 @@ class ProjectChatManager:
         return True
 
     @staticmethod
+    def _continuation_hops(chat: ChatInfo) -> int:
+        """The agent hops of the chat's latest turn, which an engine continuation inherits."""
+        if chat.user_turn_count <= 0:
+            return 0
+        return int(chat.user_turn_hops.get(str(chat.user_turn_count - 1), 0) or 0)
+
+    @staticmethod
     def _failed_turn_provenance(chat: ChatInfo | None) -> dict:
         """The retry provenance of the chat's latest turn: {} when a person typed it."""
         if chat is None or chat.user_turn_count <= 0:
@@ -10175,6 +10182,7 @@ class ProjectChatManager:
                 chat_id,
                 restart_resume.RESTART_RESUME_PROMPT,
                 origin=restart_resume.RESTART_RESUME_ORIGIN,
+                hops=self._continuation_hops(chat),
             )
         except Exception:  # noqa: BLE001 — one chat must not break the others
             logger.exception("Restart resume failed for chat %s", chat_id)
@@ -10503,7 +10511,10 @@ class ProjectChatManager:
         ``origin`` tags the turn (``cli_task_wake``) so the PWA draws a notice
         card.
         """
-        if self.queue_message(parent.chat_id, prompt, origin=origin):
+        # A wake continues the chat's latest turn, so it is as many agent hops
+        # from a person as that turn was.
+        hops = self._continuation_hops(parent)
+        if self.queue_message(parent.chat_id, prompt, origin=origin, hops=hops):
             delivery = "queued"
         elif (chat := self._chats.get(parent.chat_id)) is not None and chat.retry_status == "pending":
             # The provider is refusing turns until the retry fires. A turn now would
@@ -10524,7 +10535,7 @@ class ProjectChatManager:
             # deny approval requests, and a chat waking up to merge branches or
             # act on a finished script should still raise approval cards. The
             # user may well be watching.
-            self.start_stream(parent.chat_id, prompt, origin=origin)
+            self.start_stream(parent.chat_id, prompt, origin=origin, hops=hops)
             delivery = "started"
         if report:
             self._events.publish({
