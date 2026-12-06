@@ -766,11 +766,16 @@ class CiaoControlPlane:
         }
         self._deferred_actions[action_id] = record
         should_wait = waiting if waiting is not None else lambda: self._chat_is_working(principal.chat_id)
+        stops = self.pcm._stop_count(principal.chat_id)
 
         async def _run() -> None:
             try:
                 while should_wait():
                     await asyncio.sleep(0.25)
+                if self.pcm._stop_count(principal.chat_id) != stops:
+                    # The user pressed Stop on the turn that asked for this.
+                    record["status"] = "cancelled"
+                    return
                 record["status"] = "running"
                 value = operation()
                 if hasattr(value, "__await__"):
@@ -1627,8 +1632,21 @@ class CiaoControlPlane:
             raise ControlPlaneError("project_not_found", f"Project '{project.project_id}' was not found.")
         return _ok(item.to_dict())
 
+    def _project_restorable_on_complete(self, project: Any) -> bool:
+        """Whether completing ``project`` leaves a vault folder ``project restore`` can bring back."""
+        folder = project.vault_folder or ""
+        if project.is_auto or project.is_system or not folder or not self.pcm._is_known_workspace(project.workspace):
+            return False
+        active_root = self.pcm._vault_active_root(project.workspace).resolve()
+        source = (active_root / folder).resolve()
+        return bool(source.is_dir() and source.is_relative_to(active_root))
+
     def project_complete(self, principal: AgentPrincipal, project_id: str = "") -> dict[str, Any]:
         project = self._resolve_project(principal, project_id)
+        if not self._project_restorable_on_complete(project):
+            # Without a vault folder to move, completing removes the project
+            # and its chats for good, so the user confirms it like a delete.
+            return self._project_review(project)
         pid = project.project_id
         current_chat = self.pcm.get_chat(principal.chat_id) if principal.chat_id else None
         if current_chat is not None and current_chat.project_id == pid:
@@ -1650,7 +1668,10 @@ class CiaoControlPlane:
         Deleting a project removes its chats for good, and the app asks the
         user to confirm it; the agent only points them there.
         """
-        project = self._resolve_project(principal, project_id)
+        return self._project_review(self._resolve_project(principal, project_id))
+
+    @staticmethod
+    def _project_review(project: Any) -> dict[str, Any]:
         return _ok({
             "state": "review_required",
             "project_id": project.project_id,

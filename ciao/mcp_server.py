@@ -597,7 +597,8 @@ async def _op_project_action(service: CiaoMcpService, action: str, project_id: s
 
     action:
         "complete" — move a vault-backed project to completed and archive its
-            chats; `project` `restore` brings it back.
+            chats; `project` `restore` brings it back. General, or a project
+            with no vault folder, returns a review `href` like "delete".
         "delete"   — deletes nothing: returns an `href` to the project, where
             the user confirms deletion in the app. Show it as a link.
     """

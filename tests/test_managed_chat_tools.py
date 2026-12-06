@@ -79,7 +79,7 @@ def _world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     pcm._mcp_service.bind(plane)
     caller_project = pcm.create_project("Home", workspace="personal")
     caller = pcm.create_chat(caller_project.project_id, title="Caller", provider="claude")
-    project = pcm.create_project("Side", workspace="personal")
+    project = pcm.create_project("Side", workspace="personal", scaffold=True)
     target = pcm.create_chat(project.project_id, title="Target", provider="claude")
     foreign_project = pcm.create_project("Elsewhere", workspace="work")
     foreign_chat = pcm.create_chat(foreign_project.project_id, title="Foreign", provider="claude")
@@ -525,3 +525,42 @@ async def test_a_handover_carries_only_the_chats_own_transcript(tmp_path, monkey
         })
     rows = world.pcm.get_chat(world.target.chat_id).handover_messages or []
     assert all(planted not in str(row.get("content", "")) for row in rows)
+
+
+async def test_completing_a_project_without_a_vault_folder_asks_the_user(tmp_path, monkeypatch) -> None:
+    """F5: completing removes a project with no vault folder for good, so it goes to review."""
+    world = _world(tmp_path, monkeypatch)
+    loose = world.pcm.create_project("Loose", workspace="personal")
+    chat = world.pcm.create_chat(loose.project_id, title="Loose chat", provider="claude")
+    _record_turn(world, chat)
+    general = next(p for p in world.pcm.list_projects("personal") if p.name == "General")
+    async with _session(world, execution="unattended") as session:
+        side = await _call(session, "project_action", {"action": "complete", "project_id": loose.project_id})
+        system = await _call(session, "project_action", {"action": "complete", "project_id": general.project_id})
+        await _settle()
+    assert side["data"]["state"] == "review_required"
+    assert side["data"]["href"] == f"/project/{loose.project_id}"
+    assert system["data"]["state"] == "review_required"
+    assert world.pcm.get_project(loose.project_id) is not None
+    assert world.pcm.get_chat(chat.chat_id) is not None
+    assert world.pcm.get_project(general.project_id) is not None
+
+
+async def test_a_deferred_action_does_not_run_after_the_user_pressed_stop(tmp_path, monkeypatch) -> None:
+    """F5: Stop on the turn that asked for its own project's completion cancels it."""
+    world = _world(tmp_path, monkeypatch)
+    working = [True]
+    monkeypatch.setattr(world.plane, "_chat_is_working", lambda _chat_id: working[0])
+    async with _session(world, execution="unattended", chat=world.target, project=world.project) as session:
+        deferred = await _call(session, "project_action", {
+            "action": "complete", "project_id": world.project.project_id,
+        })
+        assert deferred["data"]["deferred"] is True, deferred
+        world.pcm._stop_counts[world.target.chat_id] = world.pcm._stop_count(world.target.chat_id) + 1
+        working[0] = False
+        for _ in range(20):
+            await asyncio.sleep(0.05)
+            if world.plane._deferred_actions[deferred["data"]["action_id"]]["status"] != "queued":
+                break
+    assert world.plane._deferred_actions[deferred["data"]["action_id"]]["status"] == "cancelled"
+    assert world.pcm.get_project(world.project.project_id) is not None

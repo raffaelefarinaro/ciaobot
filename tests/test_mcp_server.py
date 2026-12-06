@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -507,10 +508,24 @@ def test_update_refuses_to_clear_a_prompt(tmp_path: Path) -> None:
 
 class _LifecyclePcm:
     def __init__(self) -> None:
-        self.project = SimpleNamespace(project_id="project-1", workspace="personal")
+        self.project = SimpleNamespace(
+            project_id="project-1", workspace="personal", vault_folder="project-one",
+            is_auto=False, is_system=False,
+        )
         self.chat = SimpleNamespace(chat_id="chat-1", project_id="project-1")
         self.completed: list[str] = []
         self.deleted: list[str] = []
+        self.active_root = Path(tempfile.mkdtemp())
+        (self.active_root / "project-one").mkdir()
+
+    def _is_known_workspace(self, workspace: str) -> bool:
+        return workspace == "personal"
+
+    def _vault_active_root(self, _workspace: str) -> Path:
+        return self.active_root
+
+    def _stop_count(self, _chat_id: str) -> int:
+        return 0
 
     def get_project(self, project_id: str):
         return self.project if project_id == "project-1" else None
