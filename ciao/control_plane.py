@@ -1860,15 +1860,23 @@ class CiaoControlPlane:
     def chat_send(self, principal: AgentPrincipal, chat_id: str, prompt: str) -> dict[str, Any]:
         chat = self._chat(principal, chat_id)
         chat_id = chat.chat_id
+        if chat_id == principal.chat_id:
+            # A chat messaging itself re-wakes itself after every turn with no
+            # end; a bounded follow-up in this chat is a loop (`loop_start`).
+            raise ControlPlaneError("self_send_forbidden", "Use loop_start to wake this chat again.")
         if chat.archived:
             raise ControlPlaneError("chat_archived", "Cannot send to an archived chat.")
         text = prompt.strip()
         if not text:
             raise ControlPlaneError("empty_prompt", "Prompt is required.")
-        if self.pcm.queue_message(chat_id, text, _evidence_excluded=True):
+        # ``agent_send``: the turn is the calling agent's text, not the user's,
+        # so ``_person_typed_turn`` refuses it the actions only a person's own
+        # request allows (task completion, archiving, input requests).
+        if self.pcm.queue_message(chat_id, text, origin="agent_send", _evidence_excluded=True):
             return _ok({"chat_id": chat_id, "status": "queued"})
-        self.pcm.start_stream(chat_id, text, _evidence_excluded=True)
+        self.pcm.start_stream(chat_id, text, origin="agent_send", _evidence_excluded=True)
         return _ok({"chat_id": chat_id, "status": "started"})
+
 
     def propose_mail_draft(self, principal: AgentPrincipal, draft: object) -> dict[str, Any]:
         """Offer an unsent, transient draft to the calling attended chat."""
