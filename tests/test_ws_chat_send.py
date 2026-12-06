@@ -394,6 +394,42 @@ def test_rejected_message_identifies_its_send(failure):
     assert not started
 
 
+@pytest.mark.parametrize("refs", [["missing.jpg"], ["ready.jpg", "missing.jpg"]])
+def test_unavailable_image_rejects_the_entire_send(refs):
+    started = []
+    app = _duplicate_app(started)
+    available = {"ready.jpg"}
+    app.state.project_chat_manager.resolve_image_ref = lambda ref: (
+        SimpleNamespace(original_filename=ref) if ref in available else None
+    )
+    frame = {"type": "message", "text": "compare these", "images": refs, "send_id": "with-images"}
+    with signed_in(TestClient(app)).websocket_connect("/ws/chat/chat-1") as ws:
+        ws.send_json(frame)
+        response = _bounded_frame(ws)
+        assert response["type"] == "error" and response["send_id"] == frame["send_id"]
+        assert not started
+        available.add("missing.jpg")
+        ws.send_json(frame)
+        assert _bounded_frame(ws)["message"] == "thinking"
+    assert len(started) == 1
+
+
+@pytest.mark.parametrize("queued", [False, True], ids=["admitted", "pending"])
+def test_duplicate_send_with_expired_image_needs_no_image_lookup(queued):
+    started = []
+    app = _duplicate_app(started)
+    pcm = app.state.project_chat_manager
+    pcm.has_pending_send = lambda chat_id, send_id: queued
+    pcm.find_turn_by_send_id = lambda chat_id, send_id: None if queued else {"turn_index": 4}
+    pcm.resolve_image_ref = lambda ref: pytest.fail("a duplicate must not reopen an attachment")
+    with signed_in(TestClient(app)).websocket_connect("/ws/chat/chat-1") as ws:
+        ws.send_json({"type": "message", "images": ["expired.jpg"], "send_id": "already-owned"})
+        echo = _bounded_frame(ws)
+    assert echo["type"] == "user_echo" and echo["duplicate"] is True
+    assert echo["send_id"] == "already-owned" and echo["images"] == ["expired.jpg"]
+    assert not started
+
+
 def test_ws_message_queues_image_only_follow_up() -> None:
     """Blank text with images is a sendable message, not a silent drop.
 

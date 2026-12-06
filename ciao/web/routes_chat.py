@@ -125,16 +125,15 @@ def _admit_message(pcm: ProjectChatManager, chat_id: str, msg: dict, send_id: st
     refs = msg.get("images", [])
     if not isinstance(refs, list) or not all(isinstance(ref, str) for ref in refs):
         return {"type": "error", "message": "Invalid image references."}
-    images = [attachment for ref in refs if (attachment := pcm.resolve_image_ref(ref))]
     owned = pcm.find_turn_by_send_id(chat_id, send_id) if send_id else None
     duplicate = bool(send_id) and (owned is not None or pcm.has_pending_send(chat_id, send_id))
     logger.debug("ws send chat=%s send_id=%s len=%d images=%d duplicate=%s",
-                 chat_id, send_id, len(str(text or "")), len(images), duplicate)
+                 chat_id, send_id, len(str(text or "")), len(refs), duplicate)
     if duplicate:
         logger.info("Suppressing duplicate send %s for chat %s", send_id, chat_id)
         echo = {
             "type": "user_echo", "duplicate": True, "text": text,
-            "images": [img.original_filename for img in images], "send_id": send_id,
+            "images": refs, "send_id": send_id,
         }
         if owned is not None:
             echo["turn_index"] = owned.get("turn_index")
@@ -143,6 +142,12 @@ def _admit_message(pcm: ProjectChatManager, chat_id: str, msg: dict, send_id: st
             if origin := _recorded_turn_origin(target, owned.get("turn_index")):
                 echo["origin"] = origin
         return echo
+    images = []
+    for ref in refs:
+        attachment = pcm.resolve_image_ref(ref)
+        if attachment is None:
+            return {"type": "error", "message": "An attached image is unavailable. Reattach it and send again."}
+        images.append(attachment)
     if not str(text or "").strip() and not images:
         if send_id:
             return {"type": "error", "message": "No text or available images to send."}
