@@ -684,7 +684,7 @@ def restorable_user_schedule(
         description=texts["description"].strip(),
     )
     normalize_auto_archive(entry)
-    return asdict(entry)
+    return _stored_row(entry)
 
 
 def normalize_archive_policy(value: str | None) -> str:
@@ -1458,14 +1458,26 @@ RUN_STATE_FIELDS = frozenset({
 
 # Not user content: ``created_at`` is a system row's read-time first-seen
 # fallback until the scheduler stamps it, and the rest are derived flags.
-_DIGEST_EXCLUDED = RUN_STATE_FIELDS | {"created_at", "scope", "editable", "removable", "agent_hops"}
+_DIGEST_EXCLUDED = RUN_STATE_FIELDS | {"created_at", "scope", "editable", "removable"}
+
+
+def _stored_row(entry: "ScheduleEntry") -> dict:
+    """The row a schedule is written as. ``agent_hops`` 0 is omitted, so a
+    person's row keeps the shape it had before the field existed."""
+    row = asdict(entry)
+    if row.get("agent_hops") == 0:
+        del row["agent_hops"]
+    return row
 
 
 def _editable_digest(entry: "ScheduleEntry") -> str:
-    # The loop fields are digest members only on a loop. An ordinary row's
-    # digest is the one it had before they existed, so an editor holding a
-    # revision token across this upgrade is not refused once for nothing.
+    # The loop fields are digest members only on a loop, and ``agent_hops``
+    # only when an agent armed the row. An ordinary row's digest is the one it
+    # had before they existed, so an editor holding a revision token across
+    # this upgrade is not refused once for nothing.
     excluded = _DIGEST_EXCLUDED if entry.owner_chat_id else _DIGEST_EXCLUDED | LOOP_LIFETIME_FIELDS
+    if not entry.agent_hops:
+        excluded = excluded | {"agent_hops"}
     content = {k: v for k, v in asdict(entry).items() if k not in excluded}
     raw = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
@@ -2101,6 +2113,8 @@ class ScheduleStore:
                 for retired in RETIRED_ITEM_KEYS:
                     updated.pop(retired, None)
                 updated.update({k: v for k, v in after.items() if before.get(k) != v})
+                if not merged.agent_hops:
+                    updated.pop("agent_hops", None)
                 if _editable_digest(current) != _editable_digest(merged):
                     updated[_REV_KEY] = _rev_value(item.get(_REV_KEY)) + 1
                 items[index] = updated
@@ -2876,7 +2890,7 @@ class ScheduleStore:
         self._save_system_state(state)
 
     def _serialize_entry(self, entry: ScheduleEntry) -> dict:
-        return asdict(entry)
+        return _stored_row(entry)
 
 
 #: The run mode for a manager built without a ``resolve_target`` (tests and

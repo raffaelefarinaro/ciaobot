@@ -138,6 +138,8 @@ def test_an_ordinary_row_keeps_the_revision_it_had_before_loops(tmp_path: Path) 
         "last_triggered_on", "last_dispatched_at", "last_run_chat_id", "last_status",
         "last_recovered_on", "last_dispatch_id", "last_completed_on",
         "created_at", "scope", "editable", "removable", "fail_streak", *LOOP_KEYS,
+        # Added after loops; that release had no such field, and 0 stays out.
+        "agent_hops",
     }
     content = {k: v for k, v in asdict(old).items() if k not in excluded}
     raw = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
@@ -690,3 +692,19 @@ def test_persist_still_raises_a_loop_refusal_for_an_ordinary_row(store: Schedule
     manager, _dispatched = _manager(store)
     with pytest.raises(LoopRefused):
         manager._persist(dataclasses.replace(ordinary, owner_chat_id="chat-x"), ordinary)
+
+
+def test_a_persons_row_stores_no_agent_hops_and_an_agents_row_revises(tmp_path: Path) -> None:
+    """agent_hops 0 leaves the stored shape and revision as before; a nonzero depth is content."""
+    store = ScheduleStore(tmp_path)
+    kwargs = dict(daily_time_utc="", prompt="p", model="", chat_id=0,
+                  frequency="interval", interval_minutes=10, web_chat_id="chat-x")
+    person = store.create(**kwargs)
+    agent = store.create(**kwargs, agent_hops=2)
+    rows = {r["schedule_id"]: r for r in json.loads((tmp_path / "schedules.json").read_text())["schedules"]}
+    assert "agent_hops" not in rows[person.schedule_id]
+    assert rows[agent.schedule_id]["agent_hops"] == 2
+    from ciao.schedules import _editable_digest
+
+    stored = store.get(agent.schedule_id)
+    assert _editable_digest(stored) != _editable_digest(dataclasses.replace(stored, agent_hops=0))

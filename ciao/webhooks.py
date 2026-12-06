@@ -261,7 +261,12 @@ class _StoredTrigger:
     secret_sha256: str = field(repr=False)
 
     def to_entry(self) -> dict[str, Any]:
-        return {"trigger": self.trigger.to_dict(), "secret_sha256": self.secret_sha256}
+        trigger = self.trigger.to_dict()
+        if not trigger["agent_hops"]:
+            # A person's trigger is stored in the shape it had before the field
+            # existed, which an older engine's strict decoder still reads.
+            del trigger["agent_hops"]
+        return {"trigger": trigger, "secret_sha256": self.secret_sha256}
 
 
 # ── Field validation ───────────────────────────────────────────────────────
