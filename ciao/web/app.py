@@ -94,10 +94,8 @@ from ciao.web.routes_api import (
     create_schedule_draft,
     get_schedule_draft,
     desktop_drop_import,
-    handover_merge,
     image_blob,
     local_handback,
-    local_resync,
     local_status,
     local_backup_run,
     local_backup_setup_chat,
@@ -631,7 +629,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         # Per-device working-branch flow: commit-to-main + agent-merged handover
         Route("/api/local/status", local_status, methods=["GET"]),
         Route("/api/local/handback", local_handback, methods=["POST"]),
-        Route("/api/local/resync", local_resync, methods=["POST"]),
         # The unattended five-minute memory backup: status, the owner's
         # enable/pause switch, a manual run through the same serialized path
         # the loop uses, and the one canonical setup prompt behind both of its
@@ -645,7 +642,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route(
             "/api/local/backup/setup-chat", local_backup_setup_chat, methods=["POST"]
         ),
-        Route("/api/handover/merge", handover_merge, methods=["POST"]),
         # Admin
         Route("/api/admin/snapshot", admin_snapshot, methods=["POST"]),
         Route("/api/admin/deploy", admin_deploy, methods=["POST"]),

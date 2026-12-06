@@ -39,7 +39,6 @@ from ciao.local_session import (
     is_git_repo,
     preflight_scoped,
     repo_toplevel,
-    resync_branch,
     sync_branch,
     sync_root,
     workspace_branch,
@@ -316,62 +315,6 @@ async def test_sync_branch_push_failure(tmp_path: Path, monkeypatch) -> None:
     assert workspace_branch(local) == "main"
 
 
-# ── resync_branch ────────────────────────────────────────────────────────────
-
-
-async def test_resync_merges_origin_into_current_branch(tmp_path: Path) -> None:
-    local, origin = _make_world(tmp_path)
-    _advance_origin(tmp_path, origin, "chatmerge")
-    _write(local / "README.md", "locally edited, uncommitted\n")  # dirty tree
-
-    ok, _ = await resync_branch(local, branch="main")
-    assert ok is True
-    assert workspace_branch(local) == "main"
-    assert (local / "chatmerge.md").exists()  # origin's commit pulled in
-
-
-async def test_resync_preserves_unpushed_local_commit(tmp_path: Path) -> None:
-    local, origin = _make_world(tmp_path)
-    _write(local / "snapshot.md", "post-sync snapshot\n")
-    _git(local, "add", "-A")
-    _git(local, "commit", "-q", "-m", "snapshot")
-    _advance_origin(tmp_path, origin, "chatmerge")
-
-    ok, _ = await resync_branch(local, branch="main")
-    assert ok is True
-    assert (local / "snapshot.md").exists()  # local work kept
-    assert (local / "chatmerge.md").exists()  # origin brought in
-
-
-async def test_resync_conflict_aborts_cleanly(tmp_path: Path) -> None:
-    local, origin = _make_world(tmp_path)
-    other = tmp_path / "other"
-    _git(tmp_path, "clone", "-q", str(origin), str(other))
-    _identify(other)
-    _write(other / "README.md", "remote version\n")
-    _git(other, "add", "-A")
-    _git(other, "commit", "-q", "-m", "remote readme")
-    _git(other, "push", "-q")
-    _write(local / "README.md", "local version\n")
-
-    ok, detail = await resync_branch(local, branch="main")
-    assert ok is False
-    assert "conflict" in detail
-    # Merge aborted: no conflict markers, no MERGE_HEAD, still on the branch.
-    assert workspace_branch(local) == "main"
-    assert "<<<<<<<" not in (local / "README.md").read_text()
-    assert "MERGE_HEAD" not in _git(local, "status")
-
-
-async def test_resync_ok_when_branch_missing_on_origin(tmp_path: Path) -> None:
-    local, _ = _make_world(tmp_path)
-    _git(local, "checkout", "-q", "-b", "only-local")
-
-    ok, detail = await resync_branch(local, branch="only-local")
-    assert ok is True
-    assert "no remote branch" in detail
-
-
 # ── failed steps are reported as failures (issue #674) ──────────────────────
 #
 # commit_pending used to discard every return code, so a failed add/commit read
@@ -482,36 +425,6 @@ async def test_sync_branch_refuses_a_preexisting_index_lock(tmp_path: Path) -> N
     assert lock_file.exists()
 
 
-async def test_resync_reports_a_failed_commit_without_merging(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """Merging origin on top of an uncommitted tree is not what was asked."""
-    local, origin = _make_world(tmp_path)
-    _advance_origin(tmp_path, origin, "remote-only")
-    _write(local / "local.md", "local\n")
-    calls = _record_git(monkeypatch, fail={"commit": (1, "", "fatal: identity unknown")})
-
-    ok, detail = await resync_branch(local, branch="main")
-
-    assert ok is False
-    assert detail.startswith("commit failed:")
-    assert "identity unknown" in detail
-    assert "merge" not in _verbs(calls)
-    assert not (local / "remote-only.md").exists()
-    assert _git(local, "status", "--porcelain") != ""
-
-
-async def test_resync_refuses_an_in_progress_merge(tmp_path: Path) -> None:
-    local, _ = _make_world(tmp_path)
-    (local / ".git" / "MERGE_HEAD").write_text("deadbeef\n", encoding="utf-8")
-
-    ok, detail = await resync_branch(local, branch="main")
-
-    assert ok is False
-    assert "merge is in progress" in detail
-    assert (local / ".git" / "MERGE_HEAD").exists()
-
-
 async def test_push_branch_refuses_a_preexisting_index_lock(tmp_path: Path) -> None:
     """The backup loop reports the refusal through its own (ok, detail) shape."""
     from ciao.local_session import push_branch
@@ -573,9 +486,8 @@ async def test_manager_reports_a_preexisting_index_lock_in_its_own_envelope(
     tmp_path: Path,
 ) -> None:
     """A refusal must reach the route as data. The manager's existing error
-    shapes (a dict for handback, ``ok``/``detail`` for resync) are what
-    ``local_handback``/``local_resync`` map to a status code, so a preflight
-    refusal has to arrive in those shapes rather than as a raised error."""
+    shape (a dict) is what ``local_handback`` maps to a status code, so a
+    preflight refusal has to arrive in that shape rather than as a raised error."""
     local, _ = _make_world(tmp_path)
     _write(local / "note.md", "x\n")
     (local / ".git" / "index.lock").write_text("", encoding="utf-8")
@@ -584,10 +496,6 @@ async def test_manager_reports_a_preexisting_index_lock_in_its_own_envelope(
     handback = await mgr.commit_and_sync()
     assert handback["ok"] is False
     assert handback["step"] == "preflight"
-
-    resync = await mgr.resync()
-    assert resync["ok"] is False
-    assert "index lock" in resync["detail"]
 
 
 # ── LocalSessionManager ──────────────────────────────────────────────────────
@@ -620,10 +528,6 @@ async def test_manager_sync_skips_non_git_workspace(tmp_path: Path) -> None:
     assert result["ok"] is False
     assert result["step"] == "branch"
     assert "not a git repository" in result["error"]
-
-    resync = await mgr.resync()
-    assert resync["ok"] is False
-    assert "not a git repository" in resync["detail"]
 
 
 # ── push_branch ──────────────────────────────────────────────────────────────
@@ -739,15 +643,6 @@ async def test_push_branch_merges_when_the_ignored_file_matches_origin(tmp_path:
     _git(tmp_path, "clone", "-q", str(origin), str(check))
     assert (check / "note.md").exists()
     assert (local / "state" / "x.json").read_text(encoding="utf-8") == "stale\n"
-
-
-async def test_resync_refuses_a_merge_that_would_overwrite_an_ignored_file(tmp_path: Path) -> None:
-    local, _ = _ignored_file_world(tmp_path, local_text="live\n")
-
-    ok, detail = await resync_branch(local, branch="main")
-    assert ok is False
-    assert "state/x.json" in detail
-    assert (local / "state" / "x.json").read_text(encoding="utf-8") == "live\n"
 
 
 async def test_sync_refuses_a_pull_that_would_overwrite_an_ignored_file(tmp_path: Path) -> None:

@@ -15,7 +15,7 @@ all of this gracefully. The git helpers here are unit-tested; the conflict
 resolution runs as a normal PWA chat dispatched from the route layer.
 
 Every public mutation below — ``commit_pending``, ``push_branch``,
-``push_backup_ref``, ``sync_branch``, ``resync_branch``, and the manager
+``push_backup_ref``, ``sync_branch``, and the manager
 methods that drive them — runs inside ``ciao.git_mutation.repository_mutation``,
 so two Ciaobot operations never interleave git commands in one checkout (#674).
 Two consequences run through the code below:
@@ -484,7 +484,7 @@ async def _push_branch(workspace: Path, *, branch: str) -> tuple[bool, str]:
 async def push_branch(workspace: Path, *, branch: str) -> tuple[bool, str]:
     """Push the working branch for backup, serialized against other mutations.
 
-    Takes this repository's mutation lock, so a manual sync, a resync, and the
+    Takes this repository's mutation lock, so a manual sync and the
     background backup loop can never interleave git operations in one checkout.
     A foreign git operation (preexisting ``index.lock``, an in-progress
     merge/rebase) is refused here rather than raced.
@@ -758,49 +758,6 @@ async def sync_branch(workspace: Path, *, branch: str) -> dict:
         except RepositoryBusyError as exc:
             return _busy_envelope(exc)
         return await _sync_branch(workspace, branch=branch)
-
-
-async def _resync_branch(workspace: Path, *, branch: str) -> tuple[bool, str]:
-    """Body of :func:`resync_branch`; assumes the mutation lock is held."""
-    rc, _, err = await _git(workspace, "fetch", "origin", timeout=GIT_NETWORK_TIMEOUT)
-    if rc != 0:
-        return False, f"fetch failed: {err}"
-    try:
-        await _commit_pending(workspace, branch=branch)
-    except GitOperationError as exc:
-        # Merging origin on top of an uncommitted tree is not what the caller
-        # asked for, and the merge below would report a conflict the commit
-        # failure caused.
-        return False, f"{exc.step} failed: {exc.detail}"
-    rc_ref, _, _ = await _git(workspace, "rev-parse", "--verify", f"origin/{branch}")
-    if rc_ref != 0:
-        return True, "no remote branch to sync from"
-    clobbered = await _merge_would_overwrite(workspace, f"origin/{branch}")
-    if clobbered:
-        return False, _overwrite_detail(f"origin/{branch}", clobbered)
-    rc, out, err = await _git(workspace, "merge", "--no-edit", f"origin/{branch}")
-    if rc != 0:
-        await _git(workspace, "merge", "--abort")
-        return False, f"resync hit conflict on {branch}: {err or out}"
-    return True, "resynced"
-
-
-async def resync_branch(workspace: Path, *, branch: str) -> tuple[bool, str]:
-    """Bring the current branch up to its origin counterpart without losing work.
-
-    Used after the conflict-resolution chat has pushed the branch, and by the
-    Settings sync flow. Commits pending work first (the live PWA workspace is
-    almost always dirty), then *merges* ``origin/<branch>`` rather than
-    resetting, so local commits are never discarded. One serialized mutation:
-    the fetch, the commit, and the merge cannot be interleaved with another
-    Ciaobot operation on this checkout.
-    """
-    async with repository_mutation(workspace):
-        try:
-            ensure_mutable(workspace)
-        except RepositoryBusyError as exc:
-            return False, exc.detail
-        return await _resync_branch(workspace, branch=branch)
 
 
 # ── preflight ────────────────────────────────────────────────────────────────
@@ -1156,21 +1113,6 @@ class LocalSessionManager:
             except RepositoryBusyError as exc:
                 return _busy_envelope(exc)
             return await _sync_branch(self.workspace, branch=branch)
-
-    async def resync(self) -> dict:
-        async with repository_mutation(self.workspace):
-            branch = workspace_branch(self.workspace)
-            if branch is None:
-                return {
-                    "ok": False,
-                    "detail": "workspace is not a git repository (or is on a detached HEAD)",
-                }
-            try:
-                ensure_mutable(self.workspace)
-            except RepositoryBusyError as exc:
-                return {"ok": False, "detail": exc.detail}
-            ok, detail = await _resync_branch(self.workspace, branch=branch)
-            return {"ok": ok, "detail": detail}
 
     async def preflight(self) -> dict:
         """Run a git preflight check for dirty changes, file categories, and secrets."""

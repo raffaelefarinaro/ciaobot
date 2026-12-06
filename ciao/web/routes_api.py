@@ -7453,8 +7453,8 @@ async def _snapshot_git(
     ``asyncio.to_thread`` cannot be recalled once its worker thread is running:
     the ``await`` raises ``CancelledError``, the thread keeps going, and the git
     child goes on writing the index. The route would unwind at once,
-    ``repository_mutation`` would release, and the backup, a manual sync or the
-    conflict resync could start its own git in the same checkout while the
+    ``repository_mutation`` would release, and the backup or a manual sync
+    could start its own git in the same checkout while the
     abandoned step was still in flight — the exact overlap the lock exists to
     prevent, reachable by a client that simply disconnects mid-snapshot.
 
@@ -7499,8 +7499,8 @@ async def admin_snapshot(request: Request) -> JSONResponse:
 
     The whole add/status/commit/push transaction runs inside
     ``git_mutation.repository_mutation`` for ``config.workspace_root``. This
-    route is a fourth writer in one checkout — manual sync, the post-conflict
-    resync and the background backup are the other three — and a snapshot that
+    route is a third writer in one checkout — manual sync and the background
+    backup are the other two — and a snapshot that
     interleaves its git commands with one of theirs races the same index, so
     the lock is taken before the preflight gate (what was checked is what gets
     committed) and held through the response.
@@ -8311,17 +8311,6 @@ async def local_handback(request: Request) -> JSONResponse:
     return JSONResponse({**result, "merge": merge})
 
 
-async def local_resync(request: Request) -> JSONResponse:
-    """After the conflict chat pushed the branch, merge origin/<branch> in."""
-    mgr = _local_manager(request)
-    if mgr is None:
-        return JSONResponse(
-            {"error": "local session manager not initialised"}, status_code=500
-        )
-    result = await mgr.resync()
-    return JSONResponse(result, status_code=200 if result.get("ok") else 400)
-
-
 # ── Unattended memory backup (ciao/backup_service) ──
 #
 # Three routes over ONE service instance — the same object the five-minute loop
@@ -8512,26 +8501,6 @@ async def local_backup_setup_chat(request: Request) -> JSONResponse:
             "reused": False,
         }
     )
-
-
-async def handover_merge(request: Request) -> JSONResponse:
-    """Open an interactive chat that resolves sync conflicts on a branch. Also
-    used by ``local_handback`` when the automatic pull conflicts."""
-    try:
-        body = await request.json()
-    except (json.JSONDecodeError, ValueError):
-        body = {}
-    branch = (body.get("branch") if isinstance(body, dict) else None) or ""
-    if not branch:
-        mgr = _local_manager(request)
-        branch = (mgr.branch if mgr else None) or ""
-    if not branch:
-        return JSONResponse(
-            {"error": "workspace is not a git repository (or is on a detached HEAD)"},
-            status_code=400,
-        )
-    merge = _open_merge_chat(request, branch)
-    return JSONResponse(merge, status_code=200 if merge.get("ok") else 500)
 
 
 async def usage_stats_endpoint(request: Request) -> JSONResponse:
