@@ -278,12 +278,6 @@ def _real_task_ids(body: str) -> list[str]:
     ]
 
 
-def task_notification_fields(content: str) -> dict[str, str] | None:
-    """Fields of the first ``<task-notification>`` anywhere in ``content``."""
-    match = TASK_NOTIFICATION_RE.search(content)
-    return _fields_from_task_notification(match.group(1)) if match else None
-
-
 def envelope_notifications(content: str) -> list[tuple[dict[str, str], list[str]]]:
     """Return the leading notifications and their real task ids.
 
