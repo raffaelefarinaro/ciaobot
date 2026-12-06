@@ -374,27 +374,6 @@ MAX_LEARNING_CHARS = 240
 #: counted again.
 MAX_LEARNING_OBSERVATIONS = 64
 
-# A queue tail a statement must not carry: the ``_(request: …)_`` citation and
-# the date/expiry tags the queue reads back as metadata.
-_QUEUE_TAIL_RE = re.compile(r"_\(|_\)|\[\s*idx|\[\s*as-of|\[\s*expires", re.IGNORECASE)
-
-
-def learning_text_refusal(text: str) -> str | None:
-    """Why *text* cannot be stored as a learning statement, or ``None``.
-
-    The statement is written as one line that the parser reads back. Anything
-    that would open or close the metadata comment, or look like a citation or a
-    queue tail, would be read as structure rather than prose, so it is refused
-    before it is written rather than escaped after.
-    """
-    if "<!-- ciao:learning" in text or "-->" in text:
-        return "a metadata comment marker"
-    if _SOURCES_RE.search(text):
-        return "a sources citation"
-    if _QUEUE_TAIL_RE.search(text):
-        return "a queue tail"
-    return None
-
 # The two structured shapes are matched with the writer's own `-` marker, not
 # with any bullet marker: `* [2024-05-01] …` is prose someone typed, and reading
 # it as a legacy entry would invent a first-seen date the owner never wrote.

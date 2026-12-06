@@ -829,18 +829,6 @@ def move_back(
     return folder, metadata, destination
 
 
-def restored_shared_brain_paths(config: Any, archive_id: str) -> list[str]:
-    """Affected checkout paths for a restore, before its folder is moved back."""
-    try:
-        folder = _archive_folder(config, archive_id)
-    except WorkspaceArchiveError:
-        raise
-    metadata = _read_metadata(folder)
-    if metadata is None or not metadata.get("name"):
-        raise WorkspaceArchiveError("archive metadata is missing or unreadable", 409)
-    return archive_checkout_paths(config, metadata)
-
-
 def archive_checkout_paths(config: Any, metadata: dict[str, Any]) -> list[str]:
     from ciao.config import shared_brains_from_rows
     entry = _workspace_entry(metadata)

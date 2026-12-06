@@ -436,19 +436,6 @@ def fsync_directory(fd: int) -> None:
     os.fsync(fd)
 
 
-def open_regular(parent_fd: int, name: str) -> int:
-    """Open one existing regular file with no-follow, or raise."""
-    fd = os.open(name, os.O_RDONLY | _NOFOLLOW, dir_fd=parent_fd)
-    try:
-        opened = os.fstat(fd)
-        if not stat.S_ISREG(opened.st_mode):
-            raise OSError(errno.EINVAL, "the destination is not a regular file")
-        return fd
-    except BaseException:
-        os.close(fd)
-        raise
-
-
 def read_regular(
     parent_fd: int, name: str, limit: int, *,
     validate_open: Callable[[int, os.stat_result], None] | None = None,

@@ -482,36 +482,6 @@ def persisted_checkout_links(raw: bytes, path: str) -> list[tuple[str, dict[str,
     return matches
 
 
-def patch_shared_brain_lifetime(config: Any, workspace: str, link: Any, *, owner: WorkspaceRegistryOwnership) -> str:
-    """Set only the matching persisted Git row's missing lifetime; reuse a peer token."""
-    raw = read_workspace_registry_bytes(config)
-    if raw is None:
-        raise WorkspaceRegistryConflict("workspace registry is missing")
-    data = json.loads(raw)
-    rows = [row for row in registry_rows(data) if row.get("name") == workspace]
-    if len(rows) != 1 or not isinstance(rows[0].get("shared_brains"), list):
-        raise WorkspaceRegistryConflict("workspace registry entry is missing or ambiguous")
-    links = rows[0]["shared_brains"]
-    matches = [item for item in links if isinstance(item, dict) and item.get("name") == link.name]
-    if len(matches) != 1:
-        raise WorkspaceRegistryConflict("shared brain link is missing or ambiguous")
-    item = matches[0]
-    if (item.get("path"), item.get("kind", "git"), item.get("identity")) != (link.path, "git", link.identity):
-        raise WorkspaceRegistryConflict("shared brain link changed")
-    existing = item.get("lifetime_id")
-    if isinstance(existing, str) and existing:
-        return existing
-    if raw != getattr(config, "_workspace_registry_bytes", None):
-        raise WorkspaceRegistryConflict("workspace registry changed before lifetime initialization")
-    item["lifetime_id"] = link.lifetime_id
-    for row in registry_rows(data):
-        row.pop(QUEUE_RETIREMENT_WITNESS, None)
-    payload = (json.dumps(data, indent=2) + "\n").encode("utf-8")
-    replace_workspace_registry(config, payload, expected=raw, owner=owner)
-    config._workspace_registry_bytes = payload
-    return str(link.lifetime_id)
-
-
 def workspace_registry_lock(config: Any) -> threading.RLock:
     """Serialize registry snapshots with initialization of legacy link IDs.
 

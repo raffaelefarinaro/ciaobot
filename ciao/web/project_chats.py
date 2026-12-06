@@ -12075,10 +12075,6 @@ class ProjectChatManager:
         )
         return ref
 
-    def remove_file_refs(self, refs: list[str] | tuple[str, ...]) -> None:
-        for ref in refs:
-            self._file_refs.pop(ref, None)
-
     def expand_file_refs(self, prompt: str, chat_id: str) -> str:
         self._prune_file_refs()
 
