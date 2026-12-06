@@ -149,7 +149,7 @@ def _principal(project_id: str = "") -> AgentPrincipal:
 
 
 def test_the_agent_surface_refuses_a_chat_in_the_memory_project(tmp_path: Path) -> None:
-    """`ciao chat create --project Memory` is refused, not silently muted."""
+    """`chat_create` into the Memory project is refused, not silently muted."""
     manager = _make_manager(tmp_path)
     memory_project = legacy_memory_project(manager, "work")
     plane = _plane(manager)
@@ -162,7 +162,7 @@ def test_the_agent_surface_refuses_a_chat_in_the_memory_project(tmp_path: Path) 
 
 
 def test_the_agent_surface_refuses_a_move_into_the_memory_project(tmp_path: Path) -> None:
-    """`ciao chat update --project Memory` is refused too."""
+    """`chat_update` into the Memory project is refused too."""
     manager = _make_manager(tmp_path)
     project = manager.create_project("Shipped", workspace="work")
     chat = manager.create_chat(project.project_id, title="Ordinary")

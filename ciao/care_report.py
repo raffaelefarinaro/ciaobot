@@ -89,7 +89,7 @@ _TAIL = re.compile(
     re.IGNORECASE,
 )
 _NEEDS_LEAD = re.compile(r"^needs you:\s*", re.IGNORECASE)
-# A file name ends in an extension: `ciao memory status` is a command, not a file.
+# A file name ends in an extension: `memory_status` is a tool, not a file.
 _FILE_EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,10}$")
 _NOTE_LEAD = re.compile(r"^note:\s*", re.IGNORECASE)
 _CHECKBOX_LEAD = re.compile(r"^\[[ xX!]\]\s+")

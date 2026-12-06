@@ -1,4 +1,4 @@
-"""The model-facing `ciao loop` surface (self-loop slice L3).
+"""The model-facing `loop_*` surface (self-loop slice L3).
 
 A loop is an interval schedule owned by one chat. The chat comes from the
 bearer token's principal, never from an argument, so these tests drive the

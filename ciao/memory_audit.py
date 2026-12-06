@@ -562,7 +562,7 @@ def never_aged(path: str) -> bool:
     """Whether this note is bookkeeping that is never flagged as stale.
 
     ``Workspace/`` files, templates and completed projects keep their age but are
-    never reported as unchecked, so the audit, the Memory Map and ``note related``
+    never reported as unchecked, so the audit, the Memory Map and ``note_related``
     agree about which notes count.
     """
     from pathlib import Path

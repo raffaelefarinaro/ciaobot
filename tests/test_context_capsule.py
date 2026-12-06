@@ -28,7 +28,7 @@ from ciao.web.project_chats import ProjectChatManager
 
 
 def test_capsule_contains_routing_facts_and_no_retrieval() -> None:
-    """Recall is the agent's job (`ciao vault search`), not a per-turn push.
+    """Recall is the agent's job (`vault_search`), not a per-turn push.
 
     The capsule used to prepend `mentioned_entities:` links for every INDEX.md
     name the prompt mentioned. #723 measured it end to end on a synthetic and a

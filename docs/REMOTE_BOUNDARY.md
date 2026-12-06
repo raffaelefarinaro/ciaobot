@@ -208,7 +208,7 @@ carried by the session.
   provenance, so they are omitted from both surfaces even on an install with
   one workspace: there is no content, path, count or "only one workspace"
   heuristic, and no fallback to current ownership or archived folders.
-  `context logs` keeps `version`, `lines` and the three log fields for API
+  `context_logs` keeps `version`, `lines` and the three log fields for API
   compatibility, but each field is always an empty string and `scope` /
   `omitted` state the reason; `failed_jobs` keeps only exact matches, and each
   returned job error is redacted, capped and fenced as untrusted data. A user

@@ -1,7 +1,7 @@
 """Browser-only routes for a chat's needs-you cards: start, dismiss and continue.
 
 These routes sit behind the signed session cookie and are not loopback-only. An
-agent can raise an action (``ciao chat needs-action``) but can never start,
+agent can raise an action (``chat_needs_action``) but can never start,
 dismiss or continue one; only the card's buttons do that.
 
 Every route answers 200 JSON and never 204, because the PWA treats an empty body
