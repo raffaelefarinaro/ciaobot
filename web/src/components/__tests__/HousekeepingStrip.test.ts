@@ -816,10 +816,10 @@ describe('a blocking precondition', () => {
 
 describe('a provider update row', () => {
   const terminalStub = defineComponent({
-    name: 'HostTerminalButton',
-    props: { action: { type: String, default: '' }, label: { type: String, default: '' } },
-    emits: ['not-applicable'],
-    template: '<button class="terminal-stub btn-small" @click="$emit(\'not-applicable\')">{{ label }}</button>',
+    name: 'ProviderUpdateButton',
+    props: ['provider'],
+    emits: ['recheck'],
+    template: '<button class="terminal-stub btn-small" @click="$emit(\'recheck\')">Update in Ciaobot terminal</button>',
   })
 
   function providerUpdate(overrides: Partial<OperatorAction> = {}): OperatorAction {
@@ -845,7 +845,7 @@ describe('a provider update row', () => {
   }
 
   function mountStrip() {
-    return mount(HousekeepingStrip, { global: { stubs: { HostTerminalButton: terminalStub } } })
+    return mount(HousekeepingStrip, { global: { stubs: { ProviderUpdateButton: terminalStub } } })
   }
 
   beforeEach(() => {
@@ -866,23 +866,21 @@ describe('a provider update row', () => {
     await nextTick()
 
     const terminal = wrapper.getComponent(terminalStub)
-    expect(terminal.props('action')).toBe('opencode-update')
-    expect(terminal.props('label')).toBe('Update in Terminal')
+    expect(terminal.props('provider')).toBe('opencode')
     const [row] = rows(wrapper)
     expect(leads(row)).toHaveLength(1)
     expect(await menuLabels(row)).toEqual(['Check again', 'Copy command', 'Not now', 'Hide for now'])
   })
 
-  it('leads with Copy command when the terminal is not on this machine', async () => {
+  it('offers the browser terminal when native terminal windows are unavailable', async () => {
     terminalOn(false)
     useHousekeepingStore().actions = [providerUpdate()]
     const wrapper = mountStrip()
     await nextTick()
 
-    expect(wrapper.find('.terminal-stub').exists()).toBe(false)
     const [row] = rows(wrapper)
-    expect(leadLabels(row)).toEqual(['Copy command'])
-    expect(await menuLabels(row)).toEqual(['Check again', 'Not now', 'Hide for now'])
+    expect(leadLabels(row)).toEqual(['Update in Ciaobot terminal'])
+    expect(await menuLabels(row)).toEqual(['Check again', 'Copy command', 'Not now', 'Hide for now'])
   })
 
   it('copies the command and says Copied', async () => {
@@ -954,12 +952,12 @@ describe('a provider update row', () => {
   it('refreshes the list when the terminal says there is nothing to update', async () => {
     const store = useHousekeepingStore()
     store.actions = [providerUpdate()]
-    const refresh = vi.spyOn(store, 'refresh').mockResolvedValue(undefined)
+    const run = vi.spyOn(store, 'run').mockResolvedValue({ ok: true, summary: '' })
     const wrapper = mountStrip()
     await nextTick()
 
     await wrapper.get('.terminal-stub').trigger('click')
-    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(run).toHaveBeenCalledWith('provider-update:opencode')
   })
 
   it('shows no terminal button or copy item for actions without a command', async () => {

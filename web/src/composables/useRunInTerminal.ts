@@ -6,6 +6,7 @@ import { writeClipboard } from '../lib/codeCopy'
 export type RunInTerminalResult = 'typed' | 'copied' | 'copied_multiline' | 'failed' | 'stale'
 
 export interface RunInTerminalOptions {
+  copyFallback?: boolean
   enter?: boolean
   chatId?: string
   paste?: boolean
@@ -138,7 +139,10 @@ export function useRunInTerminal(
     busy.value = true
     try {
       const current = () => opts?.isCurrent?.() ?? true
-      const copyIfCurrent = () => current() ? copy(command) : Promise.resolve('stale' as const)
+      const copyIfCurrent = async (): Promise<RunInTerminalResult> => {
+        if (!current()) return 'stale'
+        return opts?.copyFallback === false ? 'failed' : copy(command)
+      }
       if (!current()) return 'stale'
       // A chat gets its own remembered session, apart from the project's.
       const chatId = opts?.chatId
@@ -160,6 +164,9 @@ export function useRunInTerminal(
       }
       await store.open(target)
       if (!current()) return 'stale'
+      if (opts?.workspace && (!store.visible || !store.unlocked
+        || !store.target || !('workspace' in store.target) || store.target.workspace !== opts.workspace
+        || store.error || store.phase === 'loading')) return await copyIfCurrent()
       if (store.phase === 'locked' || store.phase === 'error') return await copyIfCurrent()
       const remembered = opts?.workspace ? undefined : ownSessions.get(key)
       const own = remembered ? store.sessions.find(entry => entry.session_id === remembered) : undefined
@@ -169,12 +176,10 @@ export function useRunInTerminal(
         if (!store.selectSession(own.session_id)) return await copyIfCurrent()
         ownId = own.session_id
       } else {
-        const before = new Set(store.sessions.map(entry => entry.session_id))
-        if (!(await store.createSession())) return await copyIfCurrent()
+        const createdId = await store.createSessionId()
         if (!current()) return 'stale'
-        const created = store.sessions.find(entry => !before.has(entry.session_id))
-        if (!created || store.activeSession?.session_id !== created.session_id) return await copyIfCurrent()
-        ownId = created.session_id
+        if (!createdId || store.activeSession?.session_id !== createdId) return await copyIfCurrent()
+        ownId = createdId
         if (!opts?.workspace) ownSessions.set(key, ownId)
       }
       if (!(await waitLive(ownId))) return await copyIfCurrent()
@@ -188,7 +193,7 @@ export function useRunInTerminal(
         } else if (/[\r\n]/.test(command)) {
           // Each newline would run a line in a shell without bracketed paste.
           if (!current()) return 'stale'
-          return (await writeClipboard(command)) ? 'copied_multiline' : 'failed'
+          return opts?.copyFallback !== false && (await writeClipboard(command)) ? 'copied_multiline' : 'failed'
         } else {
           text = command
         }

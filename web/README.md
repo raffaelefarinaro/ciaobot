@@ -1010,7 +1010,13 @@ heading bars and project indentation as the loaded sidebar.
   The page does not read MCP servers or turn them on or off. The Providers tab
   instead shows generic sign-in commands for the user to copy or type
   manually, and opens the selected workspace's browser terminal without
-  sending input. See [Provider verification](#provider-verification).
+  sending sign-in input. See [Provider verification](#provider-verification).
+  A release-tested CLI update is a separate, explicit action: from Home or
+  Settings → Providers, `ProviderUpdateButton` verifies the provider again,
+  opens a fresh workspace shell through the browser terminal's normal grant
+  flow and sends only the verified update line with Enter. The operator sees
+  the updater's output. Closing the pane rechecks the installed version.
+  If launch fails the action does not copy a command or retry the update.
   Chat details has no MCP control: its Skills and MCP list shows what the chat
   used (tool use, not health), and there is no health observer, connection
   marker on the details trigger or the ⋯ menu, or sign-in card. A composer draft

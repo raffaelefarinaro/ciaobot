@@ -2,6 +2,59 @@ import { expect, test } from '@playwright/test'
 import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
 
 for (const mobile of [false, true]) {
+  test(`a harness update runs in the Ciaobot terminal on ${mobile ? 'touch' : 'desktop'}`, async ({ browser }, testInfo) => {
+    const context = await browser.newContext({
+      viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 },
+      hasTouch: mobile, isMobile: mobile,
+    })
+    const page = await context.newPage()
+    await isolate(page, `provider-update-${testInfo.workerIndex}-${mobile}`)
+    const provider = mobile ? 'claude' : 'opencode'
+    const tested = mobile ? '2.1.337' : '2.4.5'
+    const installed = mobile ? '2.1.330' : '2.4.3'
+    const command = mobile ? 'claude update' : `opencode upgrade ${tested}`
+    const row = {
+      name: provider, label: mobile ? 'Claude Code' : 'OpenCode', state: 'ready', auth: 'oauth', version: installed,
+      release_check: { state: 'below_tested', installed, tested, command, terminal_action: `${provider}-update` },
+    }
+    let checks = 0
+    await page.route('**/api/settings/providers', route => route.fulfill({ json: { connections: { [provider]: row } } }))
+    await page.route(`**/api/settings/providers/${provider}/verify`, route => {
+      checks++
+      return route.fulfill({ json: row })
+    })
+    const input: string[] = []
+    page.on('websocket', socket => socket.on('framesent', frame => {
+      if (!socket.url().includes('/ws/terminal/')) return
+      const event = JSON.parse(String(frame.payload))
+      if (event.type === 'input') input.push(Buffer.from(event.data, 'base64').toString())
+    }))
+    await boot(page, '/settings/providers#chat-providers', '.provider-release-check')
+    const button = page.getByRole('button', { name: 'Update in Ciaobot terminal' })
+    await button.scrollIntoViewIfNeeded()
+    await expect(page.locator('.startup-overlay')).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath('harness-update.png') })
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+    await button.click()
+    await expect.poll(() => input).toEqual([`${command}\r`])
+    expect(checks).toBe(1)
+    await expect(button).toBeDisabled()
+    await page.locator('.tp-close').click()
+    await expect.poll(() => checks).toBe(2)
+    await page.route('**/api/housekeeping', route => route.fulfill({ json: { actions: [{
+      id: `provider-update:${provider}`, kind: 'provider-update', workspace: '', severity: 40,
+      title: `Update ${row.label}`, detail: `${row.label} ${installed} is older than ${tested}, the version this Ciaobot release was tested with.`,
+      command, terminal_action: `${provider}-update`, run_label: 'Check again', dismiss_label: 'Not now',
+    }] } }))
+    await boot(page, '/', '.needs-you-row')
+    await expect(button).toBeVisible()
+    await expect(page.locator('.startup-overlay')).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath('home-update.png') })
+    await button.click()
+    await expect.poll(() => input).toEqual([`${command}\r`, `${command}\r`])
+    await context.close()
+  })
+
   test(`provider defaults and effort remain usable on ${mobile ? 'touch' : 'desktop'}`, async ({ browser }, testInfo) => {
     const context = await browser.newContext({
       viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 },
