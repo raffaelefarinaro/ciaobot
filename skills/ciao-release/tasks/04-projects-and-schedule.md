@@ -15,11 +15,13 @@ Two separate things are checked here, and they must not be conflated:
    ••• actions menu with *Delete project* (`web/src/components/ProjectView.vue`
    renders *Complete* and the ••• menu for a project with a `vault_folder`;
    auto-created projects are excluded from both branches).
-2. **A vault project note.** A note in the memory vault under `projects/`. It is
-   completed from **Memory → To decide → To revisit**
-   (`/memory/review?show=revisit`), which posts `complete` to
-   `/api/vault/review`. That is the flow that moves the note to
-   `projects/completed/` and rewrites its `status:` to `completed`.
+2. **Completing a vault-backed project.** The page's **Complete** action opens
+   the closure dialog and posts to `/api/projects/{id}/complete`
+   (`complete_project`): the project document gets a closure section, its
+   folder moves from `projects/active/<slug>/` to `projects/completed/<slug>/`,
+   `status:` is rewritten to `completed`, the project's chats are archived and
+   the project leaves the sidebar. Step 2 runs this on a second, throwaway
+   project, never on the Step 1 fixture.
 
 ## Step 1 — create an app project with a scaffolded vault note (smoke)
 
@@ -57,69 +59,38 @@ non-auto project with a vault folder. (The sidebar row's own menu is a different
 one and offers *Rename* + *Delete*, so scope this check to the project page.)
 Record the project id, its vault folder, and the fact that it is untouched.
 
-## Step 2 — complete an isolated synthetic vault project note
+## Step 2 — complete a throwaway vault-backed project
 
-This is the vault half, and it must run against an **already isolated throwaway
-smoke workspace/engine**, never the operator's real notes. If no isolated
-smoke workspace/engine is available,
-**mark this completion checkpoint BLOCKED** and say so plainly — do not claim it
-passed and do not seed into the real vault.
+This must run against an **already isolated throwaway smoke workspace/engine**,
+never the operator's real projects. If no isolated smoke workspace/engine is
+available, **mark this completion checkpoint BLOCKED** and say so plainly — do
+not claim it passed and do not create or close anything in the real workspace.
 
-**Seed.** In the isolated workspace, resolve the vault root and write one
-synthetic flat project note:
+**Create.** In the isolated workspace, create a second project from the
+sidebar's `+`, named `Release close vX.Y.Z <unique>` (a slug not already bound,
+as in Step 1). Confirm on its page that the **Lives in** rail names its vault
+folder under `projects/active/`: without a vault folder there is nothing to
+complete, so stop and report a finding.
 
-- Candidate path: `memory-vault/projects/release-smoke-vX-Y-Z-<unique>.md`
-  (on disk, `<vault root>/projects/release-smoke-vX-Y-Z-<unique>.md`).
-- Frontmatter: `type: project`, `status: active`, a `title:`, and
-  `created: 2020-01-01` / `updated: 2020-01-01`.
-- Body: unmistakable synthetic smoke text, e.g.
-  `Release smoke fixture for vX.Y.Z — safe to complete and leave; not a real project.`
-- No other note links to it, so it is an orphan review candidate by design. That
-  is intentional and is part of the fixture, not a defect.
-
-Refuse to seed if either the source path or its completed counterpart
-(`projects/completed/release-smoke-vX-Y-Z-<unique>.md`) already exists, or if the
-resolved vault is the operator's real one.
-
-**Gate before acting.** In the authenticated app tab, confirm the queue lists
-this exact candidate and marks it completable, before pressing anything:
-
-```js
-const ws = '<smoke-workspace>';
-const res = await fetch(
-  `/api/vault/review?workspace=${encodeURIComponent(ws)}`,
-  { credentials: 'same-origin' },
-);
-if (!res.ok) {
-  console.log('review fetch failed:', res.status, await res.text());
-} else {
-  const body = await res.json();
-  console.log(body.candidates.filter(c =>
-    c.path.endsWith('release-smoke-vX-Y-Z-<unique>.md')));
-}
-```
-
-The matching candidate must carry `completable: true` (it comes from the same
-helpers `complete_project_note` gates on). If it is missing, or `completable` is
-false, stop and report a finding — do not press Complete.
-
-**Complete.** Open `/memory/review?show=revisit`. Find the row whose visible
-path/title is the synthetic note, confirm its displayed identity, and press
-**Complete** on **that row only** (confirm the dialog). No blanket queue
-actions, and do not complete any other row.
+**Complete.** On **that project's page only**, press **Complete**. In the
+closure dialog choose **Completed**, enter the note
+`Release smoke fixture for vX.Y.Z — safe to leave; not a real project.`, and
+submit **Complete project**. Do not touch the Step 1 fixture or any other
+project.
 
 **Verify retention.**
 
-- The source path is gone from the vault.
-- `memory-vault/projects/completed/release-smoke-vX-Y-Z-<unique>.md` exists, its
-  synthetic body is retained verbatim, and its `status:` reads `completed`.
-- The row is absent from `/memory/review?show=revisit`.
+- The project is gone from the sidebar, and its page no longer loads as an
+  active project.
+- `projects/active/<slug>/` is gone from the vault, and
+  `projects/completed/<slug>/` exists. Its project document carries the closure
+  section with the note verbatim, and its `status:` reads `completed`.
+- The sidebar's **Completed projects** dialog lists it (the list comes from
+  `/api/projects/completed`).
 - The note is still visible under `/memory/map` → **List**.
-- The app project from Step 1 is **still in the sidebar**, untouched. Do
-  **not** assert that any unrelated sidebar row disappeared: completing a vault
-  note moves the note, not the app project.
+- The app project from Step 1 is **still in the sidebar**, untouched.
 
-**Leave the completed synthetic note in place** for the operator to inspect. No
+**Leave the completed project in place** for the operator to inspect. No
 restore, no delete, no cleanup — none of it, and nothing at all in the real
 workspace.
 
@@ -161,12 +132,12 @@ in the same step.
   (Step 1). Look for: page populated, row present, the vault-backed **Complete**
   action and ••• *Delete project* menu offered, nothing clipped. Leave it
   untouched.
-- `04-projects-02-completed.png` — after completing the **synthetic vault note**
+- `04-projects-02-completed.png` — after completing the **throwaway project**
   (Step 2), or the BLOCKED state if there is no isolated workspace. Look for:
-  the completed note's row gone from To revisit, no error card, no stray toast.
-- `04-projects-03-retained.png` — the retained note. Look for: the synthetic
-  body still present under `projects/completed/`, `status: completed`, and the
-  note visible under `/memory/map` → List.
+  the project gone from the sidebar, no error card, no stray toast.
+- `04-projects-03-retained.png` — the retained project document. Look for: the
+  closure section and note under `projects/completed/<slug>/`,
+  `status: completed`, and the project listed under **Completed projects**.
 - `04-projects-04-schedules.png` — `/schedules` after the `/automations`
   redirect (Step 3). Look for: URL in the address bar, rows with state labels
   that match their links, no blank route.
@@ -180,10 +151,10 @@ Record the two halves separately:
 - **App project (Step 1):** created from the sidebar, row present, vault-backed
   (its vault folder scaffolded and named in the **Lives in** rail), **Complete**
   and page's ••• *Delete project* menu offered, neither pressed, left untouched.
-- **Vault project note (Step 2):** isolated workspace used (name it), synthetic
-  seed path, `completable: true` confirmed, completion applied only to that row,
-  source gone, completed note body retained with `status: completed`, row absent
-  from To revisit, note present under the map's List. State **BLOCKED** here if
-  no isolated workspace was available.
+- **Vault-backed completion (Step 2):** isolated workspace used (name it),
+  throwaway project name and slug, completed from its own page with the note,
+  folder moved to `projects/completed/<slug>/` with the closure section and
+  `status: completed`, listed under Completed projects, Step 1 fixture
+  untouched. State **BLOCKED** here if no isolated workspace was available.
 - `/automations` -> `/schedules` redirect landed correctly.
 - Any schedule row with a wrong state or a link to nowhere.

@@ -15,10 +15,6 @@ from tests.test_pwa_api_docs import _parse_routes
 ROOT = Path(__file__).resolve().parents[1]
 TASKS = ROOT / "skills" / "ciao-release" / "tasks"
 _API_PATH = re.compile(r"/api/[A-Za-z0-9/_{}.-]*[A-Za-z0-9}]")
-# Known drift, reported rather than silently rewritten: the vault-review backend
-# was deleted in ab2e69fb4 (Memory review PR3) but step 04 still walks it. Remove
-# the entry when the task is rewritten; the test fails once the path is gone.
-_KNOWN_STALE = {("04-projects-and-schedule.md", "/api/vault/review")}
 
 
 def test_release_walkthrough_names_only_real_api_routes() -> None:
@@ -34,4 +30,4 @@ def test_release_walkthrough_names_only_real_api_routes() -> None:
     }
     assert named, "the walkthrough names no API route"
     unknown = sorted((name, path) for name, path in named if not any(p.match(path) for p in patterns))
-    assert set(unknown) == _KNOWN_STALE, f"the walkthrough names routes the engine does not serve: {unknown}"
+    assert unknown == [], f"the walkthrough names routes the engine does not serve: {unknown}"
