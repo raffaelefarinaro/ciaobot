@@ -1011,6 +1011,25 @@ class CiaoControlPlane:
         )
         return parent_mode
 
+    def _require_mode_ceiling(self, principal: AgentPrincipal, chat: Any) -> None:
+        """Refuse driving another chat whose permission mode ranks above the caller's.
+
+        Starting a turn in a chat, replaying its retry, resuming its attempt or
+        replacing its session runs agent text with that chat's permissions; a
+        normal chat must not borrow a bypass chat's. The calling chat itself is
+        already at its own mode.
+        """
+        if str(chat.chat_id) == principal.chat_id:
+            return
+        caller = self.chat_mode(principal)
+        caller_rank = _MODE_RANK.get(caller, _MODE_RANK["normal"])
+        target = str(getattr(chat, "mode", "") or "normal")
+        if target not in _MODE_RANK or _MODE_RANK[target] > caller_rank:
+            raise ControlPlaneError(
+                "mode_ceiling_refused",
+                "That chat runs with more permissions than this one; ask the user to act on it.",
+            )
+
     def _vault_root(self, principal: AgentPrincipal) -> Path:
         # The task service resolves a workspace name to its root through
         # `workspace_vault_root` too, so there is one resolver behind both
@@ -1862,6 +1881,7 @@ class CiaoControlPlane:
     def chat_send(self, principal: AgentPrincipal, chat_id: str, prompt: str) -> dict[str, Any]:
         chat = self._chat(principal, chat_id)
         chat_id = chat.chat_id
+        self._require_mode_ceiling(principal, chat)
         if chat_id == principal.chat_id:
             # A chat messaging itself re-wakes itself after every turn with no
             # end; a bounded follow-up in this chat is a loop (`loop_start`).
@@ -2011,12 +2031,19 @@ class CiaoControlPlane:
         return _ok({"chat_id": chat.chat_id, "action": payload})
 
     def chat_continue(self, principal: AgentPrincipal, chat_id: str) -> dict[str, Any]:
-        chat = self._chat(principal, chat_id)
-        chat = self.pcm.continue_archived_chat(chat.chat_id)
+        archived = self._chat(principal, chat_id)
+        mode = self._child_mode(principal, str(getattr(archived, "mode", "") or "") or None)
+        chat = self.pcm.continue_archived_chat(archived.chat_id)
+        if chat.mode != mode:
+            # The continuation is a new chat the caller made: it starts at or
+            # below the caller's own mode, never at the archived chat's.
+            chat = self.pcm.update_chat(chat.chat_id, mode=mode) or chat
         return _ok(chat.to_dict(local=True))
 
     def chat_retry(self, principal: AgentPrincipal, chat_id: str) -> dict[str, Any]:
-        chat_id = self._chat_id(principal, chat_id)
+        target = self._chat(principal, chat_id)
+        self._require_mode_ceiling(principal, target)
+        chat_id = str(target.chat_id)
         stream = self.pcm.try_chat_retry_now(chat_id)
         return _ok({"chat_id": chat_id, "status": "started" if stream else "not_pending"})
 
@@ -2028,7 +2055,10 @@ class CiaoControlPlane:
         prompt: str = "",
         kind: str = "",
     ) -> dict[str, Any]:
-        chat_id = self._chat_id(principal, chat_id)
+        target = self._chat(principal, chat_id)
+        chat_id = str(target.chat_id)
+        if action in ("set", "try_now"):
+            self._require_mode_ceiling(principal, target)
         if kind:
             if kind != "network":
                 raise ControlPlaneError("invalid_kind", "kind must be network.")
@@ -2075,7 +2105,9 @@ class CiaoControlPlane:
         raise ControlPlaneError("invalid_action", "action must be set, stop, or try_now.")
 
     def chat_new_session(self, principal: AgentPrincipal, chat_id: str) -> dict[str, Any]:
-        chat_id = self._chat_id(principal, chat_id)
+        target = self._chat(principal, chat_id)
+        self._require_mode_ceiling(principal, target)
+        chat_id = str(target.chat_id)
         if chat_id == principal.chat_id:
             return self._defer_until_chat_idle(
                 principal, "chat_new_session", lambda: self.pcm.new_session(chat_id)
@@ -2120,7 +2152,9 @@ class CiaoControlPlane:
         model: str,
         messages: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        chat_id = self._chat_id(principal, chat_id)
+        target = self._chat(principal, chat_id)
+        self._require_mode_ceiling(principal, target)
+        chat_id = str(target.chat_id)
         if chat_id == principal.chat_id:
             return self._defer_until_chat_idle(
                 principal,
@@ -4706,9 +4740,15 @@ class CiaoControlPlane:
         ending a turn and dropping an un-run coroutine. ``_invoke`` awaits an
         awaitable result, so the envelope is unchanged for every caller.
         """
+        workspace = self._workspace(principal)
+        if str(action or "").strip() == "resume":
+            attempt = self._attempt_call(workspace, lambda store: store.get(attempt_id))
+            chat = self.pcm.get_chat(attempt.chat_id) if attempt is not None else None
+            if chat is not None:
+                self._require_mode_ceiling(principal, chat)
         return _ok(
             await self.workspace_task_attempt_action(
-                self._workspace(principal),
+                workspace,
                 attempt_id,
                 action,
                 actor="agent",
