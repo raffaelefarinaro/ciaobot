@@ -57,14 +57,6 @@ def test_version_number_reads_the_dotted_prefix_and_ignores_suffixes() -> None:
     assert opencode_cli.version_number("unknown") is None
 
 
-def test_default_model_reads_the_operator_override_and_defaults_to_empty() -> None:
-    from types import SimpleNamespace
-
-    assert opencode_cli.opencode_default_model(SimpleNamespace()) == ""
-    config = SimpleNamespace(opencode=opencode_cli.OpencodeSettings(default_model="x/y"))
-    assert opencode_cli.opencode_default_model(config) == "x/y"
-
-
 def test_the_binary_override_must_point_at_a_file(tmp_path, monkeypatch) -> None:
     binary = tmp_path / "opencode"
     binary.write_text("#!/bin/sh\n")

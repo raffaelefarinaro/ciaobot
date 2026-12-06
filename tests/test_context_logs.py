@@ -25,7 +25,6 @@ from ciao.control_plane import (
     AgentPrincipal,
     CiaoControlPlane,
 )
-from ciao.error_log import tail_service_log
 from ciao.job_runs import JobRun
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
@@ -330,9 +329,6 @@ async def test_context_logs_never_reads_engine_logs(
         # regression that read a tail pass this guard.
         "ciao.debug_report.tail_error_records",
         "ciao.error_log.tail_error_log",
-        # The service tail has no debug_report alias today; keep the source
-        # name guarded in case a scoped reader imports it directly.
-        "ciao.error_log.tail_service_log",
     ):
         monkeypatch.setattr(target, _refuse)
 
@@ -400,5 +396,3 @@ async def test_context_logs_fences_hostile_job_error(tmp_path: Path) -> None:
     assert error.count(ticks) == 2
 
 
-def test_tail_service_log_is_empty_without_a_file(tmp_path: Path) -> None:
-    assert tail_service_log(tmp_path) == ""

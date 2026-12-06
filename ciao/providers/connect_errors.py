@@ -116,36 +116,6 @@ def classify_connection_error(text: str) -> str | None:
     return None
 
 
-def _looks_like_connection_error(text_lower: str) -> bool:
-    return any(marker in text_lower for marker in _HOSTLESS_CONNECT_MARKERS)
-
-
-def annotate_connection_host(text: str, host: str) -> str:
-    """Append the failing host and error category to a connection/auth-error string.
-
-    Annotates any string :func:`classify_connection_error` recognises, so a
-    DNS failure, a refused connection, a timeout, or an auth/credential
-    error all get labelled. ``host`` is added only when missing; the
-    category is added when missing. Ordinary errors and already-annotated
-    strings pass through untouched, so the helper is idempotent and safe to
-    call on every error result.
-    """
-    if not host or not text:
-        return text
-    low = text.lower()
-    category = classify_connection_error(text)
-    if category is None and not _looks_like_connection_error(low):
-        return text
-    parts: list[str] = []
-    if host.lower() not in low:
-        parts.append(f"host: {host}")
-    if category and f"category: {category}" not in low:
-        parts.append(f"category: {category}")
-    if not parts:
-        return text
-    return f"{text} ({', '.join(parts)})"
-
-
 def annotate_reauth(text: str, provider: str, model: str = "") -> str:
     """Name the provider and the remedy on an invalidated-grant error (#2648).
 
