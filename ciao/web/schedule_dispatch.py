@@ -572,7 +572,7 @@ class ScheduleDispatcher:
                 from ciao.jsonio import extract_json
 
                 verdict = extract_json(text)
-                if verdict is None:
+                if verdict is None or not isinstance(verdict.get("needs_user"), bool):
                     # Expected degradation, not a fault: the conservative
                     # default below already handles it, so a full traceback in
                     # server_errors.log only pollutes the triage report.
@@ -586,7 +586,7 @@ class ScheduleDispatcher:
                         head,
                     )
                     return True
-                needs_user = bool(verdict.get("needs_user", True))
+                needs_user = verdict["needs_user"] is True
                 run.extra["needs_user"] = needs_user
                 reason = str(verdict.get("reason", "")).strip()
                 if reason:
