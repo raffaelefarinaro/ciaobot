@@ -10519,17 +10519,25 @@ describe('retry origin on the wire', () => {
     store.retryUnsent(chatId, String(b.send_id))
     store.retryUnsent(chatId, String(b.send_id))
     expect(sentFrames().slice(2)).toEqual([b])
+    emit(old, { type: 'error', message: 'Image unavailable.', send_id: b.send_id })
+    expect(store.unsentFor(chatId).map(s => s.send_id)).toEqual([a.send_id, b.send_id])
+    expect(store.streamingText[chatId]).toBe('foreground')
+    store.retryUnsent(chatId, String(b.send_id))
+    expect(sentFrames().at(-1)).toEqual(b)
     store.disconnectWs(chatId)
     store.connectWs(chatId)
     emit(old, { type: 'queued', id: b.entry_id, text, send_id: b.send_id })
     expect(store.unsentFor(chatId)).toHaveLength(2)
+    // No rejection was observed for the latest write: replay is unsafe.
+    store.retryUnsent(chatId, String(b.send_id))
+    expect(sentFrames()).toHaveLength(4)
     const current = fakeSockets.at(-1)!
     emit(current, { type: 'queue_state', queue: [{ id: b.entry_id, text }] })
     expect(store.unsentFor(chatId).map(s => s.send_id)).toEqual([a.send_id])
     emit(current, { type: 'user_echo', text, send_id: b.send_id, duplicate: true })
     expect(store.streamingText[chatId]).toBe('foreground')
     store.retryUnsent(chatId, String(a.send_id))
-    expect(sentFrames().slice(3)).toEqual([a])
+    expect(sentFrames().slice(4)).toEqual([a])
     emit(current, { type: 'user_echo', text, send_id: a.send_id, turn_index: 1 })
     expect(store.unsentFor(chatId)).toEqual([])
     expect(store.queuedFor(chatId).map(q => q.id)).toEqual([b.entry_id])
@@ -10555,7 +10563,7 @@ describe('retry origin on the wire', () => {
     setActivePinia(createPinia())
     store = useProjectStore()
     store.connectWs(chatId)
-    expect(store.unsentFor(chatId)).toEqual([original])
+    expect(store.unsentFor(chatId)).toEqual([{...original, rejection: 'Turn closing'}])
     store.retryUnsent(chatId, String(original.send_id))
     expect(sentFrames()).toEqual([original, original])
     fakeSockets.at(-1)!.onmessage?.({ data: JSON.stringify({
@@ -10563,6 +10571,43 @@ describe('retry origin on the wire', () => {
     }) })
     expect(store.unsentFor(chatId)).toEqual([])
     expect(store.messages[chatId].filter(m => m.role === 'user')).toHaveLength(1)
+  })
+
+  test('reconnect settles missed queue and completed-turn acknowledgements by ID only', async () => {
+    const store = useProjectStore()
+    const chatId = 'missed-receipts'
+    store.activeChatId = chatId
+    store.connectWs(chatId)
+    const socket = fakeSockets.at(-1)!
+    socket.onmessage?.({ data: JSON.stringify({ type: 'text_delta', text: 'current work' }) })
+    for (let i = 0; i < 3; i++) store.sendMessage(chatId, 'identical words')
+    const ids = sentFrames().map(f => String(f.send_id))
+    apiPost.mockResolvedValue({})
+    apiGet.mockImplementation(async (path: string) => {
+      if (!path.includes('/messages?')) return []
+      const requested = new URL(path, 'https://test.invalid').searchParams.getAll('send_id')
+      const receipts: Record<string, object> = {}
+      if (requested.includes(ids[0])) receipts[ids[0]] = { turn_index: 0 }
+      if (requested.includes(ids[1])) receipts[ids[1]] = { pending: true }
+      return {
+        items: [{ role: 'user', content: 'identical words', i: 0, turn_index: 0 }],
+        offset: 0, total: 1, limit: 50, nextOffset: null, hasMore: false,
+        send_receipts: receipts,
+      }
+    })
+    vi.useFakeTimers()
+    try {
+      socket.close()
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(store.unsentFor(chatId).map(f => f.send_id)).toEqual([ids[2]])
+      for (const id of ids) store.retryUnsent(chatId, id)
+      expect(sentFrames()).toHaveLength(3)
+      store.dismissUnsent(chatId, ids[2])
+      expect(store.unsentFor(chatId)).toEqual([])
+      expect(JSON.parse(sessionStorage.getItem('ciao-unconfirmed-messages')!)).toEqual({})
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   test('a retry carries the origin on the frame and on the optimistic bubble', () => {

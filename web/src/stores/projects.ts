@@ -474,7 +474,8 @@ export const useProjectStore = defineStore('projects', () => {
   }
   // Queue snapshots can arrive between our write and its acknowledgement.
   // Keep the actual frames independently of both chips and composer drafts.
-  const outstanding = ref<Record<string, SendFrame[]>>({})
+  type RetainedSend = SendFrame & { rejection?: string }
+  const outstanding = ref<Record<string, RetainedSend[]>>({})
   const sendingIds = ref(new Set<string>())
   const optimisticStreamOwner: Record<string, string> = {}
 
@@ -486,7 +487,8 @@ export const useProjectStore = defineStore('projects', () => {
       if (!Array.isArray(frames)) continue
       for (const f of frames) {
         if (typeof f?.send_id !== 'string' || !f.send_id || typeof f.text !== 'string') continue
-        const frame: SendFrame = { type: 'message', send_id: f.send_id, text: f.text }
+        const frame: RetainedSend = { type: 'message', send_id: f.send_id, text: f.text }
+        if (typeof f.rejection === 'string') frame.rejection = f.rejection
         if (Array.isArray(f.images) && f.images.every((v: unknown) => typeof v === 'string')) frame.images = f.images
         if (f.origin === 'retry') frame.origin = 'retry'
         if (typeof f.entry_id === 'string' && f.entry_id) {
@@ -536,7 +538,9 @@ export const useProjectStore = defineStore('projects', () => {
 
   function retryUnsent(chatId: string, sendId: string) {
     const frame = unsentFor(chatId).find(f => f.send_id === sendId)
-    if (!frame) return
+    // A missing receipt isn't proof of rejection: the server can age its
+    // dedupe record out, and running an old prompt again could repeat work.
+    if (!frame?.rejection) return
     if (activeQuestions.value[chatId]?.some(q => q.requestId) && !nativeQuestionIsDead(chatId)) {
       toastQuestionBlocksSend(chatId)
       return
@@ -547,8 +551,39 @@ export const useProjectStore = defineStore('projects', () => {
       pushErrorToast('Message not sent', 'The chat is reconnecting. Retry once connected.')
       return
     }
-    ws.send(JSON.stringify(frame))
+    const { rejection, ...payload } = frame
+    delete frame.rejection
+    persistFrames()
+    try {
+      ws.send(JSON.stringify(payload))
+    } catch {
+      frame.rejection = rejection
+      persistFrames()
+      return
+    }
     sendingIds.value.add(sendId)
+  }
+
+  function dismissUnsent(chatId: string, sendId: string) {
+    if (!sendingIds.value.has(sendId)) settleFrame(chatId, sendId)
+  }
+
+  function rejectSend(chatId: string, id: string, reason: string) {
+    const tracked = unackedSends[chatId]
+    let frame = outstanding.value[chatId]?.find(f => f.send_id === id)
+    if (!frame && tracked?.id === id) {
+      frame = frameForUnacked(tracked)
+      retainFrame(chatId, frame)
+    }
+    if (!frame) return
+    frame.rejection = reason || 'The engine did not accept this message.'
+    persistFrames()
+    sendingIds.value.delete(id)
+    if (frame.entry_id) removeQueuedById(chatId, frame.entry_id)
+    acknowledgeSend(chatId, frame.text, id)
+    const msgs = messages.value[chatId] || []
+    messages.value[chatId] = msgs.filter(m => !(m.role === 'user' && m.send_id === id && m.turn_index == null && m.i == null))
+    if (optimisticStreamOwner[chatId] === id && !projectStreaming.value[chatId]) clearStreamingState(chatId)
   }
   const pendingQueueTakes = ref<Record<string, Array<{ entry_id: string; text: string; images?: string[] }>>>({})
   const queueTakeFailures = ref<Record<string, number>>({})
@@ -3756,13 +3791,33 @@ export const useProjectStore = defineStore('projects', () => {
     // `limit=50` asks for the paginated envelope (newest tail window); an
     // older server answers with the legacy flat array and the code below
     // handles both transparently.
-    type ServerEnvelope = { items: ServerRow[]; total: number; offset: number; limit: number; hasMore: boolean; nextOffset: number | null }
+    type ServerEnvelope = {
+      items: ServerRow[]; total: number; offset: number; limit: number; hasMore: boolean; nextOffset: number | null
+      send_receipts?: Record<string, { pending?: boolean; turn_index?: number }>
+    }
+    const fetchPage = async (ids: string[], limit: number) => {
+      const query = new URLSearchParams({ limit: String(limit) })
+      for (const id of ids) query.append('send_id', id)
+      const page = await api.get<ServerRow[] | ServerEnvelope>(`/api/chats/${chatId}/messages?${query}`)
+      if (!Array.isArray(page)) {
+        for (const id of ids) {
+          const receipt = page.send_receipts?.[id]
+          if (receipt?.pending !== true && !Number.isInteger(receipt?.turn_index)) continue
+          const frame = settleFrame(chatId, id)
+          if (frame?.entry_id && receipt?.pending !== true) removeQueuedById(chatId, frame.entry_id)
+        }
+      }
+      return page
+    }
     try {
       const requestSeq = (messageRequestsIssued.get(chatId) || 0) + 1
       messageRequestsIssued.set(chatId, requestSeq)
-      const serverMsgs = await api.get<ServerRow[] | ServerEnvelope>(
-        `/api/chats/${chatId}/messages?limit=50`
-      )
+      const ids = (outstanding.value[chatId] || []).map(f => f.send_id)
+      // The server caps ownership lookups at 100 IDs per history page.
+      // Extra batches only need receipts. Failure to read them must neither
+      // discard a draft nor prevent the successful history read from rendering.
+      const serverMsgs = await fetchPage(ids.splice(0, 100), 50)
+      while (ids.length) await fetchPage(ids.splice(0, 100), 1).catch(() => {})
       if (requestSeq < (messageRequestsApplied.get(chatId) || 0)) return
       messageRequestsApplied.set(chatId, requestSeq)
       if (Array.isArray(serverMsgs) && !serverMsgs.length) {
@@ -4632,7 +4687,7 @@ export const useProjectStore = defineStore('projects', () => {
       if (event.type === 'keepalive' || event.type === 'auth_required') return
       // First real frame after a drop/half-open recovery: drop the frozen
       // ephemeral timeline so broker replay rebuilds without duplicating it.
-      const sendRejection = event.type === 'error' && event.retryable && event.send_id
+      const sendRejection = (event.type === 'error' || event.type === 'server_restarting') && event.send_id
       if (!sendRejection && pendingStreamResync.delete(chatId)) {
         streamingText.value[chatId] = ''
         streamingThinking.value[chatId] = ''
@@ -6485,12 +6540,12 @@ export const useProjectStore = defineStore('projects', () => {
         // Broker echoes the user prompt first, so a reconnecting client can
         // render the user turn without depending on /messages being ready.
         const trimmed = (event.text || '').trim()
-        if (!trimmed) break
         // Queued follow-ups are drained as individual turns. Remove only the
         // entry that just started so later messages remain visible/editable.
         const frame = settleFrame(chatId, event.send_id, event.entry_id)
         // The server received and started the send: drop the recovery copy.
         acknowledgeSend(chatId, trimmed, event.send_id)
+        if (!trimmed && !event.images?.length) break
         // A duplicate without a turn index acknowledges an entry still in
         // the server's queue. It hasn't started and owns no foreground state.
         if (event.duplicate && event.turn_index == null && event.send_id) break
@@ -7249,21 +7304,9 @@ export const useProjectStore = defineStore('projects', () => {
       }
 
       case 'error': {
-        if (event.retryable && event.send_id) {
-          const id = event.send_id
-          const tracked = unackedSends[chatId]
-          let frame = outstanding.value[chatId]?.find(f => f.send_id === id)
-          if (!frame && tracked?.id === id) {
-            frame = frameForUnacked(tracked)
-            retainFrame(chatId, frame)
-          }
-          if (frame) {
-            sendingIds.value.delete(id)
-            if (frame.entry_id) removeQueuedById(chatId, frame.entry_id)
-            acknowledgeSend(chatId, frame.text, id)
-            messages.value[chatId] = msgs.filter(m => !(m.role === 'user' && m.send_id === id && m.turn_index == null && m.i == null))
-            if (optimisticStreamOwner[chatId] === id && !projectStreaming.value[chatId]) clearStreamingState(chatId)
-          }
+        if (event.send_id) {
+          rejectSend(chatId, event.send_id, event.message)
+          if (isRestartDrainMessage(event.message)) beginServerRestart(event.message)
           break
         }
         settleCompactState(chatId)
@@ -7291,7 +7334,8 @@ export const useProjectStore = defineStore('projects', () => {
       }
 
       case 'server_restarting': {
-        undoOptimisticSend(chatId)
+        if (event.send_id) rejectSend(chatId, event.send_id, event.message)
+        else undoOptimisticSend(chatId)
         beginServerRestart(event.message)
         break
       }
@@ -7438,7 +7482,7 @@ export const useProjectStore = defineStore('projects', () => {
     archivingChats, isArchiving,
     canLoadOlderByChat, isLoadingOlderByChat,
     // Actions
-    sendQueuedNow, unsentFor, retryUnsent,
+    sendQueuedNow, unsentFor, retryUnsent, dismissUnsent,
     fetchAll, fetchWorkspaces, createWorkspace, reorderWorkspaces, updateWorkspace,
     archiveWorkspace, fetchArchivedWorkspaces, restoreArchivedWorkspace,
     workspaceRegistryRevision, workspaceRegistryEvent, refreshWorkspaceRegistry,
