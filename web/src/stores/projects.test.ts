@@ -1502,6 +1502,44 @@ describe('pending comment updates through the guarded write', () => {
   })
 })
 
+describe('a push handed over by the service worker', () => {
+  function front(visible = true, focused = true) {
+    Object.defineProperty(document, 'visibilityState', { value: visible ? 'visible' : 'hidden', configurable: true })
+    Object.defineProperty(document, 'hasFocus', { value: vi.fn(() => focused), configurable: true })
+  }
+  const push = { chat_id: 'chat-other', title: 'Ciaobot needs approval', body: 'Bash: ls' }
+
+  test('toasts once for an event nothing on screen announced, then stays quiet for its re-sends', () => {
+    front()
+    const store = useProjectStore()
+    store.activeChatId = 'chat-here'
+
+    expect(store.presentForegroundPush(push)).toBe(true)
+    expect(store.toasts.map(t => [t.chat_id, t.title, t.body])).toEqual([['chat-other', 'Ciaobot needs approval', 'Bash: ls']])
+
+    expect(store.presentForegroundPush(push)).toBe(true)
+    expect(store.toasts).toHaveLength(1)
+  })
+
+  test('needs no toast for the chat on screen', () => {
+    front()
+    const store = useProjectStore()
+    store.activeChatId = 'chat-other'
+
+    expect(store.presentForegroundPush(push)).toBe(true)
+    expect(store.toasts).toEqual([])
+  })
+
+  test('declines when the page is hidden or unfocused, so the notification is shown', () => {
+    const store = useProjectStore()
+    front(false, true)
+    expect(store.presentForegroundPush(push)).toBe(false)
+    front(true, false)
+    expect(store.presentForegroundPush(push)).toBe(false)
+    expect(store.toasts).toEqual([])
+  })
+})
+
 describe('native window focus reporting', () => {
   test('requires both document visibility and key-window focus', () => {
     let focused = true

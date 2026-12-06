@@ -39,6 +39,7 @@ import {
 } from '../lib/serverRestart'
 import { apiErrorMessage, errorMessage, errorPayload } from '../lib/errorMessage'
 import { nativeHaptic } from '../lib/pwaPlatform'
+import { foregroundPushDecision } from '../lib/foregroundPush'
 import { applyKeyboardSettings } from '../composables/useKeyboardSettings'
 import { applyAppearanceSettings } from '../composables/useAppearanceSettings'
 import { clearChatDraft, readChatDraft, readOrphanCandidates, writeChatDraft, type OrphanDraft } from '../lib/chatDrafts'
@@ -1425,6 +1426,34 @@ export const useProjectStore = defineStore('projects', () => {
       scheduleTimer(() => dismissToast(t.id), 5000)
     }
     return t
+  }
+
+  // When each chat was last announced by a toast, so a push handed over by the
+  // service worker for the same event does not toast again. Session-only.
+  const chatToastAt: Record<string, number> = {}
+
+  /** A push the service worker handed to this page instead of raising a system
+   *  notification. Returns whether the event is on screen here. */
+  function presentForegroundPush(push: { chat_id?: unknown; title?: unknown; body?: unknown }): boolean {
+    if (typeof document === 'undefined') return false
+    const chatId = typeof push.chat_id === 'string' ? push.chat_id : ''
+    const now = Date.now()
+    const decision = foregroundPushDecision({
+      visible: document.visibilityState === 'visible',
+      focused: document.hasFocus(),
+      viewed: isViewedChat(chatId),
+      lastToastAt: chatToastAt[chatId] ?? 0,
+      now,
+    })
+    if (decision === 'toast') {
+      if (chatId) chatToastAt[chatId] = now
+      pushToast({
+        chat_id: chatId,
+        title: typeof push.title === 'string' && push.title ? push.title : 'ciaobot',
+        body: typeof push.body === 'string' && push.body ? push.body : 'New message',
+      })
+    }
+    return decision !== 'decline'
   }
 
   // Surface a failure as a persistent, actionable error toast. `errorText` is
@@ -4782,6 +4811,13 @@ export const useProjectStore = defineStore('projects', () => {
           void openChatFromDeepLink(data.chat_id)
         } else if (data && data.type === 'pending-target' && data.chat_id) {
           void openChatFromDeepLink(data.chat_id)
+        } else if (data && data.type === 'push-foreground') {
+          // The service worker skips the system notification only on this
+          // answer, so an event is never lost between the two.
+          const shown = presentForegroundPush(data)
+          try {
+            (ev as MessageEvent).ports?.[0]?.postMessage({ shown })
+          } catch { /* the worker times out and shows the notification */ }
         }
       }) as EventListener)
     }
@@ -5156,6 +5192,9 @@ export const useProjectStore = defineStore('projects', () => {
           // started: it never sets unread or toasts. Its lifecycle is reported
           // by the memory-insight row on Home, including a blocked pass.
           if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+            // Remembered so the delayed push for this same result, handed
+            // over by the service worker, does not toast a second time.
+            chatToastAt[msg.chat_id] = Date.now()
             pushToast({
               chat_id: msg.chat_id,
               project_id: msg.project_id,
@@ -7341,7 +7380,7 @@ export const useProjectStore = defineStore('projects', () => {
     connectWs, disconnectWs, connectEventsWs, reconnectNow,
     engineSeenAliveWithin,
     beginServerRestart, restoreState,
-    pushToast, pushErrorToast, dismissToast, fixError, restoreDraft,
+    pushToast, presentForegroundPush, pushErrorToast, dismissToast, fixError, restoreDraft,
     packageStatus, checkPackageStatus,
   }
 })
