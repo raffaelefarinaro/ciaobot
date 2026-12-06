@@ -6656,7 +6656,8 @@ class ProjectChatManager:
         if project is None or not project.repo_path or is_memory_pass_chat(chat, project):
             return "", "", "", False
         path = project.repo_path
-        state = repo_state(path)
+        # Branch only: the capsule never shows `dirty`, and this runs several times a turn.
+        state = repo_state(path, with_dirty=False)
         if state["missing"]:
             block = render_linked_repo_block(path=path, missing=True, instructions_name="", instructions_text="")
             return block, f"{path}\0missing", f"linked_repo={path} missing=true", False

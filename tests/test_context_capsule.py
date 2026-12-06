@@ -326,7 +326,7 @@ def _linked_manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # type: i
     project.repo_path = str(repo)
     monkeypatch.setattr(
         "ciao.web.project_chats.repo_state",
-        lambda path: {"path": path, "branch": "main", "dirty": False, "missing": False},
+        lambda path, **_: {"path": path, "branch": "main", "dirty": False, "missing": False},
     )
     chat = manager.create_chat(project.project_id)
     return manager, chat, repo
@@ -451,7 +451,7 @@ def test_a_repo_missing_on_turn_one_inlines_its_instructions_once_restored(
     state = {"missing": True}
     monkeypatch.setattr(
         "ciao.web.project_chats.repo_state",
-        lambda path: {"path": path, "branch": "main", "dirty": False, "missing": state["missing"]},
+        lambda path, **_: {"path": path, "branch": "main", "dirty": False, "missing": state["missing"]},
     )
     _prime(manager, chat)
     assert chat.instructions_session_id == ""
