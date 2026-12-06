@@ -154,6 +154,14 @@ schedule or re-enabling the trigger (in the app, or on a turn they typed), or
 changing what it runs, makes it theirs at depth 0 and lifts the caps. A
 person's routines have none of these bounds.
 
+A run the person did not type (unattended, or a turn an agent started) may
+also create at most 20 chats, tasks and projects together
+(`MAX_CREATES_PER_RUN`, `create_limit`), counted on the chat with the turn
+starts. A model passed to `chat_create` must be a configured id, or a
+well-formed one for a provider with its own catalog, and a project name may
+not hold path separators, control characters or only dots; the app's routes
+apply the same checks.
+
 ## Requests for the user
 
 `chat_needs_action` puts a request in front of the user in the calling chat: a

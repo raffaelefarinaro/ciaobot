@@ -33,6 +33,7 @@ from ciao.control_plane import (
     ControlPlaneError,
     CONTEXT_LOGS_DEFAULT_LINES,
     MAX_AGENT_HOPS,
+    MAX_CREATES_PER_RUN,
     MAX_TURN_STARTS_PER_RUN,
 )
 from ciao.memory_queue_question import QuestionChoice, QuestionId, QuestionSource
@@ -103,6 +104,10 @@ def safe_mcp_error(code: str, retryable: bool = False) -> dict[str, Any]:
         ),
         "turn_start_limit": (
             f"This run already started {MAX_TURN_STARTS_PER_RUN} turns in other chats or tasks; "
+            "report back to the user instead."
+        ),
+        "create_limit": (
+            f"This run already created {MAX_CREATES_PER_RUN} chats, tasks or projects; "
             "report back to the user instead."
         ),
         "mode_ceiling_refused": "That chat runs with more permissions than this one; ask the user to act on it.",
@@ -576,7 +581,9 @@ async def _op_project(service: CiaoMcpService, action: str, name: str = "", cont
         "restore" — restore the completed vault project `stem` into the active
             workspace.
 
-    `repo_path` is the absolute top level of a local git checkout.
+    `repo_path` is the absolute top level of a local git checkout. A name may
+    not hold path separators, control characters or only dots. A run the user
+    did not type creates at most 20 chats, tasks and projects.
     """
     if action == "create":
         if repo_path:
@@ -589,6 +596,7 @@ async def _op_project(service: CiaoMcpService, action: str, name: str = "", cont
             mutating=True,
             managed_write=True,
             allow_unattended=True,
+            creates=True,
         )
     if action == "update":
         return await service._invoke(
@@ -691,7 +699,8 @@ async def _op_chat_create(service: CiaoMcpService, project_id: str | None = None
     `project_id` (id or case-insensitive name) defaults to the calling chat's
     project. `provider` and `model` default to the target workspace's
     defaults. `prompt`, if given, starts the first turn now; no chat_send
-    needed. Agent-started turns stop after 3 in a row, and 10 per run.
+    needed. Agent-started turns stop after 3 in a row, and 10 per run; a run
+    the user did not type creates at most 20 chats, tasks and projects.
     """
     return await service._invoke(
         "chat_create",
@@ -709,6 +718,7 @@ async def _op_chat_create(service: CiaoMcpService, project_id: str | None = None
         managed_write=True,
         allow_unattended=True,
         starts_turn=bool((prompt or "").strip()),
+        creates=True,
     )
 
 
@@ -1196,6 +1206,7 @@ async def _op_task_create(service: CiaoMcpService, title: str, body: str = "",
     body: Markdown description, links and acceptance criteria.
     project_id: project id or name in this workspace; omit for none.
     due: `YYYY-MM-DD`, or omit.
+    A run the user did not type creates at most 20 chats, tasks and projects.
     """
     result = await service._invoke(
         "task_create",
@@ -1205,6 +1216,7 @@ async def _op_task_create(service: CiaoMcpService, title: str, body: str = "",
         mutating=True,
         managed_write=True,
         allow_unattended=True,
+        creates=True,
     )
     if result.get("ok"):
         task = result["data"]
@@ -1897,8 +1909,10 @@ class CiaoMcpService:
         # delegated turn). Same opt-in rule as ``managed_write``; the source
         # chat must still be the grant's own, live chat.
         allow_unattended: bool = False,
-        # The call starts a turn somewhere: it spends the grant's budget.
+        # The call starts a turn somewhere: it spends the run's budget.
         starts_turn: bool = False,
+        # The call creates a chat, task or project: it spends the run's creates.
+        creates: bool = False,
     ) -> dict[str, Any]:
         started = time.perf_counter()
         principal: AgentPrincipal | None = None
@@ -1940,6 +1954,8 @@ class CiaoMcpService:
                     raise ControlPlaneError("execution_unverified", "Managed MCP execution is no longer current.")
             if starts_turn and (access is None or not self.control_plane.claim_turn_start(principal)):
                 raise ControlPlaneError("turn_start_limit", "This turn started too many turns already.")
+            if creates and not self.control_plane.claim_create(principal):
+                raise ControlPlaneError("create_limit", "This run created too many things already.")
             if care_memory_write:
                 assert access is not None
                 value = self._invoke_care_memory_write(principal, access.token, operation)

@@ -126,6 +126,7 @@ from ciao.chat_actions import (
     check_agent_params,
     validate_params,
 )
+from ciao.web.chat_service import check_project_name
 from ciao.web.memory_pass import MemoryProjectRefused
 from ciao.web.transcript_service import _assemble_chat_messages
 from ciao.web.routes_webhooks import webhook_store
@@ -244,6 +245,10 @@ MAX_AGENT_HOPS = 3
 # agent's or unattended retry): the count lives on the chat, so a new grant does
 # not refill it. Past it the call is refused with ``turn_start_limit``.
 MAX_TURN_STARTS_PER_RUN = 10
+# Chats, tasks and projects one run may create when the person did not type its
+# turn (an unattended run, or a turn an agent started); counted on the chat like
+# the turn starts, refused past it with ``create_limit``.
+MAX_CREATES_PER_RUN = 20
 # Bounds on what an agent may write into a chat: a title as long as a note's,
 # and a prompt far past any brief but short of filling a context window.
 AGENT_TITLE_MAX_CHARS = MAX_TITLE_CHARS
@@ -256,6 +261,14 @@ def _bounded(title: str | None = None, prompt: str | None = None) -> None:
         raise ControlPlaneError("input_too_long", f"A title is at most {AGENT_TITLE_MAX_CHARS} characters.")
     if prompt is not None and len(prompt) > AGENT_PROMPT_MAX_CHARS:
         raise ControlPlaneError("input_too_long", f"A prompt is at most {AGENT_PROMPT_MAX_CHARS} characters.")
+
+
+def _project_name(name: str) -> str:
+    """The trimmed project name, or ``invalid_name`` when it names no vault folder."""
+    try:
+        return check_project_name(name)
+    except ValueError as exc:
+        raise ControlPlaneError("invalid_name", str(exc)) from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1158,7 +1171,13 @@ class CiaoControlPlane:
 
     def claim_turn_start(self, principal: AgentPrincipal) -> bool:
         """Spend one of the calling chat's run budget of turn starts."""
-        return bool(self.pcm.claim_agent_turn_start(principal.chat_id, MAX_TURN_STARTS_PER_RUN))
+        return bool(self.pcm.claim_agent_run_budget(principal.chat_id, "turn_starts", MAX_TURN_STARTS_PER_RUN))
+
+    def claim_create(self, principal: AgentPrincipal) -> bool:
+        """Spend one of the run's creates, unless the person typed this turn."""
+        if not self._unattended_turn(principal) and self._person_typed_turn(principal):
+            return True
+        return bool(self.pcm.claim_agent_run_budget(principal.chat_id, "creates", MAX_CREATES_PER_RUN))
 
     def _automation_hops(self, principal: AgentPrincipal) -> int:
         """The agent hops the runs of a routine this caller creates or re-aims start at.
@@ -1680,9 +1699,7 @@ class CiaoControlPlane:
         self, principal: AgentPrincipal, name: str, context: str = "", repo_path: str = ""
     ) -> dict[str, Any]:
         workspace = self._workspace(principal)
-        clean_name = name.strip()
-        if not clean_name:
-            raise ControlPlaneError("invalid_name", "Project name is required.")
+        clean_name = _project_name(name)
         return _ok(
             self.pcm.create_project(
                 clean_name, workspace, context, scaffold=True, repo_path=repo_path
@@ -1702,7 +1719,7 @@ class CiaoControlPlane:
         project = self._resolve_project(principal, project_id)
         item = self.pcm.update_project(
             project.project_id,
-            name=name,
+            name=_project_name(name) if name is not None else None,
             context=context,
             vault_folder=vault_folder,
             repo_path=repo_path,

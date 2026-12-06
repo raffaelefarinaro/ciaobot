@@ -1323,7 +1323,9 @@ resume and an agent's or unattended retry continue the run and keep the count,
 any other turn starts it over;
 `chat_send`, prompted `chat_create`, `chat_retry set`, `task_delegate`,
 attempt resume/retry, `loop_start`, `schedule` create and run, and
-`webhook_create`), never above the calling chat's mode (rechecked when a
+`webhook_create`), at most 20 `chat_create`, `task_create` and `project`
+create calls per run the person did not type (`create_limit`, counted on the
+chat as `agent_creates` and reset with the turn starts), never above the calling chat's mode (rechecked when a
 queued send flushes or an armed retry fires: an entry whose chat was raised
 above its sender waits for the user instead), and never counted as typed by
 the person. An agent-armed retry counts against its cap until the person

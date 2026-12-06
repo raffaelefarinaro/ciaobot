@@ -1364,7 +1364,7 @@ class ChatStreaming:
                         elif not (turn_origin or turn_unattended):
                             chat_meta2.agent_retries = 0  # a queued message the person typed
                         if turn_origin not in CONTINUATION_ORIGINS:
-                            chat_meta2.agent_turn_starts = 0  # a new run
+                            chat_meta2.agent_turn_starts = chat_meta2.agent_creates = 0  # a new run
                         if queued_send_ids:
                             chat_meta2.record_send_ids(turn_index2, queued_send_ids)
                     self.start_turn_perf(chat_id, turn_index2)

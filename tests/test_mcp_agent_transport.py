@@ -1698,7 +1698,7 @@ async def test_sdk_prompted_chat_uses_scoped_control_plane(tmp_path, monkeypatch
     pcm = _work_project_pcm()
     source = SimpleNamespace(
         chat_id="chat-1", project_id="project-1", mode="normal", archived=False, provider="provider",
-        user_turn_count=1, user_turn_hops={}, user_turn_unattended={},
+        user_turn_count=1, user_turn_hops={}, user_turn_unattended={}, user_turn_origin={}, helper=None,
     )
     pcm.get_chat = lambda chat_id: source if chat_id == "chat-1" else None
     service.bind(_chat_create_control_plane(pcm, workspaces=("personal", "work")))

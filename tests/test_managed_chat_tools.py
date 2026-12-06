@@ -103,7 +103,7 @@ async def _session(
     chat = chat or world.caller
     project = project or world.caller_project
     if new_turn:
-        chat.agent_turn_starts = 0  # each session stands for a new run of the chat
+        chat.agent_turn_starts = chat.agent_creates = 0  # each session stands for a new run of the chat
     service = world.pcm._mcp_service
     token = service.attachment_for_chat(chat, project).bearer
     app = create_app(world.pcm._config, mcp_service=service)
@@ -1520,3 +1520,77 @@ async def test_a_turn_the_person_types_starts_the_budget_over(tmp_path, monkeypa
     for _ in range(5):
         await _settle()
     assert await _next_start(world, chat, project) == "OK"
+
+
+# ---- P3-4: an agent's creates are budgeted, and their inputs validated --------------
+
+
+def _code(result: dict[str, Any]) -> str:
+    return "OK" if result["ok"] else result["error"]["code"]
+
+
+async def test_one_unattended_run_creates_at_most_the_create_budget(tmp_path, monkeypatch) -> None:
+    from ciao.control_plane import MAX_CREATES_PER_RUN
+
+    world = _world(tmp_path, monkeypatch)
+    creates = [
+        ("chat_create", lambda i: {"title": f"c{i}"}),
+        ("task_create", lambda i: {"title": f"t{i}"}),
+        ("project", lambda i: {"action": "create", "name": f"P{i}"}),
+    ]
+    async with _session(world, execution="unattended") as session:
+        codes = []
+        for i in range(MAX_CREATES_PER_RUN):
+            name, args = creates[i % 3]
+            codes.append(_code(await _call(session, name, args(i))))
+        assert codes == ["OK"] * MAX_CREATES_PER_RUN
+        refused = [_code(await _call(session, name, args(99))) for name, args in creates]
+        assert refused == ["create_limit"] * 3
+    async with _session(world, execution="unattended") as session:
+        assert _code(await _call(session, "chat_create", {"title": "next run"})) == "OK"
+
+
+async def test_a_person_typed_turn_is_not_held_to_the_create_budget(tmp_path, monkeypatch) -> None:
+    from ciao.control_plane import MAX_CREATES_PER_RUN
+
+    world = _world(tmp_path, monkeypatch)
+    async with _session(world) as session:
+        codes = {_code(await _call(session, "task_create", {"title": f"t{i}"})) for i in range(MAX_CREATES_PER_RUN + 2)}
+    assert codes == {"OK"}
+
+
+async def test_chat_create_refuses_a_model_that_is_no_model_id(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    async with _session(world, execution="unattended") as session:
+        bad = [_code(await _call(session, "chat_create", {"title": "c", "provider": "opencode", "model": model}))
+               for model in ("x" * 300, "evil model", "a\nb", "../x")]
+        good = await _call(session, "chat_create", {"title": "c", "provider": "opencode",
+                                                    "model": "anthropic/claude-sonnet-4.5:beta@2"})
+    assert bad == ["invalid_request"] * 4
+    assert good["ok"] is True, good
+
+
+async def test_a_project_name_that_names_no_folder_is_refused_in_both_doors(tmp_path, monkeypatch) -> None:
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+
+    from ciao.web.routes_api import create_project, project_detail
+
+    world = _world(tmp_path, monkeypatch)
+    names = ["..", "a\x00b", "a/b", "../../evil", "a\\b", "  ", "---", "N" * 5000]
+    async with _session(world, execution="unattended") as session:
+        codes = [_code(await _call(session, "project", {"action": "create", "name": name})) for name in names]
+        good = await _call(session, "project", {"action": "create", "name": "Agent proj"})
+    assert codes == ["invalid_name"] * len(names)
+    assert good["ok"] is True, good
+    app = Starlette(routes=[Route("/api/projects", create_project, methods=["POST"]),
+                            Route("/api/projects/{project_id}", project_detail, methods=["PATCH"])])
+    app.state.project_chat_manager = world.pcm
+    app.state.config = world.pcm._config
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as http:
+        created = [(await http.post("/api/projects", json={"name": name, "workspace": "personal"})).status_code
+                   for name in names]
+        patched = (await http.patch(f"/api/projects/{world.project.project_id}", json={"name": ".."})).status_code
+    assert created == [400] * len(names)
+    assert patched == 400
+
