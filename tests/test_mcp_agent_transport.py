@@ -705,7 +705,6 @@ async def test_memory_queue_question_sdk_and_cli_boundary(managed_question_turn,
     dispatcher = AgentDispatcher(service)
     cli = service.credentials_for_chat(chat, SimpleNamespace(workspace="personal"))[1]
     for op in (ask, get):
-        assert op not in dispatcher.operations()
         status, denied = await dispatcher.dispatch(cli, op, {})
         assert status == 404 and denied["error"]["code"] == "unknown_operation"
         # MCP-only: routing lives in the tool's own description, not the core.
@@ -1597,8 +1596,6 @@ async def test_concurrent_principals_plan_mode_and_mcp_only(tmp_path, monkeypatc
     async with app.router.lifespan_context(app):
         await asyncio.gather(*(run(token, workspace) for token, workspace in zip(tokens, ("alpha", "beta"))))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 3))) as http:
-            from ciao.agent_surface import AgentDispatcher
-            assert "mcp_only" not in AgentDispatcher(service).operations()
             response = await http.post(service.agent_url + "mcp_only", headers={"Authorization": f"Bearer {cli}"}, json={})
             assert response.status_code == 404
     assert not getattr(control_plane, "memory_updates", [])

@@ -3123,36 +3123,6 @@ class CiaoControlPlane:
         except RuntimeError:
             logger.warning("tasks: the loop closed before %s could run", name)
 
-    async def workspace_task_resolution_review(
-        self, workspace: str, task_id: str, *, expected_revision: str
-    ) -> dict[str, Any]:
-        """Direct explicit review to the Queue without recapturing a saved task."""
-        clean = str(task_id or "").strip()
-        latest = await asyncio.to_thread(
-            self._resolution_to_review, workspace, clean, str(expected_revision or "")
-        )
-        return {
-            "queued": False,
-            "completion_id": latest.id,
-            "memory_chat_id": "",
-            "reason": "Open Memory → Queue to draft a proposal from captured evidence.",
-        }
-
-    def _resolution_to_review(
-        self, workspace: str, task_id: str, expected_revision: str
-    ) -> Completion:
-        """The latest completion, once the caller's read is current."""
-        document = self._task_call(workspace, lambda store: store.get(task_id))
-        if document.revision != expected_revision:
-            raise ControlPlaneError(
-                "task_revision_conflict",
-                "The task changed since you read it: re-read it and try again.",
-            )
-        latest = _latest_completion(document.body)
-        if latest is None or not latest.resolution.strip():
-            raise ControlPlaneError("invalid_task", "nothing to review: no resolution is saved.")
-        return latest
-
     def _relink_after_refusal(
         self,
         workspace: str,

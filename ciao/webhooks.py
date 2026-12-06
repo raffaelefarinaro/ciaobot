@@ -2317,31 +2317,6 @@ class WebhookReceiver:
             for receipt in (WebhookReceipt.from_row(row),)
         ]
 
-    def recent_receipts(
-        self, workspace: str, *, limit: int = RECEIPTS_HISTORY_LIMIT
-    ) -> list[WebhookReceipt]:
-        """A workspace's newest ``limit`` receipts across every trigger, newest first.
-
-        The workspace-wide companion to :meth:`recent_receipts_for`, and it reads
-        the receipt's own ``workspace`` field rather than asking the store which
-        triggers currently exist. That is what makes a receipt survive its
-        trigger: a deleted trigger leaves its history exactly where it was, which
-        is the whole reason to read the journal rather than the store.
-
-        The filter is the row's workspace and nothing else, so a trigger renamed,
-        retargeted or deleted between accepting an event and settling it cannot
-        move a receipt out of the workspace that received it.
-        """
-        return [
-            receipt
-            for row in read_recent_rows(
-                self._journal,
-                keep=lambda row: str(row.get("workspace") or "") == workspace,
-                limit=limit,
-            )
-            for receipt in (WebhookReceipt.from_row(row),)
-        ]
-
     def accepted_receipts(
         self, *, limit: int = MAX_PENDING_RECEIPTS
     ) -> list[WebhookReceipt]:

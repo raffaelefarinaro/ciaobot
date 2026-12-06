@@ -250,9 +250,9 @@ def _client(
             Route("/api/workspaces/{name}/shared-brains/preview", workspace_shared_brain_preview, methods=["GET"]),
             Route("/api/shared-brain-folders", workspace_shared_brain_folders, methods=["GET"]),
             Route(
-                "/api/workspaces/{name}",
+                "/api/workspaces/{name}/archive",
                 archive_workspace_setting,
-                methods=["DELETE"],
+                methods=["POST"],
             ),
             Route(
                 "/api/settings/providers",
@@ -328,8 +328,8 @@ def test_patch_and_delete_workspace_update_runtime_registry(tmp_path):
     assert patch.status_code == 200
     assert config.disallowed_tools_for_workspace("client-a") == [*trim_tool_denies({}), "mcp__example", "Bash"]
 
-    delete = client.delete("/api/workspaces/client-a")
-    assert delete.status_code == 200
+    archived = client.post("/api/workspaces/client-a/archive")
+    assert archived.status_code == 200
     assert config.workspace("client-a") is None
     # One entry, not two: the bootstrap registry is read off the vault, and this
     # fixture's vault has no `work/` directory. It used to manufacture `work`
@@ -1608,7 +1608,7 @@ def test_shared_brain_revision_prevents_rename_recreate_and_identical_relink(tmp
     assert config.workspace("team").shared_brains == []
     before_archive = client.get(listing).json()["revision"]
     client.app.state.project_chat_manager = pcm
-    assert client.delete(endpoint).status_code == 200
+    assert client.post(endpoint + "/archive").status_code == 200
     assert client.patch(endpoint, json={"shared_brains_if": before_archive, "shared_brains": rows}).status_code == 409
     assert config.workspace("team") is None
 
@@ -1892,7 +1892,7 @@ def test_workspace_lifetime_persists_and_recreate_gets_a_fresh_one(tmp_path):
     reloaded = CiaoConfig.from_env(env)
     assert reloaded.workspace("client-a").lifetime_id == lifetime
 
-    assert client.delete("/api/workspaces/client-a").status_code == 200
+    assert client.post("/api/workspaces/client-a/archive").status_code == 200
     assert client.post("/api/workspaces", json={"name": "client-a"}).status_code == 201
     assert config.workspace("client-a").lifetime_id
     assert config.workspace("client-a").lifetime_id != lifetime

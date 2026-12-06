@@ -45,7 +45,6 @@ from ciao.web.routes_tasks import (
     task_link_chat,
     task_list,
     task_order,
-    task_resolution_review,
     task_update,
 )
 
@@ -205,11 +204,6 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             Route("/api/tasks", task_create, methods=["POST"]),
             Route("/api/tasks/{task_id}/complete", task_complete, methods=["POST"]),
             Route("/api/tasks/{task_id}/order", task_order, methods=["POST"]),
-            Route(
-                "/api/tasks/{task_id}/resolution-review",
-                task_resolution_review,
-                methods=["POST"],
-            ),
             Route("/api/tasks/{task_id}/chats", task_link_chat, methods=["POST"]),
             Route("/api/tasks/{task_id}/updates", task_add_update, methods=["POST"]),
             Route(
@@ -1580,31 +1574,6 @@ async def test_an_unavailable_control_plane_is_a_503_on_delegation(
         )
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "unavailable"
-
-
-# ── Learning from a resolution (#1154) ──────────────────────────────────
-
-
-def test_resolution_review_points_to_queue_without_restarting_a_pass(world) -> None:
-    client, cookies, _config, pcm = world
-    task = _create(client, cookies, title="Ship the board")
-    done = client.post(
-        f"/api/tasks/{task['id']}/complete",
-        json={"workspace": "personal", "expected_revision": task["revision"], "resolution": "Use the staging gate."},
-        cookies=cookies,
-    )
-    assert done.status_code == 200, done.text
-    assert done.json()["task"]["status"] == "done"
-    url = f"/api/tasks/{task['id']}/resolution-review"
-    stale = client.post(url, json={"workspace": "personal", "expected_revision": task["revision"]}, cookies=cookies)
-    assert stale.status_code == 409
-    revision = done.json()["task"]["revision"]
-    review = client.post(url, json={"workspace": "personal", "expected_revision": revision}, cookies=cookies)
-    assert review.status_code == 200, review.text
-    assert review.json()["queued"] is False
-    assert review.json()["memory_chat_id"] == ""
-    assert "Memory → Queue" in review.json()["reason"]
-    assert pcm.start_stream_calls == []
 
 
 def test_link_chat_route_links_and_unlinks(world) -> None:

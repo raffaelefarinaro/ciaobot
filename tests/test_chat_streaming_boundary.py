@@ -258,7 +258,6 @@ class _DriveHost:
         self._broker = ChatStreamBroker()
         self.published: list[dict] = []
         self._events = SimpleNamespace(publish=self.published.append)
-        self._snapshots = SimpleNamespace(schedule_capture=lambda **_: None)
         self._events_to_stream = events
         self.stream_origins: list[str] = []
         self.saves = 0

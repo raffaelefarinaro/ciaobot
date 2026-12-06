@@ -1,6 +1,6 @@
 """One mutation lock per git repository, keyed by the canonical checkout.
 
-Manual sync, the post-conflict resync, and the background memory backup all
+Manual sync and the background memory backup both
 mutate the same repository. They can fire concurrently — the five-minute
 backup lands in the middle of a manual sync's fetch/push — and git itself
 offers no defence beyond ``.git/index.lock``, which it takes and drops so

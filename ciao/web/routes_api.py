@@ -55,7 +55,7 @@ from ciao.repo_location import resolve_chat_location
 from ciao.git_mutation import RepositoryBusyError, ensure_mutable, repository_mutation
 from ciao.jsonio import loads_untrusted, write_private_text
 from ciao.file_kernel import QueueLockError
-from ciao.skill_proposals import ProposalConflict, decide_proposal, read_exact_proposal, read_legacy_review, read_proposals, read_skill_proposals
+from ciao.skill_proposals import ProposalConflict, decide_proposal, read_exact_proposal, read_legacy_review, read_proposals
 from ciao.unsure_list import UnsureError, change_line, read_list, restore_line, is_line_id as is_unsure_line_id
 from ciao.os_support.child_env import child_env
 from ciao.port_in_use import BIND_PHASE
@@ -4884,20 +4884,15 @@ async def unsure_list(request: Request) -> JSONResponse:
     return JSONResponse(payload)
 
 
-async def skill_proposals(request: Request) -> JSONResponse:
-    """GET one workspace's open skill-edit proposals, for Memory · Skills (read-only).
-
-    `?workspace=<name>` answers :func:`ciao.skill_proposals.read_skill_proposals`
-    plus each item's `open_path` (the file as the file viewer opens it). The
-    client names a workspace, never a path. Decisions are separate: an attended
-    chat for approval, or the workspace-confined proposal-decision route.
-    """
-    return await _proposal_list(request, skills_only=True)
-
-
 async def memory_proposals(request: Request) -> JSONResponse:
-    """GET all supported open proposal files in the selected workspace."""
-    return await _proposal_list(request, skills_only=False)
+    """GET all supported open proposal files in the selected workspace.
+
+    `?workspace=<name>` answers :func:`ciao.skill_proposals.read_proposals` plus
+    each item's `open_path` (the file as the file viewer opens it); `path=` or
+    `legacy_key=` reads one proposal instead. The client names a workspace,
+    never a vault root.
+    """
+    return await _proposal_list(request)
 
 
 _PROPOSAL_UNDO: OrderedDict[str, tuple[tuple[str, str, str, str, str, str], str]] = OrderedDict()
@@ -4958,7 +4953,7 @@ async def proposal_decision(request: Request) -> JSONResponse:
     return JSONResponse(result)
 
 
-async def _proposal_list(request: Request, *, skills_only: bool) -> JSONResponse:
+async def _proposal_list(request: Request) -> JSONResponse:
     config = request.app.state.config
     workspace = request.query_params.get("workspace", "").strip()
     if not workspace or config.workspace(workspace) is None:
@@ -4968,16 +4963,15 @@ async def _proposal_list(request: Request, *, skills_only: bool) -> JSONResponse
     except (AttributeError, ValueError, OSError) as exc:
         logger.warning("skill proposals: vault for %s unavailable: %s", workspace, type(exc).__name__)
         return JSONResponse({"error": "the workspace's vault is not available"}, status_code=503)
-    if not skills_only and "legacy_key" in request.query_params:
+    if "legacy_key" in request.query_params:
         item = await asyncio.to_thread(read_legacy_review, vault, workspace, request.query_params["legacy_key"])
         return JSONResponse({"workspace": workspace, "item": item})
-    if not skills_only and "path" in request.query_params:
+    if "path" in request.query_params:
         item = await asyncio.to_thread(read_exact_proposal, vault, request.query_params["path"])
         if item is not None:
             item["open_path"] = _care_display_path(config, vault / item["path"])
         return JSONResponse({"workspace": workspace, "item": item})
-    reader = read_skill_proposals if skills_only else read_proposals
-    payload: dict[str, Any] = await asyncio.to_thread(reader, vault)
+    payload: dict[str, Any] = await asyncio.to_thread(read_proposals, vault)
     for item in payload["items"]:
         item["open_path"] = _care_display_path(config, vault / item["path"])
     payload["workspace"] = workspace
@@ -5592,149 +5586,16 @@ async def workspace_open(request: Request) -> Response:
     return JSONResponse({"ok": True, "path": str(resolved)})
 
 
-# ── File snapshots / history ─────────────────────────────────────────────
-#
-# The PWA renders a History and Diff tab on every file card. These routes
-# back those tabs. The capture path lives in ``project_chats.py`` (broker
-# event loop hooks ``SnapshotStore.schedule_capture`` on file-touch tool
-# calls); these routes are read-only views over the same store.
-#
-# Path sandboxing: snapshots are keyed by ``chat_id`` and ``file_path`` as
-# supplied by the agent — we don't re-validate the path here because the
-# store URL-encodes it into a single directory component and lookups are
-# purely string-keyed. There's no filesystem traversal possible from the
-# store side. Reading a snapshot's blob also stays inside the store, never
-# the original path.
-
-def _resolve_chat_for_snapshots(request: Request):
-    """Shared lookup: return (pcm, chat, chat_id, file_path) or a Response."""
-    pcm = request.app.state.project_chat_manager
-    chat_id = request.query_params.get("chat_id", "").strip()
-    file_path = request.query_params.get("file_path", "").strip()
-    if not chat_id or not file_path:
-        return JSONResponse({"error": "missing chat_id or file_path"}, status_code=400)
-    chat = pcm.get_chat(chat_id)
-    if chat is None:
-        return JSONResponse({"error": "chat not found"}, status_code=404)
-    return pcm, chat, chat_id, file_path
-
-
-async def file_history(request: Request) -> Response:
-    """List snapshots for ``(chat_id, file_path)``. Newest last."""
-    resolved = _resolve_chat_for_snapshots(request)
-    if isinstance(resolved, Response):
-        return resolved
-    pcm, _chat, chat_id, file_path = resolved
-    snapshots = pcm.snapshots.list_snapshots(chat_id=chat_id, file_path=file_path)
-    return JSONResponse({"snapshots": snapshots})
-
-
-async def file_content(request: Request) -> Response:
-    """Return the content of one snapshot.
-
-    Query: ``chat_id``, ``file_path``, ``seq`` (int). 404 if the snapshot
-    doesn't exist. 413 if the snapshot was recorded as truncated (file was
-    bigger than ``MAX_SNAPSHOT_BYTES`` at capture time).
-    """
-    resolved = _resolve_chat_for_snapshots(request)
-    if isinstance(resolved, Response):
-        return resolved
-    pcm, _chat, chat_id, file_path = resolved
-    try:
-        seq = int(request.query_params.get("seq", "0"))
-    except ValueError:
-        return JSONResponse({"error": "bad seq"}, status_code=400)
-    if seq <= 0:
-        return JSONResponse({"error": "bad seq"}, status_code=400)
-
-    result = pcm.snapshots.read_snapshot(
-        chat_id=chat_id, file_path=file_path, seq=seq,
-    )
-    if result is None:
-        return JSONResponse({"error": "not found"}, status_code=404)
-    content, meta = result
-    if meta.get("truncated"):
-        return JSONResponse(
-            {"error": "snapshot was too large to capture", "meta": meta},
-            status_code=413,
-        )
-    try:
-        text = content.decode("utf-8")
-    except UnicodeDecodeError:
-        return JSONResponse({"error": "binary snapshot, use workspace-binary"}, status_code=415)
-    return JSONResponse({"content": text, "meta": meta})
-
-
-async def file_restore(request: Request) -> Response:
-    """Restore a snapshot's content to disk. Writes a new snapshot to mark
-    the restore so the history stays append-only and the user can undo by
-    restoring the previous version again.
-
-    Body: ``{"chat_id": str, "file_path": str, "seq": int}``.
-    Returns: ``{"ok": true, "restored_seq": int, "new_seq": int}``.
-    """
-    pcm = request.app.state.project_chat_manager
-    try:
-        body = await request.json()
-    except ValueError:
-        return JSONResponse({"error": "bad json"}, status_code=400)
-    chat_id = str(body.get("chat_id", "")).strip()
-    file_path = str(body.get("file_path", "")).strip()
-    try:
-        seq = int(body.get("seq", 0))
-    except (TypeError, ValueError):
-        return JSONResponse({"error": "bad seq"}, status_code=400)
-    if not chat_id or not file_path or seq <= 0:
-        return JSONResponse({"error": "missing chat_id, file_path, or seq"}, status_code=400)
-    if pcm.get_chat(chat_id) is None:
-        return JSONResponse({"error": "chat not found"}, status_code=404)
-
-    # Resolve the write target. There is no workspace sandbox: restoration
-    # writes wherever the snapshot's recorded path points. Relative paths
-    # anchor to the primary workspace root.
-    config = request.app.state.config
-    roots = _allowed_roots(config)
-    try:
-        candidate = Path(file_path).expanduser()
-        resolved = candidate.resolve() if candidate.is_absolute() else (roots[0] / candidate).resolve()
-    except (OSError, ValueError):
-        return JSONResponse({"error": "bad path"}, status_code=400)
-
-    snap = pcm.snapshots.read_snapshot(chat_id=chat_id, file_path=file_path, seq=seq)
-    if snap is None:
-        return JSONResponse({"error": "snapshot not found"}, status_code=404)
-    content, meta = snap
-    if meta.get("truncated"):
-        return JSONResponse({"error": "snapshot was truncated, cannot restore"}, status_code=409)
-
-    try:
-        resolved.parent.mkdir(parents=True, exist_ok=True)
-        resolved.write_bytes(content)
-    except OSError as exc:
-        return JSONResponse({"error": f"write failed: {exc}"}, status_code=500)
-
-    # Capture the restored state as a new snapshot so history stays linear.
-    new_meta = await pcm.snapshots.capture(
-        chat_id=chat_id, file_path=file_path, action="restored", tool="Restore",
-    )
-    new_seq = new_meta.seq if new_meta else 0
-    return JSONResponse({"ok": True, "restored_seq": seq, "new_seq": new_seq})
-
-
 async def workspace_file_write(request: Request) -> Response:
     """Write user-edited content back to a workspace file from the in-PWA
-    editor (FileViewerModal edit mode). Snapshots the result so the edit is
-    auditable alongside agent edits.
+    editor (FileViewerModal edit mode).
 
-    Body: ``{"chat_id": str, "path": str, "content": str, "expected_content": str}``.
-    ``chat_id`` determines which chat's history the snapshot lands in; if
-    omitted the write still goes through but no snapshot is recorded.
+    Body: ``{"path": str, "content": str, "expected_content": str}``.
     ``expected_content`` (optional) makes the save conditional: the file must
     exist and hold exactly that text, else 409 ``file_changed`` and nothing is
     written. A proposal's Reject and its Undo send the text they read, so an
     edit made in between is never overwritten.
     """
-    pcm = request.app.state.project_chat_manager
     config = request.app.state.config
     try:
         body = await request.json()
@@ -5742,7 +5603,6 @@ async def workspace_file_write(request: Request) -> Response:
         return JSONResponse({"error": "bad json"}, status_code=400)
     raw_path = str(body.get("path", "")).strip()
     content = body.get("content", "")
-    chat_id = str(body.get("chat_id", "")).strip()
     expected = body.get("expected_content")
     if not raw_path or not isinstance(content, str):
         return JSONResponse({"error": "missing path or content"}, status_code=400)
@@ -5783,19 +5643,7 @@ async def workspace_file_write(request: Request) -> Response:
         resolved.write_text(content, encoding="utf-8", newline="")
     except OSError as exc:
         return JSONResponse({"error": f"write failed: {exc}"}, status_code=500)
-
-    snap_meta = None
-    if chat_id and pcm.get_chat(chat_id) is not None:
-        snap_meta = await pcm.snapshots.capture(
-            chat_id=chat_id,
-            file_path=str(resolved),
-            action="edited",
-            tool="PWAEdit",
-        )
-    return JSONResponse({
-        "ok": True,
-        "snapshot": snap_meta.to_dict() if snap_meta else None,
-    })
+    return JSONResponse({"ok": True})
 
 
 # ── Schedules ───────────────────────────────────────────────────────────
@@ -6252,24 +6100,6 @@ async def run_schedule_now(request: Request) -> JSONResponse:
         )
     publish_automations_changed(request.app.state.project_chat_manager)
     return JSONResponse(result, status_code=201)
-
-
-async def onboarding_interview(request: Request) -> JSONResponse:
-    """Open the guided first-run interview on request (never on install)."""
-    workspace = str(request.query_params.get("workspace") or "").strip()
-    if not workspace:
-        return JSONResponse({"error": "workspace is required"}, status_code=400)
-    pcm = request.app.state.project_chat_manager
-    general = next(
-        (item for item in pcm.list_projects(workspace) if item.name == "General"),
-        None,
-    )
-    if general is None:
-        return JSONResponse({"error": "workspace not found"}, status_code=404)
-    chat_id = pcm.start_onboarding_interview(general.project_id)
-    if not chat_id:
-        return JSONResponse({"error": "could not open the interview"}, status_code=500)
-    return JSONResponse({"chat_id": chat_id})
 
 
 def _one_off_timing_error(run_at_date: object, time: object, timezone: object) -> str:
@@ -7599,8 +7429,8 @@ async def _snapshot_git(
     ``asyncio.to_thread`` cannot be recalled once its worker thread is running:
     the ``await`` raises ``CancelledError``, the thread keeps going, and the git
     child goes on writing the index. The route would unwind at once,
-    ``repository_mutation`` would release, and the backup, a manual sync or the
-    conflict resync could start its own git in the same checkout while the
+    ``repository_mutation`` would release, and the backup or a manual sync
+    could start its own git in the same checkout while the
     abandoned step was still in flight — the exact overlap the lock exists to
     prevent, reachable by a client that simply disconnects mid-snapshot.
 
@@ -7645,8 +7475,8 @@ async def admin_snapshot(request: Request) -> JSONResponse:
 
     The whole add/status/commit/push transaction runs inside
     ``git_mutation.repository_mutation`` for ``config.workspace_root``. This
-    route is a fourth writer in one checkout — manual sync, the post-conflict
-    resync and the background backup are the other three — and a snapshot that
+    route is a third writer in one checkout — manual sync and the background
+    backup are the other two — and a snapshot that
     interleaves its git commands with one of theirs races the same index, so
     the lock is taken before the preflight gate (what was checked is what gets
     committed) and held through the response.
@@ -8196,17 +8026,6 @@ async def admin_skills(request: Request) -> JSONResponse:
     )
 
 
-async def admin_add_skill(request: Request) -> JSONResponse:
-    """Deprecated: GitHub skill install removed.
-
-    Kept as a 410 for old clients that still POST to this route.
-    """
-    return JSONResponse(
-        {"ok": False, "error": "GitHub skill install removed. Add a local folder under skills/<name>/ or upload a zip via POST /api/skills/import."},
-        status_code=410,
-    )
-
-
 def _with_warnings(message: str, warnings: list[str]) -> str:
     """Append non-blocking import notes to a success message."""
     return " ".join([message, *warnings]) if warnings else message
@@ -8457,17 +8276,6 @@ async def local_handback(request: Request) -> JSONResponse:
     return JSONResponse({**result, "merge": merge})
 
 
-async def local_resync(request: Request) -> JSONResponse:
-    """After the conflict chat pushed the branch, merge origin/<branch> in."""
-    mgr = _local_manager(request)
-    if mgr is None:
-        return JSONResponse(
-            {"error": "local session manager not initialised"}, status_code=500
-        )
-    result = await mgr.resync()
-    return JSONResponse(result, status_code=200 if result.get("ok") else 400)
-
-
 # ── Unattended memory backup (ciao/backup_service) ──
 #
 # Three routes over ONE service instance — the same object the five-minute loop
@@ -8658,26 +8466,6 @@ async def local_backup_setup_chat(request: Request) -> JSONResponse:
             "reused": False,
         }
     )
-
-
-async def handover_merge(request: Request) -> JSONResponse:
-    """Open an interactive chat that resolves sync conflicts on a branch. Also
-    used by ``local_handback`` when the automatic pull conflicts."""
-    try:
-        body = await request.json()
-    except (json.JSONDecodeError, ValueError):
-        body = {}
-    branch = (body.get("branch") if isinstance(body, dict) else None) or ""
-    if not branch:
-        mgr = _local_manager(request)
-        branch = (mgr.branch if mgr else None) or ""
-    if not branch:
-        return JSONResponse(
-            {"error": "workspace is not a git repository (or is on a detached HEAD)"},
-            status_code=400,
-        )
-    merge = _open_merge_chat(request, branch)
-    return JSONResponse(merge, status_code=200 if merge.get("ok") else 500)
 
 
 async def usage_stats_endpoint(request: Request) -> JSONResponse:

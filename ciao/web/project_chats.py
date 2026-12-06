@@ -287,7 +287,6 @@ from ciao.context.capsule import (
 from ciao.context.capsule import (
     context_digest as stable_context_digest,
 )
-from ciao.entity_types import load_entity_types
 from ciao.frontmatter import split_frontmatter
 from ciao.model_tiers import is_tier
 from ciao.repo_link import read_repo_instructions, repo_state
@@ -373,7 +372,6 @@ from ciao.web.archive_pipeline import ArchivePipeline
 from ciao.web.chat_streaming import ChatStreaming
 from ciao.web.chat_streaming import StreamOutcome as _StreamOutcome
 from ciao.web.memory_pass import (
-    CLOSURE_FENCE_CLOSE,
     MEMORY_PASS_KIND,
     MEMORY_PROJECT_KIND,
     MemoryPassCoordinator,
@@ -395,7 +393,6 @@ from ciao.web.document_conversion import (
     is_anydoc_document,
     is_natively_readable,
 )
-from ciao.web.file_snapshots import SnapshotStore
 
 logger = logging.getLogger(__name__)
 # A finished shell's notice is held this long before Ciaobot sends its own wake. The window
@@ -727,17 +724,6 @@ _MARKDOWN_ESCAPE_TABLE = {
     ord(char): "\\" + char
     for char in "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
 }
-
-
-def _plain_markdown(value: str) -> str:
-    """*value* with every Markdown metacharacter backslash-escaped.
-
-    The one escape CommonMark defines, applied to the whole punctuation set, so
-    a value carrying `[text](url)`, ``<img …>`` or `*emphasis*` is read as the
-    plain text it was written as. For anything the user typed that goes into a
-    message the app renders.
-    """
-    return value.translate(_MARKDOWN_ESCAPE_TABLE)
 
 
 # ── Plain-text reply excerpts ─────────────────────────────────────────────
@@ -1585,14 +1571,6 @@ class ProjectChatManager:
         self._mcp_service: Optional["CiaoMcpService"] = None
         self._broker = ChatStreamBroker()
         self._events = EventsHub()
-        # Per-(chat, file) content snapshots taken on Write/Edit/MultiEdit/
-        # NotebookEdit. Backs the file viewer's History and Diff tabs and the
-        # `restore` action. See ciao/web/file_snapshots.py for the storage
-        # layout and dedup behaviour. The runtime root is wherever the
-        # state file lives — `.runtime/` by default, but overridable via
-        # ``CIAO_RUNTIME_ROOT`` for ops.
-        snapshots_dir = Path(config.state_path).parent / "snapshots"
-        self._snapshots = SnapshotStore(snapshots_dir)
         # Optional callbacks set by the web app (push, focus tracking).
         # `notify_result(chat_id, snippet)` is called when a turn finishes
         # successfully; the app uses it to dispatch web push to unfocused
@@ -2584,255 +2562,6 @@ class ProjectChatManager:
                 self._events.publish({"type": "project_deleted", "project_id": pid})
 
         self._save()
-
-    def start_onboarding_interview(self, project_id: str) -> str | None:
-        """Open the guided first-run interview on request, never on install.
-
-        The journey is the only automatic first-run surface; this is the explicit
-        action behind it, so the interview and knowledge-seeding prompts stay
-        available without a chat appearing for someone who never asked.
-        """
-        from ciao.setup_marker import read_setup_vault_mode
-
-        vault_mode = read_setup_vault_mode(self._config.state_path.parent)
-        project = self._projects.get(project_id)
-        workspace_name = project.workspace if project is not None else "personal"
-        vault_root = str(
-            self._workspace_vault_root(project.workspace)
-            if project is not None
-            else self._config.vault_root
-        )
-        # The categories to name, read once for both welcome shapes (#979). The
-        # message needs them escaped, the agent instruction does not.
-        categories, category_names = self._onboarding_memory_categories(
-            project.workspace if project is not None else ""
-        )
-        category_line = (
-            f"filed under the categories this workspace uses: {categories}. "
-            if categories
-            else "filed under the categories this workspace uses. "
-        )
-        # One block, both shapes: the two layers of memory are the same whichever
-        # vault the user pointed us at, and the seeded message is the first place
-        # a new user meets them (#979).
-        memory_intro = (
-            "**How your memory is organized, in two layers:**\n"
-            "- **Profile & preferences** — a small, bounded set of facts about "
-            "you: who you are, how you like to work. It is loaded into your "
-            "conversations, so you never have to repeat yourself.\n"
-            f"- **Notes, by category** — everything else lives in portable notes "
-            f"you own, {category_line}\n\n"
-            "Adding, renaming or turning a category off is a change to how "
-            "**future** notes are organized, not a request to remember "
-            "everything: [See or customize memory categories](/memory/categories).\n\n"
-            "When you archive a chat, a memory pass keeps confirmed facts that "
-            "will matter later. **Memory · Unsure** (Workspace/Unsure.md) shows "
-            "durable changes that need your decision. Approve or dismiss a "
-            "proposal, or choose Discuss to resolve a lasting conflict. Every "
-            "change is in the workspace's Git history, so it can be reverted."
-        )
-        # One block, both shapes, for the same reason as `memory_intro` (#987):
-        # the known state, the interview and the starting-knowledge pass are the
-        # same job whichever vault the user pointed us at, and a second copy of
-        # either would drift from the other the first time one is edited.
-        # Read-only and skippable throughout — a summary of what Ciaobot already
-        # knows, then questions the user may decline, then a seed from confirmed
-        # facts only. It reads no provider history, moves nothing, and writes no
-        # category; importing past conversations is a separate job the user asks for
-        # (the `import-conversations` skill).
-        known_state = (
-            "Before asking anything, report a short, read-only summary of what "
-            "this workspace already holds, taken from Ciaobot's own state only: "
-            "the vault's notes, the category registry, the entity notes "
-            "(people, resources) and the project docs. The point is to name what "
-            "exists so the interview neither re-asks nor re-files what is already "
-            "known; on a brand-new vault the summary is simply that there is "
-            "nothing there yet. It reads no provider history and starts no "
-            "extraction. Keep this summary a summary, not a migration: no moves, "
-            "no deletes, no category writes, no entity-folder creation."
-        )
-        interview = (
-            "Ask the user 2-3 important questions per turn, in this order. "
-            "**(a) Purpose and scope**: what this workspace is for, what should "
-            "live in it, and what should stay out of it — route that answer to "
-            "the workspace/project context (the `AGENTS.md` workspace guide or "
-            "the General project doc), never to a bounded region, because it is "
-            "scope rather than a personal fact. "
-            "**(b) How to work with them**: tone, length, language, when to "
-            "challenge a plan, formatting — route that to the `ciao:profile` "
-            "region. "
-            "**(c) Operating context and preferences**: tools, environment, "
-            "recurring constraints — route that to the `ciao:memory` region. "
-            "Ask their name and role too; both belong in the `ciao:profile` "
-            "region. Keep it conversational and skippable: 2-3 short questions "
-            "per turn, never a numbered interrogation, never a gate. If the user "
-            "declines a question, move on without inventing an answer. Do not "
-            "scan past chats, do not import anything, and do not write category "
-            "files."
-        )
-        starting_knowledge = (
-            "After the interview, run a **starting-knowledge pass** from "
-            "confirmed facts only. If they have not already said, ask which key "
-            "people, active projects and top resources they want seeded (2-3 "
-            "short questions, skippable, no invented answers), then file: key "
-            "people to `People/`, active projects to their own project docs, and "
-            "at most a few top resources to `Resources/`. Create an entity "
-            "folder only when a confirmed fact needs it, never an empty one."
-        )
-        memory_admission = (
-            "Before filing, identify the future decision this will support and "
-            "check the owning note and the user's own answers. One explicit "
-            "durable instruction or confirmed correction can suffice. Leave task "
-            "status, temporary details and speculation in the source; one-off "
-            "inferences stay unfiled. Store only the minimum sensitive detail "
-            "needed in every note, region, proposal or report; never copy credential "
-            "values. Use `Workspace/Unsure.md` only for a supported change that "
-            "needs the person's decision (exact change, destination, source and "
-            "reason), or for a discussion-only unresolved durable conflict. "
-            "Missing corroboration alone does not belong there."
-        )
-
-        # One block, both shapes, like `memory_intro` and `known_state`: the
-        # import affordance is the same sentence whichever vault the user pointed
-        # us at. It claims nothing that has not happened: this chat reads no
-        # provider history, so a welcome that said past conversations were
-        # imported would be promising a run nobody performed (DESIGN.md's
-        # onboarding rule).
-        import_intro = (
-            "**Your past conversations are not imported automatically.** If you "
-            "want what your Claude Code, OpenCode or Codex chats already know "
-            "about you in this workspace, ask me to **import my past "
-            "conversations**: I use the `import-conversations` skill, read a bounded "
-            "batch you have named, skip Ciaobot's own chats, file what is durable "
-            "into memory, bring durable decisions that need you to "
-            "**Memory · Unsure**, and keep a checklist in "
-            "`Workspace/Import-Report.md`. Nothing is read until you ask."
-        )
-        # The matching agent instruction. It names the skill and stops: an
-        # onboarding turn that ran an import itself would read a user's history
-        # unasked, which is the one thing this welcome must not do.
-        import_tour = (
-            "Past conversations are not imported on their own. Say that the user "
-            "can ask you to import them (the `import-conversations` skill) when "
-            "they want, and stop there: do not run an import for them, do not "
-            "scan past chats, and do not read any provider history yourself."
-        )
-
-        if vault_mode == "existing":
-            title = "Connect Existing Vault 👋"
-            user_msg = (
-                f"Welcome to Ciaobot. You are Ciaobot, the user's personal agentic assistant.\n\n"
-                f"The user has completed setup and pointed me to an **existing notes folder** at:\n"
-                f"`{vault_root}`\n\n"
-                f"This is logical workspace **{workspace_name}**. Do not create a second personal/work split inside it.\n\n"
-                f"Your task is to onboard the user and adapt this existing folder into the current Ciaobot vault layout:\n"
-                f"1. **Inventory first**: Scan the vault and report its top-level files and folders, separating user notes from Ciaobot-managed files (`.env`, `.runtime/`, `.claude/`, `AGENTS.md`). Do not assume an unfamiliar folder is disposable. {known_state}\n"
-                f"2. **Current structure**: The required vault roots are `MEMORY.md`, generated `INDEX.md`, `projects/active/`, `projects/completed/`. `Workspace/` is for cross-project learnings, the Unsure list and proposal files. Entity folders such as `People/`, `Ideas/`, `Resources/`, `Places/`, and `Documents/` are created only when useful. `Templates/` and `personal/`/`work/` are not required by the current layout. Chat transcripts are archived by Ciaobot under the workspace's own `Logs/Chats/`, outside the vault; never create or edit it.\n"
-                f"3. **Preserve before reorganizing**: Existing files and content are the source of truth. Never delete or overwrite them. Reorganize only when the classification is clear: active projects go under `projects/active/<slug>/`, completed projects under `projects/completed/<slug>/`, and people under `People/`. Leave `Workspace/Learnings.md` and old review records intact as history. Leave ambiguous or unsupported material in place and report it. Use the existing Git history as the rollback point and keep a concise curation summary.\n"
-                f"4. **Core-file hygiene**: Preserve an existing `MEMORY.md`; create it only if missing. Preserve the existing `AGENTS.md` and add any missing bounded regions without replacing user instructions: `<!-- ciao:memory:start cap=3000 -->` / `<!-- ciao:memory:end -->` and `<!-- ciao:profile:start cap=1375 -->` / `<!-- ciao:profile:end -->`.\n"
-                f"5. **Initial memory curation**: {memory_admission} {interview} Identity and communication style belong in the `ciao:profile` region; cross-project preferences and environment facts belong in `ciao:memory`; project-specific facts do not belong in bounded memory. For reusable lessons, point the person to Memory → Queue to review evidence from newly committed events; do not backfill history or write lessons directly.\n"
-                f"6. **Explain memory early**: Before or right after the interview, tell the user there are two layers: the bounded profile and preferences Ciaobot keeps in `AGENTS.md` and loads into every conversation, and durable notes filed by category (currently {category_names or 'the categories this workspace uses'}). Point them at Memory → Categories as the one place categories are added, renamed or turned off, and say that archiving a chat is what turns it into filed memories and proposals. Do not run a second interview round about categories, do not scan past chats, and do not import anything.\n"
-                f"7. **Starting knowledge**: {starting_knowledge}\n"
-                f"8. **Verify**: After the curation, run `ciao vault-index --write`, `ciao vault-lint`, and `ciao os-audit --json` when available. Report what was created, moved, left untouched, and any unresolved findings.\n"
-                f"9. **Capabilities tour**: Once the interview and initial curation are done, offer a short guided tour of what Ciaobot can do (use the `ciao-capabilities` skill). Mention they can ask \"what can Ciaobot do?\" in any chat, anytime. {import_tour}\n\n"
-                f"Introduce yourself to the user, tell them you've scanned their vault at `{vault_root}`, outline your findings, and ask the first onboarding questions to fill out their profile."
-            )
-            assistant_msg = (
-                f"Hello! I am Ciaobot, your agentic second brain. 👋\n\n"
-                f"I've connected workspace **{workspace_name}** to your existing folder at `{vault_root}`. "
-                f"I'll first inspect what is already there, then help curate the clear, durable knowledge into Ciaobot's current structure while preserving the rest.\n\n"
-                f"{memory_intro}\n\n"
-                f"{import_intro}\n\n"
-                f"You can also ask me **\"what can Ciaobot do?\"** anytime for a tour of the app. "
-                f"To get started, tell me: **What is your name, and what is your primary focus or life area right now?**"
-            )
-        else:
-            title = "Welcome to Ciaobot! 👋"
-            user_msg = (
-                f"Welcome to Ciaobot. You are Ciaobot, the user's personal agentic assistant.\n\n"
-                f"The user has completed setup and initialized a **new vault folder from scratch** at:\n"
-                f"`{vault_root}`\n\n"
-                f"This is logical workspace **{workspace_name}**. Do not create a second personal/work split inside it.\n\n"
-                f"Your task is to bootstrap the current vault structure and core documentation:\n"
-                f"1. **Current structure**: Use `MEMORY.md`, generated `INDEX.md`, `projects/active/`, `projects/completed/`. Create `Workspace/`, `People/`, `Ideas/`, `Resources/`, `Places/`, or `Documents/` only when the user's confirmed knowledge needs them. Do not create `personal/`, `work/`, or `Templates/` as required directories. Chat transcripts are archived by Ciaobot under the workspace's own `Logs/Chats/`, outside the vault; never create or edit it.\n"
-                f"2. **Core files**: Setup has already seeded the workspace-level `AGENTS.md` and the vault-level `MEMORY.md`, `INDEX.md`, and General project. Preserve them and add only missing content. `AGENTS.md` must contain both bounded regions with their exact fenced markers: `<!-- ciao:memory:start cap=3000 -->` / `<!-- ciao:memory:end -->` and `<!-- ciao:profile:start cap=1375 -->` / `<!-- ciao:profile:end -->`.\n"
-                f"3. **Known state first**: {known_state}\n"
-                f"4. **Onboarding interview and curation**: {memory_admission} {interview} Route confirmed identity/style to the `ciao:profile` region and cross-project preferences/environment to `ciao:memory`. For reusable lessons, point the person to Memory → Queue to review evidence from newly committed events; do not backfill history or write lessons directly.\n"
-                f"5. **Explain memory early**: Before or right after the interview, tell the user there are two layers: the bounded profile and preferences Ciaobot keeps in `AGENTS.md` and loads into every conversation, and durable notes filed by category (currently {category_names or 'the categories this workspace uses'}). Point them at Memory → Categories as the one place categories are added, renamed or turned off, and say that archiving a chat is what turns it into filed memories and proposals. Do not run a second interview round about categories, do not scan past chats, and do not import anything.\n"
-                f"6. **Starting knowledge**: {starting_knowledge}\n"
-                f"7. **Verify**: Run `ciao vault-index --write`, `ciao vault-lint`, and `ciao os-audit --json` when available, then report the resulting structure.\n"
-                f"8. **Capabilities tour**: Once the interview and initial curation are done, offer a short guided tour of what Ciaobot can do (use the `ciao-capabilities` skill). Mention they can ask \"what can Ciaobot do?\" in any chat, anytime. {import_tour}\n\n"
-                f"Introduce yourself to the user, explain that you are starting logical workspace **{workspace_name}** at `{vault_root}`, and ask the first onboarding questions to bootstrap their profile."
-            )
-            assistant_msg = (
-                f"Hello! I am Ciaobot, your agentic second brain. 👋\n\n"
-                f"Welcome! I've initialized logical workspace **{workspace_name}** at `{vault_root}` from scratch. "
-                f"I'm ready to customize the current vault structure and curate your durable knowledge with you.\n\n"
-                f"{memory_intro}\n\n"
-                f"{import_intro}\n\n"
-                f"You can also ask me **\"what can Ciaobot do?\"** anytime for a tour of the app. "
-                f"To begin, tell me: **What is your name, and what is your primary focus or life area right now?**"
-            )
-
-        # The haiku tier alias resolves against whichever provider the
-        # workspace uses, so onboarding needs no backend of its own.
-        chat = self.create_chat(project_id, title=title, model="haiku")
-        chat.handover_context_pending = True
-        chat.handover_messages = [
-            {"role": "user", "content": user_msg},
-            {"role": "assistant", "content": assistant_msg},
-        ]
-        # `create_chat()` already saved; the interview context was assigned after
-        # that, so persist it here or the messages vanish on the next reload.
-        self._save()
-        return chat.chat_id
-
-    def _onboarding_memory_categories(self, workspace: str) -> tuple[str, str]:
-        """The workspace's enabled, non-hidden category labels, in registry order.
-
-        Returns the list twice: first escaped, for the welcome message the app
-        renders as Markdown, then plain, for the agent instruction the model
-        reads as prose — an escaped join would show up there as `Q\\&A` noise
-        (#979).
-
-        A read-only snapshot of the effective list the Categories page edits
-        (#979), so the seeded welcome can name the categories this vault really
-        has instead of a second copy of the shipped list. Read through
-        ``load_entity_types``, so a disabled builtin, a custom category and a
-        renamed label are all answered by the registry: nothing here
-        duplicates the categories or the shipped folder names.
-
-        The root is ``agent_vault_root`` — the one that owns ``entity-types.yaml``
-        and ``VOCABULARY.md``, and the one ``GET``/``PATCH
-        /api/memory/entity-types`` reads. That can be a DIFFERENT directory from the
-        workspace's notes root named in the welcome above (an adopted vault), and
-        there is deliberately no notes-root fallback: reading there would report the
-        stock categories while the owner's own Categories page shows their edits
-        — the invisible-edit bug ``proposal_service._entity_roots`` exists to
-        prevent. With no vault file the loader serves the shipped list, which is
-        the honest answer for a brand-new vault.
-
-        Writes nothing and creates no directory: seeding a welcome chat must not
-        touch the vault. Whitespace in a label is collapsed first, so a label
-        typed across two lines stays one line of prose, and the labels are
-        escaped after that, because the message is rendered as Markdown and a
-        label is user-typed text.
-        """
-        if not workspace or not self._is_known_workspace(workspace):
-            return "", ""
-        try:
-            registry = load_entity_types(self._config.agent_vault_root(workspace))
-        except (ValueError, OSError) as exc:
-            logger.warning(
-                "Could not read the memory categories for %s: %s", workspace, exc
-            )
-            return "", ""
-        labels = [
-            " ".join(entry.label.split())
-            for entry in registry.entries()
-            if entry.enabled and not entry.hidden and entry.label.strip()
-        ]
-        return ", ".join(_plain_markdown(label) for label in labels), ", ".join(labels)
 
     def _adopted_vault_is_available(self, workspace: str) -> bool:
         if not self._config.adopted_workspace_vault(workspace):
@@ -4191,8 +3920,6 @@ class ProjectChatManager:
             raise ValueError("note is too long")
         if "<!-- /ciao:project-closure -->" in note or "<!-- ciao:project-closure -->" in note:
             raise ValueError("note contains the closure fence token")
-        if CLOSURE_FENCE_CLOSE in note:
-            raise ValueError("note contains the quoted-closure fence token")
         project = self._projects.get(project_id)
         if project is None:
             raise ValueError("Project not found.")
@@ -5758,10 +5485,6 @@ class ProjectChatManager:
         self._state.delete_context(ctx)
         self._transcripts.delete_current(ctx, chat.provider)
         self._unlink_chat_images(chat)
-        # Drop file snapshots so we don't accumulate dead history forever.
-        # Archive intentionally keeps them: archived chats are read-only but
-        # their history viewer should still work.
-        self._snapshots.delete_chat(chat_id)
         self._delete_archived_transcript(chat_id)
         self._save(reason="user_chat_delete")
         self._events.publish({
@@ -5797,46 +5520,6 @@ class ProjectChatManager:
 
     def attempt_store(self, workspace: str) -> TaskAttemptStore:
         return self._memory_pass.attempt_store(workspace)
-
-    def enqueue_task_completion(
-        self,
-        *,
-        workspace: str,
-        task_path: str,
-        completion_id: str,
-        resolution: str,
-        completed_at: str,
-        relayed_by_agent: bool = False,
-    ) -> str | None:
-        return self._memory_pass.enqueue_task_completion(
-            workspace=workspace,
-            task_path=task_path,
-            completion_id=completion_id,
-            resolution=resolution,
-            completed_at=completed_at,
-            relayed_by_agent=relayed_by_agent,
-        )
-
-    def enqueue_project_closure(
-        self,
-        *,
-        workspace: str,
-        vault_folder: str,
-        project_name: str,
-        outcome: str,
-        note: str,
-        recorded_at: str,
-        source: ChatInfo | None = None,
-    ) -> str | None:
-        return self._memory_pass.enqueue_project_closure(
-            workspace=workspace,
-            vault_folder=vault_folder,
-            project_name=project_name,
-            outcome=outcome,
-            note=note,
-            recorded_at=recorded_at,
-            source=source,
-        )
 
     async def resume_memory_passes(self) -> None:
         await self._memory_pass.resume()
@@ -8327,11 +8010,6 @@ class ProjectChatManager:
     def events(self) -> EventsHub:
         """Cross-chat awareness pub/sub (drives /ws/events)."""
         return self._events
-
-    @property
-    def snapshots(self) -> SnapshotStore:
-        """File snapshot store. PWA routes read this for History and Diff."""
-        return self._snapshots
 
     def active_stream_chat_ids(self) -> list[str]:
         """Chats currently driving an in-flight broker stream."""

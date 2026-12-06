@@ -299,11 +299,6 @@ describe('stale responses', () => {
         posted.push(JSON.parse(String(init.body)))
         return new Response('{"ok":true}')
       }
-      if (url.startsWith('/api/file-history')) {
-        return new Response(JSON.stringify({ snapshots: [] }), {
-          headers: { 'content-type': 'application/json' },
-        })
-      }
       if (url === '/api/vault-markdown-paths') {
         return new Response(JSON.stringify({ paths: [] }), {
           headers: { 'content-type': 'application/json' },

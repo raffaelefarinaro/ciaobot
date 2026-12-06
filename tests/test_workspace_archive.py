@@ -128,7 +128,6 @@ def _app(tmp_path: Path):
                 archive_workspace_setting,
                 methods=["POST"],
             ),
-            Route("/api/workspaces/{name}", archive_workspace_setting, methods=["DELETE"]),
         ]
     )
     app.state.config = config
@@ -432,16 +431,6 @@ def test_the_primary_and_the_last_workspace_are_refused(tmp_path):
 def test_unknown_workspace_is_404(tmp_path):
     client, _config, _pcm, _store = _app(tmp_path)
     assert client.post("/api/workspaces/nope/archive").status_code == 404
-
-
-def test_delete_is_an_alias_that_archives(tmp_path):
-    client, config, _pcm, _store = _app(tmp_path)
-
-    response = client.delete("/api/workspaces/work")
-
-    assert response.status_code == 200
-    assert "archived" in response.json()
-    assert list(archive_root(config).glob("work-*/work/memory-vault/People/work-friend.md"))
 
 
 def test_per_root_layout_refuses_a_vault_outside_its_root(tmp_path):
