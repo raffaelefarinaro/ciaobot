@@ -40,82 +40,11 @@ from ciao.web.chat_broker import FIRST_EXECUTION, ChatStream, ExecutionIdentity
 logger = logging.getLogger(__name__)
 
 # One telemetry line per tool call with no retention meant a long-lived
-# install grew ``mcp_tool_calls.jsonl`` without bound and made every Settings
-# usage read reparse the whole history. Same coarse size guard as the job-run
-# recorder in ``ciao/job_runs.py`` rather than a second retention scheme.
+# install grew ``mcp_tool_calls.jsonl`` without bound. Same coarse size guard
+# as the job-run recorder in ``ciao/job_runs.py`` rather than a second
+# retention scheme.
 TELEMETRY_MAX_BYTES = 2 * 1024 * 1024  # trim the log once it passes ~2 MB
 TELEMETRY_KEEP_LINES = 2000            # detailed records retained after a trim
-
-
-@dataclass(frozen=True)
-class _UsageAggregate:
-    """What one pass over the telemetry state yields.
-
-    ``tools`` is the per-tool aggregate
-    (``{tool: {calls, errors, total_ms, providers, last_used}}``) folded from
-    the rollup sidecar and then the retained log, so its counters are
-    lifetime. The rest describes *where those counters came from*, which is
-    what lets :meth:`CiaoMcpService.usage` label its window: retention drops
-    detailed records, and a summary that cannot say so invites the reader to
-    treat a trimmed log as the whole history.
-    """
-
-    tools: dict[str, dict[str, Any]]
-    total_calls: int
-    total_errors: int
-    retained_records: int
-    retained_since: str
-    rolled_up_calls: int
-    rotated_at: str
-
-
-def _usage_entry() -> dict[str, Any]:
-    return {"calls": 0, "errors": 0, "total_ms": 0, "providers": set(), "last_used": ""}
-
-
-def _as_int(value: Any) -> int:
-    try:
-        return int(value or 0)
-    except (TypeError, ValueError):
-        return 0
-
-
-def _fold_telemetry_line(tools: dict[str, dict[str, Any]], line: str) -> str | None:
-    """Add one telemetry line to the per-tool aggregate.
-
-    Returns the folded record's timestamp (``""`` when the record carries
-    none) or ``None`` when the line was skipped, so callers can count
-    retained records and find the start of the retained window without a
-    second parse.
-
-    Blank, malformed, and non-object lines are skipped: the log is appended
-    to live, so a reader can meet a half-written final record and must not
-    turn that into a failed usage read.
-    """
-    line = line.strip()
-    if not line:
-        return None
-    try:
-        record = json.loads(line)
-    except (ValueError, TypeError):
-        return None
-    if not isinstance(record, dict):
-        return None
-    name = str(record.get("tool") or "")
-    if not name:
-        return None
-    entry = tools.setdefault(name, _usage_entry())
-    entry["calls"] += 1
-    if record.get("status") != "ok":
-        entry["errors"] += 1
-    entry["total_ms"] += _as_int(record.get("duration_ms"))
-    provider = str(record.get("provider") or "")
-    if provider:
-        entry["providers"].add(provider)
-    timestamp = str(record.get("timestamp") or "")
-    if timestamp > entry["last_used"]:
-        entry["last_used"] = timestamp
-    return timestamp
 
 
 _READ = ToolAnnotations(
@@ -1714,12 +1643,6 @@ class CiaoMcpService:
         self.operation_table: dict[str, Operation] = dict(OPERATIONS_BY_NAME)
         self._last_error = ""
         self._telemetry_path = Path(config.state_path).parent / "mcp_tool_calls.jsonl"
-        # Trimming drops detailed records, so their counters are folded into
-        # this sidecar first: without it a rotation would silently reset the
-        # lifetime totals the Settings usage table reports.
-        self._telemetry_totals_path = Path(config.state_path).parent / "mcp_tool_calls_totals.json"
-        self._usage_lock = threading.Lock()
-        self._usage_cache: tuple[tuple[Any, ...], _UsageAggregate] | None = None
 
     def bind(self, control_plane: CiaoControlPlane) -> None:
         self.control_plane = control_plane
@@ -1787,167 +1710,8 @@ class CiaoMcpService:
             self.mcp_url, principal.token_id, token, self.registry, workspace_lifetime=lifetime,
         )
 
-    def usage(self, *, limit: int | None = None) -> dict[str, Any]:
-        """Aggregate per-tool call counts from the telemetry log.
-
-        Counts are lifetime: the retained window of ``mcp_tool_calls.jsonl``
-        (written by :meth:`_record_tool_call`) is folded on top of the
-        counters the size guard already rolled into the totals sidecar, so
-        rotation does not change what a total means. The detailed records
-        themselves only cover the retained window, and the ``window`` key
-        says so explicitly rather than leaving a reader to assume the log
-        still holds every call.
-        """
-        aggregate = self._usage_totals()
-        tools = aggregate.tools
-        rows: list[dict[str, Any]] = []
-        for name, entry in tools.items():
-            calls = entry["calls"]
-            rows.append(
-                {
-                    "tool": name,
-                    "calls": calls,
-                    "errors": entry["errors"],
-                    "avg_ms": int(entry["total_ms"] / calls) if calls else 0,
-                    "providers": sorted(entry["providers"]),
-                    "last_used": entry["last_used"],
-                }
-            )
-        # Include registered tools that have never been called so the table
-        # reflects the full catalog rather than only what has run so far.
-        for name in self._tool_names:
-            if name not in tools:
-                rows.append(
-                    {"tool": name, "calls": 0, "errors": 0, "avg_ms": 0, "providers": [], "last_used": ""}
-                )
-        rows.sort(key=lambda item: (item["calls"], item["tool"]), reverse=True)
-        if limit is not None:
-            rows = rows[:limit]
-        return {
-            "total_calls": aggregate.total_calls,
-            "total_errors": aggregate.total_errors,
-            "tool_count": len(self._tool_names),
-            "window": self._usage_window(aggregate),
-            "tools": rows,
-        }
-
-    @staticmethod
-    def _usage_window(aggregate: _UsageAggregate) -> dict[str, Any]:
-        """Describe what the counts above cover.
-
-        Retention means the log no longer holds every call, so the summary
-        has to say which part of it is still backed by detailed records and
-        which part survives only as a rolled-up counter. ``scope`` stays
-        ``"lifetime"`` because the sidecar preserves the dropped records'
-        counters; without that rollup these numbers would silently become
-        "since the last trim".
-        """
-        retained = aggregate.retained_records
-        rolled_up = aggregate.rolled_up_calls
-        if rolled_up:
-            since = aggregate.retained_since or "the last trim"
-            label = (
-                f"Lifetime totals. Detailed records cover the newest {retained} "
-                f"calls (since {since}); {rolled_up} older calls are counted from "
-                "the rolled-up totals only."
-            )
-        else:
-            label = (
-                f"Lifetime totals. All {retained} recorded calls are still "
-                "retained as detailed records."
-            )
-        return {
-            "scope": "lifetime",
-            "label": label,
-            "retained_records": retained,
-            "retained_since": aggregate.retained_since,
-            "rolled_up_calls": rolled_up,
-            "max_records": TELEMETRY_KEEP_LINES,
-            "rotated_at": aggregate.rotated_at,
-        }
-
-    def _telemetry_fingerprint(self) -> tuple[Any, ...]:
-        """Identify the on-disk telemetry state.
-
-        Settings polls the usage endpoint, so without a change marker every
-        poll reparsed the whole retained window. Size and mtime move on every
-        append and on every trim, which is all the cache needs to know.
-        """
-        marks: list[Any] = []
-        for path in (self._telemetry_totals_path, self._telemetry_path):
-            try:
-                info = path.stat()
-            except OSError:
-                marks.append(None)
-            else:
-                marks.append((info.st_mtime_ns, info.st_size))
-        return tuple(marks)
-
-    def _usage_totals(self) -> _UsageAggregate:
-        fingerprint = self._telemetry_fingerprint()
-        with self._usage_lock:
-            cached = self._usage_cache
-            if cached is not None and cached[0] == fingerprint:
-                return cached[1]
-        tools, rotated_at = self._load_telemetry_totals()
-        rolled_up_calls = sum(_as_int(entry["calls"]) for entry in tools.values())
-        retained_records = 0
-        retained_since = ""
-        try:
-            with self._telemetry_path.open("r", encoding="utf-8") as handle:
-                for line in handle:
-                    timestamp = _fold_telemetry_line(tools, line)
-                    if timestamp is None:
-                        continue
-                    retained_records += 1
-                    if timestamp and (not retained_since or timestamp < retained_since):
-                        retained_since = timestamp
-        except OSError:
-            pass
-        result = _UsageAggregate(
-            tools=tools,
-            total_calls=sum(_as_int(entry["calls"]) for entry in tools.values()),
-            total_errors=sum(_as_int(entry["errors"]) for entry in tools.values()),
-            retained_records=retained_records,
-            retained_since=retained_since,
-            rolled_up_calls=rolled_up_calls,
-            rotated_at=rotated_at,
-        )
-        with self._usage_lock:
-            self._usage_cache = (fingerprint, result)
-        return result
-
-    def _load_telemetry_totals(self) -> tuple[dict[str, dict[str, Any]], str]:
-        """Read the counters for records the size guard already dropped.
-
-        Returns them with the timestamp of the trim that wrote them, which
-        the usage window reports so a reader can tell a never-trimmed log
-        from one whose detail starts at a rotation.
-        """
-        try:
-            raw = json.loads(self._telemetry_totals_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}, ""
-        stored = raw.get("tools") if isinstance(raw, dict) else None
-        rotated_at = str(raw.get("rotated_at") or "") if isinstance(raw, dict) else ""
-        if not isinstance(stored, dict):
-            return {}, rotated_at
-        tools: dict[str, dict[str, Any]] = {}
-        for name, entry in stored.items():
-            if not isinstance(entry, dict):
-                continue
-            providers = entry.get("providers")
-            tools[str(name)] = {
-                "calls": _as_int(entry.get("calls")),
-                "errors": _as_int(entry.get("errors")),
-                "total_ms": _as_int(entry.get("total_ms")),
-                "providers": {str(item) for item in providers if item} if isinstance(providers, list) else set(),
-                "last_used": str(entry.get("last_used") or ""),
-            }
-        return tools, rotated_at
-
     def _trim_telemetry_if_large(self) -> None:
-        """Roll the oldest records into the totals sidecar and drop them."""
+        """Drop the oldest records once the log passes the size cap."""
         try:
             if self._telemetry_path.stat().st_size < TELEMETRY_MAX_BYTES:
                 return
@@ -1958,34 +1722,7 @@ class CiaoMcpService:
                 lines = handle.readlines()
             if len(lines) <= TELEMETRY_KEEP_LINES:
                 return
-            dropped = lines[:-TELEMETRY_KEEP_LINES]
             kept = lines[-TELEMETRY_KEEP_LINES:]
-            totals, _previous_rotation = self._load_telemetry_totals()
-            for line in dropped:
-                _fold_telemetry_line(totals, line)
-            payload = {
-                "rotated_at": datetime.now(UTC).isoformat(),
-                "tools": {
-                    name: {
-                        "calls": entry["calls"],
-                        "errors": entry["errors"],
-                        "total_ms": entry["total_ms"],
-                        "providers": sorted(entry["providers"]),
-                        "last_used": entry["last_used"],
-                    }
-                    for name, entry in totals.items()
-                }
-            }
-            # Rename the sidecar into place before truncating. The pair is not
-            # atomic, so a crash between them double-counts the dropped
-            # records; truncating first would instead lose those counts for
-            # good, and an inflated total is the recoverable half of that
-            # trade.
-            staged = self._telemetry_totals_path.with_name(
-                self._telemetry_totals_path.name + ".tmp"
-            )
-            staged.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8", newline="")
-            staged.replace(self._telemetry_totals_path)
             self._telemetry_path.write_text("".join(kept), encoding="utf-8", newline="")
         except OSError:
             logger.debug("Failed to trim the MCP telemetry log", exc_info=True)

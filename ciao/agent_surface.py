@@ -38,10 +38,6 @@ class AgentDispatcher:
     def __init__(self, service: Any) -> None:
         self._service = service
 
-    def operations(self) -> tuple[str, ...]:
-        """Every operation the dispatcher can run."""
-        return tuple(sorted(name for name, op in self._service.operation_table.items() if op.cli_exposed))
-
     async def dispatch(self, token: str, op: str, arguments: dict[str, Any], *, surface: Literal["cli", "mcp"] = "cli") -> tuple[int, dict[str, Any]]:
         """Return ``(http_status, envelope)``. Never raises for caller errors."""
         # Imported here: ``ciao.control_plane`` imports the chat manager, which

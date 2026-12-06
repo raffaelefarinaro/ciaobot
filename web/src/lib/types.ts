@@ -196,14 +196,6 @@ export interface ArchivedWorkspacesResponse {
   archived: ArchivedWorkspace[]
 }
 
-/** Status of the agent CLI surface (Settings → Agent CLI), from /api/agent/status. */
-export interface AgentCliStatus {
-  ready: boolean
-  operations: string[]
-  telemetry_path: string
-  version: string
-}
-
 // ── Projects & Chats ────────────────────────────────────────────────────
 
 /** A1: the project's linked repository main checkout, as the engine sees it now. */

@@ -53,8 +53,7 @@ flowchart LR
   readable as any other file in the workspace.
 - A chat whose control plane is unavailable fails the turn:
   `build_agent_request` raises `AgentSurfaceUnavailableError`, which is
-  published as a normal failed turn with a logged ERROR. The
-  `GET /api/agent/status` endpoint (Settings → Agent CLI) and server logs show
+  published as a normal failed turn with a logged ERROR. The server logs show
   the cause.
 - Plan-mode chats cannot call mutating operations. Results use stable
   `{ok,data}` / `{ok:false,error}` envelopes, and inputs are validated again by
@@ -73,11 +72,8 @@ flowchart LR
   `"mcp"` for `mcp__ciaobot__*`; other rows omit the key. The archive's per-turn
   `### Tools` section lists each call's input size and error flag, not its input.
 - `mcp_tool_calls.jsonl` is size-capped like the job-run log: past ~2 MB it is
-  trimmed to the newest 2000 records. Detailed records therefore cover only that
-  retained window, but the per-tool counters of everything dropped are rolled
-  into `.runtime/mcp_tool_calls_totals.json` first, so the Settings usage table
-  keeps reporting lifetime totals. `GET /api/mcp/usage` states the split rather
-  than leaving it implied. Telemetry is best-effort in both directions.
+  trimmed to the newest 2000 records. Telemetry is best-effort: a failed write
+  never fails the tool call.
 
 ## Permission model
 
@@ -115,7 +111,7 @@ terminal without a chat token.
 
 `OPERATIONS` in `ciao/mcp_server.py` defines operation names and schemas.
 Managed MCP discovery lists the tools available to the calling chat.
-`GET /api/agent/status` reports registered operations. Browser-session
+Browser-session
 administration, login/OAuth secrets, and raw server deploy endpoints remain
 PWA/operator-only.
 
