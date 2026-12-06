@@ -38,6 +38,7 @@ from urllib.parse import parse_qsl, urlsplit
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from starlette.datastructures import QueryParams
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 
@@ -148,6 +149,7 @@ from ciao.web.memory_pass import (
     is_memory_pass_project,
 )
 from ciao.web.project_chats import (
+    MAX_SEND_IDS_PER_TURN,
     _ALLOWED_IMAGE_EXTENSIONS,
     ChatPinConflictError,
     ChatTurnClosingError,
@@ -2998,17 +3000,19 @@ _PART_CACHE_MAX_ENTRIES = 256
 _PART_CACHE: dict[str, tuple[float, list[dict]]] = {}
 
 
-def _request_params(request: Request) -> dict[str, str]:
+def _request_params(request: Request) -> QueryParams:
     """Query params tolerant of hand-built request scopes.
 
     Real HTTP requests always carry ``scope["query_string"]``, but unit tests
     construct bare scopes; Starlette's ``query_params`` raises KeyError there.
     """
     raw = request.scope.get("query_string", b"")
-    return {k: v for k, v in parse_qsl(raw.decode("latin-1"))}
+    return QueryParams(parse_qsl(raw.decode("latin-1")))
 
 
-def _messages_json_response(request: Request, rows: list[dict]) -> JSONResponse:
+def _messages_json_response(
+    params: QueryParams, rows: list[dict], send_receipts: dict | None = None,
+) -> JSONResponse:
     """Serve history rows, paginated from the newest end when asked.
 
     Without ``offset``/``limit`` params this returns the legacy flat array so
@@ -3017,7 +3021,6 @@ def _messages_json_response(request: Request, rows: list[dict]) -> JSONResponse:
     counts rows back from the newest end (offset 0 is the live tail), and
     pruning + lazy markers are applied.
     """
-    params = _request_params(request)
     if "offset" not in params and "limit" not in params:
         return JSONResponse(rows)
 
@@ -3045,7 +3048,8 @@ def _messages_json_response(request: Request, rows: list[dict]) -> JSONResponse:
         "limit": limit,
         "hasMore": has_more,
         "nextOffset": offset + limit if has_more else None,
-    })
+        **({"send_receipts": send_receipts} if send_receipts is not None else {}),
+    }, headers={"Cache-Control": "no-store"} if send_receipts is not None else None)
 
 
 async def chat_messages(request: Request) -> JSONResponse:
@@ -3072,12 +3076,27 @@ async def chat_messages(request: Request) -> JSONResponse:
     chat = pcm.get_chat(chat_id)
     if chat is None:
         return JSONResponse({"error": "not found"}, status_code=404)
-    if _request_params(request).get("offset") in (None, "", "0"):
+    params = _request_params(request)
+    requested_ids = params.getlist("send_id")
+    if len(requested_ids) > MAX_SEND_IDS_PER_TURN:
+        return JSONResponse({"error": f"Request at most {MAX_SEND_IDS_PER_TURN} send IDs."}, status_code=400)
+    if params.get("offset") in (None, "", "0"):
         pcm.schedule_repo_location_refresh(chat_id)
     rows = await transcript_service._assemble_chat_messages(
         pcm, request.app.state.config, chat
     )
-    return _messages_json_response(request, rows)
+    receipts = None
+    if requested_ids and ("limit" in params or "offset" in params):
+        # Use the same ownership checks as a duplicate WebSocket send, after
+        # the asynchronous history read. An absent ID may have aged out.
+        receipts = {}
+        for send_id in dict.fromkeys(requested_ids):
+            turn = pcm.find_turn_by_send_id(chat_id, send_id)
+            if turn is not None:
+                receipts[send_id] = {"turn_index": turn["turn_index"]}
+            elif pcm.has_pending_send(chat_id, send_id):
+                receipts[send_id] = {"pending": True}
+    return _messages_json_response(params, rows, receipts)
 
 
 async def _cached_assembled_messages(pcm: Any, config: Any, chat: Any) -> list[dict]:

@@ -217,6 +217,7 @@ def test_storage_failure_reports_error_without_active_turn(admission_case, stora
     with client.websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
         ws.send_json({"type": "message", "text": "synthetic", "send_id": "storage-send"})
         frames = _frames_until(ws, lambda frames: frames[-1]["type"] == "error")
+        assert frames[-1]["send_id"] == "storage-send"
         assert not any(frame["type"] == "user_echo" or frame.get("message") == "thinking" for frame in frames)
     assert not probe.calls and manager.get_active_stream(chat.chat_id) is None
     assert CiaoControlPlane._chat_state_fields(SimpleNamespace(pcm=manager), chat)["active_turn"] is False
@@ -366,6 +367,33 @@ def test_empty_message_is_ignored_without_starting_a_stream() -> None:
     assert started == []
 
 
+@pytest.mark.parametrize("failure", ["restart", "missing-image", "invalid-images", "deleted"])
+def test_rejected_message_identifies_its_send(failure):
+    from ciao.web.project_chats import RestartDrainingError
+
+    started = []
+    app = _app(started)
+    pcm = app.state.project_chat_manager
+    pcm.resolve_image_ref = lambda ref: None
+
+    def draining(*args, **kwargs):
+        raise RestartDrainingError()
+
+    pcm.start_stream = draining
+    frame = {"type": "message", "text": "go", "send_id": "rejected"}
+    if failure in {"missing-image", "invalid-images"}:
+        frame.update(text="", images=["missing.jpg"] if failure == "missing-image" else None)
+    if failure == "deleted":
+        states = iter([pcm.get_chat("chat-1"), None])
+        pcm.get_chat = lambda _: next(states)
+    with signed_in(TestClient(app)).websocket_connect("/ws/chat/chat-1") as ws:
+        ws.send_json(frame)
+        response = _bounded_frame(ws)
+    assert response["send_id"] == "rejected"
+    assert response["type"] == ("server_restarting" if failure == "restart" else "error")
+    assert not started
+
+
 def test_ws_message_queues_image_only_follow_up() -> None:
     """Blank text with images is a sendable message, not a silent drop.
 
@@ -428,8 +456,9 @@ def test_archived_chat_is_rejected_without_starting_a_stream() ->  None:
 
     client = signed_in(TestClient(app))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_text('{"type":"message","text":"hello"}')
-        assert ws.receive_json()["archived"] is True
+        ws.send_json({"type": "message", "text": "hello", "send_id": "archived-id"})
+        frame = ws.receive_json()
+        assert frame["archived"] is True and frame["send_id"] == "archived-id"
     assert started == []
 
 
