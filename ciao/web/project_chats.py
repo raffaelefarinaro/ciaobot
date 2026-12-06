@@ -6451,17 +6451,6 @@ class ProjectChatManager:
                 return candidate
         return None
 
-    def _vault_root_for_chat(self, chat_id: str) -> Path | None:
-        """The vault folder of a chat's owning workspace, or None when unresolvable."""
-        chat = self._chats.get(chat_id)
-        project = self._projects.get(chat.project_id) if chat is not None else None
-        if project is None:
-            return None
-        try:
-            return Path(self._config.workspace_vault_root(project.workspace))
-        except ValueError:
-            return None
-
     def _agent_root_for_chat(self, chat_id: str) -> Path:
         """Resolve the agent root for a chat's owning workspace.
 
