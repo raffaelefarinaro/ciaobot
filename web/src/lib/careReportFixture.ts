@@ -53,7 +53,7 @@ function base(overrides: Partial<CareReport>): CareReport {
 
 const fiveDone = [
   step('unsure', 'done', 'apply ticked Unsure lines', 'Filed 3 ticked lines into People and Projects', '0 ticked lines remain'),
-  step('regions', 'done', 'consolidate regions', 'Trimmed profile region from 91% to 83%', 'ciao memory status -> pct 83'),
+  step('regions', 'done', 'consolidate regions', 'Trimmed profile region from 91% to 83%', 'memory_status -> pct 83'),
   step('learnings', 'done', 'promote learnings', 'Promoted 2 entries at (x3) into AGENTS.md', 'Learnings.md active 7'),
   step('stale', 'done', 're-check stale notes', 'Checked 4 notes, fixed 1', '3 of 4 still listed'),
   step('hygiene', 'done', 'vault index and audit', '2 dead links reported, none repaired', 'audit exit 1, 2 findings'),

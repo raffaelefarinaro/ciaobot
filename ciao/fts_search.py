@@ -832,7 +832,7 @@ def _index_directory_pass(
             # fully signed. What it gives up is a one-time repair: a note that a
             # timestamp-preserving restore had already desynced BEFORE the
             # upgrade stays stale, exactly as it is stale today, until it is
-            # next touched or `ciao index` rebuilds. Trading a
+            # next touched or `ciao vault-index` rebuilds. Trading a
             # guaranteed minute-long stall for every upgrading user against a
             # rare pre-existing staleness with a working recovery path.
             _write_meta_row(conn, meta_table, rel_str, st)

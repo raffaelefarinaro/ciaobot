@@ -8,7 +8,7 @@
 > endpoint that records a durable receipt for an accepted event (A3), the
 > dispatch that launches that event as an ordinary project chat (A4), the
 > Automations page that manages the triggers (A5), and the agent's own
-> management surface — the `ciao webhook` noun and the matching operations —
+> management surface — the `webhook_*` MCP tools —
 > together with the user/sender recipes and the capability text that describes it
 > (A6), and the session-authenticated **receipt-history read** over the same
 > journal, with a per-trigger history in that Automations page (#1044). What the
@@ -424,7 +424,7 @@ have taken.
   checked is the control plane (`workspace_webhook_*`), which refuses an
   unregistered workspace name before it reaches the store at all.
 - **A principal, a session or a login.** There is none. Management is
-  session-authenticated (`/api/*`) or agent-scoped (`ciao webhook`); ingress is
+  session-authenticated (`/api/*`) or agent-scoped (the `webhook_*` MCP tools); ingress is
   authorized by one trigger's own secret. No surface turns a webhook secret into
   a user, a session or a permission.
 - **Outbound callbacks, provider-specific signature adapters, public tunnels and

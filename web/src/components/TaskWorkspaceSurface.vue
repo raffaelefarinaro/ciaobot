@@ -177,7 +177,7 @@ let boardReadWorkspace = ''
  * Re-read the board: on mount, on a workspace switch, and after a refused write.
  *
  * On mount it is a refresh rather than a first load: coming back to the board
- * should show what an agent or `ciao task` did while the user was elsewhere, so
+ * should show what an agent did while the user was elsewhere, so
  * the rows stay on screen and only `loading` is set. The same call is the way
  * out of a 409 — the write was refused precisely because the record moved on, so
  * re-reading is the only correct next step.
@@ -209,7 +209,7 @@ function reloadBoard() {
 // rows instead of judging a linked task against the previous visit's.
 load()
 // The engine announced a change (`tasks_changed`) and the app-wide signals
-// re-read: an agent reported, a turn settled, `ciao task` wrote. Re-read the
+// re-read: an agent reported or wrote, a turn settled. Re-read the
 // board too, so its columns agree with the sidebar count while it is open.
 const taskSignals = useTaskSignalsStore()
 watch(() => taskSignals.tasks, () => {
@@ -2062,7 +2062,7 @@ async function loadDescription(taskId: string) {
  *
  * Every open reads. The description slot outlives both the dialog and the pane —
  * it is store state — so "the board already has this body" is a claim about an
- * instant that has passed: `ciao task`, an agent or a second browser can have
+ * instant that has passed: an agent or a second browser can have
  * edited the task since, and the reload that reported it did not carry the prose.
  * Skipping the read on a slot is how a stale body gets written back at a fresh
  * revision, with no 409 to stop it.
@@ -2809,7 +2809,7 @@ async function bodyWriteBase(task: Task, workspace: string): Promise<BodyBase> {
 async function saveDetail(): Promise<boolean> {
   if (!detailOpen.value) return true
   const task = detailTask.value
-  // The row can disappear while the editor is open (another tab, `ciao task`,
+  // The row can disappear while the editor is open (another tab,
   // an agent). There is no record to patch: never recreate one from a draft.
   // A dirty draft is refused so the close/replacement cannot drop it; a clean
   // one has nothing to write and may proceed.
@@ -3366,8 +3366,8 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
 
           <!-- 5 · genuinely empty. -->
           <p v-else-if="boardEmpty" class="task-empty hint">
-            No tasks in {{ workspace }} yet. Add one with New task, or file them
-            from the command line with <code>ciao task</code>.
+            No tasks in {{ workspace }} yet. Add one with New task,
+            or ask Ciaobot to file one in a chat.
           </p>
 
           <!-- One card, one render path. The unfiltered board is its lanes side

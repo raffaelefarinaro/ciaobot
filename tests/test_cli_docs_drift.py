@@ -16,7 +16,6 @@ from pathlib import Path
 import pytest
 
 from ciao import cli as operator_cli
-from ciao.core_prompt import managed_mcp_care_prompt
 
 ROOT = Path(__file__).resolve().parents[1]
 CARE_ROOT = ROOT / "ciao/stock/skills/ciao-capabilities/references/memory-operations"
@@ -55,8 +54,7 @@ def operator_surface() -> Surface:
 def _care_prompt() -> str:
     """The care orchestrator as a managed chat runs it."""
     schedules = json.loads((ROOT / "ciao/stock/schedules.json").read_text(encoding="utf-8"))
-    prompt = next(e["prompt"] for e in schedules["schedules"] if e["schedule_id"] == "system-memory-curation")
-    return managed_mcp_care_prompt(prompt)
+    return next(e["prompt"] for e in schedules["schedules"] if e["schedule_id"] == "system-memory-curation")
 
 
 def _active_steps() -> list[str]:

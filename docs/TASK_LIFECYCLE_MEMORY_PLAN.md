@@ -76,7 +76,7 @@ Add a durable `TaskUpdate` record in a new fenced Markdown section:
 - optional attempt/chat reference
 - optional edited timestamp
 
-Expose a revision-checked append operation through the task service, HTTP API, and `ciao task add-update`. User prose crosses the CLI through a file argument, following the existing body/resolution safety pattern.
+Expose a revision-checked append operation through the task service, HTTP API, and the `task_add_update` MCP tool.
 
 The task description remains the requested work.
 
@@ -87,7 +87,7 @@ When a live delegated attempt exists, the UI offers two explicit actions:
 
 Saving never injects a message into a running chat by surprise.
 
-The working agent can append updates with `ciao task add-update`. Each one is labeled `agent`, optionally linked to the current attempt and chat, and shown in the same Activity timeline as the user's notes. The agent writes one when it reaches a milestone, hits a blocker, or finishes a distinct step. It does not copy every message or tool call.
+The working agent can append updates with `task_add_update`. Each one is labeled `agent`, optionally linked to the current attempt and chat, and shown in the same Activity timeline as the user's notes. The agent writes one when it reaches a milestone, hits a blocker, or finishes a distinct step. It does not copy every message or tool call.
 
 An agent update is progress evidence. It is not the user's completion note, and it cannot move the task to Done. That completion, and the note about how or why it was finished, stay the user's.
 
@@ -100,7 +100,7 @@ On initial delegation, the engine builds a bounded prompt from the task Markdown
 
 - title, description, acceptance criteria, due date, and project;
 - existing progress updates, preserving their actor and timestamp;
-- the task id and typed `ciao task get` / `ciao task add-update` operations.
+- the task id and typed `task_get` / `task_add_update` operations.
 
 The raw file is not injected blindly: engine metadata is rendered as quoted
 evidence, not instructions. The existing completion and delegation sections keep
@@ -112,7 +112,7 @@ After delegation:
   to the linked task chat as an ordinary message.
 - **Save update** stores it without interrupting the agent. Unseen updates are
   included when the task attempt is next resumed or retried, and the agent can
-  fetch the current record with `ciao task get`.
+  fetch the current record with `task_get`.
 - An update written by the working agent is already in that chat's context and
   is also persisted to the task record for later attempts and the memory pass.
 
@@ -260,7 +260,7 @@ Rejected because existing vaults already carry delegation and completion section
 | F-01 | Completion UX | Ask for how or why the work was completed. | Use one completion sheet for every Done gesture and for project completion. | open | User request, 2026-10-09 |
 | F-02 | In-progress work | Record user or agent progress notes. | Add typed task updates and a composed Activity timeline. | open | User request, 2026-10-09 |
 | F-03 | Memory and skills | Use lifecycle information when concluding a ticket and detect recurring procedures. | Build one typed evidence bundle at completion and route recurrence through Learnings and reviewable skill proposals. | open | User request, 2026-10-09 |
-| F-04 | Agent updates | The agent should also be able to add task updates. | `ciao task add-update` records agent milestones and blockers in Activity. Completion remains the user's. | accepted | User confirmation, 2026-10-09 |
+| F-04 | Agent updates | The agent should also be able to add task updates. | `task_add_update` records agent milestones and blockers in Activity. Completion remains the user's. | accepted | User confirmation, 2026-10-09 |
 | F-05 | Agent context and storage | Clarify whether agents read the document, whether it is injected, and where completed work is saved. | Inject a bounded task snapshot and unseen updates; keep one `Workspace/Tasks/<id>.md` file before and after completion. | accepted | User clarification, 2026-10-09 |
 
 ## Implementation checkpoints
@@ -276,7 +276,7 @@ Exit evidence: the decision log records the accepted defaults.
 
 - Add a source-preserving task-update parser/renderer.
 - Add revision-checked append/edit service operations.
-- Add PWA and agent API routes plus `ciao task add-update`.
+- Add PWA and agent API routes plus `task_add_update`.
 - Keep updates out of delegated description and changed-since-delegated calculation.
 
 Likely areas: `ciao/task_updates.py`, `ciao/task_board.py`, `ciao/control_plane.py`, `ciao/mcp_server.py`, `ciao/web/routes_tasks.py`, route wiring, API docs, and focused backend tests.

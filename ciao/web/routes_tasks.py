@@ -1,8 +1,8 @@
 """``/api/tasks*``: the session-authenticated task board surface.
 
 Every task route is a thin wrapper over one workspace-scoped service — the same
-``workspace_task_*`` methods in ``ciao.control_plane`` that back ``ciao task …``
-on the agent surface — so the board a browser drives and the board an agent
+``workspace_task_*`` methods in ``ciao.control_plane`` that back the ``task_*`` MCP
+tools — so the board a browser drives and the board an agent
 reads cannot drift apart in what they are allowed to do. This module is
 transport only: request parsing, the workspace check, and the mapping of one
 typed refusal to one HTTP status. No task rule lives here, and nothing here

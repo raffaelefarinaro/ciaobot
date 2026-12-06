@@ -1,6 +1,6 @@
 # Step unsure: apply the ticked lines on the Unsure list
 
-In Managed MCP Care, read region usage with ciaobot MCP `memory_status` in place of the CLI read below, including after every successful region write.
+In Managed MCP Care, read region usage with ciaobot MCP `memory_status`, including after every successful region write.
 
 ## Inputs
 - `<vault>/Workspace/Unsure.md`: a `- [x]` line was checked; older lines can lack a complete proposed change. A `- [ ]` line is not yours to act on.

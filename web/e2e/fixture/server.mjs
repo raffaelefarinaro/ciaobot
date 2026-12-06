@@ -207,7 +207,7 @@ const NATIVE_BACKGROUND_TRANSCRIPT = [
  * user's instructions in their own fence (fence tokens in user text escaped).
  */
 const TASK_HANDOVER_PROMPT = [
-  'You are working on a task from the board. When you finish, report with `ciao task report ship`.',
+  'You are working on a task from the board. When you finish, report with `task_report`.',
   '',
   'Title: Iciar: reply to Xmas 2026 email',
   'Status: in_progress',

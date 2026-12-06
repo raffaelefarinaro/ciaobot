@@ -2072,7 +2072,7 @@ class CiaoControlPlane:
         asked for it; a target argument would let a caller put one anywhere it
         could name. The chat is therefore the principal's own, and it is
         resolved by its *exact* id: ``_chat_scope`` falls back to an unambiguous
-        title, which is right for ``chat get`` and wrong here, because a title
+        title, which is right for ``chat_get`` and wrong here, because a title
         is a name the caller chose.
 
         The values are untrusted, model-authored text and can carry a
@@ -2422,7 +2422,7 @@ class CiaoControlPlane:
 
         The one choke point for ``tasks_changed`` on ``/ws/events``: both stores
         call it after every write that landed, so a route, an agent's
-        ``ciao task`` call and a turn settling at its end all announce through
+        ``task_*`` tool call and a turn settling at its end all announce through
         the same place. The event carries only the workspace name — the same
         name ``/api/tasks?workspace=`` takes — and the client re-reads.
 
@@ -3370,8 +3370,8 @@ class CiaoControlPlane:
     ) -> dict[str, Any]:
         """Remove one task record from one workspace, revision-checked.
 
-        Shared by the PWA's session route and the agent's own ``ciao task
-        delete``, because the user may ask an agent to remove a task. It is
+        Shared by the PWA's session route and the agent's own ``task_delete``
+        review, because the user may ask an agent to remove a task. It is
         permanent and removes only that record, including the notes, history
         and log stored inside its file: it does not delete or archive linked
         chats, stop a running turn, discard attempt history, or mark anything
@@ -5701,7 +5701,7 @@ class CiaoControlPlane:
         entry = next((item for item in self.schedules.list_entries() if item.schedule_id == schedule_id), None)
         if entry is None or (entry.owner_chat_id and entry.owner_chat_id != principal.chat_id):
             # Another chat's loop is not reachable from here, by any schedule verb.
-            # It reads as absent, as `loop stop` reports it.
+            # It reads as absent, as `loop_stop` reports it.
             raise ControlPlaneError("schedule_not_found", f"Schedule '{schedule_id}' was not found.")
         self._schedule_access_check(principal)(entry)
         resolved: ScheduleEntry = entry
@@ -5942,7 +5942,7 @@ class CiaoControlPlane:
         publish_automations_changed(self.pcm)
         return _ok({"deleted": deleted, "schedule_id": schedule_id})
 
-    # ---- chat-owned loops (`ciao loop`) -------------------------------
+    # ---- chat-owned loops (`loop_*` tools) ----------------------------
 
     def _own_loops(self, principal: AgentPrincipal) -> list[ScheduleEntry]:
         """The loops this chat owns, in the caller's workspace. The chat is the token's."""

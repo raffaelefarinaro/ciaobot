@@ -22,11 +22,11 @@ export const OPTIMIZE_CHAT_TITLE = 'Trim always-loaded memory'
 /** The opening draft for `guidePath`. */
 export function memoryOptimizeSeed(guidePath: string): string {
   return [
-    `Help me trim what every chat loads. Read the two bounded regions in \`${guidePath}\` (\`ciao:memory\` and \`ciao:profile\`) and run \`ciao memory status\`. Tell me which region is over or near its cap.`,
+    `Help me trim what every chat loads. Read the two bounded regions in \`${guidePath}\` (\`ciao:memory\` and \`ciao:profile\`) and call \`memory_status\`. Tell me which region is over or near its cap.`,
     '',
     'Then propose a trimmed version of each region: merge duplicates, drop entries that are expired, stale or can be found elsewhere, move facts that only matter to one project into that project\'s doc, and shorten the wording. Keep every lasting fact I would miss.',
     '',
-    'Show me the before and after and wait for my approval. Only after I agree, apply it with `ciao memory update`, logging each removed or replaced entry in `Workspace/Memory-Consolidations.md` in the vault with `by: chat <this chat\'s id>`, as the undo-log rule in the memory guide says. Then run `ciao memory status` again and tell me the new percentages.',
+    'Show me the before and after and wait for my approval. Only after I agree, apply it with `memory_update`, logging each removed or replaced entry in `Workspace/Memory-Consolidations.md` in the vault with `by: chat <this chat\'s id>`, as the undo-log rule in the memory guide says. Then call `memory_status` again and tell me the new percentages.',
   ].join('\n')
 }
 

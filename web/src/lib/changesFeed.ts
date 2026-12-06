@@ -329,7 +329,7 @@ export function undoSeed(entry: ChangeEntry, options: { pinned: string; undoLogP
   ]
   if (entry.why) written.push(`Why it was changed: ${entry.why}`)
   const how = entry.region
-    ? `Put the earlier text back into the ciao:${entry.region} region with \`ciao memory update\``
+    ? `Put the earlier text back into the ciao:${entry.region} region with \`memory_update\``
     : pinnedIsLog
       ? 'The undo log names no note that is there now. Find where the earlier text belongs first and tell me, then put it back there'
       : 'Put the earlier text back where it belongs in the pinned note'

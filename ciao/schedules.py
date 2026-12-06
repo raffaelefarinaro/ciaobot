@@ -1106,7 +1106,7 @@ FAILED_RUN_STATUSES = frozenset({"error"})
 COMPLETED_RUN_STATUSES = frozenset({"ok", "skipped"})
 
 # Row status for a run whose agent found an external service unreachable and
-# armed a network retry in its chat (`chat retry --action set --kind network`).
+# armed a network retry in its chat (`chat_retry`).
 # Neither failed nor completed: catch_up must not re-dispatch it and
 # the Missed list must not show it. The retry turn's end writes "ok", or "error"
 # once the retry cap is spent (ProjectChatManager._settle_schedule_retry).
@@ -2695,7 +2695,7 @@ class ScheduleStore:
         except json.JSONDecodeError:
             logger.exception("Failed to parse stock system schedules")
             return []
-        from ciao.core_prompt import managed_mcp_care_prompt, resolve_prompt_asset_paths
+        from ciao.core_prompt import resolve_prompt_asset_paths
 
         definitions = [
             item for item in data.get("schedules", [])
@@ -2704,8 +2704,6 @@ class ScheduleStore:
         for item in definitions:
             prompt = item.get("prompt")
             if isinstance(prompt, str):
-                if item.get("schedule_id") == CARE_SCHEDULE_BASE_ID:
-                    prompt = managed_mcp_care_prompt(prompt)
                 item["prompt"] = resolve_prompt_asset_paths(prompt)
         self._system_definitions = definitions
         return definitions

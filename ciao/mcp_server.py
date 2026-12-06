@@ -1247,16 +1247,13 @@ async def _op_task_update(service: CiaoMcpService, task_id: str, expected_revisi
 
 
 async def _op_task_delete(service: CiaoMcpService, task_id: str,
-                          expected_revision: str, reason: str) -> dict[str, Any]:
+                          expected_revision: str) -> dict[str, Any]:
     """Permanently remove one task record, only when the user clearly asked.
 
     Args:
         task_id: The task's 32-hex id, from `task_list` or `task_get`.
         expected_revision: The `revision` you read. A stale one removes
             nothing — re-read rather than resending the same revision.
-        reason: Required. Why the record is being removed, in the user's words.
-            An empty one is refused. Stored with the decision and read by the
-            weekly rules pass, never acted on.
 
     This removes only that task file, including the notes, history and
     delegation log stored inside it. It does not delete or archive linked

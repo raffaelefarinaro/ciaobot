@@ -1,4 +1,4 @@
-"""`ciao note create`: the module and the control-plane method.
+"""`note_create`: the module and the control-plane method.
 
 The module tests build a vault under ``tmp_path`` against the stock category
 registry. The control-plane tests bind the real methods onto a stub install, the

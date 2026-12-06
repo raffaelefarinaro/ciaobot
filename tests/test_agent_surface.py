@@ -398,7 +398,7 @@ def test_task_delete_is_destructive_but_only_prepares_a_review(tmp_path: Path) -
             client,
             token,
             "task_delete",
-            {"task_id": created["id"], "expected_revision": created["revision"], "reason": "user asked"},
+            {"task_id": created["id"], "expected_revision": created["revision"]},
         )
         assert response.status_code == 200, response.text
         data = response.json()["data"]
@@ -457,7 +457,7 @@ def test_an_unattended_turn_cannot_delete_task(tmp_path: Path) -> None:
             client,
             token,
             "task_delete",
-            {"task_id": created["id"], "expected_revision": created["revision"], "reason": "user asked"},
+            {"task_id": created["id"], "expected_revision": created["revision"]},
         )
         assert refused.status_code == 422
         assert refused.json()["error"]["code"] == "unattended_forbidden"
@@ -470,7 +470,7 @@ def test_an_unattended_turn_cannot_delete_task(tmp_path: Path) -> None:
             client,
             token,
             "task_delete",
-            {"task_id": created["id"], "expected_revision": created["revision"], "reason": "user asked"},
+            {"task_id": created["id"], "expected_revision": created["revision"]},
         )
         assert allowed.status_code == 200, allowed.text
         assert allowed.json()["data"]["state"] == "review_required"
@@ -496,7 +496,7 @@ def test_task_delete_review_writes_nothing_in_any_mode(tmp_path: Path) -> None:
             client,
             token,
             "task_delete",
-            {"task_id": created["id"], "expected_revision": created["revision"], "reason": "user asked"},
+            {"task_id": created["id"], "expected_revision": created["revision"]},
         )
         assert review.status_code == 200, review.text
         assert review.json()["data"]["state"] == "review_required"
@@ -506,7 +506,7 @@ def test_task_delete_review_writes_nothing_in_any_mode(tmp_path: Path) -> None:
             client,
             "",
             "task_delete",
-            {"task_id": created["id"], "expected_revision": created["revision"], "reason": "user asked"},
+            {"task_id": created["id"], "expected_revision": created["revision"]},
         )
         assert unauthenticated.status_code == 401
         assert unauthenticated.json()["error"]["code"] == "unauthorized"
@@ -517,7 +517,7 @@ def test_task_delete_review_writes_nothing_in_any_mode(tmp_path: Path) -> None:
             client,
             other_workspace,
             "task_delete",
-            {"task_id": created["id"], "expected_revision": created["revision"], "reason": "user asked"},
+            {"task_id": created["id"], "expected_revision": created["revision"]},
         )
         assert cross.status_code == 422
         assert cross.json()["error"]["code"] == "task_not_found"

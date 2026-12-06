@@ -259,7 +259,7 @@ export const useWebhookStore = defineStore('webhooks', () => {
    * The pane calls this on mount and on a workspace switch, where a list already
    * held for the same workspace is still the right one to draw. Everything else
    * — a manual refresh, and every write's refusal — goes through {@link reload},
-   * which always reads: a list drawn before somebody ran the agent CLI is stale
+   * which always reads: a list drawn before an agent changed a webhook is stale
    * the moment it is drawn.
    */
   async function ensureLoaded(workspace: string): Promise<void> {

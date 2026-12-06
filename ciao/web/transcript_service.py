@@ -1041,8 +1041,8 @@ def _render_acp_journal(
             content = _strip_injected_context(str(record.get("text") or "")).strip()
             if not content:
                 continue
-            # A hidden continuation is a turn the host sent itself (after `ciao chat
-            # reload`): skipped before user_idx advances, and it marks the answer
+            # A hidden continuation is a turn the host sent itself (after
+            # `chat_reload`): skipped before user_idx advances, and it marks the answer
             # before it as final, as the other renderers do.
             if cli_envelopes.is_hidden_continuation(content):
                 # Activity runs and subagent cards are not dict rows yet: the scan skips them.

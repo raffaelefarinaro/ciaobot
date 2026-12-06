@@ -1,4 +1,4 @@
-"""The drive loop's reload after an agent ran `ciao chat reload` mid-turn."""
+"""The drive loop's reload after an agent called `chat_reload` mid-turn."""
 
 from __future__ import annotations
 
