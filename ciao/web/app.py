@@ -57,7 +57,6 @@ from ciao.web.routes_auth import (
 )
 from ciao.web.routes_api import (
     addresses_endpoint,
-    admin_add_skill,
     admin_deploy,
     admin_drain,
     admin_drain_cancel,
@@ -394,7 +393,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
             methods=["POST"],
         ),
         Route("/api/workspaces/{name}/archive", archive_workspace_setting, methods=["POST"]),
-        Route("/api/workspaces/{name}", archive_workspace_setting, methods=["DELETE"]),
         Route("/api/projects", list_projects, methods=["GET"]),
         Route("/api/projects", create_project, methods=["POST"]),
         # Literal `completed` paths must precede the {project_id} pattern so
@@ -640,7 +638,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/service/login", service_login_status, methods=["GET"]),
         Route("/api/service/login", service_login_update, methods=["PATCH"]),
         Route("/api/admin/skills", admin_skills, methods=["GET"]),
-        Route("/api/admin/skills/add", admin_add_skill, methods=["POST"]),
         Route("/api/skills/import", skill_import, methods=["POST"]),
         # WebSocket
         WebSocketRoute("/ws/chat/{chat_id}", ws_chat),

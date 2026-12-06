@@ -8026,17 +8026,6 @@ async def admin_skills(request: Request) -> JSONResponse:
     )
 
 
-async def admin_add_skill(request: Request) -> JSONResponse:
-    """Deprecated: GitHub skill install removed.
-
-    Kept as a 410 for old clients that still POST to this route.
-    """
-    return JSONResponse(
-        {"ok": False, "error": "GitHub skill install removed. Add a local folder under skills/<name>/ or upload a zip via POST /api/skills/import."},
-        status_code=410,
-    )
-
-
 def _with_warnings(message: str, warnings: list[str]) -> str:
     """Append non-blocking import notes to a success message."""
     return " ".join([message, *warnings]) if warnings else message
