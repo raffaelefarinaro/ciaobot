@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ciaobot-v1.10.0'
+const CACHE_NAME = 'ciaobot-v2.0.0'
 const STATIC_ASSETS = ['/', '/index.html', '/manifest.json', '/icons/icon-192.png', '/icons/icon-512.png', '/brand/ciaobot-wordmark.png', '/brand/ciaobot-wordmark-light.png']
 const ICON = '/icons/icon-192.png'
 const BADGE = '/icons/icon-192.png'

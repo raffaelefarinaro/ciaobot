@@ -6,4 +6,4 @@ __all__ = ["__version__"]
 # top-level literal (scripts/release.py matches ``^__version__ = "..."``) and
 # refuses to cut a release when the two disagree. Reading it here instead of
 # asking importlib.metadata saves a site-packages scan on every process start.
-__version__ = "1.10.0"
+__version__ = "2.0.0"
