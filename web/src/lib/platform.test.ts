@@ -75,8 +75,10 @@ describe('app-presence abstraction', () => {
   })
 
   it('reads the desktop marker only in lib/pwaPlatform.ts', () => {
+    // Workshop stories can provide the same marker as the native app.
     const readers = sourceFiles()
       .filter(file => !file.includes('__tests__') && !file.endsWith('.test.ts'))
+      .filter(file => !file.startsWith(join(SRC, 'stories') + sep))
       .filter(file => readFileSync(file, 'utf8').includes(MARKER))
     expect(readers).toEqual([MARKER_READER])
   })

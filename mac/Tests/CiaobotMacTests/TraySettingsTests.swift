@@ -156,6 +156,7 @@ private final class FakeSettingsNotifications: NotificationMenuProviding {
 
     @discardableResult func performMenuAction() -> Bool { actionCount += 1; return true }
     func refreshIfNeeded() { refreshCount += 1 }
+    func refreshAuthorization() {}
     func stop() { stopCount += 1 }
 }
 

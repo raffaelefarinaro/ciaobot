@@ -30,9 +30,12 @@ private final class FakeNotificationClient: NotificationPermissionClient {
     var onActivation: ((ChatNotificationTarget) -> Void)?
     var authorization: ChatNotificationAuthorization = .notDetermined
     var grantsPermission = true
+    var authorizationAfterGrant: ChatNotificationAuthorization = .authorized
     var requestError: Error?
     var holdRequest = false
+    var holdNextStatus = false
     private var pendingRequest: ((ChatNotificationAuthorizationRequest) -> Void)?
+    private var pendingStatus: (() -> Void)?
 
     private(set) var prepareCount = 0
     private(set) var statusCount = 0
@@ -46,7 +49,19 @@ private final class FakeNotificationClient: NotificationPermissionClient {
 
     func authorizationStatus(completion: @escaping (ChatNotificationAuthorization) -> Void) {
         statusCount += 1
+        if holdNextStatus {
+            holdNextStatus = false
+            let capturedStatus = authorization
+            pendingStatus = { completion(capturedStatus) }
+            return
+        }
         completion(authorization)
+    }
+
+    func finishHeldStatus() {
+        let callback = pendingStatus
+        pendingStatus = nil
+        callback?()
     }
 
     func requestAuthorization(completion: @escaping (ChatNotificationAuthorizationRequest) -> Void) {
@@ -70,7 +85,7 @@ private final class FakeNotificationClient: NotificationPermissionClient {
             completion(.failed(requestError.localizedDescription))
             return
         }
-        authorization = grantsPermission ? .authorized : .denied
+        authorization = grantsPermission ? authorizationAfterGrant : .denied
         completion(grantsPermission ? .granted : .denied)
     }
 
@@ -670,6 +685,65 @@ final class ChatNotificationsTests: XCTestCase {
         controller.stop()
     }
 
+    func testGrantWithDeliveryOffNeverStartsSendingNotifications() async {
+        let client = FakeNotificationClient()
+        client.authorizationAfterGrant = .deliveryOff
+        let preferences = MemoryNotificationPreference()
+        let provider = NotificationFakeCookieProvider()
+        provider.cookies = [makeCookie()]
+        let transport = NotificationFakeTransport()
+        let controller = makeController(
+            status: connectedStatus(origin),
+            client: client,
+            preferences: preferences,
+            provider: provider,
+            transport: transport
+        )
+        controller.start()
+        await settle()
+
+        XCTAssertTrue(controller.performMenuAction())
+        await settle()
+
+        XCTAssertEqual(client.requestCount, 1)
+        XCTAssertEqual(controller.state, .deliveryOff)
+        XCTAssertFalse(preferences.isEnabled)
+        XCTAssertTrue(transport.opens.isEmpty)
+        controller.stop()
+    }
+
+    func testOldAuthorizationReadCannotUndoSuccessfulOptIn() async {
+        let client = FakeNotificationClient()
+        let preferences = MemoryNotificationPreference()
+        let provider = NotificationFakeCookieProvider()
+        provider.cookies = [makeCookie()]
+        let transport = NotificationFakeTransport()
+        let controller = makeController(
+            status: connectedStatus(origin),
+            client: client,
+            preferences: preferences,
+            provider: provider,
+            transport: transport
+        )
+        let bridge = AppSettingsBridge()
+        bridge.bind(notifications: controller, systemSettings: nil)
+        controller.start()
+        await settle()
+
+        client.holdNextStatus = true
+        bridge.refreshNotifications()
+        XCTAssertTrue(controller.performMenuAction())
+        await settle()
+        XCTAssertEqual(controller.state, .on)
+        XCTAssertEqual(transport.opens.count, 1)
+
+        client.finishHeldStatus()
+        await settle()
+        XCTAssertEqual(controller.state, .on)
+        XCTAssertTrue(preferences.isEnabled)
+        controller.stop()
+    }
+
     func testDeliveryOffNeedsANewOptInOnceTheOSChannelsAreEnabled() async {
         let status = connectedStatus(origin)
         let client = FakeNotificationClient()
@@ -691,7 +765,9 @@ final class ChatNotificationsTests: XCTestCase {
         XCTAssertEqual(controller.state, .deliveryOff)
 
         client.authorization = .authorized
-        controller.refreshIfNeeded()
+        let bridge = AppSettingsBridge()
+        bridge.bind(notifications: controller, systemSettings: nil)
+        bridge.refreshNotifications()
         await settle()
 
         XCTAssertEqual(controller.state, .off, "Fixing the OS channels does not silently opt in.")
@@ -1100,10 +1176,24 @@ final class ChatNotificationsTests: XCTestCase {
             await settle()
             XCTAssertEqual(transport.opens.count, 1, "\(reason) must not be silently retried.")
 
+            let bridge = AppSettingsBridge()
+            bridge.bind(notifications: controller, systemSettings: nil)
+            bridge.refreshNotifications()
+            await settle()
+            XCTAssertEqual(transport.opens.count, 1, "Returning to the app is not an explicit stream retry.")
+
             // Opening the menu may retry once, but only the same selected origin.
+            client.holdNextStatus = true
             controller.refreshIfNeeded()
+            bridge.refreshNotifications()
+            await settle()
+            client.finishHeldStatus()
             await settle()
             XCTAssertEqual(transport.opens.count, 2)
+            guard transport.opens.count == 2 else {
+                controller.stop()
+                continue
+            }
             XCTAssertEqual(transport.opens[1].origin.canonicalKey, origin.canonicalKey)
             controller.stop()
         }
