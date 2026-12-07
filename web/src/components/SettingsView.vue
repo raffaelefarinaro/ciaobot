@@ -3195,11 +3195,6 @@ const updatesCompact = computed(() => {
 
 </script>
 
-<!-- Styles the extracted Settings panels share with this view. Scoped rules
-     do not cross into a child component, so anything a child needs lives in
-     the shared sheet and both sides pull it in. It loads first, which keeps
-     every rule that used to follow one of these still following it. -->
-
 <style scoped>
 .settings-pane {
   display: flex;
