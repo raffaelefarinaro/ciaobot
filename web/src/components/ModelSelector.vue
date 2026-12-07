@@ -1035,6 +1035,9 @@ onMounted(() => {
     display: none;
   }
   .model-selector__options {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
     margin-inline-start: auto;
     padding-inline: var(--space-2);
     min-height: var(--touch, 44px);
@@ -1046,7 +1049,6 @@ onMounted(() => {
     font-size: var(--text-sm);
     cursor: pointer;
   }
-  .model-selector__options svg { vertical-align: middle; }
   .model-selector__options[aria-expanded="true"] svg { transform: rotate(90deg); }
   .model-selector__options[aria-expanded="true"] { color: var(--fg); background: var(--bg3); }
   .model-selector__options:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
