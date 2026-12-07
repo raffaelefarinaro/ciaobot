@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Mock } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { api } from '../lib/api'
+import { useProjectStore } from './projects'
 import { useUnsureStore } from './unsure'
 import type { UnsureList } from '../lib/unsureList'
 
@@ -29,6 +30,20 @@ describe('unsure store', () => {
     setActivePinia(createPinia())
     apiGet.mockReset()
     apiPost.mockReset()
+  })
+
+  it('refreshes the loaded list on its linked archive but ignores unrelated archives', async () => {
+    const first = listOf(['- Discuss: a', '- Discuss: b'])
+    first.items[0].discussion_chat_id = 'chat-mine'
+    apiGet.mockResolvedValueOnce(first)
+    const store = useUnsureStore()
+    store.show('work')
+    await vi.waitFor(() => expect(store.list?.items).toHaveLength(2))
+    useProjectStore().lastArchivedChatId = 'chat-other'
+    expect(apiGet).toHaveBeenCalledTimes(1)
+    apiGet.mockResolvedValueOnce(listOf(['- Discuss: b']))
+    useProjectStore().lastArchivedChatId = 'chat-mine'
+    await vi.waitFor(() => expect(store.list?.items.map(item => item.raw)).toEqual(['- Discuss: b']))
   })
 
   it('puts a removed line back through the route and takes the list it answers', async () => {

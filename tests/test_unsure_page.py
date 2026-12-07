@@ -7,6 +7,7 @@ ticks, unticks or removes one line, named by a hash of its exact text.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -651,3 +652,405 @@ def test_a_line_id_has_nothing_after_it() -> None:
     assert ul.is_line_id(good)
     assert not ul.is_line_id(good + "\n")
     assert not ul.is_line_id(good + " ")
+
+
+@pytest.fixture
+def discussion(setup):
+    from ciao.sessions import StateStore
+    from ciao.transcripts import TranscriptStore
+    from ciao.web.project_chats import ProjectChatManager
+
+    cfg = setup.app.state.config
+    pcm = ProjectChatManager(cfg, state_store=StateStore(cfg.state_path, setup.root, cfg.media_root),
+                             transcript_store=TranscriptStore(setup.root, setup.root / "transcripts"),
+                             path=setup.root / "web_projects.json")
+    setup.app.state.project_chat_manager = pcm
+    general = next(p for p in pcm.list_projects("personal") if p.name == "General")
+    return SimpleNamespace(pcm=pcm, cfg=cfg, endpoint=f"/api/projects/{general.project_id}/chats")
+
+
+def _discussion_token(setup):
+    return setup.client.get("/api/memory/unsure?workspace=personal").json()["discussion_token"]
+
+
+def test_discussion_link_survives_reload_and_only_its_successful_archive_clears_finding(setup, monkeypatch, discussion):
+    pcm, cfg, endpoint = discussion.pcm, discussion.cfg, discussion.endpoint
+    conflict = "- Discuss: Which launch date was confirmed?"
+    original = f"# Unsure\n{conflict}\n{OBSERVATION}\n{PLAIN}\n{COMPLETE}\n"
+    path = _write(setup.vault, original)
+    other = _write(setup.root / "memory-vault/work", original)
+    body = {"title": "Settle launch date", "unsure_item_id": ul.line_id(conflict), "unsure_token": _discussion_token(setup), "unsure_section": "Unsure"}
+    chat = setup.client.post(endpoint, json=body).json()["chat_id"]
+    pcm._load()
+    assert setup.client.post(endpoint, json=body).json()["chat_id"] == chat
+    assert setup.client.get("/api/memory/unsure?workspace=personal").json()["items"][0]["discussion_chat_id"] == chat
+    assert "discussion_chat_id" not in setup.client.get("/api/memory/unsure?workspace=work").json()["items"][0]
+    for invalid in (OBSERVATION, COMPLETE):
+        assert setup.client.post(endpoint, json={**body, "unsure_item_id": ul.line_id(invalid)}).status_code == 409
+    unrelated = setup.client.post(endpoint, json={"title": body["title"]}).json()["chat_id"]
+    assert setup.client.post(f"/api/chats/{unrelated}/archive").is_success
+    with monkeypatch.context() as patch:
+        def fail(*args):
+            raise OSError("archive unavailable")
+        patch.setattr(pcm, "_read_archive_inputs", fail)
+        with pytest.raises(OSError):
+            setup.client.post(f"/api/chats/{chat}/archive")
+    assert path.read_text() == original
+    assert setup.client.post(f"/api/chats/{chat}/archive").is_success
+    assert path.read_text() == original.replace(conflict + "\n", "")
+    assert other.read_text() == original
+
+    # Reintroducing the same text after a completed archive is a new finding.
+    path.write_text(original)
+    assert setup.client.post(f"/api/chats/{chat}/archive").is_success
+    assert path.read_text() == original
+    body["unsure_token"] = _discussion_token(setup)
+    successor = setup.client.post(endpoint, json=body).json()["chat_id"]
+    assert successor != chat
+    changed = original.replace(conflict, "- [x] Previously checked: launch date")
+    path.write_text(changed)
+    assert setup.client.post(f"/api/chats/{successor}/archive").is_success
+    assert path.read_text() == changed
+
+    # Even the same logical workspace cannot carry an old link to a replacement vault.
+    path.write_text(original)
+    body["unsure_token"] = _discussion_token(setup)
+    previous = setup.client.post(endpoint, json=body).json()["chat_id"]
+    replacement = _write(setup.root / "replacement", original)
+    cfg.workspaces["personal"].vault_root = str(replacement.parent.parent)
+    assert "discussion_chat_id" not in setup.client.get("/api/memory/unsure?workspace=personal").json()["items"][0]
+    assert setup.client.post(f"/api/chats/{previous}/archive").is_success
+    assert replacement.read_text() == path.read_text() == original
+
+
+def test_renumbered_duplicate_in_another_section_is_not_the_linked_finding(setup, discussion):
+    line = "- Discuss: same text"
+    path = _write(setup.vault, f"# First\n{line}\n# Second\n{line}\n")
+    body = {"unsure_item_id": ul.line_id(line), "unsure_token": _discussion_token(setup), "unsure_section": "First"}
+    chat = setup.client.post(discussion.endpoint, json=body).json()["chat_id"]
+    surviving = f"# First\n# Second\n{line}\n"
+    path.write_text(surviving)
+    assert setup.client.post(discussion.endpoint, json=body).status_code == 409
+    assert "discussion_chat_id" not in setup.client.get("/api/memory/unsure?workspace=personal").json()["items"][0]
+    assert setup.client.post(f"/api/chats/{chat}/archive").is_success
+    assert path.read_text() == surviving
+    path.write_text(f"# First\n{line}\n{line}\n")
+    body["unsure_token"] = _discussion_token(setup)
+    assert setup.client.post(discussion.endpoint, json=body).status_code == 409
+
+
+def test_cleanup_write_failure_is_not_replayed_after_committed_archive(setup, discussion, monkeypatch):
+    line = "- Discuss: evidence"
+    path = _write(setup.vault, line + "\n")
+    body = {"unsure_item_id": ul.line_id(line), "unsure_token": _discussion_token(setup), "unsure_section": ""}
+    chat = setup.client.post(discussion.endpoint, json=body).json()["chat_id"]
+    from unittest.mock import AsyncMock, Mock
+    from ciao.web.project_chats import ArchiveOutcome
+
+    pcm = discussion.pcm
+    postprocess = AsyncMock()
+    publish = Mock(wraps=pcm._events.publish)
+    monkeypatch.setattr(pcm._events, "publish", publish)
+    monkeypatch.setattr(pcm, "run_archive_postprocess", postprocess)
+    monkeypatch.setattr(pcm, "_read_archive_inputs", lambda *args: ArchiveOutcome(setup.root / "chat.md", 1))
+    def fail(*args, **kwargs):
+        raise OSError("vault read-only")
+    with monkeypatch.context() as patch:
+        patch.setattr(ul, "write_queue_atomically", fail)
+        assert setup.client.post(f"/api/chats/{chat}/archive").is_success
+    postprocess.assert_awaited_once()
+    assert any(args[0]["type"] == "chat_archived" for args, _ in publish.call_args_list)
+    discussion.pcm._load()
+    assert setup.client.post(f"/api/chats/{chat}/archive").is_success
+    assert path.read_text() == line + "\n"
+
+
+def test_discussion_creation_lock_contention_and_failed_registry_write(setup, discussion, monkeypatch):
+    from ciao.workspaces import acquire_workspace_registry
+
+    line = "- Discuss: evidence"
+    _write(setup.vault, line + "\n")
+    body = {"unsure_item_id": ul.line_id(line), "unsure_token": _discussion_token(setup), "unsure_section": ""}
+    with acquire_workspace_registry(discussion.cfg):
+        assert setup.client.post(discussion.endpoint, json=body).status_code == 503
+    with monkeypatch.context() as patch:
+        def fail():
+            raise OSError("disk full")
+        patch.setattr(discussion.pcm, "_save", fail)
+        assert setup.client.post(discussion.endpoint, json=body).status_code == 503
+    assert setup.client.post(discussion.endpoint, json=body).status_code == 201
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_archive_registry_fault_consumes_link_only_with_committed_archive(setup, discussion, monkeypatch, committed):
+    line = "- Discuss: same words"
+    original = line + "\n"
+    path = _write(setup.vault, original)
+    body = {"unsure_item_id": ul.line_id(line), "unsure_token": _discussion_token(setup), "unsure_section": ""}
+    chat_id = setup.client.post(discussion.endpoint, json=body).json()["chat_id"]
+    pcm = discussion.pcm
+    save = pcm._save
+    chat = pcm.get_chat(chat_id)
+    def fail_at_commit(*args, **kwargs):
+        if not chat.archived:
+            return save(*args, **kwargs)
+        if committed:
+            save(*args, **kwargs)
+        raise OSError("archive registry failure")
+    with monkeypatch.context() as patch:
+        patch.setattr(pcm, "_save", fail_at_commit)
+        if committed:
+            assert setup.client.post(f"/api/chats/{chat_id}/archive").is_success
+            assert path.read_text() == ""
+        else:
+            with pytest.raises(OSError):
+                setup.client.post(f"/api/chats/{chat_id}/archive")
+            assert path.read_text() == original
+    pcm._load()
+    if committed:
+        path.write_text(original)
+    assert setup.client.post(f"/api/chats/{chat_id}/archive").is_success
+    assert path.read_text() == (original if committed else "")
+
+
+def test_care_starting_during_archive_keeps_finding(setup, discussion, monkeypatch):
+    line = "- Discuss: evidence"
+    path = _write(setup.vault, line + "\n")
+    chat = setup.client.post(discussion.endpoint, json={"unsure_item_id": ul.line_id(line), "unsure_token": _discussion_token(setup), "unsure_section": ""}).json()["chat_id"]
+    pcm = discussion.pcm
+    running = False
+    def read_archive(*args):
+        nonlocal running
+        running = True
+        return None
+    monkeypatch.setattr(pcm, "_read_archive_inputs", read_archive)
+    monkeypatch.setattr(pcm, "schedule_store", SimpleNamespace(list_entries=lambda: [], delete_owned_by=lambda _: [],
+                        get_with_revision=lambda _: (SimpleNamespace(last_status="running"), "revision") if running else None))
+    assert setup.client.post(f"/api/chats/{chat}/archive").is_success
+    assert path.read_text() == line + "\n"
+
+
+@pytest.mark.parametrize("rendered", [False, True])
+def test_project_completion_clears_only_rendered_discussions(setup, discussion, monkeypatch, rendered):
+    from ciao.web.project_chats import ArchiveOutcome
+
+    lines = ["- Discuss: first", "- Discuss: second"]
+    original = "\n".join(lines) + "\n"
+    path = _write(setup.vault, original)
+    pcm = discussion.pcm
+    moved = pcm.create_project("Moved", "personal")
+    chats = []
+    for line in lines:
+        body = {"unsure_item_id": ul.line_id(line), "unsure_token": _discussion_token(setup), "unsure_section": ""}
+        chat = setup.client.post(discussion.endpoint, json=body).json()["chat_id"]
+        pcm.update_chat(chat, project_id=moved.project_id)
+        chats.append(chat)
+    outcome = ArchiveOutcome(setup.root / "chat.md", 1) if rendered else None
+    monkeypatch.setattr(pcm, "_read_archive_inputs", lambda *args: outcome)
+    pcm.complete_project(moved.project_id)
+    assert all(pcm.get_chat(chat) is None for chat in chats)
+    assert path.read_text() == ("" if rendered else original)
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_surviving_or_restored_identical_bullet_never_inherits_discussion(setup, discussion, duplicate):
+    line = "- Discuss: recurring question"
+    path = _write(setup.vault, "# Unsure\n" + line + "\n")
+    panel = "/api/memory/unsure?workspace=personal"
+    body = {"unsure_item_id": ul.line_id(line), "unsure_token": _discussion_token(setup), "unsure_section": "Unsure"}
+    chat = setup.client.post(discussion.endpoint, json=body).json()["chat_id"]
+    if duplicate:
+        with path.open("a") as stream:
+            stream.write(line + "\n")
+    decision = {"workspace": "personal", "op": "remove", "id": ul.line_id(line)}
+    assert setup.client.post("/api/memory/unsure", json=decision).is_success
+    if not duplicate:
+        assert setup.client.post("/api/memory/unsure", json={"workspace": "personal", "op": "restore", "line": line}).is_success
+    survivor = setup.client.get(panel).json()["items"][0]
+    assert "discussion_chat_id" not in survivor
+    assert setup.client.post(discussion.endpoint, json=body).status_code == 409
+    fresh = {**body, "unsure_section": survivor["section"], "unsure_token": _discussion_token(setup)}
+    assert setup.client.post(discussion.endpoint, json=fresh).json()["chat_id"] != chat
+    assert setup.client.post(f"/api/chats/{chat}/archive").is_success
+    assert line in path.read_text()
+
+
+def test_lost_discussion_response_leaves_initial_pin_and_retries_respect_unpin(setup, discussion):
+    line = "- Discuss: recurring question"
+    path = _write(setup.vault, line + "\n")
+    body = {"unsure_item_id": ul.line_id(line), "unsure_token": _discussion_token(setup), "unsure_section": ""}
+    setup.client.post(discussion.endpoint, json=body).raise_for_status()  # response never reached the browser
+    discussion.pcm._load()
+    retried = setup.client.post(discussion.endpoint, json=body).json()
+    assert retried["discussion_reused"] and retried["pinned_file_path"] == path.as_posix()
+    assert retried["pin_revision"] == 1 and retried["user_turn_count"] == 0
+    discussion.pcm.set_chat_pin(retried["chat_id"], "", expected_revision=1)
+    again = setup.client.post(discussion.endpoint, json=body).json()
+    assert again["pinned_file_path"] == "" and again["pin_revision"] == 2
+    assert again["dismissed_pin_paths"] == [path.as_posix()]
+
+
+def test_stale_vault_or_revision_cannot_create_or_reuse_discussion(setup, discussion, monkeypatch):
+    line = "# First\n- Discuss: release\n"
+    path = _write(setup.vault, line)
+    body = {"unsure_item_id": ul.line_id("- Discuss: release"), "unsure_section": "First", "unsure_token": _discussion_token(setup)}
+    replacement = _write(setup.root / "replacement", line)
+    discussion.cfg.workspaces["personal"].vault_root = str(replacement.parent.parent)
+    assert setup.client.post(discussion.endpoint, json=body).status_code == 409
+    current = {**body, "unsure_token": _discussion_token(setup)}
+    with monkeypatch.context() as patch:
+        def disabled(*args, **kwargs):
+            raise ValueError("disabled provider")
+        patch.setattr(discussion.pcm, "create_chat", disabled)
+        assert setup.client.post(discussion.endpoint, json=current).status_code == 404
+    assert setup.client.post(discussion.endpoint, json=current).status_code == 201
+    assert setup.client.post(discussion.endpoint, json=body).status_code == 409
+    assert path.read_text() == replacement.read_text() == line
+
+
+def test_archive_skips_busy_unsure_lock_without_waiting(setup, discussion, monkeypatch):
+    line = "- Discuss: conflicting schedules"
+    path = _write(setup.vault, line + "\n")
+    body = {"unsure_item_id": ul.line_id(line), "unsure_section": "", "unsure_token": _discussion_token(setup)}
+    chat = setup.client.post(discussion.endpoint, json=body).json()["chat_id"]
+    attempts = []
+    def busy(_path, *, timeout_s):
+        from ciao.file_kernel import QueueLockError
+        attempts.append(timeout_s)
+        raise QueueLockError("busy")
+    monkeypatch.setattr(ul, "queue_lock", busy)
+    assert setup.client.post(f"/api/chats/{chat}/archive").is_success
+    assert attempts == [0]
+    assert path.read_text() == line + "\n"
+
+
+@pytest.mark.parametrize("first_action", ["archive", "dismiss"])
+def test_managed_changes_preserve_an_independent_link(setup, discussion, first_action):
+    first, second = "- Discuss: first", "- Discuss: second"
+    path = _write(setup.vault, f"# Unsure\n{first}\n{second}\n{COMPLETE}\n")
+    panel = "/api/memory/unsure?workspace=personal"
+    token = setup.client.get(panel).json()["discussion_token"]
+    def link(line):
+        body = {"unsure_item_id": ul.line_id(line), "unsure_section": "Unsure", "unsure_token": token}
+        return setup.client.post(discussion.endpoint, json=body).json()["chat_id"]
+    def mutate(**body):
+        setup.client.post("/api/memory/unsure", json={"workspace": "personal", **body}).raise_for_status()
+    a, b = link(first), link(second)
+    if first_action == "archive":
+        setup.client.post(f"/api/chats/{a}/archive").raise_for_status()
+    else:
+        mutate(op="remove", id=ul.line_id(first))
+    assert first not in path.read_text()
+    token = setup.client.get(panel).json()["discussion_token"]
+    assert link(second) == b
+    mutate(op="restore", line=first, section="Unsure")
+    mutate(op="tick", id=ul.line_id(COMPLETE))
+    mutate(op="untick", id=ul.line_id(COMPLETE.replace("[ ]", "[x]", 1)))
+    discussion.pcm._load()
+    items = {row["id"]: row for row in setup.client.get(panel).json()["items"]}
+    assert "discussion_chat_id" not in items[ul.line_id(first)]
+    assert items[ul.line_id(second)]["discussion_chat_id"] == b
+    setup.client.post(f"/api/chats/{b}/archive").raise_for_status()
+    assert second not in path.read_text() and first in path.read_text() and COMPLETE in path.read_text()
+
+
+@pytest.mark.parametrize("fault", ["registry", "external_replacement"])
+def test_failed_link_transfer_does_not_retarget_identical_text(setup, discussion, monkeypatch, fault):
+    linked, other = "- Discuss: linked", "- Discuss: other"
+    path = _write(setup.vault, f"{linked}\n{other}\n")
+    body = {"unsure_item_id": ul.line_id(linked), "unsure_section": "", "unsure_token": _discussion_token(setup)}
+    chat = setup.client.post(discussion.endpoint, json=body).json()["chat_id"]
+    with monkeypatch.context() as patch:
+        if fault == "registry":
+            def fail():
+                raise OSError("registry unavailable")
+            patch.setattr(discussion.pcm, "_save", fail)
+        else:
+            write = ul.write_queue_atomically
+            def replace_after_publish(path, text, **kwargs):
+                stamp = write(path, text, **kwargs)
+                write(path, text)  # identical bytes, different inode
+                return stamp
+            patch.setattr(ul, "write_queue_atomically", replace_after_publish)
+        response = setup.client.post("/api/memory/unsure", json={"workspace": "personal", "op": "remove", "id": ul.line_id(other)})
+        response.raise_for_status()
+        assert "discussion_chat_id" not in response.json()["items"][0]
+    discussion.pcm._load()
+    setup.client.post(f"/api/chats/{chat}/archive").raise_for_status()
+    assert path.read_text() == linked + "\n"
+
+
+def test_unreadable_registry_cannot_publish_a_tentative_discussion(setup, discussion):
+    line = "- Discuss: release"
+    _write(setup.vault, line + "\n")
+    body = {"unsure_item_id": ul.line_id(line), "unsure_section": "", "unsure_token": _discussion_token(setup)}
+    registry = discussion.pcm._path
+    saved = registry.read_bytes()
+    registry.write_bytes(b"{")
+    for _ in range(2):
+        assert setup.client.post(discussion.endpoint, json=body).status_code == 503
+        assert "discussion_chat_id" not in setup.client.get("/api/memory/unsure?workspace=personal").json()["items"][0]
+    registry.write_bytes(saved)
+    assert setup.client.post(discussion.endpoint, json=body).status_code == 201
+
+
+def test_discussion_creation_recovers_verified_postcommit_failure(setup, discussion, monkeypatch):
+    line = "- Discuss: release"
+    _write(setup.vault, line + "\n")
+    body = {"unsure_item_id": ul.line_id(line), "unsure_section": "", "unsure_token": _discussion_token(setup)}
+    save = discussion.pcm._save
+    def committed():
+        save()
+        raise ValueError("failed after commit")
+    with monkeypatch.context() as patch:
+        patch.setattr(discussion.pcm, "_save", committed)
+        created = setup.client.post(discussion.endpoint, json=body)
+    assert created.status_code == 201
+    assert setup.client.post(discussion.endpoint, json=body).json()["chat_id"] == created.json()["chat_id"]
+
+
+def test_automatic_archive_never_reencodes_corrupt_utf8(setup, discussion):
+    line = "- Discuss: release"
+    path = _write(setup.vault, "")
+    original = b"unrelated: \xff\n" + line.encode() + b"\n"
+    path.write_bytes(original)
+    body = {"unsure_item_id": ul.line_id(line), "unsure_section": "", "unsure_token": _discussion_token(setup)}
+    chat = setup.client.post(discussion.endpoint, json=body).json()["chat_id"]
+    assert setup.client.post(f"/api/chats/{chat}/archive").is_success
+    assert path.read_bytes() == original
+
+
+@pytest.mark.asyncio
+async def test_cancelled_unsure_write_keeps_claim_until_link_transfer(setup, discussion, monkeypatch):
+    from starlette.requests import Request
+    from ciao.web import routes_api
+    from ciao.workspaces import WorkspaceRegistryConflict, acquire_workspace_registry
+
+    first, second = "- Discuss: first", "- Discuss: second"
+    path = _write(setup.vault, f"{first}\n{second}\n")
+    body = {"unsure_item_id": ul.line_id(second), "unsure_section": "", "unsure_token": _discussion_token(setup)}
+    chat = setup.client.post(discussion.endpoint, json=body).json()["chat_id"]
+    started, release = threading.Event(), threading.Event()
+    change = routes_api._change_unsure_decision
+    def wait_and_write(*args):
+        started.set()
+        assert release.wait(5)
+        return change(*args)
+    monkeypatch.setattr(routes_api, "_change_unsure_decision", wait_and_write)
+    async def receive():
+        return {"type": "http.request", "body": json.dumps({"workspace": "personal", "op": "remove", "id": ul.line_id(first)}).encode()}
+    request = Request({"type": "http", "app": setup.app, "method": "POST", "headers": []}, receive)
+    task = asyncio.create_task(routes_api.unsure_list(request))
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0)
+        with pytest.raises(WorkspaceRegistryConflict), acquire_workspace_registry(discussion.cfg):
+            pass
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert path.read_text() == second + "\n"
+    discussion.pcm._load()
+    assert setup.client.get("/api/memory/unsure?workspace=personal").json()["items"][0]["discussion_chat_id"] == chat

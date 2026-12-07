@@ -206,7 +206,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 - For a saved automation's prompt proposal, show the current prompt and prefill the editable proposed prompt. **Save prompt** changes only that field and never dispatches a run. Keep local edits on failure and ask for a fresh proposal when the automation has changed.
 - If an automation leaves an empty chat with a recorded failure, show the failure and a link to the automation in place of first-message suggestions. Opening the automation does not run it.
 - A task deletion review link opens the signed task editor's confirmation at the linked revision. Opening the link, cancelling it, or following a stale link deletes nothing. After cancelling, **Review deletion again** opens the same revision-bound confirmation without closing the editor.
-- Use **Discuss** for an unresolved conflict with no proposed approval. Give the button, keyboard shortcut and swipe the same meaning.
+- Use **Discuss** for an unresolved conflict with no proposed approval. After a discussion starts, **Open discussion** returns to that chat. Archiving it clears its active finding without approving a memory edit. Give the button, keyboard shortcut and swipe the same meaning.
 - Unsure distinguishes **Needs an answer** from **Proposed change**. Only a
   complete supported change names its exact text, destination and timing for
   approval; incomplete legacy items open an unsent discussion draft. Sources

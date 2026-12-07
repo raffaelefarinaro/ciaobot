@@ -57,7 +57,7 @@ from ciao.git_mutation import RepositoryBusyError, ensure_mutable, repository_mu
 from ciao.jsonio import loads_untrusted, write_private_text
 from ciao.file_kernel import QueueLockError
 from ciao.skill_proposals import ProposalConflict, decide_proposal, read_exact_proposal, read_legacy_review, read_proposals
-from ciao.unsure_list import UnsureError, change_line, read_list, restore_line, is_line_id as is_unsure_line_id
+from ciao.unsure_list import UnsureError, discussion_findings, discussion_scope, discussion_token, change_line, read_list, restore_line, is_line_id as is_unsure_line_id
 from ciao.os_support.child_env import child_env
 from ciao.port_in_use import BIND_PHASE
 from ciao.web.auth import (
@@ -97,6 +97,7 @@ from ciao.care_report import (
 )
 from ciao.changes_feed import UNDO_LOG_RELATIVE, read_changes
 from ciao.memory_queue_apply import managed_note_receipts
+from ciao.memory_queue_capture import CaptureStore
 from ciao.memory_queue_intake import registered_queue_or_none
 from ciao.provider_service import capabilities_for, supported_providers
 from ciao.subprocess_step import run_step
@@ -2169,10 +2170,48 @@ async def create_project_chat(request: Request) -> JSONResponse:
     pcm = request.app.state.project_chat_manager
     project_id = request.path_params["project_id"]
     body = await request.json()
+    if "unsure_item_id" in body:
+        item_id = body["unsure_item_id"]
+        project = pcm.get_project(project_id)
+        config = request.app.state.config
+        workspace = config.workspace(project.workspace) if project else None
+        if (workspace is None or not project.is_auto or project.name != "General"
+                or not isinstance(item_id, str) or not is_unsure_line_id(item_id)
+                or not isinstance(body.get("unsure_section"), str)
+                or not isinstance(body.get("unsure_token"), str)
+                or set(body) - {"title", "unsure_item_id", "unsure_section", "unsure_token"}):
+            return JSONResponse({"error": "Invalid Unsure discussion."}, status_code=400)
+        try:
+            with registered_queue_or_none(config, workspace) as queue:
+                vault = config.workspace_vault_root(workspace.name)
+                scope = discussion_scope(workspace, vault)
+                snapshot = read_list(vault)
+                revision = snapshot.get("revision", "")
+                if body["unsure_token"] != discussion_token(scope, revision):
+                    return _unsure_error("The finding changed; reload the list.", 409, "line_changed")
+                items = snapshot["items"]
+                finding_key = next((key for key, current_id in discussion_findings(items, revision).items() if current_id == item_id), "")
+                if (not finding_key or not any(i["id"] == item_id and i["section"] == body["unsure_section"] for i in items)
+                        or (queue is not None and queue.question_for_item(item_id) is not None)):
+                    return JSONResponse({"error": "This finding is no longer available for discussion."}, status_code=409)
+                existing = pcm.unsure_discussions(workspace.name, scope).get(finding_key)
+                if existing:
+                    return JSONResponse({**pcm.get_chat(existing).to_dict(local=True), "discussion_reused": True})
+                chat = pcm.create_chat(project_id, title=body.get("title", "Unsure discussion"),
+                                       _unsure_scope=scope, _unsure_finding_key=finding_key,
+                                       _initial_pin=(vault.resolve() / CARE_UNSURE_PATH).as_posix())
+                return JSONResponse(chat.to_dict(local=True), status_code=201)
+        except UnsureError as exc:
+            return _unsure_error(str(exc), exc.status, exc.code)
+        except MemoryProjectRefused as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        except (WorkspaceRegistryConflict, QueueLockError, OSError):
+            return JSONResponse({"error": "The discussion could not be opened. Try again."}, status_code=503)
     draft = {}
     if "memory_capture_id" in body:
         from ciao.memory_queue_intake import read_draft_evidence
-        from ciao.workspaces import WorkspaceRegistryConflict
 
         capture_id = body["memory_capture_id"]
         project = pcm.get_project(project_id)
@@ -4810,28 +4849,21 @@ def _care_running(request: Request, workspace: str) -> bool:
 
 
 def _change_unsure_decision(
-    config: CiaoConfig, workspace: WorkspaceConfig, vault: Path, op: str, target: str,
+    store: CaptureStore | None, vault: Path, op: str, target: str, transfers: dict[str, str] | None,
 ) -> dict[str, Any]:
-    with registered_queue_or_none(config, workspace) as store:
-        if config.workspace_vault_root(workspace.name).resolve() != vault:
-            raise WorkspaceRegistryConflict("Unsure workspace vault changed.")
-        if store is None:
-            return change_line(vault, op, target)
-        try:
-            question = store.question_for_item(target)
-        except OSError:
-            raise UnsureError("the linked question could not be checked", 503, "question_unavailable") from None
-        if question is None:
-            return change_line(vault, op, target)
+    try:
+        question = store.question_for_item(target) if store is not None and op in ("tick", "remove") else None
+    except OSError:
+        raise UnsureError("the linked question could not be checked", 503, "question_unavailable") from None
+    if question is None:
+        return change_line(vault, op, target, transfers=transfers)
 
-        def check_question() -> None:
-            if question.answer is None:
-                raise UnsureError("answer the linked question first", 409, "question_pending")
-            raise UnsureError("review the decision from the linked question", 409, "question_answered")
+    def check_question() -> None:
+        if question.answer is None:
+            raise UnsureError("answer the linked question first", 409, "question_pending")
+        raise UnsureError("review the decision from the linked question", 409, "question_answered")
 
-        # The registry stays held after the partition read. The guard runs
-        # under the Unsure lock after finding the exact line.
-        return change_line(vault, op, target, before_change=check_question)
+    return change_line(vault, op, target, before_change=check_question, transfers=transfers)
 
 
 async def unsure_list(request: Request) -> JSONResponse:
@@ -4886,13 +4918,24 @@ async def unsure_list(request: Request) -> JSONResponse:
         return _unsure_error("the workspace's vault is not available", 503, "vault_unavailable")
     if request.method == "POST" and _care_running(request, workspace):
         return _unsure_error("Workspace care is running and may be editing the list; try again when it finishes", 423, "care_running")
+    pcm = getattr(request.app.state, "project_chat_manager", None)
+    scope = discussion_scope(registration, vault)
     try:
-        if request.method == "POST" and op == "restore":
-            payload = await asyncio.to_thread(restore_line, vault, str(line), str(before), str(after), str(section))
-        elif request.method == "POST" and op in ("tick", "remove"):
-            payload = await asyncio.to_thread(_change_unsure_decision, config, registration, vault, op, target)
-        elif request.method == "POST":
-            payload = await asyncio.to_thread(change_line, vault, op, target)
+        if request.method == "POST":
+            with registered_queue_or_none(config, registration) as store:
+                if config.workspace_vault_root(workspace).resolve() != vault:
+                    raise WorkspaceRegistryConflict("Unsure workspace vault changed.")
+                transfers: dict[str, str] | None = {} if pcm and pcm.unsure_discussions(workspace, scope) else None
+                try:
+                    if op == "restore":
+                        payload = await run_while_claimed(restore_line, vault, str(line), str(before), str(after), str(section), transfers=transfers)
+                    else:
+                        payload = await run_while_claimed(_change_unsure_decision, store, vault, op, target, transfers)
+                finally:
+                    # The worker is finished even on cancellation. Transfer its
+                    # proven links on the event loop before releasing ownership.
+                    if pcm and transfers:
+                        pcm.transfer_unsure_discussions(workspace, scope, transfers)
         else:
             payload = await asyncio.to_thread(read_list, vault)
     except UnsureError as exc:
@@ -4904,6 +4947,14 @@ async def unsure_list(request: Request) -> JSONResponse:
     except OSError as exc:
         logger.warning("unsure list: %s for %s failed: %s", request.method, workspace, type(exc).__name__)
         return _unsure_error("the list could not be read or written", 500, "io_error")
+    revision = payload.pop("revision", "")
+    payload["discussion_token"] = discussion_token(scope, revision)
+    if pcm is not None:
+        discussions = pcm.unsure_discussions(workspace, scope)
+        linked = {item_id: discussions[key] for key, item_id in discussion_findings(payload["items"], revision).items() if key in discussions}
+        for item in payload["items"]:
+            if item["id"] in linked:
+                item["discussion_chat_id"] = linked[item["id"]]
     payload["workspace"] = workspace
     payload["path"] = _care_display_path(config, vault / CARE_UNSURE_PATH)
     return JSONResponse(payload)

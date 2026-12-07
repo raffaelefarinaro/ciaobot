@@ -7754,6 +7754,50 @@ describe('compact chat', () => {
 })
 
 describe('chat creation', () => {
+  test('distinct pending creations stay distinct while identical finding requests join', async () => {
+    const store = useProjectStore()
+    const first = deferred<ChatInfo>()
+    apiPost.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ chat_id: 'linked', project_id: 'p1' })
+    const ordinary = store.createChat('p1', 'Normal', undefined, undefined, { deferOpen: true })
+    const options = { unsureItemId: 'finding', unsureSection: 'Section', unsureToken: 'vault-revision', deferOpen: true, shouldOpen: () => true }
+    const linked = store.createChat('p1', 'Settle', 'context', undefined, options)
+    const repeated = store.createChat('p1', 'Settle', 'context', undefined, options)
+    first.resolve({ chat_id: 'normal', project_id: 'p1' } as ChatInfo)
+    expect((await Promise.all([ordinary, linked, repeated])).map(chat => chat.chat_id)).toEqual(['normal', 'linked', 'linked'])
+    expect(apiPost).toHaveBeenCalledTimes(2)
+    expect(apiPost).toHaveBeenLastCalledWith('/api/projects/p1/chats', { title: 'Settle', unsure_item_id: 'finding', unsure_section: 'Section', unsure_token: 'vault-revision' })
+  })
+
+  test.each(['empty', 'started', 'history', 'draft arrived'] as const)('recovers a seed only for an untouched linked chat: %s', async state => {
+    const store = useProjectStore()
+    store.projects = [{ project_id: 'p1', workspace: 'work' }] as ProjectInfo[]
+    const chat = { chat_id: 'chat-seed', project_id: 'p1', title: 'Settle', created_at: '2026-12-01',
+      archived: false, user_turn_count: 0, session_id: '', last_activity_at: '', pending_queue: [] }
+    apiGet.mockImplementation(async (url: string) => {
+      if (url.includes('/messages?')) return state === 'history' ? { items: [{}], total: 1 } : { items: [], total: 0 }
+      if (state === 'draft arrived') localStorage.setItem('ciao-chat-drafts', JSON.stringify({ 'chat-seed': 'Typed while loading' }))
+      return { ...chat, user_turn_count: state === 'started' ? 1 : 0 }
+    })
+    await store.recoverDiscussionDraft('chat-seed', 'Settle', 'Finding context', 'work')
+    const drafts = localStorage.getItem('ciao-chat-drafts') ?? ''
+    if (state === 'empty') expect(drafts).toContain('Finding context')
+    else expect(drafts).not.toContain('Finding context')
+    if (state === 'draft arrived') expect(drafts).toContain('Typed while loading')
+    expect(apiPost).not.toHaveBeenCalled()
+  })
+
+  test('a retried finding discussion preserves the existing draft and conversation', async () => {
+    const store = useProjectStore()
+    const chat = { chat_id: 'c-original', project_id: 'p1', title: 'Settle', archived: false }
+    localStorage.setItem('ciao-chat-drafts', JSON.stringify({ 'c-original': 'My edited draft' }))
+    store.messages['c-original'] = [{ role: 'user', content: 'Already started', timestamp: '' }]
+    apiPost.mockResolvedValueOnce({ ...chat, discussion_reused: true })
+    await store.createChat('p1', 'Settle', 'replacement', undefined, { unsureItemId: 'finding', deferOpen: true })
+    expect(apiPost).toHaveBeenCalledWith('/api/projects/p1/chats', { title: 'Settle', unsure_item_id: 'finding', unsure_section: '' })
+    expect(store.messages['c-original']).toHaveLength(1)
+    expect(localStorage.getItem('ciao-chat-drafts')).toContain('My edited draft')
+  })
+
   test('a guarded late creation does not navigate away from the current workspace', async () => {
     const store = useProjectStore()
     const chat: ChatInfo = {

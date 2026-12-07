@@ -68,6 +68,16 @@ describe('startFileDiscussion', () => {
     expect(store.pinFile).toHaveBeenCalledWith('c1', `/install/${viewerPath}`)
   })
 
+  it('opens an already linked discussion without replacing its pin', async () => {
+    const store = makeStore({ createChat: vi.fn().mockResolvedValue({ chat_id: 'existing', discussion_reused: true }) })
+    const stillCurrent = () => true
+    await startFileDiscussion(asStore(store), { path: 'work/Unsure.md', seed: 'draft', unsureItemId: 'finding', stillCurrent })
+    expect(store.createChat).toHaveBeenCalledWith('p-personal', 'Discuss Unsure.md', 'draft', undefined,
+      { unsureItemId: 'finding', deferOpen: true, shouldOpen: stillCurrent })
+    expect(store.pinFile).not.toHaveBeenCalled()
+    expect(store.switchChat).toHaveBeenCalledWith('existing', { shouldOpen: stillCurrent })
+  })
+
   it('prepares the draft and pin without opening a deferred chat', async () => {
     const store = makeStore()
     const stillCurrent = () => true

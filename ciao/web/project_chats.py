@@ -320,6 +320,7 @@ from ciao.providers.base import (
     QuestionResponseResult,
 )
 from ciao.schedules import (
+    CARE_SCHEDULE_BASE_ID,
     LOOP_FAIL_LIMIT,
     ScheduleEntry,
     ScheduleStore,
@@ -329,6 +330,7 @@ from ciao.schedules import (
     publish_automations_changed,
     settle_retrying_runs,
     settle_runs_for_archived_chat,
+    system_schedule_id,
 )
 from ciao.chat_actions import (
     ActionKind,
@@ -1149,6 +1151,9 @@ class ChatInfo:
     # Engine-only reference to a captured draft, scoped to its workspace
     # lifetime. Never store another copy of the evidence in the chat registry.
     memory_draft: tuple[str, str] | None = None
+    # Scoped identity of the discussion-only Unsure line that opened this chat.
+    unsure_scope: str = ""
+    unsure_finding_key: str = ""
     # Only a freshly prepared packaged Care chat can replay current Care work.
     queue_care: bool = False
     retry_image_refs: list[str] = field(default_factory=list)
@@ -1821,6 +1826,8 @@ class ProjectChatManager:
                 retry_status=cd.get("retry_status", "") if cd.get("retry_status", "") in _RETRY_STATUSES else "",
                 retry_prompt=cd.get("retry_prompt", ""),
                 retry_prompt_parts=_stored_retry_prompt_parts(cd),
+                unsure_scope=cd.get("unsure_scope", ""),
+                unsure_finding_key=cd.get("unsure_finding_key", ""),
                 memory_draft=(draft[0], draft[1]) if (
                     isinstance(draft := cd.get("memory_draft"), list) and len(draft) == 2
                     and all(isinstance(part, str) for part in draft)
@@ -1975,6 +1982,7 @@ class ProjectChatManager:
                     "archive_path": c.archive_path,
                     "retry_status": c.retry_status,
                     "retry_prompt": c.retry_prompt,
+                    **({"unsure_scope": c.unsure_scope, "unsure_finding_key": c.unsure_finding_key} if c.unsure_finding_key else {}),
                     "memory_draft": list(c.memory_draft) if c.memory_draft else None,
                     "queue_care": c.queue_care,
                     "retry_prompt_parts": ({
@@ -4368,6 +4376,7 @@ class ProjectChatManager:
             return False
         workspace = self._config.workspace(project.workspace) if capture_archives else None
         archives: list[tuple[ChatInfo, ArchiveOutcome]] = []
+        archived_findings: list[tuple[str, str]] = []
         # Archive and remove all chats in this project. The project itself is
         # only dropped once every chat is gone: if one chat fails to archive,
         # the chats already archived are saved as removed and the project
@@ -4377,6 +4386,8 @@ class ProjectChatManager:
                 chat = self._chats[cid]
                 if chat.project_id == project_id:
                     archive = self._archive_and_remove_chat(cid)
+                    if archive is not None and chat.unsure_finding_key:
+                        archived_findings.append((chat.unsure_scope, chat.unsure_finding_key))
                     if (
                         archive is not None and workspace is not None
                         and not is_memory_pass_chat(chat, project) and not is_system_schedule_id(chat.schedule_id)
@@ -4385,6 +4396,9 @@ class ProjectChatManager:
             self._projects.pop(project_id, None)
         finally:
             self._save()
+            while archived_findings:
+                scope, finding_key = archived_findings.pop()
+                self._clear_archived_finding(project.workspace, scope, finding_key, archived_findings)
             if archives:
                 from ciao.memory_queue_intake import capture_chat_archive
 
@@ -4454,6 +4468,67 @@ class ProjectChatManager:
     def get_chat(self, chat_id: str) -> ChatInfo | None:
         return self._chats.get(chat_id)
 
+    def unsure_discussions(self, workspace: str, scope: str) -> dict[str, str]:
+        return {
+            chat.unsure_finding_key: chat.chat_id for chat in self._chats.values()
+            if chat.unsure_scope == scope and not chat.archived
+            and (project := self.get_project(chat.project_id)) is not None and project.workspace == workspace
+        }
+
+    def transfer_unsure_discussions(self, workspace: str, scope: str, transfers: dict[str, str]) -> None:
+        changed: list[tuple[ChatInfo, str]] = []
+        for key, chat_id in self.unsure_discussions(workspace, scope).items():
+            if key in transfers:
+                chat = self._chats[chat_id]
+                changed.append((chat, key))
+                chat.unsure_finding_key = transfers[key]
+        if changed:
+            try:
+                self._save()
+            except Exception:
+                # The vault mutation already committed. Obsolete keys cannot
+                # match its new revision; do not retry against a later file.
+                for chat, old_key in changed:
+                    chat.unsure_finding_key = old_key
+                logger.warning("Could not persist unchanged Unsure discussion links", exc_info=True)
+
+    def _clear_archived_finding(self, workspace_name: str, scope: str, finding_key: str,
+                                pending: list[tuple[str, str]] | None = None) -> None:
+        """Best effort, once, after the archive or removal is durable. Never replay a delete."""
+        from ciao.file_kernel import QueueLockError
+        from ciao.memory_queue_intake import registered_queue_or_none
+        from ciao.schedules import ScheduleStoreCorrupt
+        from ciao.unsure_list import UnsureError, change_line, discussion_findings, discussion_scope, read_list
+        from ciao.workspaces import WorkspaceRegistryConflict
+
+        workspace = self._config.workspace(workspace_name)
+        if workspace is None:
+            return
+        try:
+            with registered_queue_or_none(self._config, workspace) as queue:
+                vault = self._config.workspace_vault_root(workspace.name)
+                if discussion_scope(workspace, vault) != scope or finding_key in self.unsure_discussions(workspace_name, scope):
+                    return
+                snapshot = read_list(vault)
+                item_id = discussion_findings(snapshot["items"], snapshot.get("revision", "")).get(finding_key)
+                if item_id is None or (queue is not None and queue.question_for_item(item_id) is not None):
+                    return
+
+                def check_care() -> None:
+                    if self.schedule_store is not None:
+                        care = self.schedule_store.get_with_revision(system_schedule_id(CARE_SCHEDULE_BASE_ID, workspace_name))
+                        if care is not None and care[0].last_status == "running":
+                            raise UnsureError("Workspace care is running", 423, "care_running")
+
+                transfers: dict[str, str] = {}
+                change_line(vault, "remove", item_id, before_change=check_care, discussion_key=finding_key,
+                            lock_timeout_s=0, transfers=transfers)
+                self.transfer_unsure_discussions(workspace_name, scope, transfers)
+                if pending:
+                    pending[:] = [(s, transfers.get(k, k) if s == scope else k) for s, k in pending]
+        except (OSError, ValueError, UnsureError, WorkspaceRegistryConflict, QueueLockError, ScheduleStoreCorrupt) as exc:
+            logger.warning("Archived discussion left its finding in Unsure (%s)", type(exc).__name__)
+
     def create_chat(
         self,
         project_id: str,
@@ -4464,6 +4539,9 @@ class ProjectChatManager:
         helper: dict | None = None,
         *,
         _memory_draft: tuple[str, str] | None = None,
+        _unsure_scope: str = "",
+        _unsure_finding_key: str = "",
+        _initial_pin: str = "",
     ) -> ChatInfo:
         if project_id not in self._projects:
             raise ValueError(f"Project '{project_id}' not found")
@@ -4521,9 +4599,30 @@ class ProjectChatManager:
             created_at=chat_service._now_iso(),
             helper=chat_service._normalize_chat_helper(helper),
             memory_draft=_memory_draft,
+            unsure_scope=_unsure_scope,
+            unsure_finding_key=_unsure_finding_key,
+            pinned_file_path=_initial_pin,
+            pin_revision=1 if _initial_pin else 0,
         )
         self._chats[cid] = chat
-        self._save()
+        try:
+            self._save()
+        except Exception as exc:
+            if not _unsure_finding_key:
+                raise
+            # Remove the tentative link before any fallible confirmation read.
+            # Only the same live binding on disk proves a postcommit failure.
+            self._chats.pop(cid, None)
+            try:
+                rows = self._read_latest_payload().get("chats")
+                row = rows.get(cid) if isinstance(rows, dict) else None
+            except (OSError, ValueError):
+                row = None
+            if not (isinstance(row, dict) and row.get("archived") is False
+                    and row.get("project_id") == project_id and row.get("unsure_scope") == _unsure_scope
+                    and row.get("unsure_finding_key") == _unsure_finding_key):
+                raise OSError("Could not confirm discussion creation") from exc
+            self._chats[cid] = chat
         self._events.publish({"type": "chat_created", "chat": chat.to_dict(local=True)})
         return chat
 
@@ -5648,6 +5747,7 @@ class ProjectChatManager:
         chat = self._chats.get(chat_id)
         if chat is None:
             return None
+        scope, finding_key = "", ""
         send_generation = self._archive_send_generation[chat_id]
         ctx = ChatContext.for_web(chat_id)
         if commit_guard is None:
@@ -5689,6 +5789,7 @@ class ProjectChatManager:
                             os.fsync(directory_fd)
                         finally:
                             os.close(directory_fd)
+                        scope, finding_key = chat.unsure_scope, chat.unsure_finding_key
                         self._save_archive_metadata(chat, result, guarded=True)
                     except Exception:
                         if not chat.archived:
@@ -5712,6 +5813,7 @@ class ProjectChatManager:
         await self._reclaim_provider_sessions_async(chat)
         self._unlink_chat_images(chat)
         if commit_guard is None:
+            scope, finding_key = chat.unsure_scope, chat.unsure_finding_key
             self._save_archive_metadata(chat, outcome.path if outcome is not None else None)
         # A send admitted during transcript rendering or provider cleanup may
         # have appended to the live copy. Never delete that newer transcript.
@@ -5731,6 +5833,8 @@ class ProjectChatManager:
                 self._save()
             except OSError:
                 logger.exception("Could not save archive cleanup for %s", chat_id)
+        if finding_key and (project := self.get_project(chat.project_id)) is not None:
+            self._clear_archived_finding(project.workspace, scope, finding_key)
         self._events.publish({
             "type": "chat_archived",
             "chat_id": chat_id,
@@ -5748,6 +5852,10 @@ class ProjectChatManager:
 
     def _save_archive_metadata(self, chat: ChatInfo, result: Path | None, *, guarded: bool = False) -> None:
         old_archive_path = chat.archive_path
+        old_scope, old_finding = chat.unsure_scope, chat.unsure_finding_key
+        # Consume the link in the same registry write that marks the chat archived.
+        # A crash after this write may leave a card, but cannot remove a successor.
+        chat.unsure_scope = chat.unsure_finding_key = ""
         chat.archived = True
         if result is not None:
             try:
@@ -5766,8 +5874,10 @@ class ProjectChatManager:
             if isinstance(row, dict) and row.get("archived") is False:
                 chat.archived = False
                 chat.archive_path = old_archive_path
+                chat.unsure_scope, chat.unsure_finding_key = old_scope, old_finding
             elif (
-                guarded and isinstance(row, dict) and row.get("archived") is True
+                (guarded or old_finding) and isinstance(row, dict) and row.get("archived") is True
+                and not row.get("unsure_finding_key")
                 and row.get("archive_path") == chat.archive_path
             ):
                 logger.exception("Registry cleanup failed after committing archive for %s", chat.chat_id)

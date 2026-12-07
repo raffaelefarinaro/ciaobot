@@ -431,7 +431,8 @@ def test_apply_refuses_a_plan_that_is_not_a_takeover(
         "not_takeover",
         "none",
     )
-    assert launchd.calls == []
+    # Only the read-only probe for a still-loaded old job ran.
+    assert [call[1] for call in launchd.calls] == ["print"]
 
 
 def test_a_plist_that_changed_under_the_plan_is_refused(

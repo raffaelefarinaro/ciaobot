@@ -63,9 +63,9 @@ struct ConnectionResult: Equatable, Identifiable {
         case .rolledBack(_, let old):
             origin = old
             detail = Detail(.attention, "Moving into the app did not finish", retry: true)
-        case .refused(let code, let old):
+        case .refused(let code, let old, let advice):
             origin = old
-            detail = Self.detail(forRefusal: code)
+            detail = Self.detail(forRefusal: code, advice: advice)
         }
         self.init(kind: detail.kind, title: detail.title, reason: reason, nextStep: detail.nextStep,
                   canTryAgain: detail.retry, existingAddress: origin?.url.absoluteString, checkedAt: now,
@@ -99,7 +99,7 @@ struct ConnectionResult: Equatable, Identifiable {
 
     private static let keepUsing = "Keep using your existing Ciaobot: enter its address below."
 
-    private static func detail(forRefusal code: String) -> Detail {
+    private static func detail(forRefusal code: String, advice: String = "") -> Detail {
         if code == "rollback_failed" {
             return Detail(.failure, "Your existing Ciaobot could not be restored")
         }
@@ -111,7 +111,7 @@ struct ConnectionResult: Equatable, Identifiable {
             return Detail(.info, "Your Ciaobot on this Mac is newer", nextStep: keepUsing)
         case "engine_too_old":
             return Detail(.attention, "Your Ciaobot on this Mac is too old to move",
-                          retry: true, nextStep: "Update it to the latest Ciaobot, then try again, or keep using it below.")
+                          retry: true, nextStep: "Update it to Ciaobot 1.10.0 first, then try again, or keep using it below.")
         case "custom_data_location":
             return Detail(.info, "Your data is in a custom location", nextStep: keepUsing)
         case "port_mismatch":
@@ -122,6 +122,9 @@ struct ConnectionResult: Equatable, Identifiable {
             return Detail(.info, "Your Ciaobot data was not found", nextStep: keepUsing)
         case "unfinished_migration":
             return Detail(.attention, "A Ciaobot 1.10 update is not finished", retry: true)
+        case "service_missing":
+            return Detail(.attention, "Your older Ciaobot's service is missing", retry: true,
+                          nextStep: TakeoverCopy.serviceMissingNextStep(advice: advice))
         case "already_settled":
             return Detail(.info, "The move already completed", retry: true)
         case "plist_changed":

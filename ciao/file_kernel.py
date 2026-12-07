@@ -89,7 +89,8 @@ def write_queue_atomically(
     text: str,
     *,
     publish_guard: Callable[[], AbstractContextManager[object]] | None = None,
-) -> None:
+    capture_stat: bool = False,
+) -> os.stat_result | None:
     """Replace a vault file via a fresh temp file and a rename in the same folder.
 
     In-place ``write_text`` truncates before it writes, so a partial write or an
@@ -109,6 +110,7 @@ def write_queue_atomically(
     ``publish_guard``, when given, is entered after the new bytes are staged and
     wraps only the replacement itself. Raising from it refuses the write: the
     staged file is removed and the old file stays exactly as it was.
+    `capture_stat` returns the published file identity if it can be verified.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -116,8 +118,7 @@ def write_queue_atomically(
     temp_name = f".{path.name}.{secrets.token_hex(8)}.tmp"
     guard = publish_guard if publish_guard is not None else nullcontext
     if not _DIR_FD_WRITES:
-        _write_by_path(path, temp_name, data, guard)
-        return
+        return _write_by_path(path, temp_name, data, guard, capture_stat)
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     dir_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow)
     try:
@@ -135,18 +136,20 @@ def write_queue_atomically(
                 _write_all(fd, data)
                 os.fchmod(fd, mode)
                 os.fsync(fd)
+                with guard():
+                    now = os.stat(path.parent, follow_symlinks=False)
+                    if (now.st_dev, now.st_ino) != (folder.st_dev, folder.st_ino):
+                        raise FolderChangedError(f"{path.parent} changed while {path.name} was written")
+                    os.rename(temp_name, path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                    staged = False
+                    published = os.fstat(fd) if capture_stat else None
             finally:
                 os.close(fd)
-            with guard():
-                now = os.stat(path.parent, follow_symlinks=False)
-                if (now.st_dev, now.st_ino) != (folder.st_dev, folder.st_ino):
-                    raise FolderChangedError(f"{path.parent} changed while {path.name} was written")
-                os.rename(temp_name, path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-                staged = False
             try:
                 os.fsync(dir_fd)
             except OSError:
                 pass
+            return published
         except BaseException:
             if staged:
                 try:
@@ -178,7 +181,8 @@ def _write_by_path(
     temp_name: str,
     data: bytes,
     guard: Callable[[], AbstractContextManager[object]],
-) -> None:
+    capture_stat: bool = False,
+) -> os.stat_result | None:
     """Windows (no ``dir_fd``): the same steps by path, checking the folder with ``lstat``."""
     folder_path = path.parent
     folder = os.lstat(folder_path)
@@ -195,12 +199,19 @@ def _write_by_path(
         finally:
             os.close(fd)
         os.chmod(temp, mode)
+        staged_info = os.lstat(temp) if capture_stat else None
         with guard():
             now = os.lstat(folder_path)
             if (now.st_dev, now.st_ino) != (folder.st_dev, folder.st_ino):
                 raise FolderChangedError(f"{folder_path} changed while {path.name} was written")
             os.replace(temp, path)
             staged = False
+            if staged_info is not None:
+                published = os.lstat(path)
+                if (staged_info.st_ino and os.path.samestat(staged_info, published)
+                        and staged_info.st_mtime_ns == published.st_mtime_ns):
+                    return published
+            return None
     except BaseException:
         if staged:
             try:
