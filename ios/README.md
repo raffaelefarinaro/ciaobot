@@ -40,7 +40,7 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   prompt; a pending question opens the chat), and plays haptics for the chat on
   screen. iOS gives about 30 s after you leave; after that a background refresh
   (iOS decides when, roughly every 15+ min) catches up on chats needing you.
-- **Widgets.** Chats and Tasks share a transparent C mark, a trailing server label and workspace colour dots. Edit Tasks to choose a server and pick one of its workspaces. Tap a task to open it or New task to compose on its board. On small widgets the whole surface opens the first task (or a new draft on an empty board). Home Screen (small/medium/large) and Lock Screen (inline,
+- **Widgets.** Chats and Tasks share a transparent C mark, a trailing server label and workspace colour dots. Medium and large Chats widgets fit whole rows between the header and footer. Edit Tasks to choose a server and pick one of its workspaces. Tap a task to open it or New task to compose on its board. On small widgets the whole surface opens the first task (or a new draft on an empty board). Home Screen (small/medium/large) and Lock Screen (inline,
   circular, rectangular): Needs you → Working → New result → Recent, from
   `GET /api/menubar-chats` with the shared session. They show the age of the
   data when the server can't be reached. Plus a Control Center "New chat" button.
