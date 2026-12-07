@@ -1340,6 +1340,16 @@ const server = http.createServer(async (req, res) => {
     return
   }
 
+  if (pathname === '/api/workspace-binary' &&
+      url.searchParams.get('path') === '/fixture/work/exports/brief.docx' &&
+      url.searchParams.get('download') === '1') {
+    res.writeHead(200, {
+      'content-type': 'application/octet-stream',
+      'content-disposition': 'attachment; filename="brief.docx"',
+    })
+    return res.end(Buffer.from([0x50, 0x4b, 0x03, 0x04, 0xff, 0x00]))
+  }
+
   if (pathname.startsWith('/api/')) {
     if (req.method === 'GET') {
       if (pathname === '/api/shared-brain-folders') {

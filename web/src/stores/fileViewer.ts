@@ -6,7 +6,7 @@ export { isPinnableFilePath }
 import { askConfirm } from '../lib/confirm'
 import { fileLoadErrorMessage } from '../lib/fileLoadError'
 import { isImageFilePath } from '../lib/chatActivity'
-import { looksLikeFolderPath } from '../lib/filePaths'
+import { hasKnownFileExtension, looksLikeFolderPath } from '../lib/filePaths'
 import { fetchWorkspaceDir, folderErrorMessage } from '../lib/folderBrowserDriver'
 import { useProjectStore } from './projects'
 
@@ -40,6 +40,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
   const isOpen = ref(false)
   const kind = ref<FileViewerKind>('text')
   const path = ref('')
+  const downloadPath = ref('')
   // '' = a workspace-path image (the existing `<path>` mode); a served chat
   // attachment opens by URL, which `/api/workspace-image` cannot resolve.
   const imageUrl = ref('')
@@ -193,6 +194,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
 
   function _reset(): void {
     kind.value = 'text'
+    downloadPath.value = ''
     imageUrl.value = ''
     htmlView.value = 'preview'
     sourceLoading.value = false
@@ -272,16 +274,19 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
         if (seq !== fetchSeq) return true
         resolvedPath = resolved.path
         path.value = resolvedPath
+        downloadPath.value = resolvedPath
       }
       const isMarkdownFile = /\.(md|markdown)$/i.test(resolvedPath.replace(/:\d+$/, ''))
       const pathsPromise = isMarkdownFile ? loadMarkdownPaths() : Promise.resolve([])
       kind.value = fileViewerKindForPath(resolvedPath)
       if (kind.value === 'pdf') {
+        downloadPath.value = resolvedPath
         content.value = ''
         if (/\.pptx$/i.test(resolvedPath.replace(/:\d+$/, ''))) void checkLibreofficeStatus()
         return true
       }
       if (kind.value === 'html' || kind.value === 'video') {
+        downloadPath.value = resolvedPath
         // The preview loads its own URL, keyed off loadToken.
         content.value = ''
         return true
@@ -298,12 +303,17 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
       // to another file's path. Anything that no longer matches is discarded.
       if (seq !== fetchSeq) return true
       if (!resp.ok) {
+        if (resp.status === 413 || (resp.status === 415 && hasKnownFileExtension(resolvedPath))) {
+          downloadPath.value = resolvedPath
+        }
+        if (resp.status === 403 || resp.status === 404) downloadPath.value = ''
         error.value = fileLoadErrorMessage(resp.status)
         return true
       }
       const text = await resp.text()
       if (seq !== fetchSeq) return true
       content.value = text
+      downloadPath.value = resolvedPath
     } catch (e) {
       if (seq === fetchSeq) error.value = e instanceof Error ? e.message : String(e)
     } finally {
@@ -428,6 +438,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
         if (seq !== fetchSeq) return true
         path.value = resolved.path
       }
+      downloadPath.value = path.value
     } catch (e) {
       if (seq === fetchSeq) error.value = e instanceof Error ? e.message : String(e)
     } finally {
@@ -599,6 +610,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     isOpen,
     kind,
     path,
+    downloadPath,
     imageUrl,
     line,
     heading,

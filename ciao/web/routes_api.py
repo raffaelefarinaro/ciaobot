@@ -5449,21 +5449,33 @@ async def libreoffice_status_endpoint(request: Request) -> JSONResponse:
 
 
 async def workspace_binary(request: Request) -> Response:
-    """Serve an allowlisted binary file from the workspace."""
+    """Preview an allowlisted binary, or download an allowlisted original."""
     config = request.app.state.config
     raw = request.query_params.get("path", "").strip()
     roots = _allowed_roots(config)
-    result = _resolve_workspace_path(roots, raw, allow_fuzzy=True)
+    download = request.query_params.get("download") == "1"
+    result = _resolve_workspace_path(roots, raw, allow_fuzzy=not download)
     if isinstance(result, Response):
         return result
     resolved = result
 
-    if resolved.suffix.lower() not in _WORKSPACE_BINARY_EXTS:
+    source_ext = resolved.suffix.lower()
+    extensions = _WORKSPACE_BINARY_EXTS
+    if download:
+        extensions = extensions | _WORKSPACE_FILE_EXTS | _WORKSPACE_IMAGE_EXTS
+    if source_ext not in extensions:
         return JSONResponse({"error": "unsupported type"}, status_code=415)
     if resolved.stat().st_size > _WORKSPACE_BINARY_MAX_BYTES:
         return JSONResponse({"error": "file too large"}, status_code=413)
 
-    source_ext = resolved.suffix.lower()
+    if download:
+        return FileResponse(
+            resolved,
+            media_type="application/octet-stream",
+            filename=resolved.name,
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
+
     is_raw = request.query_params.get("raw") == "1"
     filename = resolved.name
     media_type: str | None = None

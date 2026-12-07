@@ -47,6 +47,29 @@ describe('HomeIntake', () => {
     window.history.replaceState({}, '', '/')
   })
 
+  it('restores each workspace’s unsent prompt and staged files after navigating away from Home', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    const mountHome = () => mount(HomeIntake, { global: { stubs: { ComposerAttachButton: true } } })
+    const home = mountHome()
+    await home.get('#home-intake-prompt').setValue('Keep this draft')
+    const attachment = home.get<HTMLInputElement>('input[type=file]')
+    Object.defineProperty(attachment.element, 'files', { value: [new File(['notes'], 'notes.txt')] })
+    await attachment.trigger('change')
+    await vi.waitFor(() => expect(home.text()).toContain('notes.txt'))
+    home.unmount()
+
+    const reopened = mountHome()
+    expect(reopened.get<HTMLTextAreaElement>('#home-intake-prompt').element.value).toBe('Keep this draft')
+    await flushPromises()
+    expect(reopened.text()).toContain('notes.txt')
+    store.activeWorkspace = 'work'
+    await nextTick()
+    expect(reopened.get<HTMLTextAreaElement>('#home-intake-prompt').element.value).toBe('')
+    expect(reopened.text()).not.toContain('notes.txt')
+    reopened.unmount()
+  })
+
   it('inserts in-place paths at the caret before sending and protects a pending grant', async () => {
     const store = useProjectStore()
     store.activeWorkspace = 'personal'
