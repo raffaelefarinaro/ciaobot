@@ -896,6 +896,21 @@
          action becomes a new card. MCP recovery remains in Chat details. -->
     <NeedsYouStack :chat-id="chat.chat_id" :actions="needsYouActions" />
 
+    <div v-for="draft in store.unsentFor(chat.chat_id)" :key="draft.send_id" class="queued-chip">
+      <div class="queued-body">
+        <span class="queued-label">{{ draft.rejection ? 'Not sent' : 'Send unconfirmed' }}</span>
+        <span class="queued-text">{{ queuedDisplayText(draft.text) }}</span>
+        <div v-if="draft.images?.length" class="queued-images">
+          <img v-for="img in draft.images" :key="img" :src="`/api/images/${img}`" :alt="img" class="queued-image-thumb" />
+        </div>
+      </div>
+      <span class="unsent-reason">{{ draft.rejection || 'Check the conversation before sending this again.' }}</span>
+      <div class="queued-controls">
+        <button v-if="draft.rejection" type="button" class="queued-send-now" @click="store.retryUnsent(chat.chat_id, draft.send_id)">Retry send</button>
+        <button type="button" class="queued-send-now" @click="store.dismissUnsent(chat.chat_id, draft.send_id)">Dismiss</button>
+      </div>
+    </div>
+
     <!-- Queued messages (sent while a response was already streaming). -->
     <div v-if="view.currentQueued.length && (!dockPrimary || dockExpanded)" class="queued-messages">
       <div v-if="!view.isStreaming && waitingIds.length >= 2" class="queued-head">
@@ -7031,6 +7046,11 @@ onMounted(() => {
   gap: 8px;
   flex: 1 1 auto;
   min-width: 0;
+}
+.unsent-reason {
+  font-size: var(--text-sm);
+  color: var(--fg2);
+  overflow-wrap: anywhere;
 }
 .queued-label {
   font-size: var(--text-xs);

@@ -13,6 +13,13 @@ An attended search creation never shares its result with a Home creation: a Home
 
 Vue 3 + Vite + Pinia + TypeScript. Built output goes to `ciao/web/static/`, served by the same Starlette server as the API. See `../README.md` for the repo-wide layout and `../PWA_API.md` for backend routes.
 
+If the engine rejects a message, **Not sent** shows the reason. **Retry send**
+preserves its text, file references, images and send ID, even after a tab reload.
+If a connection drops before the engine answers, the PWA checks for that ID
+when it loads chat history. A confirmed turn or queue entry clears the notice.
+If delivery is still unknown, **Send unconfirmed** offers **Dismiss** only:
+check the conversation before submitting the same work again.
+
 Automation proposals use `/automations/drafts/<32 lowercase hex characters>`.
 An ordinary click over chat opens the shared editor in a focus-trapped peek;
 modified clicks and direct links open the route. Opening or discarding edits
