@@ -111,8 +111,11 @@
           @open-file="onFolderOpenFile"
         />
         <div v-else-if="error" class="pfp-error">
-          {{ downloadHref && error === 'Unsupported file type.' ? 'No preview available for this file.' : error }}
-          <a v-if="downloadHref" class="file-download-recovery" :href="downloadHref" download>Download original</a>
+          <template v-if="downloadHref">
+            {{ error === 'Unsupported file type.' ? 'No preview available for this file.' : error }}
+            <a class="file-download-recovery" :href="downloadHref" download>Download original</a>
+          </template>
+          <template v-else>{{ error }}</template>
         </div>
         <div v-else-if="kind === 'image' && imageError" class="pfp-error" role="alert">{{ imageError }}</div>
         <img
