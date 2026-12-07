@@ -802,8 +802,12 @@ def _summary(call: _Call, raw: Any, name: str) -> str:
     if name == "Agent":
         return _agent_summary(raw)
     if name == "Skill":
-        skill = (raw.get("name") or raw.get("skill")) if isinstance(raw, Mapping) else None
-        return bounded_text(summarize_claude_tool_input("Skill", {"skill": bounded_text(skill)}))
+        if isinstance(raw, Mapping):
+            for key in ("name", "skill", "id", "skill_name"):
+                skill = bounded_text(raw.get(key)).strip()
+                if skill:
+                    return skill
+        return ""
     if call.kind == "execute":
         # A shell call is its command, one line of plain text; its working directory is not its summary.
         command = raw.get("command") if isinstance(raw, Mapping) else None
