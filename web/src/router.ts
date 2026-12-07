@@ -1,5 +1,7 @@
-import { createRouter, createWebHistory, type NavigationGuard, type RouteRecordRaw } from 'vue-router'
+import { START_LOCATION, createRouter, createWebHistory, type NavigationGuard, type RouteRecordRaw } from 'vue-router'
 import { isProposalPath } from './lib/careReport'
+import { isHostOrigin } from './lib/hostOrigin'
+import { isDesktopClient } from './lib/pwaPlatform'
 
 export const routes: RouteRecordRaw[] = [
   {
@@ -203,6 +205,45 @@ export const authGuard: NavigationGuard = async (to) => {
     }
   }
 }
+/** Set once this browser has been sent into the setup journey automatically. */
+export const ONBOARDING_AUTO_OPENED_KEY = 'ciao-onboarding-auto-opened'
+
+/**
+ * A fresh installation lands in the guided setup instead of Home. Only the
+ * first page load on Home (the post-login and post-setup landing), only on the
+ * computer running Ciaobot or in Ciaobot for Mac, and only once per browser: the
+ * marker is written before the redirect, so Leave setup returns to Home for
+ * good and Home's Resume setup card stays the way back. A completed or
+ * legacy-exempt receipt, an unreadable one or unavailable storage all go Home.
+ */
+export const onboardingEntryGuard: NavigationGuard = async (to, from) => {
+  if (to.name !== 'chat' || from !== START_LOCATION) return
+  if (Object.keys(to.query).length || to.hash) return
+  if (!isHostOrigin() && !isDesktopClient()) return
+  try {
+    if (window.localStorage.getItem(ONBOARDING_AUTO_OPENED_KEY)) return
+  } catch {
+    return
+  }
+  const { useAuthStore } = await import('./stores/auth')
+  if (!useAuthStore().authenticated) return
+  let status: unknown
+  try {
+    // Raw fetch: a 401 here must not trigger api.ts's /login redirect.
+    const res = await fetch('/api/onboarding', { credentials: 'same-origin', cache: 'no-store', redirect: 'manual' })
+    if (!res.ok) return
+    status = ((await res.json()) as { installation?: { status?: unknown } } | null)?.installation?.status
+  } catch {
+    return
+  }
+  if (status !== 'in_progress') return
+  try {
+    window.localStorage.setItem(ONBOARDING_AUTO_OPENED_KEY, '1')
+  } catch {
+    return
+  }
+  return { name: 'onboarding', replace: true }
+}
 const movedSettingsSections: Record<string, [string, string]> = {
   '/settings#restart-host': ['/settings/advanced', '#restart-host'],
   '/settings#settings-ciaobot-folder': ['/settings/advanced', '#settings-ciaobot-folder'],
@@ -215,6 +256,7 @@ export const settingsSectionGuard: NavigationGuard = to => {
 }
 router.beforeEach(settingsSectionGuard)
 router.beforeEach(authGuard)
+router.beforeEach(onboardingEntryGuard)
 // Widget task links carry the board they came from. Never open a same-ID task
 // on the previously selected board if switching is refused or the board is gone.
 router.beforeEach(async to => {

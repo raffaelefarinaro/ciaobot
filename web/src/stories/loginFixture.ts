@@ -42,16 +42,6 @@ export function held(): Promise<never> {
   return new Promise<never>(() => {})
 }
 
-/** A stubbed navigator.clipboard: real clipboard access is not a story fact. */
-export function clipboardStub(): () => void {
-  const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
-  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => {} } })
-  return () => {
-    if (original) Object.defineProperty(navigator, 'clipboard', original)
-    else Reflect.deleteProperty(navigator, 'clipboard')
-  }
-}
-
 /** The answer the mount probe and the wizard poll read for. */
 export function setupStatus(overrides: Partial<SetupStatus> = {}): SetupStatus {
   return {
@@ -73,28 +63,11 @@ export function bootstrapStatus(overrides: Partial<SetupStatus> = {}): SetupStat
   return setupStatus({ bootstrap: true, configured: false, ...overrides })
 }
 
-/** Both providers ready: the wizard's status card shows the ok badge. */
+/** Both providers ready, as a set-up machine's status reports them. */
 export function providersReady(): Record<string, SetupProviderStatus> {
   return {
     claude: { ok: true, auth: 'configured', state: 'ready', detail: 'ready' },
     opencode: { ok: true, auth: 'configured', state: 'ready', detail: 'ready' },
-  }
-}
-
-/** The not-installed provider table: badge error, command and PATH steps. */
-export function providersSetupNeeded(): Record<string, SetupProviderStatus> {
-  return {
-    claude: {
-      ok: false,
-      auth: 'not_installed',
-      state: 'not_installed',
-      detail: 'not yet installed',
-      command: 'provider-cli login',
-      path_command: 'export PATH="$HOME/.provider/bin:$PATH"',
-      install_url: 'https://install.example.test/provider',
-      app_path: 'Storybook Desktop app',
-    },
-    opencode: { ok: false, auth: 'not_installed', state: 'not_installed', detail: 'not installed', command: 'opencode login' },
   }
 }
 
@@ -145,8 +118,6 @@ export function wizardRoutes(workspace: string, respond: () => Response | Promis
 
 export type LoginPanelConfig = {
   label: string
-  /** Stubs navigator.clipboard for the owner's copy buttons. */
-  clipboard?: boolean
   /** Renders as the Ciaobot for Mac window for one story. */
   desktop?: boolean
 }
@@ -159,10 +130,8 @@ export function renderLoginState(config: LoginPanelConfig) {
       const host = ref<HTMLElement>()
       const fixture = shallowRef<ReturnType<typeof mountConnected>>()
       const error = ref('')
-      let restoreClipboard: (() => void) | undefined
       onMounted(() => {
         try {
-          if (config.clipboard) restoreClipboard = clipboardStub()
           if (config.desktop) setDesktopClientForStory(true)
           fixture.value = mountConnected(host.value!, { component: LoginView })
         } catch (cause) {
@@ -171,7 +140,6 @@ export function renderLoginState(config: LoginPanelConfig) {
       })
       onBeforeUnmount(() => {
         fixture.value?.dispose()
-        restoreClipboard?.()
         if (config.desktop) setDesktopClientForStory(false)
       })
       return () => h('div', [

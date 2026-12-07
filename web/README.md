@@ -166,12 +166,7 @@ external editors, so the final check-to-rename window is not an atomic CAS.
 
 The Repository section in Chat details reads `/api/chats/{chat_id}/worktree-changes` only after **View changes** is opened; **Refresh** is explicit. It shows staged and unstaged patches, untracked filenames, a clean state, unavailable and retry states, and a truncation notice. A response is discarded when its chat or checkout changes. The view is read-only and uses Vue text interpolation for paths and patches.
 
-The embedded LoginView keeps terminal guidance and the six-item product tour for the CLI bootstrap. In the Ciaobot for Mac window (`isDesktopClient()`), the app owns the engine, so setup omits the terminal note and the tour, says only that Ciaobot is starting in the app, and leaves the folder at `~/Ciaobot`. The setup port starts from the engine port reported by `/api/setup-status`, keeps the last valid value, and blocks Finish outside a whole number 1–65535. When status has never reported a valid port and the field was not edited, Finish omits `port` so the engine keeps its configured port; an explicit edit is sent. After setup changes the engine port, a direct loopback page gets an explicit link to the same host on the new port with a proxy/SSH-tunnel caveat; a proxy or SSH-tunnel page names the port and keeps its reload same-origin; the Mac app reconnects by itself; an unknown engine port gets generic guidance, never a same-origin poll.
-
-For changed-port recovery, move focus to the restart heading and never probe
-the new origin cross-origin. Tell the person to log in with the password
-they set; outside the Mac app, explain how to check the log or start from a
-terminal. The form warns that ports below 1024 may require administrator rights.
+The embedded LoginView keeps terminal guidance and the six-item product tour for the CLI bootstrap. In the Ciaobot for Mac window (`isDesktopClient()`), the app owns the engine, so setup omits the terminal note and the tour, says only that Ciaobot is starting in the app, and leaves the folder at `~/Ciaobot`. The setup form asks only for the Ciaobot folder (with an optional separate existing notes folder), the workspace name and the password. It has no provider choice, port or Python path: Finish sends none of them, the engine keeps the port it serves on, and the runtime and model belong to the guided onboarding that opens after setup. After Finish the page polls the public same-origin `/api/setup-status` until bootstrap ends, then shows the login form; tell the person to log in with the password they set and, outside the Mac app, how to check the log or start from a terminal. The port is changed only through `PWA_PORT` in the workspace `.env` (or `ciao setup --port`); Settings has no port control.
 
 ```bash
 cd web
@@ -1153,7 +1148,7 @@ Onboarding's care stage (`components/onboarding/OnboardingCareStage.vue`) explai
 
 ### Onboarding stages
 
-The bootstrap login setup offers an optional separate existing notes folder. It inspects the location on the host and requires a successful inspection before submitting the resolved location to setup; synchronization remains the cloud client's responsibility.
+The bootstrap login setup offers an optional separate existing notes folder (**Keep my notes in a separate existing folder**). It stays in the setup form because finish binds the vault: the onboarding Location stage runs after setup and cannot rebind it. It inspects the location on the host and requires a successful inspection before submitting the resolved location to setup; synchronization remains the cloud client's responsibility.
 
 Access configures the approval mode. Bypass is full user access, Claude
 Auto is no safety guarantee, and model instructions are not enforced
@@ -1180,11 +1175,13 @@ The onboarding finish stage lists only the summary rows that need attention (bui
 first task that creates a chat and sends the submitted text; it does not change setup progress
 itself.
 
-`OnboardingRuntimeStage` reads provider status and, for the selected signed-in runtime, the model list on mount; choosing a model writes it. It reads model provenance from
+`OnboardingRuntimeStage` reads provider status and, for the selected signed-in runtime, the model list on mount; choosing a model writes it. It offers every runtime `/api/settings/providers` reports (Claude Code, Codex and opencode; a disabled one is hidden) as cards, each with its install and sign-in state in the Settings → Providers wording (`providerStateView`, or Setting up while an adapter installs). With no saved choice it starts on the first ready runtime. It reads model provenance from
 `/api/models`: runtime-reported models and configured aliases are rendered in separate sections,
 and an unobserved runtime is never described as available.
 
 ### Onboarding entry
+
+`onboardingEntryGuard` (`router.ts`) sends a fresh installation into `/onboarding` instead of Home: only on the first page load that lands on bare `/` (the post-login and post-setup landing, including the Ciaobot for Mac window), only on the computer running Ciaobot or in the Mac app, only while the receipt's installation is `in_progress`, and only once per browser. It writes `localStorage['ciao-onboarding-auto-opened']` before redirecting, so Leave setup returns to Home for good; a completed, legacy-exempt or unreadable receipt, or unavailable storage, goes Home. `HomeOnboardingResume` remains the way back.
 
 `/onboarding` composes the stage components by the receipt's recorded step and advances progress only
 through the onboarding store; `OnboardingView` never writes progress itself, and the access

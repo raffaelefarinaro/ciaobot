@@ -623,10 +623,6 @@ def test_setup_status_route_is_public_before_login(tmp_path) -> None:
     assert payload["checks"][0]["id"] == "workspace"
 
 
-def _fake_engine_python(tmp_path: Path) -> str:
-    """The interpreter setup points the service at; setup only writes it into the plist, so a made-up path will do."""
-    return "/opt/ciao/bin/python"
-
 def test_setup_finish_writes_real_workspace_and_requests_restart(tmp_path, monkeypatch) -> None:
     # Guard the env handoff assertions below: monkeypatch restores these
     # after the endpoint mutates os.environ directly.
@@ -656,8 +652,6 @@ def test_setup_finish_writes_real_workspace_and_requests_restart(tmp_path, monke
             "vault_root": str(notes),
             "launch_agents_dir": str(launch_agents),
             "app_dir": str(apps),
-            "python": _fake_engine_python(tmp_path),
-            "port": 9443,
         },
     )
 
@@ -669,7 +663,8 @@ def test_setup_finish_writes_real_workspace_and_requests_restart(tmp_path, monke
     # The env handoff for the re-exec'd foreground `ciao run`: without it the
     # relaunched process boots back into bootstrap mode.
     assert os.environ["CIAO_WORKSPACE"] == str(workspace.resolve())
-    assert os.environ["PWA_PORT"] == "9443"
+    # The wizard does not choose a port: the engine keeps the one it serves on.
+    assert os.environ["PWA_PORT"] == str(config.pwa_port)
     # The wizard's password becomes the dashboard password, and it must reach the
     # relaunched process through the environment too: load_dotenv would not
     # override a PWA_AUTH_TOKEN already set for the bootstrap run.
@@ -2609,8 +2604,6 @@ def test_established_inspection_and_finish_agree(
             "workspace": str(ws),
             "launch_agents_dir": str(tmp_path / "LaunchAgents"),
             "app_dir": str(tmp_path / "Applications"),
-            "python": _fake_engine_python(tmp_path),
-            "port": 9443,
             "restart": False,
         },
     )
@@ -2659,8 +2652,6 @@ def test_setup_inspection_and_finish_select_same_nested_vault(
             "workspace": str(ws),
             "launch_agents_dir": str(tmp_path / "LaunchAgents"),
             "app_dir": str(tmp_path / "Applications"),
-            "python": _fake_engine_python(tmp_path),
-            "port": 9443,
             "restart": False,
         },
     )
@@ -2702,8 +2693,6 @@ def test_setup_ambiguous_non_native_finish_returns_400_without_writes(
             "workspace": str(ws),
             "launch_agents_dir": str(tmp_path / "LaunchAgents"),
             "app_dir": str(tmp_path / "Applications"),
-            "python": _fake_engine_python(tmp_path),
-            "port": 9443,
         },
     )
 
@@ -2753,8 +2742,6 @@ def test_ambiguous_parent_can_be_retried_as_selected_nested_vault(
             "workspace": str(work_vault),
             "launch_agents_dir": str(tmp_path / "LaunchAgents"),
             "app_dir": str(tmp_path / "Applications"),
-            "python": _fake_engine_python(tmp_path),
-            "port": 9443,
             "restart": False,
         },
     )

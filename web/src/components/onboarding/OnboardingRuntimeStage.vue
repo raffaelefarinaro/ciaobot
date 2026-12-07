@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '../../lib/api'
-import type { HostTerminalAction, ModelsResponse, RuntimeProvider, WorkspaceInfo } from '../../lib/types'
+import type { HostTerminalAction, ModelsResponse, ProviderState, RuntimeProvider, WorkspaceInfo } from '../../lib/types'
+import { providerStateView } from '../../lib/providerState'
 import { apiErrorMessage } from '../../lib/errorMessage'
 import { normalizeOverrides, setOverride } from '../../lib/workspaceOverrides'
 import type { OnboardingStageProps, StageState } from '../../lib/onboarding'
@@ -12,7 +13,8 @@ import OnboardingChoiceGroup from './OnboardingChoiceGroup.vue'
 import OnboardingChoice from './OnboardingChoice.vue'
 
 interface ProviderStatus {
-  state?: string
+  state?: ProviderState
+  installing?: boolean
   ok?: boolean
   auth?: string
   command?: string
@@ -56,8 +58,14 @@ const signedIn = computed(() => !!connection.value?.ok && !/not|missing|no accou
 const ready = computed(() => !!connection.value && !error.value)
 const terminalAction = computed<HostTerminalAction | undefined>(() => connection.value?.terminal_action)
 const providerLabel = computed(() => providerName(provider.value))
-// The runtimes this computer reports, one per registry provider, in the order the status payload lists them.
-const providers = computed(() => Object.entries(connections.value ?? {}).map(([id, row]) => ({ id, label: row.label ?? id })))
+// The runtimes this computer reports, one per registry provider, in the order
+// the status payload lists them, each with its own install and sign-in state
+// in the words Settings → Providers uses.
+const providers = computed(() => Object.entries(connections.value ?? {}).map(([id, row]) => ({
+  id,
+  label: row.label ?? id,
+  availability: row.installing ? 'Setting up' : providerStateView(id, row.state ?? 'failed').label,
+})))
 function providerName(id: string): string {
   return connections.value?.[id]?.label ?? id
 }
@@ -207,11 +215,22 @@ async function save(): Promise<boolean> {
   }
 }
 
+// With no saved choice, start on a runtime that is ready here rather than on
+// one that is not installed. Nothing is written until a model is chosen.
+function preferReadyRuntime(): void {
+  if (current.value || connections.value?.[provider.value]?.state === 'ready') return
+  const ready = providers.value.find(item => connections.value?.[item.id]?.state === 'ready')
+  if (ready) provider.value = ready.id
+}
+
 onMounted(async () => {
   // The status first: a saved choice is only restored when its runtime is in the registry.
   const statusLoaded = await loadStatus()
   await loadCurrent()
-  if (statusLoaded) await showModels()
+  if (statusLoaded) {
+    preferReadyRuntime()
+    await showModels()
+  }
 })
 
 defineExpose({ refresh: checkAgain, save })
@@ -233,8 +252,11 @@ defineExpose({ refresh: checkAgain, save })
     </div>
 
     <template v-else>
-      <OnboardingChoiceGroup label="Runtime" name="runtime" layout="segmented" :model-value="provider" @update:model-value="selectProvider">
-        <OnboardingChoice v-for="item in providers" :key="item.id" :value="item.id">{{ item.label }}</OnboardingChoice>
+      <OnboardingChoiceGroup label="Runtime" name="runtime" layout="cards" class="runtimes" :model-value="provider" @update:model-value="selectProvider">
+        <OnboardingChoice v-for="item in providers" :key="item.id" :value="item.id">
+          {{ item.label }}
+          <template #description>{{ item.availability }}</template>
+        </OnboardingChoice>
       </OnboardingChoiceGroup>
     </template>
 
@@ -294,6 +316,7 @@ defineExpose({ refresh: checkAgain, save })
 .set-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3, 12px); padding: var(--space-3, 12px) var(--space-4, 16px); border: 1px solid var(--border); border-radius: var(--radius-sm, 6px); background: var(--bg); }
 .set-text { display: grid; gap: var(--space-1, 4px); min-width: 0; }
 .set-label, .quiet { color: var(--fg2); }
+.runtimes :deep(.ob-choices[data-layout="cards"]) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); }
 .row { display: flex; flex-wrap: wrap; gap: var(--space-3, 12px); }
 code { font: 12px var(--font-mono); color: var(--fg2); overflow-wrap: anywhere; }
 .error { color: var(--warning); }
