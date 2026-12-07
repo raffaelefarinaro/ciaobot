@@ -56,7 +56,7 @@ final class AppSettingsBridge {
     var changes: AnyPublisher<Void, Never> { changeSubject.eraseToAnyPublisher() }
 
     func refreshNotifications() {
-        notifications?.refreshIfNeeded()
+        notifications?.refreshAuthorization()
     }
 
     /// The v1 contract. Every string is native-authored. `updates` was added

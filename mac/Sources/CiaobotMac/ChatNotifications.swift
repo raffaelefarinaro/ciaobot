@@ -166,6 +166,8 @@ protocol NotificationMenuProviding: AnyObject {
     /// Called when the menu opens. It only re-reads OS state and retries a
     /// failed/late connection; it never prompts.
     func refreshIfNeeded()
+    /// Rechecks delivery settings without retrying the server connection.
+    func refreshAuthorization()
     /// Ends the event socket with the menu-bar item's lifecycle.
     func stop()
 }
@@ -220,6 +222,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
     private var retryWorkItem: DispatchWorkItem?
     private var retryAttempt = 0
     private var permissionRequestInFlight = false
+    private var authorizationRevision = 0
     /// A validated notification target from a click that happened before the
     /// app was connected. It is never an autoconnect request: it waits for the
     /// user to connect the exact same origin, then opens the same-origin chat.
@@ -269,45 +272,17 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
             Task { @MainActor in self?.connectionChanged(to: connection) }
         }
 
-        guard preferences.isEnabled else {
-            state = .off
-            streamStatus = .notConnected
-            // Reading the current OS state does not prompt. It keeps a user
-            // who denied permission in System Settings from being told the
-            // row can turn notifications on when it cannot.
-            permission.authorizationStatus { [weak self] authorization in
-                Task { @MainActor in
-                    guard let self, !self.preferences.isEnabled, self.state == .off else { return }
-                    switch authorization {
-                    case .denied:
-                        self.state = .denied
-                    case .deliveryOff:
-                        // macOS allows notifications, but this app's banners
-                        // and Notification Center entries are both off. That
-                        // is not something the menu may call "On".
-                        self.state = .deliveryOff
-                    case .unavailable:
-                        self.state = .unavailable(.unbundled)
-                    case .unknown(let reason):
-                        self.state = .unavailable(.unknownAuthorization(reason))
-                    case .authorized, .notDetermined:
-                        break
-                    }
-                }
-            }
-            return
-        }
-
         // A remembered opt-in is re-validated against the OS without
         // prompting. If permission was reset, the user has to opt in again.
-        permission.authorizationStatus { [weak self] authorization in
-            Task { @MainActor in self?.resolvePersistedOptIn(authorization) }
-        }
+        state = .off
+        streamStatus = .notConnected
+        refreshAuthorization()
     }
 
     func stop() {
         guard started else { return }
         started = false
+        authorizationRevision += 1
         subscription?.cancel()
         subscription = nil
         cancelRetry()
@@ -323,6 +298,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
 
         switch state {
         case .on:
+            authorizationRevision += 1
             preferences.isEnabled = false
             state = .off
             cancelRetry()
@@ -336,14 +312,16 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
             }
             // This is the only path that may show an OS permission prompt.
             permissionRequestInFlight = true
+            authorizationRevision += 1
+            let revision = authorizationRevision
             permission.requestAuthorization { [weak self] result in
                 Task { @MainActor in
-                    guard let self, self.started else { return }
+                    guard let self, self.started, self.authorizationRevision == revision else { return }
                     switch result {
                     case .granted:
                         // Consent alone does not mean banners or Notification
                         // Center entries are enabled for this app.
-                        self.permission.authorizationStatus { [weak self] authorization in
+                        self.readAuthorization { [weak self] authorization in
                             guard let self, self.started else { return }
                             self.permissionRequestInFlight = false
                             self.preferences.isEnabled = authorization == .authorized
@@ -376,7 +354,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
             // The menu row is disabled while blocked, but a caller that
             // reaches this path still gets a safe status re-check rather than a
             // second authorization request.
-            refreshAuthorizationOnly()
+            refreshAuthorization()
         case .unavailable:
             return false
         }
@@ -384,80 +362,53 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
     }
 
     func refreshIfNeeded() {
+        refreshAuthorization(retryConnection: true)
+    }
+
+    func refreshAuthorization() {
+        refreshAuthorization(retryConnection: false)
+    }
+
+    private func readAuthorization(_ completion: @escaping (ChatNotificationAuthorization) -> Void) {
+        authorizationRevision += 1
+        let revision = authorizationRevision
+        permission.authorizationStatus { [weak self] authorization in
+            Task { @MainActor in
+                guard let self, self.started, self.authorizationRevision == revision else { return }
+                completion(authorization)
+            }
+        }
+    }
+
+    private func refreshAuthorization(retryConnection: Bool) {
         guard started, !permissionRequestInFlight else { return }
         guard permission.isAvailable else {
             state = .unavailable(.unbundled)
             return
         }
-        refreshAuthorizationOnly()
-        if state == .on, connection == nil {
-            connectIfPossible()
-        }
-    }
-
-    private func refreshAuthorizationOnly() {
-        permission.authorizationStatus { [weak self] authorization in
-            Task { @MainActor in
-                guard let self, self.started, !self.permissionRequestInFlight else { return }
-                switch authorization {
-                case .authorized:
-                    // Permission was granted outside the app. Opting in is
-                    // still a click on the menu item, not an implicit switch.
-                    if self.state == .denied || self.state == .deliveryOff {
-                        self.state = .off
-                    } else if case .unavailable = self.state {
-                        self.state = .off
-                    }
-                    if self.state == .on {
-                        self.connectIfPossible()
-                    }
-                case .denied:
-                    // Only an actual `.denied` from macOS reaches this branch.
-                    if self.state == .on {
-                        self.preferences.isEnabled = false
-                        self.cancelRetry()
-                        self.resetStream()
-                    }
-                    self.state = .denied
-                case .deliveryOff:
-                    // The permission still exists, but nothing would be shown.
-                    // Count it as blocked exactly like a denial, so no socket
-                    // runs and no menu row claims delivery.
-                    if self.state == .on {
-                        self.preferences.isEnabled = false
-                        self.cancelRetry()
-                        self.resetStream()
-                    }
-                    self.state = .deliveryOff
-                case .notDetermined:
-                    // Permission was reset outside the app. Stop claiming
-                    // notifications are on and require a fresh click. Keep a
-                    // technical registration failure, though: the OS can still
-                    // report notDetermined after refusing to register, and
-                    // silently replacing that error with "Turn On…" would
-                    // invite the same failing prompt again.
-                    if self.state == .on {
-                        self.preferences.isEnabled = false
-                        self.cancelRetry()
-                        self.resetStream()
-                    }
-                    if case .unavailable(.permissionRequestFailed) = self.state {
-                        break
-                    }
+        readAuthorization { [weak self] authorization in
+            guard let self else { return }
+            if authorization == .authorized {
+                if self.state == .on {
+                    if retryConnection { self.connectIfPossible() }
+                } else if self.preferences.isEnabled {
+                    // Restore an already-recorded opt-in after launch.
+                    self.resolvePersistedOptIn(authorization)
+                } else if self.state != .off {
                     self.state = .off
-                case .unavailable:
-                    self.preferences.isEnabled = false
+                }
+            } else {
+                if authorization == .notDetermined,
+                   case .unavailable(.permissionRequestFailed) = self.state {
+                    // Preserve the registration error that explains why asking
+                    // for permission again would fail.
+                    return
+                }
+                if self.state == .on {
                     self.cancelRetry()
                     self.resetStream()
-                    self.state = .unavailable(.unbundled)
-                case .unknown(let reason):
-                    if self.state == .on {
-                        self.preferences.isEnabled = false
-                        self.cancelRetry()
-                        self.resetStream()
-                    }
-                    self.state = .unavailable(.unknownAuthorization(reason))
                 }
+                self.resolvePersistedOptIn(authorization)
             }
         }
     }

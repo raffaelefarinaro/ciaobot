@@ -23,7 +23,8 @@ final class AppSettingsFakeNotifications: NotificationMenuProviding {
     var streamStatusPublisher: AnyPublisher<ChatNotificationStreamStatus, Never> { streamSubject.eraseToAnyPublisher() }
 
     func performMenuAction() -> Bool { actionCount += 1; return performResult }
-    func refreshIfNeeded() { refreshCount += 1 }
+    func refreshIfNeeded() {}
+    func refreshAuthorization() { refreshCount += 1 }
     func stop() {}
 }
 
