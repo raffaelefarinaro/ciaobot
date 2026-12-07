@@ -1418,8 +1418,10 @@ class ChatStreaming:
                 stream.followup_entry = None
                 stream.followup_position = None
                 if (
-                    chat_meta2 is not None and next_pending.get("evidence_excluded") is False
-                    and turn_origin in {"", "retry"}
+                    chat_meta2 is not None and (
+                        turn_origin == "background_run"
+                        or (next_pending.get("evidence_excluded") is False and turn_origin in {"", "retry"})
+                    )
                 ):
                     stream.followup_scope = self._host._background_followup_scope(chat_meta2)
                     if stream.followup_scope is not None:

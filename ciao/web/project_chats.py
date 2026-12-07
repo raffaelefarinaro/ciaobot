@@ -7905,6 +7905,14 @@ class ProjectChatManager:
             # show it as a waiting message.
             self._save()
             return
+        if (
+            cancelled_origin == "background_run" and not_started is not None
+            and (not_started.reason != "native_work_resumed" or stream.user_stopped)
+        ):
+            # An automatic notice belongs to the original native session and
+            # must not become a manually sendable message after Stop or a move.
+            self._save()
+            return
         original = stream.followup_entry
         entry: dict[str, Any] = original if original is not None else {
             "id": f"q-{uuid.uuid4().hex[:12]}",
@@ -9410,6 +9418,7 @@ class ProjectChatManager:
         if (
             chat_meta is not None and not (unattended or compact or is_retry)
             and (_queued_followup is not None or include_draft
+                 or origin == "background_run"
                  or (origin in {"", "retry"} and not _evidence_excluded))
         ):
             stream.followup_scope = self._background_followup_scope(chat_meta)
