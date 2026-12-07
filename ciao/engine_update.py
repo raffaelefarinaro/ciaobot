@@ -996,7 +996,8 @@ def run_apply(
         if not stopped:
             _start_best_effort(start)
             return record(
-                f"the engine did not stop within {int(_STOP_TIMEOUT)}s; nothing was touched"
+                "the engine did not stop (launchd still held its job, or its port still "
+                "answered); nothing was touched"
             )
 
         try:
