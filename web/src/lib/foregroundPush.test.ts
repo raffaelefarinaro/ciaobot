@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { FOREGROUND_TOAST_WINDOW_MS, foregroundPushDecision } from './foregroundPush'
+import { foregroundPushDecision } from './foregroundPush'
 
-const front = { visible: true, focused: true, viewed: false, lastToastAt: 0, now: 1_000_000 }
+const front = { visible: true, focused: true, viewed: false, matchingToast: false }
 
 describe('foregroundPushDecision', () => {
   it('declines unless the page is both visible and focused', () => {
@@ -16,11 +16,10 @@ describe('foregroundPushDecision', () => {
   })
 
   it('does not toast twice for one event', () => {
-    expect(foregroundPushDecision({ ...front, lastToastAt: front.now - 30_000 })).toBe('covered')
+    expect(foregroundPushDecision({ ...front, matchingToast: true })).toBe('covered')
   })
 
   it('toasts when nothing on screen announced the event', () => {
     expect(foregroundPushDecision(front)).toBe('toast')
-    expect(foregroundPushDecision({ ...front, lastToastAt: front.now - FOREGROUND_TOAST_WINDOW_MS })).toBe('toast')
   })
 })

@@ -54,19 +54,8 @@ struct ForegroundSnapshot: Equatable {
     var pageIsCovered: Bool
 }
 
-/// A result the app is already showing must not also become a banner, a
-/// Notification Centre entry or a sound on this device: the page in the web
-/// view raises its own toast and unread marker for it. That holds only while
-/// the person can see that page, so a notification is silenced when the scene
-/// is active and the loaded, uncovered page belongs to the server the
-/// notification came from. Another saved server's result has no in-app
-/// surface (the web view shows one server), so it is presented, as is anything
-/// that is not a chat result, and everything while the app is inactive or in
-/// the background.
-///
-/// The decision is taken when iOS asks how to present, so it reflects the
-/// screen at delivery time and never affects another device. The app icon
-/// badge is set from the chat feed, not from notifications, so it is unchanged.
+/// The selected, ready and uncovered page is eligible to answer; only an
+/// affirmative receipt from that page can suppress system presentation.
 enum ForegroundPresentationPolicy {
     static let shown: UNNotificationPresentationOptions = [.banner, .list, .sound]
 
@@ -78,8 +67,8 @@ enum ForegroundPresentationPolicy {
             && !snapshot.pageIsCovered
     }
 
-    static func options(notificationServer: UUID?, _ snapshot: ForegroundSnapshot) -> UNNotificationPresentationOptions {
-        isShowingInApp(notificationServer: notificationServer, snapshot) ? [] : shown
+    static func options(notificationServer: UUID?, _ snapshot: ForegroundSnapshot, acknowledged: Bool) -> UNNotificationPresentationOptions {
+        acknowledged && isShowingInApp(notificationServer: notificationServer, snapshot) ? [] : shown
     }
 
     /// The server a posted notification belongs to, from its payload.
@@ -104,9 +93,22 @@ final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelega
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        let server = ForegroundPresentationPolicy.server(in: notification.request.content.userInfo)
-        let snapshot = await MainActor.run { AppModel.shared.foregroundSnapshot }
-        return ForegroundPresentationPolicy.options(notificationServer: server, snapshot)
+        await presentationOptions(notification.request.content)
+    }
+
+    @MainActor
+    private func presentationOptions(_ content: UNNotificationContent) async -> UNNotificationPresentationOptions {
+        let model = AppModel.shared
+        guard let id = ForegroundPresentationPolicy.server(in: content.userInfo),
+              let chat = content.userInfo["chat"] as? String,
+              let server = model.selected, server.id == id else { return ForegroundPresentationPolicy.shown }
+        let acknowledged = await ForegroundPageReceipt.confirmed(chatID: chat, title: content.title, body: content.body, origin: server.origin.url) {
+            guard ForegroundPresentationPolicy.isShowingInApp(notificationServer: id, model.foregroundSnapshot),
+                  let view = model.webViews.loadedView(for: id), let url = view.url, server.origin.matches(url),
+                  view.window?.isKeyWindow == true else { return nil }
+            return view
+        }
+        return ForegroundPresentationPolicy.options(notificationServer: id, model.foregroundSnapshot, acknowledged: acknowledged)
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,

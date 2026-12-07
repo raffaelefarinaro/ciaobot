@@ -319,17 +319,16 @@ final class AppModel: ObservableObject {
                 let feed = await refreshFeed(server.id)
                 let needsYou = feed?.chats.first { $0.chatID == chatID }?.needsInput ?? false
                 guard !memoryPass, !quietLoopRun else { return }
-                // The chat on screen answers with a haptic. Every other result
+                // The chat on screen also answers with a haptic. Every result
                 // is posted; whether it is shown is decided when iOS presents
                 // it (`ForegroundPresentationPolicy`), from the screen then.
                 let watching = server.id == selected?.id && chatID == visibleChatID
                     && ForegroundPresentationPolicy.isShowingInApp(notificationServer: server.id, foregroundSnapshot)
                 if watching {
                     (needsYou ? Haptic.warning : Haptic.success).play()
-                } else {
-                    Notifications.postResult(server: server, chatID: chatID, title: title, snippet: snippet,
-                                             workspace: workspace, needsYou: needsYou)
                 }
+                Notifications.postResult(server: server, chatID: chatID, title: title, snippet: snippet,
+                                         workspace: workspace, needsYou: needsYou)
             }
         case .chatRead(let chatID):
             Notifications.clear(server: server.id, chatID: chatID)

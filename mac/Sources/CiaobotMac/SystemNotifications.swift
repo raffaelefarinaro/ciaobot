@@ -85,18 +85,8 @@ struct ForegroundSnapshot: Equatable {
     }
 }
 
-/// A result the window is already showing must not also become a banner, a
-/// Notification Center entry or a sound on this Mac: the web page in the
-/// window raises its own toast and unread marker for it. That is only true
-/// while the person can see the window, so "foreground" is the frontmost
-/// application with its main window visible, not minimised and on screen. An
-/// app that is merely running, hidden, minimised, on another Space or behind
-/// another application shows nothing the person can see, and the system
-/// notification is presented as usual.
-///
-/// The decision is taken here, when macOS asks how to present, rather than
-/// when the event arrives, so it reflects the window at delivery time and
-/// never affects another device.
+/// A visible foreground main window is eligible to answer the page query.
+/// The delegate also requires an affirmative receipt for the notification.
 enum ForegroundPresentationPolicy {
     /// A banner and a Notification Center entry; no sound, as authorized.
     static let shown: UNNotificationPresentationOptions = [.banner, .list]
@@ -140,6 +130,7 @@ final class SystemNotificationPermissionClient: NSObject, NotificationPermission
     private var notificationCenter: UNUserNotificationCenter?
     private var pendingActivation: ChatNotificationTarget?
     private let foreground: @MainActor () -> ForegroundSnapshot
+    private let confirmPage: @MainActor (ChatNotificationTarget, String, String) async -> Bool
 
     init(
         bundle: Bundle = .main,
@@ -148,18 +139,21 @@ final class SystemNotificationPermissionClient: NSObject, NotificationPermission
                 appIsActive: NSApp.isActive,
                 mainWindow: MainWindowPresenter.mainWindow(in: NSApp.windows)
             )
-        }
+        }, confirmPage: @escaping @MainActor (ChatNotificationTarget, String, String) async -> Bool = { _, _, _ in false }
     ) {
         // A debug executable run from `.build/debug` has no usable app bundle.
         // Treat it as unavailable rather than crashing in UserNotifications.
         self.isAvailable = bundle.bundleIdentifier != nil && bundle.bundleURL.pathExtension == "app"
         self.foreground = foreground
+        self.confirmPage = confirmPage
         super.init()
     }
 
     /// How a notification arriving now would be presented.
-    func presentationOptions() -> UNNotificationPresentationOptions {
-        ForegroundPresentationPolicy.options(foreground())
+    func presentationOptions(target: ChatNotificationTarget?, title: String, body: String) async -> UNNotificationPresentationOptions {
+        guard let target, ForegroundPresentationPolicy.isShowingInApp(foreground()),
+              await confirmPage(target, title, body) else { return ForegroundPresentationPolicy.shown }
+        return ForegroundPresentationPolicy.options(foreground())
     }
 
     func prepare() {
@@ -262,7 +256,10 @@ final class SystemNotificationPermissionClient: NSObject, NotificationPermission
         // client that is already gone presents: a notification is never
         // dropped because the decision could not be made.
         Task { @MainActor [weak self] in
-            completionHandler(self?.presentationOptions() ?? ForegroundPresentationPolicy.options(.notShowing))
+            let content = notification.request.content
+            let target = NotificationResponsePolicy.target(actionIdentifier: UNNotificationDefaultActionIdentifier, userInfo: content.userInfo)
+            let options = await self?.presentationOptions(target: target, title: content.title, body: content.body)
+            completionHandler(options ?? ForegroundPresentationPolicy.shown)
         }
     }
 

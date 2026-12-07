@@ -18,6 +18,7 @@ targets:
     platform: iOS
     sources:
       - path: App
+      - path: ../mac/Sources/CiaobotMac/ForegroundPageReceipt.swift
       - path: Shared
       - path: ../mac/Sources/CiaobotMac/Resources/mark_template.png
         buildPhase: resources

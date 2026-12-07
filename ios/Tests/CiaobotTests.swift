@@ -144,32 +144,33 @@ final class ForegroundPresentationPolicyTests: XCTestCase {
         ForegroundSnapshot(sceneIsActive: active, selectedServer: selected ?? server, pageIsReady: ready, pageIsCovered: covered)
     }
 
-    func testActiveSceneShowingTheServerPresentsNothing() {
-        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot()), [])
+    func testActiveSceneWithMatchingPageReceiptPresentsNothing() {
+        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot(), acknowledged: true), [])
+        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot(), acknowledged: false), ForegroundPresentationPolicy.shown)
     }
 
     func testInactiveOrBackgroundScenePresents() {
-        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot(active: false)),
+        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot(active: false), acknowledged: true),
                        ForegroundPresentationPolicy.shown)
     }
 
     func testAnotherServersResultPresents() {
-        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot(selected: UUID())),
+        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot(selected: UUID()), acknowledged: true),
                        ForegroundPresentationPolicy.shown)
     }
 
     func testPageStillLoadingOrFailedPresents() {
-        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot(ready: false)),
+        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot(ready: false), acknowledged: true),
                        ForegroundPresentationPolicy.shown)
     }
 
     func testPageCoveredByANativeScreenPresents() {
-        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot(covered: true)),
+        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot(covered: true), acknowledged: true),
                        ForegroundPresentationPolicy.shown)
     }
 
     func testNotificationWithoutAServerPresents() {
-        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: nil, snapshot()),
+        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: nil, snapshot(), acknowledged: true),
                        ForegroundPresentationPolicy.shown)
         XCTAssertNil(ForegroundPresentationPolicy.server(in: ["server": "not-a-uuid"]))
         XCTAssertEqual(ForegroundPresentationPolicy.server(in: ["server": server.uuidString, "chat": "c1"]), server)

@@ -53,7 +53,7 @@ function loadWorker(options: { clients: FakeClient[]; endpoint?: string | null }
     },
   }
   runInNewContext(readFileSync(new URL('../../public/sw.js', import.meta.url), 'utf8'), {
-    self, URL, Response: FakeResponse, Date, Promise, MessageChannel, setTimeout,
+    self, URL, Response: FakeResponse, Date, Promise, MessageChannel, setTimeout, clearTimeout,
     caches: { open: async () => cache, keys: async () => [] },
   })
   async function push(payload: Record<string, unknown>) {

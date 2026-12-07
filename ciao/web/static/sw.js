@@ -271,15 +271,20 @@ async function mustAlwaysShowNotification() {
 function askClientToPresent(client, message) {
   return new Promise((resolve) => {
     let settled = false
+    let timer
+    let channel
+    const deadline = Date.now() + FOREGROUND_ACK_TIMEOUT_MS
     const finish = (shown) => {
       if (settled) return
       settled = true
-      resolve(shown)
+      clearTimeout(timer)
+      channel?.port1.close()
+      resolve(shown && Date.now() < deadline)
     }
     try {
-      const channel = new MessageChannel()
-      channel.port1.onmessage = (reply) => finish(Boolean(reply.data && reply.data.shown))
-      setTimeout(() => finish(false), FOREGROUND_ACK_TIMEOUT_MS)
+      channel = new MessageChannel()
+      channel.port1.onmessage = (reply) => finish(reply.data?.shown === true)
+      timer = setTimeout(() => finish(false), FOREGROUND_ACK_TIMEOUT_MS)
       client.postMessage(message, [channel.port2])
     } catch {
       finish(false)

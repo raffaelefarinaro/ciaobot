@@ -40,6 +40,7 @@ import {
 import { apiErrorMessage, errorMessage, errorPayload } from '../lib/errorMessage'
 import { nativeHaptic } from '../lib/pwaPlatform'
 import { foregroundPushDecision } from '../lib/foregroundPush'
+import { notificationOnScreen } from '../lib/notificationSurface'
 import { applyKeyboardSettings } from '../composables/useKeyboardSettings'
 import { applyAppearanceSettings } from '../composables/useAppearanceSettings'
 import { clearChatDraft, readChatDraft, readOrphanCandidates, writeChatDraft, type OrphanDraft } from '../lib/chatDrafts'
@@ -1452,15 +1453,6 @@ export const useProjectStore = defineStore('projects', () => {
     return t
   }
 
-  // The engine sends the same title and snippet on both transports. A recent
-  // toast for a different payload in the same chat cannot cover this push.
-  const lastChatToast = new Map<string, { title: string; body: string; at: number }>()
-
-  function pushChatToast(toast: Omit<InAppToast, 'id'>) {
-    if (toast.chat_id) lastChatToast.set(toast.chat_id, { title: toast.title, body: toast.body, at: Date.now() })
-    pushToast(toast)
-  }
-
   /** A push the service worker handed to this page instead of raising a system
    *  notification. Returns whether the event is on screen here. */
   function presentForegroundPush(push: { chat_id?: unknown; title?: unknown; body?: unknown }): boolean {
@@ -1470,19 +1462,16 @@ export const useProjectStore = defineStore('projects', () => {
     // The toast stack only renders chats in this workspace. An unknown chat
     // or another workspace's chat still needs its system notification.
     if (chatId && !viewed && projectFor(chatId)?.workspace !== activeWorkspace.value) return false
-    const now = Date.now()
     const title = typeof push.title === 'string' && push.title ? push.title : 'ciaobot'
     const body = typeof push.body === 'string' && push.body ? push.body : 'New message'
-    const previous = lastChatToast.get(chatId)
     const decision = foregroundPushDecision({
       visible: document.visibilityState === 'visible',
       focused: document.hasFocus(),
       viewed,
-      lastToastAt: previous?.title === title && previous.body === body ? previous.at : 0,
-      now,
+      matchingToast: toasts.value.some(t => t.chat_id === chatId && t.title === title && t.body === body),
     })
     if (decision === 'toast') {
-      pushChatToast({ chat_id: chatId, title, body })
+      pushToast({ chat_id: chatId, title, body })
     }
     return decision !== 'decline'
   }
@@ -4864,10 +4853,21 @@ export const useProjectStore = defineStore('projects', () => {
         } else if (data && data.type === 'push-foreground') {
           // The service worker skips the system notification only on this
           // answer, so an event is never lost between the two.
-          const shown = presentForegroundPush(data)
-          try {
-            (ev as MessageEvent).ports?.[0]?.postMessage({ shown })
-          } catch { /* the worker times out and shows the notification */ }
+          const url = location.href
+          const workspace = activeWorkspace.value
+          const port = (ev as MessageEvent).ports?.[0]
+          if (!presentForegroundPush(data)) { port?.postMessage({ shown: false }); return }
+          requestAnimationFrame(() => {
+            const shown = location.href === url && activeWorkspace.value === workspace &&
+              notificationOnScreen(data)
+            if (shown && data.chat_id && !isViewedChat(data.chat_id)) {
+              // A delivered push may precede or replace a missed events-socket
+              // message. Both set the same binary unread state.
+              unread.value[data.chat_id] = 1
+              persistUnread()
+            }
+            port?.postMessage({ shown })
+          })
         }
       }) as EventListener)
     }
@@ -5243,9 +5243,7 @@ export const useProjectStore = defineStore('projects', () => {
           // started: it never sets unread or toasts. Its lifecycle is reported
           // by the memory-insight row on Home, including a blocked pass.
           if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-            // Remembered so the delayed push for this same result, handed
-            // over by the service worker, does not toast a second time.
-            pushChatToast({
+            pushToast({
               chat_id: msg.chat_id,
               project_id: msg.project_id,
               title: msg.title || 'ciaobot',

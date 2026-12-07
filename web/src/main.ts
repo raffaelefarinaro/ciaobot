@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import { router } from './router'
+import { notificationOnScreen } from './lib/notificationSurface'
 import App from './App.vue'
 import { installViewportPlumbing } from './lib/viewport'
 import { installTapHaptics } from './lib/pwaPlatform'
@@ -62,6 +63,9 @@ const app = createApp(App)
 app.use(createPinia())
 app.use(router)
 app.mount('#app')
+window.addEventListener('ciaobot-check-notification', event => {
+  if (notificationOnScreen((event as CustomEvent).detail)) event.preventDefault()
+})
 
 // Register service worker for PWA installability
 if ('serviceWorker' in navigator) {

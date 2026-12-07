@@ -141,12 +141,30 @@ final class ForegroundPresentationPolicyTests: XCTestCase {
     }
 
     @MainActor
-    func testClientAsksItsForegroundSourceAtDeliveryTime() {
+    func testClientRequiresAcknowledgmentAndRechecksTheWindowAtDeliveryTime() async {
         var snapshot = front
-        let client = SystemNotificationPermissionClient(foreground: { snapshot })
+        let target = ChatNotificationTarget(chatID: "chat", origin: "https://fixture:443")
+        var acknowledge = false
+        var loseFocus = false
+        let client = SystemNotificationPermissionClient(foreground: { snapshot }, confirmPage: { _, _, _ in
+            if loseFocus { snapshot.appIsActive = false }
+            return acknowledge
+        })
+        let declined = await client.presentationOptions(target: target, title: "Result", body: "Done")
+        XCTAssertEqual(declined, shown)
+        acknowledge = true
+        let confirmed = await client.presentationOptions(target: target, title: "Result", body: "Done")
+        XCTAssertEqual(confirmed, [])
+        loseFocus = true
+        let stale = await client.presentationOptions(target: target, title: "Result", body: "Done")
+        XCTAssertEqual(stale, shown)
+    }
 
-        XCTAssertEqual(client.presentationOptions(), [])
-        snapshot.appIsActive = false
-        XCTAssertEqual(client.presentationOptions(), shown)
+    @MainActor
+    func testMissingAndLatePageRepliesFavorDelivery() async {
+        var late: ((Bool) -> Void)?
+        let shown = await ForegroundPageReceipt.timelyReply(timeout: .milliseconds(5)) { late = $0 }
+        XCTAssertFalse(shown)
+        late?(true)
     }
 }

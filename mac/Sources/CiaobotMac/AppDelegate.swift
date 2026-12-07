@@ -382,6 +382,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let mainWindow = self.mainWindow
         let permission = SystemNotificationPermissionClient(foreground: {
             ForegroundSnapshot.live(appIsActive: NSApp.isActive, mainWindow: mainWindow())
+        }, confirmPage: { [weak session] target, title, body in
+            guard let origin = session?.currentOrigin, origin.canonicalKey == target.origin else { return false }
+            return await ForegroundPageReceipt.confirmed(chatID: target.chatID, title: title, body: body, origin: origin.url) {
+                guard session?.currentOrigin == origin, let view = session?.webView,
+                      let window = mainWindow(), view.window === window, window.isKeyWindow,
+                      !view.isHiddenOrHasHiddenAncestor, let url = view.url,
+                      origin.navigation(url, userInitiated: false) == .inWindow else { return nil }
+                return view
+            }
         })
         permission.prepare()
         notificationPermission = permission

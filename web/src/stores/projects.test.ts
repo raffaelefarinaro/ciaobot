@@ -1534,6 +1534,9 @@ describe('a push handed over by the service worker', () => {
 
     expect(store.presentForegroundPush(push)).toBe(true)
     expect(store.toasts).toHaveLength(1)
+    store.dismissToast(store.toasts[0].id)
+    expect(store.presentForegroundPush(push)).toBe(true)
+    expect(store.toasts.map(toast => toast.body)).toEqual([push.body])
   })
 
   test('announces a distinct question after an approval in the same background chat', () => {
