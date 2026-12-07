@@ -674,7 +674,8 @@ Same-origin images, PDFs, and downloads open in a transient app-owned child wind
 
 **Ciaobot Chats** is a WidgetKit widget for the Mac desktop and Notification
 Center. Small shows one chat, Medium leads with the highest priority chat, and Large shows
-up to two per section. Rows show the owning project below or beside the
+up to two per section. Medium and Large fit whole rows in the space left between
+the header and footer. Rows show the owning project below or beside the
 chat title. Medium and Large link directly to each chat; **New chat** opens
 the existing project picker in the connected app, then creates the empty
 chat after you choose a project.
