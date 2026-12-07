@@ -18,7 +18,7 @@ enum ForegroundPageReceipt {
             view.callAsyncJavaScript("""
                 if (location.href !== href || location.origin !== new URL(origin).origin) return false;
                 return !window.dispatchEvent(new CustomEvent('ciaobot-check-notification', {
-                    cancelable: true, detail: { chat_id: chatID, title, body }
+                    cancelable: true, detail: { kind: 'result', chat_id: chatID, title, body }
                 }));
                 """, arguments: ["href": url.absoluteString, "origin": origin.absoluteString,
                                  "chatID": chatID, "title": title, "body": body],

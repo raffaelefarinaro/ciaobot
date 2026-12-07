@@ -1455,8 +1455,10 @@ export const useProjectStore = defineStore('projects', () => {
 
   /** A push the service worker handed to this page instead of raising a system
    *  notification. Returns whether the event is on screen here. */
-  function presentForegroundPush(push: { chat_id?: unknown; title?: unknown; body?: unknown }): boolean {
+  function presentForegroundPush(push: { kind?: unknown; chat_id?: unknown; title?: unknown; body?: unknown }): boolean {
     if (typeof document === 'undefined') return false
+    const kind = push.kind
+    if (kind !== 'result' && kind !== 'approval' && kind !== 'question') return false
     const chatId = typeof push.chat_id === 'string' ? push.chat_id : ''
     const viewed = isViewedChat(chatId)
     // The toast stack only renders chats in this workspace. An unknown chat
@@ -1468,10 +1470,10 @@ export const useProjectStore = defineStore('projects', () => {
       visible: document.visibilityState === 'visible',
       focused: document.hasFocus(),
       viewed,
-      matchingToast: toasts.value.some(t => t.chat_id === chatId && t.title === title && t.body === body),
+      matchingToast: toasts.value.some(t => t.notificationKind === kind && t.chat_id === chatId && t.title === title && t.body === body),
     })
     if (decision === 'toast') {
-      pushToast({ chat_id: chatId, title, body })
+      pushToast({ notificationKind: kind, chat_id: chatId, title, body })
     }
     return decision !== 'decline'
   }
@@ -4850,7 +4852,7 @@ export const useProjectStore = defineStore('projects', () => {
           void openChatFromDeepLink(data.chat_id)
         } else if (data && data.type === 'pending-target' && data.chat_id) {
           void openChatFromDeepLink(data.chat_id)
-        } else if (data && data.type === 'push-foreground') {
+        } else if (data && data.type === 'push-foreground-typed') {
           // The service worker skips the system notification only on this
           // answer, so an event is never lost between the two.
           const url = location.href
@@ -5246,6 +5248,7 @@ export const useProjectStore = defineStore('projects', () => {
             pushToast({
               chat_id: msg.chat_id,
               project_id: msg.project_id,
+              notificationKind: 'result',
               title: msg.title || 'ciaobot',
               body: msg.snippet || 'New message',
             })

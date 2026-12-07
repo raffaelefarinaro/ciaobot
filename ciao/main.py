@@ -1135,6 +1135,7 @@ async def _run_server_locked(
         if pm is None:
             return
         payload = {
+            "kind": "result",
             "title": title or "Ciaobot",
             "body": snippet or "New message",
             "chat_id": chat_id,
@@ -1162,6 +1163,7 @@ async def _run_server_locked(
             return
         body = f"{tool_name}: {message}" if tool_name else message
         payload = {
+            "kind": "approval",
             "title": "Ciaobot needs approval",
             "body": body or "Tool approval required",
             "chat_id": chat_id,
@@ -1200,6 +1202,7 @@ async def _run_server_locked(
         if pm is None:
             return
         payload = {
+            "kind": "question",
             "title": "Ciaobot has a question",
             "body": question_text or "The model needs your input",
             "chat_id": chat_id,

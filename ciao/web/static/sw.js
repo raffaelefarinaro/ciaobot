@@ -293,6 +293,7 @@ function askClientToPresent(client, message) {
 }
 
 async function presentedInForeground(data, chatId, title) {
+  if (!['result', 'approval', 'question'].includes(data.kind)) return false
   if (await mustAlwaysShowNotification()) return false
   let clients = []
   try {
@@ -302,7 +303,7 @@ async function presentedInForeground(data, chatId, title) {
   }
   const foreground = clients.filter((client) => client.visibilityState === 'visible' && client.focused)
   if (!foreground.length) return false
-  const message = { type: 'push-foreground', chat_id: chatId, title, body: data.body || '' }
+  const message = { type: 'push-foreground-typed', kind: data.kind, chat_id: chatId, title, body: data.body || '' }
   const answers = await Promise.all(foreground.map((client) => askClientToPresent(client, message)))
   return answers.some(Boolean)
 }

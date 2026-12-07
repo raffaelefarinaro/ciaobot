@@ -1,39 +1,46 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
 
-test('visible page acknowledges and renders distinct foreground notices', async ({ page }) => {
-  await isolate(page, 'foreground-notifications')
-  await boot(page, '/chat/alpha-chat-1', COMPOSER)
-  for (const body of ['Waiting for approval', 'Which branch?', 'Which branch?']) {
-    const shown = await page.evaluate(async body => {
-      const channel = new MessageChannel()
-      const reply = new Promise(resolve => { channel.port1.onmessage = ev => resolve(ev.data.shown) })
-      navigator.serviceWorker.dispatchEvent(new MessageEvent('message', {
-        data: { type: 'push-foreground', chat_id: 'alpha-chat-2', title: 'Ciaobot', body },
-        ports: [channel.port2],
-      }))
-      return reply
-    }, body)
-    expect(shown).toBe(true)
-  }
-  await expect(page.getByText('Waiting for approval', { exact: true })).toBeVisible()
-  await expect(page.getByText('Which branch?', { exact: true })).toBeVisible()
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('ciao-unread') || '{}')['alpha-chat-2'])).toBe(1)
-  const nativeReceipt = (chat: string) => page.evaluate(chat_id =>
-    !window.dispatchEvent(new CustomEvent('ciaobot-check-notification', {
-      cancelable: true, detail: { chat_id, title: 'Ciaobot', body: 'Which branch?' },
-    })), chat)
-  expect(await nativeReceipt('alpha-chat-2')).toBe(true)
-  expect(await nativeReceipt('beta-chat-1')).toBe(false)
-  const otherWorkspaceShown = await page.evaluate(async () => {
+function handoff(page: Page, kind: string, chat_id: string, body: string) {
+  return page.evaluate(async detail => {
     const channel = new MessageChannel()
     const reply = new Promise(resolve => { channel.port1.onmessage = ev => resolve(ev.data.shown) })
     navigator.serviceWorker.dispatchEvent(new MessageEvent('message', {
-      data: { type: 'push-foreground', chat_id: 'beta-chat-1', title: 'Beta', body: 'Review the beta result' },
-      ports: [channel.port2],
+      data: { type: 'push-foreground-typed', title: 'Ciaobot', ...detail }, ports: [channel.port2],
     }))
     return reply
-  })
+  }, { kind, chat_id, body })
+}
+
+test('different kinds with identical text get distinct visible notices', async ({ page }) => {
+  await isolate(page, 'foreground-notifications')
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  const body = 'Which branch?'
+  for (const kind of ['approval', 'question', 'question']) {
+    expect(await handoff(page, kind, 'alpha-chat-2', body)).toBe(true)
+  }
+  for (const kind of ['approval', 'question']) {
+    await expect(page.locator(`.toast[data-notification-kind="${kind}"]`).getByText(body, { exact: true })).toBeVisible()
+  }
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('ciao-unread') || '{}')['alpha-chat-2'])).toBe(1)
+  const nativeReceipt = (chat_id: string, kind: string) => page.evaluate(detail =>
+    !window.dispatchEvent(new CustomEvent('ciaobot-check-notification', { cancelable: true, detail })),
+    { chat_id, kind, title: 'Ciaobot', body })
+  expect(await nativeReceipt('alpha-chat-2', 'result')).toBe(false)
+  expect(await nativeReceipt('beta-chat-1', 'question')).toBe(false)
+  expect(await handoff(page, 'result', 'beta-chat-1', 'Review the beta result')).toBe(false)
   await expect(page.getByText('Review the beta result', { exact: true })).toHaveCount(0)
-  expect(otherWorkspaceShown).toBe(false)
+})
+
+test('a visible assistant reply cannot acknowledge an approval or question with identical text', async ({ page }) => {
+  await isolate(page, 'foreground-notification-reply')
+  const body = 'Which branch?'
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+    { role: 'assistant', content: body, sent_at: '2026-01-01T09:50:00Z', turn_index: 0 },
+  ] }))
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  await expect(page.locator('.message.assistant .message-content')).toHaveText(body)
+  expect(await handoff(page, 'result', 'alpha-chat-1', body)).toBe(true)
+  expect(await handoff(page, 'question', 'alpha-chat-1', body)).toBe(false)
+  expect(await handoff(page, 'approval', 'alpha-chat-1', body)).toBe(false)
 })

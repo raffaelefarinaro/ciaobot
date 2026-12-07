@@ -1,4 +1,5 @@
 interface Notice {
+  kind?: unknown
   chat_id?: unknown
   title?: unknown
   body?: unknown
@@ -17,9 +18,11 @@ export function notificationOnScreen(notice: Notice): boolean {
   if (!notice || typeof notice.chat_id !== 'string' || !notice.chat_id ||
       typeof notice.body !== 'string' || !notice.body || document.visibilityState !== 'visible' || !document.hasFocus()) return false
   for (const toast of document.querySelectorAll<HTMLElement>('.toast-stack > .toast')) {
-    if (toast.dataset.chatId === notice.chat_id && toast.querySelector('.toast-title')?.textContent === notice.title &&
+    if (toast.dataset.notificationKind && toast.dataset.notificationKind === notice.kind &&
+        toast.dataset.chatId === notice.chat_id && toast.querySelector('.toast-title')?.textContent === notice.title &&
         toast.querySelector('.toast-body')?.textContent === notice.body && onScreen(toast)) return true
   }
+  if (notice.kind !== 'result') return false
   for (const panel of document.querySelectorAll<HTMLElement>('.chat-panel')) {
     if (panel.dataset.chatId !== notice.chat_id) continue
     const replies = panel.querySelectorAll<HTMLElement>('.message.assistant > .message-content')

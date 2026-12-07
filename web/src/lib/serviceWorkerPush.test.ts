@@ -68,7 +68,7 @@ function loadWorker(options: { clients: FakeClient[]; endpoint?: string | null }
   return { push, shown, unread, stored }
 }
 
-const result = { title: 'Trip plan', body: 'Done.', chat_id: 'chat-1' }
+const result = { kind: 'result', title: 'Trip plan', body: 'Done.', chat_id: 'chat-1' }
 
 describe('service worker push', () => {
   it('shows the notification when no window is open', async () => {
@@ -83,7 +83,7 @@ describe('service worker push', () => {
     const page = windowClient('visible', true, true)
     const worker = loadWorker({ clients: [page] })
     await worker.push(result)
-    expect(page.received).toEqual([{ type: 'push-foreground', chat_id: 'chat-1', title: 'Trip plan', body: 'Done.' }])
+    expect(page.received).toEqual([{ type: 'push-foreground-typed', kind: 'result', chat_id: 'chat-1', title: 'Trip plan', body: 'Done.' }])
     expect(worker.shown).toEqual([])
     // The page owns unread while it is in front; nothing to tap, so no target.
     expect(worker.unread()).toEqual({})
@@ -110,6 +110,14 @@ describe('service worker push', () => {
   it('shows the notification when the focused window never answers', async () => {
     const worker = loadWorker({ clients: [windowClient('visible', true)] })
     await worker.push(result)
+    expect(worker.shown).toHaveLength(1)
+  })
+
+  it('delivers untyped pushes from an older engine without guessing from their text', async () => {
+    const page = windowClient('visible', true, true)
+    const worker = loadWorker({ clients: [page] })
+    await worker.push({ title: result.title, body: result.body, chat_id: result.chat_id })
+    expect(page.received).toEqual([])
     expect(worker.shown).toHaveLength(1)
   })
 

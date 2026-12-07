@@ -694,6 +694,7 @@ export type EventsWsMessage =
   | { type: 'auth_required'; message?: string }
 
 export interface InAppToast {
+  notificationKind?: 'result' | 'approval' | 'question'
   id: number
   // Chat this toast points at; '' for global error toasts not tied to a chat.
   chat_id: string

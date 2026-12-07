@@ -99,7 +99,8 @@ final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelega
     @MainActor
     private func presentationOptions(_ content: UNNotificationContent) async -> UNNotificationPresentationOptions {
         let model = AppModel.shared
-        guard let id = ForegroundPresentationPolicy.server(in: content.userInfo),
+        guard content.categoryIdentifier == Notifications.resultCategory,
+              let id = ForegroundPresentationPolicy.server(in: content.userInfo),
               let chat = content.userInfo["chat"] as? String,
               let server = model.selected, server.id == id else { return ForegroundPresentationPolicy.shown }
         let acknowledged = await ForegroundPageReceipt.confirmed(chatID: chat, title: content.title, body: content.body, origin: server.origin.url) {

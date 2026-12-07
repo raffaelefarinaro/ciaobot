@@ -5,6 +5,7 @@
       :key="t.id"
       class="toast"
       :data-chat-id="t.chat_id"
+      :data-notification-kind="t.notificationKind"
       :class="{ 'toast-error': t.variant === 'error', 'toast-swiping': swipeId === t.id }"
       :style="swipeId === t.id ? swipeStyle : undefined"
       :role="t.variant === 'error' ? 'alert' : 'status'"
