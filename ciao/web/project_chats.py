@@ -281,6 +281,7 @@ from ciao.config import (
     DEFAULT_WORKSPACE_NAME,
     MAX_IMAGE_SIZE_BYTES,
     BridgeConfig,
+    registered_workspace_name,
 )
 from ciao import shared_brain
 from ciao.context.capsule import (
@@ -6884,8 +6885,9 @@ class ProjectChatManager:
         the routine firing at all, which is worse than running it in the primary
         workspace. The mismatch is logged so a misconfigured entry is visible.
         """
-        workspace = (getattr(entry, "workspace", "") or "").strip().lower()
-        if self._is_known_workspace(workspace):
+        stored = (getattr(entry, "workspace", "") or "").strip()
+        workspace = registered_workspace_name(stored, self._workspace_names())
+        if workspace:
             return workspace
 
         schedule_id = getattr(entry, "schedule_id", "") or ""
@@ -6896,11 +6898,11 @@ class ProjectChatManager:
         # hardcode "personal", since an install may have no workspace by that
         # name at all.
         primary = self._config.primary_workspace()
-        if workspace:
+        if stored:
             logger.info(
                 "Schedule %s names unknown workspace %r; running in %r",
                 schedule_id or "<unknown>",
-                workspace,
+                stored,
                 primary,
             )
         return primary
@@ -12018,16 +12020,18 @@ class ProjectChatManager:
         fallback_project_id = getattr(entry, "fallback_project_id", "") or ""
         if fallback_project_id and fallback_project_id in self._projects:
             return self._projects[fallback_project_id]
-        workspace = getattr(entry, "workspace", "") or ""
+        # Workspace names are unique case-insensitively, and a stored name may
+        # differ in case from the registered spelling the projects carry.
+        workspace = (getattr(entry, "workspace", "") or "").strip().casefold()
         if workspace:
             for p in self._projects.values():
-                if p.workspace == workspace and p.name == "General":
+                if p.workspace.casefold() == workspace and p.name == "General":
                     return p
             for p in self._projects.values():
                 # The app's own Memory project is never a re-home target: a
                 # run there would open an ordinary chat in a project where
                 # every chat is silenced.
-                if p.workspace == workspace and p.kind != MEMORY_PROJECT_KIND:
+                if p.workspace.casefold() == workspace and p.kind != MEMORY_PROJECT_KIND:
                     return p
         return None
 

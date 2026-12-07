@@ -1,7 +1,7 @@
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
-import { automationOrder, cadenceBadge, scheduleTitle } from '../lib/scheduleList'
+import { automationOrder, cadenceBadge, scheduleTitle, slotNeverRan } from '../lib/scheduleList'
 import { isOwnedLoop, loopCadenceLabel } from '../lib/loops'
 import type { RailItem, RailMark } from '../lib/titleRail'
 import type { Schedule } from '../lib/types'
@@ -23,11 +23,13 @@ export function scheduleRailWhen(s: Schedule): string {
   return cadenceBadge(s)
 }
 
-/** "<title>, <group>" plus the timing, then ", missed a run" | ", working". */
-export function scheduleRailLabel(title: string, group: string, when: string, mark: RailMark | null): string {
+/** "<title>, <group>" plus the timing, then ", missed a run" | ", last run failed" | ", working". */
+export function scheduleRailLabel(
+  title: string, group: string, when: string, mark: RailMark | null, failed = false,
+): string {
   const parts = [title, group]
   if (when) parts.push(when)
-  if (mark === 'needs') parts.push('missed a run')
+  if (mark === 'needs') parts.push(failed ? 'last run failed' : 'missed a run')
   else if (mark === 'working') parts.push('working')
   return parts.join(', ')
 }
@@ -63,7 +65,7 @@ export function useScheduleRail(currentId: () => string): TitleRail {
         subtitle: when ? `${group} · ${when}` : group,
         mark,
         titlePending: false,
-        label: scheduleRailLabel(title, group, when, mark),
+        label: scheduleRailLabel(title, group, when, mark, s.missed && !slotNeverRan(s)),
       }
     }
     return automationOrder(schedules.value).map(item)

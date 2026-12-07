@@ -662,7 +662,10 @@
               <span class="docked-row-detail">{{ lastRunChatTitle(schedule) }}</span>
             </router-link>
           </div>
-          <p v-if="schedule.missed" class="docked-window-note docked-attention">
+          <p v-if="schedule.missed && !slotNeverRan(schedule)" class="docked-window-note docked-attention">
+            The run due {{ formatWhen(schedule.last_expected_run) }} started but failed. Open its chat to see why, or use Run now.
+          </p>
+          <p v-else-if="schedule.missed" class="docked-window-note docked-attention">
             A run was due {{ formatWhen(schedule.last_expected_run) }} and didn't happen. It is caught up on the next launch, or use Run now.
           </p>
           <p v-else-if="!scheduleHasRun(schedule)" class="docked-window-empty">No runs yet.</p>
@@ -712,7 +715,7 @@ import ItemHeaderMenu from './ItemHeaderMenu.vue'
 import { listAnchor, roamFocus } from '../lib/listRoaming'
 import { railLeanStyle, railMotionClass } from '../lib/titleRail'
 import { takeScheduleRailArrival, useScheduleRail } from '../composables/useScheduleRail'
-import { relativeWhen, scheduleTitle } from '../lib/scheduleList'
+import { relativeWhen, scheduleTitle, slotNeverRan } from '../lib/scheduleList'
 import { isOwnedLoop, loopEndsWhen, loopRunsLeft } from '../lib/loops'
 import ModelSelector from './ModelSelector.vue'
 import WebhookTriggers from './WebhookTriggers.vue'
@@ -1129,7 +1132,7 @@ function scheduleNeedsAttention(s: Schedule): boolean {
 }
 
 function scheduleStateLabel(s: Schedule): string {
-  if (s.missed) return 'Missed a run'
+  if (s.missed) return slotNeverRan(s) ? 'Missed a run' : 'Last run failed'
   if (!s.enabled) return isIntervalSchedule(s) ? 'Stopped' : 'Paused'
   if (s.last_status === 'running' || showRunning.value) return 'Running'
   if (s.last_status === 'retrying') return 'Retrying'

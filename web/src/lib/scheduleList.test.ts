@@ -111,6 +111,10 @@ describe('lastRunState', () => {
   const idle = () => false
   it('ranks a missed slot over a failure, a failure over a run in progress, and that over a clean run', () => {
     expect(lastRunState(s('a', { missed: true, last_status: 'error' }), idle)).toBe('missed')
+    expect(lastRunState(s('a', { missed: true, missed_reason: 'not_run', last_status: 'error' }), idle)).toBe('missed')
+    // The server lists a slot whose run started and failed as missed so Run
+    // all can recover it, but that slot did run: it reads as failed.
+    expect(lastRunState(s('a', { missed: true, missed_reason: 'failed', last_status: 'error' }), idle)).toBe('failed')
     expect(lastRunState(s('a', { last_status: 'error' }), idle)).toBe('failed')
     // One predicate with the Automations alert and the bell: a run that stopped
     // on a question is its chat's needs-you, not an alert here.

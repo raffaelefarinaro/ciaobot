@@ -70,7 +70,7 @@ from ciao.web.auth import (
     is_loopback_client,
 )
 from ciao.web.heif_images import HEIF_EXTENSIONS, HEIF_TOO_LARGE, HeifNotConverted
-from ciao.config import CLAUDE_MODELS, MAX_IMAGE_SIZE_BYTES, CiaoConfig, RESTART_EXIT_CODE, WorkspaceConfig, shared_brain_row
+from ciao.config import CLAUDE_MODELS, MAX_IMAGE_SIZE_BYTES, CiaoConfig, RESTART_EXIT_CODE, WorkspaceConfig, registered_workspace_name, shared_brain_row
 from ciao.model_tiers import MAX_MODEL_ID_CHARS
 from ciao.models import THINKING_LEVELS, ChatContext
 from ciao.workspaces import (
@@ -5792,6 +5792,7 @@ def _enrich_schedule(
     # Interval entries never report a missed run: compute_last_expected_run
     # returns None for them, so this stays False by construction.
     missed = False
+    missed_reason = None
     if last_expected is not None:
         expected_day = last_expected.date().isoformat()
         # A schedule is "missed" only if the cron path skipped this slot. A
@@ -5816,7 +5817,13 @@ def _enrich_schedule(
         )
         overdue = ((now or datetime.now(UTC)) - last_expected) > timedelta(minutes=5)
         missed = not_triggered and overdue
+        if missed:
+            # Say which: a slot whose run started and failed is not one that
+            # never ran, and the row, the Missed banner and Home must not tell
+            # the operator it "did not run" when its chat shows it did.
+            missed_reason = "failed" if failed_since_expected else "not_run"
     entry_dict["missed"] = missed
+    entry_dict["missed_reason"] = missed_reason
     entry_dict["last_dispatched_at"] = entry.last_dispatched_at or None
     return entry_dict
 
@@ -5933,8 +5940,8 @@ def _schedule_create_values(body, pcm):
     # Stamp the workspace from the target project so the schedule still routes
     # correctly after a fresh init regenerates project IDs (web_project_id goes
     # stale; workspace survives). Explicit body override wins.
-    workspace = (body.get("workspace") or "").strip().lower()
     known_workspaces = _known_workspace_names(pcm)
+    workspace = registered_workspace_name(body.get("workspace"), known_workspaces)
     target_project = pcm.get_project(web_project_id) if web_project_id else None
     if workspace not in known_workspaces and web_project_id:
         workspace = target_project.workspace if target_project else ""
@@ -6309,9 +6316,8 @@ async def schedule_detail(request: Request) -> JSONResponse:
         entry.workspace = project.workspace if project else ""
         entry.web_project_name = project.name if project else ""
     if "workspace" in body:
-        ws = (body["workspace"] or "").strip().lower()
         pcm = request.app.state.project_chat_manager
-        entry.workspace = ws if ws in _known_workspace_names(pcm) else ""
+        entry.workspace = registered_workspace_name(body["workspace"], _known_workspace_names(pcm))
     if "model" in body:
         # Empty means "inherit workspace default" and must stay empty so the
         # next dispatch observes any workspace configuration change.

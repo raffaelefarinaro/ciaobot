@@ -1064,7 +1064,8 @@ curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/worksp
 # GET /api/schedules enriches each entry with its resolved `workspace`,
 # `effective_provider`, `effective_model`, `next_run` (next fire, ISO or null),
 # `last_expected_run` (most recent due fire, ISO or null), and `missed` (true when a
-# due fire was never recorded — surfaced in the Schedules overview). Empty persisted
+# due fire was never recorded or its run failed — surfaced in the Schedules overview),
+# and `missed_reason` (`not_run`, `failed`, or null when not missed). Empty persisted
 # model/provider values inherit the selected workspace on every dispatch. At server
 # startup, only the latest missed occurrence is dispatched; no backlog is replayed.
 curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/schedules" \

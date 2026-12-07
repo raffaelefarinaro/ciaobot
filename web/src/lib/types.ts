@@ -798,6 +798,10 @@ export interface Schedule {
   next_run: string | null
   last_expected_run: string | null
   missed: boolean
+  // Why `missed` is true: the slot was never dispatched ('not_run'), or its run
+  // started and ended in error ('failed'). Null when not missed. Optional for
+  // fixtures and an older engine, which read as 'not_run'.
+  missed_reason?: 'not_run' | 'failed' | null
   enabled: boolean
   archive_policy: ScheduleArchivePolicy
   title?: string

@@ -1219,6 +1219,24 @@ describe('ProjectSidebar global new chat', () => {
     wrapper.unmount()
   })
 
+  it('marks a Next up routine whose slot ran and failed as failed, not as never run', async () => {
+    const tasks = useTaskStore()
+    tasks.schedulesLoaded = true
+    tasks.schedules = [
+      { ...automationBase, schedule_id: 'failed', title: 'Failed one', missed: true, missed_reason: 'failed', last_status: 'error', next_run: inHours(3) },
+      { ...automationBase, schedule_id: 'never', title: 'Never ran', missed: true, missed_reason: 'not_run', next_run: inHours(4) },
+    ] as never
+    const wrapper = await mountAutomations('/schedules')
+    const rows = wrapper.findAllComponents(SidebarRow)
+    const failed = rows.find(r => r.props('text') === 'Failed one')!.get('.missed-dot')
+    expect(failed.attributes('title')).toBe('The last run failed')
+    expect(failed.get('.sr-only').text()).toBe('The last run failed')
+    const never = rows.find(r => r.props('text') === 'Never ran')!.get('.missed-dot')
+    expect(never.attributes('title')).toBe("Expected to run but didn't")
+    expect(never.get('.sr-only').text()).toBe('Missed a run')
+    wrapper.unmount()
+  })
+
   it('closes the phone drawer when a page or a Next up row is followed', async () => {
     const tasks = useTaskStore()
     tasks.schedulesLoaded = true

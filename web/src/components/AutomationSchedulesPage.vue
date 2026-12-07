@@ -3,11 +3,12 @@
     <div class="page-main">
       <h2 class="sr-only" tabindex="-1" data-page-heading>Schedules</h2>
 
-      <!-- A missed routine keeps its row (the alert and "missed" on it); this
-           short notice says so before the lists and runs them all at once. -->
+      <!-- A missed or failed routine keeps its row (the alert and "missed" or
+           "failed" on it); this "Needs a rerun" notice says so before the lists
+           and runs them all at once. -->
       <section v-if="missed.length" class="ov-section automations-missed" aria-labelledby="ov-missed-title">
         <div class="ov-head">
-          <h2 id="ov-missed-title"><ActivityGlyph kind="alert" />Missed</h2>
+          <h2 id="ov-missed-title"><ActivityGlyph kind="alert" />Needs a rerun</h2>
           <button
             type="button"
             class="btn-small ov-run-all"
@@ -75,9 +76,10 @@ import ActivityGlyph from './ActivityGlyph.vue'
 import AutomationListRow from './AutomationListRow.vue'
 import DockedWindow from './DockedWindow.vue'
 import { useWorkspaceSchedules } from '../composables/useWorkspaceSchedules'
-import { groupAutomations, relativeWhen, scheduleTitle } from '../lib/scheduleList'
+import { groupAutomations, relativeWhen, scheduleTitle, slotNeverRan } from '../lib/scheduleList'
 import { isOwnedLoop } from '../lib/loops'
 import { useProjectStore } from '../stores/projects'
+import type { Schedule } from '../lib/types'
 
 defineProps<{ runningAllMissed: boolean }>()
 const emit = defineEmits<{ (e: 'run-all-missed'): void; (e: 'new'): void }>()
@@ -89,12 +91,19 @@ const groups = computed(() => groupAutomations(schedules.value))
 // Missed is a wall-clock slot that passed with no run (the server's `missed`);
 // a loop never has one.
 const missed = computed(() => schedules.value.filter(s => s.missed && !isOwnedLoop(s)))
-const missedSentence = computed(() => {
-  const names = missed.value.map(scheduleTitle)
-  if (names.length === 1) return `${names[0]} did not run when it was due.`
-  if (names.length === 2) return `${names[0]} and ${names[1]} did not run when they were due.`
-  return `${names.length} routines did not run when they were due.`
-})
+// A slot whose run started and failed is listed too (Run all recovers it), but
+// it did run: say it failed rather than that it never ran.
+function missedClause(list: Schedule[], one: string, many: string): string {
+  const names = list.map(scheduleTitle)
+  if (!names.length) return ''
+  if (names.length === 1) return `${names[0]} ${one}.`
+  if (names.length === 2) return `${names[0]} and ${names[1]} ${many}.`
+  return `${names.length} routines ${many}.`
+}
+const missedSentence = computed(() => [
+  missedClause(missed.value.filter(slotNeverRan), 'did not run when it was due', 'did not run when they were due'),
+  missedClause(missed.value.filter(s => !slotNeverRan(s)), 'ran but failed', 'ran but failed'),
+].filter(Boolean).join(' '))
 
 const recentRuns = computed(() =>
   schedules.value
