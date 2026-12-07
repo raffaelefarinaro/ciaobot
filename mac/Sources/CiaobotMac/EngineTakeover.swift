@@ -53,6 +53,8 @@ struct TakeoverPlan: Decodable, Equatable {
     let leftInPlace: [String]
     let droppedEnv: [String]
     let resumeId: String
+    /// What to do next, for the refusals that carry it (absent from older engines).
+    let advice: String?
 
     static func decode(_ data: Data) -> TakeoverPlan? {
         let decoder = JSONDecoder()
@@ -364,6 +366,24 @@ enum TakeoverCopy {
     static let plistChangedWhileRunning = "Your existing Ciaobot changed while the move was starting, so the move did not go ahead. Use Ciaobot on This Mac to try again."
     /// The old install's Trash step had been offered and the bundled engine did not come up.
     static let movedNotReady = "Ciaobot moved into the app but could not start, and your existing Ciaobot can no longer be restored. Nothing was deleted. Use Ciaobot on This Mac to try again."
+    /// An older install is still on this Mac but its background service definition
+    /// is gone, so it cannot be moved, and setup did not start over it. The card's
+    /// next step names the leftovers (`serviceMissingNextStep`).
+    static let serviceMissing = "An older Ciaobot is installed on this Mac, but its background service is missing, so it could not be moved into the app and setup did not start over it. Reinstall it with the Ciaobot 1.10.0 installer and open it once, then use Ciaobot on This Mac to try again. Nothing was changed."
+    /// The next step when the engine named no leftovers (an older engine's plan).
+    static let serviceMissingFallback = "To start fresh instead, uninstall the old Ciaobot first, then use Ciaobot on This Mac."
+    /// The engine's advice can name several paths; anything longer is cut.
+    static let adviceLimit = 1200
+
+    /// The `service_missing` next step: the engine's advice, which names each
+    /// leftover and the command that removes it, or the fallback without one.
+    static func serviceMissingNextStep(advice: String) -> String {
+        let cleaned = String(advice.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
+            .trimmingCharacters(in: .whitespaces)
+        guard !cleaned.isEmpty else { return serviceMissingFallback }
+        return cleaned.count > adviceLimit ? String(cleaned.prefix(adviceLimit)) + "…" : cleaned
+    }
+
     /// The user left local mode after the Trash step was offered: the move is not
     /// finished, and no engine is started until the next launch resumes it.
     static let cancelledPastTrash = "Ciaobot moved into the app but did not start, because you left local mode. Your existing Ciaobot can no longer be restored. Nothing was deleted. Use Ciaobot on This Mac to continue."
@@ -384,6 +404,8 @@ enum TakeoverCopy {
             return "The existing Ciaobot's data could not be found by this app. It stays in place."
         case "unfinished_migration":
             return "The existing Ciaobot has a 1.10 update that is not finished. Open Ciaobot 1.10 and finish its update task, then use Ciaobot on This Mac to try again. Nothing was changed."
+        case "service_missing":
+            return serviceMissing
         case "already_settled":
             return alreadyCompleted
         case "plist_changed":
@@ -416,7 +438,7 @@ enum TakeoverCopy {
         case .done(let left):
             guard !left.isEmpty else { return nil }
             return doneNotice(left: left)
-        case .refused(let code, let origin):
+        case .refused(let code, let origin, _):
             let text: String
             if code == "rollback_failed" {
                 text = rollbackFailed
@@ -452,7 +474,8 @@ final class EngineTakeover: ObservableObject {
         case deferred(origin: Origin?)
         /// The plan or the apply refused, or the answer was lost and nothing was
         /// journalled. The old engine is as it was.
-        case refused(code: String, oldOrigin: Origin?)
+        /// `advice` is the plan's own next step, carried only for `service_missing`.
+        case refused(code: String, oldOrigin: Origin?, advice: String = "")
         /// The old install was restored after the bundled engine failed, or the
         /// user left local mode mid-move. The old service is back.
         case rolledBack(code: String, oldOrigin: Origin?)
@@ -592,7 +615,8 @@ final class EngineTakeover: ObservableObject {
             supervisor.start()
             return .notNeeded
         case "refuse":
-            return .refused(code: plan.reason, oldOrigin: oldOrigin(plan))
+            let advice = plan.reason == "service_missing" ? plan.advice ?? "" : ""
+            return .refused(code: plan.reason, oldOrigin: oldOrigin(plan), advice: advice)
         case "takeover", "resume":
             // Chats running, or an old engine whose chats cannot be counted (-1):
             // asked once in a window the user can see. With no window (a login
@@ -939,7 +963,7 @@ final class EngineTakeover: ObservableObject {
     /// outcome keeps the saved local choice.
     static func savesExternalChoice(_ outcome: Outcome) -> Bool {
         switch outcome {
-        case .refused(let code, _):
+        case .refused(let code, _, _):
             // The old install changed while stopped: the move cannot resume, and a
             // launch that tries again would only repeat the same refusal.
             return isDeliberateRefusal(code) || code == "plist_changed_stopped"

@@ -956,13 +956,13 @@ def plan(
     )
     plist_path = agents / f"{label}.plist"
 
-    # 2. no plist: nothing to take over.
+    # 2. no plist: nothing to take over, unless a 1.x install is still on disk
+    # without its LaunchAgent definition (a failed update, a hand-removed
+    # plist). Answering "none" then would start fresh setup over it.
     if not plist_path.exists() and not plist_path.is_symlink():
-        return TakeoverPlan(
-            action=ACTION_NONE,
-            reason="already_app" if read_pointer() is not None else "",
-            label=label,
-        )
+        if read_pointer() is not None:
+            return TakeoverPlan(action=ACTION_NONE, reason="already_app", label=label)
+        return _orphaned_install_plan(label, runner)
 
     # 3. one bounded, strict read. The hash, argv, environment, workspace,
     # runtime root and port below all come from this one parsed document.
@@ -1133,6 +1133,67 @@ def plan(
         left_in_place=left_in_place,
         dropped_env=dropped,
         protected=tuple(str(path) for path in protected),
+    )
+
+
+def _orphaned_install_plan(label: str, runner: Runner) -> TakeoverPlan:
+    """The answer when the old LaunchAgent plist is absent.
+
+    ``none`` unless a 1.x service install is left without its plist (a failed
+    update, a hand-removed definition). Then the refusal ``service_missing``:
+    the takeover needs the plist to find the workspace and to restore the old
+    service, and starting the bundled engine instead would open fresh setup
+    over the old install (and race a still-loaded old job for its port).
+
+    What blocks is what only a service install leaves: the installer receipt,
+    the ``Ciaobot Server.app`` host, or a job launchctl confirms is still
+    loaded. A uv tool environment alone is a legitimate CLI-only install and
+    never blocks; next to blocking evidence it is listed so the advice names
+    every step. ``advice`` always names a concrete action for each item.
+    """
+    home = Path.home()
+    receipt = _read_receipt()
+    receipt_path = home.joinpath(*_STATE_ROOT, "install-receipt.json")
+    host = home / "Applications" / _HOST_APP_NAME
+    env = home / ".local" / "share" / "uv" / "tools" / _ENV_ROOT_NAME
+    has_host = host.is_dir()
+    # Only a confirmed answer counts: a launchctl that cannot answer must not
+    # keep a Mac without any old install out of setup.
+    loaded = _job_confirmed_loaded(label, runner)
+    if receipt is None and not has_host and not loaded:
+        return TakeoverPlan(action=ACTION_NONE, label=label)
+
+    found: list[str] = []
+    steps: list[str] = []
+    if loaded:
+        steps.append(f"stop the old job with `{LAUNCHCTL} bootout gui/{_getuid()}/{label}`")
+    if (env / "bin" / "ciao").is_file():
+        found.append(str(env))
+        steps.append(f"run `uv tool uninstall {_ENV_ROOT_NAME}` (removes {env})")
+    if has_host:
+        found.append(str(host))
+        steps.append(f"move {host} to the Trash")
+    if receipt is not None:
+        found.append(str(receipt_path))
+        steps.append(f"delete {receipt_path}")
+    version = receipt.get("version") if receipt is not None else None
+    old_version = version if isinstance(version, str) else ""
+    advice = (
+        f"An older Ciaobot{f' {old_version}' if old_version else ''} is installed on this Mac, "
+        f"but its LaunchAgent {label}.plist is missing"
+        + (f" and its job {label} is still loaded" if loaded else "")
+        + ". To move it into the app, reinstall it with the Ciaobot 1.10.0 installer "
+        "(--version 1.10.0), open it once, then use Ciaobot on This Mac. "
+        "To start fresh instead: " + "; ".join(steps) + "."
+    )
+    return _refuse(
+        "service_missing",
+        label,
+        old_version=old_version,
+        # The port is unknown without the plist, so the app is not pointed at
+        # a guessed origin even when the job is loaded.
+        left_in_place=tuple(found),
+        advice=advice,
     )
 
 
