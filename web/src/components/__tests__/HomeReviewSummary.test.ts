@@ -208,17 +208,18 @@ describe('HomeReviewSummary', () => {
         ...careReports.needsYou,
         needs_you: careReports.needsYou.needs_you.filter(item => item.path === 'Workspace/Unsure.md'),
       }
-      serveCare(report)
+      const empty = { workspace: 'work', path: 'Workspace/Unsure.md', found: true, items: [], counts: { waiting: 0, ticked: 0 } }
+      get.mockImplementation(async path => {
+        if (path.startsWith('/api/care-report')) return { ...report, workspace: 'personal' }
+        if (path.startsWith('/api/memory/unsure')) return empty
+        return {}
+      })
       const wrapper = mountSummary()
       await flushPromises()
       const line = wrapper.get('.home-review-item--care')
       expect(line.text()).toContain('1 thing needs you')
-      const empty = { workspace: 'work', path: 'Workspace/Unsure.md', found: true, items: [], counts: { waiting: 0, ticked: 0 } }
-      const unsure = useUnsureStore()
-      unsure.list = empty
-      await nextTick()
-      expect(line.text()).toContain('1 thing needs you')
-      unsure.list = { ...empty, workspace: 'personal' }
+      get.mockResolvedValueOnce({ ...empty, workspace: 'personal' })
+      expect(await useUnsureStore().refresh()).toBe(true)
       await nextTick()
       expect(line.text()).toContain('Workspace care')
       expect(line.text()).not.toContain('needs you')

@@ -2,6 +2,7 @@ import { expect, test, type Page, type Route } from '@playwright/test'
 import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
 import { UNSURE_FIXTURE_ITEMS } from '../../src/stories/unsureFixture'
 import type { UnsureItem } from '../../src/lib/unsureList'
+import type { ChatInfo } from '../../src/lib/types'
 
 /**
  * Memory → Unsure as a review queue over Workspace/Unsure.md, acted on through
@@ -18,10 +19,20 @@ async function markGeneralProject(page: Page): Promise<void> {
   expect((await page.request.post('/__fixture__/projects', { data: { projects: marked } })).ok()).toBe(true)
 }
 
+async function discussionChat(page: Page): Promise<ChatInfo> {
+  // The fixture serves known chat IDs for reads and pins. Reuse one as the
+  // discussion returned by the mocked creation endpoint.
+  const chats: ChatInfo[] = await (await page.request.get('/api/chats')).json()
+  const chat = chats.find(c => c.project_id === 'alpha-general' && !c.archived)
+  expect(chat).toBeDefined()
+  return chat!
+}
+
 function payload(state: State) {
   const ticked = state.items.filter(i => i.checked).length
   return {
     workspace: 'alpha', path: 'memory-vault/alpha/Workspace/Unsure.md', found: state.items.length > 0,
+    discussion_token: 'test-discussion-revision',
     items: state.items, counts: { waiting: state.items.length - ticked, ticked },
   }
 }
@@ -204,19 +215,42 @@ test.describe('Memory › Unsure', () => {
     await expect(page.locator('[data-unsure-row]')).toHaveCount(13)
   })
 
-  test('Discuss on a repository item opens a new chat in the General project', async ({ page }) => {
+  test('Discuss opens a General chat and reload can reopen the same discussion', async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 1280, height: 900 })
-    await answerList(page)
+    const repo = UNSURE_FIXTURE_ITEMS.find(i => i.kind === 'repo')!
+    const state = await answerList(page, [repo])
     await markGeneralProject(page)
+    const chat = await discussionChat(page)
+    let creations = 0
+    await page.route('**/api/projects/alpha-general/chats', async route => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      const body = route.request().postDataJSON()
+      expect(body.title).toMatch(/^Settle: /)
+      expect(body.unsure_item_id).toBe(repo.id)
+      expect(body.unsure_section).toBe(repo.section ?? '')
+      expect(body.unsure_token).toBe('test-discussion-revision')
+      creations++
+      state.items[0].discussion_chat_id = chat.chat_id
+      await route.fulfill({ status: 201, json: { ...chat, title: body.title } })
+    })
     await boot(page, '/memory/unsure', '[data-unsure-row]')
 
-    const repo = UNSURE_FIXTURE_ITEMS.find(i => i.kind === 'repo')!
-    await page.locator('[data-unsure-row]', { hasText: repo.title }).click()
     await expect(page.getByText('Needs an answer')).toBeVisible()
-    const created = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/api/projects/alpha-general/chats'))
     await page.getByRole('button', { name: `Discuss: ${repo.title}`, exact: true }).click()
-    const body = (await created).postDataJSON() as { title: string }
-    expect(body.title).toMatch(/^Settle: /)
+    await expect(page).toHaveURL(/\/chat\/[^/?]+/)
+    const discussionUrl = page.url()
+
+    await boot(page, '/memory/unsure', '[data-unsure-row]')
+    await page.reload()
+    const reopen = page.getByRole('button', { name: `Open discussion: ${repo.title}`, exact: true })
+    await expect(reopen).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('open-discussion-desktop.png') })
+    await reopen.focus()
+    await expect(reopen).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page).toHaveURL(discussionUrl)
+    expect(creations).toBe(1)
+    expect(state.posts).toEqual([])
   })
 
   test('says so when nothing is waiting', async ({ page }) => {
@@ -252,6 +286,23 @@ test.describe('Memory › Unsure on a phone', () => {
       expect(box!.width, name).toBeGreaterThanOrEqual(TOUCH_FLOOR)
     }
     await page.screenshot({ path: 'test-results/memory-unsure-phone.png' })
+  })
+
+  test('a linked conflict keeps its Open discussion action usable on a phone', async ({ page }, testInfo) => {
+    const repo = UNSURE_FIXTURE_ITEMS.find(i => i.kind === 'repo')!
+    const state = await answerList(page, [repo])
+    const chat = await discussionChat(page)
+    state.items[0].discussion_chat_id = chat.chat_id
+    await boot(page, '/memory/unsure', '[data-review-card]')
+
+    const reopen = page.getByRole('button', { name: `Open discussion: ${repo.title}`, exact: true })
+    await expect(reopen).toBeVisible()
+    expect((await reopen.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+    await page.screenshot({ path: testInfo.outputPath('open-discussion-phone.png') })
+    await reopen.tap()
+    await expect(page).toHaveURL(new RegExp(`/chat/${chat.chat_id}$`))
+    expect(state.posts).toEqual([])
   })
 
   test('checked history starts collapsed and opens to undo an individual approval', async ({ page }) => {
