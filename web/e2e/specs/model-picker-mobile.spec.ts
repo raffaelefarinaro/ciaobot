@@ -16,6 +16,41 @@ test.describe('mobile chat model picker', () => {
     return picker
   }
 
+  test('keeps the Options chevron inline in collapsed and expanded states', async ({ page }) => {
+    await page.setViewportSize({ width: 393, height: 852 })
+    const picker = await openPicker(page)
+    const options = picker.getByRole('button', { name: 'Model options' })
+
+    for (const expanded of [false, true]) {
+      await expect(options).toHaveAttribute('aria-expanded', String(expanded))
+      const footer = picker.locator('.model-selector__footer')
+      if (expanded) await expect(footer).toBeVisible()
+      else await expect(footer).toBeHidden()
+      const geometry = await options.evaluate(el => {
+        const icon = el.querySelector('svg')!
+        const labelRange = document.createRange()
+        labelRange.selectNodeContents(el)
+        labelRange.setEndBefore(icon)
+        const label = labelRange.getBoundingClientRect()
+        const chevron = icon.getBoundingClientRect()
+        const button = el.getBoundingClientRect()
+        const close = el.parentElement!.querySelector('.model-selector__close')!.getBoundingClientRect()
+        return {
+          labelMiddle: label.top + label.height / 2,
+          labelRight: label.right,
+          chevronMiddle: chevron.top + chevron.height / 2,
+          chevronLeft: chevron.left,
+          buttonTop: button.top,
+          closeTop: close.top,
+        }
+      })
+      expect(Math.abs(geometry.labelMiddle - geometry.chevronMiddle)).toBeLessThan(1)
+      expect(geometry.chevronLeft).toBeGreaterThanOrEqual(geometry.labelRight - 0.5)
+      expect(Math.abs(geometry.buttonTop - geometry.closeTop)).toBeLessThan(1)
+      if (!expanded) await options.tap()
+    }
+  })
+
   test('does not dismiss on an inside tap and closes from its visible 44px control', async ({ page }) => {
     const picker = await openPicker(page)
     await picker.locator('.model-selector__search').click()
