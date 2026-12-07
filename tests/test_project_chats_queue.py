@@ -558,6 +558,72 @@ async def test_foreground_teardown_drains_child_wake_then_two_followups(tmp_path
     await pcm._await_between_turns_drain(chat.chat_id)
 
 
+async def test_managed_completion_wake_survives_native_work_resuming_before_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pcm = _make_manager(tmp_path)
+    pcm._mcp_service = CiaoMcpService(pcm._config)
+    project = pcm.create_project("wake-race", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="wake race", provider="opencode")
+    chat.session_id = "native-session"
+    provider = pcm._get_provider(chat.chat_id).provider
+    connection = SimpleNamespace(alive=True)
+    provider._connection = connection
+    provider._session = session = AcpSession(
+        connection, provider.spec, session_id=chat.session_id, config_options=[],
+        journal=SessionJournal(tmp_path / "native.jsonl"),
+        broker=PermissionBroker(lambda _event: None),
+    )
+    monkeypatch.setattr(pcm, "_start_between_turns_drain", lambda *_: None)
+    monkeypatch.setattr(project_chats, "SHELL_FINISHED_WINDOW_S", 0)
+    attempts: asyncio.Queue = asyncio.Queue()
+    enter = asyncio.Event()
+    original_run = provider.run_streaming
+
+    async def gated_run(request, register_handle):
+        attempts.put_nowait(request)
+        if not enter.is_set():
+            await enter.wait()
+            async for event in original_run(request, register_handle):
+                yield event
+        else:
+            grant = request.managed_mcp
+            grant.registry.revoke(grant.bearer)
+            yield ResultEvent(type="result", result="sent", session_id=chat.session_id)
+
+    monkeypatch.setattr(provider, "run_streaming", gated_run)
+    pcm._note_shell_finished(chat.chat_id, ShellFinishedEvent(
+        type="shell_finished", tool_use_id="child", command="verify build",
+        subagent=True,
+    ))
+    first = await asyncio.wait_for(attempts.get(), 2)
+    task = pcm._streaming.drive_task(chat.chat_id)
+    session._late_followups_pending = True
+    assert pcm.queue_background_followup(chat.chat_id, "human follow-up")
+    enter.set()
+    await asyncio.wait_for(task, 2)
+
+    assert chat.user_turn_count == 0
+    notice, queued_followup = [entry["text"] for entry in chat.pending_queue]
+    assert notice.startswith("[Ciaobot] 1 background run finished.")
+    assert "verify build" in notice
+    assert queued_followup == "human follow-up"
+    assert first.managed_mcp.registry.principal_for_token(first.managed_mcp.bearer) is None
+    assert attempts.empty()
+
+    session._late_followups_pending = False
+    pcm._native_followups_settled(chat.chat_id)
+    wake = await asyncio.wait_for(attempts.get(), 2)
+    followup = await asyncio.wait_for(attempts.get(), 2)
+    if (task := pcm._streaming.drive_task(chat.chat_id)) is not None:
+        await asyncio.wait_for(task, 2)
+    assert wake.visible_prompt.endswith(notice)
+    assert wake.managed_mcp.generation != first.managed_mcp.generation
+    assert followup.visible_prompt.endswith("human follow-up")
+    assert chat.user_turn_origin == {"0": "background_run"}
+    assert chat.pending_queue == []
+
+
 async def test_queued_flush_records_the_send_id(tmp_path: Path) -> None:
     """A queued send's id must be recorded on the turn it flushes into.
 
