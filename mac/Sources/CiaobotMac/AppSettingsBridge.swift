@@ -55,6 +55,10 @@ final class AppSettingsBridge {
     /// Fires when there is a new native settings snapshot to read.
     var changes: AnyPublisher<Void, Never> { changeSubject.eraseToAnyPublisher() }
 
+    func refreshNotifications() {
+        notifications?.refreshIfNeeded()
+    }
+
     /// The v1 contract. Every string is native-authored. `updates` was added
     /// without a version bump: a page that predates it reads the key as absent.
     func snapshot() -> [String: Any] {

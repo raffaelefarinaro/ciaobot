@@ -9,6 +9,7 @@ final class AppSettingsFakeNotifications: NotificationMenuProviding {
     let subject: CurrentValueSubject<ChatNotificationState, Never>
     let streamSubject: CurrentValueSubject<ChatNotificationStreamStatus, Never>
     private(set) var actionCount = 0
+    private(set) var refreshCount = 0
     var performResult = true
 
     init(_ state: ChatNotificationState = .off, stream: ChatNotificationStreamStatus = .ready) {
@@ -22,7 +23,7 @@ final class AppSettingsFakeNotifications: NotificationMenuProviding {
     var streamStatusPublisher: AnyPublisher<ChatNotificationStreamStatus, Never> { streamSubject.eraseToAnyPublisher() }
 
     func performMenuAction() -> Bool { actionCount += 1; return performResult }
-    func refreshIfNeeded() {}
+    func refreshIfNeeded() { refreshCount += 1 }
     func stop() {}
 }
 
@@ -71,6 +72,17 @@ final class AppSettingsBridgeTests: XCTestCase {
         XCTAssertEqual(snapshot["v"] as? Int, 1)
         XCTAssertTrue(snapshot["notifications"] is NSNull)
         XCTAssertTrue(snapshot["updates"] is NSNull)
+    }
+
+    func testRefreshNotificationsReadsTheProviderWithoutPerformingAnAction() {
+        let bridge = AppSettingsBridge()
+        let notifications = AppSettingsFakeNotifications(.deliveryOff)
+        bridge.bind(notifications: notifications, systemSettings: nil)
+
+        bridge.refreshNotifications()
+
+        XCTAssertEqual(notifications.refreshCount, 1)
+        XCTAssertEqual(notifications.actionCount, 0)
     }
 
     func testSnapshotUpdatesIsNullWithoutAnUpdater() {

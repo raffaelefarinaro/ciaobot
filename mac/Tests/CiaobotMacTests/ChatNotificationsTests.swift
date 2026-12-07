@@ -30,6 +30,7 @@ private final class FakeNotificationClient: NotificationPermissionClient {
     var onActivation: ((ChatNotificationTarget) -> Void)?
     var authorization: ChatNotificationAuthorization = .notDetermined
     var grantsPermission = true
+    var authorizationAfterGrant: ChatNotificationAuthorization = .authorized
     var requestError: Error?
     var holdRequest = false
     private var pendingRequest: ((ChatNotificationAuthorizationRequest) -> Void)?
@@ -70,7 +71,7 @@ private final class FakeNotificationClient: NotificationPermissionClient {
             completion(.failed(requestError.localizedDescription))
             return
         }
-        authorization = grantsPermission ? .authorized : .denied
+        authorization = grantsPermission ? authorizationAfterGrant : .denied
         completion(grantsPermission ? .granted : .denied)
     }
 
@@ -666,6 +667,33 @@ final class ChatNotificationsTests: XCTestCase {
         XCTAssertEqual(controller.state, .deliveryOff)
         XCTAssertFalse(preferences.isEnabled, "An allowed-but-blocked snapshot is not an opt-in that still delivers.")
         XCTAssertEqual(client.requestCount, 0)
+        XCTAssertTrue(transport.opens.isEmpty)
+        controller.stop()
+    }
+
+    func testGrantWithDeliveryOffNeverStartsSendingNotifications() async {
+        let client = FakeNotificationClient()
+        client.authorizationAfterGrant = .deliveryOff
+        let preferences = MemoryNotificationPreference()
+        let provider = NotificationFakeCookieProvider()
+        provider.cookies = [makeCookie()]
+        let transport = NotificationFakeTransport()
+        let controller = makeController(
+            status: connectedStatus(origin),
+            client: client,
+            preferences: preferences,
+            provider: provider,
+            transport: transport
+        )
+        controller.start()
+        await settle()
+
+        XCTAssertTrue(controller.performMenuAction())
+        await settle()
+
+        XCTAssertEqual(client.requestCount, 1)
+        XCTAssertEqual(controller.state, .deliveryOff)
+        XCTAssertFalse(preferences.isEnabled)
         XCTAssertTrue(transport.opens.isEmpty)
         controller.stop()
     }

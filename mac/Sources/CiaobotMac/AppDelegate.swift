@@ -628,6 +628,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         (menuBar as? MenuBarController)?.refreshLoginItem()
+        appSettings.refreshNotifications()
     }
 
     // MARK: Quit (S6)

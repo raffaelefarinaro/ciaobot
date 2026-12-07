@@ -338,13 +338,18 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
             permissionRequestInFlight = true
             permission.requestAuthorization { [weak self] result in
                 Task { @MainActor in
-                    guard let self else { return }
-                    self.permissionRequestInFlight = false
+                    guard let self, self.started else { return }
                     switch result {
                     case .granted:
-                        self.preferences.isEnabled = true
-                        self.state = .on
-                        self.connectIfPossible()
+                        // Consent alone does not mean banners or Notification
+                        // Center entries are enabled for this app.
+                        self.permission.authorizationStatus { [weak self] authorization in
+                            guard let self, self.started else { return }
+                            self.permissionRequestInFlight = false
+                            self.preferences.isEnabled = authorization == .authorized
+                            self.resolvePersistedOptIn(authorization)
+                        }
+                        return
                     case .denied:
                         self.preferences.isEnabled = false
                         self.state = .denied
@@ -364,6 +369,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
                         self.cancelRetry()
                         self.resetStream()
                     }
+                    self.permissionRequestInFlight = false
                 }
             }
         case .denied, .deliveryOff:
@@ -378,7 +384,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
     }
 
     func refreshIfNeeded() {
-        guard started else { return }
+        guard started, !permissionRequestInFlight else { return }
         guard permission.isAvailable else {
             state = .unavailable(.unbundled)
             return
@@ -392,7 +398,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
     private func refreshAuthorizationOnly() {
         permission.authorizationStatus { [weak self] authorization in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.started, !self.permissionRequestInFlight else { return }
                 switch authorization {
                 case .authorized:
                     // Permission was granted outside the app. Opting in is
