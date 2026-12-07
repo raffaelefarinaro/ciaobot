@@ -5659,6 +5659,11 @@ class ProjectChatManager:
                     # No await between revalidation and the metadata commit.
                     # After this point sends see the archived row.
                     try:
+                        directory_fd = os.open(archive_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                        try:
+                            os.fsync(directory_fd)
+                        finally:
+                            os.close(directory_fd)
                         self._save_archive_metadata(chat, result, guarded=True)
                     except Exception:
                         if not chat.archived:

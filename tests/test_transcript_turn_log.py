@@ -131,6 +131,89 @@ def test_v1_collision_preserves_both_histories(tmp_path: Path) -> None:
     assert _prompts(_store(tmp_path)._load_current(ctx)) == ["current", "next"]
 
 
+def test_fold_refuses_linked_transcripts_root(tmp_path: Path) -> None:
+    victim = _store(tmp_path / "other")
+    base = _legacy_base(victim, ["old"])
+    _record(victim, "pending")
+    log = turn_log_path(base)
+    before = (base.read_bytes(), log.read_bytes())
+    store = _store(tmp_path)
+    root = tmp_path / ".runtime" / "transcripts"
+    root.parent.mkdir()
+    root.symlink_to(base.parent.parent, target_is_directory=True)
+    with pytest.raises(OSError):
+        store.compact_all()
+    assert (base.read_bytes(), log.read_bytes()) == before
+
+
+def test_fold_remains_in_open_directory_after_name_swap(tmp_path, monkeypatch) -> None:
+    store = _store(tmp_path)
+    _record(store, "ours")
+    outside = _store(tmp_path / "other")
+    base = _legacy_base(outside, ["outside"])
+    _record(outside, "pending outside")
+    log = turn_log_path(base)
+    before = (base.read_bytes(), log.read_bytes())
+    chat = store.current_path(CTX).parent
+    moved = tmp_path / "moved"
+    compact = store._compact_open
+
+    def swap(path, fd):
+        chat.rename(moved)
+        chat.symlink_to(base.parent, target_is_directory=True)
+        compact(path, fd)
+
+    monkeypatch.setattr(store, "_compact_open", swap)
+    assert store.compact_all() == 1
+    assert _prompts(json.loads((moved / base.name).read_bytes())) == ["ours"]
+    assert (base.read_bytes(), log.read_bytes()) == before
+
+
+def test_interrupted_v1_link_does_not_resurrect_deleted_history(tmp_path: Path) -> None:
+    ctx = ChatContext.for_web("default")
+    store = _store(tmp_path)
+    base = _legacy_base(store, ["legacy"], ctx)
+    flat = base.parent.parent / base.name
+    os.link(base, flat)  # process died before unlinking the old name
+    _record(store, "next", ctx=ctx)
+    store.delete_current(ctx)
+    assert not _store(tmp_path)._load_current(ctx)
+    assert not flat.exists()
+
+
+@pytest.mark.parametrize("operation", ["append", "archive"])
+def test_directory_sync_is_retried_before_committing(tmp_path, monkeypatch, operation):
+    store = _store(tmp_path)
+    if operation == "archive":
+        _record(store, "original")
+    parent = (tmp_path / ".runtime" / "transcripts" if operation == "append"
+              else store.archive_dir(CTX).parent)
+    original_sync = transcripts_module._sync_directory
+    attempts = []
+
+    def fail_once(path):
+        if path == parent:
+            attempts.append(True)
+            if len(attempts) == 1:
+                raise OSError("directory sync failed")
+        original_sync(path)
+
+    monkeypatch.setattr(transcripts_module, "_sync_directory", fail_once)
+
+    def run():
+        if operation == "append":
+            _record(store, "new")
+        else:
+            store.archive_session(ctx=CTX, active_model="", last_effective_model="", session_id="")
+
+    with pytest.raises(OSError, match="directory sync failed"):
+        run()
+    if operation == "archive":
+        assert _prompts(store._load_current(CTX)) == ["original"]
+    run()
+    assert len(attempts) >= 2
+
+
 def test_private_log_and_base_and_symlink_refusal(tmp_path: Path) -> None:
     store = _store(tmp_path)
     base = _legacy_base(store, ["old"])
@@ -193,10 +276,10 @@ def test_unreadable_source_is_never_consumed(tmp_path, monkeypatch, part, operat
     original = [p.read_bytes() for p in (base, log)]
     read = transcripts_module._read_transcript_part
 
-    def fail(path):
+    def fail(path, fd=None):
         if path == (base if part == "base" else log):
             raise PermissionError("injected")
-        return read(path)
+        return read(path, fd)
 
     monkeypatch.setattr(transcripts_module, "_read_transcript_part", fail)
     with pytest.raises(PermissionError):
@@ -246,8 +329,8 @@ def test_every_reader_sees_base_plus_log(tmp_path: Path, monkeypatch: pytest.Mon
     sources = SimpleNamespace(chats=[chat])
     read = transcripts_module._read_transcript_part
 
-    def read_then_fold(path):
-        raw = read(path)
+    def read_then_fold(path, fd=None):
+        raw = read(path, fd)
         if path == turn_log_path(base):
             monkeypatch.setattr(transcripts_module, "_read_transcript_part", read)
             store.compact(CTX)
