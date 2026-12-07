@@ -1,16 +1,16 @@
 import { test, expect, type Page } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
 
-function handoff(page: Page, kind: string, chat_id: string, body: string, event_id = `${kind}-1`, native = false) {
-  return page.evaluate(async ({ detail, native }) => {
+function handoff(page: Page, kind: string, chat_id: string, body: string, event_id = `${kind}-1`, native = false, timeout = 1500) {
+  return page.evaluate(async ({ detail, native, timeout }) => {
     const channel = new MessageChannel()
     const reply = new Promise(resolve => { channel.port1.onmessage = ev => resolve(ev.data.shown) })
     const target = native ? window : navigator.serviceWorker
     target.dispatchEvent(new MessageEvent(native ? 'ciaobot-present-notification' : 'message', {
-      data: { type: 'push-foreground-event', title: 'Ciaobot', ...detail }, ports: [channel.port2],
+      data: { type: 'push-foreground-event', title: 'Ciaobot', deadline: Date.now() + timeout, ...detail }, ports: [channel.port2],
     }))
     return reply
-  }, { detail: { kind, chat_id, body, event_id }, native })
+  }, { detail: { kind, chat_id, body, event_id }, native, timeout })
 }
 
 test('different kinds with identical text get distinct visible notices', async ({ page }) => {
@@ -27,6 +27,10 @@ test('different kinds with identical text get distinct visible notices', async (
   expect(await handoff(page, 'result', 'beta-chat-1', body, 'native-other', true)).toBe(false)
   expect(await handoff(page, 'result', 'beta-chat-1', 'Review the beta result')).toBe(false)
   await expect(page.getByText('Review the beta result', { exact: true })).toHaveCount(0)
+  for (const native of [false, true]) {
+    expect(await handoff(page, 'result', 'alpha-chat-2', 'Expired result', 'expired', native, -1)).toBe(false)
+  }
+  await expect(page.getByText('Expired result', { exact: true })).toHaveCount(0)
 })
 
 test('a visible assistant reply cannot acknowledge an approval or question with identical text', async ({ page }) => {

@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, shallowRef, computed, onScopeDispose, watch, toRaw } from 'vue'
+import { ref, shallowRef, computed, nextTick, onScopeDispose, watch, toRaw } from 'vue'
 import { api } from '../lib/api'
 import {
   parseImageUploadResults,
@@ -4855,15 +4855,28 @@ export const useProjectStore = defineStore('projects', () => {
       const workspace = activeWorkspace.value
       const port = event.ports?.[0]
       if (!port) return
-      if (!presentForegroundPush(data)) { port.postMessage({ shown: false }); return }
-      requestAnimationFrame(() => {
-        const shown = location.href === url && activeWorkspace.value === workspace && notificationOnScreen(data)
+      const current = () => Number.isFinite(data.deadline) && Date.now() < data.deadline &&
+        location.href === url && activeWorkspace.value === workspace &&
+        document.visibilityState === 'visible' && document.hasFocus()
+      const reply = (shown: boolean) => {
+        port.postMessage({ shown })
+        port.close()
+      }
+      if (!current()) { reply(false); return }
+      requestAnimationFrame(async () => {
+        const previousId = toastCounter
+        if (!current() || !presentForegroundPush(data)) { reply(false); return }
+        const stagedId = toastCounter !== previousId ? toastCounter : null
+        // Vue commits before this frame paints. A paused frame must not
+        // produce a late toast after the system already chose its fallback.
+        await nextTick()
+        const shown = current() && notificationOnScreen(data)
+        if (!shown && stagedId !== null) dismissToast(stagedId)
         if (shown && !isViewedChat(data.chat_id)) {
           unread.value[data.chat_id] = 1
           persistUnread()
         }
-        port.postMessage({ shown })
-        port.close()
+        reply(shown)
       })
     }
     listen(window, 'ciaobot-present-notification', presentAndAcknowledge as EventListener)

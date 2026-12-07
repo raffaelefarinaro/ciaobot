@@ -26,7 +26,7 @@ enum ForegroundPageReceipt {
                         finish(location.href === href && ev.data?.shown === true);
                     };
                     window.dispatchEvent(new MessageEvent('ciaobot-present-notification', {
-                        data: { kind: 'result', event_id: eventID, chat_id: chatID, title, body },
+                        data: { kind: 'result', event_id: eventID, chat_id: chatID, title, body, deadline },
                         ports: [channel.port2]
                     }));
                 });

@@ -285,7 +285,7 @@ function askClientToPresent(client, message) {
       channel = new MessageChannel()
       channel.port1.onmessage = (reply) => finish(reply.data?.shown === true)
       timer = setTimeout(() => finish(false), FOREGROUND_ACK_TIMEOUT_MS)
-      client.postMessage(message, [channel.port2])
+      client.postMessage({ ...message, deadline }, [channel.port2])
     } catch {
       finish(false)
     }
