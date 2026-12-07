@@ -1,4 +1,5 @@
-interface Notice {
+export interface ForegroundNotice {
+  event_id?: unknown
   kind?: unknown
   chat_id?: unknown
   title?: unknown
@@ -14,20 +15,9 @@ function onScreen(element: Element): boolean {
 
 /** Only rendered content can attest to a notification. In particular, the
  * store can contain chats and pending toasts from a different workspace. */
-export function notificationOnScreen(notice: Notice): boolean {
-  if (!notice || typeof notice.chat_id !== 'string' || !notice.chat_id ||
-      typeof notice.body !== 'string' || !notice.body || document.visibilityState !== 'visible' || !document.hasFocus()) return false
-  for (const toast of document.querySelectorAll<HTMLElement>('.toast-stack > .toast')) {
-    if (toast.dataset.notificationKind && toast.dataset.notificationKind === notice.kind &&
-        toast.dataset.chatId === notice.chat_id && toast.querySelector('.toast-title')?.textContent === notice.title &&
-        toast.querySelector('.toast-body')?.textContent === notice.body && onScreen(toast)) return true
-  }
-  if (notice.kind !== 'result') return false
-  for (const panel of document.querySelectorAll<HTMLElement>('.chat-panel')) {
-    if (panel.dataset.chatId !== notice.chat_id) continue
-    const replies = panel.querySelectorAll<HTMLElement>('.message.assistant > .message-content')
-    const reply = replies[replies.length - 1]
-    if (reply && onScreen(reply) && reply.innerText.replace(/\s+/g, ' ').trim() === notice.body) return true
-  }
-  return false
+export function notificationOnScreen(notice: ForegroundNotice): boolean {
+  if (!notice || !notice.event_id || !notice.chat_id || document.visibilityState !== 'visible' || !document.hasFocus()) return false
+  return Array.from(document.querySelectorAll<HTMLElement>('.toast-stack > .toast')).some(toast =>
+    toast.dataset.notificationEventId === notice.event_id && toast.dataset.notificationKind === notice.kind &&
+    toast.dataset.chatId === notice.chat_id && onScreen(toast))
 }

@@ -18,7 +18,7 @@ enum Notifications {
         }
     }
 
-    static func postResult(server: Server, chatID: String, title: String, snippet: String, workspace: String, needsYou: Bool) {
+    static func postResult(server: Server, chatID: String, title: String, snippet: String, workspace: String, needsYou: Bool, eventID: String? = nil) {
         let content = UNMutableNotificationContent()
         content.title = title.isEmpty ? "Ciaobot" : title
         content.subtitle = needsYou ? "Needs your answer" : [server.label, workspace].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -27,6 +27,7 @@ enum Notifications {
         content.categoryIdentifier = needsYou ? needsYouCategory : resultCategory
         content.threadIdentifier = "\(server.id.uuidString)/\(chatID)"
         content.userInfo = ["server": server.id.uuidString, "chat": chatID]
+        if let eventID { content.userInfo["event_id"] = eventID }
         let request = UNNotificationRequest(identifier: "\(server.id.uuidString)/\(chatID)", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }
@@ -102,8 +103,9 @@ final class NotificationCenterDelegate: NSObject, UNUserNotificationCenterDelega
         guard content.categoryIdentifier == Notifications.resultCategory,
               let id = ForegroundPresentationPolicy.server(in: content.userInfo),
               let chat = content.userInfo["chat"] as? String,
+              let eventID = content.userInfo["event_id"] as? String,
               let server = model.selected, server.id == id else { return ForegroundPresentationPolicy.shown }
-        let acknowledged = await ForegroundPageReceipt.confirmed(chatID: chat, title: content.title, body: content.body, origin: server.origin.url) {
+        let acknowledged = await ForegroundPageReceipt.confirmed(eventID: eventID, chatID: chat, title: content.title, body: content.body, origin: server.origin.url) {
             guard ForegroundPresentationPolicy.isShowingInApp(notificationServer: id, model.foregroundSnapshot),
                   let view = model.webViews.loadedView(for: id), let url = view.url, server.origin.matches(url),
                   view.window?.isKeyWindow == true else { return nil }

@@ -72,6 +72,7 @@ enum ChatNotificationStreamStatus: Equatable {
 /// is the canonical key of the connection that produced it, never a server
 /// supplied URL.
 struct ChatNotificationTarget: Equatable {
+    var eventID: String? = nil
     let chatID: String
     let origin: String
 }
@@ -611,7 +612,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
             guard snapshotReceived else { return }
             activeChatIDs.remove(chatID)
 
-        case .resultReady(let chatID, let title, let snippet, let workspace, let memoryPass, let quietLoopRun):
+        case .resultReady(let chatID, let title, let snippet, let workspace, let memoryPass, let quietLoopRun, let eventID):
             if quietLoopRun {
                 // A clean loop wake on its cadence: the chat is updated, but the
                 // owner is not interrupted every run. Failed, denied or waiting
@@ -633,7 +634,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
             activeChatIDs.remove(chatID)
             announce(
                 chatID: chatID,
-                title: title,
+                eventID: eventID, title: title,
                 snippet: snippet,
                 workspace: workspace,
                 origin: origin
@@ -665,6 +666,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
 
     private func announce(
         chatID: String,
+        eventID: String?,
         title: String,
         snippet: String,
         workspace: String,
@@ -673,7 +675,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         guard ChatLink.isValidChatID(chatID) else { return }
 
         let key = Self.resultKey(origin: origin, chatID: chatID)
-        let fingerprint = title + "\u{1F}" + snippet
+        let fingerprint = eventID ?? (title + "\u{1F}" + snippet)
         guard lastResultFingerprint[key] != fingerprint else { return }
         rememberResult(key: key, fingerprint: fingerprint)
 
@@ -683,7 +685,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         // subtitle that arrives is always worth showing. It is cleaned exactly
         // like a menu label: untrusted text cannot forge a line in a banner.
         let cleanSubtitle = MenuTextSanitizer.sanitize(workspace, limit: 48, fallback: "")
-        let target = ChatNotificationTarget(chatID: chatID, origin: origin.canonicalKey)
+        let target = ChatNotificationTarget(eventID: eventID, chatID: chatID, origin: origin.canonicalKey)
         permission.deliver(ChatNotificationMessage(
             identifier: Self.notificationIdentifier(origin: origin.canonicalKey, chatID: chatID),
             title: cleanTitle,

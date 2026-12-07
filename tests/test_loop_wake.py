@@ -334,7 +334,7 @@ def _quiet_setup(tmp_path: Path, *, max_runs: int = 12, run_count: int = 0):
     if run_count:
         store.update_fields(loop.schedule_id, {"run_count": run_count})
     pushes: list[tuple[str, str, str]] = []
-    pcm.notify_result_cb = lambda cid, title, snippet: pushes.append((cid, title, snippet))
+    pcm.notify_result_cb = lambda cid, title, snippet, event_id: pushes.append((cid, title, snippet))
     pcm._push_delay_seconds = 0
     chat.user_turn_count = 1
     chat.last_activity_at = _ACTIVITY

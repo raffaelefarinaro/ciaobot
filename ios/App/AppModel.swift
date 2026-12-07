@@ -313,7 +313,7 @@ final class AppModel: ObservableObject {
             working[server.id]?.remove(chatID)
             WidgetSnapshot.updateWorking(working[server.id] ?? [], serverID: server.id)
             Task { await refreshFeed(server.id) }
-        case .resultReady(let chatID, let title, let snippet, let workspace, let memoryPass, let quietLoopRun):
+        case .resultReady(let chatID, let title, let snippet, let workspace, let memoryPass, let quietLoopRun, let eventID):
             working[server.id]?.remove(chatID)
             Task {
                 let feed = await refreshFeed(server.id)
@@ -328,7 +328,7 @@ final class AppModel: ObservableObject {
                     (needsYou ? Haptic.warning : Haptic.success).play()
                 }
                 Notifications.postResult(server: server, chatID: chatID, title: title, snippet: snippet,
-                                         workspace: workspace, needsYou: needsYou)
+                                         workspace: workspace, needsYou: needsYou, eventID: eventID)
             }
         case .chatRead(let chatID):
             Notifications.clear(server: server.id, chatID: chatID)

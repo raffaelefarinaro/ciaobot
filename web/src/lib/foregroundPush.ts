@@ -1,6 +1,6 @@
 /**
  * What a page does when the service worker hands it a push instead of raising
- * a system notification (`push-foreground-typed`, see `public/sw.js`).
+ * a system notification (`push-foreground-event`, see `public/sw.js`).
  *
  * The rule shared with the Mac and iOS apps: a device that is already showing
  * an event in-app must not also show a system notification for it. Only a

@@ -40,7 +40,7 @@ import {
 import { apiErrorMessage, errorMessage, errorPayload } from '../lib/errorMessage'
 import { nativeHaptic } from '../lib/pwaPlatform'
 import { foregroundPushDecision } from '../lib/foregroundPush'
-import { notificationOnScreen } from '../lib/notificationSurface'
+import { notificationOnScreen, type ForegroundNotice } from '../lib/notificationSurface'
 import { applyKeyboardSettings } from '../composables/useKeyboardSettings'
 import { applyAppearanceSettings } from '../composables/useAppearanceSettings'
 import { clearChatDraft, readChatDraft, readOrphanCandidates, writeChatDraft, type OrphanDraft } from '../lib/chatDrafts'
@@ -1453,27 +1453,29 @@ export const useProjectStore = defineStore('projects', () => {
     return t
   }
 
-  /** A push the service worker handed to this page instead of raising a system
-   *  notification. Returns whether the event is on screen here. */
-  function presentForegroundPush(push: { kind?: unknown; chat_id?: unknown; title?: unknown; body?: unknown }): boolean {
+  /** Stage this occurrence for display. The caller must verify the actual
+   *  rendered toast before acknowledging it to the worker or native client. */
+  function presentForegroundPush(push: ForegroundNotice): boolean {
     if (typeof document === 'undefined') return false
+    const eventId = push.event_id
+    if (typeof eventId !== 'string' || !eventId) return false
     const kind = push.kind
     if (kind !== 'result' && kind !== 'approval' && kind !== 'question') return false
     const chatId = typeof push.chat_id === 'string' ? push.chat_id : ''
     const viewed = isViewedChat(chatId)
     // The toast stack only renders chats in this workspace. An unknown chat
     // or another workspace's chat still needs its system notification.
-    if (chatId && !viewed && projectFor(chatId)?.workspace !== activeWorkspace.value) return false
+    if (!chatId || projectFor(chatId)?.workspace !== activeWorkspace.value) return false
     const title = typeof push.title === 'string' && push.title ? push.title : 'ciaobot'
     const body = typeof push.body === 'string' && push.body ? push.body : 'New message'
     const decision = foregroundPushDecision({
       visible: document.visibilityState === 'visible',
       focused: document.hasFocus(),
-      viewed,
-      matchingToast: toasts.value.some(t => t.notificationKind === kind && t.chat_id === chatId && t.title === title && t.body === body),
+      viewed: viewed && kind !== 'result',
+      matchingToast: toasts.value.some(t => t.notificationEventId === eventId && t.notificationKind === kind && t.chat_id === chatId),
     })
     if (decision === 'toast') {
-      pushToast({ notificationKind: kind, chat_id: chatId, title, body })
+      pushToast({ notificationEventId: eventId, notificationKind: kind, chat_id: chatId, title, body })
     }
     return decision !== 'decline'
   }
@@ -4845,6 +4847,27 @@ export const useProjectStore = defineStore('projects', () => {
       }
     }) as EventListener)
 
+    // Both WebKit and the service worker wait on their own one-shot port.
+    function presentAndAcknowledge(event: MessageEvent) {
+      const data = event.data
+      if (!data || typeof data !== 'object') return
+      const url = location.href
+      const workspace = activeWorkspace.value
+      const port = event.ports?.[0]
+      if (!port) return
+      if (!presentForegroundPush(data)) { port.postMessage({ shown: false }); return }
+      requestAnimationFrame(() => {
+        const shown = location.href === url && activeWorkspace.value === workspace && notificationOnScreen(data)
+        if (shown && !isViewedChat(data.chat_id)) {
+          unread.value[data.chat_id] = 1
+          persistUnread()
+        }
+        port.postMessage({ shown })
+        port.close()
+      })
+    }
+    listen(window, 'ciaobot-present-notification', presentAndAcknowledge as EventListener)
+
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       listen(navigator.serviceWorker, 'message', ((ev: Event) => {
         const data = (ev as MessageEvent).data
@@ -4852,24 +4875,8 @@ export const useProjectStore = defineStore('projects', () => {
           void openChatFromDeepLink(data.chat_id)
         } else if (data && data.type === 'pending-target' && data.chat_id) {
           void openChatFromDeepLink(data.chat_id)
-        } else if (data && data.type === 'push-foreground-typed') {
-          // The service worker skips the system notification only on this
-          // answer, so an event is never lost between the two.
-          const url = location.href
-          const workspace = activeWorkspace.value
-          const port = (ev as MessageEvent).ports?.[0]
-          if (!presentForegroundPush(data)) { port?.postMessage({ shown: false }); return }
-          requestAnimationFrame(() => {
-            const shown = location.href === url && activeWorkspace.value === workspace &&
-              notificationOnScreen(data)
-            if (shown && data.chat_id && !isViewedChat(data.chat_id)) {
-              // A delivered push may precede or replace a missed events-socket
-              // message. Both set the same binary unread state.
-              unread.value[data.chat_id] = 1
-              persistUnread()
-            }
-            port?.postMessage({ shown })
-          })
+        } else if (data && data.type === 'push-foreground-event') {
+          presentAndAcknowledge(ev as MessageEvent)
         }
       }) as EventListener)
     }
@@ -5244,9 +5251,11 @@ export const useProjectStore = defineStore('projects', () => {
           // A memory pass is app housekeeping, not a conversation the owner
           // started: it never sets unread or toasts. Its lifecycle is reported
           // by the memory-insight row on Home, including a blocked pass.
-          if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+          if (typeof document !== 'undefined' && document.visibilityState === 'visible' &&
+              !(msg.event_id && toasts.value.some(t => t.notificationEventId === msg.event_id && t.chat_id === msg.chat_id && t.notificationKind === 'result'))) {
             pushToast({
               chat_id: msg.chat_id,
+              notificationEventId: msg.event_id,
               project_id: msg.project_id,
               notificationKind: 'result',
               title: msg.title || 'ciaobot',

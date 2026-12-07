@@ -1,12 +1,12 @@
 import WebKit
 
-/// Query the already attached main frame. A late or missing reply never holds
-/// up Notification Center, and the page cannot cause a toast by answering.
+/// Ask the attached main frame to present this occurrence. A late or missing
+/// reply never holds up Notification Center.
 @MainActor
 enum ForegroundPageReceipt {
-    static func confirmed(chatID: String, title: String, body: String, origin: URL,
+    static func confirmed(eventID: String, chatID: String, title: String, body: String, origin: URL,
                           currentView: @escaping () -> WKWebView?) async -> Bool {
-        guard !chatID.isEmpty, let view = currentView(), let url = view.url, !view.isLoading,
+        guard !eventID.isEmpty, !chatID.isEmpty, let view = currentView(), let url = view.url, !view.isLoading,
               view.window != nil else { return false }
         // Even reloading or navigating away and back to the same URL
         // invalidates the receipt for the original document.
@@ -16,12 +16,23 @@ enum ForegroundPageReceipt {
         defer { urlChange.invalidate(); loadChange.invalidate() }
         let acknowledged = await timelyReply { reply in
             view.callAsyncJavaScript("""
-                if (location.href !== href || location.origin !== new URL(origin).origin) return false;
-                return !window.dispatchEvent(new CustomEvent('ciaobot-check-notification', {
-                    cancelable: true, detail: { kind: 'result', chat_id: chatID, title, body }
-                }));
+                if (location.href !== href || location.origin !== new URL(origin).origin || Date.now() >= deadline) return false;
+                const channel = new MessageChannel();
+                return await new Promise(resolve => {
+                    const finish = shown => { channel.port1.close(); resolve(shown); };
+                    const timer = setTimeout(() => finish(false), deadline - Date.now());
+                    channel.port1.onmessage = ev => {
+                        clearTimeout(timer);
+                        finish(location.href === href && ev.data?.shown === true);
+                    };
+                    window.dispatchEvent(new MessageEvent('ciaobot-present-notification', {
+                        data: { kind: 'result', event_id: eventID, chat_id: chatID, title, body },
+                        ports: [channel.port2]
+                    }));
+                });
                 """, arguments: ["href": url.absoluteString, "origin": origin.absoluteString,
-                                 "chatID": chatID, "title": title, "body": body],
+                                 "deadline": Date().timeIntervalSince1970 * 1000 + 500,
+                                 "eventID": eventID, "chatID": chatID, "title": title, "body": body],
                 in: nil, in: .page) { result in
                     reply((try? result.get() as? Bool) == true)
                 }

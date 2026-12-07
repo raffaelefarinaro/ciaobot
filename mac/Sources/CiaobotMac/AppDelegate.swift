@@ -383,8 +383,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let permission = SystemNotificationPermissionClient(foreground: {
             ForegroundSnapshot.live(appIsActive: NSApp.isActive, mainWindow: mainWindow())
         }, confirmPage: { [weak session] target, title, body in
-            guard let origin = session?.currentOrigin, origin.canonicalKey == target.origin else { return false }
-            return await ForegroundPageReceipt.confirmed(chatID: target.chatID, title: title, body: body, origin: origin.url) {
+            guard let eventID = target.eventID, let origin = session?.currentOrigin, origin.canonicalKey == target.origin else { return false }
+            return await ForegroundPageReceipt.confirmed(eventID: eventID, chatID: target.chatID, title: title, body: body, origin: origin.url) {
                 guard session?.currentOrigin == origin, let view = session?.webView,
                       let window = mainWindow(), view.window === window, window.isKeyWindow,
                       !view.isHiddenOrHasHiddenAncestor, let url = view.url,

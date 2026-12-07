@@ -283,7 +283,7 @@ async def test_result_push_suppressed_for_memory_pass_chat(
 ) -> None:
     manager = _make_manager(tmp_path)
     sent: list[tuple[str, str, str]] = []
-    manager.notify_result_cb = lambda *args: sent.append(args)
+    manager.notify_result_cb = lambda cid, title, snippet, event_id: sent.append((cid, title, snippet))
     source = manager.create_chat(
         manager.create_project("Shipped", workspace="work").project_id,
         title="Pricing rework",
@@ -350,7 +350,7 @@ async def test_result_push_suppressed_by_memory_project_fallback(
     )
 
     sent: list[tuple[str, str, str]] = []
-    reloaded.notify_result_cb = lambda *args: sent.append(args)
+    reloaded.notify_result_cb = lambda cid, title, snippet, event_id: sent.append((cid, title, snippet))
 
     reloaded._schedule_push(malformed.chat_id, "t", "s")
 
@@ -429,7 +429,7 @@ async def test_result_push_still_fires_for_ordinary_chat_named_memory(
     """A user project may be named Memory; only the kind makes a pass."""
     manager = _make_manager(tmp_path)
     sent: list[tuple[str, str, str]] = []
-    manager.notify_result_cb = lambda *args: sent.append(args)
+    manager.notify_result_cb = lambda cid, title, snippet, event_id: sent.append((cid, title, snippet))
     project = manager.create_project("Memory", workspace="work")
     chat = manager.create_chat(
         project.project_id,

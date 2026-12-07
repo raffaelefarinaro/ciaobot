@@ -3306,7 +3306,7 @@ async def test_network_retry_holds_the_result_push(tmp_path: Path) -> None:
     project = pcm.create_project("retry", workspace="personal")
     chat = pcm.create_chat(project.project_id, title="net")
     pushed: list[tuple] = []
-    pcm.notify_result_cb = lambda cid, title, snippet: pushed.append((cid, title, snippet))
+    pcm.notify_result_cb = lambda cid, title, snippet, event_id: pushed.append((cid, title, snippet))
 
     async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
         pcm.arm_network_retry(chat.chat_id)

@@ -1508,7 +1508,7 @@ describe('a push handed over by the service worker', () => {
     Object.defineProperty(document, 'visibilityState', { value: visible ? 'visible' : 'hidden', configurable: true })
     Object.defineProperty(document, 'hasFocus', { value: vi.fn(() => focused), configurable: true })
   }
-  const push = { kind: 'approval', chat_id: 'chat-other', title: 'Ciaobot needs approval', body: 'Bash: ls' }
+  const push = { event_id: 'approval-1', kind: 'approval', chat_id: 'chat-other', title: 'Ciaobot needs approval', body: 'Bash: ls' }
   beforeEach(() => {
     const store = useProjectStore()
     store.projects = [{ project_id: 'project-a', workspace: store.activeWorkspace }] as ProjectInfo[]
@@ -1544,7 +1544,7 @@ describe('a push handed over by the service worker', () => {
     const store = useProjectStore()
     store.activeChatId = 'chat-here'
     expect(store.presentForegroundPush(push)).toBe(true)
-    const question = { ...push, kind: 'question', title: 'Ciaobot has a question', body: 'Which branch?' }
+    const question = { ...push, event_id: 'question-1', kind: 'question', title: 'Ciaobot has a question', body: 'Which branch?' }
     expect(store.presentForegroundPush(question)).toBe(true)
     expect(store.toasts.map(toast => toast.body)).toEqual([push.body, question.body])
   })

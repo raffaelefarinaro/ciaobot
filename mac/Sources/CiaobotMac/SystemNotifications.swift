@@ -9,7 +9,7 @@ enum NotificationResponsePolicy {
         guard actionIdentifier == UNNotificationDefaultActionIdentifier,
               let chatID = userInfo["chat_id"] as? String,
               let origin = userInfo["origin"] as? String else { return nil }
-        return ChatNotificationTarget(chatID: chatID, origin: origin)
+        return ChatNotificationTarget(eventID: userInfo["event_id"] as? String, chatID: chatID, origin: origin)
     }
 }
 
@@ -215,6 +215,7 @@ final class SystemNotificationPermissionClient: NSObject, NotificationPermission
             "chat_id": message.target.chatID,
             "origin": message.target.origin,
         ]
+        if let eventID = message.target.eventID { content.userInfo["event_id"] = eventID }
         if #available(macOS 12.0, *) {
             content.interruptionLevel = .active
         }

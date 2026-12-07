@@ -68,7 +68,7 @@ function loadWorker(options: { clients: FakeClient[]; endpoint?: string | null }
   return { push, shown, unread, stored }
 }
 
-const result = { kind: 'result', title: 'Trip plan', body: 'Done.', chat_id: 'chat-1' }
+const result = { event_id: 'result-1', kind: 'result', title: 'Trip plan', body: 'Done.', chat_id: 'chat-1' }
 
 describe('service worker push', () => {
   it('shows the notification when no window is open', async () => {
@@ -83,7 +83,7 @@ describe('service worker push', () => {
     const page = windowClient('visible', true, true)
     const worker = loadWorker({ clients: [page] })
     await worker.push(result)
-    expect(page.received).toEqual([{ type: 'push-foreground-typed', kind: 'result', chat_id: 'chat-1', title: 'Trip plan', body: 'Done.' }])
+    expect(page.received).toEqual([{ type: 'push-foreground-event', event_id: 'result-1', kind: 'result', chat_id: 'chat-1', title: 'Trip plan', body: 'Done.' }])
     expect(worker.shown).toEqual([])
     // The page owns unread while it is in front; nothing to tap, so no target.
     expect(worker.unread()).toEqual({})
