@@ -490,33 +490,30 @@
                   Your terminal cannot find this CLI yet — put it on your PATH with
                   <code>{{ conn.path_command }}</code>
                 </p>
-                <ProviderInventory v-if="connKey === 'opencode'" :inventory="conn.credential_inventory" :command="conn.command" :workspace="projectStore.activeWorkspace" />
-                <CollapsibleContent v-if="connKey !== 'opencode' && !isMissingInstall(conn.state)">
-                  <ProviderSignInGuidance :command="conn.command" :context="conn.label || String(connKey)" :workspace="projectStore.activeWorkspace" />
-                </CollapsibleContent>
                 <!-- Full width, after the head: inside .set-row-main it shares a line with Connected / Verify and clips at phone width. -->
                 <div v-if="conn.release_check?.state === 'below_tested'" class="set-row-sub provider-release-check">
-                  <p class="provider-release-note">Older than {{ conn.release_check.tested }}, the version this Ciaobot release was tested with. Update with:</p>
+                  <p class="provider-release-note"><strong>Update available.</strong> This Ciaobot release was tested with {{ conn.label || connKey }} {{ conn.release_check.tested }}.</p>
                   <code class="provider-release-command">{{ conn.release_check.command }}</code>
                   <div class="provider-release-actions">
+                    <ProviderUpdateButton
+                      v-if="conn.release_check.command && conn.release_check.terminal_action === `${connKey}-update`"
+                      :provider="String(connKey)"
+                      :disabled="!!providerConnectionPending"
+                      @recheck="fetchProviderKeys()"
+                    />
                     <button
                       type="button"
                       class="btn-small btn-chip"
                       @click="providerCommandCopy.copy(String(connKey), conn.release_check.command || '')"
                     >{{ providerCommandCopy.stateOf(String(connKey)) === 'copied' ? 'Copied' : 'Copy' }}</button>
-                    <HostTerminalButton
-                      v-if="conn.release_check.terminal_action"
-                      :action="conn.release_check.terminal_action"
-                      safe-errors
-                      variant="small"
-                      label="Update in Terminal"
-                      :aria-label="`Update ${conn.label || connKey} in Terminal`"
-                      @not-applicable="fetchProviderKeys()"
-                    />
                     <span v-if="providerCommandCopy.stateOf(String(connKey)) === 'failed'" class="provider-release-failed" role="status">Copy failed; select the command above.</span>
                   </div>
                 </div>
                 <p v-else-if="conn.release_check?.state === 'current'" class="set-row-sub">Tested with {{ conn.release_check.tested }}</p>
+                <ProviderInventory v-if="connKey === 'opencode'" :inventory="conn.credential_inventory" :command="conn.command" :workspace="projectStore.activeWorkspace" />
+                <CollapsibleContent v-if="connKey !== 'opencode' && !isMissingInstall(conn.state)">
+                  <ProviderSignInGuidance :command="conn.command" :context="conn.label || String(connKey)" :workspace="projectStore.activeWorkspace" />
+                </CollapsibleContent>
                 <div v-if="getProviderSection(String(connKey))" class="provider-inline-defaults">
                   <div class="set-subrow">
                     <span :id="`default-model-label-${connKey}`" class="ws-label set-subrow-label">Default model</span>
@@ -1318,6 +1315,7 @@ import {
 } from 'reka-ui'
 import PaneHeader from './PaneHeader.vue'
 import HostTerminalButton from './HostTerminalButton.vue'
+import ProviderUpdateButton from './ProviderUpdateButton.vue'
 import { useCommandCopy } from '../composables/useCommandCopy'
 import ProviderInventory from './settings/ProviderInventory.vue'
 import ProviderSignInGuidance from './settings/ProviderSignInGuidance.vue'
