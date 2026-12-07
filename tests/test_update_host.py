@@ -59,6 +59,14 @@ SERVER = "com.ciao.server"
 DOMAIN = "gui/501"
 
 
+def _job_not_found(args: list[str]) -> subprocess.CompletedProcess[str]:
+    """launchd's own answer to ``print`` once it has forgotten a job."""
+    label = args[-1].rsplit("/", 1)[-1]
+    return subprocess.CompletedProcess(
+        args, 113, "", f'Could not find service "{label}" in domain for user gui: 501'
+    )
+
+
 # ── run_apply: the detached half, in every outcome ──────────────────────
 
 
@@ -73,8 +81,10 @@ def test_macos_run_apply_success_runs_exactly_these_launchctl_calls(
     assert engine.launchctl_calls == [
         # The pre-flight asks launchd what `com.ciao.server` really runs.
         ["print", f"{DOMAIN}/{SERVER}"],
-        # The engine is out before a single file moves.
+        # The engine is out before a single file moves, and out of launchd
+        # too: a start that lands while launchd still has the job is refused.
         ["bootout", f"{DOMAIN}/{SERVER}"],
+        ["print", f"{DOMAIN}/{SERVER}"],
         # The net is re-pointed at the env the swap just set aside.
         ["bootout", f"{DOMAIN}/{RECOVER}"],
         ["bootstrap", DOMAIN, str(state / RECOVER_PLIST)],
@@ -109,10 +119,12 @@ def test_macos_run_apply_rollback_runs_exactly_these_launchctl_calls(
     assert engine.launchctl_calls == [
         ["print", f"{DOMAIN}/{SERVER}"],
         ["bootout", f"{DOMAIN}/{SERVER}"],
+        ["print", f"{DOMAIN}/{SERVER}"],
         ["bootout", f"{DOMAIN}/{RECOVER}"],
         ["bootstrap", DOMAIN, str(state / RECOVER_PLIST)],
         # The rollback stops the engine again before it puts anything back.
         ["bootout", f"{DOMAIN}/{SERVER}"],
+        ["print", f"{DOMAIN}/{SERVER}"],
         ["bootout", f"{DOMAIN}/{RECOVER}"],
     ]
     # The install the operator was running is back, and they get a running
@@ -239,6 +251,7 @@ def test_macos_recover_apply_runs_exactly_these_launchctl_calls(tmp_path: Path) 
         # is trusted to be the only guard.
         ["print", f"{DOMAIN}/{UPDATER}"],
         ["bootout", f"{DOMAIN}/{SERVER}"],
+        ["print", f"{DOMAIN}/{SERVER}"],
         # And the net retires itself on the way out.
         ["bootout", f"{DOMAIN}/{RECOVER}"],
     ]
@@ -293,6 +306,8 @@ def test_default_update_host_is_the_macos_host_on_linux(
 
     def launchctl(args: list[str]) -> subprocess.CompletedProcess[str]:
         calls.append(list(args))
+        if args[0] == "print":
+            return _job_not_found(args)
         return subprocess.CompletedProcess(args, 0, "", "")
 
     monkeypatch.setattr(sys, "platform", "linux")
@@ -301,7 +316,10 @@ def test_default_update_host_is_the_macos_host_on_linux(
 
     assert isinstance(host, MacUpdateHost)
     host.stop_engine()
-    assert calls == [["bootout", "gui/777/com.ciao.server"]]
+    assert calls == [
+        ["bootout", "gui/777/com.ciao.server"],
+        ["print", "gui/777/com.ciao.server"],
+    ]
 
 
 @pytest.mark.parametrize("platform", ["linux", "win32", "cygwin", "freebsd14"])
@@ -473,6 +491,8 @@ def test_mac_update_host_forwards_launchctl_and_uid_exactly(tmp_path: Path) -> N
 
     def launchctl(args: list[str]) -> subprocess.CompletedProcess[str]:
         calls.append(list(args))
+        if args == ["print", "gui/777/com.ciao.server"]:
+            return _job_not_found(args)
         return subprocess.CompletedProcess(args, 0, "", "")
 
     host = MacUpdateHost(launchctl=launchctl, uid=777)
@@ -490,6 +510,7 @@ def test_mac_update_host_forwards_launchctl_and_uid_exactly(tmp_path: Path) -> N
 
     assert calls == [
         ["bootout", "gui/777/com.ciao.server"],
+        ["print", "gui/777/com.ciao.server"],
         ["print", "gui/777/com.ciao.updater"],
         ["print", "gui/777/com.ciao.updater"],
         ["bootout", "gui/777/com.ciao.updater"],
@@ -505,12 +526,68 @@ def test_mac_update_host_stop_engine_runs_the_wait_it_is_given() -> None:
     # The port probe is the transaction's, not the host's, so the host is handed
     # it and answers with what it said — that is the whole contract of `wait`.
     waited: list[str] = []
-    host = MacUpdateHost(launchctl=lambda args: subprocess.CompletedProcess(args, 0), uid=501)
+    host = MacUpdateHost(
+        launchctl=lambda args: _job_not_found(args) if args[0] == "print" else subprocess.CompletedProcess(args, 0),
+        uid=501,
+    )
 
     assert host.stop_engine(wait=lambda: waited.append("waited") or True) is True
     assert waited == ["waited"]
     # No `wait` is what the rollback passes, and it asks for the stop alone.
     assert host.stop_engine() is True
+
+
+def test_mac_update_host_stop_engine_waits_for_launchd_to_forget_the_job() -> None:
+    # `bootout` returns while launchd still tears the job down, and a
+    # `bootstrap` in that window fails with EIO: the stop is only done once
+    # `print` says launchd no longer has the job, and the port probe runs after.
+    calls: list[list[str]] = []
+    sleeps: list[float] = []
+    still_there = [2]
+
+    def launchctl(args: list[str]) -> subprocess.CompletedProcess[str]:
+        calls.append(list(args))
+        if args[0] == "print":
+            if still_there[0] > 0:
+                still_there[0] -= 1
+                return subprocess.CompletedProcess(args, 0, f"{SERVER} = {{\n}}\n", "")
+            return _job_not_found(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    waited: list[int] = []
+    host = MacUpdateHost(launchctl=launchctl, uid=501, sleep=sleeps.append)
+
+    assert host.stop_engine(wait=lambda: waited.append(len(calls)) or True) is True
+    assert calls == [["bootout", f"{DOMAIN}/{SERVER}"]] + [["print", f"{DOMAIN}/{SERVER}"]] * 3
+    assert len(sleeps) == 2
+    # The port probe runs only after launchd answered "gone".
+    assert waited == [4]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        subprocess.CompletedProcess(["print"], 0, f"{SERVER} = {{\n}}\n", ""),
+        # Any other failure is not launchd saying the job is gone.
+        subprocess.CompletedProcess(["print"], 1, "", "Operation not permitted"),
+    ],
+)
+def test_mac_update_host_stop_engine_reports_a_job_launchd_never_forgets(
+    answer: subprocess.CompletedProcess[str],
+) -> None:
+    sleeps: list[float] = []
+    waited: list[str] = []
+    host = MacUpdateHost(
+        launchctl=lambda args: answer if args[0] == "print" else subprocess.CompletedProcess(args, 0),
+        uid=501,
+        sleep=sleeps.append,
+    )
+
+    assert host.stop_engine(wait=lambda: waited.append("waited") or True) is False
+    # Bounded by launchd's own kill deadline plus a margin, never forever.
+    assert sum(sleeps) >= update_host.EXIT_TIMEOUT_SECONDS
+    assert sum(sleeps) <= update_host._TEARDOWN_TIMEOUT_S
+    assert waited == []
 
 
 def test_mac_update_host_env_python(tmp_path: Path) -> None:
@@ -592,7 +669,7 @@ def _record_label_calls(calls: list[list[str]]) -> Callable[[list[str]], subproc
     def launchctl(args: list[str]) -> subprocess.CompletedProcess[str]:
         calls.append(list(args))
         if args[0] == "print":
-            return subprocess.CompletedProcess(args, 113, "", "not found")
+            return _job_not_found(args)
         return subprocess.CompletedProcess(args, 0, "", "")
 
     return launchctl
@@ -637,7 +714,10 @@ def test_host_uses_the_receipt_label(monkeypatch: pytest.MonkeyPatch) -> None:
     assert host.server_command() == ("/isotest/bin/python", "-m", "ciao.main")
 
     host.stop_engine()
-    assert calls[-1] == ["bootout", "gui/501/com.ciao.isotest"]
+    assert calls[-2:] == [
+        ["bootout", "gui/501/com.ciao.isotest"],
+        ["print", "gui/501/com.ciao.isotest"],
+    ]
 
     del calls[:]
     assert host.start_engine().ok is True
@@ -662,7 +742,10 @@ def test_host_falls_back_to_the_server_label_without_a_receipt() -> None:
     assert host.label == SERVER
     host.stop_engine()
 
-    assert calls == [["bootout", "gui/501/com.ciao.server"]]
+    assert calls == [
+        ["bootout", "gui/501/com.ciao.server"],
+        ["print", "gui/501/com.ciao.server"],
+    ]
 
 
 def test_host_falls_back_to_the_server_label_with_an_empty_service_label() -> None:
@@ -675,7 +758,10 @@ def test_host_falls_back_to_the_server_label_with_an_empty_service_label() -> No
     assert host.label == SERVER
     host.stop_engine()
 
-    assert calls == [["bootout", "gui/501/com.ciao.server"]]
+    assert calls == [
+        ["bootout", "gui/501/com.ciao.server"],
+        ["print", "gui/501/com.ciao.server"],
+    ]
 
 
 def test_named_label_argument_wins_over_the_receipt() -> None:
@@ -688,7 +774,10 @@ def test_named_label_argument_wins_over_the_receipt() -> None:
     assert host.label == "com.ciao.named"
     host.stop_engine()
 
-    assert calls == [["bootout", "gui/501/com.ciao.named"]]
+    assert calls == [
+        ["bootout", "gui/501/com.ciao.named"],
+        ["print", "gui/501/com.ciao.named"],
+    ]
 
 
 # ── a FakeHost: the ordering and rollback decisions part (b) reuses ─────
