@@ -1183,9 +1183,17 @@ final class ChatNotificationsTests: XCTestCase {
             XCTAssertEqual(transport.opens.count, 1, "Returning to the app is not an explicit stream retry.")
 
             // Opening the menu may retry once, but only the same selected origin.
+            client.holdNextStatus = true
             controller.refreshIfNeeded()
+            bridge.refreshNotifications()
+            await settle()
+            client.finishHeldStatus()
             await settle()
             XCTAssertEqual(transport.opens.count, 2)
+            guard transport.opens.count == 2 else {
+                controller.stop()
+                continue
+            }
             XCTAssertEqual(transport.opens[1].origin.canonicalKey, origin.canonicalKey)
             controller.stop()
         }

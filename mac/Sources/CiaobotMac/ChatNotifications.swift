@@ -223,6 +223,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
     private var retryAttempt = 0
     private var permissionRequestInFlight = false
     private var authorizationRevision = 0
+    private var menuConnectionRetryPending = false
     /// A validated notification target from a click that happened before the
     /// app was connected. It is never an autoconnect request: it waits for the
     /// user to connect the exact same origin, then opens the same-origin chat.
@@ -283,6 +284,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         guard started else { return }
         started = false
         authorizationRevision += 1
+        menuConnectionRetryPending = false
         subscription?.cancel()
         subscription = nil
         cancelRetry()
@@ -299,6 +301,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         switch state {
         case .on:
             authorizationRevision += 1
+            menuConnectionRetryPending = false
             preferences.isEnabled = false
             state = .off
             cancelRetry()
@@ -313,6 +316,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
             // This is the only path that may show an OS permission prompt.
             permissionRequestInFlight = true
             authorizationRevision += 1
+            menuConnectionRetryPending = false
             let revision = authorizationRevision
             permission.requestAuthorization { [weak self] result in
                 Task { @MainActor in
@@ -362,11 +366,12 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
     }
 
     func refreshIfNeeded() {
-        refreshAuthorization(retryConnection: true)
-    }
-
-    func refreshAuthorization() {
-        refreshAuthorization(retryConnection: false)
+        guard started, !permissionRequestInFlight, permission.isAvailable else {
+            refreshAuthorization()
+            return
+        }
+        menuConnectionRetryPending = true
+        refreshAuthorization()
     }
 
     private func readAuthorization(_ completion: @escaping (ChatNotificationAuthorization) -> Void) {
@@ -380,7 +385,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         }
     }
 
-    private func refreshAuthorization(retryConnection: Bool) {
+    func refreshAuthorization() {
         guard started, !permissionRequestInFlight else { return }
         guard permission.isAvailable else {
             state = .unavailable(.unbundled)
@@ -388,6 +393,10 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         }
         readAuthorization { [weak self] authorization in
             guard let self else { return }
+            // An activation read can replace the menu's read, but it must
+            // still honor the user's pending retry if delivery is allowed.
+            let retryConnection = self.menuConnectionRetryPending
+            self.menuConnectionRetryPending = false
             if authorization == .authorized {
                 if self.state == .on {
                     if retryConnection { self.connectIfPossible() }
