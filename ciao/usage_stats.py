@@ -34,9 +34,8 @@ from ciao.task_board import TaskBoardError, TaskBoardStore
 from ciao.task_resolution import parse_completions
 from ciao.transcripts import (
     live_transcript_files,
-    merge_transcript,
     parse_archive_turns,
-    parse_turn_log,
+    read_transcript_file,
     turn_log_path,
 )
 
@@ -319,27 +318,15 @@ def _turn_events(
         if chat.live_transcript_dir.is_dir():
             for live in live_transcript_files(chat.live_transcript_dir):
                 log = turn_log_path(live)
-                if not (_modified_since(live, start) or _modified_since(log, start)):
+                if not (_modified_since(log, start) or _modified_since(live, start)):
                     continue
                 try:
-                    data = json.loads(live.read_text(encoding="utf-8"))
-                except FileNotFoundError:
-                    data = {}
+                    data = read_transcript_file(live, strict=True)
                 except OSError:
                     _failed(failures, "transcripts")
                     continue
                 except ValueError:
-                    # Corrupt content is permanent, not transient: read it as empty,
-                    # as every transcript reader does.
-                    data = {}
-                try:
-                    raw = log.read_bytes()
-                except FileNotFoundError:
-                    raw = b""
-                except OSError:
-                    _failed(failures, "transcripts")
                     continue
-                data = merge_transcript(data, parse_turn_log(raw))
                 turns = data.get("turns") if isinstance(data, dict) else None
                 for turn in turns if isinstance(turns, list) else []:
                     if isinstance(turn, dict):

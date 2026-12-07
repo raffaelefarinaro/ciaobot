@@ -258,14 +258,15 @@ def search_workspace_chats(pcm, workspace: str, query: str, cursor: str | None) 
             if allowance <= 0:
                 examined -= 1
                 break
-            raw = _read_search_file(path, allowance)
-            # A live transcript is its base plus the turn log beside it; both
-            # count against the same byte allowance.
+            # Log first, like read_transcript_file: if a fold happens between
+            # the reads its base already includes the captured log's ids.
             log_raw = b""
             if not chat.archived:
                 log_raw = _read_search_file(turn_log_path(path), allowance) or b""
-                if raw is None and log_raw:
-                    raw = b""
+            remaining = allowance - len(log_raw)
+            raw = _read_search_file(path, remaining) if remaining >= 0 else None
+            if raw is None and log_raw:
+                raw = b""
             if raw is not None:
                 total = len(raw) + len(log_raw)
                 consumed += min(total, allowance)

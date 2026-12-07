@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import random
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -87,6 +88,125 @@ def test_an_old_format_transcript_round_trips_unchanged(tmp_path: Path) -> None:
     assert json.loads(base.read_text(encoding="utf-8")) == legacy
 
 
+@pytest.mark.parametrize("bad", ["base", "log"])
+@pytest.mark.parametrize("operation", ["compact", "archive"])
+def test_corruption_never_consumes_transcript_files(tmp_path: Path, bad: str, operation: str) -> None:
+    store = _store(tmp_path)
+    base = _legacy_base(store, ["old"])
+    _record(store, "new")
+    log = turn_log_path(base)
+    with (base if bad == "base" else log).open("ab") as handle:
+        handle.write(b"broken\n")
+    before = [path.read_bytes() for path in (base, log)]
+    with pytest.raises(ValueError):
+        if operation == "compact":
+            store.compact(CTX)
+        else:
+            store.archive_session(ctx=CTX, active_model="", last_effective_model="", session_id="")
+    assert before == [path.read_bytes() for path in (base, log)]
+
+
+def test_first_record_preserves_flat_v1(tmp_path: Path) -> None:
+    ctx = ChatContext.for_web("default")
+    store = _store(tmp_path)
+    base = _legacy_base(store, ["flat"], ctx)
+    flat = base.parent.parent / base.name
+    base.rename(flat)
+    _record(store, "first", ctx=ctx)
+    store.compact(ctx)
+    assert _prompts(_store(tmp_path)._load_current(ctx)) == ["flat", "first"]
+    assert not flat.exists()
+
+
+def test_v1_collision_preserves_both_histories(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    ctx = ChatContext.for_web("default")
+    base = _legacy_base(store, ["current"], ctx)
+    flat = base.parent.parent / base.name
+    flat.write_bytes(base.read_bytes().replace(b"current", b"old"))
+    original = flat.read_bytes()
+    _record(store, "next", ctx=ctx)
+    store.compact(ctx)
+    assert flat.read_bytes() == original
+    assert _prompts(_store(tmp_path)._load_current(ctx)) == ["current", "next"]
+
+
+def test_private_log_and_base_and_symlink_refusal(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    base = _legacy_base(store, ["old"])
+    base.chmod(0o600)
+    old_mask = os.umask(0o022)
+    try:
+        _record(store, "private")
+        log = turn_log_path(base)
+        assert log.stat().st_mode & 0o777 == 0o600
+        store.compact(CTX)
+        assert base.stat().st_mode & 0o777 == 0o600
+        original = base.read_bytes()
+        log.symlink_to(base)
+        with pytest.raises(OSError):
+            _record(store, "refused")
+        with pytest.raises(OSError):
+            store.compact(CTX)
+        assert base.read_bytes() == original and log.is_symlink()
+    finally:
+        os.umask(old_mask)
+
+
+def test_fold_keeps_log_until_base_rename_is_synced(tmp_path: Path, monkeypatch) -> None:
+    store = _store(tmp_path)
+    base = _legacy_base(store, ["old"])
+    log = turn_log_path(base)
+    original_sync = transcripts_module._sync_directory
+    observations = []
+
+    def observe(path):
+        observations.append((log.exists(), _prompts(json.loads(base.read_bytes()))))
+        original_sync(path)
+
+    monkeypatch.setattr(transcripts_module, "_sync_directory", observe)
+    _record(store, "new")
+    assert observations[-1] == (True, ["old"])
+
+    def fail_after_replace(path):
+        observe(path)
+        raise OSError("injected fsync error")
+
+    saved = log.read_bytes()
+    monkeypatch.setattr(transcripts_module, "_sync_directory", fail_after_replace)
+    with pytest.raises(OSError, match="do not downgrade"):
+        store.compact_all()
+    assert log.read_bytes() == saved
+    assert observations[-1] == (True, ["old", "new"])
+    monkeypatch.setattr(transcripts_module, "_sync_directory", observe)
+    assert _store(tmp_path).compact_all() == 1
+    assert observations[-2:] == [(True, ["old", "new"]), (False, ["old", "new"])]
+
+
+@pytest.mark.parametrize("operation", ["compact", "archive"])
+@pytest.mark.parametrize("part", ["base", "log"])
+def test_unreadable_source_is_never_consumed(tmp_path, monkeypatch, part, operation):
+    store = _store(tmp_path)
+    base = _legacy_base(store, ["old"])
+    _record(store, "new")
+    log = turn_log_path(base)
+    original = [p.read_bytes() for p in (base, log)]
+    read = transcripts_module._read_transcript_part
+
+    def fail(path):
+        if path == (base if part == "base" else log):
+            raise PermissionError("injected")
+        return read(path)
+
+    monkeypatch.setattr(transcripts_module, "_read_transcript_part", fail)
+    with pytest.raises(PermissionError):
+        if operation == "compact":
+            store.compact(CTX)
+        else:
+            store.archive_session(ctx=CTX, active_model="", last_effective_model="", session_id="")
+    assert [p.read_bytes() for p in (base, log)] == original
+
+
 def test_first_turn_builds_the_header_and_a_real_title_replaces_the_placeholder(tmp_path: Path) -> None:
     store = _store(tmp_path)
     _record(store, "first", label="New Chat")
@@ -124,6 +244,16 @@ def test_every_reader_sees_base_plus_log(tmp_path: Path, monkeypatch: pytest.Mon
     now = datetime.now(UTC)
     chat = SimpleNamespace(live_transcript_dir=base.parent, archive_dirs=[])
     sources = SimpleNamespace(chats=[chat])
+    read = transcripts_module._read_transcript_part
+
+    def read_then_fold(path):
+        raw = read(path)
+        if path == turn_log_path(base):
+            monkeypatch.setattr(transcripts_module, "_read_transcript_part", read)
+            store.compact(CTX)
+        return raw
+
+    monkeypatch.setattr(transcripts_module, "_read_transcript_part", read_then_fold)
     events = usage_stats._turn_events(sources, now - timedelta(days=3650), now + timedelta(days=1))
     assert len(events) == 2
 
@@ -134,7 +264,8 @@ def test_every_reader_sees_base_plus_log(tmp_path: Path, monkeypatch: pytest.Mon
     assert not store.has_current(CTX) and not turn_log_path(base).exists()
 
 
-def test_a_log_only_transcript_is_found_by_listing_and_search(tmp_path: Path) -> None:
+def test_a_log_only_transcript_is_found_by_listing_and_search(tmp_path: Path, monkeypatch) -> None:
+    from ciao.web import transcript_service
     from ciao.web.transcript_service import search_workspace_chats
 
     store = _store(tmp_path)
@@ -156,6 +287,15 @@ def test_a_log_only_transcript_is_found_by_listing_and_search(tmp_path: Path) ->
                               _transcripts=store, workspace_scope=lambda workspace: ({"p"}, {"one"}),
                               _parse_transcript_messages=lambda _text: [])
 
+    read = transcript_service._read_search_file
+
+    def fold_after_first_read(path, limit):
+        raw = read(path, limit)
+        monkeypatch.setattr(transcript_service, "_read_search_file", read)
+        store.compact(ctx)
+        return raw
+
+    monkeypatch.setattr(transcript_service, "_read_search_file", fold_after_first_read)
     result = search_workspace_chats(manager, "work", "needle", None)
 
     assert [item["chat_id"] for item in result["items"]] == ["one"]
