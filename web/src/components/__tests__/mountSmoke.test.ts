@@ -1942,7 +1942,7 @@ describe('component mount smoke', () => {
     // OpenCode readiness is not a credential verification claim.
     const rows = wrapper.findAll('.provider-connections .credential-row')
     const opencodeRow = rows[1]!
-    expect(opencodeRow.text()).toContain('CLI not ready')
+    expect(opencodeRow.text()).toContain('Installed, not ready')
     const actions = opencodeRow.findAll('.provider-connection-actions button').map((b) => b.text())
     expect(actions).toEqual(['Disable', 'Verify'])
     wrapper.unmount()

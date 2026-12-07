@@ -1175,13 +1175,15 @@ The onboarding finish stage lists only the summary rows that need attention (bui
 first task that creates a chat and sends the submitted text; it does not change setup progress
 itself.
 
-`OnboardingRuntimeStage` reads provider status and, for the selected signed-in runtime, the model list on mount; choosing a model writes it. It offers every runtime `/api/settings/providers` reports (Claude Code, Codex and opencode; a disabled one is hidden) as cards, each with its install and sign-in state in the Settings → Providers wording (`providerStateView`, or Setting up while an adapter installs). With no saved choice it starts on the first ready runtime. It reads model provenance from
-`/api/models`: runtime-reported models and configured aliases are rendered in separate sections,
-and an unobserved runtime is never described as available.
+`OnboardingRuntimeStage` reads provider status and, for the selected signed-in runtime, the model list on mount; choosing a model writes it. It offers every runtime `/api/settings/providers` reports (Claude Code, Codex and opencode; a disabled one is hidden) as cards, each with its install and sign-in state in the Settings → Providers wording (`providerStateView`: Ready, Installed, not signed in, Installed, needs setup, Not installed, or Setting up while an adapter installs). With no saved choice it starts on the first ready runtime. It reads model provenance from
+`/api/models`: runtime-reported models and configured aliases are rendered in separate groups, both labelled Model, the configured one with the hint that the tool couldn't list its models,
+and an unobserved runtime is never described as available. Its copy is user language ("Choose your AI and model"), not runtime or CLI terms.
 
 ### Onboarding entry
 
-`onboardingEntryGuard` (`router.ts`) sends a fresh installation into `/onboarding` instead of Home: only on the first page load that lands on bare `/` (the post-login and post-setup landing, including the Ciaobot for Mac window), only on the computer running Ciaobot or in the Mac app, only while the receipt's installation is `in_progress`, and only once per browser. It writes `localStorage['ciao-onboarding-auto-opened']` before redirecting, so Leave setup returns to Home for good; a completed, legacy-exempt or unreadable receipt, or unavailable storage, goes Home. `HomeOnboardingResume` remains the way back.
+`onboardingEntryGuard` (`router.ts`) sends a fresh installation into `/onboarding` instead of Home: only on the first page load that lands on bare `/` (the post-login and post-setup landing, including the Ciaobot for Mac window), only on the computer running Ciaobot or in the Mac app, only while the receipt's installation is `in_progress` (a full or a short journey), and only once per browser. It writes `localStorage['ciao-onboarding-auto-opened']` before redirecting, so Leave setup returns to Home for good; a completed, legacy-exempt or unreadable receipt, or unavailable storage, goes Home. `HomeOnboardingResume` remains the way back.
+
+A folder adopted through the setup form reports `installation.journey: 'short'`: `journeySteps()` limits the shell's numbered nav, Continue and Back to runtime, access and finish, Back is hidden on the journey's first step, and the finish stage leaves out the first task.
 
 `/onboarding` composes the stage components by the receipt's recorded step and advances progress only
 through the onboarding store; `OnboardingView` never writes progress itself, and the access

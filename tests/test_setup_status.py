@@ -681,6 +681,13 @@ def test_setup_finish_writes_real_workspace_and_requests_restart(tmp_path, monke
     # LaunchAgent; Ciaobot.app is the menu bar.
     assert not (apps / "Ciaobot Server.app").exists()
     assert not (launch_agents / "com.ciao.menubar.plist").exists()
+    # A fresh folder takes the full journey from the location step.
+    from ciao.onboarding import installation_journey, read_receipt
+
+    receipt = read_receipt(workspace / ".runtime")
+    assert receipt is not None
+    assert (receipt.installation.status, receipt.installation.step) == ("in_progress", "location")
+    assert installation_journey(workspace / ".runtime") == "full"
 
 
 def _finish_client(tmp_path) -> TestClient:
@@ -2611,6 +2618,14 @@ def test_established_inspection_and_finish_agree(
     assert finish.status_code == 200, finish.text
     registry = json.loads((runtime / "workspaces.json").read_text(encoding="utf-8"))
     assert sorted(entry["name"] for entry in registry) == expected_names
+    # A folder adopted through the setup form gets the short journey (AI and
+    # approvals), not the exemption a running install keeps.
+    from ciao.onboarding import installation_journey, read_receipt
+
+    receipt = read_receipt(runtime)
+    assert receipt is not None
+    assert (receipt.installation.status, receipt.installation.step) == ("in_progress", "runtime")
+    assert installation_journey(runtime) == "short"
     if case == "env_and_dot_registry":
         # Inspection and finish both select the operational root for ".".
         assert Path(inspected["vault_root"]).resolve() == ws.resolve()
@@ -3374,3 +3389,50 @@ def test_separate_notes_setup_works_end_to_end_without_a_git_executable(tmp_path
     (selection.vault_path / "later.md").write_text("later", encoding="utf-8")
     assert (notes / "later.md").read_text(encoding="utf-8") == "later"
     assert not (notes / ".git").exists()
+
+
+def test_setup_finish_leaves_a_completed_journey_closed(tmp_path, monkeypatch) -> None:
+    """Adopting a folder whose journey was already finished does not reopen it."""
+    from ciao.onboarding import (
+        OnboardingProgress,
+        OnboardingReceipt,
+        ensure_receipt,
+        installation_journey,
+        read_receipt,
+        write_receipt,
+    )
+
+    monkeypatch.setenv("CIAO_WORKSPACE", "")
+    monkeypatch.setenv("PWA_PORT", "")
+    monkeypatch.setenv("PWA_AUTH_TOKEN", "")
+    ws = tmp_path / "workspace"
+    runtime = ws / ".runtime"
+    vault = ws / "memory-vault"
+    vault.mkdir(parents=True)
+    (vault / "MEMORY.md").write_text("# personal\n", encoding="utf-8")
+    runtime.mkdir()
+    (runtime / "workspaces.json").write_text(
+        json.dumps([{"name": "personal", "vault_root": "memory-vault"}]), encoding="utf-8"
+    )
+    ensure_receipt(runtime, established_install=False)
+    write_receipt(
+        runtime,
+        OnboardingReceipt(0, OnboardingProgress("completed", "finish"), {}),
+        expected_revision=0,
+    )
+    client = _setup_api_client(tmp_path)
+    finish = client.post(
+        "/api/setup/finish",
+        json={
+            "password": "wizard-pass",
+            "workspace": str(ws),
+            "launch_agents_dir": str(tmp_path / "LaunchAgents"),
+            "app_dir": str(tmp_path / "Applications"),
+            "restart": False,
+        },
+    )
+    assert finish.status_code == 200, finish.text
+    receipt = read_receipt(runtime)
+    assert receipt is not None
+    assert receipt.installation.status == "completed"
+    assert installation_journey(runtime) == "full"

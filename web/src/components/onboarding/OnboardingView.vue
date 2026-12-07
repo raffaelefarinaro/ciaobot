@@ -11,6 +11,7 @@ import OnboardingFinishStage from './OnboardingFinishStage.vue'
 import { useOnboardingStore } from '../../stores/onboarding'
 import { safeReturnPath } from '../../stores/auth'
 import {
+  journeySteps,
   readyToAdvance,
   type OnboardingStageContext,
   type OnboardingStep,
@@ -97,6 +98,8 @@ async function load(): Promise<void> {
     context.value.workspace = names[0] ?? ''
   }
   context.value.provisioned = setup.status === 'fulfilled' && !!setup.value.workspace_root
+  // Only the installation journey can be the short one.
+  context.value.journey = target.value.kind === 'installation' ? store.receipt?.installation.journey ?? 'full' : 'full'
   if (progress) step.value = progress.step
   // Location exists only for an open installation journey. A completed or
   // legacy-exempt journey is left exactly as it is, as the route promises.
@@ -153,7 +156,7 @@ async function advance(): Promise<void> {
       committing.value = false
     }
   }
-  const order: OnboardingStep[] = ['location', 'runtime', 'access_memory', 'care', 'finish']
+  const order = journeySteps(context.value.journey)
   if (step.value === 'finish') {
     if (await store.complete(target.value)) await router.replace(validReturn())
     return
@@ -172,9 +175,9 @@ function validReturn(): string {
 }
 
 function back(): void {
-  const order: OnboardingStep[] = ['location', 'runtime', 'access_memory', 'care', 'finish']
+  const order = journeySteps(context.value.journey)
   const index = order.indexOf(step.value)
-  if (index) step.value = order[index - 1]!
+  if (index > 0) step.value = order[index - 1]!
 }
 
 function leave(): void { void router.replace(validReturn()) }

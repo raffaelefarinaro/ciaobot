@@ -7077,6 +7077,15 @@ async def setup_finish_endpoint(request: Request) -> JSONResponse:
     finally:
         if transaction is not None:
             transaction.close()
+    # A folder that already held Ciaobot data is exempt from the full journey;
+    # adopting it through this form still asks for the AI and approvals. Best
+    # effort: setup is already written, and an exempt receipt is a safe outcome.
+    from ciao.onboarding import OnboardingStateError, open_adopted_journey
+
+    try:
+        open_adopted_journey(resolved_workspace / ".runtime")
+    except (OSError, OnboardingStateError):
+        logger.warning("could not open the adopted-folder onboarding journey", exc_info=True)
     # Only the real per-user LaunchAgents dir may be registered with launchd —
     # scripted/test setups pass a custom dir and must not touch it. App mode is
     # the third exclusion: the Mac app owns the bundled engine, so setup must

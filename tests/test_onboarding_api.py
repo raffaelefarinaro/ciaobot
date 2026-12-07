@@ -294,3 +294,25 @@ def test_corrupt_receipt_on_mutation_returns_state_unavailable(onboarding_client
     assert response.status_code == 500
     assert response.json()["code"] == "onboarding_state_unavailable"
     assert path.read_bytes() == raw
+
+
+def test_installation_reports_its_journey(onboarding_client) -> None:
+    from ciao.onboarding import open_adopted_journey
+
+    client, config, _serializer = onboarding_client
+    runtime = Path(config.workspace_root) / RUNTIME_DIR_NAME
+    ensure_receipt(runtime, established_install=True)
+    assert client.get("/api/onboarding").json()["installation"] == {
+        "status": "legacy_exempt", "step": "location", "journey": "full",
+    }
+    open_adopted_journey(runtime)
+    body = client.get("/api/onboarding").json()
+    assert body["installation"] == {"status": "in_progress", "step": "runtime", "journey": "short"}
+    # The short journey skips care: access goes straight to finish, and the
+    # mutation answers carry the same journey.
+    step = client.patch("/api/onboarding", json={"expected_revision": body["revision"], "target": {"kind": "installation"}, "step": "access_memory"})
+    assert step.status_code == 200, step.text
+    done = client.patch("/api/onboarding", json={"expected_revision": step.json()["revision"], "target": {"kind": "installation"}, "step": "finish"})
+    assert done.json()["installation"] == {"status": "in_progress", "step": "finish", "journey": "short"}
+    closed = client.post("/api/onboarding/complete", json={"expected_revision": done.json()["revision"], "target": {"kind": "installation"}})
+    assert closed.json()["installation"]["status"] == "completed"

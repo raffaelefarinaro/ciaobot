@@ -358,3 +358,52 @@ def test_refused_setup_does_not_create_receipt(tmp_path: Path, monkeypatch: pyte
     with pytest.raises(RuntimeError):
         cli.setup_workspace(root, launch_agents_dir=agents)
     assert not (root / ".runtime" / "onboarding.json").exists()
+
+
+def test_adopted_journey_opens_only_an_exempt_installation(tmp_path: Path) -> None:
+    from ciao.onboarding import (
+        OnboardingProgress,
+        OnboardingReceipt,
+        ensure_receipt,
+        installation_journey,
+        open_adopted_journey,
+        read_receipt,
+        write_receipt,
+    )
+
+    exempt = tmp_path / "exempt"
+    ensure_receipt(exempt, established_install=True)
+    assert installation_journey(exempt) == "full"
+    opened = open_adopted_journey(exempt)
+    assert opened is not None
+    assert (opened.installation.status, opened.installation.step) == ("in_progress", "runtime")
+    assert read_receipt(exempt) == opened
+    assert opened.revision == 1
+    assert installation_journey(exempt) == "short"
+    # Running it again changes nothing: the journey is already open.
+    assert open_adopted_journey(exempt) is None
+    assert read_receipt(exempt) == opened
+
+    for status, step in (("in_progress", "location"), ("completed", "finish")):
+        root = tmp_path / status
+        ensure_receipt(root, established_install=False)
+        write_receipt(root, OnboardingReceipt(0, OnboardingProgress(status, step), {}), expected_revision=0)  # type: ignore[arg-type]
+        before = read_receipt(root)
+        assert open_adopted_journey(root) is None
+        assert read_receipt(root) == before
+        assert installation_journey(root) == "full"
+
+    assert open_adopted_journey(tmp_path / "missing") is None
+
+
+def test_an_engine_that_was_already_running_keeps_its_exemption(tmp_path: Path) -> None:
+    """Startup never opens the short journey; only browser setup does."""
+    from ciao.onboarding import ensure_startup_receipt, installation_journey
+
+    workspace = tmp_path / "ws"
+    runtime = workspace / ".runtime"
+    runtime.mkdir(parents=True)
+    (runtime / "state.json").write_text("{}", encoding="utf-8")
+    receipt = ensure_startup_receipt(runtime, workspace_root=workspace, bootstrap_mode=False)
+    assert receipt.installation.status == "legacy_exempt"
+    assert installation_journey(runtime) == "full"

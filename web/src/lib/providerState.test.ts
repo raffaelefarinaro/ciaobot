@@ -11,20 +11,20 @@ describe('isMissingInstall', () => {
 })
 
 describe('providerStateView', () => {
-  it('shows a missing CLI as neutral Not installed, never as Not connected', () => {
+  it('shows a missing CLI as neutral Not installed, never as an error', () => {
     expect(providerStateView('claude', 'not_installed')).toEqual({ label: 'Not installed', tone: 'neutral' })
     expect(providerStateView('codex', 'not_installed')).toEqual({ label: 'Not installed', tone: 'neutral' })
     expect(providerStateView('opencode', 'not_installed')).toEqual({ label: 'Not installed', tone: 'neutral' })
   })
 
   it('keeps an installed CLI without its adapter red, as before', () => {
-    expect(providerStateView('claude', 'adapter_missing')).toEqual({ label: 'Not connected', tone: 'error' })
+    expect(providerStateView('claude', 'adapter_missing')).toEqual({ label: 'Installed, needs setup', tone: 'error' })
   })
 
   it('names ready and failed rows per provider', () => {
-    expect(providerStateView('claude', 'ready')).toEqual({ label: 'Connected', tone: 'ok' })
-    expect(providerStateView('claude', 'failed')).toEqual({ label: 'Not connected', tone: 'error' })
-    expect(providerStateView('opencode', 'ready')).toEqual({ label: 'CLI ready', tone: 'ok' })
-    expect(providerStateView('opencode', 'failed')).toEqual({ label: 'CLI not ready', tone: 'error' })
+    expect(providerStateView('claude', 'ready')).toEqual({ label: 'Ready', tone: 'ok' })
+    expect(providerStateView('claude', 'failed')).toEqual({ label: 'Installed, not signed in', tone: 'error' })
+    expect(providerStateView('opencode', 'ready')).toEqual({ label: 'Ready', tone: 'ok' })
+    expect(providerStateView('opencode', 'failed')).toEqual({ label: 'Installed, not ready', tone: 'error' })
   })
 })

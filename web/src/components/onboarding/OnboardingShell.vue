@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import OnboardingButton from './OnboardingButton.vue'
 import OnboardingStepFooter from './OnboardingStepFooter.vue'
-import { ONBOARDING_STEPS, type OnboardingStageContext, type OnboardingStep } from '../../lib/onboarding'
+import { ONBOARDING_STEPS, journeySteps, type OnboardingStageContext, type OnboardingStep } from '../../lib/onboarding'
 
 const props = defineProps<{
   context: OnboardingStageContext
@@ -14,6 +14,11 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ continue: []; back: []; leave: []; reload: [] }>()
 const heading = ref<HTMLHeadingElement | null>(null)
+// A short journey numbers only its own steps.
+const steps = computed(() => {
+  const ids = journeySteps(props.context.journey)
+  return ONBOARDING_STEPS.filter(item => ids.includes(item.id))
+})
 watch(() => props.step, async () => { await nextTick(); heading.value?.focus() })
 </script>
 
@@ -27,7 +32,7 @@ watch(() => props.step, async () => { await nextTick(); heading.value?.focus() }
 
       <nav aria-label="Setup steps" class="onboarding-steps">
         <ol>
-          <li v-for="(item, index) in ONBOARDING_STEPS" :key="item.id" :aria-current="step === item.id ? 'step' : undefined">
+          <li v-for="(item, index) in steps" :key="item.id" :aria-current="step === item.id ? 'step' : undefined">
             <span class="step-number">{{ index + 1 }}</span><span>{{ item.label }}</span>
           </li>
         </ol>
@@ -46,7 +51,7 @@ watch(() => props.step, async () => { await nextTick(); heading.value?.focus() }
 
       <OnboardingStepFooter>
         <template #start>
-          <OnboardingButton class="back" :disabled="busy" @click="emit('back')">Back</OnboardingButton>
+          <OnboardingButton v-if="step !== steps[0]?.id" class="back" :disabled="busy" @click="emit('back')">Back</OnboardingButton>
         </template>
         <OnboardingButton variant="link" class="leave" :disabled="busy" @click="emit('leave')">Leave setup</OnboardingButton>
         <OnboardingButton variant="primary" class="continue" :disabled="busy || !canContinue" @click="emit('continue')">{{ step === 'finish' ? 'Finish setup' : 'Continue' }}</OnboardingButton>

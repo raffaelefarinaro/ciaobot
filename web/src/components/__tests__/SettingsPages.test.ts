@@ -243,14 +243,14 @@ describe('Settings pages', () => {
       await router.push('/settings/providers')
       await flushPromises()
       const rail = wrapper.get('.settings-rail-status')
-      expect(rail.text()).toContain('Connected')
+      expect(rail.text()).toContain('Ready')
 
       unavailable = true
       invalidateProviderReads()
       await flushPromises()
       expect(wrapper.get('.settings-main').text()).toContain('Could not load provider status.')
       expect(rail.text()).toContain('Could not load provider status.')
-      expect(rail.text()).not.toContain('Connected')
+      expect(rail.text()).not.toContain('Ready')
     } finally {
       wrapper.unmount()
     }

@@ -47,6 +47,7 @@ function row(
   return { id, label, value, state, href }
 }
 
+const APPROVAL_LABELS: Record<string, string> = { auto: 'Auto', manual: 'Manual approvals', bypass: 'Bypass permissions' }
 const BACKUP_HREF = '/settings'
 const SETTINGS_HREF = '/settings/workspace'
 const AUTOMATIONS_HREF = '/automations'
@@ -91,24 +92,24 @@ async function loadSummary(): Promise<void> {
   if (!value(backup)) {
     rows.push(row('backup', 'Git and backup', 'Could not read Git or backup state', 'unknown', BACKUP_HREF))
   } else if (backupContext.has_remote) {
-    rows.push(row('backup', 'Git and backup', 'A remote is configured; off-machine backup is not verified', 'attention', BACKUP_HREF))
+    rows.push(row('backup', 'Git and backup', 'A backup remote is set; not checked yet', 'attention', BACKUP_HREF))
   } else if (backupContext.has_commits) {
-    rows.push(row('backup', 'Git and backup', 'Local history exists; no off-machine backup', 'attention', BACKUP_HREF))
+    rows.push(row('backup', 'Git and backup', 'Saved on this computer only; no backup elsewhere', 'attention', BACKUP_HREF))
   } else if (backupContext.has_repo) {
-    rows.push(row('backup', 'Git and backup', 'Repository initialized without commits', 'attention', BACKUP_HREF))
+    rows.push(row('backup', 'Git and backup', 'Git is set up; nothing saved yet', 'attention', BACKUP_HREF))
   } else {
-    rows.push(row('backup', 'Git and backup', 'No local history or backup yet', 'deferred', BACKUP_HREF))
+    rows.push(row('backup', 'Git and backup', 'No history or backup yet', 'deferred', BACKUP_HREF))
   }
 
   const readyConnections = connections
     ? Object.entries(connections).filter(([, status]) => status?.ok)
     : []
   if (!connections) {
-    rows.push(row('runtime', 'Provider', 'Could not read provider status', 'unknown', SETTINGS_HREF))
+    rows.push(row('runtime', 'AI tool', 'Couldn\'t check the AI tools', 'unknown', SETTINGS_HREF))
   } else if (readyConnections.length) {
-    rows.push(row('runtime', 'Provider', `${readyConnections.map(([id]) => id).join(', ')} ready on this computer`, 'ready', SETTINGS_HREF))
+    rows.push(row('runtime', 'AI tool', `${readyConnections.map(([id]) => id).join(', ')} ready on this computer`, 'ready', SETTINGS_HREF))
   } else {
-    rows.push(row('runtime', 'Provider', 'No provider is ready yet', 'deferred', SETTINGS_HREF))
+    rows.push(row('runtime', 'AI tool', 'No AI tool is ready yet', 'deferred', SETTINGS_HREF))
   }
 
   // Without the workspace read, a missing value is unknown, not "not chosen".
@@ -119,7 +120,7 @@ async function loadSummary(): Promise<void> {
   } else {
     rows.push(
       chosenModel
-        ? row('model', 'Model', `${chosenModel} selected; a successful reply is not yet verified`, 'attention', SETTINGS_HREF)
+        ? row('model', 'Model', `${chosenModel}; Ciaobot checks this on your first chat`, 'attention', SETTINGS_HREF)
         : row('model', 'Model', 'No model chosen yet', 'deferred', SETTINGS_HREF),
     )
   }
@@ -130,8 +131,8 @@ async function loadSummary(): Promise<void> {
   } else {
     rows.push(
       explicitMode
-        ? row('approvals', 'Approvals', `${explicitMode} (explicit)`, 'ready', SETTINGS_HREF)
-        : row('approvals', 'Approvals', 'Engine default; no explicit mode', 'deferred', SETTINGS_HREF),
+        ? row('approvals', 'Approvals', APPROVAL_LABELS[explicitMode] ?? explicitMode, 'ready', SETTINGS_HREF)
+        : row('approvals', 'Approvals', 'Default', 'deferred', SETTINGS_HREF),
     )
   }
 
@@ -188,7 +189,8 @@ defineExpose({ refresh: loadSummary })
       <OnboardingSummary :items="attention" :loading="loading" />
     </OnboardingStack>
 
-    <OnboardingStack as="section" aria-labelledby="first-task-title">
+    <!-- An adopted folder already has its own work; the short journey skips the first task. -->
+    <OnboardingStack v-if="context.journey !== 'short'" as="section" aria-labelledby="first-task-title">
       <h2 id="first-task-title">Start with a real task</h2>
       <p class="hint">Ask for something you actually want. It opens a new chat and sends your text as the first message.</p>
       <form @submit.prevent="submit">
