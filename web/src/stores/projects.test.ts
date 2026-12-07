@@ -1596,12 +1596,6 @@ describe('native window focus reporting', () => {
 })
 
 describe('resume from background reconnects a dead awareness socket', () => {
-  // Other describe blocks in this file also call useProjectStore(), which
-  // registers its own module-scoped `visibilitychange` listener that is
-  // never torn down between tests. Dispatching the event here can therefore
-  // fire more than one store instance's handler, so assertions below check
-  // relative growth and specific socket identity/state rather than an
-  // absolute fakeSockets count.
   test('reconnects when the events socket is closed but not nulled out', async () => {
     // A long sleep/background period can flip a WebSocket to CLOSED without
     // ever invoking its onclose handler (JS execution was frozen), leaving
@@ -1632,35 +1626,54 @@ describe('resume from background reconnects a dead awareness socket', () => {
     expect(fakeSockets.slice(countBefore).some(s => s !== deadSocket)).toBe(true)
   })
 
-  test('force-closes an already-live socket to guarantee a fresh snapshot', async () => {
-    apiGet.mockResolvedValue([])
-    const store = useProjectStore()
-    store.connectEventsWs()
-    const liveSocket = fakeSockets[fakeSockets.length - 1]
-    const countBefore = fakeSockets.length
+  test.each([false, true])(
+    'resumes with the engine turn state before slow history or socket close (active: %s)',
+    async (active) => {
+      const chatId = 'c-resume'
+      const chat: ChatInfo = {
+        chat_id: chatId, project_id: 'p1', title: 'OpenCode chat', provider: 'opencode',
+        model: '', mode: '', session_id: '', created_at: '', archived: false,
+      }
+      const history = deferred<ServerRow[]>()
+      apiGet.mockImplementation((path: string) =>
+        path.startsWith(`/api/chats/${chatId}/messages?`) ? history.promise : Promise.resolve([chat]),
+      )
+      const store = useProjectStore()
+      store.chats = [chat]
+      store.activeChatId = chatId
+      store.messages[chatId] = [
+        { role: 'assistant', content: 'Completed reply', timestamp: '2026-12-07T20:24:00Z' },
+      ]
+      store.streaming[chatId] = true
+      store.connectEventsWs()
+      const staleSocket = fakeSockets.at(-1)!
+      staleSocket.onmessage?.({ data: JSON.stringify({
+        type: 'snapshot', active_streams: [{ chat_id: chatId, project_id: 'p1' }], chat_pins: {},
+      }) })
 
-    Object.defineProperty(document, 'visibilityState', {
-      value: 'visible',
-      configurable: true,
-    })
-
-    vi.useFakeTimers()
-    try {
+      // WebKit can retain an OPEN socket but delay its close callback.
+      vi.spyOn(staleSocket, 'close').mockImplementation(() => {
+        staleSocket.readyState = FakeWebSocket.CLOSING
+      })
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
       document.dispatchEvent(new Event('visibilitychange'))
       await Promise.resolve()
-      // An already-open socket gets force-closed rather than left alone —
-      // that's what guarantees a fresh snapshot lands instead of trusting a
-      // readyState that can lie after a long suspend.
-      expect(liveSocket.readyState).toBe(FakeWebSocket.CLOSED)
-      // Closing an already-open socket reconnects on its own fast timer
-      // (see onclose), not synchronously from resumeActiveChat itself.
-      await vi.advanceTimersByTimeAsync(60)
-    } finally {
-      vi.useRealTimers()
-    }
 
-    expect(fakeSockets.length).toBeGreaterThan(countBefore)
-  })
+      const replacement = fakeSockets.filter(s => s.url.endsWith('/ws/events')).at(-1)!
+      expect(replacement).not.toBe(staleSocket)
+      expect(staleSocket.close).toHaveBeenCalled()
+      staleSocket.onclose?.(new CloseEvent('close'))
+      replacement.onmessage?.({ data: JSON.stringify({
+        type: 'snapshot',
+        active_streams: active ? [{ chat_id: chatId, project_id: 'p1', background: true }] : [],
+        chat_pins: {},
+      }) })
+
+      expect(store.isChatStreaming(chatId)).toBe(active)
+      expect(store.messages[chatId].map(message => message.content)).toEqual(['Completed reply'])
+      history.resolve([])
+    },
+  )
 })
 
 describe('reconnectNow', () => {
@@ -1682,8 +1695,7 @@ describe('reconnectNow', () => {
     vi.useFakeTimers()
     try {
       store.reconnectNow()
-      // A live socket is closed rather than left alone; its onclose reconnects
-      // on the 50ms fast path, not on a backoff the outage earned.
+      // Replace the old socket without waiting for its close callback.
       expect(eventsSocket.readyState).toBe(FakeWebSocket.CLOSED)
       // The chat is re-attached immediately too, so events missed during the
       // outage are replayed instead of waiting for the next user action.

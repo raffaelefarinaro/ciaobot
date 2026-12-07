@@ -4788,17 +4788,15 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   // Detect and recover half-open sockets (readyState OPEN, no keepalive for
-  // WS_STALE_MS). Closing the events socket triggers its onclose→reconnect,
-  // whose `snapshot` reconciles any missed turn/subagent state; the per-chat
-  // socket is reloaded+reconnected so a result delivered during the dead
-  // window shows up without the user having to send a message.
+  // WS_STALE_MS). The replacement events socket's snapshot reconciles missed
+  // turn and subagent state. Reload history alongside the per-chat reconnect
+  // so a reply delivered during the gap appears without another message.
   function checkWsLiveness() {
     if (typeof WebSocket === 'undefined') return
     const now = nowMs()
     const ews = eventsSocket.value
     if (ews && ews.readyState === WebSocket.OPEN && lastEventsFrameAt && now - lastEventsFrameAt > WS_STALE_MS) {
-      lastEventsFrameAt = now // don't re-fire before the reconnect lands
-      try { ews.close() } catch { /* ignore */ }
+      reconnectEventsWs()
     }
     for (const chatId of viewedChatIds()) {
       const cws = sockets.value[chatId]
@@ -4818,25 +4816,9 @@ export const useProjectStore = defineStore('projects', () => {
     // reconnect brings no events and the UI stays on the stale state.
     // Mirrors what switchChat does, so users don't have to re-tap the
     // chat in the sidebar.
-    // A const arrow rather than a function declaration: no-inner-declarations
-    // objects to hoisting a declaration out of this block, and both callers
-    // below run from listeners, well after this line.
-    const resumeActiveChat = async () => {
-      await Promise.all(viewedChatIds().map(id => reloadAndReconnectChat(id)))
-      const ews = eventsSocket.value
-      if (ews && ews.readyState === WebSocket.OPEN) {
-        try { ews.close() } catch { /* ignore */ }
-      } else {
-        // Covers both null and a leftover CONNECTING/CLOSING/CLOSED socket. A
-        // long sleep/background period can close the socket without ever
-        // invoking onclose (JS execution was frozen), leaving eventsSocket
-        // pointing at a dead object that this check used to ignore — no
-        // snapshot ever arrived to correct a chat left showing "in progress"
-        // after its turn actually finished. connectEventsWs() itself no-ops
-        // if a live CONNECTING/OPEN socket already exists, so this is safe
-        // to call unconditionally.
-        connectEventsWs()
-      }
+    const resumeActiveChat = () => {
+      reconnectEventsWs()
+      for (const id of viewedChatIds()) void reloadAndReconnectChat(id)
     }
 
     // Liveness watchdog: cheap timer, only acts on genuinely stale sockets.
@@ -4856,7 +4838,7 @@ export const useProjectStore = defineStore('projects', () => {
     // A phone resumed from a push can wake before its network does, so the
     // resume fetches fail. Retry the moment the network is back.
     listen(window, 'online', () => {
-      void resumeActiveChat()
+      resumeActiveChat()
     })
 
     listen(document, 'visibilitychange', () => {
@@ -4866,7 +4848,7 @@ export const useProjectStore = defineStore('projects', () => {
         // is backgrounded (screen lock, home button). On resume the
         // WebSockets can be silently dead — `readyState` may still
         // report OPEN, but no messages flow.
-        void resumeActiveChat()
+        resumeActiveChat()
         void syncLatest()
         // A claim expires server-side, and a window left open on one chat never
         // changes its own boolean, so nothing else would renew it. This handler
@@ -4888,7 +4870,7 @@ export const useProjectStore = defineStore('projects', () => {
     // case, so force-refresh here too.
     listen(window, 'pageshow', ((ev: Event) => {
       if ((ev as PageTransitionEvent).persisted || document.visibilityState === 'visible') {
-        void resumeActiveChat()
+        resumeActiveChat()
         checkPendingTarget()
       }
     }) as EventListener)
@@ -4948,9 +4930,7 @@ export const useProjectStore = defineStore('projects', () => {
       chatReconnectAttempts[chatId] = 0
       void reloadAndReconnectChat(chatId)
     }
-    const socket = eventsSocket.value
-    if (socket && socket.readyState === WebSocket.OPEN) socket.close()   // onclose reconnects after 50 ms
-    else if (!socket || socket.readyState > WebSocket.OPEN) connectEventsWs()
+    reconnectEventsWs()
   }
 
   function disconnectWs(chatId: string) {
@@ -5020,6 +5000,17 @@ export const useProjectStore = defineStore('projects', () => {
   // identically on every attempt, so a fixed 2s retry becomes a request
   // storm that fills the server log.
   let eventsWsFailureStreak = 0
+
+  function reconnectEventsWs() {
+    // A suspended WebKit socket can delay onclose. Detach it first so neither
+    // a late close nor buffered frames can affect the replacement.
+    const previous = eventsSocket.value
+    eventsSocket.value = null
+    if (previous && previous.readyState <= WebSocket.OPEN) {
+      try { previous.close() } catch { /* ignore */ }
+    }
+    connectEventsWs()
+  }
 
   function connectEventsWs() {
     if (eventsSocket.value && eventsSocket.value.readyState <= WebSocket.OPEN) return
@@ -5188,7 +5179,14 @@ export const useProjectStore = defineStore('projects', () => {
         // so the UI doesn't stay stuck on the prior turn / "Working..."
         // until a manual reload.
         for (const viewed of viewedChatIds()) {
-          if ((streaming.value[viewed] || wasStreaming.has(viewed)) && !projectStreaming.value[viewed]) void reconcileAfterResult(viewed)
+          if (projectStreaming.value[viewed] || !(streaming.value[viewed] || wasStreaming.has(viewed))) continue
+          // If the reply is already visible, an idle snapshot can clear the
+          // stale trace now. History can still refresh independently.
+          const last = messages.value[viewed]?.at(-1)
+          if (streaming.value[viewed] && !optimisticStreamOwner[viewed] && last && isSettledHistoryRow(last)) {
+            clearStreamingState(viewed)
+          }
+          void reconcileAfterResult(viewed)
         }
         // A `tasks_changed` published while the socket was down is gone (the
         // hub keeps no replay), so every (re)connect re-reads the board.
