@@ -72,7 +72,7 @@ final class ConnectionResultTests: XCTestCase {
 
     func testEveryRefusalCodeHasATitleAndTheFixedReason() {
         let codes = ["downgrade", "engine_too_old", "custom_data_location", "port_mismatch", "legacy_desktop",
-                     "unknown_program", "no_workspace", "unfinished_migration", "already_settled", "plist_changed",
+                     "unknown_program", "no_workspace", "unfinished_migration", "service_missing", "already_settled", "plist_changed",
                      "plist_changed_stopped", "moved_not_ready", "cancelled_past_trash", "rollback_failed",
                      "plan_failed", "state_unknown", "invented_code"]
         for code in codes {
@@ -91,6 +91,7 @@ final class ConnectionResultTests: XCTestCase {
         XCTAssertEqual(retry("engine_too_old"), true)
         XCTAssertEqual(retry("state_unknown"), true)
         XCTAssertEqual(retry("invented_code"), true)
+        XCTAssertEqual(retry("service_missing"), true)
         XCTAssertEqual(retry("downgrade"), false)
         XCTAssertEqual(retry("custom_data_location"), false)
         XCTAssertEqual(retry("plist_changed_stopped"), false)

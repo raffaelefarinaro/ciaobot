@@ -273,6 +273,18 @@ final class EngineTakeoverTests: XCTestCase {
         XCTAssertEqual(log.count(prefix: "cmd:apply"), 0)
     }
 
+    /// A 1.x install whose LaunchAgent plist is gone: the engine (and so fresh
+    /// setup) is not started, and the next launch checks again.
+    func testAnOldInstallWithoutItsServiceDoesNotStartSetup() async {
+        runner.answers["plan"] = planJSON(action: "refuse", reason: "service_missing")
+        let outcome = await makeTakeover().runIfNeeded()
+        XCTAssertEqual(describe(outcome), "refused:service_missing:-")
+        XCTAssertNil(log.index(of: "start"))
+        XCTAssertEqual(log.count(prefix: "cmd:apply"), 0)
+        XCTAssertFalse(EngineTakeover.savesExternalChoice(outcome))
+        XCTAssertEqual(TakeoverCopy.notice(for: outcome), TakeoverCopy.serviceMissing)
+    }
+
     func testActiveChatsInAVisibleWindowAreAskedOnceAndLaterDefers() async {
         runner.answers["plan"] = planJSON(action: "takeover", activeChats: 2, oldRunning: true)
         let takeover = EngineTakeover(

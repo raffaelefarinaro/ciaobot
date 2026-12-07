@@ -235,6 +235,64 @@ def test_no_plist_is_nothing_to_do(machine: Machine) -> None:
     assert (result.action, result.reason) == ("none", "")
 
 
+def test_no_plist_with_an_installer_receipt_refuses_service_missing(machine: Machine) -> None:
+    # A 1.9 install whose LaunchAgent plist is gone (a failed update): answering
+    # "none" would start fresh setup over it instead of saying it is there.
+    receipt = machine.write_receipt(version="1.9.0")
+    result = run_plan(machine)
+    assert (result.action, result.reason) == ("refuse", "service_missing")
+    assert result.old_version == "1.9.0"
+    assert result.old_running is False
+    assert str(receipt) in result.left_in_place
+    assert "1.10.0" in result.advice and str(receipt) in result.advice
+
+
+def test_no_plist_with_a_uv_tool_engine_refuses_service_missing(machine: Machine) -> None:
+    # `uv tool install ciaobot` without the installer leaves no receipt.
+    (machine.env_root / "bin" / "ciao").write_text("")
+    result = run_plan(machine)
+    assert (result.action, result.reason) == ("refuse", "service_missing")
+    assert result.left_in_place == (str(machine.env_root),)
+
+
+def test_no_plist_with_the_server_host_app_refuses_service_missing(machine: Machine) -> None:
+    host = machine.home / "Applications" / "Ciaobot Server.app"
+    host.mkdir(parents=True)
+    result = run_plan(machine)
+    assert (result.action, result.reason) == ("refuse", "service_missing")
+    assert result.left_in_place == (str(host),)
+
+
+def test_no_plist_with_the_old_job_still_loaded_refuses_service_missing(machine: Machine) -> None:
+    def loaded(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 0, "pid = 77\n", "")
+
+    result = mac_takeover.plan(launch_agents_dir=machine.agents, label=LABEL, runner=loaded)
+    assert (result.action, result.reason) == ("refuse", "service_missing")
+    assert "still loaded" in result.advice
+
+
+def test_no_plist_and_a_launchctl_that_cannot_answer_is_nothing_to_do(machine: Machine) -> None:
+    # Only a confirmed load counts: a broken probe must not block setup on a clean Mac.
+    def broken(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise OSError("no launchctl")
+
+    result = mac_takeover.plan(launch_agents_dir=machine.agents, label=LABEL, runner=broken)
+    assert (result.action, result.reason) == ("none", "")
+
+
+def test_no_plist_with_pointer_and_leftovers_reads_already_app(machine: Machine) -> None:
+    # After a completed move the pointer wins over any 1.x item left in place.
+    machine.write_receipt()
+    engine = mac_takeover.state_dir()
+    engine.mkdir(parents=True)
+    (engine / "workspace.json").write_text(
+        json.dumps({"schema": 1, "workspace": str(machine.workspace), "runtime_root": "x"})
+    )
+    result = run_plan(machine)
+    assert (result.action, result.reason) == ("none", "already_app")
+
+
 def test_no_plist_with_pointer_reads_already_app(machine: Machine) -> None:
     engine = mac_takeover.state_dir()
     engine.mkdir(parents=True)

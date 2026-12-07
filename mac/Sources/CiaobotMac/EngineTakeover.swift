@@ -366,6 +366,9 @@ enum TakeoverCopy {
     static let movedNotReady = "Ciaobot moved into the app but could not start, and your existing Ciaobot can no longer be restored. Nothing was deleted. Use Ciaobot on This Mac to try again."
     /// The user left local mode after the Trash step was offered: the move is not
     /// finished, and no engine is started until the next launch resumes it.
+    /// An older install is still on this Mac but its background service definition
+    /// is gone, so it cannot be moved, and setup did not start over it.
+    static let serviceMissing = "An older Ciaobot is installed on this Mac, but its background service is missing, so it could not be moved into the app and setup did not start over it. Reinstall it with the Ciaobot 1.10.0 installer and open it once, then use Ciaobot on This Mac to try again. To start fresh instead, uninstall the old Ciaobot first. Nothing was changed."
     static let cancelledPastTrash = "Ciaobot moved into the app but did not start, because you left local mode. Your existing Ciaobot can no longer be restored. Nothing was deleted. Use Ciaobot on This Mac to continue."
 
     static func refused(code: String) -> String {
@@ -384,6 +387,8 @@ enum TakeoverCopy {
             return "The existing Ciaobot's data could not be found by this app. It stays in place."
         case "unfinished_migration":
             return "The existing Ciaobot has a 1.10 update that is not finished. Open Ciaobot 1.10 and finish its update task, then use Ciaobot on This Mac to try again. Nothing was changed."
+        case "service_missing":
+            return serviceMissing
         case "already_settled":
             return alreadyCompleted
         case "plist_changed":
