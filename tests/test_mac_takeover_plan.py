@@ -239,20 +239,23 @@ def test_no_plist_with_an_installer_receipt_refuses_service_missing(machine: Mac
     # A 1.9 install whose LaunchAgent plist is gone (a failed update): answering
     # "none" would start fresh setup over it instead of saying it is there.
     receipt = machine.write_receipt(version="1.9.0")
+    (machine.env_root / "bin" / "ciao").write_text("")
     result = run_plan(machine)
     assert (result.action, result.reason) == ("refuse", "service_missing")
     assert result.old_version == "1.9.0"
     assert result.old_running is False
-    assert str(receipt) in result.left_in_place
-    assert "1.10.0" in result.advice and str(receipt) in result.advice
+    assert result.left_in_place == (str(machine.env_root), str(receipt))
+    assert "1.10.0" in result.advice
+    assert "uv tool uninstall ciaobot" in result.advice
+    assert f"delete {receipt}" in result.advice
+    assert "bootout" not in result.advice
 
 
-def test_no_plist_with_a_uv_tool_engine_refuses_service_missing(machine: Machine) -> None:
-    # `uv tool install ciaobot` without the installer leaves no receipt.
+def test_a_bare_uv_tool_engine_is_a_cli_install_and_does_not_block(machine: Machine) -> None:
+    # `uv tool install ciaobot` for the CLI alone leaves no receipt and no job.
     (machine.env_root / "bin" / "ciao").write_text("")
     result = run_plan(machine)
-    assert (result.action, result.reason) == ("refuse", "service_missing")
-    assert result.left_in_place == (str(machine.env_root),)
+    assert (result.action, result.reason) == ("none", "")
 
 
 def test_no_plist_with_the_server_host_app_refuses_service_missing(machine: Machine) -> None:
@@ -261,15 +264,17 @@ def test_no_plist_with_the_server_host_app_refuses_service_missing(machine: Mach
     result = run_plan(machine)
     assert (result.action, result.reason) == ("refuse", "service_missing")
     assert result.left_in_place == (str(host),)
+    assert f"move {host} to the Trash" in result.advice
 
 
-def test_no_plist_with_the_old_job_still_loaded_refuses_service_missing(machine: Machine) -> None:
+def test_no_plist_with_only_the_old_job_loaded_names_the_bootout(machine: Machine) -> None:
     def loaded(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(args, 0, "pid = 77\n", "")
 
     result = mac_takeover.plan(launch_agents_dir=machine.agents, label=LABEL, runner=loaded)
     assert (result.action, result.reason) == ("refuse", "service_missing")
-    assert "still loaded" in result.advice
+    assert result.left_in_place == ()
+    assert f"launchctl bootout gui/{os.getuid()}/{LABEL}" in result.advice
 
 
 def test_no_plist_and_a_launchctl_that_cannot_answer_is_nothing_to_do(machine: Machine) -> None:

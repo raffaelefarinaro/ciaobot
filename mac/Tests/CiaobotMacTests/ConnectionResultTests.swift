@@ -84,6 +84,16 @@ final class ConnectionResultTests: XCTestCase {
         }
     }
 
+    func testServiceMissingNamesTheLeftoversOrFallsBack() {
+        let withAdvice = ConnectionResult(outcome: .refused(code: "service_missing", oldOrigin: nil,
+                                                            advice: "delete /a/receipt.json\u{202E}\n"))
+        XCTAssertEqual(withAdvice?.nextStep, "delete /a/receipt.json")
+        let without = ConnectionResult(outcome: .refused(code: "service_missing", oldOrigin: nil))
+        XCTAssertEqual(without?.nextStep, TakeoverCopy.serviceMissingFallback)
+        let long = String(repeating: "x", count: TakeoverCopy.adviceLimit + 50)
+        XCTAssertEqual(TakeoverCopy.serviceMissingNextStep(advice: long).count, TakeoverCopy.adviceLimit + 1)
+    }
+
     func testRetryOnlyWhereANewCheckCanGetPastTheResult() {
         func retry(_ code: String) -> Bool? {
             ConnectionResult(outcome: .refused(code: code, oldOrigin: nil))?.canTryAgain

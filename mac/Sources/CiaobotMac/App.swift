@@ -1266,7 +1266,7 @@ struct ConnectionView: View {
         case .deferred(let origin):
             // Later keeps the saved choice, so the next launch asks again.
             switchToExternal(connectTo: origin, saveChoice: false)
-        case .refused(_, let origin), .rolledBack(_, let origin):
+        case .refused(_, let origin, _), .rolledBack(_, let origin):
             switchToExternal(connectTo: origin, saveChoice: saveChoice)
         }
     }

@@ -166,9 +166,9 @@ final class EngineTakeoverTests: XCTestCase {
     private func planJSON(
         action: String, reason: String = "", sha: String = "abc123", activeChats: Int = 0,
         oldRunning: Bool = false, trash: [[String: String]] = [], resumeId: String = "",
-        runtimePath: String? = nil, workspacePath: String? = nil
+        runtimePath: String? = nil, workspacePath: String? = nil, advice: String? = nil
     ) -> String {
-        let object: [String: Any] = [
+        var object: [String: Any] = [
             "action": action, "reason": reason, "label": "com.ciao.server",
             "plist": home.home.appendingPathComponent("Library/LaunchAgents/com.ciao.server.plist").path,
             "plist_sha256": sha, "workspace": workspacePath ?? workspace.path, "runtime_root": runtimePath ?? runtime.path,
@@ -176,6 +176,7 @@ final class EngineTakeoverTests: XCTestCase {
             "old_running": oldRunning, "active_chats": activeChats, "trash": trash,
             "left_in_place": [String](), "dropped_env": [String](), "resume_id": resumeId,
         ]
+        if let advice { object["advice"] = advice }
         return json(object)
     }
 
@@ -248,7 +249,7 @@ final class EngineTakeoverTests: XCTestCase {
         case .notNeeded: return "notNeeded"
         case .done(let left): return "done:\(left.count)"
         case .deferred(let origin): return "deferred:\(origin?.url.absoluteString ?? "-")"
-        case .refused(let code, let origin): return "refused:\(code):\(origin?.url.absoluteString ?? "-")"
+        case .refused(let code, let origin, _): return "refused:\(code):\(origin?.url.absoluteString ?? "-")"
         case .rolledBack(let code, let origin): return "rolledBack:\(code):\(origin?.url.absoluteString ?? "-")"
         }
     }
@@ -276,13 +277,26 @@ final class EngineTakeoverTests: XCTestCase {
     /// A 1.x install whose LaunchAgent plist is gone: the engine (and so fresh
     /// setup) is not started, and the next launch checks again.
     func testAnOldInstallWithoutItsServiceDoesNotStartSetup() async {
-        runner.answers["plan"] = planJSON(action: "refuse", reason: "service_missing")
+        let advice = "To start fresh instead: stop the old job with `/bin/launchctl bootout gui/501/com.ciao.server`; delete /Users/x/.local/state/ciaobot/install-receipt.json."
+        runner.answers["plan"] = planJSON(action: "refuse", reason: "service_missing", advice: advice)
         let outcome = await makeTakeover().runIfNeeded()
         XCTAssertEqual(describe(outcome), "refused:service_missing:-")
         XCTAssertNil(log.index(of: "start"))
         XCTAssertEqual(log.count(prefix: "cmd:apply"), 0)
         XCTAssertFalse(EngineTakeover.savesExternalChoice(outcome))
         XCTAssertEqual(TakeoverCopy.notice(for: outcome), TakeoverCopy.serviceMissing)
+        // The card names the engine's concrete steps, not a bare "uninstall it".
+        let card = ConnectionResult(outcome: outcome)
+        XCTAssertEqual(card?.nextStep, advice)
+        XCTAssertEqual(card?.canTryAgain, true)
+    }
+
+    /// Advice is carried only for service_missing; other refusals keep their fixed copy.
+    func testAdviceIsDroppedForOtherRefusals() async {
+        runner.answers["plan"] = planJSON(action: "refuse", reason: "unfinished_migration", advice: "Finish 1.10")
+        let outcome = await makeTakeover().runIfNeeded()
+        guard case .refused(_, _, let advice) = outcome else { return XCTFail(describe(outcome)) }
+        XCTAssertEqual(advice, "")
     }
 
     func testActiveChatsInAVisibleWindowAreAskedOnceAndLaterDefers() async {

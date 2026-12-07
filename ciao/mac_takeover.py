@@ -1139,41 +1139,52 @@ def plan(
 def _orphaned_install_plan(label: str, runner: Runner) -> TakeoverPlan:
     """The answer when the old LaunchAgent plist is absent.
 
-    ``none`` only when no 1.x install is left either. Otherwise the refusal
-    ``service_missing``: the takeover needs the plist to find the workspace and
-    to restore the old service, and starting the bundled engine instead would
-    open fresh setup over the old install (and race a still-loaded old job for
-    its port). The evidence is what a 1.x install leaves behind: the installer
-    receipt, a uv tool environment holding the ``ciao`` entry point, the
-    ``Ciaobot Server.app`` host, or a job still loaded under the label.
+    ``none`` unless a 1.x service install is left without its plist (a failed
+    update, a hand-removed definition). Then the refusal ``service_missing``:
+    the takeover needs the plist to find the workspace and to restore the old
+    service, and starting the bundled engine instead would open fresh setup
+    over the old install (and race a still-loaded old job for its port).
+
+    What blocks is what only a service install leaves: the installer receipt,
+    the ``Ciaobot Server.app`` host, or a job launchctl confirms is still
+    loaded. A uv tool environment alone is a legitimate CLI-only install and
+    never blocks; next to blocking evidence it is listed so the advice names
+    every step. ``advice`` always names a concrete action for each item.
     """
     home = Path.home()
-    found: list[str] = []
     receipt = _read_receipt()
     receipt_path = home.joinpath(*_STATE_ROOT, "install-receipt.json")
-    if receipt is not None:
-        found.append(str(receipt_path))
-    env = home / ".local" / "share" / "uv" / "tools" / _ENV_ROOT_NAME
-    if (env / "bin" / "ciao").is_file():
-        found.append(str(env))
     host = home / "Applications" / _HOST_APP_NAME
-    if host.is_dir():
-        found.append(str(host))
+    env = home / ".local" / "share" / "uv" / "tools" / _ENV_ROOT_NAME
+    has_host = host.is_dir()
     # Only a confirmed answer counts: a launchctl that cannot answer must not
     # keep a Mac without any old install out of setup.
     loaded = _job_confirmed_loaded(label, runner)
-    if not found and not loaded:
+    if receipt is None and not has_host and not loaded:
         return TakeoverPlan(action=ACTION_NONE, label=label)
+
+    found: list[str] = []
+    steps: list[str] = []
+    if loaded:
+        steps.append(f"stop the old job with `{LAUNCHCTL} bootout gui/{_getuid()}/{label}`")
+    if (env / "bin" / "ciao").is_file():
+        found.append(str(env))
+        steps.append(f"run `uv tool uninstall {_ENV_ROOT_NAME}` (removes {env})")
+    if has_host:
+        found.append(str(host))
+        steps.append(f"move {host} to the Trash")
+    if receipt is not None:
+        found.append(str(receipt_path))
+        steps.append(f"delete {receipt_path}")
     version = receipt.get("version") if receipt is not None else None
     old_version = version if isinstance(version, str) else ""
     advice = (
-        f"An older Ciaobot{f' {old_version}' if old_version else ''} is installed here, but its "
-        f"LaunchAgent {label}.plist is missing"
-        + (f" and the job {label} is still loaded" if loaded else "")
-        + ". Reinstall it with the Ciaobot 1.10.0 installer (--version 1.10.0) and open it once, "
-        "then open this app again to move it in. To start fresh instead, uninstall it first"
-        + (f" (remove {', '.join(found)})" if found else "")
-        + "."
+        f"An older Ciaobot{f' {old_version}' if old_version else ''} is installed on this Mac, "
+        f"but its LaunchAgent {label}.plist is missing"
+        + (f" and its job {label} is still loaded" if loaded else "")
+        + ". To move it into the app, reinstall it with the Ciaobot 1.10.0 installer "
+        "(--version 1.10.0), open it once, then use Ciaobot on This Mac. "
+        "To start fresh instead: " + "; ".join(steps) + "."
     )
     return _refuse(
         "service_missing",
