@@ -366,3 +366,71 @@ def test_backfill_does_not_overwrite_an_existing_name(tmp_path: Path) -> None:
 
     assert manager.backfill_project_names(lambda _pid: "something-else") == 0
     assert ScheduleStore(tmp_path).get(entry.schedule_id).web_project_name == "chosen"
+
+
+def _mixed_case_manager(tmp_path: Path) -> ProjectChatManager:
+    """``work`` registered first (so it is the primary) and ``Personal`` second.
+
+    Workspace names keep the case the user typed, and no workspace is literally
+    named ``personal``, so a lowercased ``Personal`` matches nothing and falls
+    back to the primary workspace.
+    """
+    runtime = tmp_path / ".runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
+    config = CiaoConfig(
+        pwa_auth_token="test-token",
+        workspace_root=tmp_path,
+        state_path=runtime / "state.json",
+        media_root=runtime / "media",
+        workspaces={
+            name: WorkspaceConfig(name=name, vault_root=f"memory-vault/{name}")
+            for name in ("work", "Personal")
+        },
+    )
+    return ProjectChatManager(
+        config,
+        state_store=StateStore(config.state_path, tmp_path, config.media_root),
+        transcript_store=TranscriptStore(runtime, tmp_path / "transcripts"),
+        path=runtime / "web_projects.json",
+    )
+
+
+def test_a_mixed_case_workspace_routine_runs_in_its_own_workspace(tmp_path: Path) -> None:
+    """Workspace care for ``Personal`` must open its chat in Personal's General.
+
+    The hint lowercased the stored name, so ``Personal`` read as unknown and the
+    routine ran in the primary workspace: its chats landed in work's General, the
+    Automations list showed it under work, and the care run curated the wrong vault.
+    """
+    pcm = _mixed_case_manager(tmp_path)
+    entry = _entry(schedule_id="system-memory-curation@Personal", workspace="Personal")
+    entry.scope = "system"
+    entry.web_project_id = None
+
+    resolved = pcm._resolve_schedule_project("", entry)
+
+    assert resolved is not None
+    assert resolved.workspace == "Personal"
+    assert resolved.name == "General"
+    assert pcm.schedule_effective_routing(entry)[2] == "Personal"
+
+
+def test_a_differently_cased_stored_workspace_resolves_to_the_registered_name(
+    tmp_path: Path,
+) -> None:
+    pcm = _mixed_case_manager(tmp_path)
+    entry = _entry(schedule_id="sched-abc", workspace="personal")
+
+    assert pcm._schedule_workspace_hint(entry) == "Personal"
+
+
+def test_registered_workspace_name() -> None:
+    from ciao.config import registered_workspace_name
+
+    names = ["work", "Personal"]
+    assert registered_workspace_name("Personal", names) == "Personal"
+    assert registered_workspace_name(" personal ", names) == "Personal"
+    assert registered_workspace_name("WORK", names) == "work"
+    assert registered_workspace_name("other", names) == ""
+    assert registered_workspace_name("", names) == ""
+    assert registered_workspace_name(None, names) == ""

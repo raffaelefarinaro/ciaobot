@@ -873,6 +873,34 @@ describe('SchedulePanel property cards', () => {
     expect(rail.text()).not.toContain('Success rate')
   })
 
+  it('says a missed slot whose run failed ran and failed, not that it never ran', async () => {
+    const failed = await mountPanel(makeSchedule({
+      missed: true,
+      missed_reason: 'failed',
+      last_status: 'error',
+      last_expected_run: '2026-08-14T00:30:00Z',
+      last_dispatched_at: '2026-08-14T09:00:00Z',
+      last_run_chat_id: 'chat-9',
+    }))
+    const failedRail = failed.get('.page-rail .docked-window')
+    expect(failedRail.text()).toContain('Last run failed')
+    expect(failedRail.text()).toContain('started but failed')
+    expect(failedRail.text()).not.toContain("didn't happen")
+    expect(failedRail.text()).not.toContain('Missed a run')
+    failed.unmount()
+    mounted.length = 0
+
+    setActivePinia(createPinia())
+    const notRun = await mountPanel(makeSchedule({
+      missed: true,
+      missed_reason: 'not_run',
+      last_expected_run: '2026-08-14T00:30:00Z',
+    }))
+    const notRunRail = notRun.get('.page-rail .docked-window')
+    expect(notRunRail.text()).toContain('Missed a run')
+    expect(notRunRail.text()).toContain("didn't happen")
+  })
+
   it('marks paused and never-run states without an ambiguous dash or a result link', async () => {
     const wrapper = await mountPanel(makeSchedule({
       enabled: false,
@@ -983,6 +1011,21 @@ describe('SchedulePanel Automations pages', () => {
     const quiet = wrapper.findAll('.automation-row').find(r => r.text().includes('Quiet one'))!
     expect(quiet.find('.care-glyph--done').exists()).toBe(true)
     expect(quiet.find('.automation-state-word').exists()).toBe(false)
+  })
+
+  it('keeps a slot whose run failed in Missed for Run all, but words it as a failed run', async () => {
+    const { wrapper } = await mountPage([
+      makeSchedule({
+        schedule_id: 'care', title: 'Workspace care (Personal)', missed: true, missed_reason: 'failed',
+        last_status: 'error', last_expected_run: '2026-08-14T07:07:00Z', last_dispatched_at: '2026-08-14T18:01:00Z',
+      }),
+      makeSchedule({ schedule_id: 'm', title: 'Morning brief', missed: true, missed_reason: 'not_run', last_expected_run: '2026-08-14T07:00:00Z' }),
+    ])
+    const notice = wrapper.get('[aria-labelledby="ov-missed-title"]')
+    expect(notice.text()).toContain('Morning brief did not run when it was due. Workspace care (Personal) ran but failed.')
+    expect(notice.get('button').text()).toBe('Run all')
+    const row = wrapper.findAll('.automation-row').find(r => r.text().includes('Workspace care'))!
+    expect(row.get('.automation-state-word').text()).toBe('failed')
   })
 
   it('shows a run in progress as the working glyph, and a failed run as the alert and a word', async () => {

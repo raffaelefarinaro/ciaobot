@@ -5897,7 +5897,7 @@ class CiaoControlPlane:
         # nobody watching, so a move there is operator business, not something a
         # managed chat can talk a token into.
         if changes.get("workspace") is not None:
-            target = self._workspace(principal, str(changes["workspace"]).strip().lower())
+            target = self._workspace(principal, str(changes["workspace"]).strip())
             changes["workspace"] = target
         else:
             target = origin

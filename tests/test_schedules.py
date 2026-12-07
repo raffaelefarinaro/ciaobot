@@ -1116,6 +1116,21 @@ def test_enrich_schedule_flags_an_interrupted_run_as_missed():
 
     assert enriched["last_expected_run"][:10] == "2026-06-15"
     assert enriched["missed"] is True
+    # The slot was dispatched and its run failed: the UI words it as a failed
+    # run, not as a slot that never ran.
+    assert enriched["missed_reason"] == "failed"
+
+
+def test_enrich_schedule_says_why_a_slot_is_missed():
+    from ciao.web.routes_api import _enrich_schedule
+
+    never_ran = _enrich_schedule(_entry(), now=datetime(2026, 6, 15, 12, 0, tzinfo=UTC))
+    assert never_ran["missed"] is True
+    assert never_ran["missed_reason"] == "not_run"
+
+    done = _enrich_schedule(_interrupted_entry(last_status="ok"), now=_AFTER_THE_SLOT)
+    assert done["missed"] is False
+    assert done["missed_reason"] is None
 
 
 def test_enrich_schedule_flags_an_interrupted_weekly_run_as_missed():
