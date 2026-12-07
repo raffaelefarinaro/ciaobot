@@ -192,7 +192,8 @@ def test_directory_sync_is_retried_before_committing(tmp_path, monkeypatch, oper
     attempts = []
 
     def fail_once(path):
-        if path == parent:
+        if path == parent or (isinstance(path, int) and parent.exists()
+                              and os.path.samestat(os.fstat(path), parent.stat())):
             attempts.append(True)
             if len(attempts) == 1:
                 raise OSError("directory sync failed")
@@ -234,6 +235,44 @@ def test_private_log_and_base_and_symlink_refusal(tmp_path: Path) -> None:
         assert base.read_bytes() == original and log.is_symlink()
     finally:
         os.umask(old_mask)
+
+
+def test_archive_retry_resyncs_entire_agent_chain_before_deleting_source(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    agent = workspace / "work"
+    agent.mkdir(parents=True)
+    store = TranscriptStore(workspace / ".runtime", workspace / "Logs" / "Chats")
+    store.set_archive_root_resolver(lambda _: agent / "Logs" / "Chats")
+    _record(store, "only copy")
+    original_fsync = os.fsync
+    agent_syncs = []
+
+    def fsync(fd):
+        if os.path.samestat(os.fstat(fd), agent.stat()):
+            agent_syncs.append(True)
+            if len(agent_syncs) == 1:
+                raise OSError("agent fsync failed after mkdir Logs")
+        original_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    archive_args = dict(ctx=CTX, active_model="", last_effective_model="", session_id="")
+    with pytest.raises(OSError, match="agent fsync failed"):
+        store.archive_session(**archive_args)
+    assert (agent / "Logs").is_dir()
+    assert _prompts(store._load_current(CTX)) == ["only copy"]
+    # New store: recovery must not depend on any in-memory failed-sync record.
+    store = TranscriptStore(workspace / ".runtime", workspace / "Logs" / "Chats")
+    store.set_archive_root_resolver(lambda _: agent / "Logs" / "Chats")
+    original_delete = store._delete_open
+
+    def delete(path, fd):
+        assert len(agent_syncs) == 2
+        original_delete(path, fd)
+
+    monkeypatch.setattr(store, "_delete_open", delete)
+    archive = store.archive_session(**archive_args)
+    assert [turn["user"] for turn in parse_archive_turns(archive.read_text())] == ["only copy"]
+    assert not store.has_current(CTX)
 
 
 def test_fold_keeps_log_until_base_rename_is_synced(tmp_path: Path, monkeypatch) -> None:

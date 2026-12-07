@@ -916,7 +916,7 @@ async def _run_server_locked(
         default_mode=config.claude_mode,
     )
     transcript_root = config.logs_root / "Chats"
-    transcripts = TranscriptStore(config.state_path.parent, transcript_root)
+    transcripts = TranscriptStore(config.state_path.parent, transcript_root, archive_anchor=config.workspace_root)
 
     # Loops were folded into schedules as the `interval` cadence. Import any
     # legacy `.runtime/loops.json` before the store is read, so a device

@@ -575,6 +575,32 @@ def _durable_directory(path: Path) -> None:
     _sync_directory(path.parent)
 
 
+@contextmanager
+def _archive_directory(anchor: Path, path: Path) -> Iterator[int]:
+    """Durably link every component back to the established workspace root.
+
+    Replay every parent fsync: a visible name may be left by a previous
+    failed mkdir/sync, even if that attempt was made by an earlier engine.
+    """
+    parts = path.relative_to(anchor).parts
+    if ".." in parts:
+        raise ValueError("archive directory escapes workspace")
+    fd = os.open(anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in parts:
+            try:
+                os.mkdir(part, 0o700, dir_fd=fd)
+            except FileExistsError:
+                pass
+            _sync_directory(fd)
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def _write_atomically(path: Path, text: str, directory_fd: int) -> None:
     tmp = f".{path.name}.{uuid.uuid4().hex}.tmp"
     fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o600, dir_fd=directory_fd)
@@ -597,9 +623,12 @@ def _write_atomically(path: Path, text: str, directory_fd: int) -> None:
 class TranscriptStore:
     """Persist in-progress provider sessions and archive them on demand."""
 
-    def __init__(self, runtime_root: Path, archive_root: Path) -> None:
+    def __init__(self, runtime_root: Path, archive_root: Path, *, archive_anchor: Path | None = None) -> None:
         self._runtime_root = runtime_root
         self._archive_root = archive_root
+        self._archive_anchor = archive_anchor if archive_anchor is not None else (
+            runtime_root.parent if archive_root.is_relative_to(runtime_root.parent) else archive_root.parent
+        )
         self._archive_root_for: Callable[[str], Path] | None = None
         self._v1_migrated = False
         # Serializes appends and compactions: a streaming turn end and a
@@ -886,16 +915,11 @@ class TranscriptStore:
                 transcript["last_effective_model"] = last_effective_model or active_model
                 transcript["session_id"] = transcript.get("session_id") or session_id
                 body = self._render_markdown(transcript)
-                archive_dir = self._archive_dir(ctx, provider)
-                for directory in (archive_dir.parent.parent, archive_dir.parent, archive_dir):
-                    _durable_directory(directory)
-                if staging_directory is not None:
-                    archive_dir = staging_directory
-                    _durable_directory(archive_dir)
+                archive_dir = staging_directory or self._archive_dir(ctx, provider)
                 started_at = str(transcript.get("started_at") or ended_at).replace(":", "-")
                 session_slug = _safe_slug(str(transcript.get("session_id") or "no-session-id"))
                 path = archive_dir / f"{started_at}-{session_slug}.md"
-                with _directory(archive_dir) as archive_fd:
+                with _archive_directory(self._archive_anchor, archive_dir) as archive_fd:
                     _write_atomically(path, body, archive_fd)
                 if consume_current:
                     self._delete_open(base, chat_fd)
