@@ -3455,7 +3455,7 @@ class ProjectChatManager:
             if chat.archived or not chat.session_id:
                 continue
             ctx = ChatContext.for_web(chat_id)
-            if self._transcripts.current_path(ctx, chat.provider).exists():
+            if self._transcripts.has_current(ctx, chat.provider):
                 continue  # live transcript -> genuinely active, leave alone
             # The chat's own write folder, then every chats root: its archive may
             # sit in another root after a move.
@@ -5684,6 +5684,11 @@ class ProjectChatManager:
                     # No await between revalidation and the metadata commit.
                     # After this point sends see the archived row.
                     try:
+                        directory_fd = os.open(archive_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                        try:
+                            os.fsync(directory_fd)
+                        finally:
+                            os.close(directory_fd)
                         self._save_archive_metadata(chat, result, guarded=True)
                     except Exception:
                         if not chat.archived:

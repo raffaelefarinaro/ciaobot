@@ -21,7 +21,7 @@ def test_archive_can_leave_live_transcript_for_later_commit(tmp_path: Path) -> N
         session_id="session", consume_current=False,
     )
     assert result is not None and "reply" in result.read_text()
-    assert store.current_path(CTX).exists()
+    assert store.has_current(CTX)
 
 
 def test_transcript_store_archives_markdown_with_usage_totals(tmp_path: Path) -> None:
@@ -71,7 +71,7 @@ def test_transcript_store_archives_markdown_with_usage_totals(tmp_path: Path) ->
     assert "## Turn 1" in content
     assert "Remember that Acme kickoff is next week" in content
     # Active transcript should be deleted after archiving
-    assert not store.current_path(CTX).exists()
+    assert not store.has_current(CTX)
 
 
 def test_transcript_store_handles_missing_archive_root(tmp_path: Path) -> None:
@@ -95,7 +95,7 @@ def test_transcript_store_handles_missing_archive_root(tmp_path: Path) -> None:
         input_kind="text",
     )
 
-    assert store.current_path(CTX).exists()
+    assert store.has_current(CTX)
 
 
 def test_current_messages_hide_the_injected_context_envelope(tmp_path: Path) -> None:
@@ -133,9 +133,7 @@ def test_current_messages_hide_the_injected_context_envelope(tmp_path: Path) -> 
         "effective_model": "opencode/big-pickle",
     }
     # The envelope is still on disk for recovery.
-    assert "[CIAO_CONTEXT_BEGIN]" in store.current_path(CTX, "opencode").read_text(
-        encoding="utf-8"
-    )
+    assert "[CIAO_CONTEXT_BEGIN]" in store._load_current(CTX, "opencode")["turns"][0]["prompt"]
 
 
 def test_current_messages_renders_origin_turns_as_system_rows_without_shifting_turn_index(

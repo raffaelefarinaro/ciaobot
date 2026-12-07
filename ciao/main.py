@@ -916,7 +916,7 @@ async def _run_server_locked(
         default_mode=config.claude_mode,
     )
     transcript_root = config.logs_root / "Chats"
-    transcripts = TranscriptStore(config.state_path.parent, transcript_root)
+    transcripts = TranscriptStore(config.state_path.parent, transcript_root, archive_anchor=config.workspace_root)
 
     # Loops were folded into schedules as the `interval` cadence. Import any
     # legacy `.runtime/loops.json` before the store is read, so a device
@@ -1502,8 +1502,14 @@ async def _run_server_locked(
     async def _shutdown_children() -> None:
         await _shutdown_providers()
 
+    async def _compact_transcripts() -> None:
+        # After the providers stop no turn is recorded, so every turn log can be
+        # folded into its base: an older engine started next reads every turn.
+        await asyncio.to_thread(transcripts.compact_all)
+
     app.state.shutdown_callbacks = [
         _shutdown_children,
+        _compact_transcripts,
         _shutdown_vault_reads,
         _shutdown_backup,
     ]

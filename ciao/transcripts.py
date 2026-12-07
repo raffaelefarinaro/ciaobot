@@ -7,9 +7,12 @@ import logging
 import os
 import re
 import shutil
+import stat
 import threading
 import time
-from collections.abc import Callable
+import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,7 +28,7 @@ from ciao.claude_sessions import (
     validate_uuid,
 )
 from ciao.frontmatter import yaml_scalar
-from ciao.jsonio import read_json_dict
+from ciao.os_support.private import is_private_descriptor_strict
 from ciao.memory_policy import is_unattended_turn
 from ciao.models import (
     DEFAULT_CHAT_TITLE,
@@ -388,14 +391,249 @@ def _coerce_int(value: Any) -> int | None:
         return None
 
 
+# ── Live transcript storage ────────────────────────────────────────────────
+#
+# A chat's live transcript is ``<provider>.json`` (the base, the format every
+# release has written) plus ``<provider>.turns.jsonl`` beside it: an append-only
+# log with one record per turn recorded since the base was last written. A turn
+# costs one appended line instead of a rewrite of the whole transcript; the log
+# is folded into the base (compacted) once it outgrows it, before an archive,
+# and at engine shutdown. Every reader goes through ``read_transcript_file`` (or
+# ``merge_transcript``), which applies the log onto the base.
+#
+# Each record carries a ``journal_id`` that its turn keeps in the base after a
+# compaction, so a record already in the base is skipped: a crash between the
+# base replace and the log unlink cannot duplicate a turn. A crash mid-append
+# leaves a last line without its newline; readers ignore it and the next append
+# truncates the unfinished suffix before writing the next complete line.
+#
+# An engine older than this format reads only the base: it sees every turn up
+# to the last successful compaction, and a
+# rewrite of the base by it keeps the ids, so log records it never saw are
+# appended again when this engine reads the transcript.
+
+TURN_LOG_SUFFIX = ".turns.jsonl"
+#: Fold the log into the base once it is this large and larger than the base,
+#: which keeps a compaction's cost amortized to a constant per turn.
+TURN_LOG_COMPACT_MIN_BYTES = 256 * 1024
+
+
+def turn_log_path(base: Path) -> Path:
+    """The append-only turn log that sits beside the base transcript ``base``."""
+    return base.with_name(base.stem + TURN_LOG_SUFFIX)
+
+
+def parse_turn_log(raw: bytes, *, strict: bool = False) -> list[dict[str, Any]]:
+    """The complete records of a turn log; a torn or malformed line is skipped."""
+    records: list[dict[str, Any]] = []
+    lines = raw.split(b"\n")
+    # The segment after the last newline is either empty or a torn append.
+    for line in lines[:-1]:
+        try:
+            record = json.loads(line)
+            if not (isinstance(record, dict) and isinstance(record.get("turn"), dict)
+                    and isinstance(record.get("init"), dict) and isinstance(record.get("set"), dict)
+                    and isinstance(record.get("id"), str) and record["id"]
+                    and record["turn"].get("journal_id") == record["id"]):
+                raise ValueError("invalid transcript turn record")
+        except (ValueError, UnicodeDecodeError):
+            if strict:
+                raise
+            continue
+        records.append(record)
+    return records
+
+
+def merge_transcript(base: object, records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Apply turn-log ``records`` onto a decoded ``base`` transcript (not mutated)."""
+    transcript: dict[str, Any] = dict(base) if isinstance(base, dict) else {}
+    if not records:
+        return transcript
+    turns = transcript.get("turns")
+    turns = list(turns) if isinstance(turns, list) else []
+    if transcript:
+        transcript["turns"] = turns
+    seen = {turn.get("journal_id") for turn in turns if isinstance(turn, dict) and turn.get("journal_id")}
+    for record in records:
+        if record["id"] in seen:
+            continue
+        seen.add(record["id"])
+        if not transcript:
+            init = record.get("init")
+            transcript = dict(init) if isinstance(init, dict) else {}
+            turns = []
+            transcript["turns"] = turns
+        label = record.get("context_label")
+        if label and transcript.get("context_label") in ("", None, DEFAULT_CHAT_TITLE):
+            transcript["context_label"] = label
+        updates = record.get("set")
+        if isinstance(updates, dict):
+            transcript.update({key: value for key, value in updates.items() if key != "turns"})
+        turns.append(record["turn"])
+    return transcript
+
+
+def _read_transcript_part(path: Path, directory_fd: int | None = None) -> bytes | None:
+    try:
+        fd = os.open(path if directory_fd is None else path.name,
+                     os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"not a regular transcript file: {path}")
+        return handle.read()
+
+
+def read_transcript_file(base: Path, *, strict: bool = False, directory_fd: int | None = None) -> dict[str, Any]:
+    """Read the log first: a concurrent fold may repeat its IDs in the base,
+    but can never remove them from both halves of this snapshot.
+    Destructive callers require a valid complete record for every terminated line.
+    """
+    try:
+        raw = _read_transcript_part(turn_log_path(base), directory_fd)
+        base_raw = _read_transcript_part(base, directory_fd)
+        data = json.loads(base_raw) if base_raw is not None else {}
+        if base_raw is not None and not (isinstance(data, dict) and isinstance(data.get("turns"), list)
+                                         and all(isinstance(turn, dict) and isinstance(turn.get("journal_id", ""), str)
+                                                 for turn in data["turns"])):
+            raise ValueError(f"invalid transcript base: {base}")
+        return merge_transcript(data, parse_turn_log(raw or b"", strict=strict))
+    except (OSError, ValueError):
+        if strict:
+            raise
+        return {}
+
+
+def live_transcript_files(directory: Path) -> list[Path]:
+    """The base path of every live transcript in one chat's directory.
+
+    A transcript may so far exist only as its turn log, so the base path is
+    returned whether or not the base file exists.
+    """
+    stems: set[str] = set()
+    try:
+        for entry in directory.iterdir():
+            name = entry.name
+            if name.endswith(TURN_LOG_SUFFIX):
+                stems.add(name[: -len(TURN_LOG_SUFFIX)])
+            elif name.endswith(".json") and entry.is_file():
+                stems.add(name[: -len(".json")])
+    except OSError:
+        return []
+    return [directory / f"{stem}.json" for stem in sorted(stems) if stem]
+
+
+@contextmanager
+def _directory(path: Path | str, *, relative_to: int | None = None) -> Iterator[int]:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=relative_to)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _chat_directory(base: Path) -> Iterator[int | None]:
+    """Anchor at the runtime's transcripts directory, then the chat. Only a
+    missing directory is empty; symlinks and other I/O errors propagate."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        root_fd = os.open(base.parent.parent, flags)
+    except FileNotFoundError:
+        yield None
+        return
+    try:
+        try:
+            chat_fd = os.open(base.parent.name, flags, dir_fd=root_fd)
+        except FileNotFoundError:
+            yield None
+            return
+        try:
+            yield chat_fd
+        finally:
+            os.close(chat_fd)
+    finally:
+        os.close(root_fd)
+
+
+def _sync_directory(path: Path | int) -> None:
+    if isinstance(path, int):
+        os.fsync(path)
+    else:
+        with _directory(path) as fd:
+            os.fsync(fd)
+
+
+def _durable_directory(path: Path) -> None:
+    if not path.parent.exists():
+        _durable_directory(path.parent)
+    path.mkdir(mode=0o700, exist_ok=True)
+    if not stat.S_ISDIR(path.lstat().st_mode):
+        raise OSError(f"not a transcript directory: {path}")
+    # The name may exist because a previous mkdir's parent sync failed.
+    _sync_directory(path.parent)
+
+
+@contextmanager
+def _archive_directory(anchor: Path, path: Path) -> Iterator[int]:
+    """Durably link every component back to the established workspace root.
+
+    Replay every parent fsync: a visible name may be left by a previous
+    failed mkdir/sync, even if that attempt was made by an earlier engine.
+    """
+    parts = path.relative_to(anchor).parts
+    if ".." in parts:
+        raise ValueError("archive directory escapes workspace")
+    fd = os.open(anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in parts:
+            try:
+                os.mkdir(part, 0o700, dir_fd=fd)
+            except FileExistsError:
+                pass
+            _sync_directory(fd)
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _write_atomically(path: Path, text: str, directory_fd: int) -> None:
+    tmp = f".{path.name}.{uuid.uuid4().hex}.tmp"
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o600, dir_fd=directory_fd)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            if not is_private_descriptor_strict(fd):
+                raise OSError(f"transcript temp file is not private: {path}")
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path.name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+        _sync_directory(directory_fd)
+    finally:
+        try:
+            os.unlink(tmp, dir_fd=directory_fd)
+        except FileNotFoundError:
+            pass
+
+
 class TranscriptStore:
     """Persist in-progress provider sessions and archive them on demand."""
 
-    def __init__(self, runtime_root: Path, archive_root: Path) -> None:
+    def __init__(self, runtime_root: Path, archive_root: Path, *, archive_anchor: Path | None = None) -> None:
         self._runtime_root = runtime_root
         self._archive_root = archive_root
+        self._archive_anchor = archive_anchor if archive_anchor is not None else (
+            runtime_root.parent if archive_root.is_relative_to(runtime_root.parent) else archive_root.parent
+        )
         self._archive_root_for: Callable[[str], Path] | None = None
         self._v1_migrated = False
+        # Serializes appends and compactions: a streaming turn end and a
+        # partial-turn fold in one process must not interleave records.
+        self._write_lock = threading.RLock()
 
     def set_archive_root_resolver(self, resolver: Callable[[str], Path]) -> None:
         """Route each chat's archive to the root *resolver* names for its key.
@@ -424,26 +662,19 @@ class TranscriptStore:
         origin: str = "",
         foreground_origin: str = "",
     ) -> None:
-        transcript = self._load_current(ctx, provider)
-        if not transcript:
-            transcript = {
-                "provider": provider,
-                "started_at": _now_iso(),
-                "selected_model": request.model,
-                "session_id": session_id or request.resume_session or "",
-                "context_key": ctx.key,
-                "context_label": context_label,
-                "turns": [],
-            }
-        # A turn recorded before auto-title landed (the provider-error path
-        # records turn 1 under the placeholder) must not pin the placeholder on
-        # the archive: a real title replaces it.
-        if context_label and transcript.get("context_label") in ("", None, DEFAULT_CHAT_TITLE):
-            transcript["context_label"] = context_label
-        transcript["updated_at"] = _now_iso()
-        transcript["selected_model"] = request.model
+        # Appended, not rewritten: the record says how to build the transcript
+        # when it is the first turn, and what to update on the existing one.
+        init = {
+            "provider": provider,
+            "started_at": _now_iso(),
+            "selected_model": request.model,
+            "session_id": session_id or request.resume_session or "",
+            "context_key": ctx.key,
+            "context_label": context_label,
+        }
+        updates: dict[str, Any] = {"updated_at": _now_iso(), "selected_model": request.model}
         if session_id:
-            transcript["session_id"] = session_id
+            updates["session_id"] = session_id
         # Record where the human display text starts, without copying it. An
         # injected delimiter or file expansion must never become Queue evidence.
         prompt = request.visible_prompt
@@ -461,7 +692,7 @@ class TranscriptStore:
             )
             if parts:
                 prompt = "\n\n".join(text for _, text in parts)
-        transcript.setdefault("turns", []).append(
+        turn = (
             {
                 "timestamp": _now_iso(),
                 "input_kind": input_kind,
@@ -488,7 +719,10 @@ class TranscriptStore:
                 **({"origin": origin} if origin else {}),
             }
         )
-        self._save_current(ctx, transcript, provider)
+        # A turn recorded before auto-title landed (the provider-error path
+        # records turn 1 under the placeholder) must not pin the placeholder on
+        # the archive: the reader lets a real title replace it.
+        self._append_turn(ctx, provider, turn, init=init, updates=updates, context_label=context_label)
 
     def open_turn_journal(self, ctx: ChatContext, provider: str = "claude") -> TurnJournal:
         """Create a crash journal for one in-flight turn of this chat."""
@@ -514,7 +748,7 @@ class TranscriptStore:
         Returns whether a turn was actually appended, so the caller's count
         reports recoveries rather than journals seen.
 
-        Idempotent on the journal's own name. `_save_current` and the unlink
+        Idempotent on the journal's own name. `_append_turn` and the unlink
         below are two steps: a death between them - or an unlink that simply
         raises - leaves a journal whose turn is ALREADY durable, and the next
         startup folded it in again, duplicating the prompt and the reply after
@@ -535,17 +769,14 @@ class TranscriptStore:
                     # outlived its own unlink.
                     self._drop_journal(journal_path)
                     return False
-        if not transcript:
-            transcript = {
-                "provider": provider,
-                "started_at": started_at or _now_iso(),
-                "selected_model": "",
-                "session_id": "",
-                "context_key": ctx.key,
-                "turns": [],
-            }
-        transcript["updated_at"] = _now_iso()
-        transcript.setdefault("turns", []).append(
+        init = {
+            "provider": provider,
+            "started_at": started_at or _now_iso(),
+            "selected_model": "",
+            "session_id": "",
+            "context_key": ctx.key,
+        }
+        turn = (
             {
                 "timestamp": started_at or _now_iso(),
                 "input_kind": "recovered",
@@ -567,7 +798,7 @@ class TranscriptStore:
                 "recovered_from": source,
             }
         )
-        self._save_current(ctx, transcript, provider)
+        self._append_turn(ctx, provider, turn, init=init, updates={"updated_at": _now_iso()})
         self._drop_journal(journal_path)
         return True
 
@@ -669,25 +900,29 @@ class TranscriptStore:
         consume_current: bool = True,
         staging_directory: Path | None = None,
     ) -> Path | None:
-        transcript = self._load_current(ctx, provider)
-        if not transcript or not transcript.get("turns"):
-            return None
-        ended_at = _now_iso()
-        transcript["ended_at"] = ended_at
-        transcript["active_model"] = active_model
-        transcript["last_effective_model"] = last_effective_model or active_model
-        transcript["session_id"] = transcript.get("session_id") or session_id
-        body = self._render_markdown(transcript)
-        archive_dir = staging_directory
-        if archive_dir is None:
-            archive_dir = self._archive_dir(ctx, provider)
-            archive_dir.mkdir(parents=True, exist_ok=True)
-        started_at = str(transcript.get("started_at") or ended_at).replace(":", "-")
-        session_slug = _safe_slug(str(transcript.get("session_id") or "no-session-id"))
-        path = archive_dir / f"{started_at}-{session_slug}.md"
-        path.write_text(body, encoding="utf-8", newline="")
-        if consume_current:
-            self._delete_current(ctx, provider)
+        with self._write_lock:
+            self._maybe_migrate_v1()
+            base = self._current_path(ctx, provider)
+            with _chat_directory(base) as chat_fd:
+                if chat_fd is None:
+                    return None
+                transcript = read_transcript_file(base, strict=True, directory_fd=chat_fd)
+                if not transcript or not transcript.get("turns"):
+                    return None
+                ended_at = _now_iso()
+                transcript["ended_at"] = ended_at
+                transcript["active_model"] = active_model
+                transcript["last_effective_model"] = last_effective_model or active_model
+                transcript["session_id"] = transcript.get("session_id") or session_id
+                body = self._render_markdown(transcript)
+                archive_dir = staging_directory or self._archive_dir(ctx, provider)
+                started_at = str(transcript.get("started_at") or ended_at).replace(":", "-")
+                session_slug = _safe_slug(str(transcript.get("session_id") or "no-session-id"))
+                path = archive_dir / f"{started_at}-{session_slug}.md"
+                with _archive_directory(self._archive_anchor, archive_dir) as archive_fd:
+                    _write_atomically(path, body, archive_fd)
+                if consume_current:
+                    self._delete_open(base, chat_fd)
         if queue_evidence is not None:
             queue_evidence(self._queue_human_evidence(transcript))
         return path
@@ -819,17 +1054,17 @@ class TranscriptStore:
         """Yield (context_key, provider, transcript_dict) across all contexts."""
         results: list[tuple[str, str, dict]] = []
         transcripts_root = self._runtime_root / "transcripts"
+        if transcripts_root.is_symlink():
+            raise OSError(f"not a transcript directory: {transcripts_root}")
         if not transcripts_root.exists():
             return results
         for ctx_dir in transcripts_root.iterdir():
             if not ctx_dir.is_dir():
                 continue
-            for f in ctx_dir.glob("*.json"):
-                try:
-                    data = json.loads(f.read_text(encoding="utf-8"))
-                    results.append((ctx_dir.name, f.stem, data))
-                except (json.JSONDecodeError, OSError):
-                    continue
+            for base in live_transcript_files(ctx_dir):
+                data = read_transcript_file(base)
+                if data:
+                    results.append((ctx_dir.name, base.stem, data))
         return results
 
 
@@ -848,28 +1083,156 @@ class TranscriptStore:
 
     def _load_current(self, ctx: ChatContext, provider: str = "claude") -> dict[str, Any]:
         path = self._current_path(ctx, provider)
-        if not path.exists():
+        if not path.exists() and not turn_log_path(path).exists():
             self._maybe_migrate_v1()
-            path = self._current_path(ctx, provider)
-            if not path.exists():
-                return {}
-        try:
-            data = read_json_dict(path)
-            return data
-        except json.JSONDecodeError:
-            return {}
+        return read_transcript_file(path)
 
-    def _save_current(
-        self, ctx: ChatContext, payload: dict[str, Any], provider: str = "claude"
-    ) -> None:
+    def has_current(self, ctx: ChatContext, provider: str = "claude") -> bool:
+        """Whether a live transcript exists, as a base, a turn log or both."""
         path = self._current_path(ctx, provider)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8", newline="")
+        return path.exists() or turn_log_path(path).exists()
+
+    def _append_turn(
+        self,
+        ctx: ChatContext,
+        provider: str,
+        turn: dict[str, Any],
+        *,
+        init: dict[str, Any],
+        updates: dict[str, Any],
+        context_label: str = "",
+    ) -> None:
+        """Append one turn record to the chat's turn log, durably, then maybe compact."""
+        record_id = uuid.uuid4().hex
+        record: dict[str, Any] = {
+            "id": record_id,
+            "init": init,
+            "set": updates,
+            "turn": {**turn, "journal_id": record_id},
+        }
+        if context_label:
+            record["context_label"] = context_label
+        line = (json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+        path = self._current_path(ctx, provider)
+        log = turn_log_path(path)
+        with self._write_lock:
+            self._maybe_migrate_v1()
+            for directory in (self._runtime_root, path.parent.parent, path.parent):
+                _durable_directory(directory)
+            with _chat_directory(path) as chat_fd:
+                if chat_fd is None:
+                    raise FileNotFoundError(path.parent)
+                flags = os.O_RDWR | os.O_APPEND | os.O_NONBLOCK
+                fd = os.open(log.name, flags | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=chat_fd)
+                with os.fdopen(fd, "r+b") as handle:
+                    info = os.fstat(fd)
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
+                        raise OSError(f"unsafe transcript log: {log}")
+                    if stat.S_IMODE(info.st_mode) != 0o600:
+                        os.fchmod(fd, 0o600)
+                    if not is_private_descriptor_strict(fd):
+                        raise OSError(f"transcript log is not private: {log}")
+                    end = handle.seek(0, os.SEEK_END)
+                    if end:
+                        handle.seek(end - 1)
+                        if handle.read(1) != b"\n":
+                            # Remove only the uncommitted suffix, otherwise it
+                            # would become a corrupt *complete* line on append.
+                            start = end
+                            while start:
+                                size = min(start, 8192)
+                                start -= size
+                                handle.seek(start)
+                                index = handle.read(size).rfind(b"\n")
+                                if index >= 0:
+                                    start += index + 1
+                                    break
+                            handle.truncate(start)
+                            handle.seek(0, os.SEEK_END)
+                    handle.write(line)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                    log_size = handle.tell()
+                    # Retry even if an earlier sync failed after creating the name.
+                    _sync_directory(chat_fd)
+                try:
+                    base_size = os.stat(path.name, dir_fd=chat_fd, follow_symlinks=False).st_size
+                except OSError:
+                    base_size = 0
+                if log_size >= TURN_LOG_COMPACT_MIN_BYTES and log_size >= base_size:
+                    self._compact_open(path, chat_fd)
+
+    def compact(self, ctx: ChatContext, provider: str = "claude") -> None:
+        """Fold the chat's turn log into its base transcript."""
+        self._compact_path(self._current_path(ctx, provider))
+
+    def compact_all(self) -> int:
+        """Fold every pending turn log into its base; returns how many were folded.
+
+        Run at engine shutdown so an older engine started next reads every turn.
+        """
+        root = self._runtime_root / "transcripts"
+        try:
+            root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            return 0
+        folded = 0
+        failed = []
+        try:
+            with self._write_lock, os.scandir(root_fd) as chats:
+                for chat in chats:
+                    if not chat.is_dir(follow_symlinks=False):
+                        continue
+                    with _directory(chat.name, relative_to=root_fd) as chat_fd:
+                        for name in os.listdir(chat_fd):
+                            if not name.endswith(TURN_LOG_SUFFIX):
+                                continue
+                            base = root / chat.name / (name.removesuffix(TURN_LOG_SUFFIX) + ".json")
+                            try:
+                                self._compact_open(base, chat_fd)
+                                folded += 1
+                            except (ValueError, OSError):
+                                failed.append(base)
+                                logger.exception("Failed compacting transcript %s", base)
+        finally:
+            os.close(root_fd)
+        if failed:
+            raise OSError(f"Incomplete transcript fold ({len(failed)} logs); do not downgrade")
+        return folded
+
+    def _compact_path(self, path: Path) -> None:
+        with self._write_lock, _chat_directory(path) as chat_fd:
+            if chat_fd is not None:
+                self._compact_open(path, chat_fd)
+
+    def _compact_open(self, path: Path, chat_fd: int) -> None:
+        log_name = turn_log_path(path).name
+        try:
+            os.stat(log_name, dir_fd=chat_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        merged = read_transcript_file(path, strict=True, directory_fd=chat_fd)
+        if merged:
+            _write_atomically(path, json.dumps(merged, indent=2, sort_keys=True), chat_fd)
+        os.unlink(log_name, dir_fd=chat_fd)
+        _sync_directory(chat_fd)
 
     def _delete_current(self, ctx: ChatContext, provider: str = "claude") -> None:
         path = self._current_path(ctx, provider)
-        if path.exists():
-            path.unlink()
+        with self._write_lock:
+            self._maybe_migrate_v1()
+            with _chat_directory(path) as chat_fd:
+                if chat_fd is not None:
+                    self._delete_open(path, chat_fd)
+
+    @staticmethod
+    def _delete_open(path: Path, chat_fd: int) -> None:
+        for name in (turn_log_path(path).name, path.name):
+            try:
+                os.unlink(name, dir_fd=chat_fd)
+            except FileNotFoundError:
+                pass
+        _sync_directory(chat_fd)
 
     # ── V1 migration ──────────────────────────────────────────────────────
 
@@ -877,17 +1240,38 @@ class TranscriptStore:
         """Move flat .runtime/transcripts/<provider>.json → transcripts/default/."""
         if self._v1_migrated:
             return
-        self._v1_migrated = True
         transcripts_root = self._runtime_root / "transcripts"
-        if not transcripts_root.exists():
+        try:
+            root_fd = os.open(transcripts_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except FileNotFoundError:
             return
-        for f in transcripts_root.iterdir():
-            if f.is_file() and f.suffix == ".json":
-                dest_dir = transcripts_root / "default"
-                dest_dir.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(f), str(dest_dir / f.name))
+        try:
+            with os.scandir(root_fd) as entries:
+                for entry in entries:
+                    if not entry.name.endswith(".json") or not entry.is_file(follow_symlinks=False):
+                        continue
+                    try:
+                        os.mkdir("default", 0o700, dir_fd=root_fd)
+                    except FileExistsError:
+                        pass
+                    _sync_directory(root_fd)
+                    with _directory("default", relative_to=root_fd) as dest_fd:
+                        try:
+                            os.link(entry.name, entry.name, src_dir_fd=root_fd,
+                                    dst_dir_fd=dest_fd, follow_symlinks=False)
+                        except FileExistsError:
+                            # Resume a death between link and unlink; preserve a genuine collision.
+                            existing = os.stat(entry.name, dir_fd=dest_fd, follow_symlinks=False)
+                            if not os.path.samestat(entry.stat(follow_symlinks=False), existing):
+                                continue
+                        _sync_directory(dest_fd)
+                        os.unlink(entry.name, dir_fd=root_fd)
+                        _sync_directory(root_fd)
+        finally:
+            os.close(root_fd)
         # Also migrate flat archive dirs
         if not self._archive_root.exists():
+            self._v1_migrated = True
             return
         for provider_dir in self._archive_root.iterdir():
             if provider_dir.is_dir() and provider_dir.name == "claude":
@@ -895,6 +1279,7 @@ class TranscriptStore:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 if not dest.exists():
                     shutil.move(str(provider_dir), str(dest))
+        self._v1_migrated = True
 
     # ── Markdown rendering ────────────────────────────────────────────────
 

@@ -46,6 +46,7 @@ from ciao import cli_envelopes, provider_registry
 from ciao.tool_summary import summarize_claude_tool_input
 from ciao.background_notice import format_finished_runs
 from ciao.models import ChatContext
+from ciao.transcripts import merge_transcript, parse_turn_log, turn_log_path
 from ciao.rate_limits import is_rate_limit_telemetry
 from ciao.web.chat_broker import extract_file_touches, normalize_file_touch_paths
 
@@ -257,10 +258,19 @@ def search_workspace_chats(pcm, workspace: str, query: str, cursor: str | None) 
             if allowance <= 0:
                 examined -= 1
                 break
-            raw = _read_search_file(path, allowance)
+            # Log first, like read_transcript_file: if a fold happens between
+            # the reads its base already includes the captured log's ids.
+            log_raw = b""
+            if not chat.archived:
+                log_raw = _read_search_file(turn_log_path(path), allowance) or b""
+            remaining = allowance - len(log_raw)
+            raw = _read_search_file(path, remaining) if remaining >= 0 else None
+            if raw is None and log_raw:
+                raw = b""
             if raw is not None:
-                consumed += min(len(raw), allowance)
-                if len(raw) > allowance:
+                total = len(raw) + len(log_raw)
+                consumed += min(total, allowance)
+                if total > allowance:
                     if allowance == CHAT_SEARCH_MAX_TRANSCRIPT_BYTES:
                         skipped_large = True
                     else:
@@ -270,7 +280,8 @@ def search_workspace_chats(pcm, workspace: str, query: str, cursor: str | None) 
                     try:
                         source = raw.decode("utf-8")
                         rows = (pcm._parse_transcript_messages(source) if chat.archived else
-                                pcm._transcripts.current_messages_from_data(json.loads(source)))
+                                pcm._transcripts.current_messages_from_data(merge_transcript(
+                                    json.loads(source) if source else {}, parse_turn_log(log_raw))))
                         visible = _search_visible_rows(rows)
                         text = "\n".join([text, *visible]).strip()
                     except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
