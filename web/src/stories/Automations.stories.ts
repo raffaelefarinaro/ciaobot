@@ -214,7 +214,7 @@ export const SchedulesPage: Story = {
     expect(yours).toHaveTextContent('paused')
     expect(yours).toHaveTextContent('once')
     expect(yours).not.toHaveTextContent('Check the nightly build')
-    expect(canvas.getByRole('region', { name: 'Missed' })).toHaveTextContent('Weekly customer intel sweep did not run when it was due.')
+    expect(canvas.getByRole('region', { name: 'Needs a rerun' })).toHaveTextContent('Weekly customer intel sweep did not run when it was due.')
     expect(canvas.getByRole('region', { name: 'Recent runs' })).toHaveTextContent('Morning briefing')
   },
 }
@@ -440,7 +440,7 @@ export const SchedulesPageFailedSlot: Story = {
   parameters: { fixture: { routes: [emptyHooks] } },
   render: () => routedPanel(seedFailedSlot),
   play: async ({ canvas }) => {
-    expect(await canvas.findByRole('region', { name: 'Missed' })).toHaveTextContent('Workspace care (Personal) ran but failed.')
+    expect(await canvas.findByRole('region', { name: 'Needs a rerun' })).toHaveTextContent('Workspace care (Personal) ran but failed.')
     expect(canvas.getByRole('region', { name: 'System routines' })).toHaveTextContent('failed')
   },
 }

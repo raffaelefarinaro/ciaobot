@@ -357,7 +357,7 @@ web/
                            the Chat details window's surface, border, radius, shadow and 44px title bar
                            over hairline `docked-row` links and `docked-fact` definition rows
     components/Automation*.vue  the Automations pages: AutomationSchedulesPage (system routines, your
-                           routines, the Missed notice, Recent runs), AutomationLoopsPage, AutomationListRow
+                           routines, the Needs a rerun notice, Recent runs), AutomationLoopsPage, AutomationListRow
                            (one automation as a ListRow), AutomationsSwitcher (the phone / collapsed-sidebar
                            three-segment switcher); SchedulePanel.vue hosts them and the Webhooks page
     components/WorkspaceTile.vue  the tinted 1-9 / initial tile for a workspace on the settings pages

@@ -3,11 +3,12 @@
     <div class="page-main">
       <h2 class="sr-only" tabindex="-1" data-page-heading>Schedules</h2>
 
-      <!-- A missed routine keeps its row (the alert and "missed" on it); this
-           short notice says so before the lists and runs them all at once. -->
+      <!-- A missed or failed routine keeps its row (the alert and "missed" or
+           "failed" on it); this "Needs a rerun" notice says so before the lists
+           and runs them all at once. -->
       <section v-if="missed.length" class="ov-section automations-missed" aria-labelledby="ov-missed-title">
         <div class="ov-head">
-          <h2 id="ov-missed-title"><ActivityGlyph kind="alert" />Missed</h2>
+          <h2 id="ov-missed-title"><ActivityGlyph kind="alert" />Needs a rerun</h2>
           <button
             type="button"
             class="btn-small ov-run-all"

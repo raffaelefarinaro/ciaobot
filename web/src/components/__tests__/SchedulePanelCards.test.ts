@@ -1002,6 +1002,7 @@ describe('SchedulePanel Automations pages', () => {
       makeSchedule({ schedule_id: 'ok', title: 'Quiet one', last_status: 'ok', last_dispatched_at: '2026-08-14T06:00:00Z' }),
     ])
     const notice = wrapper.get('[aria-labelledby="ov-missed-title"]')
+    expect(notice.get('#ov-missed-title').text()).toBe('Needs a rerun')
     expect(notice.text()).toContain('Morning brief did not run when it was due.')
     expect(notice.get('button').text()).toBe('Run all')
     const row = wrapper.findAll('.automation-row').find(r => r.text().includes('Morning brief'))!
