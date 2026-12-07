@@ -855,6 +855,10 @@ class CiaoControlPlane:
 
     def _workspace(self, principal: AgentPrincipal, requested: str = "") -> str:
         workspace = requested.strip() or principal.workspace
+        # Names keep their case but are unique case-insensitively, and the
+        # principal carries the registered spelling: "personal" names "Personal".
+        if principal.workspace and workspace.casefold() == principal.workspace.casefold():
+            workspace = principal.workspace
         if not workspace:
             raise ControlPlaneError("workspace_required", "No active workspace is available.")
         if workspace != principal.workspace:

@@ -12020,16 +12020,18 @@ class ProjectChatManager:
         fallback_project_id = getattr(entry, "fallback_project_id", "") or ""
         if fallback_project_id and fallback_project_id in self._projects:
             return self._projects[fallback_project_id]
-        workspace = getattr(entry, "workspace", "") or ""
+        # Workspace names are unique case-insensitively, and a stored name may
+        # differ in case from the registered spelling the projects carry.
+        workspace = (getattr(entry, "workspace", "") or "").strip().casefold()
         if workspace:
             for p in self._projects.values():
-                if p.workspace == workspace and p.name == "General":
+                if p.workspace.casefold() == workspace and p.name == "General":
                     return p
             for p in self._projects.values():
                 # The app's own Memory project is never a re-home target: a
                 # run there would open an ordinary chat in a project where
                 # every chat is silenced.
-                if p.workspace == workspace and p.kind != MEMORY_PROJECT_KIND:
+                if p.workspace.casefold() == workspace and p.kind != MEMORY_PROJECT_KIND:
                     return p
         return None
 

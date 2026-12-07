@@ -434,3 +434,89 @@ def test_registered_workspace_name() -> None:
     assert registered_workspace_name("other", names) == ""
     assert registered_workspace_name("", names) == ""
     assert registered_workspace_name(None, names) == ""
+
+
+def _mixed_case_plane(tmp_path: Path):
+    """A control plane whose principal works in a workspace named ``Personal``."""
+    from types import SimpleNamespace
+
+    from ciao.control_plane import CiaoControlPlane, McpPrincipal
+
+    entry = ScheduleEntry(
+        schedule_id="sched-mixed",
+        daily_time_utc="08:00",
+        prompt="review",
+        chat_id=0,
+        created_at="2026-06-08T00:00:00Z",
+        workspace="Personal",
+    )
+
+    class _Store:
+        entries = [entry]
+
+        def list_entries(self):
+            return list(self.entries)
+
+        def replace(self, updated, **_scope):
+            self.entries = [updated]
+
+        def get_with_revision(self, schedule_id):
+            found = next((e for e in self.entries if e.schedule_id == schedule_id), None)
+            return None if found is None else (found, "0-test")
+
+        def snapshot(self):
+            return [(e, "0-test") for e in self.entries]
+
+    store = _Store()
+    plane = CiaoControlPlane(
+        SimpleNamespace(
+            workspace=lambda name: object() if name in {"work", "Personal"} else None,
+            workspace_root=str(tmp_path),
+        ),
+        project_chat_manager=SimpleNamespace(
+            get_project=lambda _pid: None, get_chat=lambda _cid: None, events=None,
+        ),
+        schedule_manager=store,
+    )
+    principal = McpPrincipal(
+        token_id="t", chat_id="chat-1", project_id="proj-1", workspace="Personal", provider="claude",
+    )
+    return plane, principal, store
+
+
+def test_the_control_plane_accepts_a_differently_cased_own_workspace(tmp_path: Path) -> None:
+    import pytest
+
+    from ciao.control_plane import ControlPlaneError
+
+    plane, principal, _store = _mixed_case_plane(tmp_path)
+
+    assert plane._workspace(principal, "personal") == "Personal"
+    assert plane._workspace(principal, "Personal") == "Personal"
+    with pytest.raises(ControlPlaneError) as excinfo:
+        plane._workspace(principal, "work")
+    assert excinfo.value.code == "workspace_forbidden"
+
+
+def test_schedule_update_keeps_the_registered_workspace_spelling(tmp_path: Path) -> None:
+    """The update path used to lowercase the name, so a schedule in ``Personal``
+    could not be re-stamped with its own workspace."""
+    plane, principal, store = _mixed_case_plane(tmp_path)
+
+    plane.schedule_update(principal, "sched-mixed", workspace="personal", title="renamed")
+
+    [stored] = store.entries
+    assert stored.workspace == "Personal"
+    assert stored.title == "renamed"
+
+
+def test_automation_rehome_matches_a_differently_cased_workspace(tmp_path: Path) -> None:
+    pcm = _mixed_case_manager(tmp_path)
+    entry = _entry(schedule_id="sched-abc", workspace="personal")
+    entry.web_project_id = None
+
+    resolved = pcm.resolve_automation_project(entry)
+
+    assert resolved is not None
+    assert resolved.workspace == "Personal"
+    assert resolved.name == "General"
