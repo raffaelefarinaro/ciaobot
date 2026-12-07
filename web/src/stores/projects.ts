@@ -5812,17 +5812,24 @@ export const useProjectStore = defineStore('projects', () => {
     if (!list.length) delete queuedMessages.value[chatId]
   }
 
+  function canReorderQueued(chatId: string, fromIndex: number, toIndex: number): boolean {
+    const list = queuedFor(chatId)
+    const from = list[fromIndex]
+    const to = list[toIndex]
+    return Math.abs(toIndex - fromIndex) === 1 && !!from && !!to && Boolean(from.waiting) === Boolean(to.waiting)
+  }
+
   function reorderQueued(chatId: string, fromIndex: number, toIndex: number) {
-    const list = queuedMessages.value[chatId]
-    if (!list || fromIndex < 0 || fromIndex >= list.length) return
-    toIndex = Math.max(0, Math.min(toIndex, list.length - 1))
-    if (fromIndex === toIndex) return
+    if (!canReorderQueued(chatId, fromIndex, toIndex)) return
+    const list = queuedFor(chatId)
     const [moved] = list.splice(fromIndex, 1)
     list.splice(toIndex, 0, moved)
     queuedMessages.value[chatId] = [...list]
     const ws = sockets.value[chatId]
     if (ws?.readyState === WebSocket.OPEN && moved?.id) {
-      const beforeId = list[toIndex + 1]?.id || null
+      // The engine reorders the parked and live lists separately. Null appends
+      // to the moved entry’s own list, including at the parked/live boundary.
+      const beforeId = list.slice(toIndex + 1).find(q => Boolean(q.waiting) === Boolean(moved.waiting))?.id ?? null
       ws.send(JSON.stringify({ type: 'queue_reorder', entry_id: moved.id, before_id: beforeId }))
     }
   }
@@ -7383,7 +7390,7 @@ export const useProjectStore = defineStore('projects', () => {
     pinFile, unpinFile, pinnedFileFor, applyChatPinState, applyChatPinsSnapshot, dropChatPinState, pruneChatPins, isChatPinPending,
     chatReadStart,
     startChatAction, dismissChatAction, continueChatAction, answerChatAction,
-    removeQueued, removeQueuedById, requestQueuedEdit, ackQueuedEdit, pendingQueueTakes, queueTakeFailures, reorderQueued, clearQueued,
+    removeQueued, removeQueuedById, requestQueuedEdit, ackQueuedEdit, pendingQueueTakes, queueTakeFailures, canReorderQueued, reorderQueued, clearQueued,
     loadMessages,
     loadOlderMessages, expandMessagePart,
     connectWs, disconnectWs, connectEventsWs, reconnectNow,
