@@ -5,7 +5,7 @@ enum ChatEvent: Equatable {
     case snapshot(Set<String>)
     case streamingStarted(String)
     case streamingDone(String)
-    case resultReady(chatID: String, title: String, snippet: String, workspace: String, memoryPass: Bool, quietLoopRun: Bool)
+    case resultReady(chatID: String, title: String, snippet: String, workspace: String, memoryPass: Bool, quietLoopRun: Bool, eventID: String? = nil)
     case chatRead(String)
     case ignored
 
@@ -31,7 +31,7 @@ enum ChatEvent: Equatable {
         case "chat_result_ready":
             guard let id = chatID() else { return nil }
             return .resultReady(chatID: id, title: text("title", 512), snippet: text("snippet", 2048),
-                                workspace: text("workspace", 256), memoryPass: flag("memory_pass"), quietLoopRun: flag("quiet_loop_run"))
+                                workspace: text("workspace", 256), memoryPass: flag("memory_pass"), quietLoopRun: flag("quiet_loop_run"), eventID: object["event_id"] as? String)
         default: return .ignored
         }
     }

@@ -14,7 +14,7 @@ enum ChatEvent: Equatable {
     /// never become a system notification. Absent means false (older engines).
     /// `quietLoopRun` is true for a clean run of a chat-owned loop that is still
     /// going: it updates the chat but never banners. Absent means false.
-    case resultReady(chatID: String, title: String, snippet: String, workspace: String, memoryPass: Bool = false, quietLoopRun: Bool = false)
+    case resultReady(chatID: String, title: String, snippet: String, workspace: String, memoryPass: Bool = false, quietLoopRun: Bool = false, eventID: String? = nil)
     /// The chat was read on some device (opened, or cleared from the inbox).
     case chatRead(chatID: String)
     case ignored
@@ -75,7 +75,7 @@ enum ChatEventDecoder {
                 .map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue } ?? false
             return .resultReady(
                 chatID: chatID, title: title, snippet: snippet, workspace: workspace,
-                memoryPass: memoryPass, quietLoopRun: quietLoopRun
+                memoryPass: memoryPass, quietLoopRun: quietLoopRun, eventID: dictionary["event_id"] as? String
             )
 
         case "chat_read":

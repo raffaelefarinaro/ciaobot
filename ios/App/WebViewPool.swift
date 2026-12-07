@@ -7,6 +7,7 @@ import WebKit
 @MainActor
 final class WebViewPool: NSObject {
     private var views: [UUID: WKWebView] = [:]
+    func loadedView(for id: UUID) -> WKWebView? { views[id] }
     private var observers: [UUID: CookieObserver] = [:]
     private var urlObservations: [UUID: NSKeyValueObservation] = [:]
     func webView(for server: Server) -> WKWebView {

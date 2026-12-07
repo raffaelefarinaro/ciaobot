@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, shallowRef, computed, onScopeDispose, watch, toRaw } from 'vue'
+import { ref, shallowRef, computed, nextTick, onScopeDispose, watch, toRaw } from 'vue'
 import { api } from '../lib/api'
 import {
   parseImageUploadResults,
@@ -39,6 +39,8 @@ import {
 } from '../lib/serverRestart'
 import { apiErrorMessage, errorMessage, errorPayload } from '../lib/errorMessage'
 import { nativeHaptic } from '../lib/pwaPlatform'
+import { foregroundPushDecision } from '../lib/foregroundPush'
+import { notificationOnScreen, type ForegroundNotice } from '../lib/notificationSurface'
 import { applyKeyboardSettings } from '../composables/useKeyboardSettings'
 import { applyAppearanceSettings } from '../composables/useAppearanceSettings'
 import { clearChatDraft, readChatDraft, readOrphanCandidates, writeChatDraft, type OrphanDraft } from '../lib/chatDrafts'
@@ -1449,6 +1451,33 @@ export const useProjectStore = defineStore('projects', () => {
       scheduleTimer(() => dismissToast(t.id), 5000)
     }
     return t
+  }
+
+  /** Stage this occurrence for display. The caller must verify the actual
+   *  rendered toast before acknowledging it to the worker or native client. */
+  function presentForegroundPush(push: ForegroundNotice): boolean {
+    if (typeof document === 'undefined') return false
+    const eventId = push.event_id
+    if (typeof eventId !== 'string' || !eventId) return false
+    const kind = push.kind
+    if (kind !== 'result' && kind !== 'approval' && kind !== 'question') return false
+    const chatId = typeof push.chat_id === 'string' ? push.chat_id : ''
+    const viewed = isViewedChat(chatId)
+    // The toast stack only renders chats in this workspace. An unknown chat
+    // or another workspace's chat still needs its system notification.
+    if (!chatId || projectFor(chatId)?.workspace !== activeWorkspace.value) return false
+    const title = typeof push.title === 'string' && push.title ? push.title : 'ciaobot'
+    const body = typeof push.body === 'string' && push.body ? push.body : 'New message'
+    const decision = foregroundPushDecision({
+      visible: document.visibilityState === 'visible',
+      focused: document.hasFocus(),
+      viewed: viewed && kind !== 'result',
+      matchingToast: toasts.value.some(t => t.notificationEventId === eventId && t.notificationKind === kind && t.chat_id === chatId),
+    })
+    if (decision === 'toast') {
+      pushToast({ notificationEventId: eventId, notificationKind: kind, chat_id: chatId, title, body })
+    }
+    return decision !== 'decline'
   }
 
   // Surface a failure as a persistent, actionable error toast. `errorText` is
@@ -4818,6 +4847,40 @@ export const useProjectStore = defineStore('projects', () => {
       }
     }) as EventListener)
 
+    // Both WebKit and the service worker wait on their own one-shot port.
+    function presentAndAcknowledge(event: MessageEvent) {
+      const data = event.data
+      if (!data || typeof data !== 'object') return
+      const url = location.href
+      const workspace = activeWorkspace.value
+      const port = event.ports?.[0]
+      if (!port) return
+      const current = () => Number.isFinite(data.deadline) && Date.now() < data.deadline &&
+        location.href === url && activeWorkspace.value === workspace &&
+        document.visibilityState === 'visible' && document.hasFocus()
+      const reply = (shown: boolean) => {
+        port.postMessage({ shown })
+        port.close()
+      }
+      if (!current()) { reply(false); return }
+      requestAnimationFrame(async () => {
+        const previousId = toastCounter
+        if (!current() || !presentForegroundPush(data)) { reply(false); return }
+        const stagedId = toastCounter !== previousId ? toastCounter : null
+        // Vue commits before this frame paints. A paused frame must not
+        // produce a late toast after the system already chose its fallback.
+        await nextTick()
+        const shown = current() && notificationOnScreen(data)
+        if (!shown && stagedId !== null) dismissToast(stagedId)
+        if (shown && !isViewedChat(data.chat_id)) {
+          unread.value[data.chat_id] = 1
+          persistUnread()
+        }
+        reply(shown)
+      })
+    }
+    listen(window, 'ciaobot-present-notification', presentAndAcknowledge as EventListener)
+
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       listen(navigator.serviceWorker, 'message', ((ev: Event) => {
         const data = (ev as MessageEvent).data
@@ -4825,6 +4888,8 @@ export const useProjectStore = defineStore('projects', () => {
           void openChatFromDeepLink(data.chat_id)
         } else if (data && data.type === 'pending-target' && data.chat_id) {
           void openChatFromDeepLink(data.chat_id)
+        } else if (data && data.type === 'push-foreground-event') {
+          presentAndAcknowledge(ev as MessageEvent)
         }
       }) as EventListener)
     }
@@ -5199,10 +5264,13 @@ export const useProjectStore = defineStore('projects', () => {
           // A memory pass is app housekeeping, not a conversation the owner
           // started: it never sets unread or toasts. Its lifecycle is reported
           // by the memory-insight row on Home, including a blocked pass.
-          if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+          if (typeof document !== 'undefined' && document.visibilityState === 'visible' &&
+              !(msg.event_id && toasts.value.some(t => t.notificationEventId === msg.event_id && t.chat_id === msg.chat_id && t.notificationKind === 'result'))) {
             pushToast({
               chat_id: msg.chat_id,
+              notificationEventId: msg.event_id,
               project_id: msg.project_id,
+              notificationKind: 'result',
               title: msg.title || 'ciaobot',
               body: msg.snippet || 'New message',
             })
@@ -7396,7 +7464,7 @@ export const useProjectStore = defineStore('projects', () => {
     connectWs, disconnectWs, connectEventsWs, reconnectNow,
     engineSeenAliveWithin,
     beginServerRestart, restoreState,
-    pushToast, pushErrorToast, dismissToast, fixError, restoreDraft,
+    pushToast, presentForegroundPush, pushErrorToast, dismissToast, fixError, restoreDraft,
     packageStatus, checkPackageStatus,
   }
 })

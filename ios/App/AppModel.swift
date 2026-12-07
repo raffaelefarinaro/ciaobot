@@ -29,6 +29,10 @@ final class AppModel: ObservableObject {
     private var streams: [UUID: EventStream] = [:]
     @Published private(set) var working: [UUID: Set<String>] = [:]
     private var isActive = false
+    /// The scene is `active` right now. Unlike `isActive`, which keeps the
+    /// event streams through `inactive`, this is whether the person can see
+    /// the page.
+    private var sceneIsActive = false
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     let webViews = WebViewPool()
 
@@ -226,7 +230,18 @@ final class AppModel: ObservableObject {
 
     // MARK: - Lifecycle
 
+    /// What is on screen, for the notification presentation decision.
+    var foregroundSnapshot: ForegroundSnapshot {
+        ForegroundSnapshot(
+            sceneIsActive: sceneIsActive,
+            selectedServer: selected?.id,
+            pageIsReady: selected.map { pageState[$0.id] == .ready } ?? false,
+            pageIsCovered: showingServers || showingAddServer
+        )
+    }
+
     func scenePhaseChanged(_ phase: ScenePhase) {
+        sceneIsActive = phase == .active
         switch phase {
         case .active:
             isActive = true
@@ -298,19 +313,22 @@ final class AppModel: ObservableObject {
             working[server.id]?.remove(chatID)
             WidgetSnapshot.updateWorking(working[server.id] ?? [], serverID: server.id)
             Task { await refreshFeed(server.id) }
-        case .resultReady(let chatID, let title, let snippet, let workspace, let memoryPass, let quietLoopRun):
+        case .resultReady(let chatID, let title, let snippet, let workspace, let memoryPass, let quietLoopRun, let eventID):
             working[server.id]?.remove(chatID)
             Task {
                 let feed = await refreshFeed(server.id)
                 let needsYou = feed?.chats.first { $0.chatID == chatID }?.needsInput ?? false
                 guard !memoryPass, !quietLoopRun else { return }
-                let watching = isActive && server.id == selected?.id && chatID == visibleChatID
+                // The chat on screen also answers with a haptic. Every result
+                // is posted; whether it is shown is decided when iOS presents
+                // it (`ForegroundPresentationPolicy`), from the screen then.
+                let watching = server.id == selected?.id && chatID == visibleChatID
+                    && ForegroundPresentationPolicy.isShowingInApp(notificationServer: server.id, foregroundSnapshot)
                 if watching {
                     (needsYou ? Haptic.warning : Haptic.success).play()
-                } else {
-                    Notifications.postResult(server: server, chatID: chatID, title: title, snippet: snippet,
-                                             workspace: workspace, needsYou: needsYou)
                 }
+                Notifications.postResult(server: server, chatID: chatID, title: title, snippet: snippet,
+                                         workspace: workspace, needsYou: needsYou, eventID: eventID)
             }
         case .chatRead(let chatID):
             Notifications.clear(server: server.id, chatID: chatID)

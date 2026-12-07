@@ -1503,6 +1503,71 @@ describe('pending comment updates through the guarded write', () => {
   })
 })
 
+describe('a push handed over by the service worker', () => {
+  function front(visible = true, focused = true) {
+    Object.defineProperty(document, 'visibilityState', { value: visible ? 'visible' : 'hidden', configurable: true })
+    Object.defineProperty(document, 'hasFocus', { value: vi.fn(() => focused), configurable: true })
+  }
+  const push = { event_id: 'approval-1', kind: 'approval', chat_id: 'chat-other', title: 'Ciaobot needs approval', body: 'Bash: ls' }
+  beforeEach(() => {
+    const store = useProjectStore()
+    store.projects = [{ project_id: 'project-a', workspace: store.activeWorkspace }] as ProjectInfo[]
+    store.chats = [{ chat_id: push.chat_id, project_id: 'project-a' }] as ChatInfo[]
+  })
+
+  test('declines when the toast stack cannot show the chat', () => {
+    front()
+    const store = useProjectStore()
+    store.activeWorkspace = 'another-workspace'
+    expect(store.presentForegroundPush(push)).toBe(false)
+    expect(store.presentForegroundPush({ ...push, chat_id: 'unknown' })).toBe(false)
+    expect(store.toasts).toEqual([])
+  })
+
+  test('toasts once for an event nothing on screen announced, then stays quiet for its re-sends', () => {
+    front()
+    const store = useProjectStore()
+    store.activeChatId = 'chat-here'
+
+    expect(store.presentForegroundPush(push)).toBe(true)
+    expect(store.toasts.map(t => [t.chat_id, t.title, t.body])).toEqual([['chat-other', 'Ciaobot needs approval', 'Bash: ls']])
+
+    expect(store.presentForegroundPush(push)).toBe(true)
+    expect(store.toasts).toHaveLength(1)
+    store.dismissToast(store.toasts[0].id)
+    expect(store.presentForegroundPush(push)).toBe(true)
+    expect(store.toasts.map(toast => toast.body)).toEqual([push.body])
+  })
+
+  test('announces a distinct question after an approval in the same background chat', () => {
+    front()
+    const store = useProjectStore()
+    store.activeChatId = 'chat-here'
+    expect(store.presentForegroundPush(push)).toBe(true)
+    const question = { ...push, event_id: 'question-1', kind: 'question', title: 'Ciaobot has a question', body: 'Which branch?' }
+    expect(store.presentForegroundPush(question)).toBe(true)
+    expect(store.toasts.map(toast => toast.body)).toEqual([push.body, question.body])
+  })
+
+  test('needs no toast for the chat on screen', () => {
+    front()
+    const store = useProjectStore()
+    store.activeChatId = 'chat-other'
+
+    expect(store.presentForegroundPush(push)).toBe(true)
+    expect(store.toasts).toEqual([])
+  })
+
+  test('declines when the page is hidden or unfocused, so the notification is shown', () => {
+    const store = useProjectStore()
+    front(false, true)
+    expect(store.presentForegroundPush(push)).toBe(false)
+    front(true, false)
+    expect(store.presentForegroundPush(push)).toBe(false)
+    expect(store.toasts).toEqual([])
+  })
+})
+
 describe('native window focus reporting', () => {
   test('requires both document visibility and key-window focus', () => {
     let focused = true

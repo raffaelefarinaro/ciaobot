@@ -1625,11 +1625,11 @@ class ProjectChatManager:
         self._broker = ChatStreamBroker()
         self._events = EventsHub()
         # Optional callbacks set by the web app (push, focus tracking).
-        # `notify_result(chat_id, snippet)` is called when a turn finishes
+        # `notify_result(chat_id, title, snippet, event_id)` is called when a turn finishes
         # successfully; the app uses it to dispatch web push to unfocused
         # subscribers. Kept as an injection point so the manager has no
         # direct dependency on Starlette state.
-        self.notify_result_cb: Optional[Callable[[str, str, str], None]] = None
+        self.notify_result_cb: Optional[Callable[[str, str, str, str], None]] = None
         # `notify_permission(chat_id, tool_name, message, request_id)` fires
         # whenever the Auto-mode classifier asks the user to approve a tool.
         # The PWA turn is blocked until the answer lands, so unlike the
@@ -9871,8 +9871,10 @@ class ProjectChatManager:
         self, chat_id: str, project_id: str, title: str, snippet: str
     ) -> None:
         chat = self._chats.get(chat_id)
+        event_id = uuid.uuid4().hex
         self._events.publish({
             "type": "chat_result_ready",
+            "event_id": event_id,
             "chat_id": chat_id,
             "project_id": project_id,
             "title": title,
@@ -9884,7 +9886,7 @@ class ProjectChatManager:
             # off the banner, as they do the memory pass.
             "quiet_loop_run": chat is not None and self._loop_run_quiet(chat),
         })
-        self._schedule_push(chat_id, title, snippet)
+        self._schedule_push(chat_id, title, snippet, event_id)
 
     def begin_care_run(self, chat_id: str) -> None:
         """The dispatcher started a Workspace care run in this chat."""
@@ -10002,8 +10004,10 @@ class ProjectChatManager:
     def _publish_notice(self, chat_id: str, chat: ChatInfo | None, text: str) -> None:
         """An engine-written notification: the banner event and the push, now."""
         title = chat.title if chat is not None else "Ciaobot"
+        event_id = uuid.uuid4().hex
         self._events.publish({
             "type": "chat_result_ready",
+            "event_id": event_id,
             "chat_id": chat_id,
             "project_id": chat.project_id if chat is not None else "",
             "title": title,
@@ -10014,7 +10018,7 @@ class ProjectChatManager:
         if self.notify_result_cb is None:
             return
         try:
-            self.notify_result_cb(chat_id, title, text)
+            self.notify_result_cb(chat_id, title, text, event_id)
         except Exception:
             logger.exception("notify_result_cb failed for %s", chat_id)
 
@@ -10079,7 +10083,7 @@ class ProjectChatManager:
         )
         return failed and owned[0].fail_streak + 1 >= LOOP_FAIL_LIMIT
 
-    def _schedule_push(self, chat_id: str, title: str, snippet: str) -> None:
+    def _schedule_push(self, chat_id: str, title: str, snippet: str, event_id: str = "") -> None:
         """Queue a delayed push for this chat. Cancels any prior pending
         task for the same chat so rapid successive replies coalesce into a
         single push fired after the last reply settles.
@@ -10104,10 +10108,10 @@ class ProjectChatManager:
         if self.notify_result_cb is None:
             return
         self._cancel_pending_push(chat_id)
-        task = asyncio.create_task(self._delayed_push(chat_id, title, snippet))
+        task = asyncio.create_task(self._delayed_push(chat_id, title, snippet, event_id))
         self._pending_push[chat_id] = task
 
-    async def _delayed_push(self, chat_id: str, title: str, snippet: str) -> None:
+    async def _delayed_push(self, chat_id: str, title: str, snippet: str, event_id: str = "") -> None:
         try:
             if self._push_delay_seconds > 0:
                 await asyncio.sleep(self._push_delay_seconds)
@@ -10140,7 +10144,7 @@ class ProjectChatManager:
             if self.notify_result_cb is None:
                 return
             try:
-                self.notify_result_cb(chat_id, title, snippet)
+                self.notify_result_cb(chat_id, title, snippet, event_id or uuid.uuid4().hex)
             except Exception:
                 logger.exception("notify_result_cb failed for %s", chat_id)
         except asyncio.CancelledError:

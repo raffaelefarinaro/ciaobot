@@ -245,6 +245,69 @@ async function closeNotifications(chatId = '') {
   }
 }
 
+// A push for an event the app is already showing must not also raise a system
+// notification on this device. "Showing" is decided by the page, not guessed
+// here: a focused, visible window is asked to present the event in-app (toast,
+// or the open chat itself) and the system notification is skipped only when
+// it confirms. No such window, no answer in time, or an older page that does
+// not know the message: the notification is shown as before.
+const FOREGROUND_ACK_TIMEOUT_MS = 1500
+
+// Safari (macOS and iOS Home Screen apps) revokes a push subscription that
+// receives pushes without showing a notification, so its transport is never
+// suppressed. The transport is read off the subscription endpoint; when it
+// cannot be read, assume the strict one.
+async function mustAlwaysShowNotification() {
+  try {
+    const subscription = await self.registration.pushManager.getSubscription()
+    if (!subscription || !subscription.endpoint) return true
+    const host = new URL(subscription.endpoint).hostname
+    return host === 'push.apple.com' || host.endsWith('.push.apple.com')
+  } catch {
+    return true
+  }
+}
+
+function askClientToPresent(client, message) {
+  return new Promise((resolve) => {
+    let settled = false
+    let timer
+    let channel
+    const deadline = Date.now() + FOREGROUND_ACK_TIMEOUT_MS
+    const finish = (shown) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      channel?.port1.close()
+      resolve(shown && Date.now() < deadline)
+    }
+    try {
+      channel = new MessageChannel()
+      channel.port1.onmessage = (reply) => finish(reply.data?.shown === true)
+      timer = setTimeout(() => finish(false), FOREGROUND_ACK_TIMEOUT_MS)
+      client.postMessage({ ...message, deadline }, [channel.port2])
+    } catch {
+      finish(false)
+    }
+  })
+}
+
+async function presentedInForeground(data, chatId, title) {
+  if (!['result', 'approval', 'question'].includes(data.kind) || typeof data.event_id !== 'string' || !data.event_id) return false
+  if (await mustAlwaysShowNotification()) return false
+  let clients = []
+  try {
+    clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+  } catch {
+    return false
+  }
+  const foreground = clients.filter((client) => client.visibilityState === 'visible' && client.focused)
+  if (!foreground.length) return false
+  const message = { type: 'push-foreground-event', kind: data.kind, event_id: data.event_id, chat_id: chatId, title, body: data.body || '' }
+  const answers = await Promise.all(foreground.map((client) => askClientToPresent(client, message)))
+  return answers.some(Boolean)
+}
+
 self.addEventListener('push', (event) => {
   let data = {}
   try {
@@ -275,13 +338,17 @@ self.addEventListener('push', (event) => {
       { action: 'dismiss', title: 'dismiss' },
     ],
   }
-  event.waitUntil(
-    Promise.all([
+  event.waitUntil((async () => {
+    // The page that took the event owns the unread state and syncs it back
+    // (`sync-unread`), so the badge is not counted twice here; and with no
+    // notification to tap there is no pending target to remember.
+    if (await presentedInForeground(data, chatId, title)) return
+    await Promise.all([
       self.registration.showNotification(title, options),
       incUnread(chatId),
       setPendingTarget(chatId),
     ])
-  )
+  })())
 })
 
 self.addEventListener('notificationclick', (event) => {

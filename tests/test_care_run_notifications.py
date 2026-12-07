@@ -58,8 +58,8 @@ def _setup(tmp_path: Path, *, schedule_id: str = CARE_ID):
     chat.last_response_status = "success"
     events: list[dict[str, object]] = []
     pcm._events = SimpleNamespace(publish=events.append)  # type: ignore[assignment]
-    pushes: list[tuple[str, str, str]] = []
-    pcm.notify_result_cb = lambda cid, title, snippet: pushes.append((cid, title, snippet))
+    pushes: list[tuple[str, str, str, str]] = []
+    pcm.notify_result_cb = lambda cid, title, snippet, event_id: pushes.append((cid, title, snippet, event_id))
     pcm._push_delay_seconds = 0
     # The dispatcher owns the run until it announces the outcome.
     pcm.begin_care_run(chat.chat_id)
@@ -155,7 +155,8 @@ async def test_the_run_end_notice_is_one_event_and_one_push(tmp_path: Path) -> N
     assert event["chat_id"] == chat.chat_id
     assert event["snippet"] == "Workspace care finished: 7 of 7 steps done."
     assert event["memory_pass"] is False and event["quiet_loop_run"] is False
-    assert pushes == [(chat.chat_id, "Workspace care", "Workspace care finished: 7 of 7 steps done.")]
+    assert event["event_id"]
+    assert pushes == [(chat.chat_id, "Workspace care", "Workspace care finished: 7 of 7 steps done.", event["event_id"])]
 
 
 @pytest.mark.parametrize(
@@ -176,6 +177,8 @@ async def test_a_care_turn_after_the_run_is_over_is_announced(
     # The run notice, then this turn as an ordinary result.
     assert [e["snippet"] for e in _results(events)] == ["Workspace care was cut off.", "a step finished"]
     assert len(pushes) == 2
+    assert [push[3] for push in pushes] == [event["event_id"] for event in _results(events)]
+    assert pushes[0][3] != pushes[1][3]
 
 
 async def test_a_care_run_approval_or_question_still_notifies_once(tmp_path: Path) -> None:

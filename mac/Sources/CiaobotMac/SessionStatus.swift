@@ -22,9 +22,9 @@ final class AppSessionStatus: ObservableObject {
     /// The connection's own WebKit store. Never the default shared store.
     private(set) var dataStore: WKWebsiteDataStore?
     private(set) var tlsIdentity: LocalEngineTLSIdentity?
-    /// The live main web view, used only to open a chat path on the exact
+    /// The live main web view, used by native actions on the exact
     /// selected origin. Weak: closing or replacing the view clears it naturally.
-    private weak var webView: WKWebView?
+    private(set) weak var webView: WKWebView?
     /// One selected chat path waiting for a web view to attach. It is cleared
     /// by a connection change and never claimed to have opened until loaded.
     private var pendingPicker: PinnedWidgetDestination?

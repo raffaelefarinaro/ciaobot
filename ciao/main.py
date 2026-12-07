@@ -9,6 +9,7 @@ import signal
 import sys
 import threading
 import time
+import uuid
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from datetime import UTC, datetime
@@ -1127,7 +1128,7 @@ async def _run_server_locked(
 
     # Wire push delivery into the broker drive task so a successful turn
     # notifies subscribed devices even when no WebSocket client is connected.
-    def _notify_result(chat_id: str, title: str, snippet: str) -> None:
+    def _notify_result(chat_id: str, title: str, snippet: str, event_id: str) -> None:
         focused = app.state.focused_chats.get(chat_id, 0)
         if focused > 0:
             return  # someone has the chat open in foreground; skip OS push
@@ -1135,6 +1136,8 @@ async def _run_server_locked(
         if pm is None:
             return
         payload = {
+            "kind": "result",
+            "event_id": event_id,
             "title": title or "Ciaobot",
             "body": snippet or "New message",
             "chat_id": chat_id,
@@ -1162,6 +1165,8 @@ async def _run_server_locked(
             return
         body = f"{tool_name}: {message}" if tool_name else message
         payload = {
+            "kind": "approval",
+            "event_id": uuid.uuid4().hex,
             "title": "Ciaobot needs approval",
             "body": body or "Tool approval required",
             "chat_id": chat_id,
@@ -1200,6 +1205,8 @@ async def _run_server_locked(
         if pm is None:
             return
         payload = {
+            "kind": "question",
+            "event_id": uuid.uuid4().hex,
             "title": "Ciaobot has a question",
             "body": question_text or "The model needs your input",
             "chat_id": chat_id,
