@@ -164,6 +164,7 @@ class PushManager:
             return 0
         try:
             from pywebpush import WebPushException, webpush
+            from requests.exceptions import Timeout
         except Exception:
             logger.warning("pywebpush not installed, skipping push")
             return 0
@@ -184,14 +185,19 @@ class PushManager:
                     timeout=10,
                 )
                 accepted += 1
+            # Exception messages and tracebacks can contain private push URLs or response bodies.
             except WebPushException as exc:  # type: ignore[misc]
                 status = getattr(getattr(exc, "response", None), "status_code", None)
                 if status in (404, 410):
                     dead.append(sub.get("endpoint", ""))
+                elif isinstance(status, int):
+                    logger.warning("Web Push rejected (HTTP %d)", status)
                 else:
-                    logger.warning("Push failed (%s): %s", status, exc)
+                    logger.warning("Web Push request failed")
+            except Timeout:
+                logger.warning("Web Push request timed out")
             except Exception:
-                logger.exception("Push send error")
+                logger.error("Unexpected Web Push send error")
         if dead:
             with self._lock:
                 self._subs = [s for s in self._subs if s.get("endpoint") not in dead]
