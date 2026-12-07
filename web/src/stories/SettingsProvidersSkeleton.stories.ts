@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect } from 'storybook/test'
 import SettingsProvidersSkeleton from '../components/settings/SettingsProvidersSkeleton.vue'
+import { settingsScope } from './settingsScope'
 
 /**
  * The Providers page's first-load placeholder, beside the loaded page's own
@@ -10,6 +11,7 @@ import SettingsProvidersSkeleton from '../components/settings/SettingsProvidersS
  * built on settingsPanels.css's own row boxes.
  */
 const meta = {
+  decorators: [settingsScope],
   id: 'settings-providers-skeleton',
   title: 'Settings/Providers skeleton',
   component: SettingsProvidersSkeleton,

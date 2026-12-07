@@ -1,22 +1,23 @@
 /*
- * Shared scoped styles for the Settings panes.
+ * Shared styles for the Settings panes, loaded once for the Settings subtree.
  *
- * Scoped CSS does not cross a component boundary: a rule in SettingsView's
- * own `<style scoped>` never reaches markup that now lives in a child SFC.
- * Every rule a Settings child panel needs lives here instead, and both
- * SettingsView.vue and the child pull it in with `<style scoped src>` so each
- * gets its own scope attribute over one copy of the source.
+ * Every selector starts with `.settings-pane`, SettingsView's root, so the
+ * generic names here (`.card`, `.hint`, `.badge`...) never reach the rest of
+ * the app, and each rule keeps the specificity the old per-component
+ * `<style scoped src>` copies had: the root's class stands in for the scope
+ * attribute. Keep that prefix on every new selector. SettingsView imports
+ * this file before any child panel, so a panel's own scoped rules still
+ * follow, and win ties against, these. A panel rendered outside SettingsView
+ * (a story) needs a `.settings-pane` ancestor and this import; see
+ * `stories/settingsScope.ts`.
  *
- * Rules are in their original SettingsView order, so relative cascade order
- * between them is unchanged. SettingsView loads this block before its own
- * `<style scoped>`, which keeps every rule that used to follow one of these
- * still following it.
+ * Rules are in their original SettingsView order.
  */
 
 /* A settings "card" is a plain section now: heading, optional one-line
    description, then hairline rows. No box, no fill - the page grid and the
    rows' own rules carry the structure (DESIGN.md, aligned pages). */
-.card {
+.settings-pane .card {
   width: 100%;
   margin: 0;
   padding: 0;
@@ -28,11 +29,11 @@
   scroll-margin-top: var(--space-4);
 }
 
-.card:focus {
+.settings-pane .card:focus {
   outline: none;
 }
 
-.section-title {
+.settings-pane .section-title {
   color: var(--fg);
   font-family: var(--font);
   font-size: var(--text-lg);
@@ -44,7 +45,7 @@
 
 /* No rule under the heading: the section's first row carries its own top
    hairline, so a second line here doubled it. */
-.settings-card-header {
+.settings-pane .settings-card-header {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
@@ -52,13 +53,13 @@
   border-bottom: 0;
 }
 
-.settings-card-header .hint {
+.settings-pane .settings-card-header .hint {
   color: var(--fg3);
 }
 
 /* A status pill in a section header ("on", "off", "ok") reads as the row's
    value, in text, not as a filled chip. Semantic colours still carry meaning. */
-.settings-card-header > .badge {
+.settings-pane .settings-card-header > .badge {
   padding: 0;
   border: 0;
   border-radius: 0;
@@ -70,34 +71,34 @@
   letter-spacing: 0;
 }
 
-.settings-card-header > .badge--warn { color: var(--warning); }
-.settings-card-header > .badge--error { color: var(--error-text); }
+.settings-pane .settings-card-header > .badge--warn { color: var(--warning); }
+.settings-pane .settings-card-header > .badge--error { color: var(--error-text); }
 
 /* No divider when the header is the only element in the card (nothing below
    it to separate). v-if="false" siblings render as comment nodes, which
    :last-child ignores, so this also covers cards whose body is conditional. */
-.settings-card-header:last-child {
+.settings-pane .settings-card-header:last-child {
   padding-bottom: 0;
   border-bottom: none;
 }
 
-.settings-card-header--split {
+.settings-pane .settings-card-header--split {
   flex-direction: row;
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-4);
 }
 
-.settings-card-header--split > div {
+.settings-pane .settings-card-header--split > div {
   min-width: 0;
 }
 
-.settings-card-header .hint {
+.settings-pane .settings-card-header .hint {
   margin: var(--space-1) 0 0;
   max-width: 76ch;
 }
 
-.settings-card-header-actions {
+.settings-pane .settings-card-header-actions {
   display: flex;
   gap: var(--space-2);
   flex-wrap: wrap;
@@ -105,41 +106,41 @@
   flex: 0 0 auto;
 }
 
-.hint--compact {
+.settings-pane .hint--compact {
   margin: 0;
 }
 
-.action-row {
+.settings-pane .action-row {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
 }
 
-.action-row > button {
+.settings-pane .action-row > button {
   flex: 1 1 0;
 }
 
-.settings-actions {
+.settings-pane .settings-actions {
   justify-content: flex-end;
   margin-top: var(--space-2);
 }
 
-.settings-actions > button {
+.settings-pane .settings-actions > button {
   flex: 0 0 auto;
   min-width: 150px;
 }
 
-.action-result {
+.settings-pane .action-result {
   font-size: var(--text-sm);
   color: var(--fg2);
   padding: 4px 0;
 }
 
-.action-result.--error {
+.settings-pane .action-result.--error {
   color: var(--error-text);
 }
 
-.routine-info {
+.settings-pane .routine-info {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -147,7 +148,7 @@
   max-width: 62ch;
 }
 
-.routine-name {
+.settings-pane .routine-name {
   font-size: var(--text-sm);
   font-weight: 600;
   color: var(--fg);
@@ -156,8 +157,8 @@
   gap: 6px;
 }
 
-.routine-select,
-.routine-input {
+.settings-pane .routine-select,
+.settings-pane .routine-input {
   max-width: none;
   min-width: 0;
   width: 100%;
@@ -171,11 +172,11 @@
   min-height: 38px;
 }
 
-.routine-input::placeholder {
+.settings-pane .routine-input::placeholder {
   color: var(--fg3);
 }
 
-.routine-select {
+.settings-pane .routine-select {
   appearance: none;
   -webkit-appearance: none;
   -moz-appearance: none;
@@ -186,12 +187,12 @@
   background-size: 12px 12px;
 }
 
-.routine-select::-ms-expand {
+.settings-pane .routine-select::-ms-expand {
   display: none;
 }
 
-.setting-row,
-.credential-row {
+.settings-pane .setting-row,
+.settings-pane .credential-row {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -199,18 +200,18 @@
   border-top: 1px solid var(--border);
 }
 
-.setting-row--inline {
+.settings-pane .setting-row--inline {
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
 }
 
-.setting-row-main {
+.settings-pane .setting-row-main {
   min-width: 0;
 }
 
-.setting-row-main--inline {
+.settings-pane .setting-row-main--inline {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -218,13 +219,13 @@
   width: 100%;
 }
 
-.credential-row .routine-input {
+.settings-pane .credential-row .routine-input {
   max-width: none;
   min-width: 0;
   width: 100%;
 }
 
-.settings-checkbox {
+.settings-pane .settings-checkbox {
   width: 20px;
   height: 20px;
   flex: 0 0 auto;
@@ -232,7 +233,7 @@
   accent-color: var(--accent);
 }
 
-.settings-checkbox-hit {
+.settings-pane .settings-checkbox-hit {
   width: var(--touch);
   height: var(--touch);
   flex: 0 0 var(--touch);
@@ -243,23 +244,23 @@
 }
 
 @container (max-width: 720px) {
-  .settings-card-header--split,
-  .setting-row--inline:not(.setting-row--toggle),
-  .setting-row-main--inline {
+  .settings-pane .settings-card-header--split,
+  .settings-pane .setting-row--inline:not(.setting-row--toggle),
+  .settings-pane .setting-row-main--inline {
     flex-direction: column;
     align-items: stretch;
   }
-  .settings-card-header-actions {
+  .settings-pane .settings-card-header-actions {
     justify-content: stretch;
   }
-  .settings-card-header-actions .btn-small {
+  .settings-pane .settings-card-header-actions .btn-small {
     flex: 1 1 auto;
   }
-  .settings-actions > button {
+  .settings-pane .settings-actions > button {
     flex: 1 1 auto;
   }
-  .routine-select,
-  .routine-input {
+  .settings-pane .routine-select,
+  .settings-pane .routine-input {
     max-width: none;
     min-height: 44px;
   }
@@ -267,7 +268,7 @@
 
 /* Asset lists (skills, subagents, commands, MCP servers) are hairline rows,
    not bordered boxes: the same list pattern as every aligned page. */
-.skill-list {
+.settings-pane .skill-list {
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -275,7 +276,7 @@
   border-top: 1px solid var(--border);
 }
 
-.settings-form-panel {
+.settings-pane .settings-form-panel {
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -287,36 +288,36 @@
   background: color-mix(in srgb, var(--bg) 72%, transparent);
 }
 
-.asset-actions {
+.settings-pane .asset-actions {
   display: flex;
   gap: 8px;
   margin-top: var(--space-2);
   flex-wrap: wrap;
 }
 
-.asset-actions .btn-small {
+.settings-pane .asset-actions .btn-small {
   flex: 0 0 auto;
 }
 
-.settings-field-grid {
+.settings-pane .settings-field-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-3);
 }
 
-.settings-field--wide {
+.settings-pane .settings-field--wide {
   grid-column: 1 / -1;
 }
 
-.settings-field {
+.settings-pane .settings-field {
   display: flex;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
 }
 
-.settings-field > .ws-label,
-.settings-label-row {
+.settings-pane .settings-field > .ws-label,
+.settings-pane .settings-label-row {
   min-height: 20px;
   display: flex;
   align-items: center;
@@ -324,19 +325,19 @@
   min-width: 0;
 }
 
-.settings-field .routine-input {
+.settings-pane .settings-field .routine-input {
   max-width: none;
   min-width: 0;
   width: 100%;
 }
 
 @container (max-width: 720px) {
-  .settings-field-grid {
+  .settings-pane .settings-field-grid {
     grid-template-columns: 1fr;
   }
 }
 
-.skill-row {
+.settings-pane .skill-row {
   display: flex;
   justify-content: space-between;
   gap: 12px;
@@ -349,24 +350,24 @@
   cursor: pointer;
 }
 
-.skill-row:hover .skill-name,
-.skill-row:hover .command-name {
+.settings-pane .skill-row:hover .skill-name,
+.settings-pane .skill-row:hover .command-name {
   color: var(--accent);
 }
 
-.skill-main {
+.settings-pane .skill-main {
   flex: 1 1 auto;
   min-width: 0;
 }
 
-.skill-title-row {
+.settings-pane .skill-title-row {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
 
-.skill-name {
+.settings-pane .skill-name {
   color: var(--fg);
   font-size: var(--text-sm);
   font-weight: 600;
@@ -375,34 +376,34 @@
   white-space: nowrap;
 }
 
-.skill-description,
-.skill-source {
+.settings-pane .skill-description,
+.settings-pane .skill-source {
   margin: 4px 0 0;
   color: var(--fg2);
   font-size: var(--text-xs);
   line-height: 1.35;
 }
 
-.skill-description {
+.settings-pane .skill-description {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
 
-.skill-row.expanded .skill-description {
+.settings-pane .skill-row.expanded .skill-description {
   display: block;
   -webkit-line-clamp: unset;
   overflow: visible;
 }
 
-.skill-chevron {
+.settings-pane .skill-chevron {
   font-size: var(--text-xs);
   color: var(--fg2);
   flex-shrink: 0;
 }
 
-.skill-detail {
+.settings-pane .skill-detail {
   margin-top: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--border);
@@ -411,7 +412,7 @@
   gap: 6px;
 }
 
-.skill-meta {
+.settings-pane .skill-meta {
   display: flex;
   align-items: flex-start;
   gap: 6px;
@@ -420,7 +421,7 @@
   margin: 0;
 }
 
-.skill-meta-label {
+.settings-pane .skill-meta-label {
   display: inline-block;
   min-width: 84px;
   color: var(--fg2);
@@ -428,11 +429,11 @@
   flex-shrink: 0;
 }
 
-.command-title-row {
+.settings-pane .command-title-row {
   flex-wrap: wrap;
 }
 
-.skill-badges {
+.settings-pane .skill-badges {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -443,8 +444,8 @@
 
 /* Origin tags (Custom, Built-in, Installed) are small squared tags, not
    filled count-style badges (DESIGN.md: --radius-xs is for tags). */
-.command-source,
-.set-tag {
+.settings-pane .command-source,
+.settings-pane .set-tag {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
@@ -461,8 +462,8 @@
   text-transform: none;
 }
 
-.command-source.badge--success,
-.set-tag--custom {
+.settings-pane .command-source.badge--success,
+.settings-pane .set-tag--custom {
   border-color: color-mix(in srgb, var(--success) 45%, var(--border));
   color: var(--fg);
 }
@@ -474,15 +475,15 @@
    .set-row-body opened in place. .set-subrow is an indented key/value row
    under a head. Text actions use .set-link; the "..." trigger uses
    .set-menu-btn and opens a .settings-menu. */
-.set-list {
+.settings-pane .set-list {
   border-top: 1px solid var(--border);
 }
 
-.set-row {
+.settings-pane .set-row {
   border-bottom: 1px solid var(--border);
 }
 
-.set-row-head {
+.settings-pane .set-row-head {
   display: flex;
   align-items: center;
   gap: var(--space-3);
@@ -490,12 +491,12 @@
   padding: 8px 0;
 }
 
-.set-row-main {
+.settings-pane .set-row-main {
   flex: 1 1 auto;
   min-width: 0;
 }
 
-.set-row-title {
+.settings-pane .set-row-title {
   display: block;
   margin: 0;
   color: var(--fg);
@@ -506,7 +507,7 @@
   white-space: nowrap;
 }
 
-.set-row-sub {
+.settings-pane .set-row-sub {
   display: block;
   margin: 0;
   color: var(--fg3);
@@ -514,18 +515,18 @@
   line-height: 1.4;
 }
 
-.set-row-actions {
+.settings-pane .set-row-actions {
   display: flex;
   align-items: center;
   gap: var(--space-3);
   flex: 0 0 auto;
 }
 
-.set-row-body {
+.settings-pane .set-row-body {
   padding: 0 0 var(--space-4) 20px;
 }
 
-.set-dot {
+.settings-pane .set-dot {
   width: 8px;
   height: 8px;
   flex: 0 0 8px;
@@ -533,7 +534,7 @@
   background: var(--swatch, var(--accent));
 }
 
-.set-subrow {
+.settings-pane .set-subrow {
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -543,25 +544,25 @@
   border-top: 1px solid var(--border);
 }
 
-.set-subrow-label {
+.settings-pane .set-subrow-label {
   flex: 0 0 128px;
   color: var(--fg3);
   font-size: var(--text-sm);
 }
 
-.set-subrow-control {
+.settings-pane .set-subrow-control {
   flex: 1 1 auto;
   min-width: 0;
   max-width: 360px;
 }
 
 /* A sentence explaining the subrow above it, on the same indent as its label. */
-.set-subrow-hint {
+.settings-pane .set-subrow-hint {
   margin: 0;
   padding: 0 0 6px 16px;
 }
 @media (pointer: coarse) {
-  .set-subrow-hint a {
+  .settings-pane .set-subrow-hint a {
     display: inline-flex;
     align-items: center;
     min-height: var(--touch);
@@ -574,7 +575,7 @@
    touch target every other settings control has. The 44px minimum is for
    touch only: on a fine pointer a link at the end of a paragraph stays an
    ordinary inline link, so it does not force a 44px line box. */
-.settings-help-link {
+.settings-pane .settings-help-link {
   display: inline-flex;
   align-items: center;
   min-height: var(--touch);
@@ -582,10 +583,10 @@
 }
 
 @media not (pointer: coarse) {
-  p > .settings-help-link:not(.set-link) { display: inline; min-height: 0; }
+  .settings-pane p > .settings-help-link:not(.set-link) { display: inline; min-height: 0; }
 }
 
-.settings-disclosure {
+.settings-pane .settings-disclosure {
   align-self: flex-start;
   min-height: 32px;
   padding: 0;
@@ -597,16 +598,16 @@
   cursor: pointer;
 }
 
-.settings-disclosure:hover {
+.settings-pane .settings-disclosure:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 
 @media (pointer: coarse) {
-  .settings-disclosure { min-height: var(--touch); }
+  .settings-pane .settings-disclosure { min-height: var(--touch); }
 }
 
-.set-link {
+.settings-pane .set-link {
   min-height: 32px;
   padding: 0;
   border: 0;
@@ -618,12 +619,12 @@
   white-space: nowrap;
 }
 
-.set-link:hover { text-decoration: underline; text-underline-offset: 3px; }
-.set-link:disabled { opacity: 0.5; cursor: not-allowed; text-decoration: none; }
-.set-link--quiet { color: var(--fg2); }
-.set-link--quiet:hover { color: var(--fg); }
+.settings-pane .set-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.settings-pane .set-link:disabled { opacity: 0.5; cursor: not-allowed; text-decoration: none; }
+.settings-pane .set-link--quiet { color: var(--fg2); }
+.settings-pane .set-link--quiet:hover { color: var(--fg); }
 
-.provider-action {
+.settings-pane .provider-action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -635,8 +636,8 @@
 /* Disclosure buttons (Reconnect, Connect): a trailing drawn caret points down
    when closed and turns up when open. Reka sets data-state and aria-expanded
    on the trigger. */
-.provider-disclosure { gap: var(--space-2); }
-.provider-disclosure::after {
+.settings-pane .provider-disclosure { gap: var(--space-2); }
+.settings-pane .provider-disclosure::after {
   content: '';
   flex: 0 0 auto;
   width: 6px;
@@ -647,17 +648,17 @@
   transform: rotate(45deg);
   transition: transform 120ms var(--ease);
 }
-.provider-disclosure[data-state='open']::after { transform: rotate(-135deg); margin-top: 3px; }
+.settings-pane .provider-disclosure[data-state='open']::after { transform: rotate(-135deg); margin-top: 3px; }
 @media (prefers-reduced-motion: reduce) {
-  .provider-disclosure::after { transition: none; }
+  .settings-pane .provider-disclosure::after { transition: none; }
 }
-.provider-disclosure:focus-visible {
+.settings-pane .provider-disclosure:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
   border-radius: var(--radius-sm);
 }
 
-.set-menu-btn {
+.settings-pane .set-menu-btn {
   width: 34px;
   height: 34px;
   display: inline-grid;
@@ -672,13 +673,13 @@
   letter-spacing: 1px;
 }
 
-.set-menu-btn:hover,
-.set-menu-btn[data-state="open"] {
+.settings-pane .set-menu-btn:hover,
+.settings-pane .set-menu-btn[data-state="open"] {
   background: var(--bg3);
   color: var(--fg);
 }
 
-.set-empty {
+.settings-pane .set-empty {
   margin: 0;
   padding: 14px 0;
   border-top: 1px solid var(--border);
@@ -687,14 +688,14 @@
   font-size: var(--text-sm);
 }
 
-.set-empty strong {
+.settings-pane .set-empty strong {
   display: block;
   color: var(--fg);
   font-weight: 500;
 }
 
 /* Segmented control for a small closed set (thinking level). */
-.set-seg {
+.settings-pane .set-seg {
   display: inline-flex;
   flex-wrap: wrap;
   padding: 2px;
@@ -703,7 +704,7 @@
   background: var(--bg);
 }
 
-.set-seg button {
+.settings-pane .set-seg button {
   min-height: 30px;
   padding: 0 10px;
   border: 0;
@@ -715,62 +716,62 @@
   cursor: pointer;
 }
 
-.set-seg button[aria-checked="true"] {
+.settings-pane .set-seg button[aria-checked="true"] {
   background: var(--bg3);
   color: var(--fg);
   font-weight: 600;
 }
 
-.set-seg button:disabled { opacity: 0.5; cursor: not-allowed; }
+.settings-pane .set-seg button:disabled { opacity: 0.5; cursor: not-allowed; }
 
 @media (pointer: coarse) {
-  .set-link, .set-seg button { min-height: var(--touch); }
-  .set-link {
+  .settings-pane .set-link, .settings-pane .set-seg button { min-height: var(--touch); }
+  .settings-pane .set-link {
     min-width: var(--touch);
     display: inline-flex;
     align-items: center;
     justify-content: center;
   }
-  .set-menu-btn { width: var(--touch); height: var(--touch); }
-  .routine-select, .routine-input { min-height: var(--touch); }
-  .custom-colors-actions .btn-small { min-height: var(--touch); }
+  .settings-pane .set-menu-btn { width: var(--touch); height: var(--touch); }
+  .settings-pane .routine-select, .settings-pane .routine-input { min-height: var(--touch); }
+  .settings-pane .custom-colors-actions .btn-small { min-height: var(--touch); }
 }
 
 @container (max-width: 720px) {
-  .set-subrow { flex-wrap: wrap; }
-  .set-subrow-label { flex-basis: 100%; }
-  .set-subrow-control { max-width: none; }
-  .set-row-body { padding-left: 0; }
+  .settings-pane .set-subrow { flex-wrap: wrap; }
+  .settings-pane .set-subrow-label { flex-basis: 100%; }
+  .settings-pane .set-subrow-control { max-width: none; }
+  .settings-pane .set-row-body { padding-left: 0; }
   /* A switch row keeps its label and switch on one line: the switch is short. */
-  .settings-switch-row.set-subrow { flex-wrap: nowrap; }
-  .settings-switch-row.set-subrow .set-subrow-label { flex: 1 1 auto; min-width: 0; }
+  .settings-pane .settings-switch-row.set-subrow { flex-wrap: nowrap; }
+  .settings-pane .settings-switch-row.set-subrow .set-subrow-label { flex: 1 1 auto; min-width: 0; }
 }
 
-.ws-label {
+.settings-pane .ws-label {
   font-size: var(--text-sm);
   color: var(--fg2);
 }
 
-.mcp-env-block,
-.mcp-tools-block {
+.settings-pane .mcp-env-block,
+.settings-pane .mcp-tools-block {
   margin-top: 10px;
 }
 
-.mcp-env-row {
+.settings-pane .mcp-env-row {
   margin-top: 8px;
 }
 
-.mcp-edit-grid {
+.settings-pane .mcp-edit-grid {
   margin-top: 8px;
 }
 
-.mcp-tag-grid {
+.settings-pane .mcp-tag-grid {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
 
-.mcp-tag {
+.settings-pane .mcp-tag {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -781,18 +782,18 @@
   font-family: var(--font-mono, monospace);
 }
 
-.mcp-tag--embedded {
+.settings-pane .mcp-tag--embedded {
   background: var(--bg);
   color: var(--fg);
 }
 
-.mcp-tag-grid--wide {
+.settings-pane .mcp-tag-grid--wide {
   gap: 8px;
 }
 
 /* Row "..." menu (Reka DropdownMenu content, portalled to <body>; scoped
    attributes still apply because the markup is this component's). */
-.settings-menu {
+.settings-pane .settings-menu {
   z-index: 60;
   min-width: 180px;
   padding: 4px;
@@ -802,7 +803,7 @@
   box-shadow: 0 12px 32px rgb(0 0 0 / 28%);
 }
 
-.settings-menu-item {
+.settings-pane .settings-menu-item {
   display: flex;
   align-items: center;
   width: 100%;
@@ -818,23 +819,23 @@
   cursor: pointer;
 }
 
-.settings-menu-item[data-highlighted],
-.settings-menu-item:hover {
+.settings-pane .settings-menu-item[data-highlighted],
+.settings-pane .settings-menu-item:hover {
   background: var(--bg3);
   outline: none;
 }
 
-.settings-menu-item[data-disabled] { opacity: 0.5; cursor: not-allowed; }
-.settings-menu-item--caution { color: var(--warning); }
-.settings-menu-item--danger { color: var(--error-text); }
+.settings-pane .settings-menu-item[data-disabled] { opacity: 0.5; cursor: not-allowed; }
+.settings-pane .settings-menu-item--caution { color: var(--warning); }
+.settings-pane .settings-menu-item--danger { color: var(--error-text); }
 
 @media (pointer: coarse) {
-  .settings-menu-item { min-height: var(--touch); }
+  .settings-pane .settings-menu-item { min-height: var(--touch); }
 }
 
 /* A hairline row with its label or explanation on the left and a switch on
    the right (claude.ai connectors). */
-.settings-switch-row {
+.settings-pane .settings-switch-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -849,14 +850,14 @@
    bottom rule goes too: every other sub-row keeps its help text directly
    under its field, and a line between the row and that sentence reads as a
    separator the other rows do not have. */
-.settings-switch-row.set-subrow { padding-left: 16px; border-bottom: none; }
-.settings-switch-row .hint {
+.settings-pane .settings-switch-row.set-subrow { padding-left: 16px; border-bottom: none; }
+.settings-pane .settings-switch-row .hint {
   margin: 0;
   font-size: var(--text-sm);
 }
 /* A switch reads as state, keeping pink for the accent rather than an action.
    The visible On/Off word means it does not rely on colour. */
-.settings-switch {
+.settings-pane .settings-switch {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
@@ -870,14 +871,14 @@
   font-size: var(--text-sm);
   cursor: pointer;
 }
-.settings-switch:disabled { opacity: 0.6; cursor: default; }
-.settings-switch:focus-visible {
+.settings-pane .settings-switch:disabled { opacity: 0.6; cursor: default; }
+.settings-pane .settings-switch:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
   border-radius: var(--radius-sm);
 }
-.settings-switch .switch-word { min-width: 2.2em; text-align: right; }
-.settings-switch .switch-track {
+.settings-pane .settings-switch .switch-word { min-width: 2.2em; text-align: right; }
+.settings-pane .settings-switch .switch-track {
   position: relative;
   width: 36px;
   height: 20px;
@@ -886,7 +887,7 @@
   background: var(--bg3);
   transition: background 120ms ease, border-color 120ms ease;
 }
-.settings-switch .switch-track::after {
+.settings-pane .settings-switch .switch-track::after {
   content: '';
   position: absolute;
   top: 2px;
@@ -897,21 +898,21 @@
   background: var(--fg3);
   transition: transform 120ms ease, background 120ms ease;
 }
-.settings-switch[aria-checked='true'] .switch-word { color: var(--fg); }
-.settings-switch[aria-checked='true'] .switch-track {
+.settings-pane .settings-switch[aria-checked='true'] .switch-word { color: var(--fg); }
+.settings-pane .settings-switch[aria-checked='true'] .switch-track {
   border-color: transparent;
   background: var(--accent);
 }
-.settings-switch[aria-checked='true'] .switch-track::after {
+.settings-pane .settings-switch[aria-checked='true'] .switch-track::after {
   transform: translateX(16px);
   background: var(--on-accent);
 }
 @media (prefers-reduced-motion: reduce) {
-  .settings-switch .switch-track,
-  .settings-switch .switch-track::after { transition: none; }
+  .settings-pane .settings-switch .switch-track,
+  .settings-pane .settings-switch .switch-track::after { transition: none; }
 }
 
-.instance-toggle {
+.settings-pane .instance-toggle {
   display: flex;
   gap: 2px;
   padding: 2px;
@@ -923,7 +924,7 @@
 }
 /* A quiet segmented control: the current choice is a raised tile, not an
    accent fill - the accent stays reserved for each section's one action. */
-.toggle-btn {
+.settings-pane .toggle-btn {
   flex: 1;
   min-height: 36px;
   padding: 0 14px;
@@ -936,23 +937,23 @@
   font-weight: 600;
   transition: background 0.15s, color 0.15s;
 }
-.toggle-btn:hover:not(:disabled) {
+.settings-pane .toggle-btn:hover:not(:disabled) {
   color: var(--fg);
 }
-.toggle-btn.active {
+.settings-pane .toggle-btn.active {
   background: var(--bg3);
   color: var(--fg);
 }
 @media (pointer: coarse) {
-  .toggle-btn { min-height: var(--touch); }
+  .settings-pane .toggle-btn { min-height: var(--touch); }
 }
-.toggle-btn[aria-disabled="true"],
-.toggle-btn:disabled {
+.settings-pane .toggle-btn[aria-disabled="true"],
+.settings-pane .toggle-btn:disabled {
   opacity: 0.6;
   cursor: default;
 }
 
-.workspace-edit-actions {
+.settings-pane .workspace-edit-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -961,10 +962,10 @@
   padding-top: var(--space-3);
   border-top: 1px solid var(--border);
 }
-.workspace-edit-actions .btn-small {
+.settings-pane .workspace-edit-actions .btn-small {
   flex: 0 0 auto;
 }
-.workspace-select {
+.settings-pane .workspace-select {
   appearance: none;
   -webkit-appearance: none;
   -moz-appearance: none;
@@ -982,45 +983,45 @@
   cursor: pointer;
   transition: background 120ms var(--ease), border-color 120ms var(--ease);
 }
-.workspace-select:hover:not(:disabled) {
+.settings-pane .workspace-select:hover:not(:disabled) {
   background-color: var(--bg3);
 }
-.workspace-select:focus {
+.settings-pane .workspace-select:focus {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
   border-color: var(--accent);
 }
-.workspace-select:disabled {
+.settings-pane .workspace-select:disabled {
   opacity: 0.6;
   cursor: not-allowed;
 }
 /* Must stay below the base .workspace-select rule above. */
-@media (pointer: coarse) { .workspace-select { min-height: var(--touch); } }
+@media (pointer: coarse) { .settings-pane .workspace-select { min-height: var(--touch); } }
 /* Row text and control column shared with Settings child panels (moved from SettingsView). */
-.routine-detail {
+.settings-pane .routine-detail {
   font-size: var(--text-xs);
   color: var(--fg2);
   line-height: 1.35;
 }
-.routine-detail code {
+.settings-pane .routine-detail code {
   font-size: var(--text-xs);
   padding: 1px 4px;
   border-radius: 3px;
   background: var(--bg);
   color: var(--fg);
 }
-.custom-colors-actions {
+.settings-pane .custom-colors-actions {
   display: flex;
   justify-content: flex-end;
   gap: var(--space-2);
 }
-.settings-control {
+.settings-pane .settings-control {
   width: min(100%, 430px);
   min-width: 320px;
   flex: 0 0 auto;
 }
 @container (max-width: 720px) {
-  .settings-control {
+  .settings-pane .settings-control {
     min-width: 0;
     width: 100%;
   }

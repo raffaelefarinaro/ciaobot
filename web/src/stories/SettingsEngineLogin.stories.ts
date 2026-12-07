@@ -4,6 +4,7 @@ import SettingsEngineLogin from '../components/settings/SettingsEngineLogin.vue'
 import type { FixtureRoute } from './fixtureBoundary'
 import { connectedRender, json, neverSettles } from './settingsGeneralFixture'
 import { setDesktopClientForStory } from '../lib/pwaPlatform'
+import { settingsScope } from './settingsScope'
 
 const LOGIN = '/api/service/login'
 const REFUSED = 'storybook-alpha refused the change'
@@ -60,6 +61,7 @@ function loginStory(reads: Answer[], write?: Answer, width?: number): Pick<Story
 }
 
 const meta = {
+  decorators: [settingsScope],
   id: 'settings-engine-login',
   title: 'Settings general/SettingsEngineLogin',
   component: SettingsEngineLogin,

@@ -56,9 +56,10 @@ async function openTerminal() {
 }
 </script>
 
-<style scoped src="./settingsPanels.css"></style>
 <style scoped>
-.guidance { margin: 0 0 var(--space-3); min-width: 0; }
+/* Margin comes from the shared `.settings-form-panel` rule; a margin here was
+   always overridden by the parent pane's copy of that sheet. */
+.guidance { min-width: 0; }
 .guidance .hint { max-width: 70ch; }
 .guidance-actions { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); }
 code { user-select: text; overflow-wrap: anywhere; }

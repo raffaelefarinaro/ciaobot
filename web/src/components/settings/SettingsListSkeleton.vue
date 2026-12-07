@@ -154,7 +154,6 @@ withDefaults(defineProps<{
 }>(), { count: 3 })
 </script>
 
-<style scoped src="./settingsPanels.css"></style>
 
 <style scoped>
 /* A placeholder row is not a control: the loaded skill row is clickable, the

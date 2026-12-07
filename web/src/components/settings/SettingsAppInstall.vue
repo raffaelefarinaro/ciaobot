@@ -180,7 +180,6 @@ const originDetail = secureOrigin
 <!-- The card scaffolding (`.card`, `.section-title`, `.settings-card-header`,
      `.set-link`, `.set-tag`) lives in the sheet SettingsView also loads, which
      is what keeps this panel looking like the rest of Settings. -->
-<style scoped src="./settingsPanels.css"></style>
 
 <style scoped>
 /* Two permanent facts about the reader's own window and address, in the same

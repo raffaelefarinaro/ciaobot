@@ -5,7 +5,8 @@ import { signInPanel } from './signInFixture'
 import { useTerminalStore } from '../stores/terminal'
 import ProviderSignInGuidance from '../components/settings/ProviderSignInGuidance.vue'
 import { WORKSPACE } from './onboardingStagesFixture'
-const meta = { id: 'provider-sign-in-guidance', title: 'Onboarding runtime/Sign in guidance', component: ProviderSignInGuidance, args: { workspace: WORKSPACE, context: 'Storybook', command: 'storybook login' }, tags: ['!autodocs'], parameters: { docs: { disable: true }, controls: { disable: true } } , render: (args) => h(signInPanel(ProviderSignInGuidance, { ...args })) } satisfies Meta<typeof ProviderSignInGuidance>
+import { settingsScope } from './settingsScope'
+const meta = { decorators: [settingsScope], id: 'provider-sign-in-guidance', title: 'Onboarding runtime/Sign in guidance', component: ProviderSignInGuidance, args: { workspace: WORKSPACE, context: 'Storybook', command: 'storybook login' }, tags: ['!autodocs'], parameters: { docs: { disable: true }, controls: { disable: true } } , render: (args) => h(signInPanel(ProviderSignInGuidance, { ...args })) } satisfies Meta<typeof ProviderSignInGuidance>
 export default meta
 type Story = StoryObj<typeof meta>
 export const Default: Story = { play: async ({ canvasElement }) => { await waitFor(() => expect(canvasElement.textContent).toContain('storybook login')); expect(canvasElement.textContent).toContain('terminal runs on the engine host') } }

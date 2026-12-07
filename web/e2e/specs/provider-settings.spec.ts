@@ -1,6 +1,32 @@
 import { expect, test } from '@playwright/test'
 import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
 
+test('missing-provider install instructions retain the row’s body text', async ({ page }, testInfo) => {
+  await isolate(page, `missing-provider-${testInfo.workerIndex}`)
+  await page.route('**/api/settings/providers', route => route.fulfill({ json: { connections: {
+    claude: {
+      name: 'claude', label: 'Claude Code', ok: false, state: 'not_installed', auth: 'not_installed',
+      detail: 'Claude Code is not installed.', command: 'claude-install', terminal_action: 'claude-install',
+    },
+  } } }))
+  await page.route('**/api/host/terminal', route => route.fulfill({ json: {
+    available: true, platform: 'mac', actions: ['claude-install'],
+  } }))
+  await boot(page, '/settings/providers', '.provider-connections')
+  const instructions = page.locator('p').filter({ hasText: 'Install it with' })
+  const action = page.locator('p').filter({ has: page.getByRole('button', { name: 'Install Claude Code in Terminal' }) })
+  await expect(action).toBeVisible()
+  for (const paragraph of [instructions, action]) {
+    const body = await paragraph.evaluate(el => {
+      const style = getComputedStyle(el.parentElement!)
+      return { fontSize: style.fontSize, color: style.color, lineHeight: style.lineHeight }
+    })
+    await expect(paragraph).toHaveCSS('font-size', body.fontSize)
+    await expect(paragraph).toHaveCSS('color', body.color)
+    await expect(paragraph).toHaveCSS('line-height', body.lineHeight)
+  }
+})
+
 for (const mobile of [false, true]) {
   test(`a harness update runs in the Ciaobot terminal on ${mobile ? 'touch' : 'desktop'}`, async ({ browser }, testInfo) => {
     const context = await browser.newContext({

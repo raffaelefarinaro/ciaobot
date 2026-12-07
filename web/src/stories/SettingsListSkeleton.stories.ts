@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect } from 'storybook/test'
 import SettingsListSkeleton from '../components/settings/SettingsListSkeleton.vue'
+import { settingsScope } from './settingsScope'
 
 /**
  * The Settings cards' first-load placeholders, each beside the loaded card it
@@ -11,6 +12,7 @@ import SettingsListSkeleton from '../components/settings/SettingsListSkeleton.vu
  * panes these cards are laid out in.
  */
 const meta = {
+  decorators: [settingsScope],
   id: 'settings-list-skeleton',
   title: 'Settings/List skeleton',
   component: SettingsListSkeleton,

@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect, waitFor } from 'storybook/test'
 import SettingsDevices from '../components/settings/SettingsDevices.vue'
 import { held, json, ownerPanel, route, settled } from './settingsAccessFixture'
+import { settingsScope } from './settingsScope'
 
 /**
  * SettingsDevices (the `components-settings-settings-devices` inventory row,
@@ -10,6 +11,7 @@ import { held, json, ownerPanel, route, settled } from './settingsAccessFixture'
  * nothing else. Addresses are synthetic (documentation and reserved ranges).
  */
 const meta = {
+  decorators: [settingsScope],
   id: 'settings-devices',
   title: 'Settings access and memory/SettingsDevices',
   component: SettingsDevices,
