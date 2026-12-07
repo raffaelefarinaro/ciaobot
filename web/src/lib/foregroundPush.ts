@@ -24,7 +24,7 @@ export interface ForegroundPushState {
   focused: boolean
   /** The push's chat is the one on screen. */
   viewed: boolean
-  /** When this page last toasted for the push's chat, in ms; 0 for never. */
+  /** Timestamp of a matching toast in this chat, in ms; 0 for no match. */
   lastToastAt: number
   now: number
 }

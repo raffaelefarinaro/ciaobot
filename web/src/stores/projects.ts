@@ -1452,9 +1452,14 @@ export const useProjectStore = defineStore('projects', () => {
     return t
   }
 
-  // When each chat was last announced by a toast, so a push handed over by the
-  // service worker for the same event does not toast again. Session-only.
-  const chatToastAt: Record<string, number> = {}
+  // The engine sends the same title and snippet on both transports. A recent
+  // toast for a different payload in the same chat cannot cover this push.
+  const lastChatToast = new Map<string, { title: string; body: string; at: number }>()
+
+  function pushChatToast(toast: Omit<InAppToast, 'id'>) {
+    if (toast.chat_id) lastChatToast.set(toast.chat_id, { title: toast.title, body: toast.body, at: Date.now() })
+    pushToast(toast)
+  }
 
   /** A push the service worker handed to this page instead of raising a system
    *  notification. Returns whether the event is on screen here. */
@@ -1462,20 +1467,18 @@ export const useProjectStore = defineStore('projects', () => {
     if (typeof document === 'undefined') return false
     const chatId = typeof push.chat_id === 'string' ? push.chat_id : ''
     const now = Date.now()
+    const title = typeof push.title === 'string' && push.title ? push.title : 'ciaobot'
+    const body = typeof push.body === 'string' && push.body ? push.body : 'New message'
+    const previous = lastChatToast.get(chatId)
     const decision = foregroundPushDecision({
       visible: document.visibilityState === 'visible',
       focused: document.hasFocus(),
       viewed: isViewedChat(chatId),
-      lastToastAt: chatToastAt[chatId] ?? 0,
+      lastToastAt: previous?.title === title && previous.body === body ? previous.at : 0,
       now,
     })
     if (decision === 'toast') {
-      if (chatId) chatToastAt[chatId] = now
-      pushToast({
-        chat_id: chatId,
-        title: typeof push.title === 'string' && push.title ? push.title : 'ciaobot',
-        body: typeof push.body === 'string' && push.body ? push.body : 'New message',
-      })
+      pushChatToast({ chat_id: chatId, title, body })
     }
     return decision !== 'decline'
   }
@@ -5238,8 +5241,7 @@ export const useProjectStore = defineStore('projects', () => {
           if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
             // Remembered so the delayed push for this same result, handed
             // over by the service worker, does not toast a second time.
-            chatToastAt[msg.chat_id] = Date.now()
-            pushToast({
+            pushChatToast({
               chat_id: msg.chat_id,
               project_id: msg.project_id,
               title: msg.title || 'ciaobot',

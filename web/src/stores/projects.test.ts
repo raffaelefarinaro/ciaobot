@@ -1522,6 +1522,16 @@ describe('a push handed over by the service worker', () => {
     expect(store.toasts).toHaveLength(1)
   })
 
+  test('announces a distinct question after an approval in the same background chat', () => {
+    front()
+    const store = useProjectStore()
+    store.activeChatId = 'chat-here'
+    expect(store.presentForegroundPush(push)).toBe(true)
+    const question = { ...push, title: 'Ciaobot has a question', body: 'Which branch?' }
+    expect(store.presentForegroundPush(question)).toBe(true)
+    expect(store.toasts.map(toast => toast.body)).toEqual([push.body, question.body])
+  })
+
   test('needs no toast for the chat on screen', () => {
     front()
     const store = useProjectStore()
