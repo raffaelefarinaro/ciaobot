@@ -1509,6 +1509,20 @@ describe('a push handed over by the service worker', () => {
     Object.defineProperty(document, 'hasFocus', { value: vi.fn(() => focused), configurable: true })
   }
   const push = { chat_id: 'chat-other', title: 'Ciaobot needs approval', body: 'Bash: ls' }
+  beforeEach(() => {
+    const store = useProjectStore()
+    store.projects = [{ project_id: 'project-a', workspace: store.activeWorkspace }] as ProjectInfo[]
+    store.chats = [{ chat_id: push.chat_id, project_id: 'project-a' }] as ChatInfo[]
+  })
+
+  test('declines when the toast stack cannot show the chat', () => {
+    front()
+    const store = useProjectStore()
+    store.activeWorkspace = 'another-workspace'
+    expect(store.presentForegroundPush(push)).toBe(false)
+    expect(store.presentForegroundPush({ ...push, chat_id: 'unknown' })).toBe(false)
+    expect(store.toasts).toEqual([])
+  })
 
   test('toasts once for an event nothing on screen announced, then stays quiet for its re-sends', () => {
     front()

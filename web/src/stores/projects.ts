@@ -1466,6 +1466,10 @@ export const useProjectStore = defineStore('projects', () => {
   function presentForegroundPush(push: { chat_id?: unknown; title?: unknown; body?: unknown }): boolean {
     if (typeof document === 'undefined') return false
     const chatId = typeof push.chat_id === 'string' ? push.chat_id : ''
+    const viewed = isViewedChat(chatId)
+    // The toast stack only renders chats in this workspace. An unknown chat
+    // or another workspace's chat still needs its system notification.
+    if (chatId && !viewed && projectFor(chatId)?.workspace !== activeWorkspace.value) return false
     const now = Date.now()
     const title = typeof push.title === 'string' && push.title ? push.title : 'ciaobot'
     const body = typeof push.body === 'string' && push.body ? push.body : 'New message'
@@ -1473,7 +1477,7 @@ export const useProjectStore = defineStore('projects', () => {
     const decision = foregroundPushDecision({
       visible: document.visibilityState === 'visible',
       focused: document.hasFocus(),
-      viewed: isViewedChat(chatId),
+      viewed,
       lastToastAt: previous?.title === title && previous.body === body ? previous.at : 0,
       now,
     })
