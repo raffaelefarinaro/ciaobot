@@ -631,6 +631,13 @@ class _FakeEngine:
         # where a bootout takes effect at once.
         self.lingering = 0
         self.lingering_after_bootout = 0
+        # How many `launchctl print` probes still find the engine job after
+        # each bootout, modelling launchd tearing the job down after `bootout`
+        # has returned (and after the port has gone quiet). While it is there a
+        # start is refused the way launchd refuses it: `bootstrap` fails with
+        # EIO and nothing starts.
+        self.teardown_polls = 0
+        self.teardown_polls_after_bootout = 0
         # Set by a test that wants the engine to answer a probe with a
         # failure — a rolled-back-up opener that cannot reach it.
         self.post_error: Exception | None = None
@@ -676,9 +683,28 @@ class _FakeEngine:
             # Every bootout relights the lingering window, so each one has to
             # be waited out on its own.
             self.lingering = self.lingering_after_bootout
+            self.teardown_polls = self.teardown_polls_after_bootout
+        if args[0] == "print" and args[-1].endswith(SERVER_LABEL) and not self.up:
+            if self.teardown_polls > 0:
+                self.teardown_polls -= 1
+                return subprocess.CompletedProcess(
+                    args, 0, f"{SERVER_LABEL} = {{\n\tstate = running\n}}\n", ""
+                )
+            return subprocess.CompletedProcess(
+                args, 113, "", f'Could not find service "{SERVER_LABEL}" in domain for user gui: 501'
+            )
         return subprocess.CompletedProcess(args, 0, "", "")
 
     def start_service(self) -> SimpleNamespace:
+        if not self.up and self.teardown_polls > 0:
+            # launchd still has the booted-out job: `bootstrap` is refused
+            # with EIO and `kickstart -k` with EALREADY and no output, so the
+            # starter reports the bootstrap's own words and nothing runs.
+            return SimpleNamespace(
+                ok=False,
+                message="Bootstrap failed: 5: Input/output error\n"
+                "Try re-running the command as root for richer errors.",
+            )
         self.starts += 1
         self.up = True
         return SimpleNamespace(ok=True)
@@ -889,7 +915,7 @@ def _loaded_job(
     """
 
     def launchctl(args: list[str]) -> subprocess.CompletedProcess[str]:
-        if args[0] == "print" and args[-1].endswith(SERVER_LABEL):
+        if args[0] == "print" and args[-1].endswith(SERVER_LABEL) and engine.up:
             if program is None:
                 return subprocess.CompletedProcess(
                     args, 113, "", f'Could not find service "{SERVER_LABEL}" in domain for uid: 501'
@@ -936,7 +962,7 @@ def _loaded_hosted_job(
     rendered = "\n".join(f"\t\t{argument}" for argument in arguments)
 
     def launchctl(args: list[str]) -> subprocess.CompletedProcess[str]:
-        if args[0] == "print" and args[-1].endswith(SERVER_LABEL):
+        if args[0] == "print" and args[-1].endswith(SERVER_LABEL) and engine.up:
             return subprocess.CompletedProcess(
                 args,
                 0,
@@ -1636,6 +1662,59 @@ def test_rollback_waits_for_the_engine_to_stop_before_restarting(tmp_path: Path)
     assert result.phase == "rolled_back"
     assert started_while_up == [False]
     assert _env_version(engine.live_env) == FROM_VERSION
+
+
+def test_apply_starts_the_new_engine_only_once_launchd_has_forgotten_the_old_job(
+    tmp_path: Path,
+) -> None:
+    op, state, receipt_path, engine = _staged(tmp_path, phase="applying")
+    # The port goes quiet well before launchd has finished with a booted-out
+    # job: the engine closes its listener first and then takes its shutdown
+    # grace. A start in that window is refused by launchd ("Bootstrap failed:
+    # 5: Input/output error", kickstart EALREADY), and when the rollback's own
+    # start lands in the same window the engine is left down. The job below is
+    # still in launchd for three `print` probes after every bootout.
+    engine.teardown_polls_after_bootout = 3
+
+    result = _run(engine, op, state, receipt_path)
+
+    assert result.phase == "applied", result.error
+    assert engine.starts == 1
+    assert engine.up is True
+    assert _env_version(engine.live_env) == TO_VERSION
+
+
+def test_rollback_starts_the_old_engine_only_once_launchd_has_forgotten_the_job(
+    tmp_path: Path,
+) -> None:
+    op, state, receipt_path, engine = _staged(tmp_path, phase="applying")
+    engine.teardown_polls_after_bootout = 3
+
+    result = _run(engine, op, state, receipt_path, run=_broken_probe(engine))
+
+    assert result.phase == "rolled_back", result.error
+    assert "Input/output error" not in (result.error or "")
+    assert engine.up is True
+    assert engine.starts == 1
+    assert _env_version(engine.live_env) == FROM_VERSION
+
+
+def test_apply_touches_nothing_when_launchd_never_forgets_the_old_job(
+    tmp_path: Path, phases: list[str]
+) -> None:
+    op, state, receipt_path, engine = _staged(tmp_path, phase="applying")
+    # A job launchd still holds at the deadline is not a stopped engine: moving
+    # its env out from under it, or starting into the refusal, are both worse
+    # than reporting a stop that did not complete.
+    engine.teardown_polls_after_bootout = 10_000
+
+    result = _run(engine, op, state, receipt_path)
+
+    assert result.phase == "failed"
+    assert "did not stop" in (result.error or "")
+    assert phases == ["stopping", "failed"]
+    assert _env_version(engine.live_env) == FROM_VERSION
+    assert not (Path(op.stage_dir) / PREVIOUS_ENV_NAME).exists()
 
 
 def test_local_opener_bypasses_the_system_proxy() -> None:

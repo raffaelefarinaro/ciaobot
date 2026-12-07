@@ -26,12 +26,14 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Protocol, Sequence
 
 from ciao import install_receipt, macos_service
 from ciao.os_support.private import make_private, mkstemp_private
+from ciao.server_host import EXIT_TIMEOUT_SECONDS
 
 if TYPE_CHECKING:
     from ciao.engine_update import Operation, UpdateError
@@ -66,6 +68,18 @@ _RECOVER_INTERVAL = 30
 # default is `macos_service._launchctl`, so the only place launchd is ever
 # named is the one place the installer already owns.
 Launchctl = Callable[[list[str]], subprocess.CompletedProcess[str]]
+
+# How long a stop waits for launchd to forget the engine job after `bootout`.
+# `bootout` returns while launchd is still tearing the job down, and the engine
+# stops answering HTTP well before its process exits (the hosted job's stop
+# grace is `STOP_GRACE_SECONDS`, and launchd only kills it at `ExitTimeOut`).
+# A `bootstrap` that lands in that window fails with
+# "Bootstrap failed: 5: Input/output error" and the `kickstart -k` after it with
+# EALREADY (37) and no output, so a start never happens and nothing ever starts
+# the engine again. Outlasting launchd's own kill deadline is what makes "gone"
+# a fact rather than a race.
+_TEARDOWN_TIMEOUT_S = float(EXIT_TIMEOUT_SECONDS + 15)
+_TEARDOWN_POLL_S = macos_service.RELOAD_POLL_INTERVAL_S
 
 
 class UnsupportedPlatformError(RuntimeError):
@@ -615,10 +629,12 @@ class MacUpdateHost:
         launchctl: Launchctl | None = None,
         uid: int | None = None,
         label: str = "",
+        sleep: Callable[[float], None] | None = None,
     ) -> None:
         self._launchctl: Launchctl = launchctl or macos_service._launchctl
         self._uid = macos_service._getuid() if uid is None else uid
         self._label = label or self._receipt_label()
+        self._sleep: Callable[[float], None] = sleep or time.sleep
 
     @staticmethod
     def _receipt_label() -> str:
@@ -681,14 +697,43 @@ class MacUpdateHost:
         return macos_service.start_service(label=self._label)
 
     def stop_engine(self, wait: Callable[[], bool] | None = None) -> bool:
-        """``launchctl bootout`` the engine, then run ``wait`` if it was given.
+        """``launchctl bootout`` the engine, wait for launchd to forget it, then ``wait``.
 
-        ``bootout`` returns before launchd has finished with the job, which is
-        why the forward path waits at all; the rollback waits as a step of its
-        own, so it asks for the bootout alone.
+        ``bootout`` returns before launchd has finished with the job, and the
+        engine's port closes before its process exits. A start in that window
+        is refused by launchd (see :data:`_TEARDOWN_TIMEOUT_S`), so "stopped"
+        means the job is gone from launchd, not merely that the port is quiet.
+        A job still there at the deadline answers ``False``: the forward path
+        then touches nothing and the rollback leaves the swap to the recovery
+        agent, rather than either starting into a refusal. ``wait`` is the
+        transaction's own port probe; the rollback waits on the port as a step
+        of its own, so it passes none.
         """
         self._launchctl(["bootout", self._target()])
+        if not self._wait_for_job_gone():
+            return False
         return wait() if wait is not None else True
+
+    def _wait_for_job_gone(self) -> bool:
+        """Poll ``launchctl print`` until the engine job is gone; False at the deadline.
+
+        Only launchd's own "could not find service" counts as gone. Anything
+        else, a launchctl that cannot run included, is a job that may still be
+        there, which is exactly the case a start must not race.
+        """
+        polls = max(1, int(_TEARDOWN_TIMEOUT_S / _TEARDOWN_POLL_S))
+        for attempt in range(polls):
+            try:
+                printed = self._launchctl(["print", self._target()])
+            except OSError:
+                printed = None
+            if printed is not None and printed.returncode != 0:
+                text = f"{printed.stdout or ''}\n{printed.stderr or ''}".lower()
+                if "could not find service" in text:
+                    return True
+            if attempt + 1 < polls:
+                self._sleep(_TEARDOWN_POLL_S)
+        return False
 
     def server_command(self) -> tuple[str, ...] | None:
         """What the loaded engine job runs, or the plist's, or ``None``.
@@ -967,7 +1012,11 @@ def current_update_host() -> UpdateHost:
 
 
 def default_update_host(
-    *, launchctl: Launchctl | None = None, uid: int | None = None, label: str = ""
+    *,
+    launchctl: Launchctl | None = None,
+    uid: int | None = None,
+    label: str = "",
+    sleep: Callable[[float], None] | None = None,
 ) -> UpdateHost:
     """The host the transaction uses when its caller names none.
 
@@ -975,8 +1024,9 @@ def default_update_host(
     name, so it gets the macOS host on any OS: that is how the transaction's
     macOS tests drive it on Linux CI. An empty ``label`` is
     resolved from the install receipt by :class:`MacUpdateHost` itself.
-    Otherwise it is the macOS host on every platform.
+    Otherwise it is the macOS host on every platform. ``sleep`` is the
+    transaction's own, so the stop's teardown poll waits on the same clock.
     """
     if launchctl is not None or uid is not None or label:
-        return MacUpdateHost(launchctl=launchctl, uid=uid, label=label)
-    return MacUpdateHost()
+        return MacUpdateHost(launchctl=launchctl, uid=uid, label=label, sleep=sleep)
+    return MacUpdateHost(sleep=sleep)

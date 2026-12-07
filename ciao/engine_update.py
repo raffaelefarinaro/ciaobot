@@ -868,7 +868,7 @@ def run_apply(
     root.mkdir(parents=True, exist_ok=True)
     post = http_post or _post_json
     get = http_get or _get_json
-    platform = host or default_update_host(launchctl=launchctl, uid=uid)
+    platform = host or default_update_host(launchctl=launchctl, uid=uid, sleep=sleep)
     start = start_service or platform.start_engine
     base = f"http://localhost:{platform.engine_port() if port is None else port}"
     status_url = f"{base}/api/startup-status"
@@ -996,7 +996,8 @@ def run_apply(
         if not stopped:
             _start_best_effort(start)
             return record(
-                f"the engine did not stop within {int(_STOP_TIMEOUT)}s; nothing was touched"
+                "the engine did not stop (launchd still held its job, or its port still "
+                "answered); nothing was touched"
             )
 
         try:
@@ -1346,7 +1347,7 @@ def recover_apply(
     # path makes no HTTP request at all.
     del http_post
     get = http_get or _get_json
-    platform = host or default_update_host(launchctl=launchctl, uid=uid)
+    platform = host or default_update_host(launchctl=launchctl, uid=uid, sleep=sleep)
     start = start_service or platform.start_engine
     base = f"http://localhost:{platform.engine_port() if port is None else port}"
     status_url = f"{base}/api/startup-status"
