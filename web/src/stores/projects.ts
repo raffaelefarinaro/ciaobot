@@ -653,6 +653,7 @@ export const useProjectStore = defineStore('projects', () => {
   // existence right as the panel switched to it. Keying the pending promise
   // by project makes a second call join the first instead of double-posting.
   const pendingChatCreations: Record<string, Promise<ChatInfo>> = {}
+  const pendingFindingKeys = new Map<string, string>()
   const isolatedChatCreations = new Set<string>()
   // A chat created for an attended draft whose local write failed. Only this
   // browser-created shell is eligible for retry; never overwrite another draft.
@@ -2967,17 +2968,49 @@ export const useProjectStore = defineStore('projects', () => {
 
   // ── Chat actions ────────────────────────────────────────────────────
 
+  async function recoverDiscussionDraft(chatId: string, title: string, seed: string, workspace: string): Promise<void> {
+    const untouched = (chat: ChatInfo) => chat.chat_id === chatId && chat.title === title && !!chat.created_at
+      && chat.archived === false && chat.session_id === '' && chat.user_turn_count === 0 && chat.last_activity_at === ''
+      && !chat.pending_queue?.length && !chat.pending_question && !chat.pending_permission && !chat.last_error
+      && projects.value.some(project => project.project_id === chat.project_id && project.workspace === workspace)
+    const available = () => {
+      const local = chats.value.find(chat => chat.chat_id === chatId)
+      return (!local || untouched(local)) && activeChatId.value !== chatId && besideChatId.value !== chatId
+        && !mountedChats.has(chatId) && !readChatDraft(chatId) && !messages.value[chatId]?.length
+        && !annotations.hasStagedAttachments(chatId) && !streaming.value[chatId] && !projectStreaming.value[chatId]
+    }
+    if (!seed || !available()) return
+    // A missing device-local seed is recoverable, but an unavailable history is
+    // not proof of an empty chat. Reopening may still proceed without reseeding.
+    const url = `/api/chats/${encodeURIComponent(chatId)}`
+    try {
+      const history = await api.get<{ items: unknown[]; total: number }>(`${url}/messages?limit=1`)
+      if (!history || history.total !== 0 || !Array.isArray(history.items) || history.items.length) return
+      const chat = await api.get<ChatInfo>(url)
+      if (chat && untouched(chat) && available()) {
+        writeChatDraft(chatId, seed, undefined, { projectId: chat.project_id, workspace })
+      }
+    } catch { /* An unverified conversation must keep its existing composer. */ }
+  }
+
   async function createChat(
     projectId: string,
     title = DEFAULT_CHAT_TITLE,
     seedDraft?: string,
     runtime?: NewChatRuntime,
-    options?: { requireNew?: boolean; shouldOpen?: () => boolean; memoryCaptureId?: string; deferOpen?: boolean; manualApproval?: boolean },
+    options?: { requireNew?: boolean; shouldOpen?: () => boolean; memoryCaptureId?: string; unsureItemId?: string; unsureSection?: string; unsureToken?: string; deferOpen?: boolean; manualApproval?: boolean },
   ) {
     // Join an already-in-flight creation for this project instead of firing
     // a second POST: see the comment on pendingChatCreations above.
+    const findingKey = options?.unsureItemId ? JSON.stringify([options.unsureToken, options.unsureItemId, options.unsureSection ?? '']) : ''
     const pending = pendingChatCreations[projectId]
     if (pending) {
+      if (findingKey || pendingFindingKeys.has(projectId)) {
+        if (findingKey === pendingFindingKeys.get(projectId)) return pending
+        await pending.catch(() => undefined)
+        if (options?.shouldOpen && !options.shouldOpen()) throw new Error('The discussion is no longer selected.')
+        return createChat(projectId, title, seedDraft, runtime, options)
+      }
       if (options?.requireNew || options?.shouldOpen) throw new Error('A chat is already opening in this project. Try again.')
       if (options?.deferOpen || isolatedChatCreations.has(projectId)) {
         await pending.catch(() => undefined)
@@ -2986,7 +3019,8 @@ export const useProjectStore = defineStore('projects', () => {
       return pending
     }
 
-    if (options?.requireNew || options?.shouldOpen || options?.deferOpen) isolatedChatCreations.add(projectId)
+    if (findingKey) pendingFindingKeys.set(projectId, findingKey)
+    if (findingKey || options?.requireNew || options?.shouldOpen || options?.deferOpen) isolatedChatCreations.add(projectId)
     const promise = (async () => {
       creatingChatProjectIds.value[projectId] = true
       try {
@@ -3026,14 +3060,22 @@ export const useProjectStore = defineStore('projects', () => {
               && (history as { total?: unknown }).total === 0
           if (!matches(remote) || !empty || !unchangedLocally()) throw changed()
         }
-        const c = partial ?? await api.post<ChatInfo & { draft_prompt?: string }>(
+        const c = partial ?? await api.post<ChatInfo & { draft_prompt?: string; discussion_reused?: boolean }>(
           `/api/projects/${projectId}/chats`,
           !runtime && options?.memoryCaptureId ? { title, memory_capture_id: options.memoryCaptureId } : {
             title,
+            ...(options?.unsureItemId ? { unsure_item_id: options.unsureItemId, unsure_section: options.unsureSection ?? '', unsure_token: options.unsureToken } : {}),
             ...(runtime ? { model: runtime.model, provider: runtime.provider } : {}),
             ...(options?.manualApproval ? { mode: 'normal' } : {}),
           },
         )
+        if ('discussion_reused' in c && c.discussion_reused) {
+          // Another tab or device opened it first. Preserve its draft and loaded history.
+          replaceChat(c, readStart)
+          const workspace = projects.value.find(project => project.project_id === projectId)?.workspace
+          if (workspace && seedDraft) await recoverDiscussionDraft(c.chat_id, title, seedDraft, workspace)
+          return c
+        }
         const initialDraft = options?.memoryCaptureId ? c.draft_prompt : seedDraft
         if (options?.memoryCaptureId && !initialDraft) throw new Error('The engine did not return the Queue draft.')
         // The server also broadcasts chat_created for this same chat. The
@@ -3066,6 +3108,7 @@ export const useProjectStore = defineStore('projects', () => {
       } finally {
         delete creatingChatProjectIds.value[projectId]
         delete pendingChatCreations[projectId]
+        pendingFindingKeys.delete(projectId)
         isolatedChatCreations.delete(projectId)
       }
     })()
@@ -3303,6 +3346,8 @@ export const useProjectStore = defineStore('projects', () => {
   // `next`: open this chat in the archived one's place (the title rail's neighbour)
   // instead of going Home. If the archive then fails, the toast says so and the
   // archived chat reappears in the lists; the open chat stays where it is.
+  // The committed archive, distinct from the optimistic flag set before the POST.
+  const lastArchivedChatId = ref('')
   async function archiveChat(chatId: string, options: { next?: string } = {}) {
     // Guard against double-clicks: the button is already disabled while the
     // optimistic state is live, but event handlers can still double-fire.
@@ -3363,6 +3408,7 @@ export const useProjectStore = defineStore('projects', () => {
       throw e
     }
 
+    lastArchivedChatId.value = chatId
     if (res?.postprocess) {
       const c = chats.value.find(ch => ch.chat_id === chatId)
       // The response closes the race where the chat_postprocess event is
@@ -5353,6 +5399,7 @@ export const useProjectStore = defineStore('projects', () => {
         break
       }
       case 'chat_archived': {
+        lastArchivedChatId.value = msg.chat_id
         disconnectWs(msg.chat_id)
         dropBesideChat(msg.chat_id)
         const chat = chats.value.find(c => c.chat_id === msg.chat_id)
@@ -7441,11 +7488,11 @@ export const useProjectStore = defineStore('projects', () => {
     sendQueuedNow, unsentFor, retryUnsent, dismissUnsent,
     fetchAll, fetchWorkspaces, createWorkspace, reorderWorkspaces, updateWorkspace,
     archiveWorkspace, fetchArchivedWorkspaces, restoreArchivedWorkspace,
-    workspaceRegistryRevision, workspaceRegistryEvent, refreshWorkspaceRegistry,
+    lastArchivedChatId, workspaceRegistryRevision, workspaceRegistryEvent, refreshWorkspaceRegistry,
     createProject, updateProject, reorderProjects, reorderableProjects, projectOrderEpoch, deleteProject, completeProject,
     fetchCompletedProjects, restoreProject,
     generalProject,
-    createChat, newChatInGeneral, newChatInProject, renameChat, updateChat, handoverChat, forkChat, moveChat, deleteChat, closeChat, clearActiveChatView, archiveChat, continueArchivedChat, newSession,
+    createChat, recoverDiscussionDraft, newChatInGeneral, newChatInProject, renameChat, updateChat, handoverChat, forkChat, moveChat, deleteChat, closeChat, clearActiveChatView, archiveChat, continueArchivedChat, newSession,
     setChatRetry, stopChatRetry, stopRecovery, tryChatRetryNow, continueRecovery, checkRecoveryStatus, acknowledgeRecoveryReconciled, unknownRecoveryOutcomes, recoveryOutcomeStorageUnavailable,
     switchChat, attachBesideChat, switchWorkspace, setWorkspaceSwitchGuard, clearWorkspaceSwitchGuard, registerWorkspaceSwitchGuard, registerHomeDraftGuard, hasHomeDraft, registerMountedChat, openChatFromDeepLink, ensureWorkspaceForChat,
     syncLatest, reconcileChatList,

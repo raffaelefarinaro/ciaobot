@@ -41,7 +41,7 @@ function item(id: string, over: Partial<UnsureItem> = {}): UnsureItem {
 
 function listOf(items: UnsureItem[]): UnsureList {
   const ticked = items.filter(i => i.checked).length
-  return { workspace: 'work', path: PATH, found: true, items, counts: { waiting: items.length - ticked, ticked } }
+  return { workspace: 'work', discussion_token: 'revision', path: PATH, found: true, items, counts: { waiting: items.length - ticked, ticked } }
 }
 
 function answer(list: UnsureList | Error) {
@@ -491,6 +491,59 @@ describe('MemoryUnsurePanel', () => {
     expect(apiPost).not.toHaveBeenCalled()
   })
 
+  it('keeps one discussion through a double click and reopens the returned chat', async () => {
+    const finding = item('m', { malformed: true })
+    answer(listOf([finding]))
+    let created!: (value: { chat_id: string }) => void
+    startFileDiscussion.mockReturnValueOnce(new Promise(resolve => { created = resolve }))
+    const open = vi.spyOn(useProjectStore(), 'switchChat').mockResolvedValue(undefined)
+    const wrapper = await mountPanel()
+    const discuss = button(wrapper, `Discuss: ${finding.title}`)
+    await discuss.trigger('click')
+    await discuss.trigger('click')
+    expect(startFileDiscussion).toHaveBeenCalledTimes(1)
+    expect(startFileDiscussion.mock.calls[0][1]).toMatchObject({ workspace: 'work', unsureItemId: finding.id })
+    created({ chat_id: 'chat-1234abcd' })
+    await flushPromises()
+    await button(wrapper, `Open discussion: ${finding.title}`).trigger('click')
+    await flushPromises()
+    expect(open).toHaveBeenCalledWith('chat-1234abcd', { shouldOpen: expect.any(Function) })
+  })
+
+  it.each(['token', 'chat', 'workspace', 'read failure'])('refuses a cached Open discussion after a %s mismatch', async mismatch => {
+    const linked = item('m', { malformed: true, discussion_chat_id: 'expected' })
+    answer(listOf([linked]))
+    const wrapper = await mountPanel()
+    const store = useProjectStore()
+    const recover = vi.spyOn(store, 'recoverDiscussionDraft').mockResolvedValue(undefined)
+    const open = vi.spyOn(store, 'switchChat').mockResolvedValue(undefined)
+    const fresh = listOf([{ ...linked }])
+    if (mismatch === 'token') fresh.discussion_token = 'replacement'
+    if (mismatch === 'chat') fresh.items[0].discussion_chat_id = 'another'
+    if (mismatch === 'workspace') fresh.workspace = 'other'
+    answer(mismatch === 'read failure' ? new Error('offline') : fresh)
+    apiGet.mockClear()
+    await button(wrapper, `Open discussion: ${linked.title}`).trigger('click')
+    await flushPromises()
+    expect(apiGet).toHaveBeenCalledWith('/api/memory/unsure?workspace=work')
+    expect(recover).not.toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
+    expect(startFileDiscussion).not.toHaveBeenCalled()
+    expect(apiPost).not.toHaveBeenCalled()
+  })
+
+  it('opens the linked discussion from a freshly loaded card without creating another chat', async () => {
+    const linked = item('m', { malformed: true, discussion_chat_id: 'chat-1234abcd' })
+    answer(listOf([linked]))
+    const open = vi.spyOn(useProjectStore(), 'switchChat').mockResolvedValue(undefined)
+    const wrapper = await mountPanel()
+    await button(wrapper, `Open discussion: ${linked.title}`).trigger('click')
+    await flushPromises()
+    expect(open).toHaveBeenCalledWith('chat-1234abcd', { shouldOpen: expect.any(Function) })
+    expect(startFileDiscussion).not.toHaveBeenCalled()
+    expect(apiPost).not.toHaveBeenCalled()
+  })
+
   it('labels a durable conflict Discuss and opens a draft without ticking it', async () => {
     const title = 'Which release rule applies?'
     answer(listOf([item('m', { malformed: true, kind: '', title, raw: `- Discuss: ${title}` })]))
@@ -554,6 +607,18 @@ describe('MemoryUnsurePanel', () => {
       expect(apiPost).toHaveBeenCalledWith('/api/memory/unsure', { workspace: 'work', op: 'tick', id: a.id })
       expect(card(wrapper).text()).toContain('Item b?')
       expect(card(wrapper).attributes('style') ?? '').not.toContain('translateX')
+    })
+
+    it('opens the linked discussion from a freshly loaded card without creating another chat', async () => {
+      const linked = item('m', { malformed: true, discussion_chat_id: 'chat-1234abcd' })
+      answer(listOf([linked]))
+      const open = vi.spyOn(useProjectStore(), 'switchChat').mockResolvedValue(undefined)
+      const wrapper = await mountPanel()
+      await button(wrapper, `Open discussion: ${linked.title}`).trigger('click')
+      await flushPromises()
+      expect(open).toHaveBeenCalledWith('chat-1234abcd', { shouldOpen: expect.any(Function) })
+      expect(startFileDiscussion).not.toHaveBeenCalled()
+      expect(apiPost).not.toHaveBeenCalled()
     })
 
     it('a conflict card says Discuss and a right swipe starts a draft without a write', async () => {

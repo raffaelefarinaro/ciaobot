@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
 import { api } from '../lib/api'
 import type { UnsureItem, UnsureList, UnsureOp } from '../lib/unsureList'
+import { useProjectStore } from './projects'
 import { useTaskStore } from './tasks'
 import { CARE_SCHEDULE_PREFIX } from '../lib/automationWorkspace'
 
@@ -28,17 +29,20 @@ export const useUnsureStore = defineStore('unsure', () => {
   const busy = ref<Set<string>>(new Set())
   let seq = 0
 
-  async function load(ws: string): Promise<void> {
+  async function load(ws: string): Promise<boolean> {
     const mine = ++seq
     loading.value = true
     try {
       const body = await api.get<UnsureList>(`/api/memory/unsure?workspace=${encodeURIComponent(ws)}`)
-      if (mine !== seq || ws !== workspace.value) return
+      if (mine !== seq || ws !== workspace.value) return false
+      if (body.workspace !== ws) throw new Error('The workspace changed. Reload the list.')
       list.value = body
       error.value = ''
+      return true
     } catch (cause) {
-      if (mine !== seq || ws !== workspace.value) return
+      if (mine !== seq || ws !== workspace.value) return false
       error.value = cause instanceof Error ? cause.message : String(cause)
+      return false
     } finally {
       if (mine === seq && ws === workspace.value) {
         settled.value = true
@@ -57,8 +61,8 @@ export const useUnsureStore = defineStore('unsure', () => {
     void load(ws)
   }
 
-  async function refresh(): Promise<void> {
-    if (workspace.value) await load(workspace.value)
+  async function refresh(): Promise<boolean> {
+    return workspace.value ? load(workspace.value) : false
   }
 
   /**
@@ -134,6 +138,11 @@ export const useUnsureStore = defineStore('unsure', () => {
     },
     (next, previous) => { if (previous && next !== previous) void refresh() },
   )
+
+  const projects = useProjectStore()
+  watch(() => projects.lastArchivedChatId, chatId => {
+    if (list.value?.items.some(item => item.discussion_chat_id === chatId)) void refresh()
+  }, { flush: 'sync' })
 
   return { list, workspace, settled, loading, error, busy, show, refresh, act, restore }
 })

@@ -12,6 +12,7 @@ export type UnsureKind = '' | 'observation' | 'drop' | 'restore' | 'category' | 
 export interface UnsureItem {
   /** A hash of the exact line: the page names the line by it when it acts. */
   id: string
+  discussion_chat_id?: string
   checked: boolean
   kind: UnsureKind
   /** The region, repository path or rule key the kind names. */
@@ -37,6 +38,7 @@ export interface UnsureItem {
 }
 
 export interface UnsureList {
+  discussion_token?: string
   workspace: string
   /** Workspace-relative path of the file, for the viewer and a pinned chat. */
   path: string
