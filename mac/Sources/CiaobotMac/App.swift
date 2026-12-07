@@ -738,7 +738,11 @@ struct ConnectionView: View {
         .background(alignment: .center) { engineRunningWatcher }
         .frame(minWidth: 480, minHeight: 320)
         .toolbar {
-            ToolbarItem(placement: .navigation) {
+            // The server button sits at the title bar's trailing edge, above
+            // the PWA header's own actions; `.navigation` put it beside the
+            // traffic lights. On macOS `.primaryAction` is leading, so the
+            // trailing slot is `.automatic`.
+            ToolbarItem(placement: .automatic) {
                 Button {
                     overviewHosts = isTestLaunch ? [] : hostStore.hosts
                     showingOverview = true
