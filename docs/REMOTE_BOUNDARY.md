@@ -212,7 +212,10 @@ carried by the session.
   a filesystem sandbox. Revoking a grant disconnects the browser, not the shell
   or its children. Sessions share the global four-session cap; replay is only
   in memory (256 KiB per session) and detached sessions expire after 900 seconds.
-  The application supplies no command or input, although shell startup files run.
+  Ordinary workspace-terminal creation supplies no command or input, although
+  shell startup files run. The explicit CLI update action in Home and Settings
+  starts a fresh shell and sends the provider's verified update line over its
+  granted socket. Session creation still accepts no command or path.
 - **Workspace diagnostics stop at the workspace.** `context_logs` and a
   user schedule's `{{ISSUE_REPORT}}` see only failed background-job runs
   whose recorded `extra.workspace` is exactly the caller's/target's

@@ -18,7 +18,7 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from ciao.config import CiaoConfig
-from ciao.setup_status import claude_auth_status, claude_status_probe, setup_status
+from ciao.setup_status import _cli_version, claude_auth_status, claude_status_probe, setup_status
 from ciao.web.auth import AuthMiddleware
 from ciao.web.routes_api import (
     provider_connection_action,
@@ -2441,6 +2441,69 @@ def test_opencode_ok_row_carries_a_below_tested_release_check(monkeypatch) -> No
     assert row["release_check"]["command"].endswith("upgrade 2.4.0")
 
 
+@pytest.mark.parametrize("install", ["rewrite", "retarget_symlink", "launcher_payload"])
+async def test_settings_read_sees_claude_install_finishing_after_verify(tmp_path, monkeypatch, install):
+    import ciao
+    from ciao import provider_versions, setup_status as module
+    from ciao.web import routes_api
+
+    binary = tmp_path / "claude"
+    payload = tmp_path / "claude.version"
+
+    def executable(path, version):
+        path.write_text(f'#!/bin/sh\necho probe >> "$0.calls"\n{version}\n')
+        path.chmod(0o755)
+
+    if install == "launcher_payload":
+        executable(binary, 'read -r version < "$0.version"; echo "$version"')
+        payload.write_text("2.1.300\n")
+    elif install == "retarget_symlink":
+        executable(tmp_path / "old", "echo 2.1.300")
+        executable(tmp_path / "new", "echo 2.1.301")
+        # Installers can preserve timestamps across releases.
+        stamp = (tmp_path / "old").stat().st_mtime_ns
+        os.utime(tmp_path / "new", ns=(stamp, stamp))
+        binary.symlink_to("old")
+    else:
+        executable(binary, "echo 2.1.300")
+
+    clock = 120.0
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock))
+    monkeypatch.setattr(module, "_cli_version", _cli_version)
+    monkeypatch.setattr(module, "claude_cli_path", lambda: str(binary))
+    monkeypatch.setattr(module, "discover_claude_system_skills", lambda: [])
+    monkeypatch.setattr("ciao.tool_path.resolve_on_terminal_path", lambda _: str(binary))
+    monkeypatch.setattr(provider_versions, "load_record", lambda: _tested_record(ciao.__version__))
+    config = _config(tmp_path)
+    config.disabled_providers = ("codex", "opencode")
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config=config)),
+                              path_params={"provider": "claude", "action": "verify"})
+
+    async def settings_row():
+        response = await routes_api.provider_config_settings(request)
+        return json.loads(response.body)["connections"]["claude"]
+
+    # The operator closes the pane before the update has replaced anything.
+    verified = await provider_connection_action(request)
+    assert json.loads(verified.body)["release_check"]["state"] == "below_tested"
+    assert (await settings_row())["version"] == "2.1.300"
+    assert (tmp_path / "claude.calls").read_text().splitlines() == ["probe"]
+
+    if install == "launcher_payload":
+        payload.write_text("2.1.301\n")
+        clock += 60
+    elif install == "retarget_symlink":
+        replacement = tmp_path / "next-link"
+        replacement.symlink_to("new")
+        replacement.replace(binary)
+    else:
+        executable(binary, "echo 2.1.301 # updated executable")
+    row = await settings_row()
+    assert row["version"] == "2.1.301"
+    assert row["release_check"]["state"] == "current"
+    assert (tmp_path / "claude.calls").read_text().splitlines() == ["probe", "probe"]
+
+
 def test_clearing_the_discovery_cache_rereads_a_system_cli_version(monkeypatch) -> None:
     from ciao import setup_status as module
 
@@ -2451,17 +2514,17 @@ def test_clearing_the_discovery_cache_rereads_a_system_cli_version(monkeypatch) 
         return SimpleNamespace(stdout="2.0.0\n", stderr="", returncode=0)
 
     monkeypatch.setattr(module.subprocess, "run", fake_run)
-    probe = module._CLI_VERSION_CACHE
-    probe.cache_clear()
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: 120.0))
+    module.clear_claude_discovery_cache()
     try:
-        probe("/x/claude")
-        probe("/x/claude")
+        _cli_version("/x/claude")
+        _cli_version("/x/claude")
         assert len(calls) == 1
         module.clear_claude_discovery_cache()
-        probe("/x/claude")
+        _cli_version("/x/claude")
         assert len(calls) == 2
     finally:
-        probe.cache_clear()
+        module.clear_claude_discovery_cache()
 
 
 def _setup_api_client(tmp_path) -> TestClient:

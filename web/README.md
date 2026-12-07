@@ -13,6 +13,13 @@ An attended search creation never shares its result with a Home creation: a Home
 
 Vue 3 + Vite + Pinia + TypeScript. Built output goes to `ciao/web/static/`, served by the same Starlette server as the API. See `../README.md` for the repo-wide layout and `../PWA_API.md` for backend routes.
 
+If the engine rejects a message, **Not sent** shows the reason. **Retry send**
+preserves its text, file references, images and send ID, even after a tab reload.
+If a connection drops before the engine answers, the PWA checks for that ID
+when it loads chat history. A confirmed turn or queue entry clears the notice.
+If delivery is still unknown, **Send unconfirmed** offers **Dismiss** only:
+check the conversation before submitting the same work again.
+
 Automation proposals use `/automations/drafts/<32 lowercase hex characters>`.
 An ordinary click over chat opens the shared editor in a focus-trapped peek;
 modified clicks and direct links open the route. Opening or discarding edits
@@ -813,7 +820,7 @@ heading bars and project indentation as the loaded sidebar.
   grant, the file picker, and *Use in place*: `lib/nativeDrop.ts` reads the
   host from the Mac app's `ciaobotNativeDrop` handler, asks it for a grant
   and picks the drop zone from the drop's coordinates). These composables import no store and register no
-  lifecycle hook: ids arrive as getters, the store arrives as the
+  component mount hook: ids arrive as getters, the store arrives as the
   `ComposerAttachmentStore` interface, and `fetch` is injectable, so
   `composables/useChatComposer.test.ts` exercises all of it without mounting
   anything. Uploads go through `lib/chatAttachments.ts::postFormWithProgress` (XHR, for upload progress), injectable as `postForm`; `uploads` is the in-flight list `ComposerUploadProgress.vue` renders, and Send is disabled while it is non-empty. `ChatTurnActivity.vue` owns the rendering of one completed turn's
@@ -838,15 +845,15 @@ heading bars and project indentation as the loaded sidebar.
   connected to another host offers copy only, with the paperclip opening its
   file picker directly; the [native bridge](../mac/docs/reference.md) and
   [remote boundary](../docs/REMOTE_BOUNDARY.md) own the path grant.
-  An in-place chip labels that no copy was made and names an outside path in
-  its tooltip; an ordinary successful in-place attachment raises no toast, and
+  The validated paths are inserted as editable text at the selection in the
+  original draft; a successful insertion raises no toast, and
   the credentials-folder warning still does. Reading an outside path still
   follows the chat's permission mode; use the specific secrets-folder notice
   for known credential folders.
   Home and chat render the same composer surface, attachment menu, file chips
-  and drop zones. Home adds the project selector and holds files and native
-  grants until the first Send has a chat to attach them to. If an attachment
-  fails or a path is flagged for credential review, Home opens the chat with
+  and drop zones. Home adds the project selector and holds copies until the
+  first Send has a chat to attach them to. If an attachment
+  fails, Home opens the chat with
   the text still unsent.
 - **Transcript render cost.** The dominant superlinear term in transcript
   rendering is gone, and `lib/renderScaling.test.ts` keeps it gone by counting
@@ -1010,7 +1017,13 @@ heading bars and project indentation as the loaded sidebar.
   The page does not read MCP servers or turn them on or off. The Providers tab
   instead shows generic sign-in commands for the user to copy or type
   manually, and opens the selected workspace's browser terminal without
-  sending input. See [Provider verification](#provider-verification).
+  sending sign-in input. See [Provider verification](#provider-verification).
+  A release-tested CLI update is a separate, explicit action: from Home or
+  Settings → Providers, `ProviderUpdateButton` verifies the provider again,
+  opens a fresh workspace shell through the browser terminal's normal grant
+  flow and sends only the verified update line with Enter. The operator sees
+  the updater's output. Closing the pane rechecks the installed version.
+  If launch fails the action does not copy a command or retry the update.
   Chat details has no MCP control: its Skills and MCP list shows what the chat
   used (tool use, not health), and there is no health observer, connection
   marker on the details trigger or the ⋯ menu, or sign-in card. A composer draft

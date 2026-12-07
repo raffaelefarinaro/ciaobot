@@ -22,6 +22,7 @@ import hashlib
 import json
 import logging
 import re
+from typing import TypedDict
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
@@ -30,7 +31,7 @@ from ciao.web.auth import authorize_websocket
 from ciao.web.chat_broker import STREAM_KEEPALIVE_SECONDS, ChatStream
 from ciao.web.connection_tracker import ConnectionTracker
 from ciao.models import ImageAttachment
-from ciao.web.project_chats import ChatInfo, RestartDrainingError
+from ciao.web.project_chats import ChatInfo, ChatTurnClosingError, ProjectChatManager, RestartDrainingError
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +107,70 @@ _MAX_QUEUE_ENTRY_ID_LEN = 128
 # characters or quotes can reach a log line or the metadata file.
 _MAX_SEND_ID_LEN = 64
 _SEND_ID_UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
+
+
+class _ClientOrigin(TypedDict, total=False):
+    origin: str
+
+
+def _admit_message(pcm: ProjectChatManager, chat_id: str, msg: dict, send_id: str) -> dict | None:
+    """Admit before acknowledging: a suspended socket must not undo the send."""
+    text = msg.get("text", "")
+    target = pcm.get_chat(chat_id)
+    if target is None:
+        return {"type": "error", "message": "chat not found"}
+    if target.archived:
+        return {"type": "error", "message": "This chat has been archived.", "archived": True}
+
+    refs = msg.get("images", [])
+    if not isinstance(refs, list) or not all(isinstance(ref, str) for ref in refs):
+        return {"type": "error", "message": "Invalid image references."}
+    owned = pcm.find_turn_by_send_id(chat_id, send_id) if send_id else None
+    duplicate = bool(send_id) and (owned is not None or pcm.has_pending_send(chat_id, send_id))
+    logger.debug("ws send chat=%s send_id=%s len=%d images=%d duplicate=%s",
+                 chat_id, send_id, len(str(text or "")), len(refs), duplicate)
+    if duplicate:
+        logger.info("Suppressing duplicate send %s for chat %s", send_id, chat_id)
+        echo = {
+            "type": "user_echo", "duplicate": True, "text": text,
+            "images": refs, "send_id": send_id,
+        }
+        if owned is not None:
+            echo["turn_index"] = owned.get("turn_index")
+            if owned.get("sent_at"):
+                echo["sent_at"] = str(owned["sent_at"])
+            if origin := _recorded_turn_origin(target, owned.get("turn_index")):
+                echo["origin"] = origin
+        return echo
+    images = []
+    for ref in refs:
+        attachment = pcm.resolve_image_ref(ref)
+        if attachment is None:
+            return {"type": "error", "message": "An attached image is unavailable. Reattach it and send again."}
+        images.append(attachment)
+    if not str(text or "").strip() and not images:
+        if send_id:
+            return {"type": "error", "message": "No text or available images to send."}
+        return None
+
+    # Only a deliberate retry is a client-settable origin.
+    origin_kwargs: _ClientOrigin = {"origin": "retry"} if msg.get("origin") == "retry" else {}
+    entry_id = str(msg["entry_id"]) if msg.get("entry_id") else None
+    if pcm.get_active_stream(chat_id) is not None and pcm.queue_message(
+        chat_id, text, images=images or None, entry_id=entry_id, send_id=send_id, **origin_kwargs,
+    ):
+        return None  # the stream publishes its own queued acknowledgement
+    queued = pcm.queue_background_followup(
+        chat_id, text, images or None, entry_id=entry_id, send_id=send_id, **origin_kwargs,
+    )
+    if queued is not None:
+        return queued
+    if getattr(target, "memory_draft", None):
+        pcm.start_stream(chat_id, text, images=images or None, send_id=send_id,
+                         _memory_draft_intent="foreground", **origin_kwargs)
+    else:
+        pcm.start_stream(chat_id, text, images=images or None, send_id=send_id, **origin_kwargs)
+    return {"type": "status", "message": "thinking"}
 
 
 async def _attach_streams(websocket: WebSocket, pcm, chat_id: str) -> None:
@@ -431,163 +496,23 @@ async def ws_chat(websocket: WebSocket) -> None:
                 continue
 
             if msg_type == "message":
-                text = msg.get("text", "")
-                images = []
-                for ref in msg.get("images", []):
-                    attachment = pcm.resolve_image_ref(ref)
-                    if attachment:
-                        images.append(attachment)
-
-                # An image-only follow-up is a real message: the images are
-                # the content, so they go out with an empty prompt instead of
-                # being dropped without a word (#1112). Only an entry with
-                # neither text nor images has nothing to send.
-                if not str(text or "").strip() and not images:
-                    continue
-
-                # A client with an open socket to a chat that was archived
-                # from another tab/device (or a stale UI) can still send.
-                # Reject before start_stream fires a background task that
-                # raises "Cannot send messages to an archived chat" —
-                # which logs a traceback and surfaces a raw error bubble.
-                target_chat = pcm.get_chat(chat_id)
-                if target_chat is not None and target_chat.archived:
-                    try:
-                        await websocket.send_json({
-                            "type": "error",
-                            "message": "This chat has been archived.",
-                            "archived": True,
-                        })
-                    except (WebSocketDisconnect, RuntimeError):
-                        break
-                    continue
-
-                # Idempotency. The client mints a send id per logical send and
-                # puts it on the frame, so a recovery resend of a message the
-                # engine already owns is answered with a duplicate echo
-                # instead of starting a second turn. A deliberate repeat of
-                # the same text carries a fresh id and is never suppressed.
                 send_id = _SEND_ID_UNSAFE.sub("", str(msg.get("send_id") or ""))[:_MAX_SEND_ID_LEN]
-                owned_turn = (
-                    pcm.find_turn_by_send_id(chat_id, send_id)
-                    if send_id
-                    else None
-                )
-                duplicate = bool(send_id) and (
-                    owned_turn is not None
-                    or bool(pcm.has_pending_send(chat_id, send_id))
-                )
-                logger.debug(
-                    "ws send chat=%s send_id=%s len=%d images=%d duplicate=%s",
-                    chat_id,
-                    send_id,
-                    len(str(text or "")),
-                    len(images or []),
-                    duplicate,
-                )
-                if duplicate:
-                    logger.info(
-                        "Suppressing duplicate send %s for chat %s", send_id, chat_id
-                    )
-                    duplicate_payload: dict = {
-                        "type": "user_echo",
-                        "duplicate": True,
-                        "text": text,
-                        "images": [img.original_filename for img in images or []],
-                        "send_id": send_id,
-                    }
-                    if owned_turn is not None:
-                        duplicate_payload["turn_index"] = owned_turn.get("turn_index")
-                        sent_at = str(owned_turn.get("sent_at") or "")
-                        if sent_at:
-                            duplicate_payload["sent_at"] = sent_at
-                        # The echo repeats the tag the engine recorded, so a
-                        # client that reconnects after a recovery resend does
-                        # not lose the turn's notice. The frame's own tag is
-                        # never trusted: a repeat cannot rewrite the turn.
-                        recorded_origin = _recorded_turn_origin(
-                            target_chat, owned_turn.get("turn_index")
-                        )
-                        if recorded_origin:
-                            duplicate_payload["origin"] = recorded_origin
-                    try:
-                        await websocket.send_json(duplicate_payload)
-                    except (WebSocketDisconnect, RuntimeError):
-                        break
-                    continue
-
-                # Concurrent-send handling. A message sent while a stream is in
-                # flight is buffered and flushes as the next turn. A `delivery`
-                # key is ignored.
-                # A client may tag a deliberate retry of its own turn, so the
-                # PWA draws a notice instead of a user bubble. The tag is
-                # presentation metadata: only the exact "retry" value is
-                # honoured, so no engine origin (schedule, background_run, …)
-                # can be forged from the wire. An untagged send is unchanged.
-                origin = "retry" if msg.get("origin") == "retry" else ""
-                origin_kwargs = {"origin": origin} if origin else {}
-                active_stream = pcm.get_active_stream(chat_id)
-                if active_stream is not None:
-                    handled = pcm.queue_message(
-                        chat_id, text, images=images or None,
-                        entry_id=str(msg.get("entry_id")) if msg.get("entry_id") else None,
-                        send_id=send_id,
-                        **origin_kwargs,
-                    )
-                    if handled:
-                        continue
-                    # Else: the stream raced-finish between check and queue;
-                    # fall through to start a new stream below.
-
-                # Start the turn BEFORE touching the socket. The stream runs
-                # in a broker-owned background task and buffers every event
-                # (user_echo included) for replay, so it does not need this
-                # connection to survive. The previous order wrote a
-                # "thinking" status first and dropped the whole message when
-                # that write hit a socket that had just died (WebKit
-                # suspension closes it right after the send frame arrives) —
-                # the turn never started and the client's optimistic bubble
-                # was wiped by the reconnecting history reload.
                 try:
-                    draft_intent = {"_memory_draft_intent": "foreground"} if getattr(target_chat, "memory_draft", None) else {}
-                    queued = pcm.queue_background_followup(
-                        chat_id, text, images or None, send_id=send_id,
-                        entry_id=str(msg["entry_id"]) if msg.get("entry_id") else None,
-                        **origin_kwargs,
-                    )
-                    if queued is None:
-                        pcm.start_stream(
-                            chat_id, text, images=images or None, send_id=send_id,
-                            **origin_kwargs, **draft_intent,
-                        )
+                    reply = _admit_message(pcm, chat_id, msg, send_id)
+                except ChatTurnClosingError as exc:
+                    reply = {"type": "error", "message": str(exc), "retryable": True}
                 except RestartDrainingError as exc:
-                    # Not a chat failure — the server is draining for
-                    # restart. Tell the client so it can show the restart
-                    # overlay instead of an inline "Fix this error" bubble.
-                    try:
-                        await websocket.send_json({
-                            "type": "server_restarting",
-                            "message": str(exc),
-                        })
-                    except (WebSocketDisconnect, RuntimeError):
-                        break
-                    continue
+                    reply = {"type": "server_restarting", "message": str(exc)}
                 except Exception as exc:
-                    logger.exception("Failed to start stream for %s", chat_id)
+                    logger.exception("Failed to admit message for %s", chat_id)
+                    reply = {"type": "error", "message": str(exc)}
+                if reply is not None:
+                    if send_id and reply["type"] in {"error", "server_restarting"}:
+                        reply["send_id"] = send_id
                     try:
-                        await websocket.send_json({"type": "error", "message": str(exc)})
+                        await websocket.send_json(reply)
                     except (WebSocketDisconnect, RuntimeError):
                         break
-                    continue
-                # Best-effort ack. A dead socket here must not drop the turn:
-                # breaking only ends this connection, and the reconnecting
-                # client replays the buffered user_echo from the live stream.
-                try:
-                    await websocket.send_json(queued or {"type": "status", "message": "thinking"})
-                except (WebSocketDisconnect, RuntimeError):
-                    break
-                # The attach loop picks the new stream up on its next tick;
-                # the user_echo is buffered so nothing is lost to the gap.
 
     except WebSocketDisconnect:
         pass

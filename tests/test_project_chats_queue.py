@@ -496,6 +496,68 @@ async def test_managed_http_followup_waits_for_late_drain_and_host_wake(
     await pcm._await_between_turns_drain(chat.chat_id)
 
 
+async def test_foreground_teardown_drains_child_wake_then_two_followups(tmp_path, monkeypatch):
+    pcm = _make_manager(tmp_path)
+    pcm._mcp_service = CiaoMcpService(pcm._config)
+    project = pcm.create_project("child-queue", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="child queue")
+    chat.provider = "opencode"
+    chat.session_id = "native-session"
+    provider = pcm._get_provider(chat.chat_id).provider
+    connection = SimpleNamespace(alive=True)
+    provider._connection = connection
+    session = AcpSession(
+        connection, provider.spec, session_id=chat.session_id, config_options=[],
+        journal=SessionJournal(tmp_path / "native.jsonl"), broker=PermissionBroker(lambda _event: None),
+    )
+
+    async def open_session(*args, **kwargs):
+        return session, False
+
+    monkeypatch.setattr(AcpSession, "open", open_session)
+    monkeypatch.setattr(project_chats, "SHELL_FINISHED_WINDOW_S", 0)
+    refreshing, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def refresh(*args):
+        refreshing.set()
+        await release.wait()
+
+    def child_status(status):
+        session.on_ext("opencode/session/child_update", {
+            "rootSessionId": chat.session_id, "parentSessionId": chat.session_id,
+            "childSessionId": "child-session", "title": "check the queue", "type": "status", "status": status,
+        }, provider.ext_update)
+
+    async def run(request, register_handle):
+        calls.append(request.visible_prompt)
+        if len(calls) == 1:
+            await provider._session_for(connection, request)
+            child_status("running")
+        request.managed_mcp.registry.revoke(request.managed_mcp.bearer)
+        yield ResultEvent(type="result", result="done", session_id=chat.session_id)
+
+    monkeypatch.setattr(pcm, "refresh_repo_location", refresh)
+    monkeypatch.setattr(provider, "run_streaming", run)
+    pcm.start_stream(chat.chat_id, "initial")
+    drive = pcm._streaming.drive_task(chat.chat_id)
+    await asyncio.wait_for(refreshing.wait(), 2)
+    assert session.running_agents == 1
+    for text in ("one", "two"):
+        assert pcm.queue_message(chat.chat_id, text, send_id=text)
+    release.set()
+    await asyncio.wait_for(drive, 2)
+    assert [entry["text"] for entry in chat.pending_queue] == ["one", "two"]
+    child_status("completed")
+    await _wait_for(lambda: len(calls) >= 4 and not pcm._streaming.drive_task(chat.chat_id), timeout=10)
+    assert len(calls) == 4 and calls[0].endswith("initial")
+    assert chat.user_turn_origin == {"1": "background_run"} and "check the queue" in calls[1]
+    assert calls[2].endswith("one") and calls[3].endswith("two")
+    assert [pcm.find_turn_by_send_id(chat.chat_id, text)["turn_index"] for text in ("one", "two")] == [2, 3]
+    assert not chat.pending_queue
+    await pcm._await_between_turns_drain(chat.chat_id)
+
+
 async def test_queued_flush_records_the_send_id(tmp_path: Path) -> None:
     """A queued send's id must be recorded on the turn it flushes into.
 
@@ -599,6 +661,27 @@ async def test_send_id_stays_pending_during_provider_reload_before_flush(
     owned = pcm.find_turn_by_send_id(chat.chat_id, "s-follow-up")
     assert owned is not None
     assert owned["turn_index"] == 1
+
+
+@pytest.mark.parametrize("reloaded", [True, False])
+async def test_send_arriving_during_empty_provider_reload_is_next(tmp_path: Path, reloaded: bool) -> None:
+    pcm, chat, _, release, calls, _, consumer = await _start_blocked_turn(tmp_path, _SteerProvider())
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def reload(chat_id):
+        entered.set()
+        await finish.wait()
+        return reloaded
+
+    pcm.reload_provider = reload
+    assert pcm.arm_reload_continuation(chat.chat_id)
+    release.set()
+    await asyncio.wait_for(entered.wait(), 2)
+    assert pcm.queue_message(chat.chat_id, "one", send_id="one")
+    finish.set()
+    await asyncio.wait_for(consumer, 2)
+    assert calls == ["initial", "one"]
+    assert pcm.find_turn_by_send_id(chat.chat_id, "one")["turn_index"] == 1
 
 
 async def test_cancelled_provider_reload_parks_draining_and_pending_entries(
@@ -1779,19 +1862,10 @@ async def test_queue_message_refuses_a_closed_stream(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_message_queued_as_the_turn_ends_is_parked_not_lost(
+async def test_a_message_queued_as_the_turn_ends_runs_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The clean-completion path parked nothing, so a late send vanished.
-
-    Every other exit — error, question-pause, the defensive branch — parked the
-    queue onto `chat.pending_queue`. The common path, a turn that finished with
-    an empty-looking queue, broke straight out and let `finally` tear the
-    stream down with the message still in it.
-
-    The race is simulated at exactly its real boundary: `drain_one` reports an
-    empty queue, and a send lands immediately afterwards.
-    """
+    """A send accepted after the first empty read still owns the next turn."""
     pcm = _make_manager(tmp_path)
     project = pcm.create_project("queue-race", workspace="work")
     chat = pcm.create_chat(project.project_id, title="queue-race-test")
@@ -1831,10 +1905,78 @@ async def test_a_message_queued_as_the_turn_ends_is_parked_not_lost(
     await asyncio.wait_for(consumer, timeout=5.0)
 
     assert raced, "fixture must queue inside the race window"
-    parked = [entry["text"] for entry in pcm._chats[chat.chat_id].pending_queue]
-    assert parked == ["landed in the race window"], (
-        "a message queued as the turn ended must survive to the next turn"
+    assert [ev["text"] for ev in captured if ev.get("type") == "user_echo"] == [
+        "initial", "landed in the race window",
+    ]
+    assert not chat.pending_queue
+
+
+@pytest.mark.parametrize("hold", ["none", "native", "stop"])
+@pytest.mark.parametrize("http", [False, True], ids=["live-queue", "http"])
+async def test_followups_arriving_during_end_refresh_run_in_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: str, http: bool,
+) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("queue-tail", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="queue tail")
+    chat.session_id = "native-session"
+    native_busy = hold == "native"
+    service = SimpleNamespace(
+        native_followups_unsettled=native_busy, background_work_outstanding=native_busy, can_drain=False,
     )
+    pcm._providers[chat.chat_id] = service
+    refreshing, release = asyncio.Event(), asyncio.Event()
+    calls: list[str] = []
+
+    async def refresh(*args):
+        refreshing.set()
+        await release.wait()
+
+    async def run(chat_id, prompt, **kwargs):
+        calls.append(prompt)
+        yield ResultEvent(type="result", result="done", session_id=chat.session_id)
+
+    monkeypatch.setattr(pcm, "refresh_repo_location", refresh)
+    monkeypatch.setattr(pcm, "stream_chat", run)
+    pcm.start_stream(chat.chat_id, "initial")
+    drive = pcm._streaming._drive_tasks[chat.chat_id][1]
+    await asyncio.wait_for(refreshing.wait(), 2)
+    stop = None
+    try:
+        for text in ("one", "two"):
+            if http:
+                async def receive():
+                    return {"type": "http.request", "body": json.dumps({"prompt": text}).encode()}
+
+                response = await chat_prompt(Request({
+                    "type": "http", "path_params": {"chat_id": chat.chat_id},
+                    "app": SimpleNamespace(state=SimpleNamespace(project_chat_manager=pcm)),
+                }, receive=receive))
+                assert response.status_code == 200
+            else:
+                assert pcm.queue_message(chat.chat_id, text, send_id=text)
+                assert pcm.has_pending_send(chat.chat_id, text)
+        if hold == "stop":
+            stop = asyncio.create_task(pcm.stop_chat(chat.chat_id))
+            await _wait_for(lambda: pcm._stop_count(chat.chat_id) > 0)
+    finally:
+        release.set()
+        await asyncio.wait_for(drive, 2)
+    if stop is not None:
+        assert await asyncio.wait_for(stop, 2)
+        assert calls == ["initial"]
+        assert [entry["text"] for entry in chat.pending_queue] == ["one", "two"]
+        return
+    if native_busy:
+        assert calls == ["initial"]
+        assert [entry["text"] for entry in chat.pending_queue] == ["one", "two"]
+        service.native_followups_unsettled = service.background_work_outstanding = False
+        pcm._native_followups_settled(chat.chat_id)
+        await _wait_for(lambda: len(calls) == 3 and pcm.get_active_stream(chat.chat_id) is None)
+    assert calls == ["initial", "one", "two"]
+    if not http:
+        assert [pcm.find_turn_by_send_id(chat.chat_id, text)["turn_index"] for text in calls[1:]] == [1, 2]
+    assert not chat.pending_queue
 
 
 def test_park_pending_for_retry_publishes_the_parked_queue(tmp_path: Path) -> None:

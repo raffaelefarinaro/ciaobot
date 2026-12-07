@@ -920,9 +920,10 @@ describe('component mount smoke', () => {
     })
     try {
       const row = providerRow(wrapper, /opencode/i)
-      expect(row.text()).toContain('Older than 2.1.0')
+      expect(row.text()).toContain('Update available')
+      expect(row.text()).toContain('2.1.0')
       expect(row.text()).toContain('opencode upgrade 2.1.0')
-      expect(row.find('.provider-release-check button').text()).toBe('Copy')
+      expect(row.find('.provider-release-check button').text()).toBe('Update in Ciaobot terminal')
     } finally {
       wrapper.unmount()
       restore()
@@ -933,7 +934,7 @@ describe('component mount smoke', () => {
     opencode: { state: 'below_tested', installed: '2.0.32', tested: '2.1.0', command: 'opencode upgrade 2.1.0', terminal_action: 'opencode-update' },
   }
 
-  it.each(['install', 'update', 'not_applicable'] as const)('SettingsView hides raw host-terminal %s errors in the rendered alert', async (action) => {
+  it('SettingsView hides raw host-terminal installation errors in the rendered alert', async () => {
     const testApi = api as typeof api & { setResponse: (path: string, value: unknown) => void, getResponse: (path: string) => unknown }
     const original = testApi.getResponse('/api/settings/providers') as { connections: Record<string, Record<string, unknown>> }
     const oldCaps = testApi.getResponse('/api/host/terminal')
@@ -942,11 +943,9 @@ describe('component mount smoke', () => {
     const local = vi.spyOn(loopback, 'isLoopbackPage').mockReturnValue(true)
     host.resetHostTerminalForTests()
     testApi.setResponse('/api/host/terminal', { available: true, platform: 'macos', actions: ['opencode-install', 'opencode-update'] })
-    const opencode = action === 'install'
-      ? { ...original.connections.opencode, auth: 'not_installed', state: 'not_installed', command: 'install', terminal_action: 'opencode-install' }
-      : { ...original.connections.opencode, release_check: { state: 'below_tested', tested: '2.1', command: 'update', terminal_action: 'opencode-update' } }
+    const opencode = { ...original.connections.opencode, auth: 'not_installed', state: 'not_installed', command: 'install', terminal_action: 'opencode-install' }
     testApi.setResponse('/api/settings/providers', { connections: { ...original.connections, opencode } })
-    vi.mocked(api.post).mockRejectedValueOnce({ message: 'SECRET_EXCEPTION', payload: { reason: action === 'not_applicable' ? 'not_applicable' : 'launch_failed', error: 'SECRET_PAYLOAD' } })
+    vi.mocked(api.post).mockRejectedValueOnce({ message: 'SECRET_EXCEPTION', payload: { reason: 'launch_failed', error: 'SECRET_PAYLOAD' } })
     const router = makeRouter()
     await router.push('/settings/providers')
     await router.isReady()
@@ -955,14 +954,10 @@ describe('component mount smoke', () => {
     try {
       await flushPromises()
       const row = providerRow(wrapper, /opencode/i)
-      const readsBefore = vi.mocked(api.get).mock.calls.filter(([path]) => path === '/api/settings/providers').length
-      await row.get(`button[aria-label="${action === 'install' ? 'Install opencode in Terminal' : 'Update opencode in Terminal'}"]`).trigger('click')
+      await row.get('button[aria-label="Install opencode in Terminal"]').trigger('click')
       await flushPromises()
-      expect(row.get('[role="alert"]').text()).toBe(action === 'not_applicable' ? 'This update is no longer needed.' : 'Could not open a terminal. Please try again.')
+      expect(row.get('[role="alert"]').text()).toBe('Could not open a terminal. Please try again.')
       expect(row.text()).not.toContain('SECRET_')
-      if (action === 'not_applicable') {
-        expect(vi.mocked(api.get).mock.calls.filter(([path]) => path === '/api/settings/providers')).toHaveLength(readsBefore + 1)
-      }
     } finally {
       wrapper.unmount()
       testApi.setResponse('/api/settings/providers', original)
@@ -977,10 +972,10 @@ describe('component mount smoke', () => {
     const { wrapper, restore } = await mountModelsWith(belowTested)
     try {
       const row = providerRow(wrapper, /opencode/i)
-      await row.get('.provider-release-check button').trigger('click')
+      await row.get('.provider-release-check .btn-chip').trigger('click')
       await flushPromises()
       expect(row.get('.provider-release-check [role=status]').text()).toBe('Copy failed; select the command above.')
-      expect(row.get('.provider-release-check button').text()).toBe('Copy')
+      expect(row.get('.provider-release-check .btn-chip').text()).toBe('Copy')
     } finally {
       wrapper.unmount()
       restore()
@@ -994,7 +989,7 @@ describe('component mount smoke', () => {
     const { wrapper, restore } = await mountModelsWith(belowTested)
     vi.useFakeTimers()
     try {
-      const button = providerRow(wrapper, /opencode/i).get('.provider-release-check button')
+      const button = providerRow(wrapper, /opencode/i).get('.provider-release-check .btn-chip')
       await button.trigger('click')
       await flushPromises()
       expect(button.text()).toBe('Copied')

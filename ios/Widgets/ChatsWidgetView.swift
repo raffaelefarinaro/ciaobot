@@ -65,6 +65,7 @@ struct ChatsWidgetView: View {
             VStack(alignment: .leading, spacing: 0) {
                 GlanceHeader("Chats", source: server.label, accent: WorkspaceAccent.color(rows.first?.chat.workspaceColor, scheme: scheme))
                     .padding(.bottom, family == .systemLarge ? 12 : 8)
+                    .layoutPriority(1)
                 if rows.isEmpty {
                     Spacer(minLength: 0)
                     Text("No open chats")
@@ -73,22 +74,36 @@ struct ChatsWidgetView: View {
                     Spacer(minLength: 0)
                 } else {
                     switch family {
-                    case .systemSmall: SmallFocus(server: server, rows: rows)
-                    case .systemLarge: Sections(server: server, rows: rows)
+                    case .systemSmall:
+                        SmallFocus(server: server, rows: rows)
+                        Spacer(minLength: 0)
+                    case .systemLarge:
+                        Sections(server: server, rows: rows)
+                            .frame(maxHeight: .infinity, alignment: .topLeading)
                     default:
-                        Rows(server: server, rows: Array(rows.prefix(2)), labelsTier: true)
+                        ViewThatFits(in: .vertical) {
+                            Rows(server: server, rows: Array(rows.prefix(2)), labelsTier: true)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Rows(server: server, rows: Array(rows.prefix(1)), labelsTier: true)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Color.clear.frame(height: 0)
+                        }
+                        .frame(maxHeight: .infinity, alignment: .topLeading)
                     }
-                    Spacer(minLength: 0)
                 }
                 if family != .systemSmall {
-                    Divider().padding(.vertical, 3)
-                    HStack {
-                        if !live { Text(updatedAt, style: .relative).accessibilityLabel("Last updated") }
-                        else { Text("\(attention) need you") }
-                        Spacer(minLength: 3)
-                        Link("New chat", destination: DeepLink.newChat(server: server.id).url)
-                            .font(.caption.weight(.semibold)).foregroundStyle(.primary)
-                    }.font(.caption2).foregroundStyle(.secondary)
+                    VStack(spacing: 0) {
+                        Divider().padding(.vertical, 3)
+                        HStack {
+                            if !live { Text(updatedAt, style: .relative).accessibilityLabel("Last updated") }
+                            else { Text("\(attention) need you") }
+                            Spacer(minLength: 3)
+                            Link("New chat", destination: DeepLink.newChat(server: server.id).url)
+                                .font(.caption.weight(.semibold)).foregroundStyle(.primary)
+                        }.font(.caption2).foregroundStyle(.secondary)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
                 } else if !live { Text(updatedAt, style: .relative).font(.caption2).foregroundStyle(.secondary) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -177,24 +192,31 @@ private struct Sections: View {
             ("In progress", .working, rows.filter { $0.tier == .working }),
             ("Recent", .recent, rows.filter { $0.tier == .unread || $0.tier == .recent }),
         ].filter { !$0.rows.isEmpty }
-        let budget = 8 - groups.count
-        VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(allotted(groups, budget: budget).enumerated()), id: \.offset) { _, group in
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(group.title)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(group.tier == .needsYou ? Color("AccentColor") : Color("MutedInkColor"))
-                        .accessibilityAddTraits(.isHeader)
-                    Rows(server: server, rows: group.rows, labelsTier: false)
+        let maxRows = min(rows.count, 8 - groups.count)
+        ViewThatFits(in: .vertical) {
+            ForEach(Array(stride(from: maxRows, through: 1, by: -1)), id: \.self) { budget in
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(allotted(groups, budget: budget), id: \.tier) { group in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(group.title)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(group.tier == .needsYou ? Color("AccentColor") : Color("MutedInkColor"))
+                                .accessibilityAddTraits(.isHeader)
+                            Rows(server: server, rows: group.rows, labelsTier: false)
+                        }
+                    }
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
+            Color.clear.frame(height: 0)
         }
     }
 
     /// Every section keeps at least one row; the rest go in order.
     private func allotted(_ groups: [(title: String, tier: ChatTier, rows: [TieredChat])], budget: Int) -> [(title: String, tier: ChatTier, rows: [TieredChat])] {
-        var left = max(budget - groups.count, 0)
-        return groups.map { group in
+        let visible = groups.prefix(budget)
+        var left = budget - visible.count
+        return visible.map { group in
             let extra = min(group.rows.count - 1, left)
             left -= extra
             return (group.title, group.tier, Array(group.rows.prefix(1 + extra)))

@@ -504,8 +504,8 @@ a loopback TCP peer (`is_loopback_client`; 403 otherwise, before the grant is
 consumed). That mode reads and copies nothing. Each path must be
 absolute with no `..` part, a regular file or a folder this process can read, and,
 as dropped and with symlinks followed, free of control characters, Unicode line
-separators and backticks, so it stays inside the backticks of the prompt's
-`Attached files:` line; the reference names the real path, and a folder's path is
+separators and backticks, so it stays inside the backticks in the prompt.
+The reference names the real path, and a folder's path is
 handed over (`register_file_ref(..., allow_dir=True)`), never its contents. A path in
 the engine's own runtime folder (its session secret and the grant folder) is
 refused. The byte cap applies only to imports. Each reference says whether the
@@ -513,9 +513,9 @@ path is outside the chat's own folders (`_chat_dir_root_candidates`) and whether
 it is in a credentials folder (`~/.ssh`, `~/.aws`, `~/.gnupg`,
 `~/Library/Keychains`, also reported as outside), for the PWA to warn; it widens
 nothing, since the agent CLI's permission mode decides what the agent may read.
-It also returns the validated real path, which the chip sends as it is, because
-the opaque reference expires after 10 minutes or an engine restart while a chip
-waits. Every consume holds the grant folder at 0700 and deletes grant files past
+The composer inserts each validated real path as editable text. On Home there
+is no chat yet, so no chat-scoped opaque reference is needed. Every consume
+holds the grant folder at 0700 and deletes grant files past
 the five-minute TTL.
 `ciao/instance_lock.py`
 holds `.runtime/server.lock` for the engine process lifetime, so a normal

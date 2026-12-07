@@ -997,6 +997,35 @@ def _post_in_place(pcm: ProjectChatManager, chat, grant_id: str, *, peer: str = 
     )
 
 
+def test_in_place_drop_without_chat_returns_validated_paths(tmp_path: Path) -> None:
+    _folder, pcm, _chat = _in_place_setup(tmp_path)
+    source = tmp_path / "home document.txt"
+    source.write_text("hello", encoding="utf-8")
+    grant = _write_desktop_drop_grant(pcm._config, [source])
+    response = _make_client(pcm, pcm._config, peer="127.0.0.1").post(
+        "/api/desktop-drop", json={"grant_id": grant, "chat_id": "", "mode": "in_place"}
+    )
+    assert response.status_code == 200
+    assert response.json()["file_refs"] == [{
+        "name": source.name, "kind": "file", "path": str(source.resolve()), "sensitive": False,
+    }]
+
+
+def test_in_place_without_chat_keeps_loopback_and_path_validation(tmp_path: Path) -> None:
+    _folder, pcm, _chat = _in_place_setup(tmp_path)
+    source = tmp_path / 'local.txt'
+    source.write_text('hello', encoding='utf-8')
+    grant = _write_desktop_drop_grant(pcm._config, [source, pcm._config.state_path.parent, tmp_path / "missing"])
+    body = {"grant_id": grant, "mode": "in_place"}
+    remote = _make_client(pcm, pcm._config, peer="100.64.0.7").post("/api/desktop-drop", json=body)
+    assert remote.status_code == 403
+    local = _make_client(pcm, pcm._config, peer="127.0.0.1").post("/api/desktop-drop", json=body)
+    assert local.status_code == 200
+    assert [entry["path"] for entry in local.json()["file_refs"]] == [str(source.resolve())]
+    assert len(local.json()["errors"]) == 2
+    assert {"filename": "missing", "error": "it is no longer available"} in local.json()["errors"]
+
+
 def test_in_place_drop_references_file_and_folder_without_copying(tmp_path: Path) -> None:
     folder, pcm, chat = _in_place_setup(tmp_path)
     outside = tmp_path.parent / f"{tmp_path.name}-elsewhere"

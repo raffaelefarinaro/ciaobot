@@ -64,6 +64,7 @@ private struct ChatWidgetView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             GlanceHeader("Chats", source: entry.source ?? "", accent: accent)
+                .layoutPriority(1)
             if entry.content.status == .ready {
                 switch family {
                 case .systemSmall: small
@@ -71,12 +72,16 @@ private struct ChatWidgetView: View {
                 default: large
                 }
                 if family != .systemSmall {
-                    Divider()
-                    HStack {
-                        if let count = entry.content.attention { Text("\(count) need you").font(.caption2).foregroundStyle(.secondary) }
-                        Spacer(minLength: 3)
-                        if let key = entry.routeKey { Link("New chat", destination: WidgetLink.newChat(key).url).font(.caption.weight(.semibold)) }
+                    VStack(spacing: 8) {
+                        Divider()
+                        HStack {
+                            if let count = entry.content.attention { Text("\(count) need you").font(.caption2).foregroundStyle(.secondary) }
+                            Spacer(minLength: 3)
+                            if let key = entry.routeKey { Link("New chat", destination: WidgetLink.newChat(key).url).font(.caption.weight(.semibold)) }
+                        }
                     }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
                 }
             } else {
                 Spacer(minLength: 0)
@@ -110,16 +115,23 @@ private struct ChatWidgetView: View {
     }
 
     private var medium: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            if let first = entry.content.rows.first {
-                mediumRow(first)
-                if let next = entry.content.rows.dropFirst().first {
+        ViewThatFits(in: .vertical) {
+            if let first = entry.content.rows.first, let next = entry.content.rows.dropFirst().first {
+                VStack(alignment: .leading, spacing: 7) {
+                    mediumRow(first)
                     Divider()
                     mediumRow(next)
                 }
-            } else { Text("No open chats").foregroundStyle(.secondary) }
-            Spacer(minLength: 0)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            if let first = entry.content.rows.first {
+                mediumRow(first).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("No open chats").foregroundStyle(.secondary)
+            }
+            Color.clear.frame(height: 0)
         }
+        .frame(maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func mediumRow(_ row: WidgetChat) -> some View {
@@ -131,26 +143,38 @@ private struct ChatWidgetView: View {
     }
 
     private var large: some View {
+        let rows = entry.content.rows
+        return ViewThatFits(in: .vertical) {
+            sections(rows[...], showEmpty: true)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(Array(stride(from: rows.count, through: 1, by: -1)), id: \.self) { count in
+                sections(rows.prefix(count), showEmpty: false)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Color.clear.frame(height: 0)
+        }
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func sections(_ visibleRows: ArraySlice<WidgetChat>, showEmpty: Bool) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             ForEach(WidgetChat.Section.allCases, id: \.self) { section in
-                VStack(alignment: .leading, spacing: 6) {
-                    Divider()
-                    heading(section)
-                    ForEach(rows(section)) { row in
-                        chatLink(row)
-                    }
-                    if rows(section).isEmpty {
-                        Text(section == .working && !entry.content.workingKnown ? "Status unavailable" : "None")
-                            .font(.caption).foregroundStyle(.secondary)
+                let rows = visibleRows.filter { $0.section == section }
+                if showEmpty || !rows.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Divider()
+                        heading(section)
+                        ForEach(rows) { row in
+                            chatLink(row)
+                        }
+                        if rows.isEmpty {
+                            Text(section == .working && !entry.content.workingKnown ? "Status unavailable" : "None")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
-            Spacer(minLength: 0)
         }
-    }
-
-    private func rows(_ section: WidgetChat.Section) -> [WidgetChat] {
-        entry.content.rows.filter { $0.section == section }
     }
 
     private func heading(_ section: WidgetChat.Section) -> some View {

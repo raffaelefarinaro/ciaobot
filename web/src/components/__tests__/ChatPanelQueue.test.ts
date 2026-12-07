@@ -8,6 +8,7 @@ import { api } from '../../lib/api'
 import type { ChatInfo, ProjectInfo } from '../../lib/types'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
+import QueuedMessageMenu from '../QueuedMessageMenu.vue'
 import ChatPanel from '../ChatPanel.vue'
 
 const PaneHeaderStub = defineComponent({
@@ -174,7 +175,8 @@ describe('ChatPanel queued messages', () => {
       queue(s, [{ id: 'a', text: 'edit me', images: ['shot.png'] }])
     })
     openSocket(store)
-    await wrapper.get('[aria-label="Edit queued message"]').trigger('click')
+    wrapper.getComponent(QueuedMessageMenu).vm.$emit('edit')
+    await nextTick()
     expect((wrapper.get('.chat-input').element as HTMLTextAreaElement).value).toBe('')
     expect(wrapper.find('.queued-chip').exists()).toBe(true)
     const request = JSON.parse(send.mock.calls[0][0])
@@ -191,7 +193,8 @@ describe('ChatPanel queued messages', () => {
   it('keeps the chip when the server refuses the take', async () => {
     const { wrapper, store } = await mountPanel(s => queue(s, [{ id: 'a', text: 'queued' }]))
     openSocket(store)
-    await wrapper.get('[aria-label="Edit queued message"]').trigger('click')
+    wrapper.getComponent(QueuedMessageMenu).vm.$emit('edit')
+    await nextTick()
     const request = JSON.parse(send.mock.calls[0][0])
     socket.onmessage?.({ data: JSON.stringify({ type: 'queue_take_result', request_id: request.request_id, entry_id: 'a', ok: false, text: '', images: [] }) })
     await flushPromises()
@@ -203,7 +206,8 @@ describe('ChatPanel queued messages', () => {
   it('does not overwrite a draft typed while a take is pending, and applies it once the draft clears', async () => {
     const { wrapper, store } = await mountPanel(s => queue(s, [{ id: 'a', text: 'queued' }]))
     openSocket(store)
-    await wrapper.get('[aria-label="Edit queued message"]').trigger('click')
+    wrapper.getComponent(QueuedMessageMenu).vm.$emit('edit')
+    await nextTick()
     const request = JSON.parse(send.mock.calls[0][0])
     await wrapper.get('.chat-input').setValue('new draft')
     socket.onmessage?.({ data: JSON.stringify({ type: 'queue_take_result', request_id: request.request_id, entry_id: 'a', ok: true, text: 'queued', images: [] }) })
@@ -239,7 +243,8 @@ describe('ChatPanel queued messages', () => {
     })
     openSocket(store)
     await wrapper.get('.chat-input').setValue('existing draft')
-    await wrapper.get('[aria-label="Edit queued message"]').trigger('click')
+    wrapper.getComponent(QueuedMessageMenu).vm.$emit('edit')
+    await nextTick()
     expect((wrapper.get('.chat-input').element as HTMLTextAreaElement).value).toBe('existing draft')
     expect(wrapper.get('.queued-chip').text()).toContain('queued')
     expect(wrapper.get('[role="status"].queue-edit-notice').text()).toContain('delete')
@@ -251,7 +256,8 @@ describe('ChatPanel queued messages', () => {
     const { wrapper } = await mountPanel((s) => {
       queue(s, [{ id: 'a', text: 'queued' }])
     })
-    await wrapper.get('[aria-label="Edit queued message"]').trigger('click')
+    wrapper.getComponent(QueuedMessageMenu).vm.$emit('edit')
+    await nextTick()
     expect((wrapper.get('.chat-input').element as HTMLTextAreaElement).value).toBe('')
     expect(wrapper.get('.queued-chip').text()).toContain('queued')
     expect(wrapper.get('.queue-edit-notice').text()).toContain('connection')
@@ -271,8 +277,8 @@ describe('ChatPanel queued messages', () => {
     expect(buttons[0].attributes('title')).toBe('Run after this reply')
     await buttons[0].trigger('click')
     expect(JSON.parse(send.mock.calls[0][0])).toEqual({ type: 'queue_send_now', entry_ids: ['b'] })
-    const labels = wrapper.findAll('.queued-chip .queued-label').map(l => l.text())
-    expect(labels).toEqual(['Queued', 'Waiting'])
+    const labels = wrapper.findAll('.queued-chip .queued-state').map(l => l.text())
+    expect(labels).toEqual(['Sends after this reply', 'Waiting'])
     wrapper.unmount()
   })
 
@@ -283,15 +289,41 @@ describe('ChatPanel queued messages', () => {
     })
     openSocket(store)
     await wrapper.get('.chat-input').setValue('unsent draft')
-    const buttons = wrapper.findAll('button').filter(b => b.text() === 'Stop & send now')
-    expect(buttons).toHaveLength(2)
-    await buttons[1].trigger('click')
+    const menus = wrapper.findAllComponents(QueuedMessageMenu)
+    expect(menus.map(menu => menu.props())).toEqual([
+      { streaming: true, canMoveUp: false, canMoveDown: false },
+      { streaming: true, canMoveUp: false, canMoveDown: false },
+    ])
+    menus[1].vm.$emit('interrupt')
     expect(send).toHaveBeenCalledTimes(1)
     expect(JSON.parse(send.mock.calls[0][0])).toEqual({
       type: 'queue_send_now', entry_ids: ['b'], interrupt: true,
     })
     expect(wrapper.findAll('.queued-chip')).toHaveLength(2)
     expect((wrapper.get('.chat-input').element as HTMLTextAreaElement).value).toBe('unsent draft')
+    wrapper.unmount()
+  })
+
+  it('reorders within each queue and never anchors a waiting move to a live entry', async () => {
+    const { wrapper, store } = await mountPanel(s => {
+      s.streaming['chat-1'] = true
+      queue(s, [
+        { id: 'w1', text: 'First waiting', waiting: true }, { id: 'w2', text: 'Second waiting', waiting: true },
+        { id: 'l1', text: 'First live' }, { id: 'l2', text: 'Second live', waiting: false },
+      ])
+    })
+    openSocket(store)
+    const menus = wrapper.findAllComponents(QueuedMessageMenu)
+    expect(menus.map(menu => [menu.props('canMoveUp'), menu.props('canMoveDown')])).toEqual([
+      [false, true], [true, false], [false, true], [true, false],
+    ])
+    store.reorderQueued('chat-1', 1, 2)
+    expect(send).not.toHaveBeenCalled()
+    menus[0].vm.$emit('down')
+    expect(JSON.parse(send.mock.calls[0][0])).toEqual({ type: 'queue_reorder', entry_id: 'w1', before_id: null })
+    menus[3].vm.$emit('up')
+    expect(JSON.parse(send.mock.calls[1][0])).toEqual({ type: 'queue_reorder', entry_id: 'l2', before_id: 'l1' })
+    expect(store.queuedFor('chat-1').map(q => q.id)).toEqual(['w2', 'w1', 'l2', 'l1'])
     wrapper.unmount()
   })
 

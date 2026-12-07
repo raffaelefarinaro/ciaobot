@@ -44,7 +44,7 @@ describe('ComposerAttachButton', () => {
 
     expect(items().map(el => el.textContent)).toEqual([
       'Attach a copyCopies the file into the project and attaches it. Images go in as images.',
-      'Use in placeNothing is copied. The agent gets the path of the file or folder on this Mac and reads it there.',
+      'Use in placeInsert the file or folder’s path into your message. Nothing is copied.',
     ])
 
     items()[1].click()

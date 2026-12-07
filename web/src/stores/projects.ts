@@ -464,6 +464,138 @@ export const useProjectStore = defineStore('projects', () => {
   // streaming). Cleared when the server echoes them back as a user_echo at
   // flush time, or on result when the queue ends up empty.
   const queuedMessages = ref<Record<string, QueuedMessage[]>>({})
+  type SendFrame = {
+    type: 'message'
+    text: string
+    send_id: string
+    images?: string[]
+    origin?: 'retry'
+    mode?: 'queue'
+    entry_id?: string
+  }
+  // Queue snapshots can arrive between our write and its acknowledgement.
+  // Keep the actual frames independently of both chips and composer drafts.
+  type RetainedSend = SendFrame & { rejection?: string }
+  const outstanding = ref<Record<string, RetainedSend[]>>({})
+  const sendingIds = ref(new Set<string>())
+  const optimisticStreamOwner: Record<string, string> = {}
+
+  // Tab-scoped: reloading must preserve an unconfirmed send, while another
+  // open tab must not claim it. Restore only composer message fields.
+  try {
+    const saved = JSON.parse(sessionStorage.getItem('ciao-unconfirmed-messages') || '{}')
+    for (const [chatId, frames] of Object.entries(saved)) {
+      if (!Array.isArray(frames)) continue
+      for (const f of frames) {
+        if (typeof f?.send_id !== 'string' || !f.send_id || typeof f.text !== 'string') continue
+        const frame: RetainedSend = { type: 'message', send_id: f.send_id, text: f.text }
+        if (typeof f.rejection === 'string') frame.rejection = f.rejection
+        if (Array.isArray(f.images) && f.images.every((v: unknown) => typeof v === 'string')) frame.images = f.images
+        if (f.origin === 'retry') frame.origin = 'retry'
+        if (typeof f.entry_id === 'string' && f.entry_id) {
+          frame.entry_id = f.entry_id
+          frame.mode = 'queue'
+        }
+        const list = outstanding.value[chatId] ||= []
+        list.push(frame)
+      }
+    }
+  } catch { /* storage unavailable or invalid */ }
+
+  function persistFrames() {
+    try { sessionStorage.setItem('ciao-unconfirmed-messages', JSON.stringify(outstanding.value)) } catch { /* in-memory copy remains */ }
+  }
+
+  function retainFrame(chatId: string, frame: SendFrame) {
+    const list = outstanding.value[chatId] ||= []
+    if (!list.some(f => f.send_id === frame.send_id)) {
+      list.push(frame)
+      persistFrames()
+    }
+  }
+
+  function unsentFor(chatId: string) {
+    return (outstanding.value[chatId] || []).filter(frame => !sendingIds.value.has(frame.send_id))
+  }
+
+  function settleFrame(chatId: string, sendId?: string, entryId?: string) {
+    const frames = outstanding.value[chatId]
+    if (!frames || (!sendId && !entryId)) return
+    const index = frames.findIndex(f => sendId ? f.send_id === sendId : f.entry_id === entryId)
+    if (index < 0) return
+    const [frame] = frames.splice(index, 1)
+    sendingIds.value.delete(frame.send_id)
+    if (!frames.length) delete outstanding.value[chatId]
+    persistFrames()
+    return frame
+  }
+
+  function releaseFrames(chatId: string) {
+    const latest = unackedSends[chatId]
+    if (latest) {
+      retainFrame(chatId, frameForUnacked(latest))
+      acknowledgeSend(chatId, latest.id)
+      dropOptimisticTurn(chatId, latest.id)
+    }
+    for (const frame of outstanding.value[chatId] || []) {
+      sendingIds.value.delete(frame.send_id)
+      if (frame.entry_id) removeQueuedById(chatId, frame.entry_id)
+    }
+  }
+
+  function retryUnsent(chatId: string, sendId: string) {
+    const frame = unsentFor(chatId).find(f => f.send_id === sendId)
+    // A missing receipt isn't proof of rejection: the server can age its
+    // dedupe record out, and running an old prompt again could repeat work.
+    if (!frame?.rejection) return
+    if (activeQuestions.value[chatId]?.some(q => q.requestId) && !nativeQuestionIsDead(chatId)) {
+      toastQuestionBlocksSend(chatId)
+      return
+    }
+    connectWs(chatId)
+    const ws = sockets.value[chatId]
+    if (ws?.readyState !== WebSocket.OPEN) {
+      pushErrorToast('Message not sent', 'The chat is reconnecting. Retry once connected.')
+      return
+    }
+    const { rejection, ...payload } = frame
+    delete frame.rejection
+    persistFrames()
+    try {
+      ws.send(JSON.stringify(payload))
+    } catch {
+      frame.rejection = rejection
+      persistFrames()
+      return
+    }
+    sendingIds.value.add(sendId)
+  }
+
+  function dismissUnsent(chatId: string, sendId: string) {
+    if (!sendingIds.value.has(sendId)) settleFrame(chatId, sendId)
+  }
+
+  function rejectSend(chatId: string, id: string, reason: string) {
+    const tracked = unackedSends[chatId]
+    let frame = outstanding.value[chatId]?.find(f => f.send_id === id)
+    if (!frame && tracked?.id === id) {
+      frame = frameForUnacked(tracked)
+      retainFrame(chatId, frame)
+    }
+    if (!frame) return
+    frame.rejection = reason || 'The engine did not accept this message.'
+    persistFrames()
+    sendingIds.value.delete(id)
+    if (frame.entry_id) removeQueuedById(chatId, frame.entry_id)
+    acknowledgeSend(chatId, id)
+    dropOptimisticTurn(chatId, id)
+  }
+
+  function dropOptimisticTurn(chatId: string, id: string) {
+    const msgs = messages.value[chatId] || []
+    messages.value[chatId] = msgs.filter(m => !(m.role === 'user' && m.send_id === id && m.turn_index == null && m.i == null))
+    if (optimisticStreamOwner[chatId] === id && !projectStreaming.value[chatId]) clearStreamingState(chatId)
+  }
   const pendingQueueTakes = ref<Record<string, Array<{ entry_id: string; text: string; images?: string[] }>>>({})
   const queueTakeFailures = ref<Record<string, number>>({})
   const queuedTakeAcks: Record<string, Set<string>> = {}
@@ -969,32 +1101,14 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   // ── Unacknowledged sends ────────────────────────────────────────────
-  // A send is handed to the per-chat WebSocket fire-and-forget: WS frames
-  // have no delivery guarantee, and WKWebView suspension can close the
-  // socket right after the send frame is written (the server log shows the
-  // message frame arriving and the CLOSE frame in the same instant). The
-  // server never started a turn, the optimistic bubble is the only copy,
-  // and the reconnect's authoritative history reload wipes it — the
-  // "page refreshed and removed my message" report. Track the latest send
-  // per chat until the server proves receipt (a user_echo replay, or the
-  // turn visible in /messages) and re-send it once on reconnect if it
-  // never landed. Only the most recent send is tracked: an earlier frame
-  // in the same burst to a dying socket is rare next to the common
-  // single-message case, and the queue path already persists server-side
-  // when its frame arrives.
-  interface UnackedSend { id: string; text: string; images?: string[]; at: number; attempts: number; origin?: 'retry' }
+  // The newest ordinary frame owns an optimistic turn while its socket is
+  // live. After a disconnect it becomes an uncertain draft, just like a
+  // queue frame; neither transcript text nor a missing receipt proves delivery.
+  interface UnackedSend { id: string; text: string; images?: string[]; origin?: 'retry' }
+  function frameForUnacked(send: UnackedSend): SendFrame {
+    return { type: 'message', text: send.text, images: send.images, send_id: send.id, origin: send.origin }
+  }
   const unackedSends: Record<string, UnackedSend> = {}
-  const unackedRecoveryTimers: Record<string, ReturnType<typeof setTimeout>> = {}
-  // Grace before declaring a send lost: a turn that DID start replays its
-  // buffered user_echo immediately after reconnect, and /messages can lag
-  // the provider session write by a moment.
-  const UNACKED_RECOVERY_DELAY_MS = 1500
-  // Past this age a send is not resent automatically. The turn it belonged to
-  // may have been answered long ago, and a resend now would repeat the
-  // message in a chat that has moved on. The user gets the failure notice
-  // instead and decides.
-  const UNACKED_RESEND_MAX_AGE_MS = 30_000
-
   // One id per logical send. The engine records it per user turn, so it can
   // tell a recovery resend apart from a deliberate repeat of the same text.
   function newSendId(): string {
@@ -1013,101 +1127,11 @@ export const useProjectStore = defineStore('projects', () => {
     } catch { /* ignore */ }
   }
 
-  // Server proof of receipt: the echoed turn (user_echo) or the hydrated
-  // history row. Whichever lands first clears the tracking.
-  function acknowledgeSend(chatId: string, text: string, sendId?: string) {
-    const unacked = unackedSends[chatId]
-    if (!unacked) return
-    // A send id identifies the send exactly; the text is only a fallback for
-    // servers that do not echo it.
-    const matched = sendId
-      ? unacked.id === sendId
-      : unacked.text.trim() === text.trim()
-    if (matched) {
+  function acknowledgeSend(chatId: string, sendId?: string) {
+    if (sendId && unackedSends[chatId]?.id === sendId) {
       delete unackedSends[chatId]
       persistUnackedSends()
     }
-  }
-
-  function reconcileUnackedSend(chatId: string) {
-    const unacked = unackedSends[chatId]
-    if (!unacked) return
-    const rows = messages.value[chatId] || []
-    // Any matching user row proves delivery. An archived or transcript-fallback
-    // row carries no turn_index at all, so requiring one could never prove a
-    // send that did land. Our own optimistic bubble is excluded by its send
-    // id: it is the one row that is not the server's copy.
-    if (rows.some(m => (
-      m.role === 'user'
-      && m.send_id !== unacked.id
-      && (m.content || '').trim() === unacked.text.trim()
-    ))) {
-      delete unackedSends[chatId]
-      persistUnackedSends()
-    }
-  }
-
-  // Called after a reconnect's history reload. Waits out the grace window,
-  // then either recovers the send or gives up visibly — never silently.
-  function scheduleUnackedSendRecovery(chatId: string) {
-    if (!unackedSends[chatId]) return
-    cancelTimer(unackedRecoveryTimers[chatId])
-    unackedRecoveryTimers[chatId] = scheduleTimer(() => {
-      delete unackedRecoveryTimers[chatId]
-      recoverUnackedSend(chatId)
-    }, UNACKED_RECOVERY_DELAY_MS)
-  }
-
-  function recoverUnackedSend(chatId: string) {
-    reconcileUnackedSend(chatId)
-    const unacked = unackedSends[chatId]
-    if (!unacked) return
-    // A running turn owns the answer: either the original frame landed and
-    // the echo/history checks raced it, or a newer send already started.
-    // Never duplicate into a server-reported active stream. The client-local
-    // optimistic `streaming` flag cannot veto here — after a lost message no
-    // result ever arrives to clear it, so it would block recovery forever.
-    if (projectStreaming.value[chatId]) return
-    const stale = Date.now() - unacked.at > UNACKED_RESEND_MAX_AGE_MS
-    if (stale || unacked.attempts >= 1) {
-      // One silent recovery is enough; surface the failure rather than loop.
-      // A stale send is never resent at all: the turn it belonged to has
-      // long been answered, and repeating it now would put the message back
-      // into a chat that has moved on.
-      delete unackedSends[chatId]
-      persistUnackedSends()
-      const errorMsgs = messages.value[chatId] || []
-      errorMsgs.push({
-        role: 'system',
-        content: "Error: a message didn't reach the engine and its automatic retry failed. Please send it again.",
-        timestamp: new Date().toISOString(),
-      })
-      messages.value[chatId] = errorMsgs
-      return
-    }
-    unacked.attempts += 1
-    persistUnackedSends()
-    // The stale optimistic streaming state belongs to a turn that never
-    // started; leaving it set would route this resend into the local queue
-    // (no server stream will ever drain it) instead of starting a real turn.
-    clearStreamingState(chatId)
-    // The resend reuses the surviving optimistic bubble (found by send id)
-    // and pushes a fresh one only when a reload dropped it; a successful
-    // delivery clears the tracking via the echoed user_echo. Empty comment
-    // buckets: the original send already consumed them via
-    // consumePreparedAttachments.
-    // The same send id rides on: this is the same logical send, so the
-    // engine can recognise it instead of running a second turn for it. The
-    // retry tag rides with it, so a resend of a deliberate retry is still
-    // recorded as one.
-    sendMessage(chatId, unacked.text, {
-      composed: unacked.text,
-      imageRefs: unacked.images,
-      fileComments: [],
-      chatComments: [],
-      sendId: unacked.id,
-      origin: unacked.origin,
-    })
   }
 
   // Per-chat WS auto-reconnect bookkeeping. A dropped per-chat socket used to
@@ -1691,31 +1715,28 @@ export const useProjectStore = defineStore('projects', () => {
       if (ssa) streamStartedAt.value = JSON.parse(ssa)
       const ua = localStorage.getItem('ciao-unacked-sends')
       if (ua) {
-        // Sends that outlived a full page reload (the suspension → refresh
-        // path). Recovered when the chat's socket reconnects and history
-        // reloads; dropped if the turn meanwhile landed server-side.
+        // A restored send no longer has its original socket. Keep it visible
+        // as uncertain until history or a replay acknowledges its exact ID.
         try {
           const parsed: unknown = JSON.parse(ua)
           if (parsed && typeof parsed === 'object') {
             for (const [cid, entry] of Object.entries(parsed as Record<string, unknown>)) {
               const row = entry as Partial<UnackedSend> | null
-              if (row && typeof row.text === 'string' && row.text.trim()) {
-                unackedSends[cid] = {
-                  // A cached entry from before the send-id feature has none:
-                  // mint one, so the retry still carries an id the engine can
-                  // recognise.
+              if (row && typeof row.text === 'string' && !unackedSends[cid]) {
+                const restored: UnackedSend = {
+                  // Old records without IDs still need a local dismissal key.
                   id: typeof row.id === 'string' && row.id ? row.id : newSendId(),
                   text: row.text,
                   images: Array.isArray(row.images) ? row.images.map(String) : undefined,
-                  at: typeof row.at === 'number' ? row.at : Date.now(),
-                  attempts: typeof row.attempts === 'number' ? row.attempts : 0,
                   // Only the exact 'retry' tag is restored. Any other value
                   // is dropped, never defaulted: an engine origin must not
                   // ride the wire just because a cache named one.
                   origin: row.origin === 'retry' ? 'retry' : undefined,
                 }
+                retainFrame(cid, frameForUnacked(restored))
               }
             }
+            persistUnackedSends()
           }
         } catch { /* malformed cache; drop it */ }
       }
@@ -2141,6 +2162,7 @@ export const useProjectStore = defineStore('projects', () => {
       const parked = chat.pending_queue
       if (!Array.isArray(parked)) continue
       if (parked.length) {
+        for (const entry of parked) settleFrame(chat.chat_id, undefined, entry.id)
         const waiting: QueuedMessage[] = parked.map(entry => ({
           id: entry.id || makeQueuedId(),
           text: (entry.text || '').trim(),
@@ -2491,6 +2513,7 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   function clearStreamingState(chatId: string) {
+    delete optimisticStreamOwner[chatId]
     streaming.value[chatId] = false
     streamingText.value[chatId] = ''
     streamingThinking.value[chatId] = ''
@@ -3693,13 +3716,36 @@ export const useProjectStore = defineStore('projects', () => {
     // `limit=50` asks for the paginated envelope (newest tail window); an
     // older server answers with the legacy flat array and the code below
     // handles both transparently.
-    type ServerEnvelope = { items: ServerRow[]; total: number; offset: number; limit: number; hasMore: boolean; nextOffset: number | null }
+    type ServerEnvelope = {
+      items: ServerRow[]; total: number; offset: number; limit: number; hasMore: boolean; nextOffset: number | null
+      send_receipts?: Record<string, { pending?: boolean; turn_index?: number }>
+    }
+    const fetchPage = async (ids: string[], limit: number) => {
+      const query = new URLSearchParams({ limit: String(limit) })
+      for (const id of ids) query.append('send_id', id)
+      const page = await api.get<ServerRow[] | ServerEnvelope>(`/api/chats/${chatId}/messages?${query}`)
+      if (!Array.isArray(page)) {
+        for (const id of ids) {
+          const receipt = page.send_receipts?.[id]
+          if (receipt?.pending !== true && !Number.isInteger(receipt?.turn_index)) continue
+          acknowledgeSend(chatId, id)
+          const frame = settleFrame(chatId, id)
+          if (frame?.entry_id && receipt?.pending !== true) removeQueuedById(chatId, frame.entry_id)
+        }
+      }
+      return page
+    }
     try {
       const requestSeq = (messageRequestsIssued.get(chatId) || 0) + 1
       messageRequestsIssued.set(chatId, requestSeq)
-      const serverMsgs = await api.get<ServerRow[] | ServerEnvelope>(
-        `/api/chats/${chatId}/messages?limit=50`
-      )
+      const ids = (outstanding.value[chatId] || []).map(f => f.send_id)
+      const latestId = unackedSends[chatId]?.id
+      if (latestId && !ids.includes(latestId)) ids.unshift(latestId)
+      // The server caps ownership lookups at 100 IDs per history page.
+      // Extra batches only need receipts. Failure to read them must neither
+      // discard a draft nor prevent the successful history read from rendering.
+      const serverMsgs = await fetchPage(ids.splice(0, 100), 50)
+      while (ids.length) await fetchPage(ids.splice(0, 100), 1).catch(() => {})
       if (requestSeq < (messageRequestsApplied.get(chatId) || 0)) return
       messageRequestsApplied.set(chatId, requestSeq)
       if (Array.isArray(serverMsgs) && !serverMsgs.length) {
@@ -3810,7 +3856,7 @@ export const useProjectStore = defineStore('projects', () => {
           // Rows are looked up by their ABSOLUTE index, never by `abs -
           // firstIndex`: `local` is not a contiguous run of server-indexed
           // rows. An optimistic user bubble, flushed streaming rows and the
-          // failed-send notice pushed by recoverUnackedSend all sit in it with
+          // local system notices all sit in it with
           // `i === undefined`, and every one of them shifted the position
           // arithmetic by one - so the window's rows landed on the wrong slots,
           // rendering an assistant reply twice and silently overwriting the
@@ -4569,7 +4615,8 @@ export const useProjectStore = defineStore('projects', () => {
       if (event.type === 'keepalive' || event.type === 'auth_required') return
       // First real frame after a drop/half-open recovery: drop the frozen
       // ephemeral timeline so broker replay rebuilds without duplicating it.
-      if (pendingStreamResync.delete(chatId)) {
+      const sendRejection = (event.type === 'error' || event.type === 'server_restarting') && event.send_id
+      if (!sendRejection && pendingStreamResync.delete(chatId)) {
         streamingText.value[chatId] = ''
         streamingThinking.value[chatId] = ''
         streamingTimeline.value[chatId] = []
@@ -4581,6 +4628,7 @@ export const useProjectStore = defineStore('projects', () => {
     ws.onclose = (event: CloseEvent) => {
       const isCurrent = toRaw(sockets.value[chatId]) === ws
       if (isCurrent) {
+        releaseFrames(chatId)
         delete sockets.value[chatId]
         delete lastChatFrameAt[chatId]
         // The answer may have reached the server just before the socket died.
@@ -4691,11 +4739,6 @@ export const useProjectStore = defineStore('projects', () => {
       clearStreamingState(chatId)
       pendingStreamResync.delete(chatId)
     }
-    // History is authoritative now: a send the server never received has no
-    // row here. Give the just-reconnected socket a moment to replay any
-    // buffered user_echo, then recover the provably-lost send.
-    reconcileUnackedSend(chatId)
-    scheduleUnackedSendRecovery(chatId)
   }
 
   // Detect and recover half-open sockets (readyState OPEN, no keepalive for
@@ -4844,6 +4887,7 @@ export const useProjectStore = defineStore('projects', () => {
     }
     const ws = toRaw(sockets.value[chatId])
     if (ws) {
+      releaseFrames(chatId)
       intentionalCloses.add(ws)
       ws.close()
       delete sockets.value[chatId]
@@ -5672,21 +5716,9 @@ export const useProjectStore = defineStore('projects', () => {
     const alreadyStreaming = isChatStreaming(chatId)
     // One send id per logical send. A recovery resend reuses the id it
     // already has, so the engine can tell it apart from a deliberate repeat.
-    // A tracked entry for a DIFFERENT message is not this send: it gets its
-    // own id, and the tracked entry keeps its id for its own retry.
+    // Two distinct submissions can have identical text and attachments.
     const tracked = unackedSends[chatId]
-    // A deliberate retry is a new intent, not a repeat of the tracked send:
-    // it never inherits the tracked id, even when the words are identical.
-    // The tag is the only thing that says "new intent" — never the text.
-    const isRetry = origin === 'retry'
-    const sendId = message.sendId
-      ?? (tracked && tracked.text === composed && !isRetry ? tracked.id : undefined)
-      ?? newSendId()
-    // The tracked entry survives only when this send IS that entry, which the
-    // id decides: the recovery resend keeps its attempt count, so the
-    // one-retry cap holds.
-    const trackedIsThisSend = Boolean(tracked && tracked.id === sendId)
-
+    const sendId = message.sendId ?? newSendId()
     if (alreadyStreaming) {
       // Queue: don't push to the main messages list yet. Queued messages live
       // in queuedMessages until the server echoes them.
@@ -5698,14 +5730,18 @@ export const useProjectStore = defineStore('projects', () => {
         dropPendingSendBubble(chatId, deferredEntry)
       }
       if (!queuedMessages.value[chatId]) queuedMessages.value[chatId] = []
-      const queueId = makeQueuedId()
+      // A turn that raced queue admission can echo only its send id. Use it
+      // for the chip too, including after a queue snapshot replaces the list.
+      const queueId = sendId
       queuedMessages.value[chatId].push({ id: queueId, text: composed, images: imageRefs })
-      const payload: Record<string, unknown> = {
+      const payload: SendFrame = {
         type: 'message', text: composed, mode: 'queue', send_id: sendId,
       }
       if (imageRefs) payload.images = imageRefs
       if (origin) payload.origin = origin
       payload.entry_id = queueId
+      retainFrame(chatId, payload)
+      sendingIds.value.add(sendId)
       ws.send(JSON.stringify(payload))
       onSent?.()
       return true
@@ -5742,6 +5778,7 @@ export const useProjectStore = defineStore('projects', () => {
     // if the assistant response never arrives (dropped WS, closed window).
     persistMessages()
     streaming.value[chatId] = true
+    optimisticStreamOwner[chatId] = sendId
     streamingText.value[chatId] = ''
     streamingThinking.value[chatId] = ''
     delete streamingTextPhase.value[chatId]
@@ -5754,16 +5791,9 @@ export const useProjectStore = defineStore('projects', () => {
     // A deliberate retry is tagged on the wire, so the engine records the
     // turn as a retry and echoes the tag back.
     if (origin) payload.origin = origin
-    // Track until the server proves receipt. Cleared by the echoed user_echo,
-    // by the turn showing up in /messages, or recovered once on reconnect.
-    // An identical pending entry (the recovery path resending this very
-    // message) keeps its attempt count so the one-retry cap holds.
-    if (!trackedIsThisSend) {
-      unackedSends[chatId] = {
-        id: sendId, text: composed, images: imageRefs, at: Date.now(), attempts: 0, origin,
-      }
-      persistUnackedSends()
-    }
+    if (tracked && tracked.id !== sendId) retainFrame(chatId, frameForUnacked(tracked))
+    unackedSends[chatId] = { id: sendId, text: composed, images: imageRefs, origin }
+    persistUnackedSends()
     ws.send(JSON.stringify(payload))
     onSent?.()
     return true
@@ -5774,6 +5804,7 @@ export const useProjectStore = defineStore('projects', () => {
     if (!list) return
     const entry = list[index]
     if (!entry) return
+    settleFrame(chatId, undefined, entry.id)
     list.splice(index, 1)
     if (!list.length) delete queuedMessages.value[chatId]
     const ws = sockets.value[chatId]
@@ -5820,17 +5851,24 @@ export const useProjectStore = defineStore('projects', () => {
     if (!list.length) delete queuedMessages.value[chatId]
   }
 
+  function canReorderQueued(chatId: string, fromIndex: number, toIndex: number): boolean {
+    const list = queuedFor(chatId)
+    const from = list[fromIndex]
+    const to = list[toIndex]
+    return Math.abs(toIndex - fromIndex) === 1 && !!from && !!to && Boolean(from.waiting) === Boolean(to.waiting)
+  }
+
   function reorderQueued(chatId: string, fromIndex: number, toIndex: number) {
-    const list = queuedMessages.value[chatId]
-    if (!list || fromIndex < 0 || fromIndex >= list.length) return
-    toIndex = Math.max(0, Math.min(toIndex, list.length - 1))
-    if (fromIndex === toIndex) return
+    if (!canReorderQueued(chatId, fromIndex, toIndex)) return
+    const list = queuedFor(chatId)
     const [moved] = list.splice(fromIndex, 1)
     list.splice(toIndex, 0, moved)
     queuedMessages.value[chatId] = [...list]
     const ws = sockets.value[chatId]
     if (ws?.readyState === WebSocket.OPEN && moved?.id) {
-      const beforeId = list[toIndex + 1]?.id || null
+      // The engine reorders the parked and live lists separately. Null appends
+      // to the moved entry’s own list, including at the parked/live boundary.
+      const beforeId = list.slice(toIndex + 1).find(q => Boolean(q.waiting) === Boolean(moved.waiting))?.id ?? null
       ws.send(JSON.stringify({ type: 'queue_reorder', entry_id: moved.id, before_id: beforeId }))
     }
   }
@@ -6409,6 +6447,7 @@ export const useProjectStore = defineStore('projects', () => {
       // A duplicate echo repeats a send the engine already owns; it must not
       // put the spinner back on a finished turn.
       && !(event.type === 'user_echo' && event.duplicate)
+    if (impliesStreaming) delete optimisticStreamOwner[chatId]
     if (impliesStreaming && !streaming.value[chatId]) {
       streaming.value[chatId] = true
       if (streamingText.value[chatId] === undefined) streamingText.value[chatId] = ''
@@ -6428,13 +6467,20 @@ export const useProjectStore = defineStore('projects', () => {
         // Broker echoes the user prompt first, so a reconnecting client can
         // render the user turn without depending on /messages being ready.
         const trimmed = (event.text || '').trim()
-        if (!trimmed) break
         // Queued follow-ups are drained as individual turns. Remove only the
         // entry that just started so later messages remain visible/editable.
-        removeEchoedQueued(chatId, event.entry_id, trimmed)
+        const frame = settleFrame(chatId, event.send_id, event.entry_id)
         // The server received and started the send: drop the recovery copy.
-        acknowledgeSend(chatId, trimmed, event.send_id)
+        acknowledgeSend(chatId, event.send_id)
+        if (!trimmed && !event.images?.length) break
+        // A duplicate without a turn index acknowledges an entry still in
+        // the server's queue. It hasn't started and owns no foreground state.
+        if (event.duplicate && event.turn_index == null && event.send_id) break
+        removeEchoedQueued(chatId, event.entry_id || frame?.entry_id || event.send_id, trimmed)
         if (event.duplicate) {
+          // A resent queue frame was already accepted. Its acknowledgement
+          // does not own the live transcript or the foreground stream.
+          if (frame) break
           // The engine already owns this send id: the frame was a repeat of
           // a turn that ran. Nothing to render — the transcript already holds
           // the turn — but the client state has to settle: the send is
@@ -6544,13 +6590,15 @@ export const useProjectStore = defineStore('projects', () => {
       }
 
       case 'queued': {
+        const confirmed = settleFrame(chatId, event.send_id, event.id)
+        if (event.send_id) acknowledgeSend(chatId, event.send_id)
         // Server confirms the message was buffered. If we already pushed it
         // locally for optimistic rendering (matching id), skip. Otherwise (e.g.
         // another client queued it), add it so chips stay consistent. Older
         // servers may omit id, so fall back to content matching.
         const trimmed = (event.text || '').trim()
         if (!trimmed) break
-        if (queuedTextAlreadyRendered(msgs, trimmed)) break
+        if (!confirmed && queuedTextAlreadyRendered(msgs, trimmed)) break
         const list = queuedMessages.value[chatId] || []
         const entryId = event.id || null
         if (entryId && list.some(q => q.id === entryId)) {
@@ -6590,6 +6638,7 @@ export const useProjectStore = defineStore('projects', () => {
         // Authoritative queue order from the backend (e.g. after a reorder/edit
         // from another client, or on reconnect). Rebuild local chips to match.
         const incoming = event.queue || []
+        for (const entry of incoming) settleFrame(chatId, undefined, entry.id)
         if (!incoming.length) {
           delete queuedMessages.value[chatId]
           break
@@ -7182,6 +7231,11 @@ export const useProjectStore = defineStore('projects', () => {
       }
 
       case 'error': {
+        if (event.send_id) {
+          rejectSend(chatId, event.send_id, event.message)
+          if (isRestartDrainMessage(event.message)) beginServerRestart(event.message)
+          break
+        }
         settleCompactState(chatId)
         if (isRestartDrainMessage(event.message)) {
           undoOptimisticSend(chatId)
@@ -7207,7 +7261,8 @@ export const useProjectStore = defineStore('projects', () => {
       }
 
       case 'server_restarting': {
-        undoOptimisticSend(chatId)
+        if (event.send_id) rejectSend(chatId, event.send_id, event.message)
+        else undoOptimisticSend(chatId)
         beginServerRestart(event.message)
         break
       }
@@ -7354,7 +7409,7 @@ export const useProjectStore = defineStore('projects', () => {
     archivingChats, isArchiving,
     canLoadOlderByChat, isLoadingOlderByChat,
     // Actions
-    sendQueuedNow,
+    sendQueuedNow, unsentFor, retryUnsent, dismissUnsent,
     fetchAll, fetchWorkspaces, createWorkspace, reorderWorkspaces, updateWorkspace,
     archiveWorkspace, fetchArchivedWorkspaces, restoreArchivedWorkspace,
     workspaceRegistryRevision, workspaceRegistryEvent, refreshWorkspaceRegistry,
@@ -7374,7 +7429,7 @@ export const useProjectStore = defineStore('projects', () => {
     pinFile, unpinFile, pinnedFileFor, applyChatPinState, applyChatPinsSnapshot, dropChatPinState, pruneChatPins, isChatPinPending,
     chatReadStart,
     startChatAction, dismissChatAction, continueChatAction, answerChatAction,
-    removeQueued, removeQueuedById, requestQueuedEdit, ackQueuedEdit, pendingQueueTakes, queueTakeFailures, reorderQueued, clearQueued,
+    removeQueued, removeQueuedById, requestQueuedEdit, ackQueuedEdit, pendingQueueTakes, queueTakeFailures, canReorderQueued, reorderQueued, clearQueued,
     loadMessages,
     loadOlderMessages, expandMessagePart,
     connectWs, disconnectWs, connectEventsWs, reconnectNow,

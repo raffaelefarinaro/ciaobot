@@ -42,9 +42,9 @@ async function measure(page: Page): Promise<Measurement> {
     const q = <T extends Element>(sel: string) => document.querySelector<T>(sel)
     return {
       queuedText: px(q('.queued-text')) ?? 0,
-      waitingLabel: px(q('.queued-label')),
+      waitingLabel: px(q('.queued-state')),
       sendNow: px(q('.queued-send-now')),
-      controls: Array.from(document.querySelectorAll<HTMLElement>('.queued-chip .queued-action, .queued-chip .queued-remove'))
+      controls: Array.from(document.querySelectorAll<HTMLElement>('.queued-chip .queued-more'))
         .map((el) => {
           const svg = el.querySelector('svg')
           return {
@@ -58,9 +58,9 @@ async function measure(page: Page): Promise<Measurement> {
   })
 }
 
-/** Every edit/remove control keeps a 44px target and an 18px glyph. */
+/** The overflow trigger keeps a 44px target and an 18px glyph. */
 function expectControlTargets(m: Measurement) {
-  expect(m.controls.length, 'the queued chip has edit controls to measure').toBeGreaterThan(0)
+  expect(m.controls.length, 'the queued chip has an overflow control to measure').toBeGreaterThan(0)
   for (const c of m.controls) {
     expect(c.width, `${c.cls} width`).toBeGreaterThanOrEqual(TOUCH_FLOOR)
     expect(c.height, `${c.cls} height`).toBeGreaterThanOrEqual(TOUCH_FLOOR)
@@ -97,9 +97,8 @@ test('a parked queued message is set in the composer type scale', async ({ page 
   // body token (`--text-base`); the phone composer field itself is floored
   // at 16px, so the chip is compared to the token, not the textarea.
   expect(m.queuedText).toBeCloseTo(14 * m.fontScale, 1)
-  // Idle chips show Send now and no status label. Queued/Waiting is only
-  // rendered while a turn is running (the next test).
-  expect(m.waitingLabel).toBeNull()
+  await expect(page.locator('.queued-state')).toHaveText('Waiting')
+  expect(m.waitingLabel).toBeCloseTo(12 * m.fontScale, 1)
   // 12px × scale for "Send now".
   expect(m.sendNow, 'Send now is shown while the chat is idle').not.toBeNull()
   expect(m.sendNow!).toBeCloseTo(12 * m.fontScale, 1)
@@ -133,8 +132,8 @@ test('a queued message keeps readable controls on a phone', async ({ page }, tes
   await expect(page.locator('.queued-chip')).toBeVisible()
 
   const m = await measure(page)
-  // A live chip offers the interrupting action instead of ordinary Send now.
-  expect(m.waitingLabel).toBeCloseTo(11 * m.fontScale, 1)
+  // A live chip needs no ordinary send action; interrupt lives in More.
+  expect(m.waitingLabel).toBeCloseTo(12 * m.fontScale, 1)
   expect(m.sendNow).toBeNull()
   expectControlTargets(m)
   await page.screenshot({ path: testInfo.outputPath('queued-live.png') })
@@ -145,7 +144,20 @@ test('a queued message keeps readable controls on a phone', async ({ page }, tes
   const chip = page.locator('.queued-chip')
   const entryId = await chip.getAttribute('data-queue-id')
   expect(entryId).toBeTruthy()
-  const interrupt = chip.getByRole('button', { name: 'Stop & send now', exact: true })
+  const trigger = chip.getByRole('button', { name: 'More queued message actions' })
+  await trigger.tap()
+  const menu = page.getByRole('menu')
+  await expect(menu.getByRole('menuitem')).toHaveText(['Edit message', 'Stop reply & send now', 'Remove message'])
+  await page.screenshot({ path: testInfo.outputPath('queued-menu.png') })
+  await page.keyboard.press('Escape')
+  await expect(trigger).toBeFocused()
+  await page.locator(COMPOSER).fill('Keep this draft')
+  await trigger.press('ArrowDown')
+  await menu.getByRole('menuitem', { name: 'Edit message' }).press('Enter')
+  await expect(page.locator('.queue-edit-notice')).toContainText('current draft')
+  await expect(page.locator(COMPOSER)).toHaveValue('Keep this draft')
+  await trigger.tap()
+  const interrupt = menu.getByRole('menuitem', { name: 'Stop reply & send now' })
   const box = (await interrupt.boundingBox())!
   expect(box.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
   expect(box.x + box.width).toBeLessThanOrEqual(430)
@@ -154,3 +166,34 @@ test('a queued message keeps readable controls on a phone', async ({ page }, tes
     type: 'queue_send_now', entry_ids: [entryId], interrupt: true,
   })
 })
+
+for (const width of [320, 1280]) {
+  test.describe(`queue at ${width}px`, () => {
+    test.use({ viewport: { width, height: 740 }, isMobile: width === 320, hasTouch: width === 320 })
+    test('keyboard reorders and removes the selected message', async ({ page }, testInfo) => {
+      await isolate(page, `queued-order-${width}-${testInfo.workerIndex}`)
+      await boot(page, `/chat/${CHAT_ID}`, COMPOSER)
+      const entries = ['First', 'Second'].map((text, index) => ({ id: `q${index}`, text, waiting: true }))
+      await page.request.post('/__fixture__/chat-frame', { data: {
+        chat_id: CHAT_ID, frames: [{ type: 'queue_state', queue: entries }],
+      } })
+      const rows = page.locator('.queued-chip')
+      const trigger = rows.first().getByRole('button', { name: 'More queued message actions' })
+      await trigger.press('ArrowDown')
+      const items = page.getByRole('menuitem')
+      await expect(items).toHaveText(['Edit message', 'Move down', 'Remove message'])
+      await expect(items.first()).toBeFocused()
+      await page.keyboard.press('ArrowDown')
+      await page.keyboard.press('Enter')
+      await expect(rows.locator('.queued-text')).toHaveText(['Second', 'First'])
+      const moved = rows.last().getByRole('button', { name: 'More queued message actions' })
+      await expect(moved).toBeFocused()
+      await moved.press('ArrowDown')
+      await expect(items).toHaveText(['Edit message', 'Move up', 'Remove message'])
+      await page.keyboard.press('End')
+      await page.keyboard.press('Enter')
+      await expect(rows.locator('.queued-text')).toHaveText(['Second'])
+      await expect(page.locator(width === 320 ? '.composer-bar' : COMPOSER)).toBeFocused()
+    })
+  })
+}

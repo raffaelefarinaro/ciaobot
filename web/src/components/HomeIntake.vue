@@ -54,7 +54,6 @@
           :key="item.id"
           class="home-intake-attachment"
           :name="item.name"
-          :in-place="item.mode === 'in_place'"
           :removing-disabled="starting"
           @remove="removeStaged(item.id)"
         />
@@ -147,7 +146,7 @@
         <button
           type="submit"
           class="send-btn"
-          :disabled="starting || !hasProjects"
+          :disabled="starting || inPlacePending > 0 || !hasProjects"
           :aria-label="starting ? 'Opening…' : hasDraft ? 'Send' : 'New chat'"
           :aria-keyshortcuts="hasDraft ? sendKeyshortcuts : undefined"
           :title="hasDraft ? `Send (${sendChord})` : 'New chat'"
@@ -185,10 +184,10 @@ import { inCodeMode, projectCodeTitle } from '../lib/repo'
 import CodeMark from './CodeMark.vue'
 import type { ModelSection } from '../lib/modelSections'
 import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
-import { importDesktopDrop, isImageUpload, sensitiveAttachmentNotice, uploadChatAttachments, type UploadProgressHandler } from '../lib/chatAttachments'
+import { importDesktopDrop, isImageUpload, readDesktopPaths, uploadChatAttachments, type UploadProgressHandler } from '../lib/chatAttachments'
 import { writeChatDraft } from '../lib/chatDrafts'
 import { dragHasFiles, type NativeDropGrant } from '../lib/nativeDrop'
-import { resizeComposerInput, useComposerFileInputs, useComposerUploads } from '../composables/useComposerInputs'
+import { composerInsertion, resizeComposerInput, useComposerFileInputs, useComposerUploads } from '../composables/useComposerInputs'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { useSlashCommands } from '../composables/useSlashCommands'
 import { readSharedContent, removeSharedContent, sharedPrompt, type SharedContent } from '../lib/sharedContent'
@@ -208,10 +207,10 @@ const store = useProjectStore()
 const composer = useComposerFileInputs({
   files: stageFiles,
   native: stageNative,
+  beginInPlace,
   error: store.pushErrorToast,
-  workspace: () => store.activeWorkspace,
 })
-const { dragOver, hoverZone } = composer
+const { dragOver, hoverZone, inPlacePending } = composer
 const { uploads, trackUpload } = useComposerUploads()
 const prompt = ref('')
 const promptEl = ref<HTMLTextAreaElement>()
@@ -420,8 +419,8 @@ watch(() => store.projects, () => {
 
 // ── Attachments ──────────────────────────────────────────────────────
 type StagedItem = { id: number; name: string } & (
-  | { file: File; image: boolean; grantId?: never; mode?: never }
-  | { grantId: string; mode: 'import' | 'in_place'; file?: never; image: false }
+  | { file: File; image: boolean; grantId?: never }
+  | { grantId: string; file?: never; image: false }
 )
 const staged = ref<StagedItem[]>([])
 const stagedImages = computed(() => staged.value.flatMap(item => item.image && item.file
@@ -433,7 +432,7 @@ watch(() => store.activeWorkspace, (next, previous) => {
   staged.value = stagedByWorkspace.get(next) ?? []
 }, { flush: 'sync' })
 const hasDraft = computed(() => !!prompt.value.trim() || staged.value.length > 0)
-const unregisterHomeDraftGuard = store.registerHomeDraftGuard(() => !!prompt.value || !!staged.value.length || !!incoming.value)
+const unregisterHomeDraftGuard = store.registerHomeDraftGuard(() => !!prompt.value || !!staged.value.length || !!incoming.value || inPlacePending.value > 0)
 onBeforeUnmount(unregisterHomeDraftGuard)
 const fileInput = ref<HTMLInputElement | null>(null)
 const dropOverlay = ref<InstanceType<typeof ComposerDropOverlay>>()
@@ -472,15 +471,40 @@ function onDrop(event: DragEvent): void {
 
 // The desktop app delivers Finder drops as a short-lived grant (5 minutes)
 // rather than a DOM drop; hold it and import it once the chat exists.
-function stageNative(grant: NativeDropGrant, mode: 'import' | 'in_place'): void {
+function stageNative(grant: NativeDropGrant): void {
   if (starting.value) return
   staged.value.push({
     id: ++stagedSeq,
     name: grant.names.join(', ') || 'Dropped files',
     image: false,
     grantId: grant.grantId,
-    mode,
   })
+}
+function beginInPlace(): (grant: NativeDropGrant) => Promise<void> {
+  const workspace = store.activeWorkspace
+  const original = prompt.value
+  const start = promptEl.value?.selectionStart
+  const end = promptEl.value?.selectionEnd
+  return async grant => {
+    const result = await readDesktopPaths(grant.grantId, { chatId: '', projectId: '' })
+    for (const failure of result.failures) store.pushErrorToast(`Could not use ${failure.filename}`, failure.error)
+    if (!result.token) return
+    if (!mounted) {
+      store.pushErrorToast('Could not insert paths', 'The Home draft closed. Choose the files again.')
+      return
+    }
+    const active = store.activeWorkspace === workspace
+    const text = active ? prompt.value : draftsByWorkspace.get(workspace) ?? ''
+    const el = active ? promptEl.value : undefined
+    const insertion = composerInsertion(text, result.token,
+      text === original ? start : el?.selectionStart, text === original ? end : el?.selectionEnd)
+    if (active) {
+      prompt.value = insertion.text
+      await nextTick()
+      if (store.activeWorkspace === workspace && prompt.value === insertion.text) el?.setSelectionRange(insertion.caret, insertion.caret)
+    } else draftsByWorkspace.set(workspace, insertion.text)
+    if (result.notice) store.pushToast(result.notice)
+  }
 }
 onMounted(() => {
   // The chip names the workspace default's concrete model, which only the
@@ -593,16 +617,11 @@ async function attachStaged(chatId: string, projectId: string, items: StagedItem
   for (const grant of grants) {
     try {
       const result = await trackUpload(grant.name, 0,
-        () => importDesktopDrop(grant.grantId, { chatId, projectId }, undefined, grant.mode))
+        () => importDesktopDrop(grant.grantId, { chatId, projectId }))
       report(result.failures)
       for (const notice of result.notices) store.pushUploadNotice(notice)
       store.addPendingFiles(chatId, result.files)
       store.addPendingImageRefs(chatId, result.imageRefs)
-      const notice = sensitiveAttachmentNotice(result.files)
-      if (notice) {
-        ok = false
-        store.pushToast(notice)
-      }
     } catch (error) {
       ok = false
       store.pushErrorToast(`Could not attach ${grant.name}`, `${error instanceof Error ? error.message : String(error)} Drop the files again if this was more than five minutes ago.`)
@@ -645,7 +664,7 @@ function onPromptKeydown(event: KeyboardEvent): void {
 }
 
 async function chooseProject(): Promise<void> {
-  if (starting.value || !hasProjects.value) return
+  if (starting.value || inPlacePending.value || !hasProjects.value) return
   await startWork({
     workspace: store.activeWorkspace,
     projectId: defaultProject.value?.project_id,
@@ -654,7 +673,7 @@ async function chooseProject(): Promise<void> {
 }
 
 async function startWork(options: { workspace?: string; projectId?: string; rememberOnly?: boolean } = {}): Promise<void> {
-  if (starting.value || !hasProjects.value) return
+  if (starting.value || inPlacePending.value || !hasProjects.value) return
   const message = options.rememberOnly ? '' : prompt.value.trim()
   const workspace = options.workspace || store.activeWorkspace
   const items = staged.value.slice()

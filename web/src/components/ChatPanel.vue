@@ -896,6 +896,21 @@
          action becomes a new card. MCP recovery remains in Chat details. -->
     <NeedsYouStack :chat-id="chat.chat_id" :actions="needsYouActions" />
 
+    <div v-for="draft in store.unsentFor(chat.chat_id)" :key="draft.send_id" class="queued-chip">
+      <div class="queued-body">
+        <span class="queued-label">{{ draft.rejection ? 'Not sent' : 'Send unconfirmed' }}</span>
+        <span class="queued-text">{{ queuedDisplayText(draft.text) }}</span>
+        <div v-if="draft.images?.length" class="queued-images">
+          <img v-for="img in draft.images" :key="img" :src="`/api/images/${img}`" :alt="img" class="queued-image-thumb" />
+        </div>
+      </div>
+      <span class="unsent-reason">{{ draft.rejection || 'Check the conversation before sending this again.' }}</span>
+      <div class="queued-controls">
+        <button v-if="draft.rejection" type="button" class="queued-send-now" @click="store.retryUnsent(chat.chat_id, draft.send_id)">Retry send</button>
+        <button type="button" class="queued-send-now" @click="store.dismissUnsent(chat.chat_id, draft.send_id)">Dismiss</button>
+      </div>
+    </div>
+
     <!-- Queued messages (sent while a response was already streaming). -->
     <div v-if="view.currentQueued.length && (!dockPrimary || dockExpanded)" class="queued-messages">
       <div v-if="!view.isStreaming && waitingIds.length >= 2" class="queued-head">
@@ -903,7 +918,7 @@
         <button
           type="button"
           class="queued-send-all"
-          title="Send these now as one message"
+          title="Request to send these together now"
           @click="sendNow($event, waitingIds)"
         >Send all now</button>
       </div>
@@ -913,53 +928,32 @@
         class="queued-chip"
         tabindex="-1"
         :data-queue-id="q.id"
-        :title="queuedChipTitle(q)"
       >
         <div class="queued-body">
           <div v-if="q.images?.length" class="queued-images">
             <img v-for="img in q.images" :key="img" :src="`/api/images/${img}`" :alt="img" class="queued-image-thumb" />
           </div>
           <span class="queued-text">{{ queuedDisplayText(q.text) }}</span>
+          <span class="queued-state">{{ view.isStreaming && !q.waiting ? 'Sends after this reply' : 'Waiting' }}</span>
         </div>
-        <div class="queued-controls">
-          <span v-if="view.isStreaming" class="queued-label">{{ q.waiting ? 'Waiting' : 'Queued' }}</span>
-          <div class="queued-actions">
-            <button
-              v-if="q.waiting || !view.isStreaming"
-              type="button"
-              class="queued-send-now"
-              :title="view.isStreaming ? 'Run after this reply' : 'Start a turn with this message now'"
-              @click="sendNow($event, [q.id])"
-            >{{ view.isStreaming ? 'Send next' : 'Send now' }}</button>
-            <button
-              v-if="view.isStreaming"
-              type="button"
-              class="queued-stop-and-send"
-              title="Stop the current reply and send only this message"
-              @click="sendNow($event, [q.id], true)"
-            >Stop &amp; send now</button>
-            <button
-              class="queued-action"
-              :disabled="i === 0"
-              title="Move up"
-              aria-label="Move up"
-              @click="store.reorderQueued(chat.chat_id, i, i - 1)"
-            ><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg></button>
-            <button
-              class="queued-action"
-              :disabled="i === view.currentQueued.length - 1"
-              title="Move down"
-              aria-label="Move down"
-              @click="store.reorderQueued(chat.chat_id, i, i + 1)"
-            ><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
-            <button
-              class="queued-action"
-              title="Edit"
-              aria-label="Edit queued message"
-              @click="startEditQueue(q)"
-            ><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></button>
-            <button class="queued-remove" @click="store.removeQueued(chat.chat_id, i)" title="Remove" aria-label="Remove queued message"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-          </div>
+        <div class="queued-actions">
+          <button
+            v-if="q.waiting || !view.isStreaming"
+            type="button"
+            class="queued-send-now"
+            :title="view.isStreaming ? 'Run after this reply' : 'Request to send this message now'"
+            @click="sendNow($event, [q.id])"
+          >{{ view.isStreaming ? 'Send next' : 'Send now' }}</button>
+          <QueuedMessageMenu
+            :streaming="view.isStreaming"
+            :can-move-up="store.canReorderQueued(chat.chat_id, i, i - 1)"
+            :can-move-down="store.canReorderQueued(chat.chat_id, i, i + 1)"
+            @edit="startEditQueue(q)"
+            @up="store.reorderQueued(chat.chat_id, i, i - 1)"
+            @down="store.reorderQueued(chat.chat_id, i, i + 1)"
+            @remove="store.removeQueued(chat.chat_id, i)"
+            @interrupt="store.sendQueuedNow(chat.chat_id, [q.id], true)"
+          />
         </div>
       </div>
     </div>
@@ -1466,6 +1460,7 @@ import ChatRepoSection from './ChatRepoSection.vue'
 import TitleRail from './TitleRail.vue'
 import ItemTitleRow from './ItemTitleRow.vue'
 import { railLeanStyle, railMotionClass, type RailItem } from '../lib/titleRail'
+import QueuedMessageMenu from './QueuedMessageMenu.vue'
 import ChatHeaderMoreMenu from './ChatHeaderMoreMenu.vue'
 import ComposerAttachButton from './ComposerAttachButton.vue'
 import ComposerAttachmentChip from './ComposerAttachmentChip.vue'
@@ -1738,7 +1733,7 @@ const hasComposerContent = computed(() =>
 )
 // Send waits for every upload in flight to settle, so a file is never sent
 // before the server has it.
-const uploadsInFlight = computed(() => uploads.value.length > 0)
+const uploadsInFlight = computed(() => uploads.value.length > 0 || composer.inPlacePending.value > 0)
 const modeWritePending = computed(() => (store.pendingChatModeWrites[chat.value?.chat_id || ''] || 0) > 0)
 const canSend = computed(() => !modeWritePending.value && hasComposerContent.value && !uploadsInFlight.value)
 // Empty composer while a turn is in flight → stop; otherwise the same
@@ -1933,19 +1928,13 @@ function queuedExcerpt(text: string): string {
 // The clicked button is replaced once the chip changes state, which would drop
 // keyboard focus to the page. Hand it to the chip (or the composer when the
 // chip is gone) so the next Tab starts from a sensible place.
-function sendNow(event: Event, ids: string[], interrupt = false) {
+function sendNow(event: Event, ids: string[]) {
   const chip = (event.currentTarget as HTMLElement | null)?.closest<HTMLElement>('.queued-chip') ?? null
-  store.sendQueuedNow(chat.value.chat_id, ids, interrupt)
+  store.sendQueuedNow(chat.value.chat_id, ids)
   void nextTick(() => {
     if (chip?.isConnected) chip.focus()
     else inputEl.value?.focus()
   })
-}
-
-function queuedChipTitle(q: { waiting?: boolean }): string {
-  return !view.isStreaming || q.waiting
-    ? 'Held until you send it, edit it or remove it'
-    : 'Will be sent when current response finishes'
 }
 
 function startEditQueue(entry: { id: string; text: string; images?: string[] }) {
@@ -6952,10 +6941,6 @@ onMounted(() => {
   display: inline-block;
 }
 
-/* Queued message chips. Each chip is the message text, then one control row:
-   the status on the left, the edit actions on the right. In a wide
-   pane the two share a line; in a narrow one the controls wrap under the text
-   instead of the text being squeezed between them. */
 .queued-messages {
   display: flex;
   flex-direction: column;
@@ -6993,10 +6978,6 @@ onMounted(() => {
   color: var(--fg2);
 }
 .queued-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-/* The body's grow factor dwarfs the controls': on a shared line the text takes
-   the free space and the controls sit at their own width on the right; once
-   wrapped, the controls are alone on their line and stretch to push the
-   actions to the far edge. */
 .queued-body {
   flex: 1000 1 240px;
   min-width: 0;
@@ -7032,6 +7013,11 @@ onMounted(() => {
   flex: 1 1 auto;
   min-width: 0;
 }
+.unsent-reason {
+  font-size: var(--text-sm);
+  color: var(--fg2);
+  overflow-wrap: anywhere;
+}
 .queued-label {
   font-size: var(--text-xs);
   font-weight: 600;
@@ -7040,72 +7026,35 @@ onMounted(() => {
   color: var(--accent);
   flex-shrink: 0;
 }
-.queued-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 0;
-  min-width: 0;
-  margin-left: auto;
+/* Unsent drafts share the base chip styles; only the actual queue pairs
+   a message and its state with a compact action group. */
+.queued-messages .queued-body { flex: 1 1 9em; }
+.queued-messages .queued-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
+.queued-state { font-size: var(--text-sm); color: var(--fg2); }
+.queued-actions { display: flex; align-items: center; margin-left: auto; }
 .queued-send-all,
-.queued-send-now,
-.queued-stop-and-send {
+.queued-send-now {
+  min-height: var(--touch);
+  padding: 4px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
   background: none;
   color: var(--accent);
-  border: none;
-  border-radius: var(--radius-sm);
   font-size: var(--text-sm);
   font-weight: 600;
-  padding: 4px 10px;
   cursor: pointer;
-  flex-shrink: 0;
 }
 .queued-send-all:hover,
-.queued-send-now:hover,
-.queued-stop-and-send:hover { background: var(--bg2); }
-.queued-send-all:disabled,
-.queued-send-now:disabled { opacity: 0.4; cursor: not-allowed; }
-.queued-action,
-.queued-remove {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: none;
-  border: none;
-  color: var(--fg2);
-  cursor: pointer;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border-radius: var(--radius-sm);
-  flex-shrink: 0;
-}
-.queued-action:hover:not(:disabled),
-.queued-remove:hover { color: var(--fg); background: var(--bg2); }
-.queued-action:disabled,
-.queued-remove:disabled { opacity: 0.3; cursor: not-allowed; }
+.queued-send-now:hover { background: var(--bg2); }
 .queued-send-all:focus-visible,
-.queued-send-now:focus-visible,
-.queued-stop-and-send:focus-visible,
-.queued-action:focus-visible,
-.queued-remove:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-@media (pointer: coarse) {
-  .queued-send-all,
-  .queued-send-now,
-  .queued-stop-and-send {
-    min-height: 44px;
-  }
-  .queued-action,
-  .queued-remove {
-    width: 44px;
-    height: 44px;
-  }
-}
+.queued-send-now:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .queue-notice {
   padding: 0 0 6px;
   margin: 0;
@@ -7787,6 +7736,11 @@ onMounted(() => {
     min-height: 61px;
     padding-top: 8px;
     padding-bottom: calc(16px + var(--safe-bottom));
+  }
+  /* After the transcript has given up its space, let a long textarea scroll
+     inside the remaining height instead of pushing Send below the keyboard. */
+  :global(:root.keyboard-open .chat-panel .input-bar) {
+    flex-shrink: 1;
   }
   /* The last transcript row sits 16px above the composer surface: this 8px
      plus the bar's 8px top padding. */

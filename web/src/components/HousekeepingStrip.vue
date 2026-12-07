@@ -6,6 +6,7 @@ import { useProjectStore } from '../stores/projects'
 import type { OperatorAction } from '../lib/types'
 import NeedsYouRow, { type NeedsYouMenuItem } from './NeedsYouRow.vue'
 import HostTerminalButton from './HostTerminalButton.vue'
+import ProviderUpdateButton from './ProviderUpdateButton.vue'
 import { useCommandCopy } from '../composables/useCommandCopy'
 import { useHostTerminal } from '../composables/useHostTerminal'
 import { focusAfterNoticeClose, useHomeNoticeWindows } from '../composables/useHomeNoticeWindows'
@@ -159,7 +160,7 @@ function oneLine(detail: string): string {
     .trim()
 }
 
-type ActionLead = 'view' | 'terminal' | 'copy' | 'run' | 'link' | 'chat' | 'dismiss' | ''
+type ActionLead = 'view' | 'update' | 'terminal' | 'copy' | 'run' | 'link' | 'chat' | 'dismiss' | ''
 
 function terminalReady(action: OperatorAction): boolean {
   return !!action.terminal_action && hostTerminal.canRun(action.terminal_action)
@@ -169,11 +170,11 @@ function terminalReady(action: OperatorAction): boolean {
  *
  * The backend can name the lead ("view", the update row). Otherwise the order is
  * the one the tiles always had: a terminal that can run the command, the run
- * button, the link, the surface that already exists, the chat. A provider update
- * whose terminal is not on this machine leads with copying the command instead,
- * because "Update in Terminal" would be a button that is not there. */
+ * button, the link, the surface that already exists, the chat. Release-tested
+ * CLI updates use the browser terminal regardless of native-window support. */
 function leadOf(action: OperatorAction): ActionLead {
   if (viewLeads(action)) return 'view'
+  if (action.command && (action.terminal_action === 'opencode-update' || action.terminal_action === 'claude-update')) return 'update'
   if (terminalReady(action)) return 'terminal'
   if (action.terminal_action && action.command) return 'copy'
   if (action.run_label) return 'run'
@@ -536,6 +537,11 @@ watch(
             :class="{ 'btn-primary': action.blocking }"
             @click="openView(action)"
           >{{ action.view_label || 'Open' }}</button>
+          <ProviderUpdateButton
+            v-else-if="leadOf(action) === 'update'"
+            :provider="action.terminal_action!.replace(/-update$/, '')"
+            @recheck="runAction(action)"
+          />
           <HostTerminalButton
             v-else-if="leadOf(action) === 'terminal'"
             :action="action.terminal_action"

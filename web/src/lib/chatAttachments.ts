@@ -42,13 +42,13 @@ export interface AttachedFile {
   sensitive?: boolean
 }
 
-export function sensitiveAttachmentNotice(files: AttachedFile[]): { chat_id: string; title: string; body: string } | undefined {
+export function sensitiveAttachmentNotice(files: Pick<AttachedFile, 'name' | 'sensitive'>[]): { chat_id: string; title: string; body: string } | undefined {
   const sensitive = files.filter(file => file.sensitive)
   if (!sensitive.length) return
   return {
     chat_id: '',
     title: sensitive.length === 1 ? `${sensitive[0].name} is in a folder that holds secrets` : `${sensitive.length} items are in folders that hold secrets`,
-    body: 'Keys and credentials live there. Remove the chip unless the agent should read it: the permission mode decides, and bypass reads it without asking.',
+    body: 'Keys and credentials live there. Remove the path unless the agent should read it: the permission mode decides, and bypass reads it without asking.',
   }
 }
 
@@ -169,14 +169,14 @@ export async function uploadChatAttachments(
   return { files: attachedFiles(result.file_refs), imageRefs: [], failures: result.errors || [], notices: [] }
 }
 
-/** Import a desktop (Finder) drop grant into a chat. `in_place` copies
- *  nothing: the engine references each file or folder where it is. */
-export async function importDesktopDrop(
+type DropTarget = { chatId: string; projectId: string }
+
+async function consumeDesktopDrop(
   grantId: string,
-  target: { chatId: string; projectId: string },
-  fetchImpl: typeof fetch = (...args) => fetch(...args),
-  mode: 'import' | 'in_place' = 'import',
-): Promise<AttachmentUploadResult> {
+  target: DropTarget,
+  fetchImpl: typeof fetch,
+  mode: 'import' | 'in_place',
+) {
   const response = await fetchImpl('/api/desktop-drop', {
     method: 'POST',
     credentials: 'same-origin',
@@ -193,21 +193,33 @@ export async function importDesktopDrop(
     file_refs?: FileRef[]; image_refs?: string[]; errors?: UploadFailure[]; notices?: UploadNotice[]; error?: string
   }
   if (!response.ok) throw new Error(result.error || `Native file import failed (HTTP ${response.status})`)
-  const files = attachedFiles(result.file_refs)
+  return result
+}
+
+export async function readDesktopPaths(grantId: string, target: DropTarget, fetchImpl: typeof fetch = fetch) {
+  const result = await consumeDesktopDrop(grantId, target, fetchImpl, 'in_place')
+  const failures = result.errors || []
+  const paths: string[] = []
+  const sensitive: { name: string; sensitive: true }[] = []
+  for (const entry of result.file_refs || []) {
+    const path = inPlacePath(entry.path)
+    const name = cleanName(entry.name)
+    if (path) {
+      paths.push(formatAttachedFilePath(path))
+      if (entry.sensitive) sensitive.push({ name, sensitive: true })
+    } else {
+      failures.push({ filename: name, error: 'The engine did not return a usable absolute path.' })
+    }
+  }
+  return { token: paths.join(' '), failures, notice: sensitiveAttachmentNotice(sensitive) }
+}
+
+export async function importDesktopDrop(
+  grantId: string, target: DropTarget, fetchImpl: typeof fetch = fetch,
+): Promise<AttachmentUploadResult> {
+  const result = await consumeDesktopDrop(grantId, target, fetchImpl, 'import')
   return {
-    files: mode === 'in_place'
-      ? files.map(file => {
-        const entry = result.file_refs?.find(e => e.ref === file.ref)
-        const path = inPlacePath(entry?.path)
-        return {
-          ...file,
-          inPlace: true,
-          ...(path ? { path } : {}),
-          outside: entry?.outside !== false,
-          sensitive: entry?.sensitive === true,
-        }
-      })
-      : files,
+    files: attachedFiles(result.file_refs),
     imageRefs: result.image_refs || [],
     failures: result.errors || [],
     notices: result.notices || [],

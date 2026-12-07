@@ -191,6 +191,10 @@ class RestartDrainingError(RuntimeError):
         super().__init__(message)
 
 
+class ChatTurnClosingError(RuntimeError):
+    """The foreground still owns the broker but can no longer accept a send."""
+
+
 class AgentSurfaceUnavailableError(RuntimeError):
     """Raised when a turn cannot be built because the control plane is down.
 
@@ -7558,12 +7562,16 @@ class ProjectChatManager:
         *, entry_id: str | None = None, origin: str = "", send_id: str = "",
     ) -> dict | None:
         """Accept an ordinary user input while its managed chat is settling."""
+        stream = self._broker.get(chat_id)
+        if stream is not None and not stream.background and not stream.accepting_queue:
+            # start_stream would return this same owner without admitting a
+            # turn. Neither a live nor a new background batch owns this send.
+            raise ChatTurnClosingError("The previous turn is finishing. Please send again.")
         chat = self._chats.get(chat_id)
         if chat is None or not self._should_defer_background_followups(chat):
             return None
         if self._restart_draining:
             raise RestartDrainingError()
-        stream = self._broker.get(chat_id)
         resolved_id = entry_id or f"q-{uuid.uuid4().hex[:12]}"
         entry = {
             "id": resolved_id,
