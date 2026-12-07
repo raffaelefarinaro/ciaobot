@@ -349,7 +349,6 @@ onMounted(async () => {
 onBeforeUnmount(() => { unmounted = true; generation.value++ })
 </script>
 
-<style scoped src="./settingsPanels.css"></style>
 
 <style scoped>
 .models-body .set-subrow,

@@ -97,7 +97,6 @@ const {
 } = admin
 </script>
 
-<style scoped src="./settingsPanels.css"></style>
 
 <style scoped>
 .workspace-link-status { margin: var(--space-2) 0; }

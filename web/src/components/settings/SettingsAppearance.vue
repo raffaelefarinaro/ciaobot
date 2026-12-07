@@ -140,4 +140,3 @@ const textContrast = useChoice('text_contrast')
 const bodyFont = useChoice('body_font')
 </script>
 
-<style scoped src="./settingsPanels.css"></style>

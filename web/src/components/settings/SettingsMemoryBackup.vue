@@ -474,7 +474,6 @@ onUnmounted(() => {
 })
 </script>
 
-<style scoped src="./settingsPanels.css"></style>
 
 <style scoped>
 /* The error variant of the shared .action-result lives in SettingsView's own

@@ -160,7 +160,6 @@ function restoreDefaults(): Promise<void> {
 }
 </script>
 
-<style scoped src="./settingsPanels.css"></style>
 
 <style scoped>
 .keyboard-settings { max-width: 48rem; }

@@ -1,5 +1,5 @@
 <template>
-  <p v-if="missing" class="set-row-sub">
+  <p v-if="missing">
     <template v-if="connKey !== 'opencode'">{{ conn.detail }}</template>
     Install it with <code>{{ conn.command }}</code>
     <template v-if="conn.path_command">
@@ -12,7 +12,7 @@
       rel="noopener noreferrer"
     >installation guide ↗</a>
   </p>
-  <p v-if="(missing || conn.auth === 'unsupported_version') && conn.terminal_action" class="set-row-sub">
+  <p v-if="(missing || conn.auth === 'unsupported_version') && conn.terminal_action">
     <HostTerminalButton
       :action="conn.terminal_action"
       safe-errors

@@ -72,7 +72,6 @@ function methodLabel(method: string): string {
 }
 </script>
 
-<style scoped src="./settingsPanels.css"></style>
 <style scoped>
 .inventory { min-width: 0; padding-block: var(--space-2); }
 .inventory-note {

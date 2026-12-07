@@ -393,7 +393,6 @@ watch(workspace, () => {
 })
 </script>
 
-<style scoped src="./settingsPanels.css"></style>
 
 <style scoped>
 .shared-brain-list { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: grid; gap: var(--space-3); }

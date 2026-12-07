@@ -254,7 +254,6 @@ async function togglePush() {
 
 </script>
 
-<style scoped src="./settingsPanels.css"></style>
 
 <style scoped>
 .notif-rows { border-top: 1px solid var(--border); }
