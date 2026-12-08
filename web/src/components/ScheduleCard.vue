@@ -20,7 +20,7 @@
       </span>
     </component>
     <SettingsSwitch
-      v-if="schedule && (state === 'active' || state === 'paused')"
+      v-if="schedule && !ownedLoop && (state === 'active' || state === 'paused')"
       class="schedule-card-switch"
       :checked="state === 'active'"
       :busy="updating"
@@ -41,7 +41,8 @@
  * shows the schedule as it is now. Until a read of that list has settled it
  * says so instead of guessing; once a settled read no longer holds it, it is
  * Removed and has no switch. The switch pauses or resumes with the same store
- * call as the automation page. It never runs anything.
+ * call as the automation page. It never runs anything. A chat-owned loop has
+ * no switch: it cannot be paused, only stopped from its page.
  */
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -50,6 +51,7 @@ import SettingsSwitch from './settings/SettingsSwitch.vue'
 import { useTaskStore } from '../stores/tasks'
 import { cadenceSummary } from '../lib/scheduleClock'
 import { relativeWhen } from '../lib/scheduleList'
+import { isOwnedLoop } from '../lib/loops'
 import { scheduleCardState, scheduleCardTitle, type ScheduleCardRef } from '../lib/scheduleCard'
 
 const props = defineProps<{ card: ScheduleCardRef }>()
@@ -81,6 +83,8 @@ const nextRun = computed(() => {
   return when ? relativeWhen(when) : ''
 })
 const updating = computed(() => tasks.updatingSchedules.has(props.card.id))
+// A chat-owned loop is never paused (the engine refuses it): it only ends, as on its page.
+const ownedLoop = computed(() => !!schedule.value && isOwnedLoop(schedule.value))
 
 async function toggle() {
   const current = schedule.value

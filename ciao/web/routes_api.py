@@ -6000,19 +6000,20 @@ _SCHEDULE_TITLE_TIMEOUT_S = 15.0
 _SCHEDULE_TITLE_TASKS: set[asyncio.Task[None]] = set()
 
 
-async def _title_schedule(app: Any, schedule_id: str, prompt: str, fallback: str) -> None:
+async def _title_schedule(app: Any, schedule_id: str, prompt: str, fallback: str, revision: str) -> None:
     """Replace a web-form schedule's first-line title with the chat titler's, if still unchanged.
 
     The fallback is saved first, so a slow or failed model call leaves a usable name. A late
-    answer is written only while the stored title is still that fallback and nothing editable
-    has changed since it was read (the revision), so a title the person set is never overwritten.
+    answer is written only while the row still has the revision it was created with: any edit
+    made meanwhile (title, prompt or anything else editable) keeps the person's version. The
+    write itself bumps the revision.
     """
     sm = app.state.schedule_manager
     pcm = app.state.project_chat_manager
     config = app.state.config
     try:
         current = sm.get_with_revision(schedule_id)
-        if current is None:
+        if current is None or current[1] != revision:
             return
         provider, model, workspace = pcm.schedule_effective_routing(current[0])
         title = await pcm.llm_title(
@@ -6025,9 +6026,9 @@ async def _title_schedule(app: Any, schedule_id: str, prompt: str, fallback: str
             label=f"schedule {schedule_id}",
         )
         current = sm.get_with_revision(schedule_id)
-        if not title or title == fallback or current is None or current[0].title != fallback:
+        if not title or title == fallback or current is None or current[1] != revision:
             return
-        entry, revision = current
+        entry = current[0]
         sm.replace(dataclasses.replace(entry, title=title), base=entry, expected_revision=revision)
     except (ScheduleConflict, ScheduleNotFound, ScheduleStoreCorrupt):
         return
@@ -6035,6 +6036,14 @@ async def _title_schedule(app: Any, schedule_id: str, prompt: str, fallback: str
         logger.info("Schedule auto-title failed for %s", schedule_id, exc_info=True)
         return
     publish_automations_changed(pcm)
+
+
+async def _cancel_schedule_titles() -> None:
+    """Engine shutdown: drop pending auto-title calls; the saved fallback titles stand."""
+    tasks = list(_SCHEDULE_TITLE_TASKS)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def create_schedule(request: Request) -> JSONResponse:
@@ -6061,12 +6070,16 @@ async def create_schedule(request: Request) -> JSONResponse:
     publish_automations_changed(pcm)
     current = sm.get_with_revision(entry.schedule_id)
     created, revision = current if current is not None else (entry, None)
-    if auto_title and values["title"]:
+    if auto_title and values["title"] and revision:
         task = asyncio.create_task(
-            _title_schedule(request.app, entry.schedule_id, values["prompt"], values["title"])
+            _title_schedule(request.app, entry.schedule_id, values["prompt"], values["title"], revision)
         )
         _SCHEDULE_TITLE_TASKS.add(task)
         task.add_done_callback(_SCHEDULE_TITLE_TASKS.discard)
+        # The engine's shutdown hooks (`app.state.shutdown_callbacks`) cancel what is still pending.
+        callbacks = getattr(request.app.state, "shutdown_callbacks", None)
+        if isinstance(callbacks, list) and _cancel_schedule_titles not in callbacks:
+            callbacks.append(_cancel_schedule_titles)
     return JSONResponse(
         {**_enrich_schedule(created, pcm), "revision": revision}, status_code=201
     )

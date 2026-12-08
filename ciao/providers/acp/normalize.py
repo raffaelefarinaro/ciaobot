@@ -905,7 +905,8 @@ def saved_schedule(call: _Call, u: Mapping[str, Any]) -> dict[str, str] | None:
     """
     if not any(_SCHEDULE_TOOL.search(name) for name in (call.claude_tool, call.name) if name):
         return None
-    raw = call.raw_input
+    # The completed frame may be the first to carry the full input.
+    raw = call.raw_input if isinstance(call.raw_input, Mapping) and call.raw_input else u.get("rawInput")
     if isinstance(raw, Mapping) and isinstance(raw.get("arguments"), Mapping):
         raw = raw["arguments"]  # Codex wraps an MCP call's arguments with its server and tool.
     action = raw.get("action") if isinstance(raw, Mapping) else None

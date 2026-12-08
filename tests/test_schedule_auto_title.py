@@ -95,12 +95,12 @@ def test_scripts_and_named_schedules_are_left_alone(app: Starlette, monkeypatch:
     assert _create(app, monkeypatch, auto_title=True, title="Ticket digest")["title"] == "Ticket digest"
 
 
-def _saved(app: Starlette, title: str) -> str:
+def _saved(app: Starlette, title: str) -> tuple[str, str]:
     entry = app.state.schedule_manager.create(
         daily_time_utc="09:00", prompt=PROMPT, model="", provider="", chat_id=0, timezone_name="UTC",
         days_of_week=[], frequency="daily", web_project_id="proj-1", workspace="personal", title=title,
     )
-    return entry.schedule_id
+    return entry.schedule_id, app.state.schedule_manager.get_with_revision(entry.schedule_id)[1]
 
 
 def _title(app: Starlette, schedule_id: str) -> str:
@@ -110,8 +110,8 @@ def _title(app: Starlette, schedule_id: str) -> str:
 def test_model_title_replaces_the_fallback(app: Starlette) -> None:
     pcm = app.state.project_chat_manager
     pcm.titles = ["Support ticket digest"]
-    sid = _saved(app, "Summarise new support tickets")
-    asyncio.run(routes_api._title_schedule(app, sid, PROMPT, "Summarise new support tickets"))
+    sid, revision = _saved(app, "Summarise new support tickets")
+    asyncio.run(routes_api._title_schedule(app, sid, PROMPT, "Summarise new support tickets", revision))
     assert _title(app, sid) == "Support ticket digest"
     (call,) = pcm.calls
     assert call["provider"] == "claude" and call["source_model"] == "model-x"
@@ -119,15 +119,15 @@ def test_model_title_replaces_the_fallback(app: Starlette) -> None:
 
 
 def test_failed_model_call_keeps_the_fallback(app: Starlette) -> None:
-    sid = _saved(app, "Summarise new support tickets")
-    asyncio.run(routes_api._title_schedule(app, sid, PROMPT, "Summarise new support tickets"))
+    sid, revision = _saved(app, "Summarise new support tickets")
+    asyncio.run(routes_api._title_schedule(app, sid, PROMPT, "Summarise new support tickets", revision))
     assert _title(app, sid) == "Summarise new support tickets"
 
 
 def test_late_answer_never_overwrites_a_title_set_meanwhile(app: Starlette) -> None:
     pcm = app.state.project_chat_manager
     pcm.titles = ["Support ticket digest"]
-    sid = _saved(app, "Summarise new support tickets")
+    sid, revision = _saved(app, "Summarise new support tickets")
     sm = app.state.schedule_manager
 
     def rename() -> None:
@@ -135,5 +135,43 @@ def test_late_answer_never_overwrites_a_title_set_meanwhile(app: Starlette) -> N
         sm.replace(dataclasses.replace(entry, title="My digest"), base=entry)
 
     pcm.on_call = rename
-    asyncio.run(routes_api._title_schedule(app, sid, PROMPT, "Summarise new support tickets"))
+    asyncio.run(routes_api._title_schedule(app, sid, PROMPT, "Summarise new support tickets", revision))
     assert _title(app, sid) == "My digest"
+
+
+def test_late_answer_is_dropped_when_the_prompt_changed_meanwhile(app: Starlette) -> None:
+    pcm = app.state.project_chat_manager
+    pcm.titles = ["Support ticket digest"]
+    sid, revision = _saved(app, "Summarise new support tickets")
+    sm = app.state.schedule_manager
+
+    def edit_prompt() -> None:
+        entry, _revision = sm.get_with_revision(sid)
+        sm.replace(dataclasses.replace(entry, prompt="Summarise urgent tickets only"), base=entry)
+
+    pcm.on_call = edit_prompt
+    asyncio.run(routes_api._title_schedule(app, sid, PROMPT, "Summarise new support tickets", revision))
+    entry, _revision = sm.get_with_revision(sid)
+    assert (entry.title, entry.prompt) == ("Summarise new support tickets", "Summarise urgent tickets only")
+
+
+def test_shutdown_cancels_a_pending_title_call(app: Starlette) -> None:
+    async def scenario() -> bool:
+        started = asyncio.Event()
+
+        async def hang(*args: Any, **kwargs: Any) -> str:
+            started.set()
+            await asyncio.sleep(3600)
+            return "never"
+
+        app.state.project_chat_manager.llm_title = hang
+        sid, revision = _saved(app, "Summarise new support tickets")
+        task = asyncio.create_task(routes_api._title_schedule(app, sid, PROMPT, "Summarise new support tickets", revision))
+        routes_api._SCHEDULE_TITLE_TASKS.add(task)
+        task.add_done_callback(routes_api._SCHEDULE_TITLE_TASKS.discard)
+        await started.wait()
+        await routes_api._cancel_schedule_titles()
+        return task.cancelled()
+
+    assert asyncio.run(scenario())
+    assert not routes_api._SCHEDULE_TITLE_TASKS

@@ -27,11 +27,18 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString()
+// The next Mon-Fri 08:30 UTC: the instant the fixture's cadence names, so the card's
+// cadence and next run agree (both are shown in the browser's zone).
+function nextWeekdayRun(): string {
+  const next = new Date()
+  next.setUTCHours(8, 30, 0, 0)
+  while (next.getTime() <= Date.now() || next.getUTCDay() === 0 || next.getUTCDay() === 6) next.setUTCDate(next.getUTCDate() + 1)
+  return next.toISOString()
+}
 const live = (overrides: Partial<Schedule> = {}) => ({
   schedule_id: 'storybook-alpha', title: 'Morning inbox digest', prompt: 'Summarise new mail in the synthetic inbox.',
-  daily_time_utc: '08:30', timezone_name: 'Europe/Zurich', frequency: 'weekly', days_of_week: ['mon', 'tue', 'wed', 'thu', 'fri'],
-  workspace: 'personal', enabled: true, next_run: at(14 * 60), web_project_id: 'storybook-project', web_chat_id: null,
+  daily_time_utc: '08:30', timezone_name: 'UTC', frequency: 'weekly', days_of_week: ['mon', 'tue', 'wed', 'thu', 'fri'],
+  workspace: 'personal', enabled: true, next_run: nextWeekdayRun(), web_project_id: 'storybook-project', web_chat_id: null,
   archive_policy: 'manual', chat_id: 0, created_at: '2026-01-01T00:00:00Z', last_triggered_on: '', thread_id: null,
   context_label: 'General', day_of_month: null, run_at_date: null, model: '', last_expected_run: null, missed: false,
   interval_minutes: 0, ...overrides,

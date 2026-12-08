@@ -65,6 +65,15 @@ describe('ScheduleCard', () => {
     expect(wrapper.get('[role="switch"]').attributes('aria-checked')).toBe('false')
   })
 
+  it('offers no pause switch on a chat-owned loop', async () => {
+    tasks.schedules = [live({ frequency: 'interval', interval_minutes: 5, owner_chat_id: 'chat-1', web_chat_id: 'chat-1' } as Partial<Schedule>)]
+    const wrapper = mountCard()
+    await flushPromises()
+    expect(wrapper.classes()).toContain('schedule-card--active')
+    expect(wrapper.find('[role="switch"]').exists()).toBe(false)
+    expect(wrapper.get('a.schedule-card-main').attributes('href')).toBe('/schedules/sch_1')
+  })
+
   it('reports a failed toggle in place', async () => {
     tasks.schedules = [live()]
     vi.spyOn(tasks, 'updateSchedule').mockRejectedValue(new Error('schedule store is unreadable'))

@@ -131,3 +131,10 @@ def test_journal_ignores_errors_and_malformed_schedule_fields() -> None:
          "schedule": {"id": "sch_1", "action": "create"}},
     ]
     assert not [row for row in _render(records) if row.get("tool_name") == "_schedule"]
+
+
+def test_action_from_the_completed_frame_when_the_call_had_no_input() -> None:
+    frames = _claude_frames("create", _saved())
+    del frames[0]["rawInput"]
+    frames[1]["rawInput"] = {"action": "create"}
+    assert _result(_feed(frames)).schedule == {"id": "sch_1", "action": "create", "title": "Morning digest"}
