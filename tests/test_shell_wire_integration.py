@@ -10,13 +10,15 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from ciao import shell_wake
-from ciao.models import ShellFinishedEvent
+from ciao.models import ResultEvent, ShellFinishedEvent
 from ciao.providers.acp import session as session_module
 from ciao.providers.acp.agents import CLAUDE, OPENCODE
 from ciao.providers.acp.session import AcpSession
@@ -223,3 +225,49 @@ async def test_a_trailer_the_command_printed_before_its_last_line_is_not_the_sta
     await _settle(session)
     (notice,) = ended
     assert notice.exit_code is None and notice.output_tail == ["[exited with code 0]", "still writing"]
+
+
+@pytest.mark.asyncio
+async def test_claude_wire_splits_its_own_turns_at_the_usage_origin_marker() -> None:
+    """Claude's consecutive own turns come out separate: each ends at a ``usage_update`` marker.
+
+    The capture launches two background shells, reports the first ending, then reports both. Nothing
+    in the session turns a change of message id into a boundary, so without the marker all three
+    replies land in one turn and leave as one bubble joined from both of the last two.
+    """
+    journal = SimpleNamespace(user=lambda *_args, **_kwargs: None, event=lambda _row: None)
+    session = offline_session(replace(CLAUDE, quiet_period_s=0.01), "", journal=journal)
+    session._connection.alive = True  # type: ignore[attr-defined]  # the stand-in connection is alive, as a real one is
+    lines = [json.loads(line) for line in (FIXTURES / "shell_claude_wire_end_mid_reply.jsonl").read_text().splitlines() if line.strip()]
+    prompt_end = next(i for i, line in enumerate(lines) if line.get("prompt_result"))
+    in_turn = [line["params"] for line in lines[:prompt_end]]
+    after_prompt = [line["params"] for line in lines[prompt_end + 1:] if "params" in line]
+
+    async def replay_prompt(_blocks: list[dict[str, Any]]) -> Any:
+        for params in in_turn:
+            session.on_update(params)
+        return SimpleNamespace(stop_reason="end_turn", usage=None)
+
+    session._run_prompt = replay_prompt  # type: ignore[method-assign]
+    prompt_events = [event async for event in session.prompt([], display="launch both shells")]
+    assert isinstance(prompt_events[-1], ResultEvent)
+    assert prompt_events[-1].result == (
+        "I started both commands in the background, and I'll be notified when each one finishes."
+    )
+
+    for params in after_prompt:
+        session.on_update(params)
+    await _settle(session)
+    # The last turn has no marker after it: the quiet period closes it, as it does in a real chat.
+    await asyncio.sleep(0.05)
+
+    late: list[Any] = []
+    while not session._late_queue.empty():
+        late.append(session._late_queue.get_nowait())
+    replies = [event.result for event in late if isinstance(event, ResultEvent)]
+    assert replies == [
+        "`sleep 6; echo bg-ok` finished successfully (exit code 0). "
+        "`sleep 7; echo bg-fail >&2; exit 3` is still running, and I'll get a notice when it ends.",
+        "Both commands have now finished. `sleep 6; echo bg-ok` exited with code 0. "
+        "`sleep 7; echo bg-fail >&2; exit 3` exited with code 3, as the script intended.",
+    ]

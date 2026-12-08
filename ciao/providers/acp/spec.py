@@ -58,6 +58,10 @@ class AgentSpec:
     # reply that carries no prompt from Ciaobot (captured for OpenCode and Claude). Ciaobot then
     # records that reply as the shell's one turn instead of sending its own wake.
     continues_after_shell: bool = False
+    # The agent marks the end of each turn it runs on its own (one with no prompt from Ciaobot) with
+    # a ``usage_update`` whose ``_meta`` carries ``_claude/origin`` (captured for Claude). Ciaobot
+    # then splits its late turns at those markers instead of joining consecutive replies in one.
+    marks_own_turn_end: bool = False
     # Extension notifications the agent sends WITHOUT the leading underscore that ACP reserves
     # for extensions. The SDK routes only ``_``-prefixed methods to ``ext_notification``, so each
     # name listed here is routed there under the name as sent (see ``connection.connect_client``).

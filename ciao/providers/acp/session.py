@@ -267,6 +267,12 @@ def _missing_session(exc: RequestError, session_id: str) -> bool:
     )
 
 
+def _marks_own_turn_end(update: Mapping[str, Any]) -> bool:
+    """Whether a ``usage_update`` closes a turn the agent ran on its own: Claude stamps its origin there."""
+    meta = update.get("_meta")
+    return isinstance(meta, Mapping) and isinstance(meta.get("_claude/origin"), Mapping)
+
+
 def _update_body(update: Mapping[str, Any]) -> dict[str, Any]:
     inner = update.get("update")
     if (
@@ -542,12 +548,23 @@ class AcpSession:
         if self._background_stopped and not self._in_setup_rpc:
             return
         body = _update_body(update)
+        canon = canonical(body)
         events = self._normalizer.feed(body)
         if self._normalizer.compacted:
             self._normalizer.compacted = False
             events.append(ContextCompactedEvent(type="context_compacted"))
-        kind = canonical(body).get("sessionUpdate")
+        kind = canon.get("sessionUpdate")
         self._note_update(events, kind=kind if isinstance(kind, str) else "")
+        if (
+            self.spec.marks_own_turn_end
+            and kind == "usage_update"
+            and not self._prompt_active
+            and self._late_open
+            and _marks_own_turn_end(canon)
+        ):
+            # The agent's own turn ended at a marker it sent itself: what it says next is a new
+            # reply, not more of this one. While a prompt runs, that turn's own end closes it.
+            self._close_late()
 
     def on_ext(
         self,
