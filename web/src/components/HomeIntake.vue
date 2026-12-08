@@ -608,10 +608,10 @@ async function attachStaged(chatId: string, projectId: string, items: StagedItem
   }
   if (images.length) {
     try {
-      const filesBefore = store.pendingFilesFor(chatId).length
-      const refs = await trackFiles(images, onProgress => store.uploadImages(chatId, images, onProgress))
-      const convertedToFiles = store.pendingFilesFor(chatId).length - filesBefore
-      if (refs.length + convertedToFiles !== images.length) {
+      // The store has already named each image the engine refused.
+      const result = await trackFiles(images, onProgress => store.uploadImages(chatId, images, onProgress))
+      if (result.failures.length) ok = false
+      if (result.refs.length + result.files.length + result.failures.length !== images.length) {
         ok = false
         store.pushErrorToast('Could not attach images', 'Some images did not finish uploading. Attach them again in the chat.')
       }

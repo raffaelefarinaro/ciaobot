@@ -32,7 +32,7 @@ describe('projects store uploadImages', () => {
     const store = useProjectStore()
     const photos = [new File(['a'], 'IMG_1.HEIC'), new File(['b'], 'IMG_2.HEIC')]
 
-    const refs = await store.uploadImages('c1', photos)
+    const { refs } = await store.uploadImages('c1', photos)
 
     expect(post.mock.calls[0][0]).toBe('/api/chats/c1/images')
     expect(refs).toEqual(['web_a.jpg'])
@@ -41,6 +41,37 @@ describe('projects store uploadImages', () => {
     expect(store.toasts.map(t => [t.title, t.body, t.variant])).toEqual([
       ['IMG_2.HEIC attached as a file', 'The agent can read it by path but cannot see it as an image: no converter.', undefined],
     ])
+  })
+
+  it('names an image the engine refused in an error toast and stages only the rest', async () => {
+    post.mockResolvedValue({
+      status: 200,
+      body: [
+        { ref: 'web_ok.png', mime_type: 'image/png', filename: 'ok.png' },
+        { filename: 'huge.png', error: 'file too large' },
+      ],
+    })
+    const store = useProjectStore()
+
+    const result = await store.uploadImages('c3', [new File(['a'], 'ok.png'), new File(['b'], 'huge.png')])
+
+    expect(result.refs).toEqual(['web_ok.png'])
+    expect(result.failures).toEqual([{ filename: 'huge.png', error: 'file too large' }])
+    expect(store.pendingImagesFor('c3')).toEqual(['web_ok.png'])
+    expect(store.pendingFilesFor('c3')).toEqual([])
+    expect(store.toasts.map(t => [t.title, t.body, t.variant])).toEqual([
+      ['Could not attach huge.png', 'file too large', 'error'],
+    ])
+  })
+
+  it('names an image the engine refused for a comment too', async () => {
+    post.mockResolvedValue({ status: 200, body: [{ filename: 'huge.png', error: 'file too large' }] })
+    const store = useProjectStore()
+
+    const refs = await store.uploadImageRefs('c4', [new File(['b'], 'huge.png')])
+
+    expect(refs).toEqual([])
+    expect(store.toasts.map(t => [t.title, t.body])).toEqual([['Could not attach huge.png', 'file too large']])
   })
 
   it('tells a comment upload that a HEIC photo it could not convert is not attached', async () => {

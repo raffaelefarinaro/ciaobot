@@ -6334,13 +6334,15 @@ export const useProjectStore = defineStore('projects', () => {
   // ── Images ──────────────────────────────────────────────────────────
 
   /** Stage uploaded images on the chat. A HEIC photo the engine could not
-   *  convert comes back as a file: it is staged as one, and the user told. */
-  async function uploadImages(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<string[]> {
+   *  convert comes back as a file: it is staged as one, and the user told.
+   *  An image the engine refused is not staged, and the user is told which
+   *  one and why, so nothing goes out without it unnoticed. */
+  async function uploadImages(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<ImageUploadResult> {
     const result = await postImages(chatId, files, onProgress)
     addPendingImageRefs(chatId, result.refs)
     if (result.files.length) addPendingFiles(chatId, result.files)
     for (const notice of result.notices) pushUploadNotice(notice)
-    return result.refs
+    return result
   }
 
   /** Upload images for a comment, which takes image refs only: a HEIC photo
@@ -6362,7 +6364,9 @@ export const useProjectStore = defineStore('projects', () => {
     for (const f of files) form.append(f.name, f)
     const { status, body } = await postFormWithProgress(`/api/chats/${chatId}/images`, form, onProgress)
     if (status < 200 || status >= 300) throw new Error('Image upload failed')
-    return parseImageUploadResults(body)
+    const result = parseImageUploadResults(body)
+    for (const failure of result.failures) pushErrorToast(`Could not attach ${failure.filename}`, failure.error)
+    return result
   }
 
   function pushUploadNotice(notice: UploadNotice): InAppToast {

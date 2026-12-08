@@ -15,7 +15,7 @@ const CHAT_ID = 'chat-1'
 
 function makeStore() {
   return {
-    uploadImages: vi.fn(async (_chatId: string, _files: File[], _onProgress?: UploadProgressHandler) => [] as string[]),
+    uploadImages: vi.fn(async (_chatId: string, _files: File[], _onProgress?: UploadProgressHandler) => ({ refs: [] as string[] })),
     addPendingImageRefs: vi.fn(),
     removePendingImage: vi.fn(),
     pendingImagesFor: vi.fn((_chatId: string) => [] as string[]),
@@ -628,7 +628,7 @@ describe('useChatComposer attachments', () => {
     const { composer, store } = makeComposer()
     composer.draft.value = 'look at'
     const el = attachTextarea(composer, 'look at')
-    store.uploadImages.mockResolvedValueOnce(['b', 'c'])
+    store.uploadImages.mockResolvedValueOnce({ refs: ['b', 'c'] })
     store.pendingImagesFor.mockReturnValue(['a', 'b', 'c'])
     const input = document.createElement('input')
     input.type = 'file'
@@ -640,11 +640,27 @@ describe('useChatComposer attachments', () => {
     el.parentElement?.remove()
   })
 
+  it('keeps the draft and writes no reference for an image the engine refused', async () => {
+    const { composer, store } = makeComposer()
+    composer.draft.value = 'compare'
+    const el = attachTextarea(composer, 'compare')
+    // The engine stored the first image and refused the second (the store
+    // names it in an error toast); only the stored one gets a reference.
+    store.uploadImages.mockResolvedValueOnce({ refs: ['a'] })
+    store.pendingImagesFor.mockReturnValue(['a'])
+
+    await composer.handleFileSelect({ target: pickerInput([imageFile('ok.png'), imageFile('huge.png')]) } as unknown as Event)
+
+    expect(composer.draft.value).toBe('compare [Image 1] ')
+    expect(composer.uploads.value).toEqual([])
+    el.parentElement?.remove()
+  })
+
   it('inserts no reference when the chat changed during the upload', async () => {
     let live = CHAT_ID
     const { composer, store } = makeComposer({ chatId: () => live })
     attachTextarea(composer, '')
-    store.uploadImages.mockImplementationOnce(async () => { live = 'other-chat'; return ['a'] })
+    store.uploadImages.mockImplementationOnce(async () => { live = 'other-chat'; return { refs: ['a'] } })
     store.pendingImagesFor.mockReturnValue(['a'])
     const input = document.createElement('input')
     input.type = 'file'
@@ -661,7 +677,7 @@ describe('useChatComposer attachments', () => {
     const other = document.createElement('button')
     document.body.appendChild(other)
     other.focus()
-    store.uploadImages.mockResolvedValueOnce(['a'])
+    store.uploadImages.mockResolvedValueOnce({ refs: ['a'] })
     store.pendingImagesFor.mockReturnValue(['a'])
     const input = document.createElement('input')
     input.type = 'file'
@@ -697,17 +713,17 @@ describe('useChatComposer attachments', () => {
 
   it('tracks an upload\'s progress until it settles', async () => {
     const { composer, store } = makeComposer()
-    let finish: (refs: string[]) => void = () => {}
+    let finish: (result: { refs: string[] }) => void = () => {}
     store.uploadImages.mockImplementation((_chatId, _files, onProgress) => {
       onProgress?.(50, 100)
-      return new Promise<string[]>((resolve) => { finish = resolve })
+      return new Promise<{ refs: string[] }>((resolve) => { finish = resolve })
     })
     const input = pickerInput([imageFile('shot.png')])
 
     const pending = composer.handleFileSelect({ target: input } as unknown as Event)
     expect(composer.uploads.value).toEqual([{ id: expect.any(Number), label: 'shot.png', loaded: 50, total: 100 }])
 
-    finish([])
+    finish({ refs: [] })
     await pending
     expect(composer.uploads.value).toEqual([])
   })

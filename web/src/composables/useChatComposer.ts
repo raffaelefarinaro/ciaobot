@@ -7,6 +7,7 @@ import {
   uploadChatAttachments,
   type AttachedFile,
   type FormPoster,
+  type ImageUploadResult,
   type UploadNotice,
   type UploadProgressHandler,
 } from '../lib/chatAttachments'
@@ -27,7 +28,7 @@ import { composerInsertion, resizeComposerInput, useComposerFileInputs, useCompo
 /** The slice of the project store the composer needs. The Pinia store
  *  satisfies this structurally; a test can pass a plain object of spies. */
 export interface ComposerAttachmentStore {
-  uploadImages(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<string[]>
+  uploadImages(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<Pick<ImageUploadResult, 'refs'>>
   addPendingImageRefs(chatId: string, refs: string[]): void
   removePendingImage(chatId: string, index: number): void
   pendingImagesFor(chatId: string): string[]
@@ -275,7 +276,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
 
   async function attachImages(id: string, images: File[]): Promise<void> {
     try {
-      const refs = await trackUpload(uploadLabel(images.map(f => f.name)), totalBytes(images),
+      const { refs } = await trackUpload(uploadLabel(images.map(f => f.name)), totalBytes(images),
         onProgress => store.uploadImages(id, images, onProgress))
       // Each new image's reference lands in the prompt at the cursor, so the
       // message says which image it means without a second step.
