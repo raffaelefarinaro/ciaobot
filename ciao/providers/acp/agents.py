@@ -56,6 +56,7 @@ CLAUDE = AgentSpec(
     # (see "Background subagents per provider" in docs/ARCHITECTURE.md).
     subagent_sessions=True,
     continues_after_shell=True,
+    marks_own_turn_end=True,
     modes={
         "plan": (ModeChoice("mode", ("plan",)),),
         "normal": (ModeChoice("mode", ("default",)),),
