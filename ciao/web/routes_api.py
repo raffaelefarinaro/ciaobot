@@ -5995,6 +5995,48 @@ def _schedule_create_values(body, pcm):
         )
 
 
+# The web form's untitled schedule gets a model title, or keeps its prompt's first line.
+_SCHEDULE_TITLE_TIMEOUT_S = 15.0
+_SCHEDULE_TITLE_TASKS: set[asyncio.Task[None]] = set()
+
+
+async def _title_schedule(app: Any, schedule_id: str, prompt: str, fallback: str) -> None:
+    """Replace a web-form schedule's first-line title with the chat titler's, if still unchanged.
+
+    The fallback is saved first, so a slow or failed model call leaves a usable name. A late
+    answer is written only while the stored title is still that fallback and nothing editable
+    has changed since it was read (the revision), so a title the person set is never overwritten.
+    """
+    sm = app.state.schedule_manager
+    pcm = app.state.project_chat_manager
+    config = app.state.config
+    try:
+        current = sm.get_with_revision(schedule_id)
+        if current is None:
+            return
+        provider, model, workspace = pcm.schedule_effective_routing(current[0])
+        title = await pcm.llm_title(
+            prompt,
+            provider=provider,
+            workspace=workspace or None,
+            source_model=model,
+            cwd=config.agent_root(workspace or config.primary_workspace()),
+            timeout_s=_SCHEDULE_TITLE_TIMEOUT_S,
+            label=f"schedule {schedule_id}",
+        )
+        current = sm.get_with_revision(schedule_id)
+        if not title or title == fallback or current is None or current[0].title != fallback:
+            return
+        entry, revision = current
+        sm.replace(dataclasses.replace(entry, title=title), base=entry, expected_revision=revision)
+    except (ScheduleConflict, ScheduleNotFound, ScheduleStoreCorrupt):
+        return
+    except Exception:  # noqa: BLE001 - the saved fallback title stands
+        logger.info("Schedule auto-title failed for %s", schedule_id, exc_info=True)
+        return
+    publish_automations_changed(pcm)
+
+
 async def create_schedule(request: Request) -> JSONResponse:
     sm = request.app.state.schedule_manager
     pcm = request.app.state.project_chat_manager
@@ -6002,6 +6044,10 @@ async def create_schedule(request: Request) -> JSONResponse:
     values = _schedule_create_values(body, pcm)
     if isinstance(values, JSONResponse):
         return values
+    # Only the web form asks (`auto_title`); an agent or script names its own schedule.
+    auto_title = body.get("auto_title") is True and not values["title"]
+    if auto_title:
+        values["title"] = chat_service._fallback_title(values["prompt"]) or ""
     try:
         entry = sm.create(**values)
     except ScheduleStoreCorrupt:
@@ -6015,6 +6061,12 @@ async def create_schedule(request: Request) -> JSONResponse:
     publish_automations_changed(pcm)
     current = sm.get_with_revision(entry.schedule_id)
     created, revision = current if current is not None else (entry, None)
+    if auto_title and values["title"]:
+        task = asyncio.create_task(
+            _title_schedule(request.app, entry.schedule_id, values["prompt"], values["title"])
+        )
+        _SCHEDULE_TITLE_TASKS.add(task)
+        task.add_done_callback(_SCHEDULE_TITLE_TASKS.discard)
     return JSONResponse(
         {**_enrich_schedule(created, pcm), "revision": revision}, status_code=201
     )

@@ -1,6 +1,7 @@
 import type { AppearancePayload } from './appearance'
 import type { SubagentCard } from './subagentCard'
 import type { ShellCard } from './shellCard'
+import type { ScheduleCardRef } from './scheduleCard'
 
 export type WorkspaceName = string
 
@@ -466,6 +467,8 @@ export interface ChatMessage {
   subagent?: SubagentCard
   // Populated when tool_name === '_shell': one shell call's card, its command, state and output tail.
   shell?: ShellCard
+  // Populated when tool_name === '_schedule': the schedule a managed `schedule` call saved.
+  schedule?: ScheduleCardRef
   usage?: Record<string, string>
   quota?: Record<string, unknown>
   images?: string[]
@@ -561,6 +564,8 @@ export type WsEvent =
       shell_id?: string;
       shell_pid?: number;
       output_path?: string;
+      // A schedule a managed `schedule` create or update saved (lib/scheduleCard.ts).
+      schedule?: ScheduleCardRef;
     }
   | { type: 'thinking'; text: string; parent_tool_use_id?: string }
   | { type: 'status'; message: string }

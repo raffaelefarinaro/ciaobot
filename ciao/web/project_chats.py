@@ -11666,14 +11666,38 @@ class ProjectChatManager:
     async def _llm_chat_title(
         self, chat: ChatInfo, user_text: str, assistant_text: str
     ) -> str | None:
-        """One-shot model fallback for the chat title, or None on any failure.
+        """One-shot model fallback for the chat title, or None on any failure."""
+        project = self._projects.get(chat.project_id)
+        return await self.llm_title(
+            user_text,
+            assistant_text,
+            provider=getattr(chat, "provider", "") or "claude",
+            workspace=getattr(project, "workspace", None) if project else None,
+            source_model=chat.model,
+            cwd=self._agent_root_for_chat(chat.chat_id),
+            label=chat.chat_id,
+        )
+
+    async def llm_title(
+        self,
+        user_text: str,
+        assistant_text: str = "",
+        *,
+        provider: str,
+        workspace: str | None,
+        source_model: str = "",
+        cwd: Path,
+        timeout_s: float = _TITLE_LLM_TIMEOUT_S,
+        label: str = "",
+    ) -> str | None:
+        """The titler's one-shot model call: a short title for a text, or None on any failure.
 
         Runs through the same one-shot plumbing as insights and the schedule
         attention classifier (model resolution included), so a slow local
-        model or an unavailable backend degrades to the deterministic
-        fallback instead of raising into the titler task.
+        model or an unavailable backend degrades to the caller's
+        deterministic fallback instead of raising. Chats and schedules
+        created from the web form share it.
         """
-        provider = getattr(chat, "provider", "") or "claude"
         user_text = (user_text or "").strip()
         if not user_text or not provider_registry.is_enabled(self._config, provider):
             return None
@@ -11681,22 +11705,20 @@ class ProjectChatManager:
             from ciao.insights import resolve_insights_model
             from ciao.providers.oneshot import run_oneshot
 
-            project = self._projects.get(chat.project_id)
-            workspace = getattr(project, "workspace", None) if project else None
             model = resolve_insights_model(
-                self._config, workspace, provider, source_model=chat.model
+                self._config, workspace, provider, source_model=source_model
             )
             reply = (assistant_text or "").strip()
             text = await run_oneshot(
                 _title_prompt(user_text, reply),
                 system_prompt=_TITLE_SYSTEM_PROMPT,
                 model=model,
-                timeout_s=_TITLE_LLM_TIMEOUT_S,
+                timeout_s=timeout_s,
                 provider=provider,
-                cwd=self._agent_root_for_chat(chat.chat_id),
+                cwd=cwd,
             )
-        except Exception:  # noqa: BLE001 — any titler failure degrades to tier 3
-            logger.info("LLM title fallback failed for %s", chat.chat_id, exc_info=True)
+        except Exception:  # noqa: BLE001 — any titler failure degrades to the fallback
+            logger.info("LLM title fallback failed for %s", label, exc_info=True)
             return None
         return chat_service._clean_llm_title(text)
 

@@ -291,7 +291,8 @@ export const useTaskStore = defineStore('tasks', () => {
   }
 
   async function createSchedule(input: ScheduleCreateInput) {
-    const s = await api.post<Schedule>('/api/schedules', scheduleCreateBody(input))
+    // The web form's untitled automation gets a generated title (see PWA_API.md).
+    const s = await api.post<Schedule>('/api/schedules', { ...scheduleCreateBody(input), auto_title: true })
     schedules.value.push(s)
     return s
   }

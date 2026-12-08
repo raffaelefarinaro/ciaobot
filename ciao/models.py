@@ -315,6 +315,9 @@ class ToolUseEvent(StreamEvent):
     output_path: str = ""
     exit_code: int | None = None
     output_tail: str = ""
+    # On a ``tool_result`` for a managed ``schedule`` create or update that saved a schedule:
+    # ``{"id", "action", "title"}`` read from the result. None for every other call.
+    schedule: dict[str, str] | None = None
 
 
 _SHELL_TOOL_NAMES = frozenset({"Bash", "bash", "shell"})
