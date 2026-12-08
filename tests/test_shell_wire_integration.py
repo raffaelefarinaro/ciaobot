@@ -227,6 +227,122 @@ async def test_a_trailer_the_command_printed_before_its_last_line_is_not_the_sta
     assert notice.exit_code is None and notice.output_tail == ["[exited with code 0]", "still writing"]
 
 
+def _split_frames(name: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """One captured turn split where the prompt's result arrived: the in-turn frames, then the rest."""
+    lines = [json.loads(line) for line in (FIXTURES / name).read_text().splitlines() if line.strip()]
+    prompt_end = next(i for i, line in enumerate(lines) if line.get("prompt_result"))
+    return (
+        [line["params"] for line in lines[:prompt_end]],
+        [line["params"] for line in lines[prompt_end + 1:] if "params" in line],
+    )
+
+
+def _terminal_exit(params: dict[str, Any]) -> str | None:
+    """The call id of the frame's ``terminal_exit``, if it carries one."""
+    update = params.get("update")
+    meta = update.get("_meta") if isinstance(update, dict) else None
+    exit_meta = meta.get("terminal_exit") if isinstance(meta, dict) else None
+    terminal_id = exit_meta.get("terminal_id") if isinstance(exit_meta, dict) else None
+    return terminal_id if isinstance(terminal_id, str) else None
+
+
+@pytest.mark.asyncio
+async def test_claude_wire_an_end_the_turn_reported_inside_it_is_not_announced_again() -> None:
+    """A shell that ends while its own turn runs, and the turn's reply already reports it.
+
+    The capture launches a background ``sleep 3`` and a foreground ``sleep 10``; the background one
+    ends mid-turn, the turn carries on, and its own final message says the background one exited
+    successfully. Announcing that end again after the prompt would report the same end twice.
+    """
+    journal = SimpleNamespace(user=lambda *_args, **_kwargs: None, event=lambda _row: None)
+    session = offline_session(replace(CLAUDE, quiet_period_s=60.0), "", journal=journal)
+    session._connection.alive = True  # type: ignore[attr-defined]  # the stand-in connection is alive, as a real one is
+    session._arm_quiet = lambda: None  # type: ignore[method-assign]  # the quiet timer is not under test
+    in_turn, after_prompt = _split_frames("shell_claude_wire_told_in_turn.jsonl")
+    bg_exit = next(i for i, params in enumerate(in_turn) if _terminal_exit(params) == "toolu_01NyoFSr8Gpu3bnbkpY8dNRC")
+
+    async def replay_prompt(_blocks: list[dict[str, Any]]) -> Any:
+        for params in in_turn[:bg_exit + 1]:
+            session.on_update(params)
+            await _settle(session)
+        # The end arrived while the turn was running: it is held for the prompt, not queued.
+        assert [event.tool_use_id for event in session._deferred_ends] == ["toolu_01NyoFSr8Gpu3bnbkpY8dNRC"]
+        for params in in_turn[bg_exit + 1:]:
+            session.on_update(params)
+        return SimpleNamespace(stop_reason="end_turn", usage=None)
+
+    session._run_prompt = replay_prompt  # type: ignore[method-assign]
+    events = [event async for event in session.prompt([], display="start a background and a foreground shell")]
+
+    assert isinstance(events[-1], ResultEvent)
+    assert "the background one exited successfully (exit code 0)" in events[-1].result
+    # The turn answered the shell itself: nothing is queued after it and no late turn opens.
+    assert session._deferred_ends == []
+    assert session._late_queue.empty() and not session._late_open
+    assert after_prompt == []  # the captured turn ends with that reply
+
+
+@pytest.mark.asyncio
+async def test_claude_wire_an_end_after_the_prompt_still_announces_itself() -> None:
+    """The contrast: the same shape, but the shell ends after its turn returned, so it is announced."""
+    journal = SimpleNamespace(user=lambda *_args, **_kwargs: None, event=lambda _row: None)
+    session = offline_session(replace(CLAUDE, quiet_period_s=60.0), "", journal=journal)
+    session._connection.alive = True  # type: ignore[attr-defined]  # the stand-in connection is alive, as a real one is
+    session._arm_quiet = lambda: None  # type: ignore[method-assign]  # the quiet timer is not under test
+    in_turn, after_prompt = _split_frames("shell_claude_wire_end_mid_reply.jsonl")
+
+    async def replay_prompt(_blocks: list[dict[str, Any]]) -> Any:
+        for params in in_turn:
+            session.on_update(params)
+        return SimpleNamespace(stop_reason="end_turn", usage=None)
+
+    session._run_prompt = replay_prompt  # type: ignore[method-assign]
+    _events = [event async for event in session.prompt([], display="launch both shells")]
+    assert not session._deferred_ends  # no shell ended inside this turn
+
+    for params in after_prompt:
+        session.on_update(params)
+    await _settle(session)
+
+    late: list[Any] = []
+    while not session._late_queue.empty():
+        late.append(session._late_queue.get_nowait())
+    notices = [event for event in late if isinstance(event, ShellFinishedEvent)]
+    # The first shell ends after the prompt returned and is announced; the second one ends while the
+    # provider's own continuation is speaking, which the session already covers separately.
+    assert [notice.tool_use_id for notice in notices] == ["toolu_01RR7nQGXWLFwgtPD8zXd5pV"]
+
+
+@pytest.mark.asyncio
+async def test_claude_wire_an_end_with_no_output_after_it_is_still_announced() -> None:
+    """The other half of the rule: a turn that says nothing after the end did not report it.
+
+    The capture's turn stops right after its background shell ended (no foreground result, no reply),
+    so the end is announced rather than silently lost.
+    """
+    journal = SimpleNamespace(user=lambda *_args, **_kwargs: None, event=lambda _row: None)
+    session = offline_session(replace(CLAUDE, quiet_period_s=60.0), "", journal=journal)
+    session._connection.alive = True  # type: ignore[attr-defined]  # the stand-in connection is alive, as a real one is
+    session._arm_quiet = lambda: None  # type: ignore[method-assign]  # the quiet timer is not under test
+    in_turn, _after_prompt = _split_frames("shell_claude_wire_told_in_turn.jsonl")
+    bg_exit = next(i for i, params in enumerate(in_turn) if _terminal_exit(params) == "toolu_01NyoFSr8Gpu3bnbkpY8dNRC")
+
+    async def replay_prompt(_blocks: list[dict[str, Any]]) -> Any:
+        for params in in_turn[:bg_exit + 1]:
+            session.on_update(params)
+            await _settle(session)
+        return SimpleNamespace(stop_reason="end_turn", usage=None)  # the turn ends with no reply of its own
+
+    session._run_prompt = replay_prompt  # type: ignore[method-assign]
+    _events = [event async for event in session.prompt([], display="start a background shell")]
+
+    late: list[Any] = []
+    while not session._late_queue.empty():
+        late.append(session._late_queue.get_nowait())
+    notices = [event for event in late if isinstance(event, ShellFinishedEvent)]
+    assert [notice.tool_use_id for notice in notices] == ["toolu_01NyoFSr8Gpu3bnbkpY8dNRC"]
+
+
 @pytest.mark.asyncio
 async def test_claude_wire_splits_its_own_turns_at_the_usage_origin_marker() -> None:
     """Claude's consecutive own turns come out separate: each ends at a ``usage_update`` marker.
@@ -270,4 +386,34 @@ async def test_claude_wire_splits_its_own_turns_at_the_usage_origin_marker() -> 
         "`sleep 7; echo bg-fail >&2; exit 3` is still running, and I'll get a notice when it ends.",
         "Both commands have now finished. `sleep 6; echo bg-ok` exited with code 0. "
         "`sleep 7; echo bg-fail >&2; exit 3` exited with code 3, as the script intended.",
+    ]
+
+
+def test_only_an_end_this_turn_could_have_answered_is_covered() -> None:
+    """A subagent's end, or one observed before the turn began, is still announced.
+
+    Neither is something the running turn was told about: a background subagent ends with no reply
+    of its own, and an end seen before the prompt started is not one this turn could answer, even
+    when its tail read lands after the turn opened.
+    """
+    journal = SimpleNamespace(user=lambda *_args, **_kwargs: None, event=lambda _row: None)
+    session = offline_session(replace(CLAUDE, quiet_period_s=60.0), "", journal=journal)
+    session._arm_quiet = lambda: None  # type: ignore[method-assign]  # the quiet timer is not under test
+    session._prompt_active = False
+    session._prompt_started_at = 100.0
+    session._last_turn_output_at = 200.0
+    session._deferred_ends = [
+        ShellFinishedEvent(type="shell_finished", tool_use_id="call_shell", ended_at=150.0),
+        ShellFinishedEvent(type="shell_finished", tool_use_id="call_subagent", ended_at=150.0, subagent=True),
+        ShellFinishedEvent(type="shell_finished", tool_use_id="call_early", ended_at=50.0),
+    ]
+
+    session._flush_deferred_ends()
+
+    queued = []
+    while not session._late_queue.empty():
+        queued.append(session._late_queue.get_nowait())
+    assert [event.tool_use_id for event in queued if isinstance(event, ShellFinishedEvent)] == [
+        "call_subagent",
+        "call_early",
     ]
