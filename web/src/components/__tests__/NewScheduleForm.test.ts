@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
-import type { ProjectInfo } from '../../lib/types'
+import type { ChatInfo, ProjectInfo } from '../../lib/types'
 import { useTaskStore } from '../../stores/tasks'
 import { useProjectStore } from '../../stores/projects'
 import NewScheduleForm from '../NewScheduleForm.vue'
@@ -202,5 +202,31 @@ describe('NewScheduleForm', () => {
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(commitDraft).toHaveBeenCalledWith('draft', expect.objectContaining({ timezone: undefined }))
+  })
+
+  it('requires approval of the exact command and fixes the draft to its original chat', async () => {
+    const projects = useProjectStore()
+    projects.activeWorkspace = 'work'
+    projects.projects = [{ project_id: 'proj-1', name: 'General', workspace: 'work' } as ProjectInfo]
+    projects.chats = [{ chat_id: 'source', project_id: 'proj-1', title: 'Watcher' } as ChatInfo]
+    const command = 'gh pr checks 17 --repo example/repo'
+    const commitDraft = vi.fn().mockResolvedValue({ schedule: { id: 'saved' }, href: '/schedules/saved' })
+    const wrapper = mount(NewScheduleForm, {
+      props: { draft: { draftId: 'draft', workspace: 'work', fields: {
+        prompt: 'Report when merged.', frequency: 'interval', interval_minutes: 5,
+        command, chat_id: 'source',
+      } }, commitDraft },
+      global: { stubs: { ModelSelector: Stub } },
+    })
+    mounted.push(wrapper)
+    expect(wrapper.get('pre code').text()).toBe(command)
+    expect(wrapper.get('#nsf-target').attributes()).toHaveProperty('disabled')
+    await wrapper.get('form').trigger('submit')
+    expect(commitDraft).not.toHaveBeenCalled()
+    await wrapper.get('.nsf-command-field input[type="checkbox"]').setValue(true)
+    await wrapper.get('form').trigger('submit')
+    expect(commitDraft).toHaveBeenCalledWith('draft', expect.objectContaining({
+      command, approveCommand: true, webChatId: 'source', workspace: 'work',
+    }))
   })
 })

@@ -1669,9 +1669,6 @@ class ProjectChatManager:
         # replies to the same chat cancel the previous timer and start a
         # new one (coalesce rapid replies into a single push).
         self._pending_push: dict[str, asyncio.Task] = {}
-        # Chats whose current unattended turn had a permission request denied.
-        # A loop run that hit one is not a quiet run, whatever its text says.
-        self._unattended_denials: set[str] = set()
         self._archive_locks: dict[str, asyncio.Lock] = {}
         # Only tracked while an ordinary archive is in flight, including lock waiters.
         self._archive_send_generation: dict[str, int] = {}
@@ -7292,7 +7289,6 @@ class ProjectChatManager:
         managed_mcp = None
         if service is not None and project is not None and require_mcp:
             managed_mcp = service.attachment_for_chat(chat, project)
-            self.actions_runtime.bind_input_answer_grant(chat.chat_id, managed_mcp.generation)
             from dataclasses import replace
             managed_mcp = replace(
                 managed_mcp,
@@ -9615,7 +9611,6 @@ class ProjectChatManager:
                         turn_index = chat_meta.user_turn_count
                         chat_meta.user_turn_count = turn_index + 1
                         chat_meta.user_turn_ids[str(turn_index)] = uuid.uuid4().hex
-                        self._unattended_denials.discard(chat_id)
                         chat_meta.turn_owner = restart_resume.PROCESS_TOKEN
                         if image_refs:
                             chat_meta.user_turn_images[str(turn_index)] = list(image_refs)
@@ -10058,10 +10053,6 @@ class ProjectChatManager:
         except Exception:
             logger.exception("Schedule run notice could not be published for %s", chat_id)
 
-    def note_unattended_denial(self, chat_id: str) -> None:
-        """A permission request was denied for an unattended turn of this chat."""
-        self._unattended_denials.add(chat_id)
-
     def _loop_run_quiet(self, chat: ChatInfo) -> bool:
         """True for a clean run of a chat-owned loop that is still going.
 
@@ -10078,7 +10069,7 @@ class ProjectChatManager:
             or chat.pending_permission
             or chat.last_error
             or chat.last_response_status != "success"
-            or chat.chat_id in self._unattended_denials
+            or any(action.state in ("open", "working", "waiting") for action in chat.actions)
         ):
             return False
         store = self.schedule_store
@@ -10200,7 +10191,6 @@ class ProjectChatManager:
         failed = (
             bool(chat.last_error)
             or chat.last_response_status != "success"
-            or chat.chat_id in self._unattended_denials
         )
         return failed and owned[0].fail_streak + 1 >= LOOP_FAIL_LIMIT
 
@@ -11885,6 +11875,15 @@ class ProjectChatManager:
         The re-home of a deleted target counts too: that project is where the
         run's chat would be opened.
         """
+        if entry.command_approval:
+            chat = self._chats.get(entry.web_chat_id or "")
+            project = self._projects.get(chat.project_id) if chat is not None else None
+            registration = self._config.workspace(entry.workspace)
+            if (chat is None or chat.archived or project is None
+                    or entry.web_project_id or project.workspace != entry.workspace
+                    or registration is None or not registration._lifetime_persisted
+                    or entry.command_scope_key(project.project_id, registration.lifetime_id) != entry.command_approval):
+                return "the approved command or its original chat changed"
         project_id = getattr(entry, "web_project_id", "") or ""
         if project_id:
             project = self._projects.get(project_id)

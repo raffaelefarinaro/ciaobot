@@ -691,7 +691,7 @@ async def test_stop_during_managed_discovery_prevents_later_execution(
         release.set()
         await asyncio.wait_for(stop, 10)
         assert _count(calls, "session/prompt") == 0
-        assert not registry.input_allowed(token)
+        assert not registry.execution_active(token)
     finally:
         release.set()
         if stream.turn_task is not None and not stream.turn_task.done():
@@ -734,7 +734,7 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
         events = await _turn(provider, request)
         assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
         assert _methods(calls, "mcp/context_get")[0]["result"]["data"]["chat_id"] == chat.chat_id
-        assert _methods(calls, "mcp/memory_update")[0]["result"]["error"]["code"] == "managed_write_forbidden"
+        assert _methods(calls, "mcp/memory_update")[0]["result"]["error"]["code"] == "chat_not_found"
         assert not getattr(control_plane, "memory_updates", [])
         assert request.managed_mcp is not None
         assert await mcp.registry.verify_token(request.managed_mcp.bearer) is None
@@ -1006,7 +1006,10 @@ async def test_stop_handle_cancels_and_result_is_stopped(monkeypatch: pytest.Mon
 
 
 @pytest.mark.asyncio
-async def test_respond_permission_through_service_contract(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("unattended", [False, True])
+async def test_respond_permission_through_service_contract(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unattended: bool,
+) -> None:
     steps = [{
         "permission": {
             "toolCall": {"toolCallId": "call-1", "title": "Bash", "kind": "execute", "rawInput": {"command": "ls"}},
@@ -1021,7 +1024,7 @@ async def test_respond_permission_through_service_contract(monkeypatch: pytest.M
     events: list[StreamEvent] = []
 
     async def run() -> None:
-        async for event in service.execute_streaming(_request()):
+        async for event in service.execute_streaming(_request(unattended=unattended)):
             events.append(event)
 
     task = asyncio.create_task(run())
@@ -1037,28 +1040,6 @@ async def test_respond_permission_through_service_contract(monkeypatch: pytest.M
     assert answer.ok is True
     outcomes = _methods(calls, "permission_outcome")
     assert outcomes == [{"outcome": {"outcome": "selected", "optionId": "once"}}]
-
-
-@pytest.mark.asyncio
-async def test_unattended_request_rejects_without_card(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    steps = [{
-        "permission": {
-            "toolCall": {"toolCallId": "call-1", "title": "Bash"},
-            "options": [
-                {"optionId": "once", "name": "Once", "kind": "allow_once"},
-                {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
-            ],
-        },
-    }]
-    config, calls = _install(monkeypatch, tmp_path, sessions=["a"], prompts=[{"steps": steps}])
-    service = ProviderService(config)  # type: ignore[arg-type]
-
-    # Without the rejection the fake waits forever for an answer, so the timeout is the failure mode.
-    events = await asyncio.wait_for(_collect(service, _request(unattended=True)), timeout=10)
-
-    assert not any(isinstance(event, PermissionRequestEvent) for event in events)
-    assert any(isinstance(event, SystemStatusEvent) and "Denied" in event.status for event in events)
-    assert _methods(calls, "permission_outcome") == [{"outcome": {"outcome": "selected", "optionId": "reject"}}]
 
 
 @pytest.mark.asyncio

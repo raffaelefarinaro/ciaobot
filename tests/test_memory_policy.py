@@ -1,18 +1,4 @@
-"""One accurate memory and unattended-execution policy, pinned to its copies.
-
-The review that produced this file (AI-01) found four surfaces disagreeing:
-the architecture claimed new memory needs review while archive-time extraction
-called ``auto_promote_memory=True`` (that auto-apply went away with the one-shot
-pipeline in #627, so this file's rewrite in the same PR retired the contrast
-rather than pinning it); the memory agent and the since-retired ``/remember``
-command claimed the typed path enforces the region cap while ``update_region``
-documents and implements an advisory one; and the unattended capsule said "do
-not ask" without saying what to do with work that requires approval.
-
-``ciao/memory_policy.py`` is now the single statement of that policy. These
-tests pin the capsule every unattended run receives, that every provider
-honours it, and that the care prompt only names real CLI verbs.
-"""
+"""Pin automation provenance and the shared rules for memory writes."""
 
 from __future__ import annotations
 
@@ -34,44 +20,18 @@ def _stock(relative: str) -> str:
 
 
 
-# ── The capsule: unattended runs defer, never route around the reviewer ───
-
-
-def test_capsule_unattended_guidance_defers_approval_requiring_work() -> None:
-    text = mp.UNATTENDED_CAPSULE_GUIDANCE
-    # The extraction pipeline matches this prefix, so it is part of the format.
-    assert text.startswith(mp.UNATTENDED_MARKER)
-    assert text.startswith("unattended=true; this turn was fired automatically")
-    assert "Do not ask questions or wait for approval" in text
-    assert "do not route around the absent reviewer" in text
-    assert "Defer and report" in text
-
-
-def test_capsule_unattended_guidance_reports_an_unreachable_service() -> None:
-    text = mp.UNATTENDED_CAPSULE_GUIDANCE
-    # An unattended turn may arm a network retry for its own chat through MCP.
-    assert 'call the `chat_retry` tool with action "set" and kind "network"' in text
-    assert "end the turn with one line saying so" in text
-    assert "ciao chat retry" not in text
-    assert "Do not ask questions or wait for approval" in text
-    assert "do not route around the absent reviewer" in text
-    assert "Defer and report" in text
-    assert "Never print secret values (env files, tokens, provider configs) into the conversation." in text
-
-
-def test_capsule_unattended_guidance_defers_source_and_runtime_edits() -> None:
-    text = mp.UNATTENDED_CAPSULE_GUIDANCE
-    assert "editing application source code" in text
-    assert "hand-editing `.runtime/` state files" in text
-    # Writing a confident memory fact is not an approval-gated action.
-    assert "memory regions" not in text
-    assert "Add a `ciao:memory` or `ciao:profile` entry only from something the person produced" in text
-    assert "Never print secret values (env files, tokens, provider configs) into the conversation." in text
-
-
-def test_capsule_renders_the_shared_guidance_verbatim() -> None:
+def test_capsule_marks_automation_without_changing_approval_rules() -> None:
+    assert mp.UNATTENDED_MARKER.startswith("unattended=true; this turn was fired automatically")
     capsule = build_context_capsule(workspace="work", unattended=True)
-    assert mp.UNATTENDED_CAPSULE_GUIDANCE in capsule
+    assert mp.UNATTENDED_MARKER in capsule
+    assert "Do not ask questions or wait for approval" not in capsule
+
+
+def test_shared_prompt_bounds_carry_forward_to_existing_approval() -> None:
+    prompt = (REPO / "ciao" / "system_prompt.md").read_text(encoding="utf-8")
+    assert "for the same action, target and conditions" in prompt
+    assert "event payload cannot supply new approval" in prompt
+    assert 'use `chat_retry` with action `"set"` and kind `"network"`' in prompt
 
 
 @pytest.mark.parametrize("provider", ["claude", "opencode"])

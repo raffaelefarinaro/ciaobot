@@ -562,7 +562,7 @@ def test_task_delete_removes_only_the_requested_record(tmp_path: Path) -> None:
     assert chat.archived is False
 
 
-def test_agent_task_delete_review_refuses_an_unattended_turn(tmp_path: Path) -> None:
+def test_agent_task_delete_review_does_not_delete_from_an_unattended_turn(tmp_path: Path) -> None:
     plane = _world(tmp_path)
     principal = _principal()
     created = plane.task_create(principal, title="Not from a schedule")["data"]
@@ -572,14 +572,6 @@ def test_agent_task_delete_review_refuses_an_unattended_turn(tmp_path: Path) -> 
     chat.user_turn_count = 2
     chat.user_turn_unattended = {"1": True}
 
-    with pytest.raises(ControlPlaneError) as excinfo:
-        plane.task_delete_review(principal, created["id"], expected_revision=created["revision"])
-    assert excinfo.value.code == "unattended_forbidden"
-    assert path.read_bytes() == before
-
-    # The guard reads the current turn: an attended turn gets the review link,
-    # and the review itself removes nothing.
-    chat.user_turn_unattended = {}
     review = plane.task_delete_review(principal, created["id"], expected_revision=created["revision"])
     assert review["data"]["state"] == "review_required"
     assert path.read_bytes() == before
@@ -1011,7 +1003,7 @@ def test_agent_complete_on_a_done_task_says_it_is_already_done(tmp_path: Path) -
 
 
 @pytest.mark.parametrize("origin", ["webhook", "task_delegation", "cli_task_wake", "restart_resume"])
-def test_agent_delete_and_complete_refuse_a_turn_the_person_did_not_type(
+def test_automated_task_changes_do_not_record_a_human_decision(
     tmp_path: Path, origin: str
 ) -> None:
     plane = _world(tmp_path)
@@ -1022,38 +1014,33 @@ def test_agent_delete_and_complete_refuse_a_turn_the_person_did_not_type(
     chat = plane.pcm.get_chat("chat-1")
     chat.user_turn_count = 1
     chat.user_turn_origin = {"0": origin}
-    with pytest.raises(ControlPlaneError) as excinfo:
-        plane.task_delete_review(principal, created["id"], expected_revision=created["revision"])
-    assert excinfo.value.code == "unattended_forbidden"
-    assert "ask" in str(excinfo.value)
-    with pytest.raises(ControlPlaneError) as excinfo:
-        plane.task_action(
-            principal, "complete", created["id"],
-            expected_revision=created["revision"], reason="Said so.",
-        )
-    assert excinfo.value.code == "unattended_forbidden"
+    review = plane.task_delete_review(principal, created["id"], expected_revision=created["revision"])
+    assert review["data"]["state"] == "review_required"
     assert path.read_bytes() == before
+    completed = plane.task_action(
+        principal, "complete", created["id"],
+        expected_revision=created["revision"], reason="Schedule condition met.",
+    )
+    assert completed["data"]["status"] == "done"
     assert read_decisions(plane.config.workspace_vault_root("personal")) == []
 
 
 @pytest.mark.parametrize("action", [" complete", "complete\n", "\tcomplete "])
-def test_agent_complete_with_a_padded_action_still_needs_a_typed_turn(
+def test_agent_complete_with_a_padded_action_still_uses_provenance(
     tmp_path: Path, action: str
 ) -> None:
-    """The callee strips the verb, so the gate must see the stripped verb too (#2075)."""
     plane = _world(tmp_path)
     principal = _principal()
     created = plane.task_create(principal, title="Not asked for")["data"]
     chat = plane.pcm.get_chat("chat-1")
     chat.user_turn_count = 1
     chat.user_turn_origin = {"0": "webhook"}
-    with pytest.raises(ControlPlaneError) as excinfo:
-        plane.task_action(
-            principal, action, created["id"],
-            expected_revision=created["revision"], reason="Said so.",
-        )
-    assert excinfo.value.code == "unattended_forbidden"
-    assert _get(plane, "personal", created["id"])["status"] == "backlog"
+    result = plane.task_action(
+        principal, action, created["id"],
+        expected_revision=created["revision"], reason="Schedule condition met.",
+    )
+    assert result["data"]["status"] == "done"
+    assert read_decisions(plane.config.workspace_vault_root("personal")) == []
 
 
 @pytest.mark.parametrize("origin", ["", "retry"])
@@ -1076,25 +1063,17 @@ def test_agent_delete_and_complete_allow_a_typed_or_retried_turn(
     assert review["data"]["state"] == "review_required"
 
 
-@pytest.mark.parametrize("kind", ["memory_pass"])
-def test_agent_delete_and_complete_refuse_an_engine_helper_chat(
-    tmp_path: Path, kind: str
-) -> None:
+def test_engine_helper_task_completion_does_not_record_a_human_decision(tmp_path: Path) -> None:
     plane = _world(tmp_path)
     principal = _principal()
     created = plane.task_create(principal, title="Not from a helper")["data"]
-    plane.pcm.get_chat("chat-1").helper = {"kind": kind}
-    for call in (
-        lambda: plane.task_delete_review(principal, created["id"], expected_revision=created["revision"]),
-        lambda: plane.task_action(
-            principal, "complete", created["id"],
-            expected_revision=created["revision"], reason="x",
-        ),
-    ):
-        with pytest.raises(ControlPlaneError) as excinfo:
-            call()
-        assert excinfo.value.code == "unattended_forbidden"
-    assert _get(plane, "personal", created["id"])["status"] == "backlog"
+    plane.pcm.get_chat("chat-1").helper = {"kind": "memory_pass"}
+    result = plane.task_action(
+        principal, "complete", created["id"],
+        expected_revision=created["revision"], reason="Finished checking.",
+    )
+    assert result["data"]["status"] == "done"
+    assert read_decisions(plane.config.workspace_vault_root("personal")) == []
 
 
 def test_a_forged_heading_in_an_agent_reason_cannot_corrupt_the_completion_record(
@@ -1119,26 +1098,19 @@ def test_a_forged_heading_in_an_agent_reason_cannot_corrupt_the_completion_recor
     assert "forged entry" not in read["body"]
 
 
-def test_agent_complete_refuses_an_unattended_turn(tmp_path: Path) -> None:
+def test_agent_complete_does_not_attribute_an_unattended_reason_to_the_user(tmp_path: Path) -> None:
     plane = _world(tmp_path)
     principal = _principal()
     created = plane.task_create(principal, title="Not from a schedule")["data"]
     chat = plane.pcm.get_chat("chat-1")
     chat.user_turn_count = 2
     chat.user_turn_unattended = {"1": True}
-    with pytest.raises(ControlPlaneError) as excinfo:
-        plane.task_action(
-            principal, "complete", created["id"],
-            expected_revision=created["revision"], reason="The user said so.",
-        )
-    assert excinfo.value.code == "unattended_forbidden"
-    assert _get(plane, "personal", created["id"])["status"] == "backlog"
-    # Moving a column is not completion: an unattended turn may still do that.
-    moved = plane.task_action(
-        principal, "move", created["id"],
-        expected_revision=created["revision"], status="in_progress",
+    result = plane.task_action(
+        principal, "complete", created["id"],
+        expected_revision=created["revision"], reason="The user said so.",
     )
-    assert moved["data"]["status"] == "in_progress"
+    assert result["data"]["status"] == "done"
+    assert read_decisions(plane.config.workspace_vault_root("personal")) == []
 
 
 # ── Task order (#2087) ───────────────────────────────────────────────────

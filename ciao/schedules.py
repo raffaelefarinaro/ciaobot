@@ -1435,6 +1435,10 @@ class ScheduleEntry:
     # means a plain prompt schedule. See ciao/schedule_command.py for the
     # dispatch outcomes (quiet exit 0 opens no chat).
     command: str = ""
+    # A command accepted from an agent proposal is approved for the original
+    # chat, project and workspace. Its target may not be automatically re-homed.
+    command_approval: str = ""
+
     scope: str = "user"
     editable: bool = True
     removable: bool = True
@@ -1454,6 +1458,14 @@ class ScheduleEntry:
     # than the agent turn that created or last edited it. Runs start at this
     # depth, so a routine an agent arms cannot reset the agent hop limit.
     agent_hops: int = 0
+
+    def command_scope_key(self, project_id: str, workspace_lifetime: str) -> str:
+        scope = json.dumps([
+            self.command, self.prompt, self.workspace, workspace_lifetime, self.web_chat_id, project_id,
+            self.frequency, self.interval_minutes, self.timezone_name, self.daily_time_utc,
+            self.days_of_week, self.day_of_month, self.run_at_date,
+        ])
+        return hashlib.sha256(scope.encode("utf-8")).hexdigest()
 
 
 # Stored beside a row's own fields (inside the system overlay for a system
@@ -1483,11 +1495,12 @@ _DIGEST_EXCLUDED = RUN_STATE_FIELDS | {"created_at", "scope", "editable", "remov
 
 
 def _stored_row(entry: "ScheduleEntry") -> dict:
-    """The row a schedule is written as. ``agent_hops`` 0 is omitted, so a
-    person's row keeps the shape it had before the field existed."""
+    """Omit optional control fields when they do not apply to this schedule."""
     row = asdict(entry)
     if row.get("agent_hops") == 0:
         del row["agent_hops"]
+    if not row.get("command_approval"):
+        row.pop("command_approval", None)
     return row
 
 
@@ -1497,9 +1510,7 @@ def _editable_digest(entry: "ScheduleEntry") -> str:
     # had before they existed, so an editor holding a revision token across
     # this upgrade is not refused once for nothing.
     excluded = _DIGEST_EXCLUDED if entry.owner_chat_id else _DIGEST_EXCLUDED | LOOP_LIFETIME_FIELDS
-    if not entry.agent_hops:
-        excluded = excluded | {"agent_hops"}
-    content = {k: v for k, v in asdict(entry).items() if k not in excluded}
+    content = {k: v for k, v in _stored_row(entry).items() if k not in excluded}
     raw = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
@@ -1665,14 +1676,14 @@ _DRAFT_ID = re.compile(r"^[0-9a-f]{32}$")
 _DRAFT_FIELDS = frozenset({
     "title", "description", "prompt", "frequency", "daily_time", "timezone",
     "days_of_week", "day_of_month", "run_at_date", "interval_minutes",
-    "project_id", "provider", "model", "archive_policy",
+    "project_id", "provider", "model", "archive_policy", "command", "chat_id",
 })
 
 
 def _draft_fields(fields: Mapping[str, object]) -> dict[str, object]:
     if set(fields) - _DRAFT_FIELDS:
         raise ValueError("invalid draft fields")
-    limits = {"title": 256, "description": 2000, "prompt": 16384}
+    limits = {"title": 256, "description": 2000, "prompt": 16384, "command": 4096}
     result: dict[str, object] = {}
     for key, value in fields.items():
         if key in {"day_of_month", "interval_minutes"} and type(value) is not int:

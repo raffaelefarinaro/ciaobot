@@ -973,17 +973,15 @@ class AcpSession:
         blocks: list[dict[str, Any]],
         *,
         display: str,
-        unattended: bool,
         dispatch: PromptWrite | None = None,
     ) -> AsyncGenerator[StreamEvent, None]:
-        return self._prompt(blocks, display=display, unattended=unattended, dispatch=dispatch)
+        return self._prompt(blocks, display=display, dispatch=dispatch)
 
     async def _prompt(
         self,
         blocks: list[dict[str, Any]],
         *,
         display: str,
-        unattended: bool,
         dispatch: PromptWrite | None,
     ) -> AsyncGenerator[StreamEvent, None]:
         if self._managed and dispatch is None:
@@ -1000,7 +998,7 @@ class AcpSession:
                         nonlocal written
                         write()
                         written = True
-                        self._begin_prompt(display, unattended=unattended)
+                        self._begin_prompt(display)
 
                     dispatch(start)
 
@@ -1012,7 +1010,7 @@ class AcpSession:
 
             try:
                 if dispatch is None:
-                    self._begin_prompt(display, unattended=unattended)
+                    self._begin_prompt(display)
                 # Until the guarded write, updates still belong to the native
                 # late reader and the new user prompt has no journal row.
                 task = asyncio.create_task(run())
@@ -1060,7 +1058,7 @@ class AcpSession:
                 self._flush_deferred_ends()
                 self._queue_idle_checkpoint()
 
-    def _begin_prompt(self, display: str, *, unattended: bool) -> None:
+    def _begin_prompt(self, display: str) -> None:
         self._background_stopped = False
         if not self._idle_checkpoint_closed:
             self._idle_checkpoint_enabled = True
@@ -1068,7 +1066,6 @@ class AcpSession:
         self._prompt_active = True
         if self._late_open:
             self._close_late()
-        self._broker.unattended = unattended
         self._journal.user(display)
         self._text = TurnText()
 

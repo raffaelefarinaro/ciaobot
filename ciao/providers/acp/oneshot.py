@@ -61,7 +61,7 @@ async def run_acp_oneshot(
         client.connection = connection
         session: AcpSession | None = None
         try:
-            broker = PermissionBroker(lambda _event: None)
+            broker = PermissionBroker(lambda _event: None, interactive=False)
             client.broker = broker
             try:
                 session, _replaced = await AcpSession.open(
@@ -84,7 +84,7 @@ async def run_acp_oneshot(
                     {"type": "text", "text": f"{system_prompt}\n\n{prompt}"},
                 ]
                 async with aclosing(session.prompt(
-                    blocks, display=prompt, unattended=True
+                    blocks, display=prompt
                 )) as stream:
                     async for event in stream:
                         if isinstance(event, AssistantTextDelta) and event.parent_tool_use_id is None:

@@ -296,10 +296,10 @@ export const useTaskStore = defineStore('tasks', () => {
     return s
   }
 
-  async function createScheduleDraft(draftId: string, input: ScheduleCreateInput & { workspace: string }) {
+  async function createScheduleDraft(draftId: string, input: ScheduleCreateInput & { workspace: string; approveCommand?: boolean }) {
     const receipt = await api.post<{ schedule: Schedule; href: string }>(
       `/api/schedule-drafts/${encodeURIComponent(draftId)}/create`,
-      { ...scheduleCreateBody(input), workspace: input.workspace },
+      { ...scheduleCreateBody(input), workspace: input.workspace, approve_command: input.approveCommand },
     )
     if (!schedules.value.some(s => s.schedule_id === receipt.schedule.schedule_id)) schedules.value.push(receipt.schedule)
     return receipt

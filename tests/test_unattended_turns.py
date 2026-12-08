@@ -39,17 +39,17 @@ def _make_manager(tmp_path: Path) -> ProjectChatManager:
     ))
 
 
-def test_unattended_prefix_tells_the_model_nobody_is_watching(tmp_path: Path) -> None:
+def test_unattended_prefix_marks_automation_provenance(tmp_path: Path) -> None:
     pcm = _make_manager(tmp_path)
     project = pcm.create_project("loops", workspace="personal")
     chat = pcm.create_chat(project.project_id, model="opus", provider="claude")
 
     interactive = pcm._build_prompt_prefix(chat)
-    assert "[Unattended run:" not in interactive
+    assert "unattended=true" not in interactive
 
     tick = pcm._build_prompt_prefix(chat, unattended=True)
     assert "unattended=true" in tick
-    assert "Do not ask questions" in tick
+    assert "Do not ask questions" not in tick
     # Must land inside the block the history renderer strips, so the marker
     # never shows up in the transcript the user reads.
     assert tick.index("unattended=true") < tick.index("[CIAO_CONTEXT_END]")

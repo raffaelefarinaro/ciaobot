@@ -371,14 +371,6 @@ async def test_a_failed_loop_run_pushes(tmp_path: Path) -> None:
     assert [cid for cid, _, _ in pushes] == [chat.chat_id]
 
 
-async def test_a_denied_loop_run_pushes(tmp_path: Path) -> None:
-    pcm, chat, pushes = _quiet_setup(tmp_path)
-    _finish(chat, "loop")
-    pcm.note_unattended_denial(chat.chat_id)
-    await _push_after_turn(pcm, chat)
-    assert len(pushes) == 1
-
-
 async def test_a_loop_run_waiting_on_the_owner_pushes(tmp_path: Path) -> None:
     pcm, chat, pushes = _quiet_setup(tmp_path)
     _finish(chat, "loop", status="question")

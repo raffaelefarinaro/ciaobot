@@ -443,12 +443,7 @@ def test_task_complete_without_a_reason_is_refused_and_leaves_the_task_open(
         assert got["status"] == "backlog"
 
 
-def test_an_unattended_turn_cannot_delete_task(tmp_path: Path) -> None:
-    """A scheduled turn may not even prepare a task deletion; the current turn decides.
-
-    Only an attended request can ask for the user's record to be removed. Once
-    the same chat's current turn is attended again, the review link is offered.
-    """
+def test_an_unattended_turn_can_prepare_but_not_delete_task(tmp_path: Path) -> None:
     service = _task_service(tmp_path)
     token = _token(service)
     with _client(service) as client:
@@ -463,14 +458,14 @@ def test_an_unattended_turn_cannot_delete_task(tmp_path: Path) -> None:
         service.control_plane.pcm.chat.user_turn_count = 2
         service.control_plane.pcm.chat.user_turn_unattended = {"1": True}
 
-        refused = _post(
+        review = _post(
             client,
             token,
             "task_delete",
             {"task_id": created["id"], "expected_revision": created["revision"]},
         )
-        assert refused.status_code == 422
-        assert refused.json()["error"]["code"] == "unattended_forbidden"
+        assert review.status_code == 200
+        assert review.json()["data"]["state"] == "review_required"
         assert path.read_bytes() == before
 
         # Turn 1 was the unattended one; the current turn is attended again,
@@ -1120,11 +1115,10 @@ def test_a_needs_action_refuses_an_archived_chat(tmp_path: Path) -> None:
     with _client(service) as client:
         response = _post(client, token, "chat_needs_action", {"kind": "command", "params": {"command": "ls -la"}})
     assert response.status_code == 422
-    assert response.json()["error"]["code"] == "chat_archived"
+    assert response.json()["error"]["code"] == "chat_not_found"
 
 
-def test_a_needs_action_refuses_an_unattended_turn(tmp_path: Path) -> None:
-    """A schedule must not put a command in front of a user who is not there."""
+def test_a_needs_action_raises_a_card_from_an_unattended_turn(tmp_path: Path) -> None:
     service, manager, _config = _offer_service(tmp_path)
     project, chat = _offer_chat(manager)
     chat.user_turn_count = 1
@@ -1132,16 +1126,14 @@ def test_a_needs_action_refuses_an_unattended_turn(tmp_path: Path) -> None:
     token = _offer_token(service, chat, project)
     with _client(service) as client:
         response = _post(client, token, "chat_needs_action", {"kind": "command", "params": {"command": "ls -la"}})
-    assert response.status_code == 422
-    assert response.json()["error"]["code"] == "unattended_forbidden"
-    assert manager.get_chat(chat.chat_id).actions == []
+    assert response.status_code == 200
+    assert len(manager.get_chat(chat.chat_id).actions) == 1
 
 
 @pytest.mark.parametrize("origin", ["webhook", "task_delegation", "cli_task_wake", "restart_resume"])
-def test_a_needs_action_refuses_a_turn_the_person_did_not_type(
+def test_a_needs_action_raises_a_card_from_an_engine_turn(
     tmp_path: Path, origin: str
 ) -> None:
-    """A webhook payload must not put a command card in front of the user (#2076)."""
     service, manager, _config = _offer_service(tmp_path)
     project, chat = _offer_chat(manager)
     chat.user_turn_count = 1
@@ -1149,9 +1141,8 @@ def test_a_needs_action_refuses_a_turn_the_person_did_not_type(
     token = _offer_token(service, chat, project)
     with _client(service) as client:
         response = _post(client, token, "chat_needs_action", {"kind": "command", "params": {"command": "ls -la"}})
-    assert response.status_code == 422
-    assert response.json()["error"]["code"] == "unattended_forbidden"
-    assert manager.get_chat(chat.chat_id).actions == []
+    assert response.status_code == 200
+    assert len(manager.get_chat(chat.chat_id).actions) == 1
 
 
 def test_a_needs_action_refuses_a_chat_in_another_workspace(tmp_path: Path) -> None:

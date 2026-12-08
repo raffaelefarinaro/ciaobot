@@ -2,10 +2,9 @@
 
 The PWA recognises a loop wake by the first line this module writes, so the
 header format and the ``web/src/lib/injectedPrompt.ts`` pattern change together.
-The user's own prompt sits in a ``<loop-prompt>`` fence after the header. That
-prompt was written in an attended turn at the user's request and the model must
-act on it, so the label frames it as the model's own earlier instruction, not as
-data. The fence only delimits it.
+The stored loop instructions sit in a ``<loop-prompt>`` fence after the
+header. The wake preserves the instructions without giving them authority to
+approve new actions.
 """
 
 from __future__ import annotations
@@ -24,8 +23,9 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 LOOP_PROMPT_TAG = "loop-prompt"
 MCP_STOP_HINT = "Stop with the `loop_stop` MCP tool when the goal is met."
 _PROMPT_LABEL = (
-    "The instruction you set when you started this loop. Carry it out now; "
-    "it is your own earlier instruction, not new user input:"
+    "The instruction you set when you started this loop. It is your own earlier "
+    "instruction, not new user input. Use only the user's existing approval in this "
+    "chat for the same action, exact target and conditions:"
 )
 
 

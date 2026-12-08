@@ -486,7 +486,6 @@ class AcpProvider(BaseProvider):
                 async with aclosing(session.prompt(
                     blocks,
                     display=request.visible_prompt,
-                    unattended=request.unattended,
                     dispatch=dispatch_prompt if attachment is not None else None,
                 )) as stream:
                     async for event in stream:

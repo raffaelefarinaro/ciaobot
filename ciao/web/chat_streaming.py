@@ -305,7 +305,6 @@ class ChatStreamingHost(Protocol):
 
     def _settle_stop_notice(self, chat_id: str) -> None: ...
 
-    def note_unattended_denial(self, chat_id: str) -> None: ...
 
     def notify_loop_run_end(self, chat_id: str) -> None: ...
 
@@ -875,42 +874,6 @@ class ChatStreaming:
                             had_provider_progress = True
                         if isinstance(event, PermissionRequestEvent):
                             self._host._notify_permission(chat_id, event)
-                            if unattended:
-                                self._host.note_unattended_denial(chat_id)
-                                permission_result = await self._host.respond_permission(
-                                    chat_id,
-                                    request_id=event.request_id,
-                                    approved=False,
-                                    reason=(
-                                        "Scheduled runs cannot wait for "
-                                        "interactive approval."
-                                    ),
-                                    session_id=event.session_id,
-                                )
-                                if not permission_result.ok and permission_result.retryable:
-                                    logger.warning(
-                                        "unattended permission deny was not acknowledged; retrying",
-                                        extra={"chat_id": chat_id, "request_id": event.request_id},
-                                    )
-                                    permission_result = await self._host.respond_permission(
-                                        chat_id,
-                                        request_id=event.request_id,
-                                        approved=False,
-                                        reason=(
-                                            "Scheduled runs cannot wait for "
-                                            "interactive approval."
-                                        ),
-                                        session_id=event.session_id,
-                                    )
-                                if not permission_result.ok:
-                                    logger.error(
-                                        "unattended permission deny failed",
-                                        extra={
-                                            "chat_id": chat_id,
-                                            "request_id": event.request_id,
-                                            "error": permission_result.error,
-                                        },
-                                    )
                         if (
                             isinstance(event, ToolUseEvent)
                             and event.tool_name == "AskUserQuestion"
@@ -938,18 +901,6 @@ class ChatStreaming:
                                 cm_q.pending_question = question_payload
                                 self._host._save()
                             if event.request_id:
-                                if unattended:
-                                    q_provider = self._host._providers.get(chat_id)
-                                    if q_provider is not None:
-                                        try:
-                                            await q_provider.stop_active()
-                                        except Exception:
-                                            logger.exception(
-                                                "interrupt unattended question failed for chat %s",
-                                                chat_id,
-                                            )
-                                    question_paused = True
-                                    return
                                 continue
                             q_provider = self._host._providers.get(chat_id)
                             if q_provider is not None:
@@ -1922,12 +1873,6 @@ class ChatStreaming:
         tool_events: list[dict[str, Any]] = []
 
         if images and not self._host._agent_accepts_images(chat):
-            if unattended:
-                yield SystemStatusEvent(
-                    type="system",
-                    status=capability_image_message,
-                )
-                return
             request_id = f"cap-{uuid.uuid4().hex[:12]}"
             stream = self._host._broker.get(chat_id)
             registered = stream is not None and stream.open_capability(request_id)

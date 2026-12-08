@@ -149,14 +149,12 @@ async def _collect(
     harness: _Harness,
     text: str = "hello",
     *,
-    unattended: bool = False,
     approve: bool = False,
 ) -> list[Any]:
     events: list[Any] = []
     async for event in harness.session.prompt(
         [{"type": "text", "text": text}],
         display=text,
-        unattended=unattended,
     ):
         events.append(event)
         if approve and isinstance(event, PermissionRequestEvent):
@@ -745,7 +743,6 @@ async def test_update_while_result_is_consumed_opens_late_turn(tmp_path: Path) -
         async for event in harness.session.prompt(
             [{"type": "text", "text": "hello"}],
             display="hello",
-            unattended=False,
         ):
             if isinstance(event, ResultEvent):
                 harness.session.on_update({
@@ -894,7 +891,7 @@ async def test_foreground_cancel_keeps_tracked_shells_and_their_end_still_notifi
         session = harness.session
 
         async def run_turn() -> None:
-            async for _event in session.prompt([{"type": "text", "text": "go"}], display="go", unattended=False):
+            async for _event in session.prompt([{"type": "text", "text": "go"}], display="go"):
                 pass
 
         turn = asyncio.create_task(run_turn())

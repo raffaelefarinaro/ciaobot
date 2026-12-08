@@ -20,7 +20,15 @@
         rows="4"
         required
       ></textarea>
-      <div class="nsf-command-field">
+      <div v-if="seed?.command" class="nsf-command-field">
+        <p class="nsf-command-label" id="nsf-command-label">Proposed command</p>
+        <pre class="nsf-command-preview" aria-labelledby="nsf-command-label"><code>{{ seed.command }}</code></pre>
+        <label>
+          <input v-model="approveCommand" type="checkbox" />
+          Approve this command to run on the host at the scheduled times.
+        </label>
+      </div>
+      <div v-else class="nsf-command-field">
         <label class="nsf-command-label" for="nsf-command">Command (optional)</label>
         <input
           id="nsf-command"
@@ -122,14 +130,14 @@
       <div class="nsf-rows">
         <div class="nsf-row">
           <label class="nsf-k" for="nsf-workspace">Workspace</label>
-          <div class="nsf-v"><select v-if="draft" id="nsf-workspace" v-model="destinationWorkspace">
+          <div class="nsf-v"><select v-if="draft" id="nsf-workspace" v-model="destinationWorkspace" :disabled="!!seed?.command">
             <option v-for="workspace in projectStore.workspaceOptions" :key="workspace.name" :value="workspace.name">{{ workspace.name }}</option>
           </select><span v-else>{{ workspaceLabel }}</span></div>
         </div>
         <div class="nsf-row">
           <label class="nsf-k" for="nsf-target">Deliver to</label>
           <div class="nsf-v">
-            <select id="nsf-target" v-model="contextKey">
+            <select id="nsf-target" v-model="contextKey" :disabled="!!seed?.command">
               <option value="" disabled>Select a target…</option>
               <optgroup v-for="group in contextGroups" :key="group.label" :label="group.label">
                 <option v-for="ctx in group.items" :key="ctx.key" :value="ctx.key">
@@ -250,10 +258,11 @@ type DraftFields = {
   timezone?: string; days_of_week?: string[]; day_of_month?: number; run_at_date?: string
   interval_minutes?: number; project_id?: string; provider?: RuntimeProvider; model?: string
   archive_policy?: ScheduleArchivePolicy
+  command?: string; chat_id?: string
 }
 type DraftSeed = { draftId: string; workspace: string; fields: DraftFields }
 type DraftReceipt = { schedule: Schedule; href: string }
-const props = defineProps<{ draft?: DraftSeed; commitDraft?: (draftId: string, input: CreateInput & { workspace: string }) => Promise<DraftReceipt> }>()
+const props = defineProps<{ draft?: DraftSeed; commitDraft?: (draftId: string, input: CreateInput & { workspace: string; approveCommand?: boolean }) => Promise<DraftReceipt> }>()
 const emit = defineEmits<{ created: [receipt?: DraftReceipt]; cancel: [] }>()
 const store = useTaskStore()
 const projectStore = useProjectStore()
@@ -263,10 +272,11 @@ const title = ref(seed?.title ?? '')
 const description = ref(seed?.description ?? '')
 const time = ref(seed?.daily_time ?? '')
 const prompt = ref(seed?.prompt ?? '')
-const command = ref('')
+const command = ref(seed?.command ?? '')
+const approveCommand = ref(false)
 const timezone = ref(seed?.timezone ?? (props.draft ? '' : 'Europe/Zurich'))
 const knownTimezones = ['Europe/Zurich', 'Europe/Rome', 'UTC', 'America/New_York', 'America/Los_Angeles', 'Asia/Tokyo']
-const contextKey = ref(seed?.project_id ? `proj:${seed.project_id}` : '')
+const contextKey = ref(seed?.chat_id ? `web:${seed.chat_id}` : seed?.project_id ? `proj:${seed.project_id}` : '')
 const frequency = ref(seed?.frequency ?? (props.draft ? '' : 'weekly'))
 const intervalMinutes = ref<number | undefined>(seed?.interval_minutes ?? (props.draft ? undefined : 10))
 const days = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
@@ -342,6 +352,7 @@ watch(inheritsChatModel, (inherited) => {
 const canSubmit = computed(() => {
   if (submitting.value || !prompt.value.trim() || !contextKey.value || !frequency.value) return false
   if (props.draft && !props.commitDraft) return false
+  if (seed?.command && !approveCommand.value) return false
   if (props.draft && !contextGroups.value.some(g => g.items.some(item => item.key === contextKey.value))) return false
   if (props.draft && !inheritsChatModel.value && (!modelChoice.value || (modelChoice.value === 'custom' && !model.value))) return false
   if (needsTimeOfDay.value && (!time.value || !timezone.value)) return false
@@ -587,7 +598,9 @@ async function submit() {
   submitError.value = ''
   try {
     const receipt = props.draft
-      ? await props.commitDraft!(props.draft.draftId, { ...input, workspace: destinationWorkspace.value })
+      ? await props.commitDraft!(props.draft.draftId, {
+        ...input, workspace: destinationWorkspace.value, approveCommand: approveCommand.value || undefined,
+      })
       : (await store.createSchedule(input), undefined)
     if (props.draft) {
       emit('created', receipt)
@@ -649,6 +662,7 @@ defineExpose({ requestClose })
 .nsf-hint { margin: 0 0 var(--space-2); color: var(--fg3); font-size: var(--text-sm); }
 .nsf-prompt { width: 100%; box-sizing: border-box; min-height: 96px; resize: vertical; line-height: 1.5; }
 .nsf-command-field { margin-top: var(--space-3); }
+.nsf-command-preview { margin: 0 0 var(--space-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .nsf-command-label { display: block; margin-bottom: var(--space-1); font-size: var(--text-sm); }
 .nsf-command { width: 100%; box-sizing: border-box; min-height: 44px; font-family: var(--font-mono); font-size: var(--text-sm); }
 .nsf-rows { border-top: 1px solid var(--border); }

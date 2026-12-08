@@ -17,7 +17,7 @@ MODE_RANK: dict[str, int] = {"plan": 0, "normal": 1, "auto": 2, "bypass": 3}
 # commands. No shell argv prefix is pre-approved: an allow rule is a prefix
 # that a shell suffix could ride past, so auto mode keeps a card on every
 # shell command and users who want no cards switch to `bypass`. The control
-# plane keeps its own mode gates and ``unattended_forbidden``.
+# plane keeps its own mode and workspace checks.
 
 
 _CREDENTIAL_DIR_NAMES = frozenset({".runtime", "secrets"})
