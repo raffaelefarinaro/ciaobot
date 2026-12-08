@@ -48,6 +48,12 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
 - **Share extension.** Text, links, photos and files (≤ 50 MB each, 10 items) go
   to a new chat in the project you pick: images through `/images`, other files
   through `/attachments` and referenced as `ciao-drop:` refs in the prompt.
+  Images are fitted to the engine's image contract on the phone: a PNG, JPEG,
+  GIF or WebP up to 10 MB goes as is; HEIC, other formats and anything larger
+  is redrawn upright as a JPEG of at most 2048 px. An item that can't be read
+  shows a warning row and blocks Send until you swipe it away, and a file the
+  engine refuses fails the send with its name (Send again reuses the chat).
+  Nothing is sent without something you shared.
 - **Web side.** The page sees `window.ciaobotNative = { platform: 'ios', haptic }`;
   `isIosClient()` hides the browser install and Web Push guidance, and
   `nativeHaptic()` asks for haptics: a tap on send, success on a confirm or an
