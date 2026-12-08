@@ -51,7 +51,13 @@ public struct TaskGlanceView: View {
     }
     @ViewBuilder private func card(_ card: TaskGlance.Card) -> some View {
         let body = VStack(alignment: .leading, spacing: 3) {
-            Text(card.title).font(.subheadline.weight(.semibold)).lineLimit(family == .systemLarge ? 1 : 2).privacySensitive()
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(card.title).font(.subheadline.weight(.semibold)).lineLimit(family == .systemLarge ? 1 : 2).privacySensitive()
+                if let mark = card.mark {
+                    Spacer(minLength: 0)
+                    TaskMark(mark: mark, accent: GlancePalette.color(workspaceColor ?? glance?.workspaceColor, scheme: scheme))
+                }
+            }
             if let workspace = glance?.workspace {
                 HStack(spacing: 4) {
                     Circle().fill(GlancePalette.color(workspaceColor ?? glance?.workspaceColor, scheme: scheme)).frame(width: 6, height: 6)
@@ -60,5 +66,25 @@ public struct TaskGlanceView: View {
             }
         }
         if family != .systemSmall, let url = destination(card.id) { Link(destination: url) { body.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) } } else { body }
+    }
+}
+
+/// The sidebar task rail's marks, in the workspace accent: the alert for an
+/// agent that needs you, the working grid, and the review dot.
+private struct TaskMark: View {
+    @Environment(\.widgetRenderingMode) private var renderingMode
+    let mark: TaskGlance.Card.Mark
+    let accent: Color
+
+    var body: some View {
+        Group {
+            switch mark {
+            case .needsYou: ChatStatusGlyph(.needsYou)
+            case .working: ChatStatusGlyph(.working)
+            case .review: ReviewDot()
+            }
+        }
+        .foregroundStyle(renderingMode == .fullColor ? accent : Color.primary)
+        .accessibilityLabel(mark.name)
     }
 }

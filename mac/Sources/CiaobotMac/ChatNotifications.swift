@@ -617,7 +617,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
                 chatID: chatID
             ))
 
-        case .ignored:
+        case .tasksChanged, .ignored:
             break
         }
     }

@@ -1,9 +1,8 @@
 import Foundation
 
 public struct WidgetChat: Codable, Equatable, Identifiable {
-    public enum Section: String, Codable, CaseIterable {
-        case needsYou, working, recent
-    }
+    /// Home's tiers, in its order: needs you, unread, working, earlier.
+    public typealias Section = ChatGlanceStatus
 
     public let id: String
     public let title: String
@@ -27,6 +26,7 @@ public struct WidgetContent: Codable, Equatable {
     public let workspace: String?
     public let rows: [WidgetChat]
     public var serverLabel: String?
+    /// Home's "need your attention" count: needs-you plus unread chats.
     public var attention: Int?
     public var tasks: TaskGlance?
     /// The configured workspaces on this server. Only boards requested by a

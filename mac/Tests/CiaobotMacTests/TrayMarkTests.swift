@@ -4,6 +4,7 @@ import CoreGraphics
 import ImageIO
 
 @testable import CiaobotMac
+import CiaobotWidgetData
 
 /// The menu-bar mark's working loop. The geometry, frame pacing and the
 /// animation state machine are pure and run with an injected clock; the

@@ -264,7 +264,6 @@ xcrun appintentsmetadataprocessor --output "$widget/Resources" \
     --target-triple "$triple" \
     --source-file-list "$staging_root/widget.sources" --swift-const-vals-list "$staging_root/widget.constants"
 plutil -extract actions.WidgetServerIntent xml1 -o /dev/null "$widget/Resources/Metadata.appintents/extract.actionsdata"
-cp Sources/CiaobotMac/Resources/mark_template.png "$widget/Resources/"
 cat > "$widget/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

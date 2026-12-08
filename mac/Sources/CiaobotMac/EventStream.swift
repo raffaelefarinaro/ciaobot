@@ -17,6 +17,8 @@ enum ChatEvent: Equatable {
     case resultReady(chatID: String, title: String, snippet: String, workspace: String, memoryPass: Bool = false, quietLoopRun: Bool = false, eventID: String? = nil)
     /// The chat was read on some device (opened, or cleared from the inbox).
     case chatRead(chatID: String)
+    /// A task board changed (`tasks_changed`); the workspace's display name.
+    case tasksChanged(workspace: String)
     case ignored
 }
 
@@ -82,6 +84,11 @@ enum ChatEventDecoder {
             guard let chatID = dictionary["chat_id"] as? String, !chatID.isEmpty,
                   chatID.utf8.count <= 200 else { return nil }
             return .chatRead(chatID: chatID)
+
+        case "tasks_changed":
+            guard let workspace = dictionary["workspace"] as? String, !workspace.isEmpty,
+                  workspace.count <= maximumWorkspaceCharacters else { return .ignored }
+            return .tasksChanged(workspace: workspace)
 
         default:
             return .ignored

@@ -680,13 +680,24 @@ Same-origin images, PDFs, and downloads open in a transient app-owned child wind
 
 **Ciaobot Chats** is a WidgetKit widget for the Mac desktop and Notification
 Center. Small shows one chat, Medium leads with the highest priority chat, and Large shows
-up to two per section. Medium and Large fit whole rows in the space left between
+up to two per Home tier. Medium and Large fit whole rows in the space left between
 the header and footer. Rows show the owning project below or beside the
 chat title. Medium and Large link directly to each chat; **New chat** opens
 the existing project picker in the connected app, then creates the empty
 chat after you choose a project.
 
-Both widgets use a transparent C mark and the server name at the right. Tasks groups visible cards by status in board order. Select a card to open its detail, or **New task** to open an unsaved draft on that board.
+The Chats widget speaks the app's language, not its own: Home's tiers and
+order (needs you, unread, working, earlier), its lowercase tier labels with a
+hairline, its status phrases ("waiting for you", "new reply", "agent is
+working") and its own glyphs, drawn from the web SVG geometry
+(`ActivityGlyph.vue`, `ChatSignals.vue`) so a widget row matches the sidebar:
+the alert triangle with a knocked-out "!", the unread eye, and the working
+grid held at its reduced-motion checker frame (a widget cannot animate). The
+footer carries Home's attention sentence ("2 chats need your attention"). The
+row glyphs and the project dot take the workspace accent in full colour and
+stay legible in the system's tinted and clear modes.
+
+Both widgets use a transparent C mark and the server name at the right. Tasks groups visible cards by status in board order, and a card's rail mark (working, needs you, ready to review) matches the task sidebar. Select a card to open its detail, or **New task** to open an unsaved draft on that board.
 
 **Edit Widget → Server** pins each Chats or Tasks widget independently. Leave Server unset to follow the app. Tasks leads with the first **In review** card in board order, then **To do** when review is empty. The Mac app refreshes pinned snapshots while running, using the saved sign-in for that server.
 
@@ -701,8 +712,12 @@ keep the original connected-host overview.
 
 The widget uses the connected host’s feed from the tray, including its
 authenticated working state. It makes no requests of its own. The app
-requests a WidgetKit reload when the visible content changes; macOS controls
-when it redraws. Closing the main window leaves the feed running.
+requests a WidgetKit reload whenever the tray's own state changes — chat
+activity, a read, a finished turn, a `tasks_changed` on a board — with
+requests coalesced to at most one per second per widget, so a burst of events
+costs one reload. The Tasks widget re-reads the board it shows on that event
+instead of waiting for its minute timer. macOS still controls when a widget
+redraws. Closing the main window leaves the feed running.
 Quitting clears the snapshot and requests a redraw with **Ciaobot is closed**
 and **Open Ciaobot**. After an unexpected exit the snapshot expires after ten
 minutes; WidgetKit then shows **Chat status unavailable** without chat titles.
