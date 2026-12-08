@@ -229,7 +229,7 @@ describe('ChatPanel live trace', () => {
     expect(wrapper.get('.trace-block.live .live-preview').text()).toBe('Thinking…')
   })
 
-  it('summarizes streamed text without exposing its contents or restarting per token', async () => {
+  it('summarizes streamed text in the Working line without restarting per token', async () => {
     const { wrapper, store } = await mountPanel()
     store.messages['chat-1'] = turnMessages().slice(0, 1)
     store.streaming['chat-1'] = true
@@ -478,25 +478,35 @@ describe('ChatPanel live trace', () => {
       return wrapper.get('.trace-block.live > .sr-only[aria-live="polite"]').text()
     }
 
-    it('keeps the latest update readable under the collapsed Working line', async () => {
+    it('shows streaming text under the collapsed Working line from its first words', async () => {
       const { wrapper, send } = await mountWithSocket()
       send({ type: 'tool_use', tool_name: 'Agent', tool_input: '[general-purpose] Fix the review', tool_use_id: 'agent' })
       send({ type: 'tool_result', tool_use_id: 'agent' })
-      send({ type: 'text_delta', text: FIRST })
+      send({ type: 'text_delta', text: 'The independent review' })
       await flushPromises()
-      // Still streaming: it may be the reply, so it is not pinned yet.
-      expect(liveUpdate(wrapper).exists()).toBe(false)
-      expect(wrapper.text()).not.toContain('independent review')
+      // Visible while it streams; the Working line still names the phase.
+      expect(wrapper.get('.live-preview-text').text()).toBe('Writing response…')
+      expect(liveUpdate(wrapper).text()).toBe('The independent review')
+      const key = liveUpdate(wrapper).attributes('data-update-key')
+      // Not announced per token: only a finished step is announced.
+      expect(announcement(wrapper)).toBe('')
+
+      send({ type: 'text_delta', text: FIRST.slice('The independent review'.length) })
+      await new Promise(resolve => setTimeout(resolve, 150))
+      await flushPromises()
+      expect(liveUpdate(wrapper).text()).toContain('The independent review found no serious bugs.')
+      expect(announcement(wrapper)).toBe('')
 
       send({ type: 'tool_use', tool_name: 'Bash', tool_input: 'pytest', tool_use_id: 'child', parent_tool_use_id: 'agent' })
       await flushPromises()
       expect(wrapper.find('.trace-block.live .trace-body').exists()).toBe(false)
       const update = liveUpdate(wrapper)
-      expect(update.exists()).toBe(true)
+      // The committed step is the same text in the same element: no remount.
+      expect(update.attributes('data-update-key')).toBe(key)
       // Rendered as message text (markdown), not as a one-line summary.
       expect(update.get('.live-update-body').classes()).toContain('message-content')
       expect(update.findAll('.live-update-body li')).toHaveLength(2)
-      expect(update.text()).toContain('The independent review found no serious bugs.')
+      expect(wrapper.get('.live-preview-text').text()).toBe('Subagent · pytest')
       expect(announcement(wrapper)).toBe(`Update: ${'The independent review found no serious bugs. I have sent the original agent back to fix these: one two'}`)
       // A short update fits: no Show more (jsdom reports no overflow).
       expect(update.find('.live-update-more').exists()).toBe(false)
@@ -505,28 +515,43 @@ describe('ChatPanel live trace', () => {
       send({ type: 'tool_use', tool_name: 'Edit', tool_input: 'a.py', tool_use_id: 'child-2', parent_tool_use_id: 'agent' })
       send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'main' })
       await flushPromises()
+      expect(wrapper.get('.live-preview-text').text()).toBe('shell ls')
       expect(liveUpdate(wrapper).text()).toContain('The independent review found no serious bugs.')
       expect(announcement(wrapper)).toContain('The independent review')
     })
 
-    it('replaces the update with the next one and announces it once', async () => {
+    it('shows an update followed by nothing', async () => {
+      // A Claude background agent can run silently after the update: no event
+      // ever commits the text, and it used to stay invisible.
+      const { wrapper, send } = await mountWithSocket()
+      send({ type: 'tool_use', tool_name: 'Agent', tool_input: '[general-purpose] Fix the review', tool_use_id: 'agent' })
+      send({ type: 'tool_result', tool_use_id: 'agent' })
+      send({ type: 'text_delta', text: FIRST })
+      await flushPromises()
+      expect(liveUpdate(wrapper).text()).toContain('The independent review found no serious bugs.')
+      expect(liveUpdate(wrapper).findAll('li')).toHaveLength(2)
+    })
+
+    it('replaces the update with the next one as soon as it starts, and announces each once', async () => {
       const { wrapper, send } = await mountWithSocket()
       send({ type: 'text_delta', text: FIRST })
       send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'a' })
       await flushPromises()
-      const firstIndex = liveUpdate(wrapper).attributes('data-update-index')
+      const firstKey = liveUpdate(wrapper).attributes('data-update-key')
+      expect(announcement(wrapper)).toContain('The independent review')
 
       send({ type: 'text_delta', text: SECOND })
       await flushPromises()
-      // The next text is still streaming: the previous update stays.
-      expect(liveUpdate(wrapper).text()).toContain('The independent review')
+      expect(wrapper.findAll('.trace-block.live .live-update')).toHaveLength(1)
+      expect(liveUpdate(wrapper).text()).toBe(SECOND)
+      expect(liveUpdate(wrapper).attributes('data-update-key')).not.toBe(firstKey)
+      // Still streaming: the previous announcement stands.
+      expect(announcement(wrapper)).toContain('The independent review')
 
       send({ type: 'tool_use', tool_name: 'shell', tool_input: 'pytest', tool_use_id: 'b' })
       await flushPromises()
-      expect(wrapper.findAll('.trace-block.live .live-update')).toHaveLength(1)
       expect(liveUpdate(wrapper).text()).toBe(SECOND)
       expect(liveUpdate(wrapper).text()).not.toContain('independent review')
-      expect(liveUpdate(wrapper).attributes('data-update-index')).not.toBe(firstIndex)
       expect(announcement(wrapper)).toBe(`Update: ${SECOND}`)
     })
 
@@ -602,6 +627,39 @@ describe('ChatPanel live trace', () => {
       expect(trace.classes()).not.toContain('open')
       await trace.get('.trace-summary').trigger('click')
       expect(wrapper.findAll('.trace-block').at(-1)!.text()).toContain('The independent review found no serious bugs.')
+    })
+
+    it('hands a streaming final reply over to the reply bubble in place, once', async () => {
+      const { wrapper, send } = await mountWithSocket()
+      const REPLY = 'All six findings are fixed and the suite passes.\n\nThe PR is ready for your review.'
+      send({ type: 'text_delta', text: FIRST })
+      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'a' })
+      send({ type: 'text_delta', text: REPLY })
+      await flushPromises()
+      expect(liveUpdate(wrapper).text()).toContain('The PR is ready for your review.')
+
+      // The reader follows the tail; the streaming text starts 300px down the
+      // viewport and the reply, once drawn, starts 900px down.
+      const messages = wrapper.get('.messages').element as HTMLElement
+      stubMetrics(messages, { scrollHeight: 8000, clientHeight: 600, scrollTop: 4400 })
+      const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        const top = this.classList.contains('live-update-body') ? 300
+          : this.matches('.message.assistant .message-content') ? 900 : 0
+        return { top, bottom: top, left: 0, right: 0, width: 0, height: 0, x: 0, y: top, toJSON: () => ({}) } as DOMRect
+      })
+      send({ type: 'result', text: REPLY, session_id: 's1' })
+      await flushPromises()
+      expect(wrapper.find('.trace-block.live').exists()).toBe(false)
+      expect(wrapper.find('.live-update').exists()).toBe(false)
+      // Exactly one copy of the reply: the bubble, not the trace as well.
+      expect(wrapper.text().split('The PR is ready for your review.')).toHaveLength(2)
+      const bubbles = wrapper.findAll('.message.assistant')
+      expect(bubbles).toHaveLength(1)
+      expect(bubbles[0].text()).toContain('The PR is ready for your review.')
+      // The reply starts where the streamed text started: 600px of new content
+      // above it in the viewport moves the transcript by exactly that.
+      expect(messages.scrollTop).toBe(5000)
+      rect.mockRestore()
     })
   })
 
