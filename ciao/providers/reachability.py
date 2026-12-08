@@ -18,6 +18,8 @@ means it does not. The request carries no credentials.
 from __future__ import annotations
 
 import logging
+import os
+from collections.abc import Mapping
 
 import httpx
 
@@ -42,15 +44,51 @@ _UPSTREAM_ENDPOINTS = {
 }
 
 
-def provider_endpoint(provider: str, model: str = "") -> str | None:
-    """The URL probed for ``provider`` (and an OpenCode ``model``), or None when unknown."""
+# Settings that point a CLI at another endpoint than the public API host
+# (a gateway, a proxy base URL, Bedrock, Vertex, Foundry). With any of them
+# set, the public host says nothing about the endpoint the agent uses, so
+# there is nothing to probe: a failure is not classed as a network one, and
+# the catch-up does not wait on a host the agent never calls.
+_ENDPOINT_OVERRIDES = {
+    "https://api.anthropic.com/": (
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_BEDROCK_BASE_URL",
+        "ANTHROPIC_VERTEX_BASE_URL",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+    ),
+    "https://api.openai.com/": (
+        "OPENAI_BASE_URL",
+        "OPENAI_API_BASE",
+        "AZURE_OPENAI_ENDPOINT",
+    ),
+}
+
+
+def _overridden(url: str, env: Mapping[str, str]) -> bool:
+    return any(str(env.get(name, "")).strip() for name in _ENDPOINT_OVERRIDES.get(url, ()))
+
+
+def provider_endpoint(
+    provider: str, model: str = "", *, env: Mapping[str, str] | None = None,
+) -> str | None:
+    """The URL probed for ``provider`` (and an OpenCode ``model``), or None.
+
+    None when the provider has no known public endpoint, or when ``env`` (the
+    engine's environment by default, which the agent inherits) points the CLI
+    at a different one.
+    """
+    url: str | None = None
     if provider in _PROVIDER_ENDPOINTS:
-        return _PROVIDER_ENDPOINTS[provider]
-    if provider == "opencode":
+        url = _PROVIDER_ENDPOINTS[provider]
+    elif provider == "opencode":
         upstream, sep, _ = (model or "").partition("/")
         if sep:
-            return _UPSTREAM_ENDPOINTS.get(upstream)
-    return None
+            url = _UPSTREAM_ENDPOINTS.get(upstream)
+    if url is None or _overridden(url, os.environ if env is None else env):
+        return None
+    return url
 
 
 async def endpoint_reachable(url: str, *, timeout: float = PROBE_TIMEOUT_S) -> bool:
@@ -64,9 +102,11 @@ async def endpoint_reachable(url: str, *, timeout: float = PROBE_TIMEOUT_S) -> b
     return True
 
 
-async def provider_reachable(provider: str, model: str = "") -> bool | None:
+async def provider_reachable(
+    provider: str, model: str = "", *, env: Mapping[str, str] | None = None,
+) -> bool | None:
     """Whether the provider's endpoint answers; None when there is no endpoint to probe."""
-    url = provider_endpoint(provider, model)
+    url = provider_endpoint(provider, model, env=env)
     if url is None:
         return None
     return await endpoint_reachable(url)

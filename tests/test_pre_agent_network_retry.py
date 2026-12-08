@@ -123,7 +123,7 @@ async def _failed_session_new(
     config, _ = _install(monkeypatch, tmp_path, new_error="boom", **error)
     probes: list[str] = []
 
-    async def probe(provider: str, model: str = "") -> bool | None:
+    async def probe(provider: str, model: str = "", **_: Any) -> bool | None:
         probes.append(provider)
         return reachable
 
@@ -444,3 +444,55 @@ def test_schedule_run_that_fails_before_the_agent_waits_as_retrying(tmp_path: Pa
     assert result["status"] == "retrying"
     assert stored is not None and stored.last_status == "retrying"
     assert retry == ("pending", "network", "brief")
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "env"),
+    [
+        ("claude", "", {"ANTHROPIC_BASE_URL": "https://gateway.internal/"}),
+        ("claude", "", {"CLAUDE_CODE_USE_BEDROCK": "1"}),
+        ("claude", "", {"CLAUDE_CODE_USE_VERTEX": "1"}),
+        ("codex", "", {"OPENAI_BASE_URL": "https://proxy.internal/v1"}),
+        ("opencode", "anthropic/claude-sonnet-4-5", {"ANTHROPIC_BASE_URL": "https://gateway.internal/"}),
+    ],
+)
+def test_a_custom_endpoint_is_not_probed(provider: str, model: str, env: dict[str, str]) -> None:
+    assert reachability.provider_endpoint(provider, model, env=env) is None
+    assert reachability.provider_endpoint(provider, model, env={}) is not None
+
+
+async def test_custom_endpoint_never_makes_an_opaque_failure_a_network_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    config, _ = _install(
+        monkeypatch, tmp_path, new_error="boom", new_error_code=-32603,
+        new_error_data={"details": "Query closed before response received"}, provider_id="claude",
+    )
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://gateway.internal/")
+    probed: list[str] = []
+
+    async def head(self: httpx.AsyncClient, url: str, **_: Any) -> httpx.Response:
+        probed.append(url)
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(httpx.AsyncClient, "head", head)
+    provider = FakeAcpProvider(config.workspace_root, config=config)
+    try:
+        events = await asyncio.wait_for(_run_turn(provider, _request()), timeout=10)
+    finally:
+        await provider.disconnect()
+    result = events[-1]
+    assert isinstance(result, ResultEvent) and result.prompt_not_sent
+    assert not result.network_unavailable
+    assert probed == []
+
+
+def test_resend_is_not_offered_on_a_queue_draft(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("retry", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="net")
+    chat.last_error, chat.last_response_status, chat.failure_id = "failed", "error", "failure"
+    chat.failure_resend = {"prompt": "x", "images": [], "unattended": False}
+    assert chat.to_dict()["resend_eligible"] is True
+    chat.memory_draft = ("workspace", "draft-1")
+    assert chat.to_dict()["resend_eligible"] is False

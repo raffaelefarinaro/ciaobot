@@ -2976,6 +2976,24 @@ CATCH_UP_PROBE_MAX_DELAY_S = 40.0
 CATCH_UP_STAGGER_S = 10.0
 
 
+# The schedule loop sleeps this long between ticks.
+SCHEDULE_LOOP_INTERVAL_S = 20.0
+# A wall-clock gap this much longer than one loop interval means the machine
+# slept (or the process was suspended): `tick` only fires on the exact minute,
+# so the missed slots get the same catch-up pass a startup runs.
+WAKE_GAP_S = 5 * 60.0
+
+
+def _wall_clock() -> float:
+    """Wall time: a monotonic clock stops while a Mac sleeps, so it cannot see the gap."""
+    return time.time()
+
+
+async def _loop_sleep(seconds: float) -> None:
+    """The schedule loop's wait between ticks; tests replace it."""
+    await asyncio.sleep(seconds)
+
+
 async def _catch_up_sleep(seconds: float) -> None:
     """The catch-up pass's waits; tests replace it with virtual time."""
     await asyncio.sleep(seconds)
@@ -3020,6 +3038,9 @@ class ScheduleManager:
         self._resolve_target = resolve_target
         # Asked by `catch_up` before it fires missed runs; None skips the wait.
         self._provider_reachable = provider_reachable
+        # True while a catch-up pass runs: a wake during the startup pass (or
+        # an earlier wake's) must not start a second one over the same slots.
+        self._catch_up_running = False
         # Seconds between two catch-up dispatches (CATCH_UP_STAGGER_S in the engine).
         self._catch_up_stagger_s = catch_up_stagger_s
         # Told once each time a chat-owned loop ends, so open tabs refetch.
@@ -4082,6 +4103,73 @@ class ScheduleManager:
 
         Returns the list of schedule_ids that were fired.
         """
+        if self._catch_up_running:
+            # A wake arrived while a pass (startup or an earlier wake) is still
+            # waiting or staggering: that pass covers the same missed slots.
+            logger.info("Schedule catch-up already running; skipping this pass")
+            return []
+        self._catch_up_running = True
+        try:
+            return await self._catch_up(now, skip_system=skip_system)
+        finally:
+            self._catch_up_running = False
+
+    def _catch_up_due(
+        self, entry: ScheduleEntry, current: datetime, *, skip_system: bool,
+    ) -> tuple[str, BridgeMode, str, datetime, str, bool, datetime] | None:
+        """What a catch-up would fire for ``entry`` now, or None when nothing is missed.
+
+        Returns (model, mode, provider, last_expected, expected_day,
+        recovering, localized). Read-only apart from the agent-run cap check.
+        """
+        base = dataclasses.replace(entry)
+        # Manual and disabled schedules never auto-fire.
+        if entry.frequency == "manual" or not entry.enabled:
+            return None
+        if is_interval(entry) or (skip_system and entry.scope == "system"):
+            return None
+        if entry.frequency == "once":
+            # One-shot schedules do not catch up across days. A `once`
+            # reminder whose target time was missed while the server was
+            # down is stale by the time it would fire — dispatching it now
+            # un-backdated would tell the agent nothing is late. The
+            # operator-action strip surfaces these as a single collapsed
+            # tile (see `operator_actions.detect_actions`), where the
+            # operator decides whether the reminder is still relevant.
+            # The regular `tick()` still fires a `once` schedule on its
+            # exact target date; only the catch-up path is suppressed.
+            return None
+        localized = current.astimezone(ZoneInfo(entry.timezone_name))
+        last_expected = compute_last_expected_run(entry, now=current)
+        if last_expected is None:
+            return None
+        expected_day = last_expected.date().isoformat()
+        # Both guards below read a dispatch, not a result. When the run
+        # that dispatch started ended in failure the slot was not served,
+        # so the guards are bypassed and the occurrence is recovered —
+        # once. `last_recovered_on` is the bound: a recovery that fails
+        # again (or that takes the server down with it) leaves the entry
+        # flagged missed for the operator instead of re-firing on every
+        # subsequent restart.
+        recovering = (
+            run_failed_since(entry, last_expected)
+            and entry.last_recovered_on != expected_day
+        )
+        if not recovering:
+            if entry.last_triggered_on and entry.last_triggered_on >= expected_day:
+                return None
+            if was_dispatched_since(entry, last_expected):
+                return None
+        if self._agent_run_capped(entry, base):
+            return None
+        _, model, mode, provider = (
+            self._resolve_target(entry)
+            if self._resolve_target is not None
+            else ("claude", entry.model, NO_RESOLVER_RUN_MODE, entry.provider)
+        )
+        return model, mode, provider, last_expected, expected_day, recovering, localized
+
+    async def _catch_up(self, now: datetime | None, *, skip_system: bool) -> list[str]:
         if self._admission_refuses():
             # Deferred, not lost: a missed one-shot is still in the store and
             # is caught up once admission reopens or on its next exact tick.
@@ -4096,85 +4184,38 @@ class ScheduleManager:
         # a fresh install's rows must be stamped.
         self._record_first_seen(current)
         fired: list[str] = []
-        due: list[tuple[ScheduleEntry, ScheduleEntry, str, BridgeMode, str, datetime, str, bool, datetime]] = []
+        due: list[tuple[ScheduleEntry, tuple[str, BridgeMode, str, datetime, str, bool, datetime] | None]] = []
         for entry in self._store.list_entries():
-            base = dataclasses.replace(entry)
-            # Manual and disabled schedules never auto-fire.
-            if entry.frequency == "manual" or not entry.enabled:
-                continue
-            if is_interval(entry) or (skip_system and entry.scope == "system"):
-                continue
-            tz = ZoneInfo(entry.timezone_name)
-            localized = current.astimezone(tz)
-
-            if entry.frequency == "once":
-                # One-shot schedules do not catch up across days. A `once`
-                # reminder whose target time was missed while the server was
-                # down is stale by the time it would fire — dispatching it now
-                # un-backdated would tell the agent nothing is late. The
-                # operator-action strip surfaces these as a single collapsed
-                # tile (see `operator_actions.detect_actions`), where the
-                # operator decides whether the reminder is still relevant.
-                # The regular `tick()` still fires a `once` schedule on its
-                # exact target date; only the catch-up path is suppressed.
-                continue
-
-            last_expected = compute_last_expected_run(entry, now=current)
-            if last_expected is None:
-                continue
-            expected_day = last_expected.date().isoformat()
-            # Both guards below read a dispatch, not a result. When the run
-            # that dispatch started ended in failure the slot was not served,
-            # so the guards are bypassed and the occurrence is recovered —
-            # once. `last_recovered_on` is the bound: a recovery that fails
-            # again (or that takes the server down with it) leaves the entry
-            # flagged missed for the operator instead of re-firing on every
-            # subsequent restart.
-            recovering = (
-                run_failed_since(entry, last_expected)
-                and entry.last_recovered_on != expected_day
-            )
-            if not recovering:
-                if entry.last_triggered_on and entry.last_triggered_on >= expected_day:
-                    continue
-                if was_dispatched_since(entry, last_expected):
-                    continue
-            if self._agent_run_capped(entry, base):
-                continue
-            _, model, mode, provider = (
-                self._resolve_target(entry)
-                if self._resolve_target is not None
-                else ("claude", entry.model, NO_RESOLVER_RUN_MODE, entry.provider)
-            )
-            due.append((entry, base, model, mode, provider, last_expected, expected_day, recovering, localized))
+            first_decision = self._catch_up_due(entry, current, skip_system=skip_system)
+            if first_decision is not None:
+                due.append((entry, first_decision))
         if not due:
             return fired
-        await self._await_catch_up_providers({(provider, model) for _, _, model, _, provider, *_ in due})
-        for index, (entry, base, model, mode, provider, last_expected, expected_day, recovering, localized) in enumerate(due):
+        await self._await_catch_up_providers(
+            {(decided[2], decided[0]) for _, decided in due if decided is not None}
+        )
+        waited = self._provider_reachable is not None or self._catch_up_stagger_s > 0
+        for index, (entry, decision) in enumerate(due):
             if index and self._catch_up_stagger_s > 0:
                 await _catch_up_sleep(self._catch_up_stagger_s)
-            if self._provider_reachable is not None or self._catch_up_stagger_s > 0:
+            if waited:
                 # The pass waited: re-read the row, which may have been edited,
-                # paused, deleted or already run meanwhile, and dispatch what it
-                # says now, stamped with the time it actually fires.
+                # paused, deleted or already run meanwhile, decide again from
+                # what it says now, and stamp the time it actually fires.
                 if self._admission_refuses():
                     logger.info("Schedule catch-up stopped: a server update is pending")
                     break
                 current_row = self._store.get(entry.schedule_id)
-                if (
-                    current_row is None or not current_row.enabled or current_row.frequency == "manual"
-                    or current_row.last_triggered_on != base.last_triggered_on
-                    or current_row.last_dispatched_at != base.last_dispatched_at
-                ):
+                if current_row is None:
                     continue
-                entry, base = current_row, dataclasses.replace(current_row)
-                _, model, mode, provider = (
-                    self._resolve_target(entry)
-                    if self._resolve_target is not None
-                    else ("claude", entry.model, NO_RESOLVER_RUN_MODE, entry.provider)
-                )
-                current = _now_utc() if now is None else current
-                localized = current.astimezone(ZoneInfo(entry.timezone_name))
+                entry = current_row
+                if now is None:
+                    current = _now_utc()
+                decision = self._catch_up_due(entry, current, skip_system=skip_system)
+            if decision is None:
+                continue
+            base = dataclasses.replace(entry)
+            model, mode, provider, last_expected, expected_day, recovering, localized = decision
             logger.info(
                 "Schedule %s: catch-up fire (latest missed %s, now %s%s)",
                 entry.schedule_id,
@@ -4249,10 +4290,34 @@ class ScheduleManager:
             await _catch_up_sleep(min(delay, remaining))
             delay = min(delay * 2, CATCH_UP_PROBE_MAX_DELAY_S)
 
+    def _note_wake(self, gap_s: float) -> asyncio.Task[Any] | None:
+        """Start the catch-up pass after a sleep, unless one is already running."""
+        if self._catch_up_running:
+            return None
+        logger.info("Schedule loop woke after %ds; running catch-up for missed slots", int(gap_s))
+
+        async def run() -> None:
+            try:
+                fired = await self.catch_up()
+                if fired:
+                    logger.info("Wake catch-up fired %d schedule(s): %s", len(fired), ", ".join(fired))
+            except Exception:
+                logger.exception("Wake catch-up failed")
+
+        task = asyncio.create_task(run(), name="schedule-wake-catch-up")
+        # Tracked like a run task, so `stop` cancels and joins it.
+        self._run_tasks.add(task)
+        task.add_done_callback(self._run_tasks.discard)
+        return task
+
     async def _loop(self) -> None:
         while True:
             try:
                 await self.tick()
             except Exception:
                 logger.exception("Schedule loop tick failed")
-            await asyncio.sleep(20)
+            before = _wall_clock()
+            await _loop_sleep(SCHEDULE_LOOP_INTERVAL_S)
+            gap = _wall_clock() - before
+            if gap > SCHEDULE_LOOP_INTERVAL_S + WAKE_GAP_S:
+                self._note_wake(gap)

@@ -187,3 +187,108 @@ async def test_catch_up_dispatches_the_row_as_edited_while_it_waited(tmp_path: P
     await _drain()
     assert seen == ["new prompt"]
     assert store.get(entry.schedule_id).prompt == "new prompt"
+
+
+# -- wake from sleep ------------------------------------------------------------
+
+
+async def test_loop_runs_catch_up_after_a_wall_clock_gap(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    store = ScheduleStore(tmp_path)
+    mgr = ScheduleManager(store=store)
+    wall = [1_000_000.0]
+    # One normal 20 s tick, then a day asleep, then stop the loop.
+    steps = iter([schedules.SCHEDULE_LOOP_INTERVAL_S, 86_400.0])
+    caught: list[str] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        try:
+            wall[0] += next(steps)
+        except StopIteration:
+            raise asyncio.CancelledError from None
+
+    async def no_tick(now=None) -> None:
+        return None
+
+    async def fake_catch_up(now=None, *, skip_system=False):
+        caught.append("pass")
+        return []
+
+    monkeypatch.setattr(schedules, "_loop_sleep", fake_sleep)
+    monkeypatch.setattr(schedules, "_wall_clock", lambda: wall[0])
+    monkeypatch.setattr(mgr, "tick", no_tick)
+    monkeypatch.setattr(mgr, "catch_up", fake_catch_up)
+    with pytest.raises(asyncio.CancelledError):
+        await mgr._loop()
+    await _drain()
+    assert caught == ["pass"]  # the normal tick did not trigger one; the wake did
+
+
+async def test_wake_does_not_start_a_second_pass_while_one_runs(tmp_path: Path, clock: _Clock) -> None:
+    store = ScheduleStore(tmp_path)
+    entry = _missed(store, "a")
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[str] = []
+
+    async def probe(provider: str, model: str) -> bool | None:
+        calls.append(provider)
+        started.set()
+        await release.wait()
+        return True
+
+    mgr, dispatched, holder = _manager(store, probe)
+    holder["clock"] = clock
+    first = mgr._note_wake(86_400)
+    assert first is not None
+    await started.wait()
+    # A startup pass or a second wake while the first one waits: skipped.
+    assert mgr._note_wake(86_400) is None
+    assert await mgr.catch_up(now=_NOW) == []
+    release.set()
+    await first
+    await _drain()
+    assert calls == ["claude"]
+    assert [schedule_id for schedule_id, _ in dispatched] == [entry.schedule_id]
+
+
+async def test_catch_up_rechecks_the_agent_run_cap_after_waiting(
+    tmp_path: Path, clock: _Clock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = ScheduleStore(tmp_path)
+    entry = _missed(store, "a")
+    capped: list[str] = []
+
+    async def probe(provider: str, model: str) -> bool | None:
+        return clock.now > 0
+
+    mgr, dispatched, holder = _manager(store, probe)
+    holder["clock"] = clock
+
+    def cap(row, base) -> bool:
+        capped.append(row.prompt)
+        # Capped only once the pass has waited (another run spent the budget).
+        return clock.now > 0
+
+    monkeypatch.setattr(mgr, "_agent_run_capped", cap)
+    assert await mgr.catch_up(now=_NOW) == []
+    assert capped == ["a", "a"]
+    assert dispatched == []
+
+
+async def test_catch_up_uses_the_edited_rows_slot(tmp_path: Path, clock: _Clock) -> None:
+    store = ScheduleStore(tmp_path)
+    entry = _missed(store, "a")  # daily 08:00: missed slot 2026-01-19
+
+    async def probe(provider: str, model: str) -> bool | None:
+        if clock.now == 0:
+            edited = store.get(entry.schedule_id)
+            edited.frequency = "weekly"
+            edited.days_of_week = ["sun"]  # now its last slot is Sunday the 18th
+            store.replace(edited)
+            return False
+        return True
+
+    mgr, dispatched, holder = _manager(store, probe)
+    holder["clock"] = clock
+    assert await mgr.catch_up(now=_NOW) == [entry.schedule_id]
+    assert store.get(entry.schedule_id).last_triggered_on == "2026-01-18"

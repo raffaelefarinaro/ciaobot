@@ -13,6 +13,7 @@ import contextlib
 import json
 import logging
 import math
+import os
 import time
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import aclosing
@@ -641,7 +642,10 @@ class AcpProvider(BaseProvider):
         if cause == "other":
             return False
         try:
-            reachable = await reachability.provider_reachable(self.spec.id, request.model)
+            # The agent's own environment: a request or spawn env can point it
+            # at a gateway, which the public host says nothing about.
+            env = {**os.environ, **self.spec.env, **self.process_env(request)}
+            reachable = await reachability.provider_reachable(self.spec.id, request.model, env=env)
         except Exception:  # noqa: BLE001 — the probe is advisory; the turn already failed
             logger.exception("%s reachability probe failed", self.spec.id)
             reachable = None

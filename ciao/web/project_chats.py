@@ -1348,7 +1348,8 @@ class ChatInfo:
                                            isinstance(self.retry_recovery, dict) and self.retry_recovery.get("mode") == "continue" and self.retry_recovery.get("state") == "active")),
             # The failed turn never reached the agent: a Retry re-sends the original
             # request (``resend_unsent_failure``) rather than recovering with "continue".
-            "resend_eligible": bool(not self.archived and self.failure_resend and self.last_error
+            "resend_eligible": bool(not self.archived and self.memory_draft is None
+                                    and self.failure_resend and self.last_error
                                     and self.failure_id and self.last_response_status == "error"
                                     and self.retry_status != "pending"),
             "title_status": self.title_status,

@@ -4751,6 +4751,9 @@ type RecoveryMode = 'resend' | 'continue'
 const readyRecovery = ref<{ chatId: string; failureId: string; rowIndex: number; mode: RecoveryMode } | null>(null)
 // True while the failure shown is being verified, so a disabled Retry says why.
 const recoveryChecking = ref(false)
+// The verified failure reached the agent and left no session: there is nothing
+// to continue and the request may have run, so it is not re-sent automatically.
+const recoverySentWithoutSession = ref(false)
 let recoveryReadGeneration = 0
 watch(
   () => [chat.value?.chat_id, chat.value?.failure_id, view.isStreaming,
@@ -4759,6 +4762,7 @@ watch(
     const generation = ++recoveryReadGeneration
     readyRecovery.value = null
     recoveryChecking.value = false
+    recoverySentWithoutSession.value = false
     const chatId = chat.value?.chat_id
     if (!chatId || view.isStreaming) return
     const index = renderItems.value.findIndex((_it, i) => isErrorItem(i) && !hasLaterItem(i))
@@ -4785,6 +4789,11 @@ watch(
         }
       }
       const after = await api.get<ChatInfo>(path)
+      if (generation === recoveryReadGeneration && after.failure_id && before.failure_id === after.failure_id
+          && chat.value?.failure_id === after.failure_id && !after.session_id
+          && !after.resend_eligible && !after.recovery_eligible && after.retry?.status !== 'pending') {
+        recoverySentWithoutSession.value = true
+      }
       const last = [...rows].reverse().find(row => !row.tool_name && ['user', 'assistant', 'system'].includes(row.role))
       const lastUser = [...rows].reverse().find(row => row.role === 'user')
       if (generation !== recoveryReadGeneration || chat.value?.chat_id !== chatId || view.isStreaming
@@ -4923,6 +4932,9 @@ function retryBlockedReason(errorIdx: number): string {
   if (view.isStreaming) return 'Retry is available when the current turn ends.'
   if (recoveryForError(errorIdx)) return ''
   if (recoveryChecking.value) return 'Checking this failure before Retry is offered…'
+  if (recoverySentWithoutSession.value) {
+    return 'The request reached the agent and may have run, and no session is left to continue, so it cannot be resent automatically. Send a new message to try again.'
+  }
   return 'Retry is unavailable: this failure and its history could not be verified. Refresh the chat to check again.'
 }
 // What the error card's Retry will send, for the line under the card.
@@ -6363,8 +6375,17 @@ onMounted(() => {
   font-weight: 600;
   cursor: pointer;
 }
-.retry-btn:hover { background: var(--border-strong); border-color: var(--fg2); }
-.retry-btn:active { transform: scale(0.97); }
+.retry-btn:hover:not(:disabled) { background: var(--border-strong); border-color: var(--fg2); }
+.retry-btn:active:not(:disabled) { transform: scale(0.97); }
+/* A disabled action reads as unavailable (same treatment as .btn-primary);
+   the note under the card says why. */
+.retry-btn:disabled {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--fg3);
+  cursor: not-allowed;
+  transform: none;
+}
 @media (pointer: coarse) {
   .retry-btn { min-height: var(--touch); }
 }
@@ -6375,7 +6396,7 @@ onMounted(() => {
 }
 
 .fix-btn { color: var(--accent); border-color: var(--accent); }
-.fix-btn:hover { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+.fix-btn:hover:not(:disabled) { background: var(--accent); color: var(--bg); border-color: var(--accent); }
 
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
 
