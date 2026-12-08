@@ -116,7 +116,8 @@ final class ShareModel: ObservableObject {
         let request = ShareRequest.send(id: draftID, serverID: serverID, projectID: projectID, note: note,
                                         items: ShareDraft.requestItems(items))
         // Uploads of up to ten 50 MB files can take a while on a slow link.
-        let response = await ShareExchange(mailbox: mailbox).run(request, finalStates: [.sent, .failed], timeout: 20 * 60)
+        let exchange = await ShareExchange(mailbox: mailbox).exchange(request, finalStates: [.sent, .failed], timeout: 20 * 60)
+        let response = exchange.response
         switch response?.state {
         case .sent?:
             let notices = response?.notices ?? []
@@ -126,16 +127,26 @@ final class ShareModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 700_000_000)
                 context?.completeRequest(returningItems: nil)
             }
+        case .failed? where response?.chatID != nil:
+            // The chat exists and the message may have gone out: no retry
+            // from here, or it could arrive twice.
+            mailbox.remove(draftID)
+            phase = .failed(response?.message ?? "Ciaobot could not send this.")
         case .failed?:
-            // The request is consumed; a retry writes it again with the same files.
-            try? FileManager.default.removeItem(at: mailbox.folder(draftID).appendingPathComponent(ShareHandoff.requestFile))
-            try? FileManager.default.removeItem(at: mailbox.folder(draftID).appendingPathComponent(ShareHandoff.responseFile))
-            // Leave the sheet open so the person sees what failed and can retry.
+            // Nothing was sent. Keep the sheet and the staged files so the
+            // person sees what failed and can retry.
+            mailbox.resetForRetry(draftID)
             failures = response?.failures ?? []
             problemAfterFailure = response?.message ?? "Ciaobot could not send this."
             phase = .ready
         default:
-            phase = .failed("Ciaobot did not answer. Open Ciaobot, then share again.")
+            if exchange.accepted {
+                phase = .failed("Ciaobot is still sending this. Check the chat in Ciaobot before sharing again.")
+            } else {
+                // Never picked up: withdraw it so a later launch cannot send it.
+                mailbox.remove(draftID)
+                phase = .failed("Ciaobot did not answer. Open Ciaobot, then share again.")
+            }
         }
     }
 
@@ -159,7 +170,12 @@ struct ShareExchange {
     let mailbox: ShareMailbox
 
     func run(_ request: ShareRequest, finalStates: Set<ShareResponse.State>, timeout: TimeInterval) async -> ShareResponse? {
-        do { try mailbox.write(request) } catch { return nil }
+        await exchange(request, finalStates: finalStates, timeout: timeout).response
+    }
+
+    func exchange(_ request: ShareRequest, finalStates: Set<ShareResponse.State>,
+                  timeout: TimeInterval) async -> (response: ShareResponse?, accepted: Bool) {
+        do { try mailbox.write(request) } catch { return (nil, false) }
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                              CFNotificationName(ShareHandoff.requestNotification as CFString), nil, nil, true)
         let start = Date()
@@ -167,7 +183,7 @@ struct ShareExchange {
         var woke = false
         while Date().timeIntervalSince(start) < timeout {
             if let response = mailbox.response(for: request.id) {
-                if finalStates.contains(response.state) { return response }
+                if finalStates.contains(response.state) { return (response, true) }
                 accepted = true
             }
             let waited = Date().timeIntervalSince(start)
@@ -178,10 +194,14 @@ struct ShareExchange {
                 configuration.activates = false
                 NSWorkspace.shared.open(ShareHandoff.wakeURL, configuration: configuration) { _, _ in }
             }
-            if !accepted && waited > 30 { return nil }
+            if !accepted && waited > 30 {
+                // Withdraw the request so the app cannot pick it up later.
+                try? FileManager.default.removeItem(at: mailbox.folder(request.id).appendingPathComponent(ShareHandoff.requestFile))
+                return (nil, false)
+            }
             try? await Task.sleep(nanoseconds: 200_000_000)
         }
-        return nil
+        return (nil, accepted)
     }
 }
 
@@ -231,6 +251,10 @@ struct ShareView: View {
                     }
                 }
                 .frame(maxHeight: 180)
+            }
+            if ShareDraft.promptCharacters(items: model.items, note: model.note) > ShareLimits.maxPromptCharacters {
+                Text("The text is too long to send in one message. Shorten it or remove some items.")
+                    .font(.callout).foregroundStyle(.orange)
             }
             if model.items.contains(where: \.isFailed) {
                 Text("Remove the items Ciaobot could not read to send the rest.")

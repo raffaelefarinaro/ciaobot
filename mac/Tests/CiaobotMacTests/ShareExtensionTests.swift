@@ -183,6 +183,47 @@ final class ShareDeliveryTests: XCTestCase {
         XCTAssertFalse(server.paths().contains("DELETE /api/chats/c1"))
     }
 
+    /// The image store takes only PNG, JPEG, GIF, WebP and HEIC; a TIFF or
+    /// BMP still reaches the agent, as an attachment.
+    func testPicturesTheImageStoreRefusesGoInAsFiles() async throws {
+        let server = server()
+        server.answer("POST", "/api/chats/c1/attachments", #"{"file_refs":[{"ref":"r-1","name":"scan.tiff"}],"errors":[]}"#)
+        let tiff = ShareUpload(filename: "scan.tiff", mimeType: "image/tiff", data: Data([1]))
+        _ = try await ShareDelivery(transport: server.transport).deliver(
+            note: "scan", contents: [.file(tiff)], projectID: "p1", fallbackTitle: "Shared from Mac")
+        XCTAssertFalse(server.paths().contains("POST /api/chats/c1/images"))
+        XCTAssertEqual(try server.uploadedNames("/api/chats/c1/attachments"), ["scan.tiff"])
+        XCTAssertTrue(ShareUpload(filename: "big.heic", mimeType: "image/heic",
+                                  data: Data(count: ShareLimits.maxImageBytes + 1)).goesToImageStore,
+                      "a HEIC is converted by the server, so its size limit is the file limit")
+    }
+
+    /// A prompt whose outcome is unknown keeps the chat and reports its id,
+    /// so the sheet never retries it into a duplicate.
+    func testAPromptLostInTransitReportsTheChat() async throws {
+        let server = server()
+        var transport = server.transport
+        transport = { [transport] request in
+            if request.path == "/api/chats/c1/prompt" { throw ShareDeliveryError.unreachable("The request timed out.") }
+            return try await transport(request)
+        }
+        do {
+            _ = try await ShareDelivery(transport: transport).deliver(note: "hi", contents: [], projectID: "p1", fallbackTitle: "x")
+            XCTFail("a lost prompt must fail")
+        } catch ShareDeliveryError.promptRefused(let chatID, _) {
+            XCTAssertEqual(chatID, "c1")
+        }
+        XCTAssertFalse(server.paths().contains("DELETE /api/chats/c1"))
+        XCTAssertFalse(ShareDeliveryError.unreachable(code: .serverCertificateUntrusted).localizedDescription.contains("."
+            + "example"), "transport errors use fixed text, never a host name")
+    }
+
+    func testMultipartNamesCannotBreakTheirQuotes() {
+        let body = String(decoding: ShareDelivery.multipartBody([ShareUpload(filename: "a\\\"b\r\n.png", mimeType: "image/png", data: Data())],
+                                                                boundary: "B"), as: UTF8.self)
+        XCTAssertTrue(body.contains(#"filename="a_'b.png""#), body)
+    }
+
     func testSignedOutAndInvalidChatIDs() async throws {
         let server = FakeShareServer()
         server.answer("POST", "/api/projects/p1/chats", 401, "{}")
@@ -258,6 +299,17 @@ final class ShareHandoffTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: mailbox.filesFolder(id).appendingPathComponent("1"), withDestinationURL: secret)
         XCTAssertNil(mailbox.stagedFile("1", request: id), "a staged file is never followed through a link")
         XCTAssertNil(mailbox.stagedFile("../secret", request: id))
+
+        // A files folder that is a link is refused too: the app is not sandboxed.
+        let elsewhere = root.appendingPathComponent("elsewhere", isDirectory: true)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try Data("outside".utf8).write(to: elsewhere.appendingPathComponent("0"))
+        let linked = UUID()
+        try FileManager.default.createDirectory(at: mailbox.folder(linked), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: mailbox.filesFolder(linked), withDestinationURL: elsewhere)
+        XCTAssertNil(mailbox.stagedFile("0", request: linked))
+        XCTAssertTrue(mailbox.claim(id))
+        XCTAssertFalse(mailbox.claim(id), "only one process takes a request")
 
         try mailbox.write(.failed("nope"), for: id)
         XCTAssertEqual(mailbox.response(for: id)?.message, "nope")
@@ -355,6 +407,20 @@ final class ShareItemLoaderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: staged.appendingPathComponent(file.staged)), Data([1, 2, 3]))
     }
 
+    func testAnImageOfferedAsTIFFAndPNGIsStagedAsPNG() async throws {
+        let provider = NSItemProvider()
+        for type in [UTType.tiff, UTType.png] {
+            provider.registerDataRepresentation(forTypeIdentifier: type.identifier, visibility: .all) { completion in
+                completion(Data(type == .png ? [1] : [2]), nil)
+                return nil
+            }
+        }
+        let items = await ShareItemLoader(filesFolder: try stagedFolder()).load([provider])
+        guard case .file(let file) = items.first?.kind else { return XCTFail("\(items)") }
+        XCTAssertEqual(file.mimeType, "image/png")
+        XCTAssertTrue(file.filename.hasSuffix(".png"), file.filename)
+    }
+
     func testImageBytesAreStaged() async throws {
         let provider = NSItemProvider(item: Data([9, 9]) as NSData, typeIdentifier: UTType.png.identifier)
         let staged = try stagedFolder()
@@ -387,8 +453,8 @@ final class ShareItemLoaderTests: XCTestCase {
             NSItemProvider(item: "Example page" as NSString, typeIdentifier: UTType.plainText.identifier),
         ])
         var note = ""
-        let normalized = ShareDraft.normalize(items, note: &note)
-        XCTAssertEqual(note, "Example page")
+        let normalized = ShareDraft.normalize(items + [.init(kind: .text("Second text"))], note: &note)
+        XCTAssertEqual(note, "Example page\nSecond text", "no text is lost when a link is shared")
         XCTAssertEqual(normalized.map(\.kind), [.link(URL(string: "https://example.com/page")!)])
 
         let text = await ShareItemLoader(filesFolder: try stagedFolder()).load([
@@ -398,6 +464,7 @@ final class ShareItemLoaderTests: XCTestCase {
         XCTAssertEqual(text.map(\.kind), [.link(URL(string: "https://example.org/x")!), .text("Some words")])
         XCTAssertTrue(ShareDraft.canSend(items: text, note: ""))
         XCTAssertFalse(ShareDraft.canSend(items: [], note: "  "))
+        XCTAssertFalse(ShareDraft.canSend(items: [], note: String(repeating: "a", count: ShareLimits.maxPromptCharacters + 1)))
     }
 
     func testMoreThanTenItemsAreNamedNotDropped() async throws {
@@ -517,7 +584,7 @@ final class ShareInboxTests: XCTestCase {
 
         // The sheet stays open; a retry resends the same staged file.
         XCTAssertTrue(FileManager.default.fileExists(atPath: mailbox.filesFolder(id).appendingPathComponent("0").path))
-        try FileManager.default.removeItem(at: mailbox.folder(id).appendingPathComponent(ShareHandoff.responseFile))
+        mailbox.resetForRetry(id)
         try mailbox.write(.send(id: id, serverID: "s1", projectID: "g", note: "see",
                                 items: [.file(filename: "a.png", mimeType: "image/png", staged: "0")]))
         server.answer("POST", "/api/chats/c1/images", #"[{"ref":"img"}]"#)
@@ -544,6 +611,42 @@ final class ShareInboxTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: mailbox.folder(draft).path), "a draft is still being filled in")
         XCTAssertFalse(FileManager.default.fileExists(atPath: mailbox.folder(stale.id).path), "a stale request is removed unanswered")
         XCTAssertEqual(mailbox.response(for: answered.id)?.message, "earlier")
+    }
+
+    func testTwoAppCopiesNeverSendTheSameRequest() async throws {
+        let server = FakeShareServer()
+        server.answer("GET", "/api/projects", "[]")
+        let mailbox = ShareMailbox(root: root)
+        try mailbox.write(.catalog(serverID: nil))
+        let first = try inbox(server)
+        let second = try inbox(server)
+        let tasks = first.drain() + second.drain()
+        for task in tasks { await task.value }
+        XCTAssertEqual(tasks.count, 1)
+        XCTAssertEqual(server.paths(), ["GET /api/projects"])
+    }
+
+    func testAFailedPromptReportsTheChatInsteadOfInvitingARetry() async throws {
+        let server = FakeShareServer()
+        server.answer("POST", "/api/projects/g/chats", #"{"chat_id":"c1"}"#)
+        server.answer("POST", "/api/chats/c1/prompt", 500, #"{"error":"boom"}"#)
+        let mailbox = ShareMailbox(root: root)
+        let id = UUID()
+        try mailbox.write(.send(id: id, serverID: "s1", projectID: "g", note: "hi", items: []))
+        await run(try inbox(server))
+        let response = try XCTUnwrap(mailbox.response(for: id))
+        XCTAssertEqual(response.state, .failed)
+        XCTAssertEqual(response.chatID, "c1")
+    }
+
+    func testASendInterruptedByAQuitIsReportedNotResent() throws {
+        let mailbox = ShareMailbox(root: root)
+        let request = ShareRequest.catalog(serverID: nil)
+        try mailbox.write(request)
+        XCTAssertTrue(mailbox.claim(request.id))
+        try mailbox.write(.accepted, for: request.id)
+        try inbox(FakeShareServer()).recoverInterruptedSends()
+        XCTAssertEqual(mailbox.response(for: request.id)?.state, .failed)
     }
 
     func testNoAppGroupMeansNoInbox() {

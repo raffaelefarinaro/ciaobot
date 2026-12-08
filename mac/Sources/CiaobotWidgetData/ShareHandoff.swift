@@ -38,6 +38,10 @@ public enum ShareHandoff {
 
     public static let requestFile = "request.json"
     public static let responseFile = "response.json"
+    /// Created exclusively by the app copy that takes a request, so two
+    /// running copies never both send it. A retry removes it.
+    public static let claimFile = "claim"
+    public static let maxRequestBytes = 4 * 1024 * 1024
     public static let filesFolder = "files"
 
     /// Staged file names are the item's index, nothing a request could use
@@ -174,8 +178,9 @@ public struct ShareMailbox {
     }
 
     public func request(at folder: URL) -> ShareRequest? {
-        guard let data = Self.readRegularFile(folder.appendingPathComponent(ShareHandoff.requestFile),
-                                              limit: 1024 * 1024),
+        guard Self.isRealDirectory(folder),
+              let data = Self.readRegularFile(folder.appendingPathComponent(ShareHandoff.requestFile),
+                                              limit: ShareHandoff.maxRequestBytes),
               let request = try? Self.decoder.decode(ShareRequest.self, from: data),
               folder.lastPathComponent == request.id.uuidString.lowercased() else { return nil }
         return request
@@ -183,6 +188,23 @@ public struct ShareMailbox {
 
     public func remove(_ id: UUID) {
         try? FileManager.default.removeItem(at: folder(id))
+    }
+
+    /// Takes a request for this process: true only for the first caller.
+    public func claim(_ id: UUID) -> Bool {
+        guard Self.isRealDirectory(folder(id)) else { return false }
+        let descriptor = open(folder(id).appendingPathComponent(ShareHandoff.claimFile).path,
+                              O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { return false }
+        close(descriptor)
+        return true
+    }
+
+    /// Clears the answer and the claim so the same folder can be sent again.
+    public func resetForRetry(_ id: UUID) {
+        for name in [ShareHandoff.requestFile, ShareHandoff.responseFile, ShareHandoff.claimFile] {
+            try? FileManager.default.removeItem(at: folder(id).appendingPathComponent(name))
+        }
     }
 
     /// Request folders currently in the mailbox, oldest first.
@@ -205,12 +227,21 @@ public struct ShareMailbox {
     /// Reads a staged file of a request: a regular file (never a link) inside
     /// that request's own `files/` folder, within the size limit.
     public func stagedFile(_ name: String, request id: UUID) -> Data? {
-        guard ShareHandoff.isValidStagedName(name) else { return nil }
+        guard ShareHandoff.isValidStagedName(name), Self.isRealDirectory(folder(id)),
+              Self.isRealDirectory(filesFolder(id)) else { return nil }
         return Self.readRegularFile(filesFolder(id).appendingPathComponent(name), limit: ShareLimits.maxFileBytes)
     }
 
+    /// A directory itself, not a link to one (the app is not sandboxed, so a
+    /// linked folder could point anywhere).
+    static func isRealDirectory(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFDIR
+    }
+
     static func readRegularFile(_ url: URL, limit: Int) -> Data? {
-        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        // O_NONBLOCK: a FIFO planted under the name must not hang the reader.
+        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard descriptor >= 0 else { return nil }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         var info = stat()

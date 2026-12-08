@@ -143,11 +143,25 @@ final class ShareInbox {
                 },
                 ShareHandoff.requestNotification as CFString, nil, .deliverImmediately)
         }
+        recoverInterruptedSends()
         // A missed notification (the app was busy launching) is picked up here.
+        timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { _ = self?.drain() }
         }
         drain()
+    }
+
+    /// A send this app accepted before it quit or crashed would otherwise
+    /// stay "accepted" forever; say so instead of resending (it may have
+    /// partly reached the server).
+    func recoverInterruptedSends() {
+        for folder in mailbox.pendingFolders() {
+            guard let id = UUID(uuidString: folder.lastPathComponent), !inFlight.contains(id),
+                  mailbox.response(for: id)?.state == .accepted else { continue }
+            try? mailbox.write(.failed("Ciaobot quit while sending this. Check the server for a partial chat before sharing again."),
+                               for: id)
+        }
     }
 
     func stop() {
@@ -184,6 +198,9 @@ final class ShareInbox {
                 mailbox.remove(id)
                 continue
             }
+            // The claim is exclusive: a second running copy of the app with
+            // the same App Group never sends the same request again.
+            guard mailbox.claim(id) else { continue }
             guard (try? mailbox.write(.accepted, for: id)) != nil else { continue }
             inFlight.insert(id)
             started.append(Task { [weak self] in
@@ -212,6 +229,14 @@ final class ShareInbox {
         let servers = targets.servers
         guard !servers.isEmpty else { return .failed("Connect Ciaobot to a server first, then share again.") }
         func known(_ id: String?) -> String? { id.flatMap { id in servers.contains { $0.id == id } ? id : nil } }
+        if request.serverID == nil && targets.currentServerID == nil {
+            // Launched by the extension: give the connection a moment so the
+            // default is the server the app is about to show, not the first.
+            let deadline = now().addingTimeInterval(min(targetWait, 10))
+            while targets.currentServerID == nil && now() < deadline {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+        }
         let selected = known(request.serverID) ?? known(targets.currentServerID) ?? servers[0].id
         var response = ShareResponse(state: .catalog)
         response.servers = servers
@@ -233,7 +258,10 @@ final class ShareInbox {
             return .failed("Choose a server and a project.")
         }
         let contents: [ShareContent]
-        switch ShareDraft.contents(of: request, mailbox: mailbox) {
+        let mailbox = mailbox
+        // Up to 500 MB of staged files: read them off the main thread.
+        let read = await Task.detached { ShareDraft.contents(of: request, mailbox: mailbox) }.value
+        switch read {
         case .success(let value): contents = value
         case .failure(let error):
             if case .files(let failures) = error { return .failed(Self.message(for: error), failures: failures) }
@@ -253,6 +281,11 @@ final class ShareInbox {
             return response
         } catch ShareDeliveryError.files(let failures) {
             return .failed(Self.message(for: ShareDeliveryError.files(failures)), failures: failures)
+        } catch ShareDeliveryError.promptRefused(let chatID, let reason) {
+            // The chat exists: report it so the sheet does not offer a blind retry.
+            var response = ShareResponse.failed(Self.message(for: ShareDeliveryError.promptRefused(chatID: chatID, reason: reason)))
+            response.chatID = chatID
+            return response
         } catch {
             return .failed(Self.message(for: error))
         }
@@ -335,7 +368,7 @@ final class ShareHTTPClient: NSObject, URLSessionTaskDelegate {
                 (data, response) = try await session.data(for: urlRequest)
             }
         } catch let error as URLError {
-            throw ShareDeliveryError.unreachable(error.localizedDescription)
+            throw ShareDeliveryError.unreachable(code: error.code)
         }
         guard let http = response as? HTTPURLResponse, http.url == url,
               data.count <= Self.maximumResponseBytes else { throw ShareDeliveryError.invalidResponse }

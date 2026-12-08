@@ -47,17 +47,29 @@ public struct ShareStagedFile: Equatable {
 
 public enum ShareDraft {
     /// A page shared from Safari arrives as its URL plus its title as text;
-    /// keep the link and put the title in the note, as on iOS.
+    /// keep the link and move the text into the note, as on iOS (every text,
+    /// so none is lost).
     public static func normalize(_ items: [ShareDraftItem], note: inout String) -> [ShareDraftItem] {
         guard items.contains(where: { if case .link = $0.kind { return true } else { return false } }) else { return items }
-        for item in items {
-            if case .text(let text) = item.kind, note.isEmpty { note = text }
-        }
+        let texts = items.compactMap { item -> String? in if case .text(let text) = item.kind { return text } else { return nil } }
+        if !texts.isEmpty { note = ([note].filter { !$0.isEmpty } + texts).joined(separator: "\n") }
         return items.filter { if case .text = $0.kind { return false } else { return true } }
+    }
+
+    /// The characters a send would put in the prompt (note, texts, links).
+    public static func promptCharacters(items: [ShareDraftItem], note: String) -> Int {
+        items.reduce(note.count) { total, item in
+            switch item.kind {
+            case .text(let text): return total + text.count
+            case .link(let url): return total + url.absoluteString.count
+            default: return total
+            }
+        }
     }
 
     public static func canSend(items: [ShareDraftItem], note: String) -> Bool {
         !items.contains(where: \.isFailed)
+            && promptCharacters(items: items, note: note) <= ShareLimits.maxPromptCharacters
             && (!items.isEmpty || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
@@ -103,6 +115,15 @@ public enum ShareDraft {
             }
         }
         if !failures.isEmpty { return .failure(.files(failures)) }
+        let characters = contents.reduce((request.note ?? "").count) { total, content in
+            switch content {
+            case .text(let text), .link(let text): return total + text.count
+            case .file: return total
+            }
+        }
+        guard characters <= ShareLimits.maxPromptCharacters else {
+            return .failure(.server(413, "The message is too long to send."))
+        }
         return .success(contents)
     }
 
@@ -159,7 +180,7 @@ public struct ShareItemLoader {
             if url.isFileURL { return stageFile(at: url, staged: staged) }
             if ["http", "https"].contains(url.scheme?.lowercased() ?? "") { return .init(kind: .link(url)) }
         }
-        if let type = Self.firstType(provider, conformingTo: .image) {
+        if let type = Self.preferredImageType(provider) {
             return await stageRepresentation(provider, type: type, staged: staged, fallbackName: fallbackName)
         }
         if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
@@ -261,6 +282,15 @@ public struct ShareItemLoader {
     }
 
     // MARK: - Provider reads
+
+    /// A type the image store takes (PNG, JPEG, HEIC…) when the host offers
+    /// one; AppKit hosts often list TIFF first.
+    static func preferredImageType(_ provider: NSItemProvider) -> UTType? {
+        let types = provider.registeredTypeIdentifiers.compactMap(UTType.init).filter { $0.conforms(to: .image) }
+        return types.first { type in
+            type.preferredFilenameExtension.map { ShareLimits.imageStoreExtensions.contains($0.lowercased()) } ?? false
+        } ?? types.first
+    }
 
     /// The most specific registered type that conforms to `parent`, so a
     /// HEIC photo keeps its own type instead of a generic "image".

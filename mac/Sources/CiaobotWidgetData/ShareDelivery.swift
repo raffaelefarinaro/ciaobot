@@ -10,6 +10,13 @@ public enum ShareLimits {
     /// chat attachment instead, so it still reaches the agent as a file.
     public static let maxImageBytes = 10 * 1024 * 1024
     public static let maxTextCharacters = 100_000
+    /// The note plus every shared text and link. The engine's default API
+    /// body limit is 1 MiB; this keeps a prompt well under it.
+    public static let maxPromptCharacters = 200_000
+    /// What the engine's image store takes (`_ALLOWED_IMAGE_EXTENSIONS` in
+    /// ciao/web/project_chats.py, plus HEIC/HEIF, which it converts). Any
+    /// other picture (TIFF, BMP, SVG…) is sent as a chat attachment.
+    public static let imageStoreExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif"]
 }
 
 /// One file to upload into a new chat.
@@ -28,7 +35,10 @@ public struct ShareUpload: Equatable {
     /// the store would refuse their size; every other file becomes a chat
     /// attachment referenced from the prompt.
     public var goesToImageStore: Bool {
-        mimeType.lowercased().hasPrefix("image/") && data.count <= ShareLimits.maxImageBytes
+        let ext = (filename as NSString).pathExtension.lowercased()
+        let heif = ext == "heic" || ext == "heif"
+        return mimeType.lowercased().hasPrefix("image/") && ShareLimits.imageStoreExtensions.contains(ext)
+            && (heif || data.count <= ShareLimits.maxImageBytes)
     }
 }
 
@@ -78,7 +88,8 @@ public enum ShareDeliveryError: Error, Equatable, LocalizedError {
     /// Some files were refused. Nothing was sent and the empty chat was
     /// removed, so the share can be retried as a whole.
     case files([ShareFailure])
-    /// The chat and its files exist but the message itself was refused.
+    /// The chat and its files exist but the message was refused, or its
+    /// outcome is unknown (the connection dropped). Never retried blindly.
     case promptRefused(chatID: String, reason: String)
 
     public var errorDescription: String? {
@@ -92,7 +103,23 @@ public enum ShareDeliveryError: Error, Equatable, LocalizedError {
             return failures.count == 1 ? "\(names) could not be attached. Nothing was sent."
                 : "\(failures.count) files could not be attached (\(names)). Nothing was sent."
         case .promptRefused(_, let reason):
-            return "The chat was created but the message was not sent. \(reason)"
+            return "The chat was created, but the message may not have been sent. \(reason) Check the chat in Ciaobot before sharing again."
+        }
+    }
+
+    /// Fixed text for a transport failure: a system message can name the
+    /// host, and this text is written into the App Group.
+    public static func unreachable(code: URLError.Code) -> ShareDeliveryError {
+        switch code {
+        case .timedOut: return .unreachable("The request timed out.")
+        case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
+            return .unreachable("The network connection is offline.")
+        case .cannotFindHost, .dnsLookupFailed: return .unreachable("The server's name could not be found.")
+        case .cannotConnectToHost: return .unreachable("The server is not answering.")
+        case .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot,
+             .serverCertificateNotYetValid, .secureConnectionFailed, .clientCertificateRejected, .cancelled:
+            return .unreachable("The secure connection failed.")
+        default: return .unreachable("The connection failed.")
         }
     }
 }
@@ -155,8 +182,11 @@ public struct ShareDelivery {
         } catch let error as ShareDeliveryError {
             switch error {
             case .server(_, let message): throw ShareDeliveryError.promptRefused(chatID: chatID, reason: message)
-            default: throw error
+            case .signedOut: throw error
+            default: throw ShareDeliveryError.promptRefused(chatID: chatID, reason: error.errorDescription ?? "")
             }
+        } catch {
+            throw ShareDeliveryError.promptRefused(chatID: chatID, reason: "")
         }
         return Result(chatID: chatID, notices: uploaded.notices)
     }
@@ -324,7 +354,7 @@ public struct ShareDelivery {
     static func multipartBody(_ files: [ShareUpload], boundary: String) -> Data {
         var body = Data()
         for (index, file) in files.enumerated() {
-            let name = file.filename.replacingOccurrences(of: "\"", with: "'")
+            let name = file.filename.replacingOccurrences(of: "\\", with: "_").replacingOccurrences(of: "\"", with: "'")
                 .replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
             let type = file.mimeType.filter { !$0.isNewline }
             body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\(index)\"; filename=\"\(name)\"\r\nContent-Type: \(type)\r\n\r\n".utf8))
