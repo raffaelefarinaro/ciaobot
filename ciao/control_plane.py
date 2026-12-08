@@ -6406,12 +6406,3 @@ class CiaoControlPlane:
                 stream_state = "active"
         return viewers, stream_state
 
-    async def sync_skills(self, principal: AgentPrincipal) -> dict[str, Any]:
-        self._workspace(principal)
-        from ciao.sync_skills import sync_workspace_skills
-
-        result = await asyncio.to_thread(
-            sync_workspace_skills,
-            self.config.workspace_root,
-        )
-        return _ok(asdict(result))
