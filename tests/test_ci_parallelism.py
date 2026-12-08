@@ -1,6 +1,7 @@
 """Keep expensive gates parallel without losing stable required check names."""
 
 from pathlib import Path
+import json
 import re
 import tomllib
 
@@ -45,15 +46,13 @@ def test_linux_e2e_storybook_steps_are_gated_and_ordered() -> None:
     assert "if" not in steps[0]
     *web_steps, traces = steps[1:]
     assert traces["if"] == "failure()"
-    assert [step.get("uses") for step in web_steps[:2]] == [
-        "actions/checkout@v7",
-        "actions/setup-node@v7",
-    ]
-    # Build first, then the runner, both after the Chromium install and
+    assert web_steps[0].get("uses") == "actions/checkout@v7"
+    # Build first, then the runner, both after the browser check and
     # before the e2e suite.
-    assert [step["run"] for step in web_steps[2:]] == [
-        "npm ci",
-        "npx playwright install --with-deps chromium webkit",
+    ordered = [(step.get("name"), step.get("run")) for step in web_steps[1:]]
+    assert ordered[0] == ("Install frontend dependencies", "npm ci")
+    assert ordered[1][0] == "Check the image's browsers match the pinned Playwright"
+    assert [run for _name, run in ordered[2:]] == [
         "npm run build-storybook",
         "npm run test-storybook",
         "npm run test:e2e",
@@ -75,6 +74,33 @@ def test_linux_e2e_storybook_steps_are_gated_and_ordered() -> None:
         for step in jobs["linux-web"]["steps"]
         if "storybook" in (step.get("name", "") + step.get("run", "")).lower()
     ]
+
+
+def test_linux_e2e_browser_image_matches_the_pinned_playwright() -> None:
+    # The job no longer installs browsers: its image carries them, so the tag and
+    # web/package-lock.json must name the same Playwright or every browser step
+    # fails with "Executable doesn't exist". Catching it here is a second, cheap
+    # guard beside the job's own launch check.
+    root = Path(__file__).parents[1]
+    job = yaml.safe_load((root / ".github/workflows/ci.yml").read_text())["jobs"]["linux-e2e"]
+    image = job["container"]["image"]
+    assert job["container"]["options"] == "--ipc=host", "Chromium needs the host's IPC"
+    match = re.fullmatch(r"mcr\.microsoft\.com/playwright:v(\d+\.\d+\.\d+)-noble", image)
+    assert match, f"unexpected browser image {image!r}"
+    check = next(
+        step for step in job["steps"]
+        if step.get("name") == "Check the image's browsers match the pinned Playwright"
+    )
+    assert check["env"]["IMAGE_PLAYWRIGHT_VERSION"] == match.group(1)
+    lock = json.loads((root / "web/package-lock.json").read_text())
+    assert lock["packages"]["node_modules/@playwright/test"]["version"] == match.group(1)
+    # Nothing may go back to apt for browsers: that step is what stalled.
+    assert not [step for step in job["steps"] if "--with-deps" in (step.get("run") or "")]
+    # The image holds no global Playwright, so `npx playwright install` would fetch a
+    # different version's browsers. The image supplies Node too; re-adding setup-node
+    # means choosing a Node the job was not validated on.
+    assert not [step for step in job["steps"] if "playwright install" in (step.get("run") or "")]
+    assert not [step for step in job["steps"] if (step.get("uses") or "").startswith("actions/setup-node")]
 
 
 def test_only_superseded_pr_runs_are_cancelled() -> None:
