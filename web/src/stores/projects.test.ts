@@ -1861,6 +1861,26 @@ describe('per-chat WS auto-reconnect', () => {
     expect(row?.subagent?.steps).toHaveLength(1)
   })
 
+  test('a background subagent that outlives its turn settles its card in the earlier row', () => {
+    const store = useProjectStore()
+    const chatId = 'c-subagent-outlives-turn'
+    store.activeChatId = chatId
+    store.connectWs(chatId)
+    const socket = fakeSockets[0]
+    const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
+
+    send({ type: 'tool_use', tool_name: 'Agent', tool_input: '[general-purpose] Sleep probe', tool_use_id: 'toolu_bg' })
+    send({ type: 'result', text: 'launched' })
+    const row = store.messagesFor(chatId).find(m => m.subagent?.tool_use_id === 'toolu_bg')
+    expect(row?.subagent?.state).toBe('running')
+
+    // The child's later step and its end arrive after the turn: they land on that row's card.
+    send({ type: 'tool_use', tool_name: 'Bash', tool_input: 'sleep 20', tool_use_id: 'k2', parent_tool_use_id: 'toolu_bg' })
+    send({ type: 'tool_result', tool_use_id: 'toolu_bg', subagent_status: 'completed' })
+    expect(row?.subagent).toMatchObject({ state: 'done', step_count: 1 })
+    expect(store.currentTimeline.some(e => e.kind === 'tool' && e.content.includes('sleep 20'))).toBe(false)
+  })
+
   test('a shell call is one card: a background launch stays running, a foreground failure settles it', () => {
     const store = useProjectStore()
     const chatId = 'c-shell-card'

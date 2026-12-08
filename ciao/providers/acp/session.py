@@ -51,7 +51,7 @@ from ciao.models import (
     ToolUseEvent,
 )
 from ciao.os_support.processes import process_table
-from ciao.providers.acp.connection import AcpConnection, PromptWrite
+from ciao.providers.acp.connection import SUBAGENT_SESSION_UPDATE, SUBAGENT_UPDATE_KINDS, AcpConnection, PromptWrite
 from ciao.providers.acp.normalize import TurnText, UpdateNormalizer, canonical, chunk_text, result_event
 from ciao.providers.acp.permissions import PermissionBroker, mode_choices, pick_value
 from ciao.providers.acp.shell_liveness import CHECK_INTERVAL_S, ShellLiveness, TrackedShell
@@ -521,6 +521,20 @@ class AcpSession:
         """Enqueue one update. Synchronous: no await before the queue put."""
         session_id = update.get("sessionId")
         if isinstance(session_id, str) and self.session_id and session_id != self.session_id:
+            if self._replaying and self.spec.subagent_sessions:
+                # A load replays child sessions too; ``_rebuild`` keeps those this root announced.
+                self._replay.append(dict(update))
+                return
+            # A subagents-RFD child session reports its own work.
+            if self._normalizer.owns_child_session(session_id) and not self._replaying and not (
+                self._background_stopped and not self._in_setup_rpc
+            ):
+                body = _update_body(update)
+                kind = canonical(body).get("sessionUpdate")
+                self._note_child_events(
+                    self._normalizer.feed_child_session(session_id, body),
+                    kind=kind if isinstance(kind, str) else "",
+                )
             return
         if self._replaying:
             self._replay.append(dict(update))
@@ -547,16 +561,26 @@ class AcpSession:
         auth status, a child of another session) must not touch the late turn: an empty late turn
         would otherwise open, close as substantive, and wake the chat for nothing.
         """
-        if self._replaying or not isinstance(payload, Mapping):
+        if not isinstance(payload, Mapping):
             return
-        events = hook(self._normalizer, method, payload)
+        if self._replaying:
+            if method == SUBAGENT_SESSION_UPDATE:
+                self._replay.append(dict(payload))  # the replayed children's announcements and ends
+            return
+        self._note_child_events(hook(self._normalizer, method, payload), kind="ext")
+
+    def _note_child_events(self, events: list[StreamEvent], *, kind: str) -> None:
+        """Enqueue ``events`` with the child rounds they started or ended."""
         lifecycle = self._normalizer.take_child_lifecycle()
         # A native round can finish without a transcript result, e.g. after
         # its provisional Agent row was reassigned to another child.
         for child in self._normalizer.take_finished_children():
+            if child.reports_in_turn and self._prompt_active:
+                # The agent tells the running turn itself: no notice and no wake for it.
+                continue
             self._end_background_work(child.notice_id, child.description, "", child.started_at, None, subagent=True)
         if lifecycle or events:
-            self._note_update([*lifecycle, *events], kind="ext" if events else "child_round")
+            self._note_update([*lifecycle, *events], kind=kind if events else "child_round")
         else:
             # A child can start under an existing Agent row without a transcript event.
             self._report_shells()
@@ -917,7 +941,21 @@ class AcpSession:
         for update in updates:
             body = _update_body(update)
             fields = canonical(body)
-            if fields.get("sessionUpdate") == "user_message_chunk":
+            kind = fields.get("sessionUpdate")
+            if kind in SUBAGENT_UPDATE_KINDS:
+                events = normalizer.feed_subagent(update)
+            elif update.get("sessionId") not in (None, self.session_id):
+                events = normalizer.feed_child_session(str(update.get("sessionId")), body)
+            else:
+                events = None
+            if events is not None:
+                if events:
+                    flush()
+                    message = None
+                for event in events:
+                    self._journal_event(event)
+                continue
+            if kind == "user_message_chunk":
                 if normalizer.parent_of(fields) is not None:
                     continue
                 # A message is the chunks that share a messageId (both real adapters stamp
@@ -935,6 +973,9 @@ class AcpSession:
             for event in normalizer.feed(body):
                 self._journal_event(event)
         flush()
+        # A replayed subagent with no end in the replay is not running in this process.
+        for event in normalizer.stop_children():
+            self._journal_event(event)
 
     async def apply(
         self, *, mode: BridgeMode, model: str, thinking: str,
@@ -1233,10 +1274,16 @@ class AcpSession:
         if not (self._prompt_active or self._late_open or self.background_shells_running):
             return None
         partial: ResultEvent | None = None
+        children: list[str] = []
         if background:
             # The host stops the late reader. Final adapter notifications from
             # this cancelled turn must not open another turn with no reader.
             self._background_stopped = True
+            # Subagents still working are this Stop's too: each child session is cancelled
+            # below, since cancelling the root session interrupts only its own turn.
+            children = self._normalizer.working_child_sessions
+            # Their cards settle in the journal before the stopped turn's partial result.
+            self._stop_children()
             partial = self._end_late(stopped=True)
             self._drop_background_shells()
             self._discard_late_queue()
@@ -1247,6 +1294,11 @@ class AcpSession:
         if answered:
             await self._connection.wait_until_responses_flushed(answered)
         await self._connection.conn.cancel(self.session_id)
+        for child in children:
+            try:
+                await self._connection.conn.cancel(child)
+            except Exception as exc:  # noqa: BLE001 — the adapter's error text is never logged
+                logger.warning("%s could not cancel a subagent session (%s).", self.spec.id, type(exc).__name__)
         return partial
 
     def _discard_late_queue(self) -> None:
@@ -1303,11 +1355,20 @@ class AcpSession:
     def running_agents(self) -> int:
         return self._normalizer.running_agents
 
+    def owns_child_session(self, session_id: str) -> bool:
+        """Whether ``session_id`` is a subagents-RFD child session of this session."""
+        return self._normalizer.owns_child_session(session_id)
+
     def on_agent_exit(self) -> None:
         """The connection's exit watcher publishes zero; stop accepting child notifications."""
         self._invalidate_idle_checkpoints(closed=True)
-        self._normalizer.stop_children()
+        self._stop_children()
         self._agents_reported = 0
+
+    def _stop_children(self) -> None:
+        """Stop tracking running children; journal the results that settle their cards."""
+        for event in self._normalizer.stop_children():
+            self._journal_event(event)
 
     def _report_shells(self) -> None:
         """Tell the host when a running background-work count changes. Never raises."""
@@ -1346,7 +1407,7 @@ class AcpSession:
         self._ended_shells.clear()
         self._shells.clear()
         self._shell_commands.clear()
-        self._normalizer.stop_children()
+        self._stop_children()
         self._report_shells()
 
     async def close(self) -> None:

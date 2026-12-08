@@ -15,6 +15,8 @@ Scenario JSON (every key optional):
   ``{"steps": [...]}``; a step is one of
   ``{"update": <sessionUpdate dict>}``,
   ``{"update_detached": <sessionUpdate dict>}`` (sent without waiting),
+  ``{"raw": <session/update params>}`` (sent as written, with its own ``sessionId``: a child
+  session's update, or a kind the SDK does not type such as ``subagent_update``),
   ``{"permission": {"toolCall": {...}, "options": [...]}}``,
   ``{"sleep_ms": N}``,
   ``{"stop": "<stopReason>", "usage": {...}?}``,
@@ -45,7 +47,8 @@ Scenario JSON (every key optional):
 - ``ignore_sigterm``: ignore SIGTERM (only SIGKILL ends the process).
 - ``record_env``: environment variable names whose values are logged.
 
-Every inbound call is appended as one JSON line to ``<scenario>.calls.jsonl``
+The raw ``clientCapabilities`` of ``initialize`` are logged as ``raw_initialize`` (the SDK's
+model drops the keys it does not type). Every inbound call is appended as one JSON line to ``<scenario>.calls.jsonl``
 as ``{"method": ..., "params": {...}}`` (wire-style camelCase params); a
 permission reply adds ``{"method": "permission_outcome", "params": {...}}``.
 """
@@ -282,6 +285,10 @@ class FakeAgent:
         awaiting coroutine therefore did not reflect arrival order.
         """
         message = event.message
+        if event.direction == StreamDirection.INCOMING and message.get("method") == "initialize":
+            params = message.get("params")
+            capabilities = params.get("clientCapabilities") if isinstance(params, dict) else None
+            self.log("raw_initialize", {"clientCapabilities": capabilities})
         if event.direction != StreamDirection.INCOMING or "method" in message:
             return
         result = message.get("result")
@@ -296,6 +303,8 @@ class FakeAgent:
         for step in steps:
             if "update" in step:
                 await self._send_update(session_id, step["update"])
+            elif "raw" in step:
+                await self.conn._conn.send_notification("session/update", step["raw"])
             elif "update_detached" in step:
                 # Not awaited: the prompt response can be sent first, so the
                 # client still has to drain updates that land after it.

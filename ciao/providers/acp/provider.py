@@ -41,7 +41,12 @@ from ciao.adapter_install import AdapterNotReady
 from ciao.providers import reachability
 from ciao.providers.connect_errors import classify_connection_error
 from ciao.cli_envelopes import CONTEXT_URI
-from ciao.providers.acp.connection import AcpConnection, AgentStartError, AgentVersionError
+from ciao.providers.acp.connection import (
+    SUBAGENT_SESSION_UPDATE,
+    AcpConnection,
+    AgentStartError,
+    AgentVersionError,
+)
 from ciao.providers.acp.normalize import UpdateNormalizer
 from ciao.providers.acp.permissions import PermissionBroker
 from ciao.providers.acp.session import (
@@ -292,6 +297,10 @@ class AgentClient(acp.Client):
             return RequestPermissionResponse(outcome=DeniedOutcome())
         call = tool_call.model_dump(by_alias=True, exclude_none=True)
         stored = [option.model_dump(by_alias=True, exclude_none=True) for option in options]
+        session = self._target_session()
+        if session is not None and session.owns_child_session(session_id):
+            # A subagent's request is the chat's: the PWA answers it under the chat's session.
+            session_id = session.session_id
         outcome = await broker.request(session_id, call, stored)
         if outcome.get("outcome") == "selected":
             # The broker selects only options with a usable optionId, so this is never None.
@@ -390,8 +399,11 @@ class AcpProvider(BaseProvider):
         """Events for one extension notification the agent sends (``_<method>`` on the wire).
 
         ``normalizer`` is the live session's, so tool facts carry over from ``session/update``.
-        The default ignores every notification.
+        A subagents-RFD update the SDK does not type arrives as ``SUBAGENT_SESSION_UPDATE`` (only
+        for a spec with ``subagent_sessions``). The default ignores every other notification.
         """
+        if method == SUBAGENT_SESSION_UPDATE:
+            return normalizer.feed_subagent(payload)
         return []
 
     @classmethod

@@ -6419,9 +6419,16 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   // The open card of a subagent call in this turn's timeline, if there is one.
+  // The card of a subagent call: in this turn's timeline, else in an earlier turn's row. A
+  // background subagent outlives the turn that launched it, so its later steps and its end
+  // arrive in a later stream and still belong to that row's card.
   function _findSubagentCard(chatId: string, toolUseId: string): SubagentCard | undefined {
     for (const entry of streamingTimeline.value[chatId] || []) {
       if (entry.kind === 'subagent' && entry.card.tool_use_id === toolUseId) return entry.card
+    }
+    const rows = messages.value[chatId] || []
+    for (let index = rows.length - 1; index >= 0; index--) {
+      if (rows[index].subagent?.tool_use_id === toolUseId) return rows[index].subagent
     }
     return undefined
   }

@@ -52,6 +52,9 @@ CLAUDE = AgentSpec(
     unset_env=("ENABLE_CLAUDEAI_MCP_SERVERS",),
     # Background shells: the adapter then sends `terminal_exit` when a background Bash ends.
     client_meta={"terminal_output_delta": True},
+    # Each subagent is a child session with a real start and end, resumes (SendMessage) included
+    # (see "Background subagents per provider" in docs/ARCHITECTURE.md).
+    subagent_sessions=True,
     continues_after_shell=True,
     modes={
         "plan": (ModeChoice("mode", ("plan",)),),
@@ -173,7 +176,9 @@ CODEX = AgentSpec(
     id="codex",
     binary="codex-acp",
     env={},  # CODEX_PATH is the user's own codex, added by CodexAcpProvider.spawn_env.
-    client_meta={},  # No subagents opt-in: a Codex subagent is a plain tool call (plan Q6).
+    # No subagents opt-in yet: codex-acp 2.13.0 offers it, but no live Codex turn confirmed it (see
+    # "Background subagents per provider" in docs/ARCHITECTURE.md).
+    client_meta={},
     # codex-acp reports its sign-in state as an unprefixed ``auth/status_update`` (see CodexAcpProvider.ext_update).
     extension_notifications=("auth/status_update",),
     modes={
@@ -218,7 +223,8 @@ class CodexAcpProvider(AcpProvider):
                 state if isinstance(state, str) else type(state).__name__,
                 len(accounts) if isinstance(accounts, list) else 0,
             )
-        return []
+            return []
+        return super().ext_update(normalizer, method, payload)
 
     @classmethod
     def spawn_env(cls) -> dict[str, str]:
@@ -338,7 +344,9 @@ class OpencodeAcpProvider(AcpProvider):
     def ext_update(
         self, normalizer: UpdateNormalizer, method: str, payload: Mapping[str, Any]
     ) -> list[StreamEvent]:
-        return normalizer.feed_child(payload) if method == _OPENCODE_CHILD_UPDATE else []
+        if method == _OPENCODE_CHILD_UPDATE:
+            return normalizer.feed_child(payload)
+        return super().ext_update(normalizer, method, payload)
 
 
 def codex_binary() -> str | None:

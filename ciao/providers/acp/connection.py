@@ -35,7 +35,9 @@ from acp._transport import NdjsonTransport
 from acp.connection import StreamDirection, StreamEvent
 from acp.exceptions import RequestError
 from acp.router import MessageRouter, Route
-from acp.schema import ClientCapabilities
+from acp.meta import AGENT_METHODS
+from acp.schema import ClientCapabilities, Implementation, InitializeRequest, InitializeResponse
+from acp.utils import serialize_params
 from acp.task.sender import MessageSender
 
 from ciao import __version__
@@ -304,6 +306,7 @@ def connect_client(
     observers: list[Any],
     extension_notifications: tuple[str, ...],
     guarded_prompts: bool = False,
+    subagent_sessions: bool = False,
 ) -> acp.ClientSideConnection:
     """``acp.connect_to_agent`` over stdio, plus the spec's unprefixed extension notifications.
 
@@ -313,6 +316,10 @@ def connect_client(
     underscore, so each name in ``extension_notifications`` gets a route on the connection's own
     router that hands its payload to ``client.ext_notification`` under the name as sent. Any other
     unknown notification is dropped by ``_drop_unknown_notifications``. Requests are unchanged.
+
+    With ``subagent_sessions`` (the subagents RFD), a ``session/update`` whose kind the SDK does not
+    type (``subagent_update``, ``session_message``) is handed to ``client.ext_notification`` as
+    ``SUBAGENT_SESSION_UPDATE`` instead of failing the SDK's validation.
     """
     if guarded_prompts:
         # NdjsonTransport only requires send/close from its concretely typed sender.
@@ -325,7 +332,7 @@ def connect_client(
     router = cast(MessageRouter, core._handler)
     for name in extension_notifications:
         router.add_route(Route(method=name, func=_extension_route(client, name), kind="notification"))
-    core._handler = _drop_unknown_notifications(router)
+    core._handler = _drop_unknown_notifications(router, client if subagent_sessions else None)
     return conn
 
 
@@ -335,15 +342,34 @@ _UNKNOWN_NOTIFICATION_LOG_LIMIT = 64
 _METHOD_NOT_FOUND = -32601
 
 
-def _drop_unknown_notifications(router: MessageRouter) -> Callable[[str, Any, bool], Awaitable[Any]]:
+# The session/update kinds of the subagents RFD that the SDK's schema does not type.
+SUBAGENT_UPDATE_KINDS = frozenset({"subagent_update", "session_message"})
+# The ``ext_notification`` name such an update reaches the provider under, with its whole params.
+SUBAGENT_SESSION_UPDATE = "session/update#subagents"
+
+
+def _subagent_update(method: str, params: Any) -> bool:
+    if method != "session/update" or not isinstance(params, Mapping):
+        return False
+    update = params.get("update")
+    return isinstance(update, Mapping) and update.get("sessionUpdate") in SUBAGENT_UPDATE_KINDS
+
+
+def _drop_unknown_notifications(
+    router: MessageRouter, subagents: _ExtensionClient | None = None,
+) -> Callable[[str, Any, bool], Awaitable[Any]]:
     """The connection's dispatch: the router, with method-not-found for a notification swallowed.
 
     Only the SDK's method-not-found on a notification is caught: the router raises it for a method
     with no route. Any other error, and every request's method-not-found, propagates unchanged.
+    With ``subagents``, the RFD's untyped session updates go to its ``ext_notification`` first.
     """
     logged: set[str] = set()
 
     async def handle(method: str, params: Any, is_notification: bool) -> Any:
+        if subagents is not None and is_notification and _subagent_update(method, params):
+            await subagents.ext_notification(SUBAGENT_SESSION_UPDATE, dict(params))
+            return None
         try:
             return await router(method, params, is_notification)
         except RequestError as exc:
@@ -442,6 +468,7 @@ class AcpConnection:
                 observers=[flushed.observe],
                 extension_notifications=spec.extension_notifications,
                 guarded_prompts=guarded_prompts,
+                subagent_sessions=spec.subagent_sessions,
             )
         except BaseException:
             await asyncio.shield(asyncio.ensure_future(_stop(process, watch, stderr_task)))
@@ -462,7 +489,12 @@ class AcpConnection:
             raise
         return self
 
-    async def _initialize(self) -> None:
+    async def _send_initialize(self) -> InitializeResponse:
+        """``initialize`` with this spec's client capabilities.
+
+        The SDK's ``ClientCapabilities`` has no ``subagents`` field and drops unknown keys, so the
+        serialized params carry the subagents RFD opt-in (an empty object) added here.
+        """
         spec = self.spec
         capabilities = ClientCapabilities.model_validate({
             "fs": {"readTextFile": False, "writeTextFile": False},
@@ -470,11 +502,20 @@ class AcpConnection:
             "session": {"compaction": {}},
             "_meta": dict(spec.client_meta),
         })
-        request = asyncio.ensure_future(self._conn.initialize(
+        params = serialize_params(InitializeRequest(
             protocol_version=acp.PROTOCOL_VERSION,
             client_capabilities=capabilities,
-            client_info={"name": "ciaobot", "version": __version__},
+            client_info=Implementation(name="ciaobot", version=__version__),
         ))
+        if spec.subagent_sessions:
+            params.setdefault("clientCapabilities", {})["subagents"] = {}
+        core = cast(Any, self._conn)._conn
+        response = await core.send_request(AGENT_METHODS["initialize"], params)
+        return InitializeResponse.model_validate(response)
+
+    async def _initialize(self) -> None:
+        spec = self.spec
+        request = asyncio.ensure_future(self._send_initialize())
         # Not Process.wait: on Python 3.12 that stays pending until every stdio
         # pipe disconnects, and a grandchild that inherited them holds it open
         # for the whole initialize timeout.
