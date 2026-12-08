@@ -526,10 +526,6 @@ Release-cutting traps. Bugs in the code are not here — file them.
 - **`publish-release.sh` ignores `--notes` on an existing release.** The release
   already exists after `release-on-main`, so the DMG digest goes into the notes
   by hand: `gh release edit vX.Y.Z --notes-file <file>`.
-- **A 0.5.x fix cut in the old repo never reaches 2.x clients.** 2.x clients read
-  the update feed in this repository, so a fix cut in `raffaelefarinaro/ciaobot-mac`
-  reaches only the clients that still read that feed. Cut 2.x fixes here (see
-  `skills/release-mac/SKILL.md`).
 - **Engine cold start is the installer's job** — if the Linux `release-smoke`
   fails on the service or startup check, fix the installer or the unit, not the
   workflow. Do not skip the installer's `ciao service install` step or add flags
