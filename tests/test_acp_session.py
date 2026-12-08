@@ -383,6 +383,31 @@ async def test_opencode_provider_error_is_shown(
 
 
 @pytest.mark.asyncio
+async def test_opencode_provider_error_names_the_upstream_provider(tmp_path: Path) -> None:
+    # Ollama Cloud's own sentence never says "Ollama"; the chat must, and the
+    # labelled text must still arm the hourly quota retry.
+    from ciao.web.chat_service import _is_retryable_quota_error
+
+    sentence = (
+        "you (someone) have reached your session usage limit, upgrade for higher limits: "
+        "https://ollama.com/upgrade"
+    )
+    async with _started(
+        tmp_path, provider_id="opencode",
+        config_options=[_select("model", "ollama-cloud/kimi-k3.1-pro", ["ollama-cloud/kimi-k3.1-pro"])],
+        prompts=[{"steps": [{"prompt_error": {
+            "code": -32603, "message": f"Internal error: {sentence}",
+            "data": {"service": "session", "errorName": "provider.rate-limit", "status": 429},
+        }}]}],
+    ) as harness:
+        event = (await _collect(harness))[-1]
+        assert isinstance(event, ResultEvent)
+        assert event.is_error is True
+        assert event.result == f"ollama-cloud: {sentence}"
+        assert _is_retryable_quota_error(event.result)
+
+
+@pytest.mark.asyncio
 async def test_opencode_provider_error_is_redacted_and_bounded(tmp_path: Path) -> None:
     secret = "sk-proj-" + "a" * 40
     async with _started(
