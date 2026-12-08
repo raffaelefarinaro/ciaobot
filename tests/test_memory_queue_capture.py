@@ -678,8 +678,7 @@ def _staged_v5_row(tmp_path: Path) -> tuple[CaptureStore, Path, dict[str, Any]]:
     file = partition(tmp_path) / f"{source.capture_id}.json"
     data = json.loads(file.read_text())
     data["schema_version"] = 5
-    for item in data["proposals"]:
-        del item["basis"]
+    assert all("basis" not in item for item in data["proposals"])
     file.write_text(json.dumps(data))
     return store, file, data
 
@@ -693,6 +692,56 @@ def test_version_5_rows_without_basis_still_load_and_review(tmp_path: Path) -> N
     store.review(proposal.id, expected_revision=proposal.revision, action="approve")
     assert store.get(capture_id).schema_version == 5
     assert store.get(capture_id).proposals[0].status == "approved_unapplied"
+    # Rewritten rows keep the schema 5 shape a previous release can still load.
+    saved = json.loads(file.read_text())
+    assert saved["schema_version"] == 5 and all("basis" not in item for item in saved["proposals"])
+
+
+@pytest.mark.asyncio
+async def test_version_5_extracted_proposals_without_basis_load_and_review(tmp_path: Path) -> None:
+    store = registered_store(tmp_path)
+    source = SourceRef(workspace_lifetime_id="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
+    store.capture(source, ROUTE, "evidence", private=False)
+
+    async def transport(_model: str, _evidence: str, *, instructions: str, request_id: str) -> str:
+        return '{"proposals":[{"statement":"First.","basis":"observed"},{"statement":"Second.","basis":"user_said"}]}'
+
+    assert await run_extraction(store, source.capture_id, {ROUTE: transport}) == "proposed"
+    file = partition(tmp_path) / f"{source.capture_id}.json"
+    data = json.loads(file.read_text())
+    data["schema_version"] = 5
+    for item in data["proposals"]:
+        del item["basis"]
+    file.write_text(json.dumps(data))
+    row = store.get(source.capture_id)
+    assert row.attempts == 1 and [item.basis for item in row.proposals] == [None, None]
+    first = row.proposals[0]
+    store.review(first.id, expected_revision=first.revision, action="approve")
+    saved = json.loads(file.read_text())
+    assert saved["schema_version"] == 5
+    assert [item["statement"] for item in saved["proposals"]] == ["First.", "Second."]
+    assert [item["status"] for item in saved["proposals"]] == ["approved_unapplied", "pending"]
+    assert all("basis" not in item for item in saved["proposals"])
+
+
+@pytest.mark.asyncio
+async def test_version_5_claim_across_the_upgrade_settles_as_version_6(tmp_path: Path) -> None:
+    store = registered_store(tmp_path)
+    source = SourceRef(workspace_lifetime_id="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
+    store.capture(source, ROUTE, "evidence", private=False)
+    file = partition(tmp_path) / f"{source.capture_id}.json"
+    data = json.loads(file.read_text())
+    data.update(schema_version=5, status="claimed", attempts=1)
+    file.write_text(json.dumps(data))
+    assert store.get(source.capture_id).schema_version == 5
+
+    async def transport(_model: str, _evidence: str, *, instructions: str, request_id: str) -> str:
+        return '{"proposals":[{"statement":"Implied.","basis":"inferred"}]}'
+
+    assert await run_extraction(store, source.capture_id, {ROUTE: transport}) == "proposed"
+    row = store.get(source.capture_id)
+    assert row.schema_version == 6 and row.attempts == 2
+    assert [(item.statement, item.basis) for item in row.proposals] == [("Implied.", "inferred")]
 
 
 @pytest.mark.parametrize("version, attempts, basis", [

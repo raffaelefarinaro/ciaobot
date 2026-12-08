@@ -20,7 +20,7 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Literal, Protocol, cast, get_args
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, cast, get_args
 from uuid import uuid4
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, model_validator
@@ -352,9 +352,13 @@ class CaptureStore:
 
     @staticmethod
     def _write(directory: int, capture_id: str, row: Capture) -> None:
-        # Keep the established row shape for every existing source kind.
-        exclude = {"source": {"external"}} if row.source.external is None else None
-        data = row.model_dump_json(exclude=exclude).encode("utf-8")
+        # Keep the established row shape for every existing source kind, and
+        # omit an absent basis so a schema 5 reader can still load the row.
+        exclude: dict[str, Any] = {"source": {"external"}} if row.source.external is None else {}
+        unset = {index: {"basis"} for index, item in enumerate(row.proposals) if item.basis is None}
+        if unset:
+            exclude["proposals"] = unset
+        data = row.model_dump_json(exclude=exclude or None).encode("utf-8")
         if len(data) > _MAX_ROW_BYTES:
             raise ValueError("Memory Queue capture exceeds the storage limit.")
         _atomic_replace(directory, f"{capture_id}.json", data)
