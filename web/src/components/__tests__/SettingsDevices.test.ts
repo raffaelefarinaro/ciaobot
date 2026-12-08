@@ -184,3 +184,26 @@ describe('SettingsDevices loading and failure', () => {
     wrapper.unmount()
   })
 })
+
+describe('SettingsDevices on a phone', () => {
+  it('gives the address to add instead of a QR code the phone cannot scan', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, 'userAgent')
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+    })
+    try {
+      const wrapper = await mountPanel()
+      const card = wrapper.get('#other-devices')
+      expect(card.find('.devices-qr').exists()).toBe(false)
+      expect(card.classes()).toContain('devices-pair--no-qr')
+      expect(card.get('h2').text()).toBe('Add this address in the Ciaobot iPhone app')
+      expect(card.text()).toContain('tap Add Server')
+      expect(card.get('.devices-address').text()).toContain('https://mini.tail1.ts.net/')
+      wrapper.unmount()
+    } finally {
+      if (descriptor) Object.defineProperty(navigator, 'userAgent', descriptor)
+      else delete (navigator as unknown as Record<string, unknown>).userAgent
+    }
+  })
+})

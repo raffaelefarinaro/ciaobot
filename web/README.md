@@ -989,6 +989,9 @@ heading bars and project indentation as the loaded sidebar.
   as an app, Notifications, Keyboard shortcuts (the binding list is collapsed
   by default), Start at sign-in, Appearance (`#appearance`) and Open source.
   On Ciaobot for Mac, This Mac offers Start at sign-in and Show in Menu Bar.
+  On a phone (`isPhone()` in `lib/pwaPlatform.ts`: iPhone or Android phone,
+  not iPad), General drops Keyboard shortcuts and Start at sign-in, and the
+  Devices pairing card shows the address to add instead of its QR code.
   The Appearance card holds Theme and Font size rows in `SettingsView.vue`, and
   `settings/SettingsAppearance.vue` (Text contrast, Body font, Custom colours with `settings/CustomColorsDialog.vue`; `lib/contrast.ts` holds the WCAG maths and refuses unreadable pairs). Appearance is engine-wide:
   `composables/useAppearanceSettings.ts` mirrors `/api/settings/appearance`, applies

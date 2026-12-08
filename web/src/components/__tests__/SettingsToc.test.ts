@@ -225,3 +225,26 @@ it('starts shortcut bindings collapsed and lets the user expand them', async () 
     wrapper.unmount()
   }
 })
+
+it('leaves computer-only sections off General on a phone', async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(navigator, 'userAgent')
+  Object.defineProperty(navigator, 'userAgent', {
+    configurable: true,
+    value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
+  })
+  try {
+    const { wrapper } = await mountSettings()
+    try {
+      expect(wrapper.find('#settings-keyboard-shortcuts').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('Start at sign-in')
+      const entries = wrapper.findAll('.settings-toc-item').map(item => item.text())
+      expect(entries).not.toContain('Keyboard shortcuts')
+      expect(entries).toContain('Appearance')
+    } finally {
+      wrapper.unmount()
+    }
+  } finally {
+    if (descriptor) Object.defineProperty(navigator, 'userAgent', descriptor)
+    else delete (navigator as unknown as Record<string, unknown>).userAgent
+  }
+})

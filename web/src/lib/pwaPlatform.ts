@@ -30,6 +30,15 @@ export function isWindows(): boolean {
   return /windows/i.test(navigator.userAgent)
 }
 
+/** A phone: an iPhone or iPod, or an Android phone (Android tablets drop
+ *  "Mobile" from their user agent). The iPhone app's web view says iPhone too.
+ *  Settings hides what only a computer can use here: keyboard shortcuts, the
+ *  host's start-at-sign-in switch and a pairing QR code the phone itself
+ *  would have to scan. iPads keep them: they take hardware keyboards. */
+export function isPhone(): boolean {
+  return /iphone|ipod/i.test(navigator.userAgent) || /android.*mobile/i.test(navigator.userAgent)
+}
+
 /** An iPad in Safari's default desktop browsing mode. It reports a Macintosh
  *  Safari user agent with nothing in the string to say iPad, so it is invisible
  *  to isIos() and indistinguishable to every probe above. The touch points give
