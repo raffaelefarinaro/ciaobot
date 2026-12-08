@@ -26,7 +26,8 @@ Scenario JSON (every key optional):
   ``after_prompt_release_file`` instead waits for the named test-owned file.
 - ``load_error`` / ``resume_error``: fail ``session/load`` or ``session/resume``
   with that message.
-- ``new_error``: fail ``session/new`` with that message.
+- ``new_error``: fail ``session/new`` with that message (code -32002, or
+  ``new_error_code`` with ``new_error_data`` as the error's data).
 - ``delete_error``: fail ``session/delete`` with that message.
 - ``new_hang``: never answer ``session/new`` (the request blocks until the client goes away).
 - ``config_error``: fail ``session/set_config_option`` with that message.
@@ -185,7 +186,11 @@ class FakeAgent:
             self.managed_server = _dump(mcp_servers[0])
             await self.managed_mcp_call(discover=True)
         if self.scenario.get("new_error"):
-            raise acp.RequestError(-32002, str(self.scenario["new_error"]))
+            raise acp.RequestError(
+                int(self.scenario.get("new_error_code", -32002)),
+                str(self.scenario["new_error"]),
+                self.scenario.get("new_error_data"),
+            )
         if self.scenario.get("new_hang"):
             await asyncio.Event().wait()
         for update in self.scenario.get("new_session_updates", []):

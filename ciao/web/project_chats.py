@@ -163,8 +163,8 @@ class _AdmissionSnapshot:
         "user_turn_count", "turn_owner", "last_activity_at", "last_read_at",
         "user_turn_images", "user_turn_ids", "user_turn_timings", "user_turn_unattended",
         "user_turn_origin", "user_turn_hops", "user_turn_send_ids", "helper", "postprocess",
-        "failure_id", "retry_recovery", "retry_schedule_id", "agent_retries", "agent_turn_starts",
-        "agent_creates",
+        "failure_id", "failure_resend", "retry_recovery", "retry_schedule_id", "agent_retries",
+        "agent_turn_starts", "agent_creates",
     )
 
     def __init__(self, chat: ChatInfo, *, source_only: bool = False) -> None:
@@ -583,6 +583,19 @@ def _stored_retry_prompt_parts(row: dict[str, Any]) -> PromptParts:
     if not schedule_id or not isinstance(record, dict) or record.get("schedule_id") != schedule_id:
         return ()
     return verified_prompt_parts(record.get("parts"), str(row.get("retry_prompt") or ""))
+
+
+def _stored_failure_resend(value: object) -> dict:
+    """A saved unsent-failure request, or {} when the record is not one."""
+    if not isinstance(value, dict):
+        return {}
+    prompt = value.get("prompt")
+    images = value.get("images")
+    if not isinstance(prompt, str) or not prompt.strip():
+        return {}
+    if not isinstance(images, list) or not all(isinstance(ref, str) for ref in images):
+        return {}
+    return {"prompt": prompt, "images": list(images), "unattended": value.get("unattended") is True}
 
 
 def _recovery_state(marker: object) -> str:
@@ -1069,6 +1082,11 @@ class ChatInfo:
     # last turn did not fail; cleared when a new turn starts.
     last_error: str = ""
     failure_id: str = ""
+    # The failed turn's request when its prompt never reached the agent
+    # (``{"prompt", "images", "unattended"}``), else empty. Set with
+    # ``failure_id``; a Retry then re-sends it instead of "continue"
+    # (``resend_unsent_failure``).
+    failure_resend: dict = field(default_factory=dict)
     # restart_resume.PROCESS_TOKEN of the process running this chat's turn, set
     # when a turn starts and cleared when it ends; a foreign token at boot is a
     # turn a restart or crash cut off (#2128). Never sent to clients.
@@ -1325,8 +1343,14 @@ class ChatInfo:
             "failure_id": self.failure_id,
             "recovery_eligible": bool(not self.archived and self.session_id and self.last_error
                                       and self.failure_id and self.last_response_status == "error"
+                                      and not self.failure_resend
                                       and (self.retry_status != "pending" or
                                            isinstance(self.retry_recovery, dict) and self.retry_recovery.get("mode") == "continue" and self.retry_recovery.get("state") == "active")),
+            # The failed turn never reached the agent: a Retry re-sends the original
+            # request (``resend_unsent_failure``) rather than recovering with "continue".
+            "resend_eligible": bool(not self.archived and self.failure_resend and self.last_error
+                                    and self.failure_id and self.last_response_status == "error"
+                                    and self.retry_status != "pending"),
             "title_status": self.title_status,
             "actions": [action_payload(a) for a in self.actions],
             "pending_question": self.pending_question,
@@ -1809,6 +1833,7 @@ class ProjectChatManager:
                 last_response_status=cd.get("last_response_status", ""),
                 last_error=cd.get("last_error", ""),
                 failure_id=cd.get("failure_id", ""),
+                failure_resend=_stored_failure_resend(cd.get("failure_resend")),
                 turn_owner=str(cd.get("turn_owner", "") or ""),
                 user_turn_count=cd.get("user_turn_count", 0),
                 turn_index_base=int(cd.get("turn_index_base", 0) or 0),
@@ -1966,6 +1991,7 @@ class ProjectChatManager:
                     "last_response_status": c.last_response_status,
                     "last_error": c.last_error,
                     "failure_id": c.failure_id,
+                    "failure_resend": c.failure_resend,
                     "turn_owner": c.turn_owner,
                     "user_turn_count": c.user_turn_count,
                     "turn_index_base": c.turn_index_base,
@@ -8917,6 +8943,51 @@ class ProjectChatManager:
             live.network_retry_armed = True
         return "armed"
 
+    def resend_unsent_failure(self, chat_id: str, failure_id: str) -> ChatStream | None:
+        """Re-send the request of a failed turn whose prompt never reached the agent.
+
+        The person's Retry on such a failure: nothing ran, so the original
+        request is sent again as it was (a "continue" would answer a turn the
+        agent never saw). Goes through the literal retry slot, so it fires as
+        a Retry turn with the failed turn's author and unattended flag. Returns
+        the started stream, or None when the failure changed, a retry is
+        already pending, or the chat is busy.
+        """
+        chat = self._chats.get(chat_id)
+        if chat is None or chat.archived or chat.memory_draft is not None:
+            return None
+        resend = chat.failure_resend
+        if (
+            not resend or not failure_id or chat.failure_id != failure_id
+            or chat.last_response_status != "error" or chat.retry_status == "pending"
+            or self._broker.get(chat_id) is not None
+        ):
+            return None
+        prompt = str(resend.get("prompt") or "")
+        unattended = resend.get("unattended") is True
+        provenance = self._failed_turn_provenance(chat)
+        origin = str(provenance.get("origin") or "")
+        armed = self.set_chat_retry(
+            chat_id,
+            prompt,
+            image_refs=list(resend.get("images") or []),
+            reason=chat.last_error or "retry",
+            unattended=unattended,
+            _prompt_parts=() if unattended else ((origin, prompt.strip()),),
+            _provenance=provenance,
+            require_empty=True,
+        )
+        if armed is None:
+            return None
+        stream = self.try_chat_retry_now(chat_id, schedule_id=armed.retry_schedule_id)
+        if stream is None:
+            # Never leave an hourly retry behind a click that did not start.
+            try:
+                self.stop_chat_retry(chat_id, allow_recovery=False, schedule_id=armed.retry_schedule_id)
+            except ValueError:
+                logger.info("chat %s: the unstarted resend's retry already changed", chat_id)
+        return stream
+
     def _exhaust_network_retry(self, chat: ChatInfo) -> None:
         logger.warning(
             "chat %s hit the network retry cap (%d); recording the run as failed",
@@ -9607,6 +9678,7 @@ class ProjectChatManager:
                     self._release_shell_finished_waiting(chat_id)
                     chat_meta.last_error = ""
                     chat_meta.failure_id = ""
+                    chat_meta.failure_resend = {}
                     with stream.publish_lock:
                         turn_index = chat_meta.user_turn_count
                         chat_meta.user_turn_count = turn_index + 1

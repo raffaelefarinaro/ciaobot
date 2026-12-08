@@ -37,7 +37,7 @@ from datetime import UTC, datetime, timedelta
 from importlib import resources
 from pathlib import Path
 from collections.abc import Collection, Mapping, Sequence
-from typing import Any, Callable, Coroutine, Protocol
+from typing import Any, Awaitable, Callable, Coroutine, Protocol
 from zoneinfo import ZoneInfo
 
 from ciao.jsonio import read_json_dict
@@ -2958,6 +2958,31 @@ class _DispatchToWeb(Protocol):
 # (the loop as it was, the denied tool or "") for a loop the scheduler stopped
 # after LOOP_FAIL_LIMIT failed runs in a row.
 _OnLoopStopped = Callable[["ScheduleEntry", str], None]
+# (provider, model) -> whether the provider's endpoint answers; None when it
+# has no endpoint to probe (`ciao.providers.reachability.provider_reachable`).
+_ProviderReachable = Callable[[str, str], Awaitable["bool | None"]]
+
+# Catch-up after a wake or restart. The network can come up well after the
+# engine (a Mac waking from sleep): the pass first waits, probing with backoff,
+# for the providers it is about to run, then fires the missed runs one by one.
+# A provider still unreachable at the end of the wait does not hold the runs
+# back: a run whose turn fails before the agent starts because of the network
+# arms the chat's network retry, so it waits as "retrying" instead of failing.
+CATCH_UP_REACHABILITY_WAIT_S = 180.0
+CATCH_UP_PROBE_FIRST_DELAY_S = 5.0
+CATCH_UP_PROBE_MAX_DELAY_S = 40.0
+# Gap between two catch-up dispatches, so a wake does not open every session
+# in the same second.
+CATCH_UP_STAGGER_S = 10.0
+
+
+async def _catch_up_sleep(seconds: float) -> None:
+    """The catch-up pass's waits; tests replace it with virtual time."""
+    await asyncio.sleep(seconds)
+
+
+def _catch_up_clock() -> float:
+    return time.monotonic()
 
 
 class ScheduleManager:
@@ -2988,9 +3013,15 @@ class ScheduleManager:
         owner_alive: Callable[[str], bool | None] | None = None,
         chat_awaiting_answer: Callable[[str], bool] | None = None,
         on_loop_stopped: _OnLoopStopped | None = None,
+        provider_reachable: _ProviderReachable | None = None,
+        catch_up_stagger_s: float = 0.0,
     ) -> None:
         self._store = store
         self._resolve_target = resolve_target
+        # Asked by `catch_up` before it fires missed runs; None skips the wait.
+        self._provider_reachable = provider_reachable
+        # Seconds between two catch-up dispatches (CATCH_UP_STAGGER_S in the engine).
+        self._catch_up_stagger_s = catch_up_stagger_s
         # Told once each time a chat-owned loop ends, so open tabs refetch.
         self._on_change = on_change
         # Told once when a loop is stopped for failing LOOP_FAIL_LIMIT runs in a
@@ -4065,6 +4096,7 @@ class ScheduleManager:
         # a fresh install's rows must be stamped.
         self._record_first_seen(current)
         fired: list[str] = []
+        due: list[tuple[ScheduleEntry, ScheduleEntry, str, BridgeMode, str, datetime, str, bool, datetime]] = []
         for entry in self._store.list_entries():
             base = dataclasses.replace(entry)
             # Manual and disabled schedules never auto-fire.
@@ -4114,6 +4146,26 @@ class ScheduleManager:
                 if self._resolve_target is not None
                 else ("claude", entry.model, NO_RESOLVER_RUN_MODE, entry.provider)
             )
+            due.append((entry, base, model, mode, provider, last_expected, expected_day, recovering, localized))
+        if not due:
+            return fired
+        await self._await_catch_up_providers({(provider, model) for _, _, model, _, provider, *_ in due})
+        for index, (entry, base, model, mode, provider, last_expected, expected_day, recovering, localized) in enumerate(due):
+            if index and self._catch_up_stagger_s > 0:
+                await _catch_up_sleep(self._catch_up_stagger_s)
+            if self._provider_reachable is not None or self._catch_up_stagger_s > 0:
+                # The pass waited: re-read the row, which may have been edited,
+                # paused, deleted or already run meanwhile.
+                if self._admission_refuses():
+                    logger.info("Schedule catch-up stopped: a server update is pending")
+                    break
+                current_row = self._store.get(entry.schedule_id)
+                if (
+                    current_row is None or not current_row.enabled or current_row.frequency == "manual"
+                    or current_row.last_triggered_on != base.last_triggered_on
+                    or current_row.last_dispatched_at != base.last_dispatched_at
+                ):
+                    continue
             logger.info(
                 "Schedule %s: catch-up fire (latest missed %s, now %s%s)",
                 entry.schedule_id,
@@ -4145,6 +4197,48 @@ class ScheduleManager:
             self._persist(entry, base)
             fired.append(entry.schedule_id)
         return fired
+
+    async def _await_catch_up_providers(self, providers: set[tuple[str, str]]) -> None:
+        """Wait, bounded, until every provider the catch-up will run answers.
+
+        Polls with exponential backoff for at most CATCH_UP_REACHABILITY_WAIT_S.
+        A provider with no endpoint to probe, or whose probe raised, counts as
+        reachable: the wait only ever delays the pass, it never drops a run.
+        """
+        if self._provider_reachable is None or not providers:
+            return
+        probe = self._provider_reachable
+        pending = sorted(providers)
+        deadline = _catch_up_clock() + CATCH_UP_REACHABILITY_WAIT_S
+        delay = CATCH_UP_PROBE_FIRST_DELAY_S
+        waited = False
+        while True:
+            results = await asyncio.gather(
+                *(probe(provider, model) for provider, model in pending), return_exceptions=True,
+            )
+            pending = [key for key, result in zip(pending, results) if result is False]
+            if not pending:
+                if waited:
+                    logger.info("Schedule catch-up: providers reachable again; firing missed runs")
+                return
+            remaining = deadline - _catch_up_clock()
+            if remaining <= 0:
+                logger.warning(
+                    "Schedule catch-up: %s still unreachable after %ds; firing anyway "
+                    "(a run that cannot reach its provider arms its network retry)",
+                    ", ".join(sorted({provider for provider, _ in pending})),
+                    int(CATCH_UP_REACHABILITY_WAIT_S),
+                )
+                return
+            if not waited:
+                logger.info(
+                    "Schedule catch-up: waiting up to %ds for %s to become reachable",
+                    int(CATCH_UP_REACHABILITY_WAIT_S),
+                    ", ".join(sorted({provider for provider, _ in pending})),
+                )
+            waited = True
+            await _catch_up_sleep(min(delay, remaining))
+            delay = min(delay * 2, CATCH_UP_PROBE_MAX_DELAY_S)
 
     async def _loop(self) -> None:
         while True:

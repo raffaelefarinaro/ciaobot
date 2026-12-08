@@ -1,0 +1,400 @@
+"""A turn that fails before its prompt reaches the agent.
+
+Incident: a Mac woke after a day asleep and the catch-up fired eight missed
+schedules in the same second, before the network was usable. Each ACP
+``session/new`` failed (``phase=session_new``), the result was the opaque
+"claude could not complete the turn.", nothing retried, and the error card's
+Retry stayed disabled because recovery needs a session to "continue".
+
+Covered here:
+- which pre-agent failures are network failures (narrow classification),
+- the provider flags them (``prompt_not_sent`` / ``network_unavailable``),
+- the engine arms the existing network retry for an unattended run (schedule
+  row "retrying") and the connection retry for a person's turn, and arms
+  nothing for any other failure,
+- a failure that never reached the agent is re-sent by Retry
+  (``resend_failed``), never "continued".
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from acp.exceptions import RequestError
+from starlette.applications import Starlette
+from starlette.routing import Route
+from starlette.testclient import TestClient
+
+from ciao.models import ResultEvent
+from ciao.providers import reachability
+from ciao.providers.acp.provider import pre_agent_failure_cause
+from ciao.providers.acp.session import ManagedMcpError
+from ciao.schedules import ScheduleStore
+from tests.test_acp_provider import FakeAcpProvider, _install, _request, _run_turn
+from tests.test_chat_retry import _consume, _make_manager
+
+
+# -- classification -----------------------------------------------------------
+
+
+def _internal(message: str = "Internal error", data: Any = None) -> RequestError:
+    return RequestError(-32603, message, data)
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected"),
+    [
+        # Node and the SDKs name the network cause in the error's details.
+        (_internal(data={"details": "getaddrinfo ENOTFOUND api.anthropic.com"}), "network"),
+        (_internal(data={"details": "connect ECONNREFUSED 127.0.0.1:443"}), "network"),
+        (_internal(data={"details": "TypeError: fetch failed"}), "network"),
+        (_internal(data={"details": "getaddrinfo EAI_AGAIN api.anthropic.com"}), "network"),
+        (_internal(data={"details": "connect ENETUNREACH"}), "network"),
+        (_internal("API Error: Unable to connect to API (ECONNRESET)"), "network"),
+        # Not the network: the account, the login, the request.
+        (_internal(data={"details": "Invalid API key · Please run /login"}), "other"),
+        (_internal(data={"details": "OAuth token has been revoked"}), "other"),
+        (_internal(data={"details": "rate limit exceeded"}), "other"),
+        (_internal(data={"errorKind": "rate_limit", "details": "ECONNRESET"}), "other"),
+        (_internal(data={"details": "usage limit reached"}), "other"),
+        (RequestError(-32000, "Authentication required", {"details": "fetch failed"}), "other"),
+        (RequestError(-32602, "Invalid params", {"details": "ENOTFOUND"}), "other"),
+        (RequestError(-32002, "Resource not found"), "other"),
+        # A local failure is never the network.
+        (ManagedMcpError("Managed MCP discovery failed."), "other"),
+        (FileNotFoundError("missing image"), "other"),
+        (ConnectionResetError("pipe"), "other"),
+        # Names no cause: the caller probes the endpoint.
+        (_internal(data={"details": "Query closed before response received"}), "unknown"),
+        (_internal(), "unknown"),
+        (_internal(data={"details": "Request timed out"}), "unknown"),
+        (TimeoutError(), "unknown"),
+    ],
+)
+def test_pre_agent_failure_cause(exc: BaseException, expected: str) -> None:
+    assert pre_agent_failure_cause(exc, connection_alive=True) == expected
+
+
+def test_a_dead_adapter_is_never_a_network_failure() -> None:
+    exc = _internal(data={"details": "getaddrinfo ENOTFOUND api.anthropic.com"})
+    assert pre_agent_failure_cause(exc, connection_alive=False) == "other"
+    assert pre_agent_failure_cause(TimeoutError(), connection_alive=False) == "other"
+
+
+def test_provider_endpoints() -> None:
+    assert reachability.provider_endpoint("claude") == "https://api.anthropic.com/"
+    assert reachability.provider_endpoint("codex") == "https://api.openai.com/"
+    assert reachability.provider_endpoint("opencode", "anthropic/claude-sonnet-4-5") == "https://api.anthropic.com/"
+    assert reachability.provider_endpoint("opencode", "ollama-cloud/kimi") is None
+    assert reachability.provider_endpoint("opencode", "") is None
+    assert reachability.provider_endpoint("fake") is None
+
+
+async def test_endpoint_reachable_reads_any_http_answer_as_reachable(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def answers(self: httpx.AsyncClient, url: str, **_: Any) -> httpx.Response:
+        return httpx.Response(404)
+
+    monkeypatch.setattr(httpx.AsyncClient, "head", answers)
+    assert await reachability.endpoint_reachable("https://api.example.test/") is True
+
+    async def refuses(self: httpx.AsyncClient, url: str, **_: Any) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(httpx.AsyncClient, "head", refuses)
+    assert await reachability.endpoint_reachable("https://api.example.test/") is False
+
+    async def stalls(self: httpx.AsyncClient, url: str, **_: Any) -> httpx.Response:
+        raise httpx.ConnectTimeout("timed out")
+
+    monkeypatch.setattr(httpx.AsyncClient, "head", stalls)
+    assert await reachability.endpoint_reachable("https://api.example.test/") is False
+
+
+# -- the provider's result ----------------------------------------------------
+
+
+async def _failed_session_new(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, reachable: bool | None = None, **error: Any,
+) -> ResultEvent:
+    config, _ = _install(monkeypatch, tmp_path, new_error="boom", **error)
+    probes: list[str] = []
+
+    async def probe(provider: str, model: str = "") -> bool | None:
+        probes.append(provider)
+        return reachable
+
+    monkeypatch.setattr(reachability, "provider_reachable", probe)
+    provider = FakeAcpProvider(config.workspace_root, config=config)
+    try:
+        events = await asyncio.wait_for(_run_turn(provider, _request()), timeout=10)
+    finally:
+        await provider.disconnect()
+    assert len(events) == 1 and isinstance(events[0], ResultEvent)
+    return events[0]
+
+
+async def test_session_new_network_error_is_flagged(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    result = await _failed_session_new(
+        monkeypatch, tmp_path, new_error_code=-32603,
+        new_error_data={"details": "getaddrinfo ENOTFOUND api.anthropic.com"},
+    )
+    assert result.is_error and result.prompt_not_sent and result.network_unavailable
+    assert result.result == "fake could not reach its provider: the network is unavailable. The turn did not run."
+
+
+async def test_opaque_session_new_error_is_network_only_when_the_endpoint_is_down(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    down = await _failed_session_new(
+        monkeypatch, tmp_path, reachable=False, new_error_code=-32603,
+        new_error_data={"details": "Query closed before response received"},
+    )
+    assert down.prompt_not_sent and down.network_unavailable
+
+    up = await _failed_session_new(
+        monkeypatch, tmp_path, reachable=True, new_error_code=-32603,
+        new_error_data={"details": "Query closed before response received"},
+    )
+    assert up.prompt_not_sent and not up.network_unavailable
+    assert up.result == "fake could not complete the turn."
+
+
+async def test_auth_error_at_session_new_is_not_a_network_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    result = await _failed_session_new(
+        monkeypatch, tmp_path, reachable=False, new_error_code=-32000,
+        new_error_data={"details": "fetch failed"},
+    )
+    assert result.prompt_not_sent and not result.network_unavailable
+
+
+async def test_prompt_phase_failure_is_not_flagged_unsent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from ciao.providers.acp.session import AcpSession
+
+    config, _ = _install(monkeypatch, tmp_path, sessions=["a"])
+
+    async def broken_prompt(self: AcpSession, blocks: list[dict[str, Any]]) -> Any:
+        raise _internal(data={"details": "getaddrinfo ENOTFOUND api.anthropic.com"})
+
+    monkeypatch.setattr(AcpSession, "_run_prompt", broken_prompt)
+    provider = FakeAcpProvider(config.workspace_root, config=config)
+    try:
+        events = await asyncio.wait_for(_run_turn(provider, _request()), timeout=10)
+    finally:
+        await provider.disconnect()
+    result = events[-1]
+    assert isinstance(result, ResultEvent) and result.is_error
+    # The prompt may have reached the agent: neither flag, so no replay.
+    assert not result.prompt_not_sent and not result.network_unavailable
+
+
+# -- the engine's reaction ----------------------------------------------------
+
+
+def _network_failure(chat_model: str) -> ResultEvent:
+    return ResultEvent(
+        type="result", result="claude could not reach its provider: the network is unavailable. The turn did not run.",
+        session_id=None, is_error=True, effective_model=chat_model, usage={}, quota={},
+        prompt_not_sent=True, network_unavailable=True,
+    )
+
+
+def _unsent_failure(chat_model: str) -> ResultEvent:
+    return ResultEvent(
+        type="result", result="claude could not complete the turn.", session_id=None, is_error=True,
+        effective_model=chat_model, usage={}, quota={}, prompt_not_sent=True,
+    )
+
+
+async def test_unattended_network_failure_arms_the_network_retry(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("retry", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="net")
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
+        yield _network_failure(chat.model)
+
+    pcm.stream_chat = fake_stream_chat  # type: ignore[assignment]
+    await asyncio.wait_for(_consume(pcm.start_stream(chat.chat_id, "daily digest", unattended=True)), timeout=10)
+
+    updated = pcm.get_chat(chat.chat_id)
+    assert updated.retry_status == "pending"
+    assert updated.retry_kind == "network"
+    assert updated.retry_prompt == "daily digest"
+    assert updated.retry_interval_seconds == 600
+    pcm.stop_chat_retry(chat.chat_id)
+
+
+async def test_network_failure_on_a_network_retry_turn_counts_toward_the_cap(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("retry", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="net")
+    assert pcm.arm_network_retry(chat.chat_id, "daily digest") == "armed"
+    prompts: list[str] = []
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
+        prompts.append(prompt)
+        yield _network_failure(chat.model)
+
+    pcm.stream_chat = fake_stream_chat  # type: ignore[assignment]
+    for attempt in (1, 2, 3):
+        stream = pcm.try_chat_retry_now(chat.chat_id)
+        assert stream is not None
+        await asyncio.wait_for(_consume(stream), timeout=10)
+        if attempt < 3:
+            assert chat.retry_status == "pending"
+            assert chat.retry_attempts == attempt
+    assert prompts == ["daily digest"] * 3
+    # The third failed replay hit the cap: the retry stops and the run fails.
+    assert chat.retry_status == "stopped"
+
+
+async def test_attended_network_failure_arms_a_connection_retry_with_the_original_prompt(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("retry", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="net")
+    chat.session_id = "sess-old"
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
+        yield _network_failure(chat.model)
+
+    pcm.stream_chat = fake_stream_chat  # type: ignore[assignment]
+    await asyncio.wait_for(_consume(pcm.start_stream(chat.chat_id, "summarise the inbox")), timeout=10)
+
+    updated = pcm.get_chat(chat.chat_id)
+    assert updated.retry_status == "pending"
+    assert updated.retry_kind == "connection"
+    assert updated.retry_prompt == "summarise the inbox"
+    assert updated.retry_unattended is False
+    pcm.stop_chat_retry(chat.chat_id)
+
+
+async def test_non_network_unsent_failure_arms_nothing_and_offers_a_resend(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("retry", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="net")
+    chat.session_id = "sess-old"
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
+        yield _unsent_failure(chat.model)
+
+    pcm.stream_chat = fake_stream_chat  # type: ignore[assignment]
+    await asyncio.wait_for(_consume(pcm.start_stream(chat.chat_id, "daily digest", unattended=True)), timeout=10)
+
+    updated = pcm.get_chat(chat.chat_id)
+    assert updated.retry_status == ""
+    assert updated.failure_resend == {"prompt": "daily digest", "images": [], "unattended": True}
+    payload = updated.to_dict()
+    assert payload["resend_eligible"] is True
+    # Even with a session, "continue" would answer a turn the agent never saw.
+    assert payload["recovery_eligible"] is False
+    reloaded = _make_manager(tmp_path).get_chat(chat.chat_id)
+    assert reloaded.failure_resend == updated.failure_resend
+
+
+async def test_a_failure_after_the_prompt_was_sent_offers_no_resend(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("retry", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="net")
+    chat.session_id = "sess-old"
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
+        yield ResultEvent(
+            type="result", result="claude could not complete the turn.", session_id="sess-old",
+            is_error=True, effective_model=chat.model, usage={}, quota={},
+        )
+
+    pcm.stream_chat = fake_stream_chat  # type: ignore[assignment]
+    await asyncio.wait_for(_consume(pcm.start_stream(chat.chat_id, "task")), timeout=10)
+    payload = pcm.get_chat(chat.chat_id).to_dict()
+    assert payload["resend_eligible"] is False
+    assert payload["recovery_eligible"] is True
+
+
+def _retry_client(pcm) -> TestClient:
+    from ciao.web.routes_api import chat_retry
+
+    app = Starlette(routes=[Route("/chats/{chat_id}/retry", chat_retry, methods=["POST"])])
+    app.state.project_chat_manager = pcm
+    return TestClient(app, raise_server_exceptions=False)
+
+
+def test_resend_failed_route_replays_the_original_request(tmp_path: Path) -> None:
+    sent: list[tuple[str, dict]] = []
+
+    async def scenario() -> None:
+        pcm = _make_manager(tmp_path)
+        project = pcm.create_project("retry", workspace="personal")
+        chat = pcm.create_chat(project.project_id, title="net")
+
+        async def failing(chat_id, prompt, images=None, **_kwargs):
+            yield _unsent_failure(chat.model)
+
+        pcm.stream_chat = failing  # type: ignore[assignment]
+        await asyncio.wait_for(_consume(pcm.start_stream(chat.chat_id, "daily digest")), timeout=10)
+        failure_id = chat.failure_id
+        assert failure_id and chat.to_dict()["resend_eligible"] is True
+
+        async def succeeding(chat_id, prompt, images=None, **kwargs):
+            sent.append((prompt, kwargs))
+            yield ResultEvent(
+                type="result", result="digest", session_id="sess-new", is_error=False,
+                effective_model=chat.model, usage={}, quota={},
+            )
+
+        pcm.stream_chat = succeeding  # type: ignore[assignment]
+        stale = await asyncio.to_thread(
+            _retry_client(pcm).post, f"/chats/{chat.chat_id}/retry",
+            json={"action": "resend_failed", "failure_id": "other"},
+        )
+        assert stale.status_code == 409
+        bad = await asyncio.to_thread(
+            _retry_client(pcm).post, f"/chats/{chat.chat_id}/retry",
+            json={"action": "resend_failed", "failure_id": failure_id, "prompt": "x"},
+        )
+        assert bad.status_code == 400
+        assert pcm.resend_unsent_failure(chat.chat_id, failure_id) is not None
+        stream = pcm._broker.get(chat.chat_id)
+        assert stream is not None
+        events = await asyncio.wait_for(_consume(stream), timeout=10)
+        echo = next(e for e in events if e.get("type") == "user_echo")
+        assert echo["origin"] == "retry"
+        assert chat.retry_status == ""
+        assert chat.last_response_status == "success"
+        assert chat.to_dict()["resend_eligible"] is False
+
+    asyncio.run(scenario())
+    assert [prompt for prompt, _ in sent] == ["daily digest"]
+
+
+def test_schedule_run_that_fails_before_the_agent_waits_as_retrying(tmp_path: Path) -> None:
+    async def scenario():
+        pcm = _make_manager(tmp_path)
+        store = ScheduleStore(tmp_path / ".runtime")
+        pcm.schedule_store = store
+        project = pcm.create_project("Holder", workspace="personal")
+        chat = pcm.create_chat(project.project_id, title="Daily brief", model="opus")
+        entry = store.create(
+            daily_time_utc="08:00", prompt="brief", model="opus",
+            chat_id=0, frequency="daily", web_chat_id=chat.chat_id, workspace="personal",
+        )
+
+        async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
+            yield _network_failure(chat.model)
+
+        pcm.stream_chat = fake_stream_chat  # type: ignore[assignment]
+        result = await pcm.dispatch_schedule(entry, entry.prompt, "opus", "auto", "claude")
+        stored = store.get(entry.schedule_id)
+        retry = (chat.retry_status, chat.retry_kind, chat.retry_prompt)
+        pcm.stop_chat_retry(chat.chat_id)
+        return result, stored, retry
+
+    result, stored, retry = asyncio.run(scenario())
+    assert result["status"] == "retrying"
+    assert stored is not None and stored.last_status == "retrying"
+    assert retry == ("pending", "network", "brief")

@@ -264,6 +264,16 @@ class ChatStreamingHost(Protocol):
         quota_reset_at: datetime | None = None,
     ) -> bool: ...
 
+    def arm_network_retry(
+        self, chat_id: str, prompt: str = "", *, provenance: dict | None = None
+    ) -> str: ...
+
+    @staticmethod
+    def _failed_turn_provenance(chat: ChatInfo | None) -> dict: ...
+
+    @staticmethod
+    def _image_refs(images: list[ImageAttachment] | None) -> list[str]: ...
+
     def _stop_result_payload(
         self, chat_id: str, *, turn_index: int | None, text: str
     ) -> dict[str, object]: ...
@@ -699,6 +709,9 @@ class ChatStreaming:
 
         hidden_turn = False
         retry_armed = False
+        # The failed turn's request when its prompt never reached the agent
+        # (``ResultEvent.prompt_not_sent``): a Retry re-sends it as it was.
+        unsent_failure: dict[str, Any] | None = None
         not_started: PromptNotStartedEvent | None = None
         completed_execution: ExecutionIdentity | None = None
 
@@ -711,6 +724,41 @@ class ChatStreaming:
             armed = bool(self._host._arm_retry(*args, **kwargs))
             retry_armed = retry_armed or armed
             return armed
+
+        def _arm_network_retry(
+            prompt_text: str,
+            prompt_images: list[ImageAttachment] | None,
+            *,
+            reason: str,
+            unattended_turn: bool,
+        ) -> None:
+            """Arm a retry for a turn the network stopped before its prompt was sent.
+
+            An unattended turn (a schedule, webhook or network-retry run) gets the
+            network retry an agent arms with ``chat_retry``: backoff, cap, and the
+            schedule row waits as "retrying". A person's turn gets the connection
+            retry, which keeps it attended. Both replay the original prompt:
+            nothing reached the agent, so there is nothing to continue.
+            """
+            if compact or hidden_turn:
+                return
+            if unattended_turn:
+                outcome = self._host.arm_network_retry(
+                    chat_id, prompt_text,
+                    provenance=self._host._failed_turn_provenance(self._host._chats.get(chat_id)),
+                )
+                logger.info("chat %s: network retry after a pre-agent network failure: %s", chat_id, outcome)
+                return
+            _arm_retry(
+                chat_id,
+                stream,
+                kind="connection",
+                current_prompt=prompt_text,
+                current_images=prompt_images,
+                had_progress=False,
+                reason=reason,
+                unattended=False,
+            )
 
         try:
             while True:
@@ -751,7 +799,7 @@ class ChatStreaming:
                     nonlocal question_paused, had_error, last_error_text
                     nonlocal had_provider_progress, turn_result_published
                     nonlocal last_assistant_text, last_answer_text
-                    nonlocal not_started
+                    nonlocal not_started, unsent_failure
                     # Set once Stop cancelled this turn's prompt: the turn's
                     # bookkeeping was rolled back, so its result must not
                     # recreate any of it.
@@ -931,7 +979,23 @@ class ChatStreaming:
                                 had_error = True
                                 result_text = event.result or ""
                                 last_error_text = result_text
-                                if event.quota_limited or chat_service._is_retryable_quota_error(result_text):
+                                unsent_failure = (
+                                    {
+                                        "prompt": run_prompt,
+                                        "images": self._host._image_refs(run_images) or [],
+                                        "unattended": run_unattended,
+                                    }
+                                    if event.prompt_not_sent and not (run_compact or hidden_turn) and run_prompt.strip()
+                                    else None
+                                )
+                                if event.network_unavailable and event.prompt_not_sent:
+                                    _arm_network_retry(
+                                        run_prompt,
+                                        run_images,
+                                        reason=result_text or "network unavailable",
+                                        unattended_turn=run_unattended,
+                                    )
+                                elif event.quota_limited or chat_service._is_retryable_quota_error(result_text):
                                     _arm_retry(
                                         chat_id,
                                         stream,
@@ -1436,6 +1500,7 @@ class ChatStreaming:
                     else ""
                 )
                 chat_meta.failure_id = uuid.uuid4().hex if had_error else ""
+                chat_meta.failure_resend = dict(unsent_failure) if had_error and unsent_failure else {}
                 if not had_error and last_answer_text.strip():
                     # The sidebar snippet rides this save rather than a second
                     # full registry write after the repo refresh below.
@@ -2453,6 +2518,7 @@ class ChatStreaming:
                             chat_now.last_response_status = "success"
                             chat_now.last_error = ""
                             chat_now.failure_id = ""
+                            chat_now.failure_resend = {}
                             self._host._save()
                         title = chat_now.title if chat_now else "Ciaobot"
                         if settled:
@@ -2488,6 +2554,7 @@ class ChatStreaming:
                             )
                             chat_now.last_error = last_error
                             chat_now.failure_id = uuid.uuid4().hex if is_error else ""
+                            chat_now.failure_resend = {}
                             self._host._save()
                         if settled:
                             self._host._flush_result_announce(chat_id)

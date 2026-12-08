@@ -19,7 +19,9 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal, Mapping
 from ciao import shared_brain
 from ciao.config import RESTART_EXIT_CODE, CiaoConfig
 from ciao.models import BridgeMode
+from ciao.providers.reachability import provider_reachable
 from ciao.schedules import (
+    CATCH_UP_STAGGER_S,
     ScheduleEntry,
     ScheduleManager,
     ScheduleStore,
@@ -1033,6 +1035,9 @@ async def _run_server_locked(
         on_change=lambda: publish_automations_changed(pcm),
         owner_alive=pcm.loop_owner_alive,
         on_loop_stopped=lambda entry, tool: pcm.note_loop_stopped(entry, tool),
+        # Catch-up after a wake waits for the network and staggers its runs.
+        provider_reachable=provider_reachable,
+        catch_up_stagger_s=CATCH_UP_STAGGER_S,
     )
 
     # Create and wire up web app. The MCP control plane is mandatory for chat;
