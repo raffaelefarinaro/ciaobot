@@ -226,8 +226,23 @@ _OPENCODE_QUOTA_ERRORS = frozenset({
 _PROVIDER_ERROR_MAX_CHARS = 500
 
 
-def _opencode_provider_error(exc: RequestError, data: Mapping[str, Any]) -> str | None:
-    """The provider's sentence from an OpenCode provider error, redacted and bounded."""
+def _model_provider(model: str) -> str:
+    """The upstream provider id an OpenCode model is routed through (`ollama-cloud/kimi` -> `ollama-cloud`)."""
+    head, sep, _ = model.partition("/")
+    if not sep:
+        return ""
+    return "".join(ch for ch in head if ch.isascii() and (ch.isalnum() or ch in "._-"))[:64]
+
+
+def _opencode_provider_error(
+    exc: RequestError, data: Mapping[str, Any], *, model: str = "",
+) -> str | None:
+    """The provider's sentence from an OpenCode provider error, redacted and bounded.
+
+    Prefixed with the upstream provider id when the model names one: a
+    provider's own sentence often does not ("you have reached your session
+    usage limit"), and an OpenCode chat can route through many providers.
+    """
     name = data.get("errorName")
     if not isinstance(name, str) or not name.startswith("provider."):
         return None
@@ -238,7 +253,9 @@ def _opencode_provider_error(exc: RequestError, data: Mapping[str, Any]) -> str 
     text = text.removeprefix("Internal error:").strip()
     if len(text) > _PROVIDER_ERROR_MAX_CHARS:
         text = text[: _PROVIDER_ERROR_MAX_CHARS - 1].rstrip() + "…"
-    return text or f"The model provider returned an error ({name})."
+    provider = _model_provider(model)
+    text = text or f"The model provider returned an error ({name})."
+    return f"{provider}: {text}" if provider else text
 
 
 def _missing_session(exc: RequestError, session_id: str) -> bool:
@@ -1147,7 +1164,9 @@ class AcpSession:
                             type="result", result=_OPENCODE_AUTH_FAILED,
                             session_id=self.session_id, is_error=True,
                         )
-                    if (message := _opencode_provider_error(exc, data)) is not None:
+                    if (message := _opencode_provider_error(
+                        exc, data, model=self._current_model(),
+                    )) is not None:
                         logger.warning("opencode prompt failed with provider error %s.", error_name)
                         return ResultEvent(
                             type="result", result=message,
