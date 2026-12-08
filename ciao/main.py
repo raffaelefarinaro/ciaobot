@@ -30,6 +30,7 @@ from ciao.schedules import (
 from ciao.sessions import StateStore
 from ciao.signals import RestartRequested
 from ciao.transcripts import TranscriptStore
+from ciao.sync_skills import prune_install_root_projections, stale_install_root
 from ciao.upgrade import update_skills
 from ciao.web.app import create_app
 from ciao.error_log import cap_service_logs, install_asyncio_noise_filter, setup_error_logging
@@ -900,6 +901,27 @@ async def _run_server_locked(
             targets = config.agent_root_targets()
             for root, _name in targets:
                 update_skills(str(root))
+            # Nothing syncs the install root, so copies an older version seeded
+            # there would stay frozen and still be discovered from the parent
+            # directory by every provider. Remove the Ciaobot-owned ones.
+            agent_roots = [root for root, _name in targets]
+            install_root = stale_install_root(config.workspace_root, agent_roots)
+            if install_root is not None:
+                try:
+                    removed = prune_install_root_projections(install_root, agent_roots)
+                except Exception:
+                    # Cleanup only: never report the skill install as failed.
+                    logger.exception(
+                        "Could not prune stale Ciaobot assets from the install root %s",
+                        install_root,
+                    )
+                else:
+                    if removed:
+                        logger.info(
+                            "Removed %d stale Ciaobot asset(s) from the install root %s",
+                            removed,
+                            install_root,
+                        )
             tracker.done("update_skills")
         except Exception:
             tracker.fail("update_skills", "skill install failed")
