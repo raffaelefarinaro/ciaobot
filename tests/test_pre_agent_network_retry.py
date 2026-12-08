@@ -146,6 +146,17 @@ async def test_session_new_network_error_is_flagged(monkeypatch: pytest.MonkeyPa
     assert result.result == "fake could not reach its provider: the network is unavailable. The turn did not run."
 
 
+async def test_named_network_cause_is_local_when_the_endpoint_answers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    # A refused connection in session/new can be a local MCP server or proxy.
+    result = await _failed_session_new(
+        monkeypatch, tmp_path, reachable=True, new_error_code=-32603,
+        new_error_data={"details": "connect ECONNREFUSED 127.0.0.1:8080"},
+    )
+    assert result.prompt_not_sent and not result.network_unavailable
+
+
 async def test_opaque_session_new_error_is_network_only_when_the_endpoint_is_down(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
@@ -227,6 +238,26 @@ async def test_unattended_network_failure_arms_the_network_retry(tmp_path: Path)
     assert updated.retry_kind == "network"
     assert updated.retry_prompt == "daily digest"
     assert updated.retry_interval_seconds == 600
+    pcm.stop_chat_retry(chat.chat_id)
+
+
+async def test_unattended_network_retry_keeps_the_turns_images(tmp_path: Path) -> None:
+    from ciao.models import ImageAttachment
+
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("retry", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="net")
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
+        yield _network_failure(chat.model)
+
+    pcm.stream_chat = fake_stream_chat  # type: ignore[assignment]
+    images = [ImageAttachment(path=tmp_path / "shot.png", mime_type="image/png", original_filename="shot.png")]
+    await asyncio.wait_for(
+        _consume(pcm.start_stream(chat.chat_id, "describe", images=images, unattended=True)), timeout=10,
+    )
+    assert chat.retry_kind == "network"
+    assert chat.retry_image_refs == ["shot.png"]
     pcm.stop_chat_retry(chat.chat_id)
 
 
@@ -370,6 +401,21 @@ def test_resend_failed_route_replays_the_original_request(tmp_path: Path) -> Non
 
     asyncio.run(scenario())
     assert [prompt for prompt, _ in sent] == ["daily digest"]
+
+
+def test_continue_recovery_is_refused_for_a_request_that_never_reached_the_agent(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("retry", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="net")
+    chat.session_id, chat.last_error, chat.last_response_status, chat.failure_id = "sess", "failed", "error", "failure"
+    chat.failure_resend = {"prompt": "daily digest", "images": [], "unattended": True}
+    pcm._save()
+    response = _retry_client(pcm).post(
+        f"/chats/{chat.chat_id}/retry", json={"action": "continue_recovery_now", "failure_id": "failure"},
+    )
+    assert response.status_code == 409
+    assert response.json()["code"] == "resend_required"
+    assert chat.retry_status != "pending"
 
 
 def test_schedule_run_that_fails_before_the_agent_waits_as_retrying(tmp_path: Path) -> None:

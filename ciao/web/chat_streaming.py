@@ -265,7 +265,8 @@ class ChatStreamingHost(Protocol):
     ) -> bool: ...
 
     def arm_network_retry(
-        self, chat_id: str, prompt: str = "", *, provenance: dict | None = None
+        self, chat_id: str, prompt: str = "", *, provenance: dict | None = None,
+        image_refs: list[str] | None = None,
     ) -> str: ...
 
     @staticmethod
@@ -746,6 +747,7 @@ class ChatStreaming:
                 outcome = self._host.arm_network_retry(
                     chat_id, prompt_text,
                     provenance=self._host._failed_turn_provenance(self._host._chats.get(chat_id)),
+                    image_refs=self._host._image_refs(prompt_images),
                 )
                 logger.info("chat %s: network retry after a pre-agent network failure: %s", chat_id, outcome)
                 return

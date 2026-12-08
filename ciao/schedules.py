@@ -4155,7 +4155,8 @@ class ScheduleManager:
                 await _catch_up_sleep(self._catch_up_stagger_s)
             if self._provider_reachable is not None or self._catch_up_stagger_s > 0:
                 # The pass waited: re-read the row, which may have been edited,
-                # paused, deleted or already run meanwhile.
+                # paused, deleted or already run meanwhile, and dispatch what it
+                # says now, stamped with the time it actually fires.
                 if self._admission_refuses():
                     logger.info("Schedule catch-up stopped: a server update is pending")
                     break
@@ -4166,6 +4167,14 @@ class ScheduleManager:
                     or current_row.last_dispatched_at != base.last_dispatched_at
                 ):
                     continue
+                entry, base = current_row, dataclasses.replace(current_row)
+                _, model, mode, provider = (
+                    self._resolve_target(entry)
+                    if self._resolve_target is not None
+                    else ("claude", entry.model, NO_RESOLVER_RUN_MODE, entry.provider)
+                )
+                current = _now_utc() if now is None else current
+                localized = current.astimezone(ZoneInfo(entry.timezone_name))
             logger.info(
                 "Schedule %s: catch-up fire (latest missed %s, now %s%s)",
                 entry.schedule_id,

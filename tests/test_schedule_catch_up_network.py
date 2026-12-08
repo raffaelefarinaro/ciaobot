@@ -164,3 +164,26 @@ async def test_catch_up_without_a_probe_fires_at_once(tmp_path: Path) -> None:
     await _drain()
     assert fired == [entry.schedule_id for entry in entries]
     assert dispatched == fired
+
+
+async def test_catch_up_dispatches_the_row_as_edited_while_it_waited(tmp_path: Path, clock: _Clock) -> None:
+    store = ScheduleStore(tmp_path)
+    entry = _missed(store, "old prompt")
+    seen: list[str] = []
+
+    async def probe(provider: str, model: str) -> bool | None:
+        if clock.now == 0:
+            edited = store.get(entry.schedule_id)
+            edited.prompt = "new prompt"
+            store.replace(edited)
+            return False
+        return True
+
+    async def dispatch(entry, model, mode, provider, *, target_chat_id=None):
+        seen.append(entry.prompt)
+
+    mgr = ScheduleManager(store=store, dispatch_to_web=dispatch, provider_reachable=probe)
+    assert await mgr.catch_up(now=_NOW) == [entry.schedule_id]
+    await _drain()
+    assert seen == ["new prompt"]
+    assert store.get(entry.schedule_id).prompt == "new prompt"

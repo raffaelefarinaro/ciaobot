@@ -4944,7 +4944,7 @@ async function retryFromError(errorIdx: number) {
   try {
     await sendRecovery(ready)
   } catch (e) {
-    store.pushErrorToast('Could not continue', store.unknownRecoveryOutcomes[ready.chatId]
+    store.pushErrorToast(ready.mode === 'resend' ? 'Could not retry' : 'Could not continue', store.unknownRecoveryOutcomes[ready.chatId]
       ? 'The outcome is unknown. Check recovery status and reconcile the chat; do not retry yet.'
       : `The failure may have changed or another retry is pending. Inspect the saved schedule. ${errorMessage(e)}`)
   }

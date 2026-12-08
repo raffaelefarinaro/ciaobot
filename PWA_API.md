@@ -883,6 +883,8 @@ curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/chats/
 # continue. Re-send the original request, with its images, as a Retry turn with
 # {"action":"resend_failed","failure_id":"<current failure_id>"}. A stale
 # failure, busy chat or pending retry returns 409; an invalid request returns 400.
+# `continue_recovery`/`continue_recovery_now` on such a failure return 409 with
+# `code: "resend_required"`.
 # When such a failure was caused by the network, the engine arms a retry itself:
 # an unattended run (schedule, webhook) gets the `network` retry kind (10, 20,
 # then 40 minutes, three attempts; its schedule row reads "retrying" until the

@@ -8900,7 +8900,10 @@ class ProjectChatManager:
         self._settle_schedule_retry(chat_id, succeeded=False)
         return chat
 
-    def arm_network_retry(self, chat_id: str, prompt: str = "", *, provenance: dict | None = None) -> str:
+    def arm_network_retry(
+        self, chat_id: str, prompt: str = "", *, provenance: dict | None = None,
+        image_refs: list[str] | None = None,
+    ) -> str:
         """Arm or re-arm a deferred re-run of this chat's prompt after a network outage.
 
         Returns "armed", "exhausted", "no_prompt" or "not_found". With no prompt,
@@ -8921,6 +8924,9 @@ class ProjectChatManager:
             text = (live.prompt_text or "").strip()
         if not text:
             return "no_prompt"
+        images = list(image_refs or [])
+        if not images and chat.retry_status == "pending" and chat.retry_kind == _NETWORK_RETRY_KIND and text == chat.retry_prompt:
+            images = list(chat.retry_image_refs)
         if chat.retry_kind != _NETWORK_RETRY_KIND:
             # Same budget rule as _arm_retry: a new kind starts at zero.
             chat.retry_kind = _NETWORK_RETRY_KIND
@@ -8933,6 +8939,7 @@ class ProjectChatManager:
             text,
             reason=_NETWORK_RETRY_REASON,
             interval_seconds=_network_retry_interval(chat.retry_attempts),
+            image_refs=images,
             _network=True,
             _prompt_parts=prompt_parts,
             _provenance=provenance,

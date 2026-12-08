@@ -630,18 +630,23 @@ class AcpProvider(BaseProvider):
     ) -> bool:
         """Whether a failure before the prompt was sent came from the network.
 
-        A cause the error names decides alone; an unnamed one is decided by
-        probing this provider's endpoint (`reachability`). An agent with no
-        known endpoint is never classed as a network failure on an unnamed cause.
+        Only a failure that names a network cause, or names none, is a
+        candidate; the provider's endpoint is then probed (`reachability`).
+        An endpoint that answers means the failure was local (a refused MCP
+        server or proxy, a stalled CLI), so it is not retried as a network
+        one. With no known endpoint, a named cause decides alone and an
+        unnamed one is never a network failure.
         """
         cause = pre_agent_failure_cause(exc, connection_alive=connection_alive)
-        if cause != "unknown":
-            return cause == "network"
+        if cause == "other":
+            return False
         try:
             reachable = await reachability.provider_reachable(self.spec.id, request.model)
         except Exception:  # noqa: BLE001 — the probe is advisory; the turn already failed
             logger.exception("%s reachability probe failed", self.spec.id)
-            return False
+            reachable = None
+        if reachable is None:
+            return cause == "network"
         return reachable is False
 
     def _managed_entry_refusal(self, request: AgentRequest) -> StreamEvent | None:
