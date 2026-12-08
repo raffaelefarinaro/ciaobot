@@ -199,6 +199,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 - Background-run completion notices omit the collapsed verdict badge; details retain known outcomes and diagnostics.
 - A chat with tracked background work and no foreground stream has a quiet background-work line, without implying the composer is blocked. Home and sidebar activity reflect the same live-session subagent count. Keep named calls from the current foreground trace in the composer; history cards alone are not liveness evidence.
 - First-load skeletons mirror the loaded layout and preserve its dimensions. Announce the load once; keep decorative shapes quiet, avoid a second loading message, and keep existing data visible on refresh. See [loading placeholders](web/README.md#loading-placeholders).
+- A disabled button looks unavailable, not just inert: `--fg3` text, no fill, `not-allowed` cursor, and no hover or press feedback (`.btn-primary:disabled`, the chat error card's actions). Say why next to it when the reason is not obvious.
 - Prefer visible, named controls. Every drag, swipe or hover action has a keyboard/touch path. Scope gesture capture to the surface that owns it. A shortcut has one owner; a blocking prompt can claim workspace digits only while showing them on its own choices.
 
 ## Do's and Don'ts

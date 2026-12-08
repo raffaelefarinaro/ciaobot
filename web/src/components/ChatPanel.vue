@@ -353,6 +353,7 @@
                   v-if="!hasPendingRetry && lastUserBefore(i) && !hasLaterItem(i)"
                   class="retry-btn"
                   :disabled="!recoveryForError(i) || view.isStreaming"
+                  :title="retryBlockedReason(i) || undefined"
                   @click="retryFromError(i)"
                 >Retry</button>
                 <!-- See errorBubbleAction for which fix a known error gets. -->
@@ -374,8 +375,7 @@
                   @click="openFixChat(i)"
                 >Fix this error</button>
               </div>
-              <p v-if="!recoveryForError(i) && !hasPendingRetry">Recovery is unavailable until this failure and its history are verified. Recovery sends “continue”, not the original request.</p>
-              <p v-else-if="recoveryForError(i) && !hasPendingRetry">Recovery sends “continue”, not the original request. The provider may no longer have the session.</p>
+              <p v-if="!hasPendingRetry && lastUserBefore(i) && !hasLaterItem(i)" class="retry-note">{{ retryNote(i) }}</p>
               <ProviderSignInHint
                 v-if="!hasPendingRetry && isProviderAuthError(item.msg.content) && lastUserBefore(i) && !hasLaterItem(i) && !chat.archived"
                 :provider="chat.provider"
@@ -2445,6 +2445,9 @@ interface RecoveryContext {
   chatId: string
   failureId: string
   errorIdx: number | null
+  // 'resend' when the failed turn never reached the agent: the original
+  // request is sent again. 'continue' resumes the session with "continue".
+  mode: RecoveryMode
 }
 
 const pickerMode = ref<PickerMode>('normal')
@@ -4748,7 +4751,16 @@ const retryCoveredFixable = computed(() => {
   const msg = retryCoveredItem.value
   return Boolean(msg) && errorQuickAction(msg!.content) === 'fix'
 })
-const readyRecovery = ref<{ chatId: string; failureId: string; rowIndex: number } | null>(null)
+// How a verified failure is retried: 'resend' re-sends the original request
+// (the failed turn never reached the agent, so there is nothing to continue),
+// 'continue' resumes the provider session with "continue".
+type RecoveryMode = 'resend' | 'continue'
+const readyRecovery = ref<{ chatId: string; failureId: string; rowIndex: number; mode: RecoveryMode } | null>(null)
+// True while the failure shown is being verified, so a disabled Retry says why.
+const recoveryChecking = ref(false)
+// The verified failure reached the agent and left no session: there is nothing
+// to continue and the request may have run, so it is not re-sent automatically.
+const recoverySentWithoutSession = ref(false)
 let recoveryReadGeneration = 0
 watch(
   () => [chat.value?.chat_id, chat.value?.failure_id, view.isStreaming,
@@ -4756,6 +4768,8 @@ watch(
   async () => {
     const generation = ++recoveryReadGeneration
     readyRecovery.value = null
+    recoveryChecking.value = false
+    recoverySentWithoutSession.value = false
     const chatId = chat.value?.chat_id
     if (!chatId || view.isStreaming) return
     const index = renderItems.value.findIndex((_it, i) => isErrorItem(i) && !hasLaterItem(i))
@@ -4763,6 +4777,7 @@ watch(
     if (!item || !('msg' in item) || typeof item.msg.i !== 'number') return
     const displayed = item.msg
     const rowIndex = item.msg.i
+    recoveryChecking.value = true
     try {
       const path = `/api/chats/${encodeURIComponent(chatId)}`
       const before = await api.get<ChatInfo>(path)
@@ -4781,17 +4796,25 @@ watch(
         }
       }
       const after = await api.get<ChatInfo>(path)
+      if (generation === recoveryReadGeneration && after.failure_id && before.failure_id === after.failure_id
+          && chat.value?.failure_id === after.failure_id && !after.session_id
+          && !after.resend_eligible && !after.recovery_eligible && after.retry?.status !== 'pending') {
+        recoverySentWithoutSession.value = true
+      }
       const last = [...rows].reverse().find(row => !row.tool_name && ['user', 'assistant', 'system'].includes(row.role))
       const lastUser = [...rows].reverse().find(row => row.role === 'user')
       if (generation !== recoveryReadGeneration || chat.value?.chat_id !== chatId || view.isStreaming
-          || !before.failure_id || before.failure_id !== after.failure_id || chat.value.failure_id !== after.failure_id || !after.recovery_eligible
+          || !before.failure_id || before.failure_id !== after.failure_id || chat.value.failure_id !== after.failure_id
+          || !(after.resend_eligible || after.recovery_eligible)
           || before.user_turn_count !== after.user_turn_count || typeof after.user_turn_count !== 'number'
           || lastUser?.turn_index !== after.user_turn_count - 1
           || !last || last.i !== displayed.i || last.content.trim() !== displayed.content.trim()
           || !(last.is_error || (last.role === 'system' && isErrorMsg(last.content)))) return
-      readyRecovery.value = { chatId, failureId: after.failure_id, rowIndex }
+      readyRecovery.value = { chatId, failureId: after.failure_id, rowIndex, mode: after.resend_eligible ? 'resend' : 'continue' }
     } catch {
       // A failed or lagging read cannot establish which failure is displayed.
+    } finally {
+      if (generation === recoveryReadGeneration) recoveryChecking.value = false
     }
   }, { immediate: true },
 )
@@ -4910,13 +4933,37 @@ function errorHasActions(errorIdx: number, content: string): boolean {
   const signIn = isProviderAuthError(content) && canRetry && !chat.value.archived
   return canRetry || errorBubbleAction(errorIdx, content) !== null || signIn
 }
+// Why the error card's Retry cannot run now, or '' when it can. Shown under the
+// card and as the button's title, so a disabled Retry is never a silent no-op.
+function retryBlockedReason(errorIdx: number): string {
+  if (view.isStreaming) return 'Retry is available when the current turn ends.'
+  if (recoveryForError(errorIdx)) return ''
+  if (recoveryChecking.value) return 'Checking this failure before Retry is offered…'
+  if (recoverySentWithoutSession.value) {
+    return 'The request reached the agent and may have run, and no session is left to continue, so it cannot be resent automatically. Send a new message to try again.'
+  }
+  return 'Retry is unavailable: this failure and its history could not be verified. Refresh the chat to check again.'
+}
+// What the error card's Retry will send, for the line under the card.
+function retryNote(errorIdx: number): string {
+  const ready = recoveryForError(errorIdx)
+  if (!ready) return retryBlockedReason(errorIdx)
+  return ready.mode === 'resend'
+    ? 'The request never reached the agent. Retry sends the original request again.'
+    : 'Retry sends “continue”, not the original request. The provider may no longer have the session.'
+}
+// Run a verified retry: re-send the request that never reached the agent, or continue the session.
+async function sendRecovery(ready: { chatId: string; failureId: string; mode: RecoveryMode }) {
+  if (ready.mode === 'resend') await store.resendFailedTurn(ready.chatId, ready.failureId)
+  else await store.continueRecovery(ready.chatId, ready.failureId, true)
+}
 async function retryFromError(errorIdx: number) {
   const ready = recoveryForError(errorIdx)
   if (!ready || chat.value.archived || hasPendingRetry.value) return
   try {
-    await store.continueRecovery(ready.chatId, ready.failureId, true)
+    await sendRecovery(ready)
   } catch (e) {
-    store.pushErrorToast('Could not continue', store.unknownRecoveryOutcomes[ready.chatId]
+    store.pushErrorToast(ready.mode === 'resend' ? 'Could not retry' : 'Could not continue', store.unknownRecoveryOutcomes[ready.chatId]
       ? 'The outcome is unknown. Check recovery status and reconcile the chat; do not retry yet.'
       : `The failure may have changed or another retry is pending. Inspect the saved schedule. ${errorMessage(e)}`)
   }
@@ -4938,6 +4985,9 @@ function errorBubbleAction(errorIdx: number, content: string): 'retry-hourly' | 
   if (action === 'switch-model') return 'switch-model'
   if (!lastUserBefore(errorIdx)) return 'fix'
   if (action === 'sign-in') return null
+  // Hourly recovery sends "continue"; a request that never reached the agent
+  // has nothing to continue, so its Retry is the only resend.
+  if (recoveryForError(errorIdx)?.mode === 'resend') return null
   return 'retry-hourly'
 }
 
@@ -5050,7 +5100,7 @@ function openRecoveryPicker(errorIdx: number | null) {
   if (view.isStreaming) return
   const ready = errorIdx === null ? readyRecovery.value : recoveryForError(errorIdx)
   if (!ready || ready.chatId !== chat.value.chat_id) return
-  recoveryContext.value = { chatId: ready.chatId, failureId: ready.failureId, errorIdx }
+  recoveryContext.value = { chatId: ready.chatId, failureId: ready.failureId, errorIdx, mode: ready.mode }
   pickerMode.value = 'recovery'
   stagedThinkingLevel.value = null
   showModelPicker.value = true
@@ -5204,7 +5254,7 @@ async function runRecovery(recovery: RecoveryContext) {
   // The user may have moved to another chat while the picker was open: the
   // retry belongs to the chat it was captured in.
   if (chat.value?.chat_id !== recovery.chatId) return
-  await store.continueRecovery(recovery.chatId, recovery.failureId, true)
+  await sendRecovery(recovery)
 }
 
 async function selectModel(value: string | string[], sectionKey = '') {
@@ -6332,8 +6382,17 @@ onMounted(() => {
   font-weight: 600;
   cursor: pointer;
 }
-.retry-btn:hover { background: var(--border-strong); border-color: var(--fg2); }
-.retry-btn:active { transform: scale(0.97); }
+.retry-btn:hover:not(:disabled) { background: var(--border-strong); border-color: var(--fg2); }
+.retry-btn:active:not(:disabled) { transform: scale(0.97); }
+/* A disabled action reads as unavailable (same treatment as .btn-primary);
+   the note under the card says why. */
+.retry-btn:disabled {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--fg3);
+  cursor: not-allowed;
+  transform: none;
+}
 @media (pointer: coarse) {
   .retry-btn { min-height: var(--touch); }
 }
@@ -6344,7 +6403,7 @@ onMounted(() => {
 }
 
 .fix-btn { color: var(--accent); border-color: var(--accent); }
-.fix-btn:hover { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+.fix-btn:hover:not(:disabled) { background: var(--accent); color: var(--bg); border-color: var(--accent); }
 
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
 

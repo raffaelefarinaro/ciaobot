@@ -268,6 +268,96 @@ describe('ChatPanel retry from error bubble', () => {
     wrapper.unmount()
   })
 
+  it('re-sends the original request when the failed turn never reached the agent', async () => {
+    // A schedule run whose session never opened (the network was down on wake):
+    // no session, so nothing to continue. Retry must re-send the request.
+    const failed = makeChat('chat-1', {
+      failure_id: 'failure-1', recovery_eligible: false, resend_eligible: true, user_turn_count: 1, session_id: '',
+    })
+    const { wrapper, store, sendMessage } = await mountPanel({ chat: failed })
+    const rows = [
+      { role: 'user', content: 'daily digest', turn_index: 0, i: 0 },
+      { role: 'assistant', content: 'claude could not complete the turn.', is_error: true, i: 1 },
+    ]
+    vi.mocked(api.get).mockImplementation((path: string) => {
+      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ items: rows }) as never
+      if (path === '/api/chats/chat-1') return Promise.resolve(failed) as never
+      return Promise.resolve([]) as never
+    })
+    const resend = vi.spyOn(store, 'resendFailedTurn').mockResolvedValue(failed)
+    const recover = vi.spyOn(store, 'continueRecovery').mockResolvedValue(failed)
+    store.messages['chat-1'] = rows as never
+    await flushPromises()
+    const retry = wrapper.findAll('button').find(button => button.text() === 'Retry')!
+    expect(retry.attributes('disabled')).toBeUndefined()
+    expect(wrapper.text()).toContain('Retry sends the original request again')
+    expect(wrapper.text()).not.toContain('continue')
+    // Hourly recovery would send "continue": not offered for an unsent request.
+    expect(wrapper.findAll('button').some(button => button.text() === 'Retry every hour')).toBe(false)
+    await retry.trigger('click')
+    await flushPromises()
+    expect(resend).toHaveBeenCalledWith('chat-1', 'failure-1')
+    expect(recover).not.toHaveBeenCalled()
+    expect(sendMessage).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('says why Retry is disabled when the failure cannot be verified', async () => {
+    const failed = makeChat('chat-1', { failure_id: 'failure-1', recovery_eligible: false, resend_eligible: false, user_turn_count: 1, session_id: 'sess' })
+    const { wrapper, store } = await mountPanel({ chat: failed })
+    const rows = [
+      { role: 'user', content: 'task', turn_index: 0, i: 0 },
+      { role: 'assistant', content: 'claude could not complete the turn.', is_error: true, i: 1 },
+    ]
+    vi.mocked(api.get).mockImplementation((path: string) => {
+      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ items: rows }) as never
+      if (path === '/api/chats/chat-1') return Promise.resolve(failed) as never
+      return Promise.resolve([]) as never
+    })
+    store.messages['chat-1'] = rows as never
+    await flushPromises()
+    const retry = wrapper.findAll('button').find(button => button.text() === 'Retry')!
+    expect(retry.attributes('disabled')).toBeDefined()
+    const reason = 'Retry is unavailable: this failure and its history could not be verified.'
+    expect(retry.attributes('title')).toContain(reason)
+    expect(wrapper.text()).toContain(reason)
+    wrapper.unmount()
+  })
+
+  it('says a request that reached the agent without leaving a session cannot be resent', async () => {
+    const failed = makeChat('chat-1', {
+      failure_id: 'failure-1', recovery_eligible: false, resend_eligible: false, user_turn_count: 1, session_id: '',
+    })
+    const { wrapper, store } = await mountPanel({ chat: failed })
+    const rows = [
+      { role: 'user', content: 'task', turn_index: 0, i: 0 },
+      { role: 'assistant', content: 'claude could not complete the turn.', is_error: true, i: 1 },
+    ]
+    vi.mocked(api.get).mockImplementation((path: string) => {
+      if (path.endsWith('/messages?limit=50')) return Promise.resolve({ items: rows }) as never
+      if (path === '/api/chats/chat-1') return Promise.resolve(failed) as never
+      return Promise.resolve([]) as never
+    })
+    store.messages['chat-1'] = rows as never
+    await flushPromises()
+    const retry = wrapper.findAll('button').find(button => button.text() === 'Retry')!
+    expect(retry.attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('The request reached the agent')
+    expect(wrapper.text()).toContain('Send a new message to try again.')
+    expect(wrapper.text()).not.toContain('Refresh the chat')
+    wrapper.unmount()
+  })
+
+  it('posts resend_failed with the failure identity', async () => {
+    setActivePinia(createPinia())
+    const store = useProjectStore()
+    const chat = makeChat('chat-1', { failure_id: 'failure-1', resend_eligible: true })
+    store.chats = [chat]
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ ...chat, failure_id: '', resend_eligible: false } as never)
+    await store.resendFailedTurn('chat-1', 'failure-1')
+    expect(post).toHaveBeenCalledWith('/api/chats/chat-1/retry', { action: 'resend_failed', failure_id: 'failure-1' })
+  })
+
   it('verifies a failure when the last user turn is more than 50 rows back', async () => {
     const failed = makeChat('chat-1', { failure_id: 'failure-1', recovery_eligible: true, user_turn_count: 1 })
     const { wrapper, store } = await mountPanel({ chat: failed })

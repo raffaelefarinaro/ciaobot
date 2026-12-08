@@ -2837,6 +2837,13 @@ async def _chat_retry_action(request: Request, body: dict[str, Any]) -> JSONResp
             return JSONResponse({"error": "Use an attended send or Retry now for this Queue draft."}, status_code=409)
         if chat.failure_id != failure_id or not chat.session_id or not chat.last_error or chat.last_response_status != "error":
             return JSONResponse({"error": "failure or session changed, chat is busy, or a retry is pending"}, status_code=409)
+        if chat.failure_resend:
+            # The failed request never reached the agent: "continue" would answer
+            # a turn it never saw. The request is re-sent with `resend_failed`.
+            return JSONResponse(
+                {"error": "the failed request never reached the agent; use resend_failed", "code": "resend_required"},
+                status_code=409,
+            )
         if chat.retry_status == "pending":
             if action != "continue_recovery_now" or not pcm._valid_recovery_retry(chat) or chat.retry_recovery == "":
                 return JSONResponse({"error": "retry already pending"}, status_code=409)
@@ -2849,6 +2856,20 @@ async def _chat_retry_action(request: Request, body: dict[str, Any]) -> JSONResp
                 return JSONResponse({"error": "failure or session changed, chat is busy, or a retry is pending"}, status_code=409)
         if action == "continue_recovery_now" and pcm.try_chat_retry_now(chat_id) is None:
             return JSONResponse({"error": "recovery not started"}, status_code=409)
+    elif action == "resend_failed":
+        # A failed turn whose prompt never reached the agent: send the original
+        # request again (there is nothing to "continue").
+        failure_id = body.get("failure_id")
+        if set(body) != {"action", "failure_id"} or not isinstance(failure_id, str) or not failure_id:
+            return JSONResponse({"error": "only action and failure_id are accepted"}, status_code=400)
+        chat = pcm.get_chat(chat_id)
+        if chat is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        if pcm.resend_unsent_failure(chat_id, failure_id) is None:
+            return JSONResponse(
+                {"error": "failure changed, chat is busy, or a retry is pending"}, status_code=409,
+            )
+        chat = pcm.get_chat(chat_id)
     elif action == "try_now":
         chat = pcm.get_chat(chat_id)
         draft_intent = {"_confirmed_draft": True} if (

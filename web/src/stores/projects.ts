@@ -3478,6 +3478,23 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
+  // Re-send a failed turn that never reached the agent. The server checks the
+  // failure is still the current one and starts the turn as a Retry.
+  async function resendFailedTurn(chatId: string, failureId: string) {
+    const readStart = chatReadStart()
+    try {
+      const c = await api.post<ChatInfo>(`/api/chats/${encodeURIComponent(chatId)}/retry`, {
+        action: 'resend_failed', failure_id: failureId,
+      })
+      replaceChat(c, readStart)
+      reattachActiveChatSocket(chatId)
+      return c
+    } catch (e) {
+      if ((e as { status?: number })?.status === 409) await refreshRetryAfterConflict(chatId)
+      throw e
+    }
+  }
+
   async function stopChatRetry(chatId: string, scheduleId: string) { return literalRetryAction(chatId, scheduleId, 'stop') }
   async function tryChatRetryNow(chatId: string, scheduleId: string) { return literalRetryAction(chatId, scheduleId, 'try_now') }
 
@@ -5216,7 +5233,7 @@ export const useProjectStore = defineStore('projects', () => {
       case 'chat_streaming_started':
         {
           const startedChat = chats.value.find(c => c.chat_id === msg.chat_id)
-          if (startedChat) { startedChat.failure_id = ''; startedChat.recovery_eligible = false }
+          if (startedChat) { startedChat.failure_id = ''; startedChat.recovery_eligible = false; startedChat.resend_eligible = false }
         }
         // A new stream (a wake, a provider's own continuation) starts a new reply: the
         // previous turn's text must not run on into it in the same bubble.
@@ -5240,6 +5257,7 @@ export const useProjectStore = defineStore('projects', () => {
           doneChat.last_error = msg.last_error || ''
           doneChat.failure_id = msg.failure_id || ''
           doneChat.recovery_eligible = false
+          doneChat.resend_eligible = false
         }
         if (doneChat && msg.repo_location) doneChat.repo_location = msg.repo_location
         // The per-chat WS may have missed the `result` event for this
@@ -7505,7 +7523,7 @@ export const useProjectStore = defineStore('projects', () => {
     fetchCompletedProjects, restoreProject,
     generalProject,
     createChat, recoverDiscussionDraft, newChatInGeneral, newChatInProject, renameChat, updateChat, handoverChat, forkChat, moveChat, deleteChat, closeChat, clearActiveChatView, archiveChat, continueArchivedChat, newSession,
-    setChatRetry, stopChatRetry, stopRecovery, tryChatRetryNow, continueRecovery, checkRecoveryStatus, acknowledgeRecoveryReconciled, unknownRecoveryOutcomes, recoveryOutcomeStorageUnavailable,
+    setChatRetry, stopChatRetry, stopRecovery, tryChatRetryNow, continueRecovery, resendFailedTurn, checkRecoveryStatus, acknowledgeRecoveryReconciled, unknownRecoveryOutcomes, recoveryOutcomeStorageUnavailable,
     switchChat, attachBesideChat, switchWorkspace, setWorkspaceSwitchGuard, clearWorkspaceSwitchGuard, registerWorkspaceSwitchGuard, registerHomeDraftGuard, hasHomeDraft, registerMountedChat, openChatFromDeepLink, ensureWorkspaceForChat,
     syncLatest, reconcileChatList,
     sendMessage, stopChat, compactChat, compactRequests, compactState, contextReports, respondPermission, respondQuestion, respondCapability, markResolvedQuestion, uploadImages, uploadImageRefs, pushUploadNotice, addPendingImageRefs, removePendingImage, clearPendingImages, addPendingFiles, removePendingFile,

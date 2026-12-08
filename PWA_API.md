@@ -817,7 +817,7 @@ curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/chats/
 # control. Connected PWAs close the matching service-worker notification tag.
 
 # Deferred retry after provider/session quota errors. action ∈ {set, continue_recovery,
-# continue_recovery_now, recovery_status, issue_recovery_request, recovery_request_status, stop_recovery, try_now, stop}.
+# continue_recovery_now, resend_failed, recovery_status, issue_recovery_request, recovery_request_status, stop_recovery, try_now, stop}.
 # `set` needs the user prompt to replay; automatic quota handling fills this itself.
 # To create a literal retry only if the persisted retry slot is empty, send
 # {"action":"set","prompt":"...","require_empty":true}; a pending retry or
@@ -877,6 +877,18 @@ curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/chats/
 # response and behavior.
 # A new one-shot does not opt in to hourly retries. No prompt or images are accepted. A stale failure, missing session, busy chat
 # or conflicting pending retry returns 409; an invalid request returns 400.
+# A failed turn whose prompt never reached the agent (the session could not be
+# opened, the agent did not start, the network was down) has
+# `resend_eligible: true` and `recovery_eligible: false`: there is nothing to
+# continue. Re-send the original request, with its images, as a Retry turn with
+# {"action":"resend_failed","failure_id":"<current failure_id>"}. A stale
+# failure, busy chat or pending retry returns 409; an invalid request returns 400.
+# `continue_recovery`/`continue_recovery_now` on such a failure return 409 with
+# `code: "resend_required"`.
+# When such a failure was caused by the network, the engine arms a retry itself:
+# an unattended run (schedule, webhook) gets the `network` retry kind (10, 20,
+# then 40 minutes, three attempts; its schedule row reads "retrying" until the
+# replay settles it), a person's turn gets the `connection` kind.
 # `stop` cancels a literal retry. Generic `try_now` may send a literal retry:
 # clients offering recovery must use `continue_recovery_now` instead. Recovery
 # sends only "continue" without images. The provider may have lost the session,

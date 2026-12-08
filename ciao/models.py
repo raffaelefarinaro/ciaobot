@@ -506,6 +506,13 @@ class ResultEvent(StreamEvent):
     # from chat stream and journal serialization.
     quota_limited: bool = False
     quota_reset_at: datetime | None = None
+    # The turn failed before its prompt reached the agent (no session, or the
+    # session could not be opened or configured): nothing ran, so a retry
+    # re-sends the original request rather than "continue".
+    prompt_not_sent: bool = False
+    # Of those, a failure caused by the network: the provider's endpoint was
+    # unreachable. The engine arms the network retry for it.
+    network_unavailable: bool = False
     cost_usd: float | None = None
     # True when the turn ended because the user pressed Stop and the provider's
     # terminal frame carried no answer. It is a cancellation, not a failure:
