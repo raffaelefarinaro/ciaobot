@@ -467,6 +467,144 @@ describe('ChatPanel live trace', () => {
     return { wrapper, store, send }
   }
 
+  describe('latest interim update', () => {
+    const FIRST = 'The independent review found no serious bugs. I have sent the original agent back to fix these:\n\n1. one\n2. two'
+    const SECOND = 'All six fixes are in; running the full suite again.'
+
+    function liveUpdate(wrapper: VueWrapper) {
+      return wrapper.find('.trace-block.live .live-update')
+    }
+    function announcement(wrapper: VueWrapper): string {
+      return wrapper.get('.trace-block.live > .sr-only[aria-live="polite"]').text()
+    }
+
+    it('keeps the latest update readable under the collapsed Working line', async () => {
+      const { wrapper, send } = await mountWithSocket()
+      send({ type: 'tool_use', tool_name: 'Agent', tool_input: '[general-purpose] Fix the review', tool_use_id: 'agent' })
+      send({ type: 'tool_result', tool_use_id: 'agent' })
+      send({ type: 'text_delta', text: FIRST })
+      await flushPromises()
+      // Still streaming: it may be the reply, so it is not pinned yet.
+      expect(liveUpdate(wrapper).exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('independent review')
+
+      send({ type: 'tool_use', tool_name: 'Bash', tool_input: 'pytest', tool_use_id: 'child', parent_tool_use_id: 'agent' })
+      await flushPromises()
+      expect(wrapper.find('.trace-block.live .trace-body').exists()).toBe(false)
+      const update = liveUpdate(wrapper)
+      expect(update.exists()).toBe(true)
+      // Rendered as message text (markdown), not as a one-line summary.
+      expect(update.get('.live-update-body').classes()).toContain('message-content')
+      expect(update.findAll('.live-update-body li')).toHaveLength(2)
+      expect(update.text()).toContain('The independent review found no serious bugs.')
+      expect(announcement(wrapper)).toBe(`Update: ${'The independent review found no serious bugs. I have sent the original agent back to fix these: one two'}`)
+      // A short update fits: no Show more (jsdom reports no overflow).
+      expect(update.find('.live-update-more').exists()).toBe(false)
+
+      // Later steps, including the subagent's, do not move it or announce it again.
+      send({ type: 'tool_use', tool_name: 'Edit', tool_input: 'a.py', tool_use_id: 'child-2', parent_tool_use_id: 'agent' })
+      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'main' })
+      await flushPromises()
+      expect(liveUpdate(wrapper).text()).toContain('The independent review found no serious bugs.')
+      expect(announcement(wrapper)).toContain('The independent review')
+    })
+
+    it('replaces the update with the next one and announces it once', async () => {
+      const { wrapper, send } = await mountWithSocket()
+      send({ type: 'text_delta', text: FIRST })
+      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'a' })
+      await flushPromises()
+      const firstIndex = liveUpdate(wrapper).attributes('data-update-index')
+
+      send({ type: 'text_delta', text: SECOND })
+      await flushPromises()
+      // The next text is still streaming: the previous update stays.
+      expect(liveUpdate(wrapper).text()).toContain('The independent review')
+
+      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'pytest', tool_use_id: 'b' })
+      await flushPromises()
+      expect(wrapper.findAll('.trace-block.live .live-update')).toHaveLength(1)
+      expect(liveUpdate(wrapper).text()).toBe(SECOND)
+      expect(liveUpdate(wrapper).text()).not.toContain('independent review')
+      expect(liveUpdate(wrapper).attributes('data-update-index')).not.toBe(firstIndex)
+      expect(announcement(wrapper)).toBe(`Update: ${SECOND}`)
+    })
+
+    it('offers Show more only when the update is clipped, and resets it for the next update', async () => {
+      const { wrapper, send } = await mountWithSocket()
+      const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains('live-update-body') ? 400 : 0
+      })
+      const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains('live-update-body') ? 217 : 0
+      })
+      send({ type: 'text_delta', text: `${FIRST}\n\n${'More detail. '.repeat(80)}` })
+      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'a' })
+      await flushPromises()
+      const more = wrapper.get('.live-update-more')
+      expect(more.text()).toBe('Show more')
+      expect(more.attributes('aria-expanded')).toBe('false')
+      expect(more.attributes('aria-controls')).toBe(wrapper.get('.live-update-body').attributes('id'))
+      expect(liveUpdate(wrapper).classes()).toContain('live-update--clipped')
+
+      await more.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.live-update-more').text()).toBe('Show less')
+      expect(wrapper.get('.live-update-more').attributes('aria-expanded')).toBe('true')
+      expect(wrapper.get('.live-update-body').classes()).toContain('live-update-body--expanded')
+      expect(liveUpdate(wrapper).classes()).not.toContain('live-update--clipped')
+
+      // The next update starts clipped again.
+      send({ type: 'text_delta', text: `${SECOND} ${'Again. '.repeat(120)}` })
+      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'pytest', tool_use_id: 'b' })
+      await flushPromises()
+      expect(wrapper.get('.live-update-more').text()).toBe('Show more')
+      expect(wrapper.get('.live-update-body').classes()).not.toContain('live-update-body--expanded')
+      height.mockRestore()
+      client.mockRestore()
+    })
+
+    it('does not show the update twice while the trace is expanded', async () => {
+      const { wrapper, send } = await mountWithSocket()
+      send({ type: 'text_delta', text: FIRST })
+      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'a' })
+      await flushPromises()
+      expect(liveUpdate(wrapper).exists()).toBe(true)
+
+      await wrapper.get('.trace-block.live .trace-summary').trigger('click')
+      expect(liveUpdate(wrapper).exists()).toBe(false)
+      const copies = wrapper.findAll('.trace-block.live .trace-text').filter(el => el.text().includes('independent review'))
+      expect(copies).toHaveLength(1)
+      expect(copies[0].element.closest('.trace-body')).not.toBeNull()
+
+      await wrapper.get('.trace-block.live .trace-summary').trigger('click')
+      expect(liveUpdate(wrapper).text()).toContain('independent review')
+    })
+
+    it('removes the pinned copy when the final message arrives and folds it into the trace', async () => {
+      const { wrapper, send } = await mountWithSocket()
+      send({ type: 'text_delta', text: FIRST })
+      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'a' })
+      await flushPromises()
+      expect(liveUpdate(wrapper).exists()).toBe(true)
+
+      send({ type: 'text_delta', text: 'Everything is fixed and merged.' })
+      send({ type: 'result', text: 'Everything is fixed and merged.', session_id: 's1' })
+      await flushPromises()
+      expect(wrapper.find('.trace-block.live').exists()).toBe(false)
+      expect(wrapper.find('.live-update').exists()).toBe(false)
+      const bubbles = wrapper.findAll('.message.assistant')
+      expect(bubbles).toHaveLength(1)
+      expect(bubbles[0].text()).toContain('Everything is fixed and merged.')
+      expect(bubbles[0].text()).not.toContain('independent review')
+      // Still reachable by expanding the finished turn's trace.
+      const trace = wrapper.findAll('.trace-block').at(-1)!
+      expect(trace.classes()).not.toContain('open')
+      await trace.get('.trace-summary').trigger('click')
+      expect(wrapper.findAll('.trace-block').at(-1)!.text()).toContain('The independent review found no serious bugs.')
+    })
+  })
+
   it('draws a subagent call as a card with its child lines inside it', async () => {
     try {
       const { wrapper, send } = await mountWithSocket()

@@ -559,6 +559,34 @@
           </span>
           <span class="sr-only">, {{ liveTraceOpen ? 'expanded' : 'collapsed' }}</span>
         </button>
+        <!-- The agent's latest interim update, readable under the Working line
+             while the trace is closed. It is the trace's newest text step, so
+             an open trace shows it there instead, and the turn's end folds it
+             back into the finished trace. Announced once per new update. -->
+        <span class="sr-only" aria-live="polite" aria-atomic="true">{{ liveUpdateAnnouncement }}</span>
+        <div
+          v-if="showLiveUpdate"
+          class="live-update"
+          :class="{ 'live-update--clipped': liveUpdateOverflows && !liveUpdateExpanded }"
+          :data-update-index="liveUpdateIndex"
+        >
+          <div
+            :id="domId('live-update-body')"
+            :key="liveUpdateIndex"
+            ref="liveUpdateBodyEl"
+            class="live-update-body message-content"
+            :class="{ 'live-update-body--expanded': liveUpdateExpanded }"
+            v-html="liveUpdateHtml"
+          ></div>
+          <button
+            v-if="liveUpdateOverflows"
+            type="button"
+            class="live-update-more"
+            :aria-expanded="liveUpdateExpanded"
+            :aria-controls="domId('live-update-body')"
+            @click="toggleLiveUpdate"
+          >{{ liveUpdateExpanded ? 'Show less' : 'Show more' }}</button>
+        </div>
         <div
           v-if="liveTraceOpen && (view.currentTimeline.length || view.currentStreamingText || view.currentStreamingThinking)"
           ref="liveTraceBodyEl"
@@ -1435,6 +1463,8 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
+import { plainText } from '../lib/searchText'
 import { useProjectStore } from '../stores/projects'
 import { errorMessage } from '../lib/errorMessage'
 import { nativeHaptic } from '../lib/pwaPlatform'
@@ -4308,6 +4338,81 @@ const liveStepIdentity = computed(() => {
   return `activity:${entryIndex}:${last.kind}`
 })
 
+// The main agent's latest interim update: the newest text step in the live
+// trace. Text reaches the trace only once a later step ended it (a subagent's
+// words never do), so text still streaming may be the reply and stays out.
+// Index and text are separate primitives: a tool line or a clock tick
+// re-runs the scan but not the markdown below it.
+const liveUpdateIndex = computed(() => {
+  const timeline = view.currentTimeline
+  for (let i = timeline.length - 1; i >= 0; i--) {
+    if (timeline[i].kind === 'text') return i
+  }
+  return -1
+})
+const liveUpdateText = computed(() => {
+  const entry = view.currentTimeline[liveUpdateIndex.value]
+  return entry?.kind === 'text' ? entry.content : ''
+})
+const liveUpdateHtml = computed(() => renderMarkdown(liveUpdateText.value))
+// An open trace already shows the update as its newest text step.
+const showLiveUpdate = computed(() => view.isStreaming && !liveTraceOpen.value && Boolean(liveUpdateText.value))
+const liveUpdateBodyEl = ref<HTMLElement>()
+const liveUpdateExpanded = ref(false)
+const liveUpdateOverflows = ref(false)
+const liveUpdateAnnouncement = ref('')
+const LIVE_UPDATE_ANNOUNCE_CHARS = 600
+
+// The clamp is measured, not guessed from length, so a short update never
+// gets a Show more and a clipped one always does.
+function measureLiveUpdate(): void {
+  const el = liveUpdateBodyEl.value
+  if (!el) {
+    liveUpdateOverflows.value = false
+    return
+  }
+  if (liveUpdateExpanded.value) return
+  liveUpdateOverflows.value = el.scrollHeight > el.clientHeight + 1
+}
+useResizeObserver(liveUpdateBodyEl, measureLiveUpdate)
+
+// A new update replaces the old one collapsed, and is announced once. Opening
+// another chat is not a new update: its latest one is on screen, unannounced.
+watch(() => [props.chatId, liveUpdateIndex.value] as const, ([chatId, index], [previousChat]) => {
+  liveUpdateExpanded.value = false
+  liveUpdateOverflows.value = false
+  nextTick(measureLiveUpdate)
+  if (index < 0 || chatId !== previousChat) {
+    liveUpdateAnnouncement.value = ''
+    return
+  }
+  const words = plainText(liveUpdateText.value)
+  const clipped = words.length > LIVE_UPDATE_ANNOUNCE_CHARS ? `${words.slice(0, LIVE_UPDATE_ANNOUNCE_CHARS).trimEnd()}…` : words
+  liveUpdateAnnouncement.value = clipped ? `Update: ${clipped}` : ''
+})
+watch(showLiveUpdate, shown => { if (shown) nextTick(measureLiveUpdate) })
+
+function toggleLiveUpdate(): void {
+  const expanding = !liveUpdateExpanded.value
+  liveUpdateExpanded.value = expanding
+  if (!expanding) return
+  // The reader opened it to read on: keep the transcript where it is rather
+  // than following the tail past the text they just revealed.
+  const el = messagesEl.value
+  if (!el) return
+  const top = el.scrollTop
+  nextTick(() => {
+    el.scrollTop = top
+    lastScrollTop = top
+    if (el.scrollHeight - el.scrollTop - el.clientHeight > 4) {
+      isNearBottom.value = false
+      // Hold the finished trace open at the turn's end, so the text being
+      // read does not fold away under the reader.
+      liveTraceReading.value = true
+    }
+  })
+}
+
 // Image extensions get routed through openImage so the binary streams
 // directly instead of round-tripping through the text endpoint. Everything
 // else (markdown, code, config, plain text) goes through `open`. Binary
@@ -6292,6 +6397,56 @@ onMounted(() => {
   background: transparent;
   border: 0;
   line-height: 1.55;
+}
+
+/* The latest interim update under the live Working line: the agent's own
+   words, set like an answer, clipped to ten lines until Show more. A new
+   update replaces it in place; only its opacity eases in, so the height
+   change is a single step the bottom pin absorbs. */
+.live-update {
+  margin: 2px 0 4px;
+  font-size: var(--text-base);
+  line-height: 1.55;
+  color: var(--fg);
+}
+.live-update-body {
+  max-height: calc(1.55em * 10);
+  overflow: hidden;
+  animation: live-update-in 180ms var(--ease);
+}
+.live-update-body--expanded { max-height: none; }
+.live-update--clipped .live-update-body {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 3em), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 3em), transparent);
+}
+.live-update-more {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg2);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.live-update-more:hover { color: var(--fg); }
+.live-update-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+@media (pointer: coarse) {
+  .live-update-more { min-height: var(--touch); }
+}
+@keyframes live-update-in {
+  from { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-update-body { animation: none; }
 }
 
 /* A message's actions and the turn's facts. The row is always laid out, so it
