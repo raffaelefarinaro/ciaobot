@@ -34,8 +34,8 @@ failure leaves nothing behind there.
 
 The bundle is copied into DIR, signed ad-hoc (Sparkle's nested helpers
 inside-out first, and the bundled engine's Mach-O files signed ad-hoc,
-inside-out, before the app; the chat widget extension is left out because
-an ad-hoc app has no App Group to feed it), verified with codesign --verify --deep --strict,
+inside-out, before the app; the chat widget and Share extensions are left
+out because an ad-hoc app has no App Group to connect them), verified with codesign --verify --deep --strict,
 archived without dereferencing symlinks, extracted again and verified,
 then described in MANIFEST.txt and SHA256SUMS. The bundle identifier,
 version, and architecture are read from the built app, so
@@ -213,12 +213,14 @@ engine_version=$(python3 -I -S -c 'import json, sys; print(json.load(open(sys.ar
 [ "$(env -i "$engine/bin/ciao" --version)" = "ciao $engine_version" ] \
     || die "the signed engine does not report version $engine_version"
 
-# The chat widget reads the app's snapshot through an App Group, and only the
-# Developer ID package (package-notarized.sh) can authorize one. An ad-hoc app
-# never writes the snapshot, so a widget shipped here would keep showing what
-# the previous signed install left behind (usually "Ciaobot is closed").
-# Leave it out so macOS unregisters the extension instead.
+# The chat widget and the Share extension reach the app through an App Group,
+# and only the Developer ID package (package-notarized.sh) can authorize one.
+# An ad-hoc app never writes the snapshot, so a widget shipped here would keep
+# showing what the previous signed install left behind (usually "Ciaobot is
+# closed"), and a Share extension could never hand anything to the app.
+# Leave both out so macOS unregisters them instead.
 rm -rf "$bundle/Contents/PlugIns/CiaobotChatWidget.appex"
+rm -rf "$bundle/Contents/PlugIns/CiaobotShareExtension.appex"
 rmdir "$bundle/Contents/PlugIns" 2>/dev/null || :
 
 # Ad-hoc sign the whole bundle, so the signature seals Info.plist and the

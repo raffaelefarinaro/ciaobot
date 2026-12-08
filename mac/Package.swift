@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .executable(name: "CiaobotMac", targets: ["CiaobotMac"]),
         .executable(name: "CiaobotChatWidget", targets: ["CiaobotChatWidget"]),
+        .executable(name: "CiaobotShareExtension", targets: ["CiaobotShareExtension"]),
     ],
     dependencies: [
         // Exactly pinned: Sparkle's prebuilt framework and its nested helpers
@@ -44,6 +45,17 @@ let package = Package(
             // SwiftPM links an executable with Swift's generated main by
             // default. Like Xcode's app-extension target, enter the system's
             // extension host loop so WidgetKit can request descriptors.
+            linkerSettings: [.unsafeFlags([
+                "-Xlinker", "-application_extension", "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain",
+            ])]
+        ),
+        // The Share menu extension. Like the widget, it enters the system's
+        // extension host loop rather than a Swift main; the host then loads
+        // the principal class its Info.plist names.
+        .executableTarget(
+            name: "CiaobotShareExtension",
+            dependencies: ["CiaobotWidgetData"],
+            swiftSettings: [.unsafeFlags(["-application-extension"])],
             linkerSettings: [.unsafeFlags([
                 "-Xlinker", "-application_extension", "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain",
             ])]

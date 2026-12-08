@@ -20,6 +20,7 @@ targets:
       - path: App
       - path: ../mac/Sources/CiaobotMac/ForegroundPageReceipt.swift
       - path: Shared
+      - path: ../mac/Sources/CiaobotWidgetData/ShareTitle.swift
       - path: ../mac/Sources/CiaobotMac/Resources/mark_template.png
         buildPhase: resources
       - path: ../mac/Sources/CiaobotWidgetData/GlanceHeader.swift
@@ -94,6 +95,7 @@ targets:
     sources:
       - path: Share
       - path: Shared
+      - path: ../mac/Sources/CiaobotWidgetData/ShareTitle.swift
       - path: ../mac/Sources/CiaobotWidgetData/GlanceHeader.swift
       - path: ../mac/Sources/CiaobotWidgetData/NativeDisplayText.swift
       - path: ../mac/Sources/CiaobotWidgetData/TaskGlance.swift

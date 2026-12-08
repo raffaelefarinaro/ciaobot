@@ -284,6 +284,44 @@ cat > "$widget/Info.plist" <<PLIST
 PLIST
 plutil -lint "$widget/Info.plist"
 
+# The Share menu extension. Like the widget it holds no cookie and no server
+# address: it stages what was shared in the App Group and the app sends it.
+# NSExtensionPrincipalClass is the Objective-C name fixed in
+# Sources/CiaobotShareExtension, so it does not depend on the module name.
+share="$bundle/Contents/PlugIns/CiaobotShareExtension.appex/Contents"
+mkdir -p "$share/MacOS" "$share/Resources"
+cp "$binary_dir/CiaobotShareExtension" "$share/MacOS/"
+cp "$resources/AppIcon.icns" "$share/Resources/AppIcon.icns"
+cat > "$share/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>CiaobotShareExtension</string>
+<key>CFBundleIdentifier</key><string>local.ciaobot.mac.share</string>
+<key>CFBundleDisplayName</key><string>Ciaobot</string>
+<key>CFBundleName</key><string>Ciaobot</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundlePackageType</key><string>XPC!</string>
+<key>CFBundleShortVersionString</key><string>$short_version</string>
+<key>CFBundleVersion</key><string>$bundle_build</string>
+<key>LSMinimumSystemVersion</key><string>$minimum_system_version</string>
+<key>NSExtension</key><dict>
+<key>NSExtensionPointIdentifier</key><string>com.apple.share-services</string>
+<key>NSExtensionPrincipalClass</key><string>CiaobotShareViewController</string>
+<key>NSExtensionAttributes</key><dict>
+<key>NSExtensionActivationRule</key><dict>
+<key>NSExtensionActivationSupportsText</key><true/>
+<key>NSExtensionActivationSupportsWebURLWithMaxCount</key><integer>1</integer>
+<key>NSExtensionActivationSupportsImageWithMaxCount</key><integer>10</integer>
+<key>NSExtensionActivationSupportsFileWithMaxCount</key><integer>10</integer>
+<key>NSExtensionActivationSupportsMovieWithMaxCount</key><integer>0</integer>
+</dict>
+</dict>
+</dict>
+</dict></plist>
+PLIST
+plutil -lint "$share/Info.plist"
+
 # The bundled engine: a relocatable CPython 3.12 prefix with this commit's
 # ciaobot wheel and PWA, built only from the committed pins by
 # scripts/engine_build.py (network on a cold cache). Its prerequisites were

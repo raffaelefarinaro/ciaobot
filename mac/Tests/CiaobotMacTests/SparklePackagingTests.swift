@@ -477,6 +477,38 @@ final class SparklePackagingTests: XCTestCase {
         XCTAssertTrue(argv[3].hasSuffix("/engine-build"), line)
     }
 
+    /// The Share extension is embedded under PlugIns as a share-services
+    /// appex whose principal class is the fixed Objective-C name, so pluginkit
+    /// finds it in an installed copy and the host can load it.
+    func testBuildEmbedsTheShareExtension() throws {
+        let fixture = try makeFakeBuildRepository(preExistingSymlinkedInfoPlist: false)
+
+        let result = try runFakeBuild(fixture, tag: "share")
+
+        XCTAssertEqual(result.status, 0, result.output)
+        let contents = fixture.repo.appendingPathComponent(".build/Ciaobot.app/Contents/PlugIns/CiaobotShareExtension.appex/Contents")
+        XCTAssertTrue(fileManager.isExecutableFile(atPath: contents.appendingPathComponent("MacOS/CiaobotShareExtension").path))
+        XCTAssertTrue(fileManager.fileExists(atPath: contents.appendingPathComponent("Resources/AppIcon.icns").path))
+        let plist = try XCTUnwrap(try PropertyListSerialization.propertyList(
+            from: Data(contentsOf: contents.appendingPathComponent("Info.plist")), format: nil) as? [String: Any])
+        XCTAssertEqual(plist["CFBundleIdentifier"] as? String, "local.ciaobot.mac.share")
+        XCTAssertEqual(plist["CFBundlePackageType"] as? String, "XPC!")
+        XCTAssertEqual(plist["CFBundleExecutable"] as? String, "CiaobotShareExtension")
+        let app = try XCTUnwrap(try PropertyListSerialization.propertyList(
+            from: Data(contentsOf: fixture.repo.appendingPathComponent(".build/Ciaobot.app/Contents/Info.plist")),
+            format: nil) as? [String: Any])
+        XCTAssertEqual(plist["CFBundleVersion"] as? String, app["CFBundleVersion"] as? String,
+                       "an extension whose version differs from its app is refused by pluginkit")
+        let ext = try XCTUnwrap(plist["NSExtension"] as? [String: Any])
+        XCTAssertEqual(ext["NSExtensionPointIdentifier"] as? String, "com.apple.share-services")
+        XCTAssertEqual(ext["NSExtensionPrincipalClass"] as? String, "CiaobotShareViewController")
+        let rule = try XCTUnwrap((ext["NSExtensionAttributes"] as? [String: Any])?["NSExtensionActivationRule"] as? [String: Any])
+        XCTAssertEqual(rule["NSExtensionActivationSupportsText"] as? Bool, true)
+        XCTAssertEqual(rule["NSExtensionActivationSupportsImageWithMaxCount"] as? Int, 10)
+        XCTAssertEqual(rule["NSExtensionActivationSupportsFileWithMaxCount"] as? Int, 10)
+        XCTAssertEqual(rule["NSExtensionActivationSupportsWebURLWithMaxCount"] as? Int, 1)
+    }
+
     /// CFBundleShortVersionString and CFBundleVersion come from the committed
     /// project version, never from a pinned string: 1.10.0 is build 11000 and
     /// 2.0.0 is build 20000.
@@ -801,8 +833,10 @@ final class SparklePackagingTests: XCTestCase {
         let app = try XCTUnwrap(
             text.range(of: "--entitlements \"$app_entitlements\" \"$bundle\"")
         )
+        let share = try XCTUnwrap(text.range(of: "--entitlements \"$share_entitlements\" \"$share\""))
         XCTAssertLessThan(sparkle.lowerBound, app.lowerBound)
         XCTAssertLessThan(widget.lowerBound, app.lowerBound)
+        XCTAssertLessThan(share.lowerBound, app.lowerBound, "the Share extension is sealed before the app")
         XCTAssertTrue(text.contains("codesign --verify --deep --strict"))
     }
 
@@ -1070,7 +1104,8 @@ final class SparklePackagingTests: XCTestCase {
                 mkdir -p "$bin/CiaobotMac_CiaobotMac.bundle" Sources/CiaobotChatWidget
                 printf '#!/bin/sh\\n# %s\\n' "${FAKE_BUILD_TAG:-none}" > "$bin/CiaobotMac"
                 cp "$bin/CiaobotMac" "$bin/CiaobotChatWidget"
-                chmod 755 "$bin/CiaobotMac" "$bin/CiaobotChatWidget"
+                cp "$bin/CiaobotMac" "$bin/CiaobotShareExtension"
+                chmod 755 "$bin/CiaobotMac" "$bin/CiaobotChatWidget" "$bin/CiaobotShareExtension"
                 printf 'resource\\n' > "$bin/CiaobotMac_CiaobotMac.bundle/mark_template.png"
                 ;;
         esac
