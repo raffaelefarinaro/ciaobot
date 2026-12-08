@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
+from acp.exceptions import RequestError
 
 from ciao import provider_registry
 from ciao.models import (
@@ -1759,3 +1760,23 @@ async def test_an_adapter_that_is_not_ready_says_why_in_the_result(
     assert isinstance(events[0], ResultEvent)
     assert events[0].is_error is True
     assert events[0].result == f"fake agent did not start: {sentence}"
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected"),
+    [
+        (RuntimeError("private /Users/alice detail"), "RuntimeError"),
+        (RequestError(-32603, "private detail", {"errorName": "provider.chatgpt-limit"}), "RequestError:provider.chatgpt-limit"),
+        (RequestError(-32603, "x", {"codexErrorInfo": "usage limit; rm -rf /"}), "RequestError:usagelimitrm-rf"),
+        (RequestError(-32603, "x", {"errorName": 7}), "RequestError"),
+        (RequestError(-32603, "x", {"errorName": "!" * 64 + "provider.auth"}), "RequestError:provider.auth"),
+        (RequestError(-32603, "x", {"errorName": "a" * 100}), "RequestError:" + "a" * 64),
+        (RequestError(-32603, "x", {"errorName": "\n%\x1b", "errorKind": "rate_limit"}), "RequestError:rate_limit"),
+        (RequestError(-32603, "x", {"errorName": "ünïcode"}), "RequestError:ncode"),
+        (RequestError(-32603, "x", None), "RequestError"),
+    ],
+)
+def test_error_kind_names_failure_without_message(exc: BaseException, expected: str) -> None:
+    from ciao.providers.acp.provider import _error_kind
+
+    assert _error_kind(exc) == expected

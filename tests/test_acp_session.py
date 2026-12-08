@@ -317,6 +317,9 @@ async def test_prompt_normalizes_structured_quota_failure(tmp_path: Path) -> Non
         ("claude", {"errorKind": "rate_limit", "rateLimit": {"status": "allowed", "resetsAt": 2_000_000_000}}, True, None),
         ("claude", {"errorKind": "other", "rateLimit": {"status": "rejected", "resetsAt": 2_000_000_000}}, False, None),
         ("codex", {"codexErrorInfo": "other"}, False, None),
+        ("codex", {"errorName": "provider.chatgpt-limit"}, False, None),
+        ("codex", {"errorName": "provider.auth"}, False, None),
+        ("claude", {"errorName": "provider.auth"}, False, None),
         ("claude", {"errorKind": "rate_limit", "rateLimit": {"status": "rejected", "resetsAt": True}}, True, None),
         ("claude", {"errorKind": "rate_limit", "rateLimit": {"status": "rejected", "resetsAt": 1e9}}, True, None),
         ("claude", {"errorKind": "rate_limit", "rateLimit": {"status": "rejected", "resetsAt": "not-a-timestamp"}}, True, None),
@@ -357,7 +360,7 @@ async def test_prompt_quota_contracts_and_invalid_resets(
             "ChatGPT usage limit reached. Check ChatGPT Settings → Usage for details.",
             True,
         ),
-        ("provider.auth", "Internal error: Invalid API key\n  for openai", "Invalid API key for openai", False),
+        ("provider.content-filter", "Internal error: Blocked\n  by policy", "Blocked by policy", False),
         ("provider.quota", "Internal error:", "The model provider returned an error (provider.quota).", True),
         ("provider.rate-limit", "Too many requests", "Too many requests", False),
     ],
@@ -388,7 +391,7 @@ async def test_opencode_provider_error_is_redacted_and_bounded(tmp_path: Path) -
         tmp_path, provider_id="opencode",
         prompts=[{"steps": [{"prompt_error": {
             "code": -32603, "message": f"Internal error: bad key {secret} " + "word " * 300,
-            "data": {"errorName": "provider.auth"},
+            "data": {"errorName": "provider.invalid-request"},
         }}]}],
     ) as harness:
         event = (await _collect(harness))[-1]
@@ -417,6 +420,22 @@ async def test_non_provider_errors_keep_fixed_failure(
     ) as harness:
         with pytest.raises(RequestError):
             await _collect(harness)
+
+
+@pytest.mark.asyncio
+async def test_opencode_auth_error_yields_fixed_sign_in_sentence(tmp_path: Path) -> None:
+    data = {"service": "session", "errorName": "provider.auth"}
+    async with _started(
+        tmp_path, provider_id="opencode",
+        prompts=[{"steps": [{"prompt_error": {"message": "private adapter detail", "data": data}}]}],
+    ) as harness:
+        event = (await _collect(harness))[-1]
+        assert isinstance(event, ResultEvent)
+        assert event.is_error is True
+        assert event.quota_limited is False
+        assert "opencode auth login" in event.result
+        assert "private adapter detail" not in event.result
+        assert event.session_id == harness.session.session_id
 
 
 @pytest.mark.asyncio
