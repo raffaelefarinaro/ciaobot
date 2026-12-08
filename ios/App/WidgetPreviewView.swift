@@ -7,13 +7,6 @@ import WidgetKit
 struct WidgetPreviewView: View {
     private let entry = ChatsEntry.sample(server: Server(origin: ServerOrigin("https://mac-mini.example.ts.net")!, label: "Mac mini"))
 
-    private var recentEntry: ChatsEntry {
-        guard case .feed(let server, let rows, _, let updatedAt, _) = entry.state else { return entry }
-        return ChatsEntry(date: entry.date, state: .feed(
-            server, rows.map { TieredChat(chat: $0.chat, tier: .earlier) }, attention: 0, updatedAt: updatedAt, live: true
-        ))
-    }
-
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
@@ -22,8 +15,9 @@ struct WidgetPreviewView: View {
                     tile(.accessoryRectangular, width: 172, height: 76, accessory: true)
                 }
                 tile(.systemMedium, width: 364, height: 170)
-                // Compact large family with a full Recent section, including the tinted mark.
-                tile(.systemLarge, width: 292, height: 311, entry: recentEntry)
+                // A compact large family in the system's accented rendering:
+                // the same glyphs, in the tinted mode that hid the old PNG mark.
+                tile(.systemLarge, width: 292, height: 311)
                     .environment(\.widgetRenderingMode, .accented)
                 tile(.systemLarge, width: 364, height: 382)
             }
