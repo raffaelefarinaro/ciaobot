@@ -158,6 +158,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuBar: MenuBarControlling?
     private(set) var serverOverviewFeed: ChatListProviding?
     private var widgetFeed: WidgetFeed?
+    /// Answers the Share extension through the App Group; nil in a build
+    /// without the group.
+    private var shareInbox: ShareInbox?
     /// Prunes saved hosts that point at the bundled engine once its ports are known.
     private var enginePruneSubscription: AnyCancellable?
     private var windowCloseObserver: NSObjectProtocol?
@@ -527,6 +530,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let widgetFeed = WidgetFeed(hosts: hostStore, localAvailable: localEngineAvailable, ownPorts: ownPorts)
             self.widgetFeed = widgetFeed
+            let shareInbox = ShareInbox(targets: AppShareTargets(
+                session: session, hosts: hostStore, localAvailable: localEngineAvailable, ownPorts: ownPorts))
+            self.shareInbox = shareInbox
+            shareInbox?.start()
             // One feed pair bound to the connected server feeds both the tray and the widget.
             let chatList = ChatListModel(
                 context: session,
@@ -576,6 +583,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         widgetFeed?.stop()
         widgetFeed = nil
+        shareInbox?.stop()
+        shareInbox = nil
         menuBar?.stop()
         menuBar = nil
     }
@@ -589,6 +598,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func refreshServerOverview() { widgetFeed?.refreshPinned(forOverview: true) }
 
     func openWidgetURL(_ url: URL) {
+        // The Share extension's wake-up: answer its request without showing
+        // the window or treating it as a widget link.
+        if ShareHandoff.isWakeURL(url) {
+            shareInbox?.drain()
+            return
+        }
         guard let link = WidgetLink(url: url) else { return }
         presenter.present()
         if let destination = widgetFeed?.pinnedDestination(for: link) {

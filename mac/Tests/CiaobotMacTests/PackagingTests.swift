@@ -534,13 +534,18 @@ final class PackagingTests: XCTestCase {
         let widgetSign = try XCTUnwrap(codesign.firstIndex { call in
             call.contains("--force") && (call.last ?? "").hasSuffix("/CiaobotChatWidget.appex")
         })
+        let shareSign = try XCTUnwrap(codesign.firstIndex { call in
+            call.contains("--force") && (call.last ?? "").hasSuffix("/CiaobotShareExtension.appex")
+        })
         XCTAssertLessThan(widgetSign, appSign, "the widget is signed before the app seal")
+        XCTAssertLessThan(shareSign, appSign, "the Share extension is signed before the app seal")
         XCTAssertTrue(codesign[widgetSign].contains("--entitlements"))
+        XCTAssertTrue(codesign[shareSign].contains("--entitlements"))
         XCTAssertTrue(codesign[appSign].contains("--entitlements"))
         XCTAssertLessThan(engineCall.offset, appSign, "the engine is signed before the app seal")
         for (index, call) in codesign.enumerated() where call.contains("--force") {
             XCTAssertFalse(call.contains("--deep"), "\(call)")
-            if index != widgetSign && index != appSign {
+            if index != widgetSign && index != shareSign && index != appSign {
                 XCTAssertFalse(call.contains("--entitlements"), "\(call)")
             }
         }
@@ -729,6 +734,10 @@ final class PackagingTests: XCTestCase {
             to: release.appendingPathComponent("widget-sandbox.plist")
         )
         try fileManager.copyItem(
+            at: packageRoot.appendingPathComponent("release/share-sandbox.plist"),
+            to: release.appendingPathComponent("share-sandbox.plist")
+        )
+        try fileManager.copyItem(
             at: packageRoot.appendingPathComponent("release/dmg"),
             to: release.appendingPathComponent("dmg", isDirectory: true)
         )
@@ -850,6 +859,9 @@ final class PackagingTests: XCTestCase {
     widget="$bundle/Contents/PlugIns/CiaobotChatWidget.appex/Contents"
     mkdir -p "$widget"
     /usr/bin/plutil -create xml1 "$widget/Info.plist"
+    share="$bundle/Contents/PlugIns/CiaobotShareExtension.appex/Contents"
+    mkdir -p "$share"
+    /usr/bin/plutil -create xml1 "$share/Info.plist"
     """
 
     private static let fakeCodesign = """
