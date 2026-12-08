@@ -332,6 +332,11 @@ export const useProjectStore = defineStore('projects', () => {
   const streaming = ref<Record<string, boolean>>({})
   const streamingText = ref<Record<string, string>>({})
   const streamingTextPhase = ref<Record<string, ChatMessage['phase']>>({})
+  // Per chat, the subagent call whose own event (text, thinking, tool call or
+  // result with `parent_tool_use_id`) arrived after the main agent's last one.
+  // Set means the main agent is quiet while that subagent works: the live
+  // Working line says so instead of naming a step the main agent finished.
+  const liveSubagentActivity = ref<Record<string, string>>({})
   // Per-chat in-flight thinking buffer. Mirrors `streamingText` but for
   // `thinking_delta` events: we accumulate the model's reasoning text and
   // commit it as a `kind: 'thinking'` timeline entry the moment a visible
@@ -1203,6 +1208,7 @@ export const useProjectStore = defineStore('projects', () => {
   function isMessageHistoryLoading(chatId: string): boolean { return Boolean(loadingMessages.value[chatId]) }
   function isChatWakeStreaming(chatId: string): boolean { return Boolean(wakeStreaming.value[chatId]) }
   function streamingTextFor(chatId: string): string { return streamingText.value[chatId] || '' }
+  function liveSubagentActivityFor(chatId: string): string { return liveSubagentActivity.value[chatId] || '' }
   function streamingThinkingFor(chatId: string): string { return streamingThinking.value[chatId] || '' }
   function queuedFor(chatId: string): QueuedMessage[] { return queuedMessages.value[chatId] || [] }
   function timelineFor(chatId: string): StreamEntry[] { return streamingTimeline.value[chatId] || [] }
@@ -2524,6 +2530,7 @@ export const useProjectStore = defineStore('projects', () => {
     streamingTimeline.value[chatId] = []
     delete deniedToolUseIds.value[chatId]
     delete streamingTextPhase.value[chatId]
+    delete liveSubagentActivity.value[chatId]
     delete liveUsage.value[chatId]
     delete streamStartedAt.value[chatId]
     persistStreamStartedAt()
@@ -5007,6 +5014,7 @@ export const useProjectStore = defineStore('projects', () => {
     streamingText.value[chatId] = ''
     streamingThinking.value[chatId] = ''
     delete streamingTextPhase.value[chatId]
+    delete liveSubagentActivity.value[chatId]
     delete liveUsage.value[chatId]
     delete streamStartedAt.value[chatId]
     persistStreamStartedAt()
@@ -6516,6 +6524,7 @@ export const useProjectStore = defineStore('projects', () => {
     const entries = streamingTimeline.value[chatId] || []
     streamingTimeline.value[chatId] = []
     delete deniedToolUseIds.value[chatId]
+    delete liveSubagentActivity.value[chatId]
     return entries
   }
 
@@ -6552,6 +6561,13 @@ export const useProjectStore = defineStore('projects', () => {
     if (impliesStreaming && !streamStartedAt.value[chatId]) {
       streamStartedAt.value[chatId] = Date.now()
       persistStreamStartedAt()
+    }
+
+    // Who spoke last in this turn: a subagent (its events carry the call they
+    // nest under) or the main agent. A status line is neither.
+    if (event.type === 'text_delta' || event.type === 'thinking' || event.type === 'tool_use' || event.type === 'tool_result') {
+      if (event.parent_tool_use_id) liveSubagentActivity.value[chatId] = event.parent_tool_use_id
+      else delete liveSubagentActivity.value[chatId]
     }
 
     switch (event.type) {
@@ -7505,7 +7521,7 @@ export const useProjectStore = defineStore('projects', () => {
     // Computed
     workspaceProjects, workspaceOptions, activeChat, activeProject, activeMessages,
     isViewedChat, viewedChatIds, chatById, messagesFor, isMessageHistoryLoading, isChatWakeStreaming,
-    streamingTextFor, streamingThinkingFor, queuedFor, timelineFor,
+    streamingTextFor, liveSubagentActivityFor, streamingThinkingFor, queuedFor, timelineFor,
     deniedToolUseIdsFor, streamStartedAtFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
     isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,
     chatUnread, chatNeedsInput, chatFailed, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead,

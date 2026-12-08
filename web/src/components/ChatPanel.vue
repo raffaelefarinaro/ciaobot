@@ -589,7 +589,12 @@
             </div>
             <div v-else-if="entry.kind === 'subagent'" class="trace-step trace-step--subagent">
               <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11h14v8H5zM12 4v3M9 15h.01M15 15h.01" /></svg></span>
-              <SubagentCard :card="entry.card" @open-file="openFileCard" />
+              <SubagentCard
+                :card="entry.card"
+                live
+                :active="entry.card.tool_use_id === view.currentSubagentActivity"
+                @open-file="openFileCard"
+              />
             </div>
             <div v-else-if="entry.kind === 'filecard'" class="trace-step trace-step--file">
               <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l3 3v15H6z" /></svg></span>
@@ -1507,6 +1512,7 @@ import ComposerUploadProgress from './ComposerUploadProgress.vue'
 import ActivityGlyph from './ActivityGlyph.vue'
 import {
   activityLines,
+  describeToolStep,
   buildTurnParts,
   collectToolUsage,
   collectTraceOutputs,
@@ -4221,13 +4227,61 @@ const liveStepLabel = computed(() => {
 })
 // The label already says Working, so a step with no detail shows only an ellipsis.
 const LIVE_STEP_PLACEHOLDER = '…'
+// The main agent is waiting rather than producing: its own text has ended
+// (a later event committed it to the timeline, or a subagent spoke since),
+// or a subagent's events are the latest while its card is the last step.
+const liveIsWaiting = computed(() => {
+  if (view.currentStreamingThinking) return false
+  const subagentActive = Boolean(view.currentSubagentActivity)
+  if (view.currentStreamingText) return subagentActive
+  const last = view.currentTimeline[view.currentTimeline.length - 1]
+  return last?.kind === 'text' || (last?.kind === 'subagent' && subagentActive)
+})
+// What the turn waits on, from live evidence only: the newest step of the
+// subagent whose events are the latest, running agents the engine tracks, that
+// subagent without a step to name, then running shells. With none, the plain
+// word, never a step that already ended.
+// The live subagent card whose events are the turn's latest, if its call is in the trace.
+const activeSubagentCard = computed(() => {
+  const id = view.currentSubagentActivity
+  if (!id) return null
+  for (const entry of view.currentTimeline) {
+    if (entry.kind === 'subagent' && entry.card.tool_use_id === id) return entry.card
+  }
+  return null
+})
+// That subagent's newest step in words ("Reading a.py", the command it runs).
+const activeSubagentStep = computed(() => {
+  const step = activeSubagentCard.value?.steps.at(-1)
+  if (!step) return ''
+  if (step.kind === 'file') return `Editing ${fileCardBasename(step.file_path)}`
+  return describeToolStep(step.line)
+})
+// "Subagent · <step>"; with several subagents in the turn, its description names it.
+const activeSubagentPreview = computed(() => {
+  const card = activeSubagentCard.value
+  const step = activeSubagentStep.value
+  if (!card || !step) return ''
+  const cards = view.currentTimeline.filter(entry => entry.kind === 'subagent').length
+  const who = cards > 1 && card.description ? card.description : 'Subagent'
+  return `${who} · ${step}`
+})
+const liveWaitingPreview = computed(() => {
+  if (activeSubagentPreview.value) return activeSubagentPreview.value
+  const agents = runningWork.value.agents.length
+  if (agents) return agents === 1 ? 'Waiting for background agent…' : `Waiting for ${agents} background agents…`
+  if (view.currentSubagentActivity) return 'Waiting for subagent…'
+  const shells = runningWork.value.shells.length
+  if (shells) return shells === 1 ? 'Waiting for background shell…' : `Waiting for ${shells} background shells…`
+  return 'Waiting…'
+})
 const liveStepPreview = computed(() => {
   if (view.currentStreamingThinking) return 'Thinking…'
+  if (liveIsWaiting.value) return liveWaitingPreview.value
   if (view.currentStreamingText) return 'Writing response…'
   const last = view.currentTimeline[view.currentTimeline.length - 1]
   if (last?.kind === 'tool' || last?.kind === 'filecard' || last?.kind === 'subagent' || last?.kind === 'shell' || last?.kind === 'schedule') return liveStepLabel.value || LIVE_STEP_PLACEHOLDER
   if (last?.kind === 'status') return last.content
-  if (last?.kind === 'text') return 'Sharing an update…'
   return 'Thinking…'
 })
 // Key the selected activity, not its rendered description: IDs distinguish
@@ -4235,6 +4289,7 @@ const liveStepPreview = computed(() => {
 // Live phases get a stable key, so token additions and clock ticks never slide.
 const liveStepIdentity = computed(() => {
   if (view.currentStreamingThinking) return 'phase:thinking'
+  if (liveIsWaiting.value) return `phase:waiting:${liveWaitingPreview.value}`
   if (view.currentStreamingText) return 'phase:response'
   const last = view.currentTimeline[view.currentTimeline.length - 1]
   if (!last) return 'phase:thinking'

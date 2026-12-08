@@ -1,5 +1,5 @@
 <template>
-  <div class="subagent-card" :class="`subagent-card--${card.state}`">
+  <div class="subagent-card" :class="`subagent-card--${shownState}`">
     <button
       type="button"
       class="subagent-card-toggle"
@@ -11,9 +11,9 @@
       <span class="subagent-card-title" :title="title">{{ title }}</span>
       <span v-if="card.agent_type" class="subagent-card-type">{{ card.agent_type }}</span>
       <span class="subagent-card-state">
-        <ActivityGlyph v-if="card.state === 'running'" kind="working" />
+        <ActivityGlyph v-if="shownState === 'running'" kind="working" />
         <svg
-          v-else-if="card.state === 'done'"
+          v-else-if="shownState === 'done'"
           class="subagent-card-mark"
           width="12"
           height="12"
@@ -31,6 +31,7 @@
       <span class="subagent-card-count">{{ stepsLabel }}</span>
     </button>
     <div v-if="expanded" :id="panelId" class="subagent-card-body">
+      <div v-if="earlierCount > 0" class="subagent-card-more">+{{ earlierCount }} earlier</div>
       <template v-for="(step, j) in shownSteps" :key="j">
         <div v-if="step.kind === 'activity'" class="activity-line">{{ step.line }}</div>
         <button
@@ -62,28 +63,48 @@ import { computed, ref, watch } from 'vue'
 import ActivityGlyph from './ActivityGlyph.vue'
 import { SUBAGENT_STEP_LIMIT, subagentTitle, type SubagentCard } from '../lib/subagentCard'
 
-const props = defineProps<{ card: SubagentCard }>()
+const props = defineProps<{
+  card: SubagentCard
+  /** In the live trace: show the newest steps, with a count of the earlier ones above them. */
+  live?: boolean
+  /** The subagent's events are the turn's latest: it is working whatever its card settled to
+   *  (a Claude background launch settles at its acknowledgement, and SendMessage resumes it). */
+  active?: boolean
+}>()
 const emit = defineEmits<{ 'open-file': [path: string] }>()
 
 let panelSeq = 0
 const panelId = `subagent-card-body-${++panelSeq}`
 
-const expanded = ref(props.card.state === 'running')
+const shownState = computed(() => (props.active ? 'running' : props.card.state))
+// Open while the subagent works, folded once it settles. Becoming active opens
+// it again; losing that evidence leaves it as the reader sees it.
+const expanded = ref(shownState.value === 'running')
 watch(() => props.card.state, (state) => {
-  if (state !== 'running') expanded.value = false
+  if (state !== 'running' && !props.active) expanded.value = false
+})
+watch(() => props.active, (active) => {
+  if (active) expanded.value = true
 })
 
 const title = computed(() => subagentTitle(props.card))
 const stateLabel = computed(() => {
-  if (props.card.state === 'running') return 'Running'
-  return props.card.state === 'done' ? 'Done' : 'Failed'
+  if (shownState.value === 'running') return 'Running'
+  return shownState.value === 'done' ? 'Done' : 'Failed'
 })
 const stepsLabel = computed(() => {
   const count = props.card.step_count
   return `${count} step${count === 1 ? '' : 's'}`
 })
-const shownSteps = computed(() => props.card.steps.slice(0, SUBAGENT_STEP_LIMIT))
-const moreCount = computed(() => Math.max(0, props.card.step_count - shownSteps.value.length))
+// At most SUBAGENT_STEP_LIMIT rows. A history card keeps its first steps and
+// counts the rest after them; a live card follows its newest steps, so a long
+// run shows progress without growing the page.
+const shownSteps = computed(() => (props.live
+  ? props.card.steps.slice(-SUBAGENT_STEP_LIMIT)
+  : props.card.steps.slice(0, SUBAGENT_STEP_LIMIT)))
+const hiddenCount = computed(() => Math.max(0, props.card.step_count - shownSteps.value.length))
+const earlierCount = computed(() => (props.live ? hiddenCount.value : 0))
+const moreCount = computed(() => (props.live ? 0 : hiddenCount.value))
 </script>
 
 <style scoped>

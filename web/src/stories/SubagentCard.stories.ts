@@ -49,6 +49,28 @@ export const Running: Story = {
   },
 }
 
+// A live card whose launch settled (a Claude background Agent) and whose
+// subagent is active again: running, open, the newest steps with the earlier ones counted.
+export const LiveActiveLongRun: Story = {
+  args: {
+    card: sample({
+      state: 'done',
+      step_count: 64,
+      steps: Array.from({ length: 64 }, (_, n): SubagentStep => ({ kind: 'activity', line: `$ step ${n + 1}`, tool_use_id: `sb-live-${n}` })),
+    }),
+    live: true,
+    active: true,
+  },
+  play: async ({ canvasElement }) => {
+    expect(canvasElement.querySelector('.subagent-card-toggle')?.getAttribute('aria-expanded')).toBe('true')
+    expect(canvasElement.querySelector('.subagent-card-state-label')?.textContent).toBe('Running')
+    expect(canvasElement.querySelector('.subagent-card-more')?.textContent).toBe('+14 earlier')
+    const lines = canvasElement.querySelectorAll('.subagent-card-body .activity-line')
+    expect(lines).toHaveLength(50)
+    expect(lines[lines.length - 1].textContent).toBe('$ step 64')
+  },
+}
+
 // A finished subagent folds itself; its steps stay one click away.
 export const Done: Story = {
   args: { card: sample({ state: 'done' }) },
