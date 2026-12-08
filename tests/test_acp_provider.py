@@ -1769,6 +1769,10 @@ async def test_an_adapter_that_is_not_ready_says_why_in_the_result(
         (RequestError(-32603, "private detail", {"errorName": "provider.chatgpt-limit"}), "RequestError:provider.chatgpt-limit"),
         (RequestError(-32603, "x", {"codexErrorInfo": "usage limit; rm -rf /"}), "RequestError:usagelimitrm-rf"),
         (RequestError(-32603, "x", {"errorName": 7}), "RequestError"),
+        (RequestError(-32603, "x", {"errorName": "!" * 64 + "provider.auth"}), "RequestError:provider.auth"),
+        (RequestError(-32603, "x", {"errorName": "a" * 100}), "RequestError:" + "a" * 64),
+        (RequestError(-32603, "x", {"errorName": "\n%\x1b", "errorKind": "rate_limit"}), "RequestError:rate_limit"),
+        (RequestError(-32603, "x", {"errorName": "ünïcode"}), "RequestError:ncode"),
         (RequestError(-32603, "x", None), "RequestError"),
     ],
 )

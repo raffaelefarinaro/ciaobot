@@ -321,6 +321,8 @@ async def test_prompt_normalizes_structured_quota_failure(tmp_path: Path) -> Non
         ("opencode", {"service": "session", "errorName": "provider.quota"}, True, None),
         ("opencode", {"service": "session", "errorName": "provider.other"}, False, None),
         ("codex", {"errorName": "provider.chatgpt-limit"}, False, None),
+        ("codex", {"errorName": "provider.auth"}, False, None),
+        ("claude", {"errorName": "provider.auth"}, False, None),
         ("claude", {"errorKind": "rate_limit", "rateLimit": {"status": "rejected", "resetsAt": True}}, True, None),
         ("claude", {"errorKind": "rate_limit", "rateLimit": {"status": "rejected", "resetsAt": 1e9}}, True, None),
         ("claude", {"errorKind": "rate_limit", "rateLimit": {"status": "rejected", "resetsAt": "not-a-timestamp"}}, True, None),

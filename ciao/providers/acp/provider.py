@@ -124,9 +124,10 @@ def _error_kind(exc: BaseException) -> str:
     if isinstance(data, Mapping):
         for key in _ERROR_KIND_KEYS:
             value = data.get(key)
-            if isinstance(value, str) and value:
-                name = "".join(ch for ch in value[:64] if ch.isalnum() or ch in "._-")
-                return f"{kind}:{name}"
+            if isinstance(value, str):
+                name = "".join(ch for ch in value if ch.isascii() and (ch.isalnum() or ch in "._-"))[:64]
+                if name:
+                    return f"{kind}:{name}"
     return kind
 
 
@@ -519,7 +520,8 @@ class AcpProvider(BaseProvider):
                 handle.session = None
         except Exception as exc:
             # Any failure the adapter did not classify (open, config, image read, prompt)
-            # is logged with its kind; the PWA gets a fixed sentence, never exception text.
+            # is logged (managed turns: kind only; others: with traceback); the PWA
+            # gets a fixed sentence, never exception text.
             if attachment is not None:
                 logger.warning(
                     "%s managed MCP turn failed phase=%s outcome=%s error=%s elapsed_ms=%d connection_alive=%s.",

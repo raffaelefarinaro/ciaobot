@@ -104,6 +104,7 @@ describe('isProviderAuthError', () => {
 describe('errorQuickAction', () => {
   it.each([
     ['Not logged in · Please run /login', 'sign-in'],
+    ['OpenCode could not sign in to the model provider. If its sign-in expired, run `opencode auth login` in a terminal, then retry.', 'sign-in'],
     [OLLAMA_WEEKLY, 'retry-hourly'],
     ['Rate limit exceeded, retry later', 'retry-hourly'],
     [OPENROUTER_CREDITS, 'retry-hourly'],
