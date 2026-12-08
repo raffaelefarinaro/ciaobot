@@ -57,7 +57,7 @@ from ciao.providers.acp.permissions import PermissionBroker, mode_choices, pick_
 from ciao.providers.acp.shell_liveness import CHECK_INTERVAL_S, ShellLiveness, TrackedShell
 from ciao.providers.acp.shell_output import read_tail
 from ciao.providers.acp.spec import AgentSpec
-from ciao.redact import redact_text
+from ciao.redact import redact_secret_line, redact_text
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +77,6 @@ _STATUS_MODEL_CHARS = 80
 # OpenCode reports model-provider failures as a JSON-RPC error whose
 # ``data.errorName`` names the kind. These two mean the account is out of
 # usage or credits; the turn is retried on the quota ladder.
-_OPENCODE_QUOTA_ERRORS = frozenset({"provider.chatgpt-limit", "provider.quota"})
 _OPENCODE_AUTH_FAILED = (
     "OpenCode could not sign in to the model provider. If its sign-in expired, "
     "run `opencode auth login` in a terminal, then retry."
@@ -209,6 +208,37 @@ class PromptDispatchRefused(Exception):
 
     def __init__(self, event: StreamEvent) -> None:
         self.event = event
+
+
+# OpenCode tags a failed model call with `data.errorName = "provider.<kind>"`
+# and puts the provider's own user-facing sentence in the JSON-RPC message
+# (e.g. "ChatGPT usage limit reached. Check ChatGPT Settings → Usage ...").
+# These kinds mean the account's allowance is spent, not a transient 429.
+_OPENCODE_QUOTA_ERRORS = frozenset({
+    "provider.budget-limit",
+    "provider.chatgpt-limit",
+    "provider.chatgpt-workspace-limit",
+    "provider.free-limit",
+    "provider.go-limit",
+    "provider.model-budget-limit",
+    "provider.quota",
+})
+_PROVIDER_ERROR_MAX_CHARS = 500
+
+
+def _opencode_provider_error(exc: RequestError, data: Mapping[str, Any]) -> str | None:
+    """The provider's sentence from an OpenCode provider error, redacted and bounded."""
+    name = data.get("errorName")
+    if not isinstance(name, str) or not name.startswith("provider."):
+        return None
+    # Redact per line first (labelled values), then per word: a bare token
+    # inside a sentence carries no label for the line rules to see.
+    text = redact_text(str(exc.args[0] if exc.args else ""))
+    text = " ".join(redact_secret_line(word) for word in text.split())
+    text = text.removeprefix("Internal error:").strip()
+    if len(text) > _PROVIDER_ERROR_MAX_CHARS:
+        text = text[: _PROVIDER_ERROR_MAX_CHARS - 1].rstrip() + "…"
+    return text or f"The model provider returned an error ({name})."
 
 
 def _missing_session(exc: RequestError, session_id: str) -> bool:
@@ -1112,12 +1142,17 @@ class AcpSession:
                     quota_limited = True
                 elif self.spec.id == "opencode":
                     error_name = data.get("errorName")
-                    if error_name in _OPENCODE_QUOTA_ERRORS:
-                        quota_limited = True
-                    elif error_name == "provider.auth":
+                    if error_name == "provider.auth":
                         return ResultEvent(
                             type="result", result=_OPENCODE_AUTH_FAILED,
                             session_id=self.session_id, is_error=True,
+                        )
+                    if (message := _opencode_provider_error(exc, data)) is not None:
+                        logger.warning("opencode prompt failed with provider error %s.", error_name)
+                        return ResultEvent(
+                            type="result", result=message,
+                            session_id=self.session_id, is_error=True,
+                            quota_limited=error_name in _OPENCODE_QUOTA_ERRORS,
                         )
                 if quota_limited:
                     return ResultEvent(
