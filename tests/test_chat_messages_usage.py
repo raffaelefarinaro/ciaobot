@@ -42,7 +42,7 @@ def _chat(**overrides) -> SimpleNamespace:
 def _pcm(transcript_rows: list[dict]) -> SimpleNamespace:
     return SimpleNamespace(
         _transcripts=SimpleNamespace(
-            current_messages=lambda _ctx, _provider: transcript_rows,
+            current_messages=lambda _ctx, _provider, **_kw: transcript_rows,
         ),
         _agent_root_for_chat=lambda _chat_id: "/tmp",
     )

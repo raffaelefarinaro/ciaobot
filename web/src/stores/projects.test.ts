@@ -1361,25 +1361,14 @@ describe('chat mutation ordering', () => {
     await update
   })
 
-  it('handover snapshots visible messages when its queued operation starts', async () => {
+  it('handover sends only the target and leaves the history to the engine', async () => {
     const store = useProjectStore()
-    const held = deferred<ChatInfo>()
-    apiPatch.mockImplementationOnce(() => held.promise)
-    apiPost.mockResolvedValueOnce({ chat_id: 'snapshot', provider: 'claude', model: 'sonnet' })
+    apiPost.mockResolvedValueOnce({ chat_id: 'server-history', provider: 'claude', model: 'sonnet' })
     apiGet.mockResolvedValue([])
-    store.messages.snapshot = [{ role: 'user', content: 'old text', timestamp: '' }]
-    const update = store.updateChat('snapshot', { mode: 'plan' })
-    const handover = store.handoverChat('snapshot', { provider: 'claude', model: 'sonnet' })
-    store.messages.snapshot = [
-      { role: 'user', content: '  new visible text  ', timestamp: '' },
-      { role: 'assistant', content: '   ', timestamp: '' },
-    ]
-    held.resolve({ chat_id: 'snapshot', mode: 'plan' } as ChatInfo)
-    await update
-    await handover
-    expect(apiPost).toHaveBeenCalledWith('/api/chats/snapshot/handover', {
+    store.messages['server-history'] = [{ role: 'user', content: 'tail of a paged window', timestamp: '' }]
+    await store.handoverChat('server-history', { provider: 'claude', model: 'sonnet' })
+    expect(apiPost).toHaveBeenCalledWith('/api/chats/server-history/handover', {
       provider: 'claude', model: 'sonnet',
-      messages: [{ role: 'user', content: 'new visible text', timestamp: '' }],
     })
   })
 

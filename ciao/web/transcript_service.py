@@ -48,6 +48,7 @@ from ciao.background_notice import format_finished_runs
 from ciao.models import ChatContext
 from ciao.transcripts import merge_transcript, parse_turn_log, turn_log_path
 from ciao.rate_limits import is_rate_limit_telemetry
+from ciao.web import chat_service
 from ciao.web.chat_broker import extract_file_touches, normalize_file_touch_paths
 
 logger = logging.getLogger(__name__)
@@ -1831,13 +1832,17 @@ async def _assemble_chat_messages(
     """
     chat_id = chat.chat_id
     handover_messages = list(getattr(chat, "handover_messages", []) or [])
+    # A handover back to a provider leaves that provider's earlier stint in its
+    # durable transcript; the handover rows already show it.
+    stint_start = chat_service.handover_transcript_start(handover_messages)
     if not chat.session_id:
         # A provider may fail before creating its session (for example while
         # opencode is starting). The durable transcript still contains the
         # user turn and the persisted error, so do not hide it behind the
         # session-less handover fast path.
         current = pcm._transcripts.current_messages(
-            ChatContext.for_web(chat_id), getattr(chat, "provider", "claude")
+            ChatContext.for_web(chat_id), getattr(chat, "provider", "claude"),
+            start_turn=stint_start,
         )
         if current:
             return [*handover_messages, *current]
@@ -1887,7 +1892,7 @@ async def _assemble_chat_messages(
             return [*handover_messages, *acp_rows]
     if not provider_registry.flag(provider, "session_jsonl_history"):
         current = pcm._transcripts.current_messages(
-            ChatContext.for_web(chat_id), provider
+            ChatContext.for_web(chat_id), provider, start_turn=stint_start
         )
         if current:
             _overlay_assistant_timings(current, chat.user_turn_timings)

@@ -783,12 +783,12 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/chats
   -H 'content-type: application/json' -d '{"thinking_level":"high"}'
 
 # Handover — switch model/backend inside the same visible chat.
-# Body keys: provider = claude|opencode, model, messages
-# (visible rows). Starts the next provider turn as a fresh session seeded
-# with those messages.
+# Body keys: provider = claude|opencode|codex, model. The engine carries the
+# chat's whole history from its own transcript; the next provider turn starts
+# a fresh session seeded with a bounded excerpt of it.
 curl -sS -b /tmp/ciao.jar -X POST "http://localhost:${PWA_PORT:-8443}/api/chats/$CID/handover" \
   -H 'content-type: application/json' \
-  -d '{"provider":"claude","model":"sonnet","messages":[{"role":"user","content":"continue this task"},{"role":"assistant","content":"current state"}]}'
+  -d '{"provider":"claude","model":"sonnet"}'
 
 # Fork — create a new independent chat in the same project continuing from a completed turn.
 # Body keys: messages (visible rows up to and including the target assistant answer),
