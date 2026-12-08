@@ -19,6 +19,7 @@
           <li v-for="proposal in proposals" :key="proposal.id">
             <p class="managed-queue-text">{{ proposal.statement }}</p>
             <p class="managed-queue-source">
+              <span v-if="proposal.basis === 'inferred'" class="rq-kind managed-queue-tag">Inferred</span>
               {{ proposal.outcome === 'applied' ? 'Note created'
                 : proposal.kind === 'external_care' && proposal.status === 'approved_unapplied' ? 'Approved · review only'
                 : statusLabel[proposal.status] }}
@@ -101,6 +102,7 @@ type Status = 'pending' | 'approved_unapplied' | 'snoozed' | 'reviewed' | 'archi
 type Proposal = {
   id: string; group_id: string; kind: SourceKind; statement: string; status: Status
   revision: number; evidence_ids: string[]; care_review: 'keep' | 'low_value' | null
+  basis?: 'user_said' | 'observed' | 'inferred' | null
   outcome?: 'dismissed' | 'applied' | null; application_title?: string | null; note_path?: string | null
 }
 type Page = { workspace: string; captures: Capture[]; proposals: Proposal[]; next_after: string | null; note_creation_on_host: boolean }
@@ -309,6 +311,8 @@ onBeforeUnmount(() => { generation++ })
 .managed-queue-header p,
 .managed-queue-source { color: var(--fg2); }
 .managed-queue-error { color: var(--error-text); }
+/* The shared squared tag (.rq-kind), set apart from the status text. */
+.managed-queue-tag { margin-inline-end: 0.25rem; }
 .managed-queue-list { padding: 0; margin: 0; list-style: none; }
 .managed-queue-list li,
 .managed-queue-capture { border-block-start: 1px solid var(--border); padding-block: 0.75rem; }

@@ -57,7 +57,7 @@ async def stage(
                   explicit=explicit, conflicting=conflicting)
 
     async def fake(_model: str, _evidence: str, *, instructions: str, request_id: str) -> str:
-        return '{"proposals":[{"statement":"Review detail."}]}'
+        return '{"proposals":[{"statement":"Review detail.","basis":"observed"}]}'
 
     assert await run_extraction(store, source.capture_id, {route: fake}) == "proposed"
     return source, store.get(source.capture_id).proposals[0].id

@@ -858,7 +858,10 @@ registry. `unavailable` leaves the capture intact. A durable claim keeps the
 snapshot until settlement and a per-capture process lock prevents overlapping
 dispatch. After a process exit or ambiguous timeout, the next invocation may
 make one recovery attempt using the same snapshot, route, and request ID.
-Only the current attempt can settle and stage proposals. If the retry budget
+Only the current attempt can settle and stage proposals. Each extracted item
+must carry a `basis` (`user_said`, `observed` or `inferred`); a missing or
+unknown basis makes the whole reply `invalid_output`. Schema 6 rows store it;
+schema 5 rows and user-staged proposals have none. If the retry budget
 is exhausted, `interrupted` retains the evidence for reconciliation. Remote
 deduplication after uncertain delivery requires the registered transport to
 honor the request ID; it is not provided by the local lock. There is no

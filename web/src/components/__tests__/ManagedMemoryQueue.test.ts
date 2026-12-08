@@ -59,10 +59,10 @@ it('groups persisted outcomes and discards unstaged evidence', async () => {
   const source = { id: 'capture-3', kind: 'task_completion', evidence: 'Unstaged text.' }
   const pending = {
     id: 'capture-1:0', group_id: 'group', kind: source.kind, statement: 'Pending statement.',
-    revision: 1, status: 'pending', evidence_ids: ['capture-1'], care_review: 'keep',
+    revision: 1, status: 'pending', evidence_ids: ['capture-1'], care_review: 'keep', basis: 'inferred',
   }
   const dismissed = {
-    ...pending, id: 'capture-2:0', statement: 'Dismissed statement.',
+    ...pending, id: 'capture-2:0', statement: 'Dismissed statement.', basis: 'user_said',
     revision: 2, status: 'reviewed', outcome: 'dismissed', evidence_ids: ['capture-2'],
   }
   const base = { workspace: 'work', next_after: null, proposals: [pending, dismissed] }
@@ -75,6 +75,8 @@ it('groups persisted outcomes and discards unstaged evidence', async () => {
   expect(wrapper.get('h3').text()).toContain('2 proposals')
   const entries = wrapper.findAll('li')
   expect(entries[0].text()).toContain('Kept by Care')
+  expect(entries[0].get('.managed-queue-tag').text()).toBe('Inferred')
+  expect(entries[1].find('.managed-queue-tag').exists()).toBe(false)
   expect(entries[1].get('.managed-queue-source').text()).toContain('Dismissed')
   expect(entries[1].find('button').exists()).toBe(false)
   const discard = wrapper.findAll('button').find(button => button.text() === 'Discard evidence')
