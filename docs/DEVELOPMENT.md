@@ -187,12 +187,24 @@ The engine release carries the wheel and the stamped `install.sh` that pins it. 
   planned service unit is only dry-run in the container and
   `systemd-analyze verify` re-checks it on the host, #3131). For a PR into
   `develop` whose three-dot diff from its base changes
-  `web/`, `linux-e2e` runs alongside `linux-web`, after the fast `web-scope`
-  detector: it installs Chromium on Ubuntu
-  and runs `npm run test:e2e` from the PR merge checkout. That command's npm
+  `web/` or `.github/workflows/ci.yml`, `linux-e2e` runs alongside `linux-web`,
+  after the fast `web-scope` detector: it runs in the official Playwright
+  container image (`mcr.microsoft.com/playwright:v<playwright>-noble`), which
+  already holds Chromium, WebKit and their system libraries, and runs
+  `npm run test:e2e` from the PR merge checkout. The image also supplies the
+  interpreter (Node 26.13.0 for the current tag, which `web/package.json`'s
+  engines admits), so the job pins no `setup-node`. That command's npm
   prehook builds both the PWA and terminal harness from the tested checkout.
   The job also builds Storybook and runs its Chromium interaction tests.
-  PRs without a `web/` change run only the scope-validation step. A detector
+  The image is used so the job never runs `apt-get`: on 2026-12-08 the
+  `playwright install --with-deps` step spent the whole 30-minute bound on
+  Ubuntu mirror retries across three runs without reaching a test, blocking
+  every web PR. The image tag must equal the `@playwright/test` version in
+  `web/package-lock.json`; the job's first step fails with both values named
+  if they drift, and `tests/test_ci_parallelism.py` also checks it. A PR that
+  changes this workflow runs the job too, so a change to the browser gate is
+  proven before merge rather than on the next web PR.
+  PRs changing neither run only the scope-validation step. A detector
   failure fails the stable `linux-e2e` check rather than silently skipping it.
   Failed Linux browser runs upload
   `linux-playwright-traces` when Playwright produced traces.
@@ -714,15 +726,11 @@ replaced when it changes, or an **event**, a thing that happened which gets
 appended to a log and never edited. The regions are a state surface.
 
 The memory write policy is described in `docs/ARCHITECTURE.md` under "Memory
-write policy"; `ciao/memory_policy.py` holds the capsule's unattended guidance. Two rules matter for
-any change here: the region cap is **advisory** on every path (a write goes
-through and reports `over_cap`; consolidation, not refusal, bounds a region),
-and an **unattended run defers** approval-requiring work and reports it instead
-of asking or routing around the missing reviewer. For a scheduled run the ACP broker
-is the backstop: an approval it cannot wait for is denied at once and the run is
-recorded as `error` naming the denied tool (`tests/test_schedule_dispatch_boundary.py`). `tests/test_memory_policy.py`
-pins the stock assets and the docs to the capsule, so a copy that contradicts it
-fails the suite.
+write policy"; `ciao/memory_policy.py` holds the capsule's stable provenance
+marker. The region cap is **advisory** on every path (a write goes through and
+reports `over_cap`). A scheduled chat raises approvals like any other chat;
+the dispatcher records the pending run as `skipped` and leaves the request
+for the operator.
 
 Three detectors, all model-free, because a model asked to tally a few hundred
 entries returns a confident number and a different one tomorrow:
@@ -793,7 +801,7 @@ and discovery still apply (see the upgrade guide for manual removal).
 an installed copy, and its marker, while its bytes still match the marker or
 a shipped revision; an edited copy stays as a workspace command.
 
-Packaged generic skills live in `ciao/stock/skills/` and are installed into every workspace's `.claude/skills/` by `ciao sync-skills` on startup. This includes Ciaobot-specific skills (`ciao-capabilities`, `workspace-authoring`, …); Ciaobot troubleshooting is a reference under `ciao-capabilities`. In a **workspace**, user-owned skills live in `skills/`, project agents in `subagents/`, and slash commands in `commands/`; `ciao sync-skills` mirrors them into the generated `.claude/` directories. A workspace skill with the same name as a packaged one overrides it. A workspace-owned `ciao-capabilities` override replaces the installed skill and its references. Durable-memory procedures are loaded separately from the engine-managed package, so the override does not need to copy them.
+Packaged generic skills live in `ciao/stock/skills/` and are installed into every workspace's `.claude/skills/` by `ciao sync-skills` on startup. The install root of a multi-workspace install is not a workspace and is never seeded: startup (and `ciao sync-skills` run from it) removes the marked stock copies an older version left there, because providers still discover a parent directory's `.claude/` assets. This includes Ciaobot-specific skills (`ciao-capabilities`, `workspace-authoring`, …); Ciaobot troubleshooting is a reference under `ciao-capabilities`. In a **workspace**, user-owned skills live in `skills/`, project agents in `subagents/`, and slash commands in `commands/`; `ciao sync-skills` mirrors them into the generated `.claude/` directories. A workspace skill with the same name as a packaged one overrides it. A workspace-owned `ciao-capabilities` override replaces the installed skill and its references. Durable-memory procedures are loaded separately from the engine-managed package, so the override does not need to copy them.
 
 The former stock `ciao-cli` skill is no longer packaged. Existing workspace
 `ciao-cli` entries, including marked legacy copies and links, are left untouched
@@ -862,7 +870,10 @@ registry. `unavailable` leaves the capture intact. A durable claim keeps the
 snapshot until settlement and a per-capture process lock prevents overlapping
 dispatch. After a process exit or ambiguous timeout, the next invocation may
 make one recovery attempt using the same snapshot, route, and request ID.
-Only the current attempt can settle and stage proposals. If the retry budget
+Only the current attempt can settle and stage proposals. Each extracted item
+must carry a `basis` (`user_said`, `observed` or `inferred`); a missing or
+unknown basis makes the whole reply `invalid_output`. Schema 6 rows store it;
+schema 5 rows and user-staged proposals have none. If the retry budget
 is exhausted, `interrupted` retains the evidence for reconciliation. Remote
 deduplication after uncertain delivery requires the registered transport to
 honor the request ID; it is not provided by the local lock. There is no
@@ -1282,15 +1293,15 @@ This helper cannot establish those correlations, approval or effect readback;
 missing evidence, unavailable providers and quota/timeouts remain blocked.
 Deterministic tests do not replace these runs or the platform and full-suite gates.
 
-An active attended execution grant permits these scoped managed writes:
+An active execution grant permits these scoped managed writes:
 inactive `schedule_draft` proposals, synchronous `memory_update` on the
 workspace guide, `note_create` in the workspace vault, and `chat_reload`:
-memory comes only from something the person produced, a draft is a card for
-the person, and reloading a chat's tools mid-run is a person's action. A
+memory comes only from something the person produced, and a draft is a card
+for the person. A
 self-reload's continuation keeps the reloading run's turn-start budget.
 Memory edits and note creation
 require the current stream's grant attachment and the same persisted workspace
-lifetime as at issuance. Note creation rechecks the active attended grant and
+lifetime as at issuance. Note creation rechecks the active grant and
 note-only generation immediately before its first filesystem mutation, under
 workspace registry ownership. Replacing or finishing the source stream,
 replacing its attachment, and changing chat scope invalidate queued effects;
@@ -1298,22 +1309,20 @@ Stop prevents an unstarted effect, not one already started.
 An unattended loop wake can also use `loop_stop` for its own scheduler
 dispatch, and cannot stop another loop.
 
-Chat, project and task control tools accept an attended or unattended active
-execution grant (`allow_unattended` in `CiaoMcpService._invoke`), still refused
+Chat, project and task control tools take an active
+execution grant regardless of origin, still refused
 in plan mode and limited to the grant's workspace: `task_create`, `project`
 create (without a linked repository), `chat_create` (including an initial
 prompt, which starts at no higher a mode than the caller's), `file_surface`, `task_report` from the chat that owns the live task attempt,
 `task_add_update` with a current revision and live-attempt or linked-chat
 authority, `chat_update` (mode can only
 be lowered, below both the caller's and the target's own mode), `chat_send`
-(never to the calling chat; the turn is tagged `agent_send`, so it is not a
-person-typed turn and cannot complete tasks, archive itself or raise input
-cards), `chat_continue`, `chat_retry` (a replay is attended only when the
+(never to the calling chat; the turn is tagged `agent_send` for provenance),
+`chat_continue`, `chat_retry` (a replay is attended only when the
 person typed the arming turn in that chat; `kind=network` only for the
 calling chat), `chat_handover`, `chat_stop` (never the calling chat),
 `project_action complete`, `task_delegate`, `task_link_chat` and
-`task_attempt_action`. Task completion keeps its own person-typed and board
-approval rules: an agent that stopped or released a delegated run
+`task_attempt_action`. Delegated task completion needs board approval: an agent that stopped or released a delegated run
 (`agent_released` on the attempt, kept across an agent's retry) cannot
 complete that task, and an agent cannot stop a result waiting for review.
 Agent-started turns are bounded: at most 3 hops in a row from a person
@@ -1337,8 +1346,8 @@ depth its runs start at (`agent_hops`): 0 when the person asked for it on a
 turn they typed, otherwise one more than the asking turn; at a depth above 0
 it is capped like a loop (see `docs/AGENT_CONTROL_PLANE.md`, Loops). `chat_delete` and `project_action delete` delete nothing: like
 `task_delete`, they return the item's address, where the user confirms deletion
-in the app. `chat_needs_action` raises a card on the calling chat on a
-person-typed, attended turn; the card is the request, and only the user raises
+in the app. `chat_needs_action` raises a card on the calling chat from its
+current live turn; the card is the request, and only the user raises
 a permission mode. A self-reload waits until the current
 turn ends and preserves the provider session; another in-scope chat can reload
 only while idle. Existing plan, workspace and runtime guards still apply. For

@@ -451,7 +451,7 @@ async def test_the_stop_cancels_the_failed_runs_pending_push(
     assert pushes[0][2] == STOP_BASH
 
 
-async def test_a_denied_final_run_leaves_exactly_one_banner_and_one_push(
+async def test_a_failed_final_run_leaves_exactly_one_banner_and_one_push(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pcm, chat, pushes = _quiet_setup(tmp_path)
@@ -459,8 +459,7 @@ async def test_a_denied_final_run_leaves_exactly_one_banner_and_one_push(
     events = _record_events(pcm, monkeypatch)
     store = pcm.schedule_store
     store.update_fields(store.list_entries()[0].schedule_id, {"fail_streak": 1})
-    _finish(chat, "loop")
-    pcm.note_unattended_denial(chat.chat_id)
+    _finish(chat, "loop", status="error", error="Could not run it.")
     # The done path of the stopping run: its quiet check, then its reply.
     pcm.notify_loop_run_end(chat.chat_id)
     pcm._announce_result_ready(chat.chat_id, chat.project_id, chat.title, "Could not run it.")
@@ -475,21 +474,20 @@ async def test_a_denied_final_run_leaves_exactly_one_banner_and_one_push(
     assert pushes[0][2] == STOP_BASH
 
 
-async def test_a_first_denied_run_still_notifies_normally(
+async def test_a_first_failed_run_still_notifies_normally(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pcm, chat, pushes = _quiet_setup(tmp_path)
     pcm._push_delay_seconds = 0.1
     events = _record_events(pcm, monkeypatch)
-    _finish(chat, "loop")
-    pcm.note_unattended_denial(chat.chat_id)
+    _finish(chat, "loop", status="error", error="Command failed.")
 
-    pcm._announce_result_ready(chat.chat_id, chat.project_id, chat.title, "Denied once.")
+    pcm._announce_result_ready(chat.chat_id, chat.project_id, chat.title, "Command failed.")
     await asyncio.sleep(0.3)
 
     assert _ready(events) == 1
     assert len(pushes) == 1
-    assert pushes[0][2] == "Denied once."
+    assert pushes[0][2] == "Command failed."
 
 
 async def test_the_done_path_settles_the_stop_marker_after_the_announce(

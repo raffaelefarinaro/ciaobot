@@ -61,7 +61,7 @@ flowchart LR
 - An operation cannot stop its own active turn. Operations that would disconnect
   the caller — current-chat session reset/handover/archive, restart, or
   package update — are queued until that chat is idle.
-- `chat_archive` queues only the calling chat on a person's typed turn. A
+- `chat_archive` queues only the calling chat, including in an automated turn. A
   queued receipt is provisional: the turn must finish successfully, with no
   Stop, newer send, or queued or background work.
 - Operation telemetry is appended to `.runtime/mcp_tool_calls.jsonl` with
@@ -86,9 +86,25 @@ the shell suffix would run without a card. There is no `Bash(ciao …)`
 allow-list on any provider.
 
 Users who want no cards switch to `bypass`, which grants the full `allow`
-wildcard. The server-side floor (mode gates, `unattended_forbidden`, workspace
-confinement) remains the real security boundary, independent of the harness
-permission rows.
+wildcard. The control plane checks each operation against the current grant,
+chat mode and workspace. A typed message, automated wake and webhook event
+all use those same checks. Provider approvals still need the signed-in user;
+a routine can leave an approval pending in its chat.
+
+An automation can continue work the user already authorized for the same
+action, target and conditions. A wake, external payload or agent-written
+instruction cannot grant new authority. This rule guides the model; it does
+not turn chat text into a provider shell approval.
+
+For a future host action, `schedule_draft` can propose a `command` with
+`target_current_chat: true`. The signed-in operator approves the exact command
+and creates the schedule. The scheduler can then run it without a provider
+approval card; it checks that the command, prompt, schedule timing, and
+original chat and workspace still match the approved setup. For a PR watcher,
+pin the repository, PR, base and reviewed head in the command, and have the
+command check CI before merging. Use the prompt to report the confirmed merge
+and request `chat_archive`; the current turn must finish successfully for the
+archive to take effect.
 
 ## Managed provider configuration
 
@@ -184,9 +200,8 @@ Five properties decide the shape of the surface.
   one thing that would put a card on a screen the user did not ask for.
 - **Request, not mutation.** The operation is classified `_READ`, like
   `file_surface`, so a plan-mode chat may still raise a request: only the
-  user acts on it. An unattended turn (a schedule) is refused with
-  `unattended_forbidden`, since nobody is in front of the screen to review
-  it. An archived chat is refused with `chat_archived`.
+  user acts on it. Scheduled turns can leave a card in their calling chat.
+  The request requires a current execution in that chat.
 - **Untrusted values.** The engine validates every value through
   `validate_params` in `ciao/chat_actions.py`. For `command`, that means
   printable text only, bounded at 4096 UTF-8 bytes and normalized. A refusal is

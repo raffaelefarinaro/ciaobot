@@ -214,7 +214,7 @@ export const SchedulesPage: Story = {
     expect(yours).toHaveTextContent('paused')
     expect(yours).toHaveTextContent('once')
     expect(yours).not.toHaveTextContent('Check the nightly build')
-    expect(canvas.getByRole('region', { name: 'Missed' })).toHaveTextContent('Weekly customer intel sweep did not run when it was due.')
+    expect(canvas.getByRole('region', { name: 'Needs a rerun' })).toHaveTextContent('Weekly customer intel sweep did not run when it was due.')
     expect(canvas.getByRole('region', { name: 'Recent runs' })).toHaveTextContent('Morning briefing')
   },
 }
@@ -415,5 +415,53 @@ export const WebhookWriteError: Story = {
     expect(await canvas.findByRole('alert')).toHaveTextContent('Synthetic revision conflict')
     expect(canvas.getByText('Issue triage')).toBeTruthy()
     expect(canvas.getByText('Enabled')).toBeTruthy()
+  },
+}
+
+// A routine whose slot was missed and then run, and that run failed: the
+// server still lists it as missed (so Run all can recover it), with
+// `missed_reason: 'failed'`. Every surface says it failed, not that it never ran.
+const failedSlot = {
+  ...schedule, schedule_id: 'care-failed', title: 'Workspace care (Personal)', scope: 'system',
+  missed: true, missed_reason: 'failed', last_status: 'error',
+  last_expected_run: at(-11 * 60), last_dispatched_at: at(-5), last_run_chat_id: 'chat-care-failed',
+  next_run: at(13 * 60),
+} as Schedule
+const seedFailedSlot = (pinia: Pinia) => {
+  const store = useTaskStore(pinia)
+  store.schedules = [
+    { ...schedule, schedule_id: 'care-work', title: 'Workspace care (work)', scope: 'system', next_run: at(13 * 60 - 7), last_status: 'running', last_dispatched_at: at(-1), last_run_chat_id: 'chat-care-work' },
+    failedSlot,
+  ] as Schedule[]
+  store.schedulesLoaded = true
+  useProjectStore(pinia).chats = [{ chat_id: 'chat-care-failed', title: 'Workspace care (Personal) - Dec 07' }] as never
+}
+export const SchedulesPageFailedSlot: Story = {
+  parameters: { fixture: { routes: [emptyHooks] } },
+  render: () => routedPanel(seedFailedSlot),
+  play: async ({ canvas }) => {
+    expect(await canvas.findByRole('region', { name: 'Needs a rerun' })).toHaveTextContent('Workspace care (Personal) ran but failed.')
+    expect(canvas.getByRole('region', { name: 'System routines' })).toHaveTextContent('failed')
+  },
+}
+export const ScheduleDetailFailedSlot: Story = {
+  ...detailStory(failedSlot),
+  play: async ({ canvas }) => {
+    const status = within(await canvas.findByRole('region', { name: 'Status' }))
+    expect(status.getByText(/started but failed/)).toBeVisible()
+  },
+}
+export const SidebarFailedSlot: Story = {
+  parameters: { fixture: { routes: [
+    emptyHooks,
+    { method: 'GET', path: '/api/housekeeping', respond: neverSettles },
+    { method: 'GET', path: '/api/workspace-health', respond: neverSettles },
+    { method: 'GET', path: '/api/memory/unsure?workspace=personal', respond: () => json(unsureFixtureList('personal', [])) },
+    { method: 'GET', path: '/api/memory/proposals?workspace=personal', respond: () => json(skillFixtureList('personal')) },
+  ] } },
+  render: () => routedSidebar(seedFailedSlot),
+  play: async ({ canvas }) => {
+    const nextUp = await canvas.findByRole('group', { name: 'Next up' })
+    expect(nextUp.querySelector('.missed-dot')).toHaveAttribute('title', 'The last run failed')
   },
 }

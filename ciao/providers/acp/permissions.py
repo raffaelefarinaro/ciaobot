@@ -21,7 +21,6 @@ from ciao.models import (
     PermissionRequestEvent,
     PermissionResolvedEvent,
     StreamEvent,
-    SystemStatusEvent,
 )
 from ciao.providers.acp.spec import AgentSpec, ModeChoice
 from ciao.providers.base import QuestionResponseResult
@@ -49,14 +48,6 @@ def _title(tool_call: Mapping[str, Any]) -> str:
         return title
     kind = tool_call.get("kind")
     if isinstance(kind, str) and kind:
-        return kind
-    return "tool"
-
-
-def _denied_kind(tool_call: Mapping[str, Any]) -> str:
-    """The ACP tool kind (``execute``, ``edit``, ...), or ``tool`` when none is given."""
-    kind = tool_call.get("kind")
-    if isinstance(kind, str) and kind.isidentifier():
         return kind
     return "tool"
 
@@ -168,9 +159,9 @@ class PendingPermission:
 class PermissionBroker:
     """Holds one session's unanswered permission prompts."""
 
-    def __init__(self, emit: Callable[[StreamEvent], None]) -> None:
+    def __init__(self, emit: Callable[[StreamEvent], None], *, interactive: bool = True) -> None:
         self.emit = emit
-        self.unattended = False  # set per prompt from AgentRequest.unattended
+        self._interactive = interactive
         self._pending: dict[str, PendingPermission] = {}
         self._tool_call_pending: dict[tuple[str, str], str] = {}
 
@@ -180,6 +171,8 @@ class PermissionBroker:
         tool_call: Mapping[str, Any],
         options: Sequence[Mapping[str, Any]],
     ) -> dict[str, Any]:
+        if not self._interactive:
+            return _selected(options, ("reject_once",)) or {"outcome": "cancelled"}
         raw_id = tool_call.get("toolCallId")
         tool_call_id = raw_id if isinstance(raw_id, str) and raw_id else ""
         request_id = uuid4().hex
@@ -197,16 +190,6 @@ class PermissionBroker:
                 previous.future.set_result({"outcome": "cancelled"})
         shell_command, command, shell_cwd = _shell_command(tool_call)
         title = _title(tool_call)
-        if self.unattended:
-            self.emit(SystemStatusEvent(
-                type="system",
-                status=f"Denied {'shell tool' if shell_command else title}: scheduled runs cannot wait for approval.",
-                # The kind, never the title: adapters often put the full shell
-                # command (tokens, URLs, newlines) in the title, and this name
-                # is copied into the run's recorded error.
-                denied_tool="shell" if shell_command else _denied_kind(tool_call),
-            ))
-            return _selected(stored, ("reject_once",)) or {"outcome": "cancelled"}
         if shell_command and command is None:
             return {"outcome": "cancelled"}
         if _usable_allow_once(stored) is None:

@@ -23,12 +23,16 @@
     <div class="notif-rows">
       <div class="notif-row">
         <span class="notif-key">Status</span>
-        <div class="notif-value">
+        <div class="notif-value" :class="{ 'notif-value--blocked': macBlocked }" role="status">
           <span class="notif-state">
             <span class="notif-dot" :class="`notif-dot--${status.tone}`" aria-hidden="true" />
             {{ status.label }}
           </span>
-          <p v-if="mac && mac.detail" class="notif-detail">{{ mac.detail }}</p>
+          <p v-if="macBlocked" class="notif-detail">
+            In System Settings → Notifications → Ciaobot, turn on Allow Notifications and select Banners or Alerts.
+            Then return here and turn on Chat Notifications.
+          </p>
+          <p v-else-if="mac && mac.detail" class="notif-detail">{{ mac.detail }}</p>
           <p v-else-if="status.detail" class="notif-detail" v-html="status.detail" />
         </div>
         <span v-if="mac && mac.action === 'toggle'" class="notif-end">
@@ -98,6 +102,7 @@ const needsIosInstall = ref(false)
  *  row. Null when the app has no bridge (an older Mac app): the static text
  *  below stays. */
 const mac = ref<MacNotificationSettings | null>(null)
+const macBlocked = computed(() => mac.value?.action === 'openSystemSettings')
 const macBusy = ref(false)
 const macError = ref('')
 const MAC_REFUSED = 'Ciaobot for Mac did not change notifications. Use the menu bar: Ciaobot \u2192 Settings.'
@@ -153,6 +158,8 @@ function macTone(m: MacNotificationSettings): Tone {
 const status = computed<{ label: string; tone: Tone; detail: string }>(() => {
   if (mac.value) {
     const m = mac.value
+    if (m.state === 'deliveryOff') return { label: 'Notification delivery is off in macOS', tone: 'warn', detail: '' }
+    if (m.state === 'denied') return { label: 'Notifications are blocked by macOS', tone: 'warn', detail: '' }
     return { label: m.title, tone: macTone(m), detail: '' }
   }
   if (desktop) {
@@ -279,6 +286,12 @@ async function togglePush() {
 .notif-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--fg3); }
 .notif-dot--ok { background: var(--success); }
 .notif-dot--warn { background: var(--warning); }
+.notif-value--blocked .notif-state {
+  align-self: flex-start;
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  border-radius: var(--radius-sm);
+  padding-inline: var(--space-2);
+}
 .notif-detail { margin: 0; color: var(--fg3); line-height: 1.5; max-width: 72ch; }
 .notif-end { flex: none; margin-left: auto; }
 .notif-note { margin: 0; color: var(--fg3); font-size: var(--text-sm); max-width: 72ch; }

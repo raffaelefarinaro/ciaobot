@@ -29,12 +29,13 @@ struct ChatsEntry: TimelineEntry {
     }
 }
 
-/// Home Screen and Lock Screen chats. Every row names its chat, its project
-/// (with the workspace's colour as a dot) and how long ago it moved, so a
-/// run of same-titled chats - a daily practice, a weekly report - still
-/// reads as distinct lines.
+/// Home Screen and Lock Screen chats, in the app's own tiers, words and
+/// glyphs: needs you, unread, working, earlier, each with the mark the sidebar
+/// and Home draw (a still frame of the working grid, since a widget can't
+/// animate).
 struct ChatsWidgetView: View {
     @Environment(\.widgetFamily) private var environmentFamily
+    @Environment(\.widgetRenderingMode) private var rendering
     @Environment(\.colorScheme) private var scheme
     let entry: ChatsEntry
     /// The app's Debug preview draws every family on one screen.
@@ -65,7 +66,6 @@ struct ChatsWidgetView: View {
             VStack(alignment: .leading, spacing: 0) {
                 GlanceHeader("Chats", source: server.label, accent: WorkspaceAccent.color(rows.first?.chat.workspaceColor, scheme: scheme))
                     .padding(.bottom, family == .systemLarge ? 12 : 8)
-                    .layoutPriority(1)
                 if rows.isEmpty {
                     Spacer(minLength: 0)
                     Text("No open chats")
@@ -74,37 +74,23 @@ struct ChatsWidgetView: View {
                     Spacer(minLength: 0)
                 } else {
                     switch family {
-                    case .systemSmall:
-                        SmallFocus(server: server, rows: rows)
-                        Spacer(minLength: 0)
-                    case .systemLarge:
-                        Sections(server: server, rows: rows)
-                            .frame(maxHeight: .infinity, alignment: .topLeading)
+                    case .systemSmall: SmallFocus(server: server, rows: rows, live: live, updatedAt: updatedAt)
+                    case .systemLarge: Sections(server: server, rows: rows)
                     default:
-                        ViewThatFits(in: .vertical) {
-                            Rows(server: server, rows: Array(rows.prefix(2)), labelsTier: true)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Rows(server: server, rows: Array(rows.prefix(1)), labelsTier: true)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Color.clear.frame(height: 0)
-                        }
-                        .frame(maxHeight: .infinity, alignment: .topLeading)
+                        Rows(server: server, rows: Array(rows.prefix(2)), labelsTier: true)
                     }
+                    Spacer(minLength: 0)
                 }
                 if family != .systemSmall {
-                    VStack(spacing: 0) {
-                        Divider().padding(.vertical, 3)
-                        HStack {
-                            if !live { Text(updatedAt, style: .relative).accessibilityLabel("Last updated") }
-                            else { Text("\(attention) need you") }
-                            Spacer(minLength: 3)
-                            Link("New chat", destination: DeepLink.newChat(server: server.id).url)
-                                .font(.caption.weight(.semibold)).foregroundStyle(.primary)
-                        }.font(.caption2).foregroundStyle(.secondary)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .layoutPriority(1)
-                } else if !live { Text(updatedAt, style: .relative).font(.caption2).foregroundStyle(.secondary) }
+                    Divider().padding(.vertical, 3)
+                    HStack {
+                        if !live { Text(updatedAt, style: .relative).accessibilityLabel("Last updated") }
+                        else { Text(ChatGlanceWords.attention(attention)).lineLimit(1) }
+                        Spacer(minLength: 3)
+                        Link("New chat", destination: DeepLink.newChat(server: server.id).url)
+                            .font(.caption.weight(.semibold)).foregroundStyle(.primary)
+                    }.font(.caption2).foregroundStyle(.secondary)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .widgetURL(rows.first.map { DeepLink.chat(server: server.id, chatID: $0.chat.chatID).url } ?? DeepLink.open.url)
@@ -113,19 +99,39 @@ struct ChatsWidgetView: View {
 
     // MARK: Lock Screen
 
-    private var counts: (needsYou: Int, working: Int) {
-        guard case .feed(_, let rows, _, _, _) = entry.state else { return (0, 0) }
-        return (rows.filter { $0.tier == .needsYou }.count, rows.filter { $0.tier == .working }.count)
+    /// Accessory families draw SF Symbols: Home Screen glyphs are shapes, and
+    /// the Lock Screen's inline line can only carry a symbol.
+    private var counts: (needsYou: Int, unread: Int, working: Int) {
+        guard case .feed(_, let rows, _, _, _) = entry.state else { return (0, 0, 0) }
+        return (rows.filter { $0.tier == .needsYou }.count, rows.filter { $0.tier == .unread }.count,
+                rows.filter { $0.tier == .working }.count)
+    }
+
+    /// A Lock Screen line cannot hold Home's full sentence, so the count keeps
+    /// its words and drops the rest: "2 need you", "1 working".
+    private var accessoryWords: String {
+        let c = counts
+        if c.needsYou + c.unread > 0 { return "\(c.needsYou + c.unread) need you" }
+        if c.working > 0 { return "\(c.working) working" }
+        return "All clear"
+    }
+
+    /// The full sentence, for assistive technology.
+    private var accessorySentence: String {
+        let c = counts
+        if c.needsYou + c.unread > 0 { return ChatGlanceWords.attention(c.needsYou + c.unread) }
+        if c.working > 0 { return ChatGlanceWords.working(c.working) }
+        return "Nothing needs you"
     }
 
     @ViewBuilder private var inline: some View {
         switch entry.state {
         case .feed:
             let c = counts
-            if c.needsYou > 0 {
-                Label("\(c.needsYou) need\(c.needsYou == 1 ? "s" : "") you", systemImage: ChatTier.needsYou.symbol)
+            if c.needsYou + c.unread > 0 {
+                Label(accessoryWords, systemImage: c.needsYou > 0 ? ChatGlanceStatus.needsYou.systemImage : ChatGlanceStatus.unread.systemImage)
             } else if c.working > 0 {
-                Label("\(c.working) in progress", systemImage: ChatTier.working.symbol)
+                Label(accessoryWords, systemImage: ChatGlanceStatus.working.systemImage)
             } else {
                 Label("Ciaobot: all clear", systemImage: "checkmark.circle")
             }
@@ -136,19 +142,20 @@ struct ChatsWidgetView: View {
 
     @ViewBuilder private var circular: some View {
         let c = counts
+        let status: ChatGlanceStatus? = c.needsYou > 0 ? .needsYou : c.unread > 0 ? .unread : c.working > 0 ? .working : nil
         ZStack {
             AccessoryWidgetBackground()
             VStack(spacing: 1) {
-                Image(systemName: c.needsYou > 0 ? ChatTier.needsYou.symbol : c.working > 0 ? ChatTier.working.symbol : "checkmark")
+                Image(systemName: status?.systemImage ?? "checkmark")
                     .font(.system(size: 14, weight: .semibold))
-                if c.needsYou + c.working > 0 {
-                    Text("\(c.needsYou > 0 ? c.needsYou : c.working)")
+                if let status {
+                    Text("\(status == .needsYou ? c.needsYou : status == .unread ? c.unread : c.working)")
                         .font(.system(.title3, design: .rounded).weight(.bold))
                         .widgetAccentable()
                 }
             }
         }
-        .accessibilityLabel(c.needsYou > 0 ? "\(c.needsYou) chats need you" : c.working > 0 ? "\(c.working) chats in progress" : "Nothing needs you")
+        .accessibilityLabel(accessorySentence)
         .widgetURL(DeepLink.open.url)
     }
 
@@ -156,14 +163,16 @@ struct ChatsWidgetView: View {
         switch entry.state {
         case .feed(let server, let rows, _, _, _):
             let c = counts
-            let top = rows.first(where: { $0.tier != .recent }) ?? rows.first
+            let top = rows.first(where: { $0.tier != .earlier }) ?? rows.first
             VStack(alignment: .leading, spacing: 0) {
-                Text(c.needsYou > 0 ? "\(c.needsYou) need\(c.needsYou == 1 ? "s" : "") you" : c.working > 0 ? "\(c.working) in progress" : "All clear")
+                Text(accessoryWords)
                     .font(.headline)
                     .widgetAccentable()
+                    .accessibilityLabel(accessorySentence)
                 if let top {
                     Text(top.chat.title).font(.caption).lineLimit(1)
-                    Text(top.chat.project ?? server.label).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    Text(top.chat.project ?? server.label)
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 } else {
                     Text(server.label).font(.caption).foregroundStyle(.secondary)
                 }
@@ -180,46 +189,43 @@ struct ChatsWidgetView: View {
 
 // MARK: - Pieces
 
-/// Large: the Mac widget's sections - Needs you, In progress, Recent - each
-/// only when it has something, sharing a budget of rows.
+/// Large: Home's tiers - needs you, unread, working, earlier - each label with
+/// its hairline and its glyph, only where there is something. Like the Mac
+/// widget, it keeps as many whole rows as fit and drops the rest from the end,
+/// so the footer is never covered.
 private struct Sections: View {
     let server: Server
     let rows: [TieredChat]
 
     var body: some View {
-        let groups: [(title: String, tier: ChatTier, rows: [TieredChat])] = [
-            ("Needs you", .needsYou, rows.filter { $0.tier == .needsYou }),
-            ("In progress", .working, rows.filter { $0.tier == .working }),
-            ("Recent", .recent, rows.filter { $0.tier == .unread || $0.tier == .recent }),
-        ].filter { !$0.rows.isEmpty }
-        let maxRows = min(rows.count, 8 - groups.count)
         ViewThatFits(in: .vertical) {
-            ForEach(Array(stride(from: maxRows, through: 1, by: -1)), id: \.self) { budget in
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(allotted(groups, budget: budget), id: \.tier) { group in
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(group.title)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(group.tier == .needsYou ? Color("AccentColor") : Color("MutedInkColor"))
-                                .accessibilityAddTraits(.isHeader)
-                            Rows(server: server, rows: group.rows, labelsTier: false)
-                        }
-                    }
-                }
-                .fixedSize(horizontal: false, vertical: true)
+            ForEach(Array(stride(from: rows.count, through: 1, by: -1)), id: \.self) { count in
+                layout(Array(rows.prefix(count)))
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Color.clear.frame(height: 0)
         }
+        .frame(maxHeight: .infinity, alignment: .topLeading)
     }
 
-    /// Every section keeps at least one row; the rest go in order.
-    private func allotted(_ groups: [(title: String, tier: ChatTier, rows: [TieredChat])], budget: Int) -> [(title: String, tier: ChatTier, rows: [TieredChat])] {
-        let visible = groups.prefix(budget)
-        var left = budget - visible.count
-        return visible.map { group in
-            let extra = min(group.rows.count - 1, left)
-            left -= extra
-            return (group.title, group.tier, Array(group.rows.prefix(1 + extra)))
+    private func layout(_ visibleRows: [TieredChat]) -> some View {
+        let groups = ChatGlanceStatus.allCases.map { status in
+            (status: status, rows: visibleRows.filter { $0.tier == status })
+        }.filter { !$0.rows.isEmpty }
+        return VStack(alignment: .leading, spacing: 12) {
+            ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
+                VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(group.status.heading)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(Color("MutedInkColor"))
+                            .lineLimit(1)
+                            .accessibilityAddTraits(.isHeader)
+                        Divider()
+                    }
+                    Rows(server: server, rows: group.rows, labelsTier: false)
+                }
+            }
         }
     }
 }
@@ -242,39 +248,34 @@ private struct Rows: View {
 }
 
 private struct ChatRow: View {
+    @Environment(\.widgetRenderingMode) private var rendering
     @Environment(\.colorScheme) private var scheme
     let row: TieredChat
     let labelsTier: Bool
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 9) {
-            Image(systemName: row.tier.symbol)
-                .font(.system(size: row.tier == .unread ? 7 : 13, weight: .semibold))
-                .foregroundStyle(row.tier.color)
+            ChatStatusGlyph(row.tier)
+                .foregroundStyle(rendering == .fullColor ? WorkspaceAccent.color(row.chat.workspaceColor, scheme: scheme) : Color.primary)
                 .frame(width: 16)
-                .accessibilityHidden(true)
+                .accessibilityLabel(row.tier.glyphName ?? "")
             VStack(alignment: .leading, spacing: 1) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(row.chat.title)
-                        .font(.subheadline.weight(row.tier == .recent ? .regular : .semibold))
+                        .font(.subheadline.weight(row.tier == .earlier ? .regular : .semibold))
                         .foregroundStyle(Color("InkColor"))
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     trailing
                 }
-                ProjectLine(chat: row.chat)
+                ProjectLine(chat: row.chat, phrase: labelsTier && row.tier != .earlier ? row.tier.phrase : nil)
             }
         }
         .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private var trailing: some View {
-        if labelsTier, row.tier == .needsYou || row.tier == .working {
-            Text(row.tier.label)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(row.tier.color)
-                .lineLimit(1)
-        } else if let date = row.chat.lastActivity {
+        if let date = row.chat.lastActivity {
             Text(RelativeTime.short(date))
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(Color("MutedInkColor"))
@@ -283,52 +284,81 @@ private struct ChatRow: View {
     }
 }
 
-/// The chat's project, after a dot in its workspace's colour. Falls back to
-/// the workspace name on engines that don't send projects yet.
+/// The chat's project, after a dot in its workspace's colour, then, where no
+/// tier label sits above the row, Home's status phrase. Falls back to the
+/// workspace name on engines that don't send projects yet.
 private struct ProjectLine: View {
     @Environment(\.colorScheme) private var scheme
     let chat: ChatSummary
+    let phrase: String?
 
     var body: some View {
         let name = chat.project ?? (chat.workspace.isEmpty ? nil : chat.workspace)
-        if let name {
+        if name != nil || phrase != nil {
             HStack(spacing: 5) {
-                Circle()
-                    .fill(WorkspaceAccent.color(chat.workspaceColor, scheme: scheme))
-                    .frame(width: 6, height: 6)
-                    .accessibilityHidden(true)
-                Text(name)
-                    .font(.caption)
-                    .foregroundStyle(Color("MutedInkColor"))
-                    .lineLimit(1)
+                if let name {
+                    Circle()
+                        .fill(WorkspaceAccent.color(chat.workspaceColor, scheme: scheme))
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                    Text(name)
+                        .font(.caption)
+                        .foregroundStyle(Color("MutedInkColor"))
+                        .lineLimit(1)
+                }
+                if let phrase {
+                    Text(name == nil ? phrase : "· \(phrase)")
+                        .font(.caption)
+                        .foregroundStyle(Color("MutedInkColor"))
+                        .lineLimit(1)
+                }
             }
-            .accessibilityLabel("Project \(name)")
+            .accessibilityLabel([name.map { "Project \($0)" }, phrase].compactMap { $0 }.joined(separator: ", "))
         }
     }
 }
 
+/// Small: the first chat under its tier, Home's way - the tier's glyph and
+/// word, the title, then the project and the status phrase.
 private struct SmallFocus: View {
+    @Environment(\.widgetRenderingMode) private var rendering
+    @Environment(\.colorScheme) private var scheme
     let server: Server
     let rows: [TieredChat]
+    let live: Bool
+    let updatedAt: Date
 
     var body: some View {
         let top = rows[0]
-        let more = rows.dropFirst().filter { $0.tier == .needsYou || $0.tier == .working }.count
+        let more = rows.dropFirst().filter { $0.tier == .needsYou || $0.tier == .unread || $0.tier == .working }.count
         VStack(alignment: .leading, spacing: 4) {
             Spacer(minLength: 0)
-            Label(top.tier.label, systemImage: top.tier.symbol)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(top.tier.color)
+            if let name = top.tier.glyphName {
+                HStack(spacing: 6) {
+                    ChatStatusGlyph(top.tier)
+                        .foregroundStyle(rendering == .fullColor ? WorkspaceAccent.color(top.chat.workspaceColor, scheme: scheme) : Color.primary)
+                        .accessibilityLabel(name)
+                    Text(top.tier.heading)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(top.tier == .needsYou ? Color("AccentColor") : Color("MutedInkColor"))
+                        .lineLimit(1)
+                }
+            }
             Text(top.chat.title)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Color("InkColor"))
                 .lineLimit(3)
-            ProjectLine(chat: top.chat)
+            ProjectLine(chat: top.chat, phrase: nil)
             if more > 0 {
                 Text("+\(more) more")
                     .font(.caption2)
                     .foregroundStyle(Color("MutedInkColor"))
                     .padding(.top, 1)
+            } else if !live {
+                Text(updatedAt, style: .relative)
+                    .font(.caption2)
+                    .foregroundStyle(Color("MutedInkColor"))
+                    .accessibilityLabel("Last updated")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -365,17 +395,6 @@ private struct Message: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .widgetURL(url)
-    }
-}
-
-extension ChatTier {
-    var color: Color {
-        switch self {
-        case .needsYou: return Color("AccentColor")
-        case .working: return Color("IndigoInkColor")
-        case .unread: return Color("AccentColor")
-        case .recent: return Color("MutedInkColor")
-        }
     }
 }
 

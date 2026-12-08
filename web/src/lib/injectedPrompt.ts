@@ -38,7 +38,9 @@ export type InjectedPrompt =
 export const BACKGROUND_WAKE_RE = /^\[Ciaobot\] (\d+) background runs? finished\./
 // Chats recorded before 2.0 carry this envelope; the engine no longer sends it.
 const CLI_TASK_WAKE_RE = /^\[Ciaobot\] Lost CLI tasks: (\d+) CLI tasks? /
-const RUN_HEAD_RE = /^— (.+) \(([^,()]+), (ok|CANCELLED|FAILED|exit status unknown)(?:, exit (-?\d+))?\)$/
+// A run whose exit status the provider did not report has no verdict; chats recorded before
+// that change spell it "exit status unknown".
+const RUN_HEAD_RE = /^— (.+) \(([^,()]+)(?:, (ok|CANCELLED|FAILED|exit status unknown)(?:, exit (-?\d+))?)?\)$/
 const CLI_TASK_RE = /^— (.+?): (.*) \(task ([A-Za-z0-9_-]+)\)$/
 // Mirrors ciao/schedule_command.py CommandRun.compose_prompt + prompt_fence.fence:
 // the command may span lines and contain backticks, so match the whole
@@ -91,7 +93,7 @@ function parseBackgroundRuns(content: string, count: number): InjectedPrompt {
       current = {
         label: head[1],
         runId: head[2],
-        verdict: VERDICTS[head[3]],
+        verdict: head[3] === undefined ? 'unknown' : VERDICTS[head[3]],
         exitCode: head[4] !== undefined ? Number(head[4]) : null,
         error: '',
         logPath: '',
@@ -329,7 +331,8 @@ export function summarizeInjectedPrompt(prompt: InjectedPrompt, chatTitle?: stri
         facts = TONE_ORDER
           .map(v => [v, runs.filter(r => r.verdict === v).length] as const)
           .filter(([, n]) => n > 0)
-          .map(([v, n]) => `${n} ${v}`)
+          // A run with no reported exit status just finished.
+          .map(([v, n]) => `${n} ${v === 'unknown' ? 'finished' : v}`)
           .join(' · ')
       }
       const tone = TONE_ORDER.find(v => runs.some(r => r.verdict === v)) ?? null

@@ -128,7 +128,7 @@ async def test_acp_history_falls_back_to_local_transcript_without_journal(
         {"role": "assistant", "content": "local answer"},
     ]
     monkeypatch.setattr(
-        pcm._transcripts, "current_messages", lambda _ctx, _provider: list(local)
+        pcm._transcripts, "current_messages", lambda _ctx, _provider, **_kw: list(local)
     )
 
     rows = await _assemble_chat_messages(pcm, config, chat)
@@ -182,7 +182,7 @@ async def test_acp_history_numbers_user_rows_by_engine_turn_when_journal_lacks_e
         )
     ]
     monkeypatch.setattr(
-        pcm._transcripts, "current_messages", lambda _ctx, _provider: list(durable)
+        pcm._transcripts, "current_messages", lambda _ctx, _provider, **_kw: list(durable)
     )
     journal = _journal(config, "sess-1")
     # Turns 0 and 1, as a replay rebuilt them: their events, without their prompts.
@@ -228,7 +228,7 @@ def _counted_chat(acp_chat, monkeypatch, durable_prompts, count, errors=()):
         for turn in range(count)
     }
     durable = _durable_turns(durable_prompts, errors)
-    monkeypatch.setattr(pcm._transcripts, "current_messages", lambda _ctx, _provider: list(durable))
+    monkeypatch.setattr(pcm._transcripts, "current_messages", lambda _ctx, _provider, **_kw: list(durable))
     return pcm, chat, config, _journal(config, "sess-1")
 
 

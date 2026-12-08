@@ -199,12 +199,31 @@ def _runtime_label(provider: str, model: str) -> str:
     return f"{label} / {model}"
 
 
+# Fields only the engine writes onto a handover marker: a caller-supplied row
+# (a fork's copied history) must not carry them.
+_ENGINE_ROW_FIELDS = frozenset({"sent_context", "transcript_start"})
+
+
 def strip_engine_fields(messages: list[Any] | None) -> list[Any]:
-    """Drop the engine-written ``sent_context`` a caller-supplied row must not carry."""
+    """Drop the engine-written marker fields a caller-supplied row must not carry."""
     return [
-        {k: v for k, v in m.items() if k != "sent_context"} if isinstance(m, dict) else m
+        {k: v for k, v in m.items() if k not in _ENGINE_ROW_FIELDS} if isinstance(m, dict) else m
         for m in (messages or [])
     ]
+
+
+def handover_transcript_start(rows: list[dict]) -> int:
+    """Durable turns of the current provider's transcript that predate its stint.
+
+    The newest handover marker records how many turns the new provider's
+    transcript already held (an earlier stint on that provider, already carried
+    in the handover rows), so those turns are neither shown nor carried twice.
+    """
+    for row in reversed(rows):
+        if row.get("role") == "system" and row.get("origin") == "handover":
+            start = row.get("transcript_start")
+            return start if type(start) is int and start > 0 else 0
+    return 0
 
 
 def _clean_handover_messages(messages: list[dict] | None) -> list[dict]:
@@ -251,6 +270,9 @@ def _clean_handover_messages(messages: list[dict] | None) -> list[dict]:
         sent_context = raw.get("sent_context")
         if isinstance(sent_context, str) and sent_context:
             entry["sent_context"] = sent_context
+        transcript_start = raw.get("transcript_start")
+        if type(transcript_start) is int and transcript_start > 0 and origin == "handover":
+            entry["transcript_start"] = transcript_start
         rows.append(entry)
     return rows
 

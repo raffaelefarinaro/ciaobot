@@ -55,6 +55,39 @@ export const PermissionDenied: Story = {
   },
 }
 
+export const MacDeliveryOff: Story = {
+  render: () => ({
+    components: { SettingsNotifications },
+    setup() {
+      const g = globalThis as { webkit?: unknown; __CIAOBOT_DESKTOP__?: boolean }
+      const { webkit, __CIAOBOT_DESKTOP__: desktop } = g
+      g.__CIAOBOT_DESKTOP__ = true
+      g.webkit = { messageHandlers: { ciaobotAppSettings: { postMessage: async () => ({
+        v: 1,
+        notifications: {
+          state: 'deliveryOff',
+          ready: false,
+          action: 'openSystemSettings',
+          title: 'Notifications allowed but turned off in macOS — Open Settings…',
+          detail: 'Open System Settings to allow banners.',
+        },
+      }) } } }
+      onUnmounted(() => {
+        if (webkit === undefined) delete g.webkit
+        else g.webkit = webkit
+        if (desktop === undefined) delete g.__CIAOBOT_DESKTOP__
+        else g.__CIAOBOT_DESKTOP__ = desktop
+      })
+    },
+    template: '<SettingsNotifications />',
+  }),
+  play: async ({ canvas }) => {
+    expect(await canvas.findByText('Notification delivery is off in macOS')).toBeVisible()
+    expect(canvas.getByRole('status')).toHaveTextContent('Allow Notifications')
+    expect(canvas.getByRole('button', { name: 'Open System Settings' })).toBeEnabled()
+  },
+}
+
 export const Narrow: Story = {
   decorators: [() => ({ template: '<div style="max-width: 390px"><story /></div>' })],
   play: async ({ canvas }) => {

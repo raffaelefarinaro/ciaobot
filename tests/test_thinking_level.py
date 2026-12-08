@@ -95,7 +95,7 @@ def test_handover_resets_thinking_level(tmp_path: Path) -> None:
     pcm._save()
 
     updated = pcm.handover_chat(
-        chat.chat_id, provider="claude", model="sonnet", messages=[]
+        chat.chat_id, provider="claude", model="sonnet"
     )
     assert updated is not None
     assert updated.thinking_level == ""

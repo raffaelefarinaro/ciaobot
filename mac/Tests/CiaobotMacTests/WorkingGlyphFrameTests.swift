@@ -2,6 +2,7 @@ import XCTest
 import AppKit
 
 @testable import CiaobotMac
+import CiaobotWidgetData
 
 /// The menu's working glyph is the web UI's `ActivityGlyph` chase. These tests
 /// pin the frame model to `ActivityGlyph.vue`'s `WORKING_CHASE`: `chase[cell]`

@@ -194,7 +194,7 @@ def _chat(**overrides) -> SimpleNamespace:
 
 def _pcm(transcript_rows: list[dict]) -> SimpleNamespace:
     return SimpleNamespace(
-        _transcripts=SimpleNamespace(current_messages=lambda _ctx, _p: transcript_rows),
+        _transcripts=SimpleNamespace(current_messages=lambda _ctx, _p, **_kw: transcript_rows),
         _agent_root_for_chat=lambda _cid: "/tmp",
     )
 
@@ -1142,7 +1142,9 @@ async def test_claude_native_bash_notification_renders_a_background_run_notice(
     assert notice["origin"] == "background_run"
     assert notice["content"].startswith("[Ciaobot] 1 background run finished.")
     assert "— Run probe A in background (be0mbj0cr, FAILED, exit 3)" in notice["content"]
-    assert "log: None" in notice["content"]
+    # The notification's own output file, for this task id: never "None".
+    assert "log: /tmp/tasks/be0mbj0cr.output" in notice["content"]
+    assert "None" not in notice["content"]
     # The CLI hands over no output, so the notice must not claim there was none.
     assert "(no output)" not in notice["content"]
     assert "Subagent" not in notice["content"]

@@ -403,7 +403,7 @@ def test_implicit_ancestor_alias_collisions_with_stale_tails_refused_before_writ
     monkeypatch.setattr(engine_artifact, "_write_tree", observe_write)
     monkeypatch.setattr(engine_artifact.tarfile, "open", observe_open)
     with pytest.raises(engine_artifact.ArtifactError):
-        invoke(tmp_path, gzip.compress(bytes(raw)))
+        invoke(tmp_path, payload)
     assert len(parser) == 1
     assert writes == []
     assert_rejection_is_isolated(tmp_path, payload)

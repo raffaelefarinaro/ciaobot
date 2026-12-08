@@ -95,8 +95,11 @@ def test_opencode_background_ack_is_not_a_finished_result() -> None:
     assert ack.exit_code is None and ack.output_tail == ""
     assert ack.shell_id == "sh_redacted0001"
     assert ack.shell_pid == 4242
-    # The pid is structured metadata; the output path is only in the acknowledgement text, which is never read.
-    assert ack.output_path == ""
+    # The pid is structured metadata; the output path is the one the acknowledgement names for the
+    # structured shell id.
+    assert ack.output_path == (
+        "/Users/example/.local/share/opencode/shell/0123456789abcdef0123456789abcdef01234567/sh_redacted0001.out"
+    )
 
 
 # -- Claude (default: no terminal meta) -------------------------------------------------
@@ -123,7 +126,10 @@ def test_claude_default_background_ack_reads_task_id_and_output_path() -> None:
     ack = _result(events, "toolu_shell_cl_bg")
     assert (ack.background, ack.is_error, ack.exit_code, ack.output_tail) == (True, False, None, "")
     assert ack.shell_id == "bgtask02"
-    assert ack.output_path == ""  # named only in the text: never taken from it
+    # Named only in the acknowledgement text, for the structured `backgroundTaskId`.
+    assert ack.output_path == (
+        "/private/tmp/claude-501/-private-tmp-work/00000000-0000-4000-8000-000000000002/tasks/bgtask02.output"
+    )
     assert ack.shell_pid is None
 
 
@@ -145,7 +151,9 @@ def test_claude_terminal_background_ack_gives_the_path_and_terminal_exit_settles
     ack = results[0]
     assert (ack.background, ack.exit_code, ack.output_tail) == (True, None, "")
     assert ack.shell_id == "bgtask01"
-    assert ack.output_path == ""  # named only in the text: never taken from it
+    assert ack.output_path == (
+        "/private/tmp/claude-501/-private-tmp-work/00000000-0000-4000-8000-000000000001/tasks/bgtask01.output"
+    )
 
     # The later `terminal_exit` with a null code ends the process: a settle with the exit unknown.
     settle = results[1]
@@ -287,3 +295,29 @@ def test_a_structured_output_path_with_a_dot_dot_segment_is_refused() -> None:
         metadata={"status": "running", "shellID": "sh_abc", "pid": 7, "outputPath": path},
     )
     assert _result(_feed_all(frames), "c-dd").output_path == ""
+
+
+def test_the_acknowledged_path_must_name_the_structured_shell_id() -> None:
+    # A shell id only the text supplies is not enough: the command could have printed it.
+    path = "/Users/example/.local/share/opencode/shell/abc123/sh_abc.out"
+    text = f"Command moved to the background (shell ID: sh_abc).\nPID: 7\nOutput is streaming to: {path}"
+    frames = _opencode_call("c-anchor", "sleep 9", background=True, output=text,
+                            metadata={"status": "running", "pid": 7})
+    ack = _result(_feed_all(frames), "c-anchor")
+    assert ack.shell_id == "sh_abc" and ack.output_path == ""
+
+
+def test_two_different_paths_for_the_shell_id_name_none() -> None:
+    first = "/Users/example/.local/share/opencode/shell/abc123/sh_abc.out"
+    second = "/Users/example/elsewhere/shell/def456/sh_abc.out"
+    text = f"Output is streaming to: {first}\nAlso: {second}"
+    frames = _opencode_call("c-two", "sleep 9", background=True, output=text,
+                            metadata={"status": "running", "shellID": "sh_abc", "pid": 7})
+    assert _result(_feed_all(frames), "c-two").output_path == ""
+
+
+def test_an_acknowledged_path_with_a_dot_dot_segment_is_refused() -> None:
+    text = "Output is streaming to: /Users/example/.local/share/opencode/shell/ab/../../../../etc/shell/ab/sh_abc.out"
+    frames = _opencode_call("c-ackdd", "sleep 9", background=True, output=text,
+                            metadata={"status": "running", "shellID": "sh_abc", "pid": 7})
+    assert _result(_feed_all(frames), "c-ackdd").output_path == ""

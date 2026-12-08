@@ -315,6 +315,9 @@ class ToolUseEvent(StreamEvent):
     output_path: str = ""
     exit_code: int | None = None
     output_tail: str = ""
+    # On a ``tool_result`` for a managed ``schedule`` create or update that saved a schedule:
+    # ``{"id", "action", "title"}`` read from the result. None for every other call.
+    schedule: dict[str, str] | None = None
 
 
 _SHELL_TOOL_NAMES = frozenset({"Bash", "bash", "shell"})
@@ -487,6 +490,8 @@ class ShellFinishedEvent(StreamEvent):
     output_tail: list[str] | None = None
     # A background subagent ended, not a shell: ``command`` is then its description.
     subagent: bool = False
+    # The provider reported that the shell was killed (Claude's ``[killed]`` output trailer).
+    killed: bool = False
 
 
 @dataclass(slots=True)
@@ -503,6 +508,13 @@ class ResultEvent(StreamEvent):
     # from chat stream and journal serialization.
     quota_limited: bool = False
     quota_reset_at: datetime | None = None
+    # The turn failed before its prompt reached the agent (no session, or the
+    # session could not be opened or configured): nothing ran, so a retry
+    # re-sends the original request rather than "continue".
+    prompt_not_sent: bool = False
+    # Of those, a failure caused by the network: the provider's endpoint was
+    # unreachable. The engine arms the network retry for it.
+    network_unavailable: bool = False
     cost_usd: float | None = None
     # True when the turn ended because the user pressed Stop and the provider's
     # terminal frame carried no answer. It is a cancellation, not a failure:

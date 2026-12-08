@@ -10,9 +10,6 @@ module decides is whether a remote sender's event becomes an ordinary turn.
 Six rules; every one but the first is a refusal somebody could otherwise have taken:
 
 * **A webhook turn is an ordinary chat turn.**
-  This module calls ``start_stream(chat_id, prompt)`` and never names the
-  ``unattended`` argument at all, so the turn is interactive: approval cards
-  reach Needs-you, and nothing is auto-denied as a scheduled run's would be.
   The chat is created like any new chat, in the operator's new-chat default
   permission mode (Settings → Providers), and an approval card is an
   ordinary approval card that surfaces in Needs-you, exactly as it does for a
@@ -137,12 +134,8 @@ _IN_FLIGHT: set[str] = set()
 class WebhookDispatchHost(Protocol):
     """The ``ProjectChatManager`` surface dispatch uses, and nothing more.
 
-    Typed rather than ``Any`` for the same reason ``ScheduleDispatchHost`` is:
-    the point of this seam is that ``start_stream`` is declared with **no**
-    ``unattended`` parameter, so "a webhook turn is never unattended" is something the
-    type checker has to agree with instead of a comment nobody re-reads. The
-    real manager satisfies this structurally — a wider signature whose extra
-    parameters are all optional is compatible with a narrower protocol member.
+    Dispatch chooses only the target project and supplies the webhook's
+    provenance and agent depth. Provider and mode come from operator settings.
     """
 
     def list_projects(self, workspace: str | None = None) -> list[ProjectInfo]:
@@ -157,8 +150,7 @@ class WebhookDispatchHost(Protocol):
         """
 
     def start_stream(self, chat_id: str, prompt: str, *, origin: str = ..., hops: int = ...) -> ChatStream:
-        """Start the turn. No ``unattended``: see the module docstring. ``origin`` only tags the turn for
-        history; ``hops`` is the trigger's agent depth."""
+        """Start the turn with its history origin and the trigger's agent depth."""
 
 
 class _TargetRefusal(Exception):
@@ -458,9 +450,6 @@ async def _dispatch_claimed(
         )
 
     try:
-        # Deliberately not unattended: see the module docstring. A webhook event
-        # is not permission to escalate, and an approval card raised here is
-        # answered in the ordinary chat like any other.
         pcm.start_stream(chat.chat_id, prompt, origin="webhook", hops=trigger.agent_hops)
     except Exception as exc:  # noqa: BLE001 — any refusal is a failed launch
         return await _settle_failed(

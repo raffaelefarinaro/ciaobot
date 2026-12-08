@@ -6,7 +6,7 @@ The generated `.app` also carries the brand artwork — the cream tile with the 
 
 ## Download
 
-[Download the latest Ciaobot for Mac release](https://github.com/raffaelefarinaro/ciaobot-mac/releases/latest). Apple silicon, macOS 14 or later. Open the `.dmg`, drag **Ciaobot** into **Applications**, and launch it from there — not from the download folder or the mounted image, or it cannot update itself.
+[Download the latest Ciaobot for Mac release](https://github.com/raffaelefarinaro/ciaobot/releases/latest). Apple silicon, macOS 14 or later. Open the `.dmg`, drag **Ciaobot** into **Applications**, and launch it from there — not from the download folder or the mounted image, or it cannot update itself.
 
 On first launch you enter a server's address, or use the Ciaobot engine bundled in the app where that is offered. The app does not install a server on this Mac. Closing the window leaves the app in the menu bar with its engine still running, so chats and schedules carry on. Quitting the app stops a bundled engine: **Quit Ciaobot** asks first when the engine is running and drains it before the app leaves. An external server is never stopped by the app. Releases are previews for now; existing copies update themselves.
 
@@ -634,6 +634,8 @@ These protections are tested against isolated loopback fixtures and injected Web
 
 ## Native chat notifications
 
+The in-window notification warning spells out the recovery path: **System Settings → Notifications → Ciaobot**, turn on **Allow Notifications**, and choose **Banners** or **Alerts**. Returning to Ciaobot rechecks the setting without prompting. If the app switch is off, turn on **Chat Notifications** in the same card. A successful authorization request also checks the live delivery settings before claiming notifications are on.
+
 Native banners are opt-in. The in-window **Settings → Notifications** card mirrors this row and can drive it through the `ciaobotAppSettings` bridge (see the injected scripts section), so the tray and the window are two views of one native state. The **Settings → Turn On Chat Notifications…** row is the only path that can call `UNUserNotificationCenter.requestAuthorization`; launch and connect never prompt. Enabling stores one boolean (`CiaobotChatNotificationsEnabled`) in the app's UserDefaults; it does not store an origin, cookie, or chat title. Disabling turns the row off and cancels the socket. The notification row keeps that explicit enable/disable action in every off/on state, so a recovery action never replaces the user's opt-out. Denied and unavailable states are not opt-in states: their row either opens Settings when macOS is the blocker or stays disabled with the reason. The notification row and its recovery row live only in the Settings submenu and are never repeated at the top level; Settings is present even when notifications are the tray's only provider.
 
 The Settings notification row's visible title names the condition. **Chat Notifications On** appears only after the authenticated event stream has delivered its snapshot; otherwise it reads **Notifications on — connecting…**, **Notifications on — reconnecting…**, **Notifications on — connect to a server**, **Notifications on — sign in to receive**, **Notifications on — server refused app authentication**, **Notifications on — server rejected this app's origin**, **Notifications on — event stream redirected; not followed**, or **Notifications on — unexpected server event**. When opening Ciaobot is the next safe step, a separate row beside it offers **Connect in Ciaobot…**, **Open Ciaobot to Sign In…**, or **Open Ciaobot to Check the Server…**; these never go to System Settings and never retry with a credential. A live stream has no lifetime limit; it is pinged every 30 seconds, and a failed ping closes it as a transport failure. (A client-side lifetime timeout is avoided on purpose: URLSession does not close the TCP connection of a WebSocket task it times out, so a capped stream leaked a connection per reconnect until new connections failed.) A transport-level close may say reconnecting and retry with the bounded backoff; refused authentication, a rejected origin, a refused redirect, and an undecodable event do not claim to reconnect and do not retry automatically. Opening the menu may make one manual retry on the same selected origin.
@@ -678,13 +680,24 @@ Same-origin images, PDFs, and downloads open in a transient app-owned child wind
 
 **Ciaobot Chats** is a WidgetKit widget for the Mac desktop and Notification
 Center. Small shows one chat, Medium leads with the highest priority chat, and Large shows
-up to two per section. Medium and Large fit whole rows in the space left between
+up to two per Home tier. Medium and Large fit whole rows in the space left between
 the header and footer. Rows show the owning project below or beside the
 chat title. Medium and Large link directly to each chat; **New chat** opens
 the existing project picker in the connected app, then creates the empty
 chat after you choose a project.
 
-Both widgets use a transparent C mark and the server name at the right. Tasks groups visible cards by status in board order. Select a card to open its detail, or **New task** to open an unsaved draft on that board.
+The Chats widget speaks the app's language, not its own: Home's tiers and
+order (needs you, unread, working, earlier), its lowercase tier labels with a
+hairline, its status phrases ("waiting for you", "new reply", "agent is
+working") and its own glyphs, drawn from the web SVG geometry
+(`ActivityGlyph.vue`, `ChatSignals.vue`) so a widget row matches the sidebar:
+the alert triangle with a knocked-out "!", the unread eye, and the working
+grid held at its reduced-motion checker frame (a widget cannot animate). The
+footer carries Home's attention sentence ("2 chats need your attention"). The
+row glyphs and the project dot take the workspace accent in full colour and
+stay legible in the system's tinted and clear modes.
+
+Both widgets use a transparent C mark and the server name at the right. Tasks groups visible cards by status in board order, and a card's rail mark (working, needs you, ready to review) matches the task sidebar. Select a card to open its detail, or **New task** to open an unsaved draft on that board.
 
 **Edit Widget → Server** pins each Chats or Tasks widget independently. Leave Server unset to follow the app. Tasks leads with the first **In review** card in board order, then **To do** when review is empty. The Mac app refreshes pinned snapshots while running, using the saved sign-in for that server.
 
@@ -699,8 +712,12 @@ keep the original connected-host overview.
 
 The widget uses the connected host’s feed from the tray, including its
 authenticated working state. It makes no requests of its own. The app
-requests a WidgetKit reload when the visible content changes; macOS controls
-when it redraws. Closing the main window leaves the feed running.
+requests a WidgetKit reload whenever the tray's own state changes — chat
+activity, a read, a finished turn, a `tasks_changed` on a board — with
+requests coalesced to at most one per second per widget, so a burst of events
+costs one reload. The Tasks widget re-reads the board it shows on that event
+instead of waiting for its minute timer. macOS still controls when a widget
+redraws. Closing the main window leaves the feed running.
 Quitting clears the snapshot and requests a redraw with **Ciaobot is closed**
 and **Open Ciaobot**. After an unexpected exit the snapshot expires after ten
 minutes; WidgetKit then shows **Chat status unavailable** without chat titles.
@@ -711,7 +728,113 @@ and its in-process routing key; it never contains cookies or host URLs. A
 valid link from a pinned remote widget uses the same confirmation and probe as the Servers page before opening the item. An expired or unrecognized link only opens the app. The ad-hoc package (`scripts/package-app.sh`)
 has no authorized App Group, so it leaves the widget extension out: installing
 it over a Developer ID build removes **Ciaobot Chats** from the desktop
-instead of leaving the old install's last status on screen.
+instead of leaving the old install's last status on screen. The Share extension
+below is left out of the ad-hoc package for the same reason.
+
+## Share extension
+
+**Ciaobot** appears in the Share menu of any app (Finder, Safari, Photos,
+Preview, the screenshot thumbnail and so on). It sends text, links, images and
+files into a new chat: a note field, the shared items (each removable), a
+**Server** picker when more than one server is saved, and a **Project** picker
+grouped by workspace that defaults to a General project (as on iOS, the first
+automatic General project in the server's list).
+It matches the iOS share extension: at most 10 items and 50 MB per file; the
+chat title comes from `ShareTitle` (the note, else the first text or link,
+else the first file name, else **Shared from Mac**); a page shared from Safari
+keeps its link and moves its title (and any other shared text) into the note.
+The note, texts and links together are capped at 200,000 characters. PNG,
+JPEG, GIF, WebP and HEIC/HEIF pictures go to `POST /api/chats/{id}/images` and
+reach the model as images; when a host offers a picture in several formats
+(AppKit often lists TIFF first), the extension stages one of those. Any other
+picture (TIFF, BMP, SVG…) and one over the image store's 10 MB limit goes in as
+a file instead; every other file goes to
+`POST /api/chats/{id}/attachments` and is listed in the prompt as a
+`ciao-drop:` reference; then `POST /api/chats/{id}/prompt` sends the message
+with the image refs. A share with only pictures says "Here is an image." or
+"Here are some images.".
+
+Nothing is sent silently without one of its files. An item the extension
+cannot read (a folder, a file over 50 MB, an image the host app does not
+deliver, items past the tenth) stays in the list with its reason and blocks
+**Send** until it is removed. A file the server refuses (an `error` entry from
+`/images`, an error or a missing entry from `/attachments`, or a picture with no
+answer at all) stops the share before the prompt: the empty chat is deleted and
+the sheet stays open naming each file and the server's reason, so the share can
+be retried. A HEIC photo the server keeps as a file instead of converting it is
+sent, and the server's notice is shown before the sheet closes. If the prompt
+itself is refused or its outcome is unknown (the connection dropped), the chat
+is kept, the answer carries its id, and the sheet says to check that chat
+instead of offering a retry that could send twice. A request the app never
+picks up within 30 seconds is withdrawn, so a later launch cannot send it
+behind the person's back; one the app accepted but did not finish in time is
+reported as possibly still sending.
+
+**How it reaches the server.** The extension is sandboxed, has no network
+entitlement and never holds a cookie or a server address: it uses the same App
+Group as the widget, and the running app does the work with its own sign-in.
+`ShareHandoff` (`Sources/CiaobotWidgetData/ShareHandoff.swift`) is a mailbox in
+`<group>/share/<request id>/`: the extension copies each shared file into
+`files/0` to `files/9` while the provider's file still exists, writes
+`request.json` last, and posts the Darwin notification
+`local.ciaobot.mac.share.request`. `ShareInbox`
+(`Sources/CiaobotMac/ShareInbox.swift`) observes it, also polls every three
+seconds, takes the request with an exclusive `claim` file (so a second running
+copy of the app with the same group never sends it too), answers `accepted` in
+`response.json`, and then the final answer. A send still marked `accepted` when
+the app starts again (it quit or crashed mid-way) is answered as failed, never
+resent. If
+nothing accepts the request within 1.5 seconds, the extension opens
+`ciaobot-widget://share` without activating, which launches the app; that link
+carries no data and only drains the mailbox. A `catalog` request returns the
+saved servers (the widget shelf's hashed ids and labels, never addresses), the
+selected server and its projects; a `send` request returns the new chat id or
+the failures. The app reads a request only when it is whole, fresh (under ten
+minutes old) and in a folder named by its own id; the request folder and its
+`files/` folder must be real directories, not links; staged files are read by
+index with `O_NOFOLLOW | O_NONBLOCK`, as regular files within the size limit,
+off the main thread; file names and MIME types are sanitised, and links must
+be http(s). Transport errors are written as fixed text, so no host name enters
+the group. Leftover folders are removed after an hour.
+
+The app resolves the chosen server like the tray and pinned widgets: the
+connected server uses the session's own WebKit store and, for This Mac, the
+bundled engine's pinned certificate; another saved server uses its saved
+(**Keep me signed in**) sign-in. Requests go through an ephemeral URLSession
+with no cookie or credential storage, redirects refused, only same-origin
+`/api/` paths, and only the exact `ciao_session` cookie for that origin; a
+remote server without one is never contacted. This Mac is reachable only while
+the app is connected to it, and a saved server without a saved sign-in is
+explained in the sheet instead of listing projects. The default server is the
+one the app is connected to; after a cold launch by the extension, the app
+waits up to ten seconds for that connection before falling back to the first
+saved server.
+
+Trust boundary: whatever can write the App Group (the app, the two sandboxed
+extensions, or a process running as the user) can ask the app to start a chat
+with a prompt and staged files on any saved, signed-in server. For a process
+running as the user that adds nothing: it can already reach the loopback
+endpoint and read the WebKit stores. For the sandboxed extensions it is new
+reach, since neither has network access or a store of its own; that is the
+point of the Share extension, and it is limited to starting a chat with files
+from the request's own folder.
+
+The appex is `Contents/PlugIns/CiaobotShareExtension.appex`
+(`local.ciaobot.mac.share`, extension point `com.apple.share-services`,
+principal class `CiaobotShareViewController`, the app's version and icon).
+Like the widget, the SwiftPM executable links with `-application_extension`
+and enters `_NSExtensionMain`. `scripts/package-notarized.sh` signs it with
+`release/share-sandbox.plist` (App Sandbox plus read-only access to the shared
+files) and the App Group before the app seal, and writes
+`CiaobotWidgetAppGroup` into its Info.plist. macOS lists a newly installed
+third-party share extension as off: turn **Ciaobot** on once in System
+Settings → General → Login Items & Extensions → Sharing (or **Edit
+Extensions…** in a Share menu). `pluginkit -m -v -i local.ciaobot.mac.share`
+shows whether macOS found it (a leading `+` means it is on).
+
+`ShareTitle` and the share flow (`ShareDelivery`, `ShareDraft`) live in
+`Sources/CiaobotWidgetData`; the iOS project compiles `ShareTitle.swift` from
+there.
 
 ## Tray settings
 

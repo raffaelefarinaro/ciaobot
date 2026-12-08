@@ -98,6 +98,8 @@ describe('scheduleRailLabel', () => {
     expect(scheduleRailLabel('Brief', 'Routine', '08:00', 'working')).toBe('Brief, Routine, 08:00, working')
     expect(scheduleRailLabel('Brief', 'Routine', 'paused', null)).toBe('Brief, Routine, paused')
     expect(scheduleRailLabel('Brief', 'Routine', '', 'needs')).toBe('Brief, Routine, missed a run')
+    // A slot whose run started and failed is listed as missed, but it ran.
+    expect(scheduleRailLabel('Brief', 'Routine', '', 'needs', true)).toBe('Brief, Routine, last run failed')
   })
 })
 

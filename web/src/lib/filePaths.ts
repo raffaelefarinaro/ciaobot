@@ -13,6 +13,13 @@ import { COMMENT_TAGS } from './commentContext'
 // "stradivari-ondevice-slide.pptx" still open the viewer even when the
 // regex would miss them.
 
+// Formats served by /api/workspace-binary, including download-only originals.
+const BINARY_FILE_EXTS = [
+  'pdf', 'zip', 'mp4', 'mht', 'mhtml',
+  'doc', 'docx', 'docm', 'ppt', 'pps', 'pot', 'pptx', 'pptm', 'ppsx', 'ppsm',
+  'xls', 'xlsx', 'xlsm', 'xlsb', 'odt', 'ods', 'odp', 'rtf', 'epub',
+]
+
 const EXTS = [
   'md', 'markdown', 'txt',
   'py', 'ts', 'tsx', 'js', 'jsx', 'vue',
@@ -21,11 +28,14 @@ const EXTS = [
   'sh', 'rs', 'go', 'java', 'xml', 'sql',
   'cfg', 'ini', 'log', 'csv',
   'env', 'example',
-  // Binary / office types served by /api/workspace-binary (inline PDF preview).
-  'pdf', 'pptx', 'mht', 'mhtml',
+  ...BINARY_FILE_EXTS,
   // Images served by /api/workspace-image.
   'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp', 'ico',
 ]
+
+export function workspaceDownloadHref(path: string): string {
+  return `/api/workspace-binary?path=${encodeURIComponent(path.replace(/:\d+$/, ''))}&download=1`
+}
 
 // Path shape: optional leading "/", one or more `segment/`, then a final
 // segment ending with an allow-listed extension, with an optional ":line".
@@ -427,7 +437,7 @@ const DISCOVERY_EXTS = new Set([
   'yaml', 'yml', 'toml',
   'sh', 'rs', 'go', 'java', 'xml', 'sql',
   'cfg', 'ini', 'log', 'csv',
-  'pdf', 'pptx', 'mht', 'mhtml',
+  ...BINARY_FILE_EXTS,
   'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp', 'ico',
 ])
 

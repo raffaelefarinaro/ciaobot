@@ -144,13 +144,20 @@ export function relativeWhen(iso: string | null | undefined, now: number = Date.
  */
 export type LastRunState = 'missed' | 'failed' | 'working' | 'done' | 'none'
 
+/** A missed slot that was never dispatched, as opposed to one whose run failed. */
+export function slotNeverRan(s: Schedule): boolean {
+  return s.missed && s.missed_reason !== 'failed'
+}
+
 export function lastRunState(s: Schedule, isStreaming: (chatId: string) => boolean): LastRunState {
   // The app's one "wants a look" predicate (lib/automationWorkspace.ts), the
   // same one behind the Automations alert, its count and the bell: a deleted
   // chat, or an enabled entry that missed a slot or failed. A run that stopped
   // on a question or an approval ('skipped') is not one: its chat carries the
   // needs-you signal itself.
-  if (scheduleNeedsAttention(s)) return s.last_status !== 'missing-chat' && s.missed ? 'missed' : 'failed'
+  // The server also reports a slot whose run started and failed as missed (so
+  // Run all can recover it); that one ran, so it reads as failed, dated by its run.
+  if (scheduleNeedsAttention(s)) return s.last_status !== 'missing-chat' && slotNeverRan(s) ? 'missed' : 'failed'
   if (s.last_status === 'running'
     || (!!s.last_run_chat_id && isStreaming(s.last_run_chat_id))
     || (s.enabled && !!s.web_chat_id && isStreaming(s.web_chat_id))) return 'working'

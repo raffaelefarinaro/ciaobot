@@ -109,21 +109,71 @@ final class ChatWidgetTests: XCTestCase {
         XCTAssertNil(PinnedWidgetDestination(origin: origin, link: .tasks(TaskGlance.compose, try XCTUnwrap(home.routeKey)), snapshot: afterDeletion))
     }
 
-    func testWidgetUsesTrayTiersAndOnlyListsRemainingChatsAsRecent() {
+    func testWidgetUsesHomeTiersAndOnlyListsRemainingChatsAsEarlier() {
         let origin = "https://example.test"
         let now = Date(timeIntervalSince1970: 2_000)
         let list = ChatListSnapshot(origin: origin, chats: [
             MenubarChat(chatID: "quiet", title: "Recent chat", workspace: "Work",
-                        lastActivityAt: "2026-01-03", unread: false, needsInput: false),
+                        lastActivityAt: "2026-01-04", unread: false, needsInput: false),
+            MenubarChat(chatID: "reply", title: "Finished chat", workspace: "Work",
+                        lastActivityAt: "2026-01-03", unread: true, needsInput: false),
             MenubarChat(chatID: "running", title: "Running chat", workspace: "Work",
                         lastActivityAt: "2026-01-02", unread: false, needsInput: false),
             MenubarChat(chatID: "blocked", title: "Blocked chat", workspace: "Work",
                         lastActivityAt: "2026-01-01", unread: true, needsInput: true),
-        ], attentionCount: 1, fetchedAt: now)
+        ], attentionCount: 2, fetchedAt: now)
 
         let content = WidgetFeed.content(list, activity: .live(origin: origin, activeChatIDs: ["running", "blocked"]))
-        XCTAssertEqual(content.rows.map(\.id), ["blocked", "running", "quiet"])
-        XCTAssertEqual(content.rows.map(\.section), [.needsYou, .working, .recent])
+        XCTAssertEqual(content.rows.map(\.id), ["blocked", "reply", "running", "quiet"])
+        XCTAssertEqual(content.rows.map(\.section), [.needsYou, .unread, .working, .earlier])
+        XCTAssertEqual(content.attention, 2, "Home's attention sentence counts needs-you and unread chats")
+    }
+
+    func testWidgetWordsAreHomeWords() {
+        XCTAssertEqual(ChatGlanceStatus.allCases.map(\.heading), ["needs you", "unread", "working", "earlier"])
+        XCTAssertEqual(ChatGlanceStatus.allCases.map(\.phrase), ["waiting for you", "new reply", "agent is working", "no new activity"])
+        XCTAssertEqual(ChatGlanceStatus.allCases.compactMap(\.glyphName), ["Needs your answer", "Unread chat", "Working"])
+        XCTAssertEqual(ChatGlanceWords.attention(0), "nothing needs your attention")
+        XCTAssertEqual(ChatGlanceWords.attention(1), "1 chat needs your attention")
+        XCTAssertEqual(ChatGlanceWords.attention(3), "3 chats need your attention")
+        XCTAssertEqual(ChatGlanceWords.working(2), "2 agents still working")
+    }
+
+    func testWidgetGlyphsAreFilledShapesFromTheAppGeometry() {
+        let box = CGRect(x: 0, y: 0, width: 32, height: 32)
+        let alert = AlertGlyph().path(in: box)
+        // The "!" is knocked out, not painted over: its stem is a hole.
+        XCTAssertFalse(alert.contains(CGPoint(x: 16, y: 16)))
+        XCTAssertTrue(alert.contains(CGPoint(x: 11, y: 22)))
+        let eye = EyeGlyph().path(in: box)
+        XCTAssertTrue(eye.contains(CGPoint(x: 16, y: 16)), "pupil")
+        XCTAssertFalse(eye.contains(CGPoint(x: 16 + 3.4 * 2, y: 16)), "white of the eye")
+        let mark = CiaoMark().path(in: box)
+        XCTAssertFalse(mark.isEmpty)
+        // The C opens to the right: its centre and the gap between its ends are empty.
+        let centre = CGPoint(x: (CiaoRing.centre.x - CiaoRing.markViewBox.minX) / CiaoRing.markViewBox.width * 32,
+                             y: (CiaoRing.centre.y - CiaoRing.markViewBox.minY) / CiaoRing.markViewBox.height * 32)
+        XCTAssertFalse(mark.contains(centre))
+        XCTAssertTrue(mark.contains(CGPoint(x: centre.x - CiaoRing.radius / CiaoRing.markViewBox.width * 32, y: centre.y)))
+        XCTAssertEqual(WorkingGlyphFrame.reducedMotionCells(), [0, 2, 4, 6, 8])
+    }
+
+    @MainActor func testReloadsCoalesceIntoOneRequestPerWindow() {
+        var scheduled: [@MainActor () -> Void] = []
+        var reloads: [Set<String>] = []
+        let coalescer = WidgetReloadCoalescer(schedule: { _, work in scheduled.append(work) }) { reloads.append($0) }
+        coalescer.request("chats")
+        coalescer.request("chats", "tasks")
+        coalescer.request("tasks")
+        XCTAssertEqual(scheduled.count, 1)
+        XCTAssertTrue(reloads.isEmpty)
+        scheduled.removeFirst()()
+        XCTAssertEqual(reloads, [["chats", "tasks"]])
+        coalescer.request("chats")
+        coalescer.flush()
+        XCTAssertEqual(reloads.last, ["chats"])
+        scheduled.removeFirst()()
+        XCTAssertEqual(reloads.count, 2, "a flushed window does not reload twice")
     }
 
     func testExpiredSnapshotCannotDisplayOldChatTitles() {

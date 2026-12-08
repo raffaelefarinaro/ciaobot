@@ -209,13 +209,26 @@ describe('SettingsNotifications in the desktop client', () => {
     expect(post).toHaveBeenCalledTimes(1)
   })
 
-  it('offers System Settings when delivery is off', async () => {
-    installBridge([snapshot({ state: 'deliveryOff', action: 'openSystemSettings', title: 'Chat Notifications: Delivery off' })])
+  it('explains how to restore delivery and opens System Settings on request', async () => {
+    const blocked = snapshot({ state: 'deliveryOff', action: 'openSystemSettings', ready: false })
+    const post = installBridge([blocked, blocked, snapshot({ state: 'off', ready: false, title: 'Chat Notifications: Off' })])
     const view = await mountCard()
 
-    expect(view.text()).toContain('Chat Notifications: Delivery off')
+    const warning = view.get('[role="status"]')
+    expect(warning.text()).toContain('Notification delivery is off in macOS')
+    expect(warning.text()).toContain('Notifications → Ciaobot')
+    expect(warning.text()).toContain('Allow Notifications')
+    expect(warning.text()).toContain('turn on Chat Notifications')
     expect(view.find('[role="switch"]').exists()).toBe(false)
     expect(view.findAll('button').map(b => b.text())).toEqual(['Open System Settings'])
+    expect(post.mock.calls).toEqual([[{ op: 'get' }]])
+    await view.get('button').trigger('click')
+    expect(post).toHaveBeenLastCalledWith({ op: 'notifications' })
+
+    window.dispatchEvent(new Event('ciaobot-app-settings-changed'))
+    await flushPromises()
+    expect(view.text()).not.toContain('Notification delivery is off in macOS')
+    expect(view.get('[role="switch"]').attributes('aria-checked')).toBe('false')
   })
 
   it('blocks a second post while an action is in flight', async () => {

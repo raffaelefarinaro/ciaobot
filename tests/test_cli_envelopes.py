@@ -199,7 +199,7 @@ def _chat() -> SimpleNamespace:
 
 def _pcm() -> SimpleNamespace:
     return SimpleNamespace(
-        _transcripts=SimpleNamespace(current_messages=lambda _ctx, _p: []),
+        _transcripts=SimpleNamespace(current_messages=lambda _ctx, _p, **_kw: []),
         _agent_root_for_chat=lambda _cid: "/tmp",
     )
 
@@ -476,3 +476,22 @@ def test_replayed_prompt_is_linear_on_a_large_block(block: str) -> None:
     started = time.perf_counter()
     cli_envelopes.replayed_prompt([block, block])
     assert time.perf_counter() - started < 1.0
+
+
+def test_native_task_run_keeps_only_the_output_file_of_its_own_task() -> None:
+    summary = 'Background command "Wait for CI" completed (exit code 0)'
+    own = "/private/tmp/claude-501/-Users-me-repo/f3865573/tasks/bdbfk4fzv.output"
+    run = cli_envelopes.native_task_run(
+        {"task-id": "bdbfk4fzv", "status": "completed", "summary": summary, "output-file": own}
+    )
+    assert run is not None and (run.status, run.exit_code, run.output_file) == ("ok", 0, own)
+    for path in (
+        "/private/tmp/claude-501/x/tasks/other.output",  # another task's file
+        "/private/tmp/claude-501/x/../../etc/tasks/bdbfk4fzv.output",
+        "relative/tasks/bdbfk4fzv.output",
+        "/private/tmp/with space/tasks/bdbfk4fzv.output",
+    ):
+        other = cli_envelopes.native_task_run(
+            {"task-id": "bdbfk4fzv", "status": "completed", "summary": summary, "output-file": path}
+        )
+        assert other is not None and other.output_file == ""

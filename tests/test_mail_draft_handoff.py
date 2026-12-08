@@ -175,15 +175,22 @@ async def test_retired_grant_retains_only_successful_mail(tmp_path, monkeypatch,
 
 
 @pytest.mark.asyncio
-async def test_unattended_execution_cannot_propose_mail_over_mcp(tmp_path):
+async def test_unattended_execution_can_propose_an_unsent_mail_draft(tmp_path):
     from ciao.agent_surface import AgentDispatcher
     service, manager, _ = _offer_service(tmp_path)
     project, chat = _offer_chat(manager)
+    manager._mcp_service = service
+    chat.user_turn_count = 1
+    chat.user_turn_ids["0"] = "turn"
+    chat.user_turn_origin["0"] = "schedule"
+    manager._providers[chat.chat_id] = SimpleNamespace(provider=SimpleNamespace(current_session_id="session"))
+    stream = ChatStream(prompt_text="Offer draft")
+    stream.admitted_turn = chat.turn_reference(0)
+    manager._broker.register(chat.chat_id, stream)
     token, _ = service.registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
                                       workspace="personal", provider="claude")
     assert service.registry.mark_discovered(token)
     assert service.registry.begin_execution(token, unattended=True)
     status, result = await AgentDispatcher(service).dispatch(token, "propose_mail_draft", {"draft": DRAFT})
-    assert status == 422
-    assert result["error"]["code"] == "execution_unverified"
-    assert manager.chat_action_payloads(chat.chat_id) == []
+    assert status == 200 and result["data"]["status"] == "pending"
+    assert manager.chat_action_payloads(chat.chat_id)[0]["kind"] == "mail_draft_handoff"

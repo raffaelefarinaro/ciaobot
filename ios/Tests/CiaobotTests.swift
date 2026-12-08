@@ -86,10 +86,10 @@ final class ChatTierTests: XCTestCase {
         ChatSummary(chatID: id, title: id, workspace: "w", lastActivityAt: "", unread: unread, needsInput: needs)
     }
 
-    func testOrdersNeedsYouThenWorkingThenUnread() {
+    func testOrdersNeedsYouThenUnreadThenWorking() {
         let rows = ChatTiers.tiered([chat("r"), chat("u", unread: true), chat("w"), chat("n", needs: true)], working: ["w"])
-        XCTAssertEqual(rows.map(\.chat.chatID), ["n", "w", "u", "r"])
-        XCTAssertEqual(rows.map(\.tier), [.needsYou, .working, .unread, .recent])
+        XCTAssertEqual(rows.map(\.chat.chatID), ["n", "u", "w", "r"])
+        XCTAssertEqual(rows.map(\.tier), [.needsYou, .unread, .working, .earlier])
     }
 
     func testDecodesEvents() {
@@ -99,6 +99,8 @@ final class ChatTierTests: XCTestCase {
                        .resultReady(chatID: "a", title: "T", snippet: "S", workspace: "", memoryPass: false, quietLoopRun: false, eventID: "id-1"))
         XCTAssertEqual(ChatEvent.decode(Data(#"{"type":"other"}"#.utf8)), .ignored)
         XCTAssertNil(ChatEvent.decode(Data(#"{"type":"chat_read","chat_id":"../x"}"#.utf8)))
+        XCTAssertEqual(ChatEvent.decode(Data(#"{"type":"tasks_changed","workspace":"Work"}"#.utf8)), .tasksChanged(workspace: "Work"))
+        XCTAssertEqual(ChatEvent.decode(Data(#"{"type":"tasks_changed"}"#.utf8)), .ignored)
     }
 
     func testShareTitle() {

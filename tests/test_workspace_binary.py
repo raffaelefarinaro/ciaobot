@@ -183,6 +183,28 @@ def test_pptx_raw_returns_bytes(workspace: Path) -> None:
     assert "presentation.pptx" in resp.headers["content-disposition"]
 
 
+@pytest.mark.parametrize("filename", ["report.docx", "source.html", "diagram.svg", "presentation.pptx"])
+def test_download_serves_original_as_attachment_without_preview(workspace: Path, filename: str) -> None:
+    original = b"Original bytes\r\n"
+    (workspace / "docs" / filename).write_bytes(original)
+    response = _make_client(workspace).get(
+        "/api/workspace-binary", params={"path": f"docs/{filename}", "download": "1"}
+    )
+    assert response.status_code == 200
+    assert response.content == original
+    assert response.headers["content-type"] == "application/octet-stream"
+    assert response.headers["content-disposition"] == f'attachment; filename="{filename}"'
+
+
+def test_download_does_not_fuzzy_match_or_widen_the_extension_allowlist(workspace: Path) -> None:
+    (workspace / "docs" / "private.pem").write_bytes(b"private")
+    client = _make_client(workspace)
+    missing = client.get("/api/workspace-binary", params={"path": "wrong/spec.pdf", "download": "1"})
+    denied = client.get("/api/workspace-binary", params={"path": "docs/private.pem", "download": "1"})
+    assert missing.status_code == 404
+    assert denied.status_code == 415
+
+
 def test_pptx_no_libreoffice_returns_500(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from ciao.web import routes_api
     monkeypatch.setattr(routes_api, "_find_soffice", lambda: None)

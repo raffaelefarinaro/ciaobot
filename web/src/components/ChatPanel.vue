@@ -139,11 +139,11 @@
 
     <!-- Messages + comment sidebar -->
     <div class="chat-with-sidebar">
-    <div class="messages" :class="{ 'messages--empty': !blockingHistoryLoad && transcriptEmpty && !inputText.trim() }" ref="messagesEl" :aria-busy="view.messageHistoryLoading" :style="{ overflowAnchor: isNearBottom ? 'none' : 'auto' }" @click="handleHighlightClick" @mouseover="onChatHighlightHover" @mouseout="onChatHighlightHoverOut">
+    <div class="messages" :class="{ 'messages--empty': !blockingHistoryLoad && transcriptEmpty && !inputText.trim() }" ref="messagesEl" :aria-busy="view.messageHistoryLoading" :style="{ overflowAnchor: isNearBottom ? 'none' : 'auto' }" @scroll.passive="checkScroll" @click="handleHighlightClick" @mouseover="onChatHighlightHover" @mouseout="onChatHighlightHoverOut">
       <!-- Selecting a message (click or Enter) outlines it and shows its
          actions, leaving the rest of the transcript readable; clicking the
          message again or pressing Esc puts it back. -->
-      <div class="messages-content" data-rail-column>
+      <div ref="messagesContentEl" class="messages-content" data-rail-column>
       <Transition name="history-loading">
         <!-- Placeholder for the transcript, in the transcript's own shape: a
              right-aligned user bubble, the left-aligned assistant bubbles with
@@ -353,6 +353,7 @@
                   v-if="!hasPendingRetry && lastUserBefore(i) && !hasLaterItem(i)"
                   class="retry-btn"
                   :disabled="!recoveryForError(i) || view.isStreaming"
+                  :title="retryBlockedReason(i) || undefined"
                   @click="retryFromError(i)"
                 >Retry</button>
                 <!-- See errorBubbleAction for which fix a known error gets. -->
@@ -374,8 +375,7 @@
                   @click="openFixChat(i)"
                 >Fix this error</button>
               </div>
-              <p v-if="!recoveryForError(i) && !hasPendingRetry">Recovery is unavailable until this failure and its history are verified. Recovery sends “continue”, not the original request.</p>
-              <p v-else-if="recoveryForError(i) && !hasPendingRetry">Recovery sends “continue”, not the original request. The provider may no longer have the session.</p>
+              <p v-if="!hasPendingRetry && lastUserBefore(i) && !hasLaterItem(i)" class="retry-note">{{ retryNote(i) }}</p>
               <ProviderSignInHint
                 v-if="!hasPendingRetry && isProviderAuthError(item.msg.content) && lastUserBefore(i) && !hasLaterItem(i) && !chat.archived"
                 :provider="chat.provider"
@@ -559,6 +559,35 @@
           </span>
           <span class="sr-only">, {{ liveTraceOpen ? 'expanded' : 'collapsed' }}</span>
         </button>
+        <!-- The agent's latest text step, readable under the Working line while
+             the trace is closed, from its first streamed word. An open trace
+             shows it as its newest step instead. At the turn's end it folds
+             into the finished trace, or becomes the reply in place. Announced
+             once per text step, when the step is finished. -->
+        <span class="sr-only" aria-live="polite" aria-atomic="true">{{ liveUpdateAnnouncement }}</span>
+        <div
+          v-if="showLiveUpdate"
+          class="live-update"
+          :class="{ 'live-update--clipped': liveUpdateOverflows && !liveUpdateExpanded }"
+          :data-update-key="liveUpdateKey"
+        >
+          <div
+            :id="domId('live-update-body')"
+            :key="liveUpdateKey"
+            ref="liveUpdateBodyEl"
+            class="live-update-body message-content"
+            :class="{ 'live-update-body--expanded': liveUpdateExpanded }"
+            v-html="liveUpdateHtml"
+          ></div>
+          <button
+            v-if="liveUpdateOverflows"
+            type="button"
+            class="live-update-more"
+            :aria-expanded="liveUpdateExpanded"
+            :aria-controls="domId('live-update-body')"
+            @click="toggleLiveUpdate"
+          >{{ liveUpdateExpanded ? 'Show less' : 'Show more' }}</button>
+        </div>
         <div
           v-if="liveTraceOpen && (view.currentTimeline.length || view.currentStreamingText || view.currentStreamingThinking)"
           ref="liveTraceBodyEl"
@@ -583,9 +612,18 @@
               <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 4 4-4 4M11 16h8" /></svg></span>
               <ShellCard :card="entry.card" />
             </div>
+            <div v-else-if="entry.kind === 'schedule'" class="trace-step trace-step--schedule">
+              <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></svg></span>
+              <ScheduleCard :card="entry.card" />
+            </div>
             <div v-else-if="entry.kind === 'subagent'" class="trace-step trace-step--subagent">
               <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11h14v8H5zM12 4v3M9 15h.01M15 15h.01" /></svg></span>
-              <SubagentCard :card="entry.card" @open-file="openFileCard" />
+              <SubagentCard
+                :card="entry.card"
+                live
+                :active="entry.card.tool_use_id === view.currentSubagentActivity"
+                @open-file="openFileCard"
+              />
             </div>
             <div v-else-if="entry.kind === 'filecard'" class="trace-step trace-step--file">
               <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l3 3v15H6z" /></svg></span>
@@ -1426,6 +1464,8 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
+import { plainText } from '../lib/searchText'
 import { useProjectStore } from '../stores/projects'
 import { errorMessage } from '../lib/errorMessage'
 import { nativeHaptic } from '../lib/pwaPlatform'
@@ -1442,6 +1482,7 @@ import ChatLoopChip from './ChatLoopChip.vue'
 import { isOwnedLoop, loopEndsLabel } from '../lib/loops'
 import SubagentCard from './SubagentCard.vue'
 import ShellCard from './ShellCard.vue'
+import ScheduleCard from './ScheduleCard.vue'
 import ComposerActivity from './ComposerActivity.vue'
 import { NO_RUNNING_WORK } from '../lib/runningWork'
 import { composerRunningWork } from '../lib/composerRunningWork'
@@ -1502,6 +1543,7 @@ import ComposerUploadProgress from './ComposerUploadProgress.vue'
 import ActivityGlyph from './ActivityGlyph.vue'
 import {
   activityLines,
+  describeToolStep,
   buildTurnParts,
   collectToolUsage,
   collectTraceOutputs,
@@ -1773,6 +1815,7 @@ function primaryAction() {
 // changes.
 const slash = useSlashCommands({ draft: inputText, input: inputEl })
 const messagesEl = ref<HTMLElement>()
+const messagesContentEl = ref<HTMLElement>()
 const scrollAnchor = ref<HTMLElement>()
 const editingTitle = ref(false)
 const titleValue = ref('')
@@ -2439,6 +2482,9 @@ interface RecoveryContext {
   chatId: string
   failureId: string
   errorIdx: number | null
+  // 'resend' when the failed turn never reached the agent: the original
+  // request is sent again. 'continue' resumes the session with "continue".
+  mode: RecoveryMode
 }
 
 const pickerMode = ref<PickerMode>('normal')
@@ -2674,8 +2720,11 @@ function checkScroll() {
   const el = messagesEl.value
   if (!el) return
   const threshold = 4
-  isNearBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight <= threshold
   const movedUp = el.scrollTop < lastScrollTop - 1
+  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= threshold
+  // A scroll event can also fire during reflow. Remaining at the same offset
+  // while the transcript grows does not mean the reader left the bottom.
+  isNearBottom.value = atBottom || (isNearBottom.value && !movedUp)
   lastScrollTop = el.scrollTop
   if (view.isStreaming && movedUp && !isNearBottom.value) liveTraceReading.value = true
   const collapseIdx = pendingCollapseIdx.value
@@ -2720,17 +2769,39 @@ function expandLazyStep(step: { i?: number }): void {
 
 // Land the viewport on the start of the reply when it is taller than the
 // viewport, otherwise at the bottom. Direct scrollTop assignments only.
-function landOnReply() {
-  const el = messagesEl.value
-  if (!el) return
-  // Only a reply that follows the last user message belongs to this turn.
+// The reply of the turn that just ended: only a reply that follows the last
+// user message belongs to it.
+function turnReplyEl(el: HTMLElement): HTMLElement | null {
   const users = el.querySelectorAll<HTMLElement>('[data-msg-role="user"]')
   const lastUserEl = users.length ? users[users.length - 1] : null
   const replies = Array.from(el.querySelectorAll<HTMLElement>('[data-msg-role="assistant"]'))
     .filter(r => !lastUserEl || Boolean(lastUserEl.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING))
-  const reply = replies.length ? replies[replies.length - 1] : null
-  // A deliberate landing wins over the chat-open bottom pin.
-  releasePin()
+  return replies.length ? replies[replies.length - 1] : null
+}
+
+// The reply was already on screen as the streaming update. A reply that fits
+// the viewport lands at the bottom, so its actions show and nothing covers its
+// last line. A taller one starts where that text started, so the handover
+// neither jumps nor re-lands; following the tail resumes only if that leaves
+// the reader at the bottom.
+function landOnReplyAt(top: number) {
+  const el = messagesEl.value
+  if (!el) return
+  const reply = turnReplyEl(el)
+  if (!reply || reply.offsetHeight <= el.clientHeight - 32) {
+    landOnReply()
+    return
+  }
+  const text = reply.querySelector<HTMLElement>('.message-content') || reply
+  el.scrollTop = el.scrollTop + (text.getBoundingClientRect().top - el.getBoundingClientRect().top) - top
+  lastScrollTop = el.scrollTop
+  isNearBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight <= 4
+}
+
+function landOnReply() {
+  const el = messagesEl.value
+  if (!el) return
+  const reply = turnReplyEl(el)
   if (!reply) {
     scrollToBottom()
   } else if (reply.offsetHeight > el.clientHeight - 32) {
@@ -2745,61 +2816,18 @@ function landOnReply() {
 function scrollToBottom() {
   if (messagesEl.value) {
     messagesEl.value.scrollTop = messagesEl.value.scrollHeight
+    lastScrollTop = messagesEl.value.scrollTop
   }
   isNearBottom.value = true
-}
-
-// ---------- opening a chat lands at the bottom ----------
-// Setting scrollTop once when a chat opens is not enough, which is why a chat
-// used to appear scrolled to the top and then travel down on its own a moment
-// later. The height of the transcript keeps changing for a few hundred
-// milliseconds after its rows first paint — the history fetch resolves after
-// the skeleton has already been measured, images and avatars load, the
-// composer resizes — and each of those
-// growths leaves the viewport where it was, i.e. at the top. The
-// stick-to-bottom watcher only catches up on the *next* change, so the
-// correction was always visible as a scroll.
-//
-// Pinning the scroll to the bottom on every frame for a short window after
-// the open makes the first frame the user sees the bottom, and keeps it there
-// while the height settles. It costs one rAF per frame for well under a
-// second, and only while a chat is being opened.
-const OPEN_PIN_MS = 700
-let pinUntil = 0
-let pinRafId = 0
-
-function pinToBottom(ms = OPEN_PIN_MS) {
-  pinUntil = performance.now() + ms
-  if (pinRafId) return
-  const step = () => {
-    pinRafId = 0
-    const el = messagesEl.value
-    if (!el) {
-      pinUntil = 0
-      return
-    }
-    el.scrollTop = el.scrollHeight
-    isNearBottom.value = true
-    if (performance.now() < pinUntil) pinRafId = requestAnimationFrame(step)
-    else checkScroll()
-  }
-  pinRafId = requestAnimationFrame(step)
-}
-
-/** The user scrolling during the settle window wins immediately — a pin that
- * fought a deliberate scroll would be worse than the jump it removes. */
-function releasePin() {
-  pinUntil = 0
-  if (pinRafId) {
-    cancelAnimationFrame(pinRafId)
-    pinRafId = 0
-  }
 }
 
 // Scroll after layout when we're already following the tail. Call checkScroll
 // only after scrolling — running it first clears isNearBottom when new content
 // just grew the list (user bubble, streaming indicator, etc.).
 function stickToBottomIfNeeded() {
+  // ResizeObserver can run before the scroll event. Give a reader who has
+  // already moved upward the same chance to leave the tail in that frame.
+  if (messagesEl.value && messagesEl.value.scrollTop < lastScrollTop - 1) checkScroll()
   if (!isNearBottom.value) return
   scrollToBottom()
 }
@@ -3995,29 +4023,23 @@ onMounted(async () => {
   window.addEventListener('ciao:native-file-drag-enter', onNativeDragEnter)
   window.addEventListener('ciao:native-file-drag-leave', onNativeDragLeave)
   window.addEventListener('ciao:native-file-drop', onNativeDrop)
-  await loadModels()
-  await slash.load(chat.value.provider || '', project.value?.workspace || store.activeWorkspace || '')
-  await loadMentionAgents()
-  notifyChatFocused(chat.value?.chat_id)
-  messagesEl.value?.addEventListener('scroll', checkScroll, { passive: true })
-  // Any hands-on scroll gesture releases the open-time bottom pin.
-  messagesEl.value?.addEventListener('wheel', releasePin, { passive: true })
-  messagesEl.value?.addEventListener('touchmove', releasePin, { passive: true })
-  // Covers a scrollbar drag, which produces scroll events but no wheel.
-  messagesEl.value?.addEventListener('pointerdown', releasePin, { passive: true })
-  if (messagesEl.value && typeof ResizeObserver !== 'undefined') {
+  scrollToBottom()
+  if (messagesEl.value && messagesContentEl.value && typeof ResizeObserver !== 'undefined') {
+    // The scroll viewport can stay the same size while a message above it grows.
+    // Observe both boxes and keep following only while the reader is at the end.
     messagesResizeObserver = new ResizeObserver(() => {
       stickToBottomIfNeeded()
       checkScroll()
     })
     messagesResizeObserver.observe(messagesEl.value)
+    messagesResizeObserver.observe(messagesContentEl.value)
   }
+  await loadModels()
+  await slash.load(chat.value.provider || '', project.value?.workspace || store.activeWorkspace || '')
+  await loadMentionAgents()
+  notifyChatFocused(chat.value?.chat_id)
   nextTick(() => {
     autoResize()
-    if (messagesEl.value) {
-      messagesEl.value.scrollTop = messagesEl.value.scrollHeight
-      pinToBottom()
-    }
     if (!startupFocusCancelled) {
       cancelStartupFocus()
       focusComposerOnOpen()
@@ -4035,11 +4057,6 @@ onBeforeUnmount(() => {
   if (typeof document !== 'undefined') {
     document.removeEventListener('selectionchange', onChatSelectionChange)
   }
-  messagesEl.value?.removeEventListener('scroll', checkScroll)
-  messagesEl.value?.removeEventListener('wheel', releasePin)
-  messagesEl.value?.removeEventListener('touchmove', releasePin)
-  messagesEl.value?.removeEventListener('pointerdown', releasePin)
-  releasePin()
   messagesResizeObserver?.disconnect()
   messagesResizeObserver = null
   if (clockTimer) { clearInterval(clockTimer); clockTimer = null }
@@ -4259,18 +4276,67 @@ const liveStepLabel = computed(() => {
   const last = view.currentTimeline[view.currentTimeline.length - 1]
   if (!last) return ''
   if (last.kind === 'filecard' && last.file_path) return `Editing ${fileCardBasename(last.file_path)}`
+  if (last.kind === 'schedule') return last.card.action === 'create' ? 'Created a schedule' : 'Updated a schedule'
   if (last.kind !== 'tool') return ''
   return liveToolStep(activityLines(last.content), last.tool_use_ids, openPermissionLines.value, new Set(view.currentDeniedToolUseIds))
 })
 // The label already says Working, so a step with no detail shows only an ellipsis.
 const LIVE_STEP_PLACEHOLDER = '…'
+// The main agent is waiting rather than producing: its own text has ended
+// (a later event committed it to the timeline, or a subagent spoke since),
+// or a subagent's events are the latest while its card is the last step.
+const liveIsWaiting = computed(() => {
+  if (view.currentStreamingThinking) return false
+  const subagentActive = Boolean(view.currentSubagentActivity)
+  if (view.currentStreamingText) return subagentActive
+  const last = view.currentTimeline[view.currentTimeline.length - 1]
+  return last?.kind === 'text' || (last?.kind === 'subagent' && subagentActive)
+})
+// What the turn waits on, from live evidence only: the newest step of the
+// subagent whose events are the latest, running agents the engine tracks, that
+// subagent without a step to name, then running shells. With none, the plain
+// word, never a step that already ended.
+// The live subagent card whose events are the turn's latest, if its call is in the trace.
+const activeSubagentCard = computed(() => {
+  const id = view.currentSubagentActivity
+  if (!id) return null
+  for (const entry of view.currentTimeline) {
+    if (entry.kind === 'subagent' && entry.card.tool_use_id === id) return entry.card
+  }
+  return null
+})
+// That subagent's newest step in words ("Reading a.py", the command it runs).
+const activeSubagentStep = computed(() => {
+  const step = activeSubagentCard.value?.steps.at(-1)
+  if (!step) return ''
+  if (step.kind === 'file') return `Editing ${fileCardBasename(step.file_path)}`
+  return describeToolStep(step.line)
+})
+// "Subagent · <step>"; with several subagents in the turn, its description names it.
+const activeSubagentPreview = computed(() => {
+  const card = activeSubagentCard.value
+  const step = activeSubagentStep.value
+  if (!card || !step) return ''
+  const cards = view.currentTimeline.filter(entry => entry.kind === 'subagent').length
+  const who = cards > 1 && card.description ? card.description : 'Subagent'
+  return `${who} · ${step}`
+})
+const liveWaitingPreview = computed(() => {
+  if (activeSubagentPreview.value) return activeSubagentPreview.value
+  const agents = runningWork.value.agents.length
+  if (agents) return agents === 1 ? 'Waiting for background agent…' : `Waiting for ${agents} background agents…`
+  if (view.currentSubagentActivity) return 'Waiting for subagent…'
+  const shells = runningWork.value.shells.length
+  if (shells) return shells === 1 ? 'Waiting for background shell…' : `Waiting for ${shells} background shells…`
+  return 'Waiting…'
+})
 const liveStepPreview = computed(() => {
   if (view.currentStreamingThinking) return 'Thinking…'
+  if (liveIsWaiting.value) return liveWaitingPreview.value
   if (view.currentStreamingText) return 'Writing response…'
   const last = view.currentTimeline[view.currentTimeline.length - 1]
-  if (last?.kind === 'tool' || last?.kind === 'filecard' || last?.kind === 'subagent' || last?.kind === 'shell') return liveStepLabel.value || LIVE_STEP_PLACEHOLDER
+  if (last?.kind === 'tool' || last?.kind === 'filecard' || last?.kind === 'subagent' || last?.kind === 'shell' || last?.kind === 'schedule') return liveStepLabel.value || LIVE_STEP_PLACEHOLDER
   if (last?.kind === 'status') return last.content
-  if (last?.kind === 'text') return 'Sharing an update…'
   return 'Thinking…'
 })
 // Key the selected activity, not its rendered description: IDs distinguish
@@ -4278,6 +4344,7 @@ const liveStepPreview = computed(() => {
 // Live phases get a stable key, so token additions and clock ticks never slide.
 const liveStepIdentity = computed(() => {
   if (view.currentStreamingThinking) return 'phase:thinking'
+  if (liveIsWaiting.value) return `phase:waiting:${liveWaitingPreview.value}`
   if (view.currentStreamingText) return 'phase:response'
   const last = view.currentTimeline[view.currentTimeline.length - 1]
   if (!last) return 'phase:thinking'
@@ -4295,6 +4362,141 @@ const liveStepIdentity = computed(() => {
   if (last.kind === 'filecard') return `activity:${entryIndex}:file:${last.tool_use_id || last.file_path}`
   return `activity:${entryIndex}:${last.kind}`
 })
+
+// The main agent's latest text step, shown under the Working line: the text
+// it is writing now, or else the newest text step a later call ended. A
+// subagent's words never reach either. It may turn out to be the reply; the
+// turn's end then hands it over to the reply bubble in place.
+// Primitives throughout: a tool line or a clock tick re-runs the scan but not
+// the markdown below it.
+const liveCommittedText = computed(() => {
+  const timeline = view.currentTimeline
+  let count = 0
+  let last = -1
+  for (let i = 0; i < timeline.length; i++) {
+    if (timeline[i].kind === 'text') {
+      count++
+      last = i
+    }
+  }
+  return { count, last }
+})
+const liveCommittedIndex = computed(() => liveCommittedText.value.last)
+const liveCommittedCount = computed(() => liveCommittedText.value.count)
+const liveUpdateStreaming = computed(() => Boolean(view.currentStreamingText.trim()))
+// Which text step this is: its place among the turn's text steps. A streaming
+// step keeps the same key once committed, so it does not remount or re-fade.
+const liveUpdateKey = computed(() => liveUpdateStreaming.value ? liveCommittedCount.value : liveCommittedCount.value - 1)
+const liveUpdateRaw = computed(() => {
+  if (liveUpdateStreaming.value) return view.currentStreamingText
+  const entry = view.currentTimeline[liveCommittedIndex.value]
+  return entry?.kind === 'text' ? entry.content : ''
+})
+// Streaming text re-renders at most every LIVE_UPDATE_RENDER_MS rather than
+// per token, and outside the markdown cache, which would fill with prefixes.
+const LIVE_UPDATE_RENDER_MS = 100
+const liveUpdateSource = ref('')
+const liveUpdateSourceStreaming = ref(false)
+let liveUpdateTimer: ReturnType<typeof setTimeout> | null = null
+// Whether the update on screen was text still being written: at the turn's
+// end that text is the reply, and the reply takes its place on screen.
+let liveUpdateShownStreaming = false
+function flushLiveUpdate(): void {
+  if (liveUpdateTimer) clearTimeout(liveUpdateTimer)
+  liveUpdateTimer = null
+  liveUpdateSource.value = liveUpdateRaw.value
+  liveUpdateSourceStreaming.value = liveUpdateStreaming.value
+  if (liveUpdateSource.value) liveUpdateShownStreaming = liveUpdateSourceStreaming.value
+  nextTick(measureLiveUpdate)
+}
+watch([liveUpdateRaw, liveUpdateKey], ([text, key], [, previousKey]) => {
+  const growing = liveUpdateStreaming.value && key === previousKey && Boolean(liveUpdateSource.value) && text.startsWith(liveUpdateSource.value)
+  if (!growing) {
+    flushLiveUpdate()
+    return
+  }
+  if (!liveUpdateTimer) liveUpdateTimer = setTimeout(flushLiveUpdate, LIVE_UPDATE_RENDER_MS)
+}, { immediate: true })
+onBeforeUnmount(() => { if (liveUpdateTimer) clearTimeout(liveUpdateTimer) })
+const liveUpdateHtml = computed(() => {
+  const text = liveUpdateSource.value
+  if (!text) return ''
+  return liveUpdateSourceStreaming.value
+    ? renderSafeMarkdown(text, knownFilePaths.value, knownChatLinks.value, { openLocal: true, chatId: props.chatId })
+    : renderMarkdown(text)
+})
+// An open trace already shows the update as its newest text step.
+const showLiveUpdate = computed(() => view.isStreaming && !liveTraceOpen.value && Boolean(liveUpdateSource.value))
+const liveUpdateBodyEl = ref<HTMLElement>()
+const liveUpdateExpanded = ref(false)
+const liveUpdateOverflows = ref(false)
+const liveUpdateAnnouncement = ref('')
+const LIVE_UPDATE_ANNOUNCE_CHARS = 600
+
+// The clamp is measured, not guessed from length, so a short update never
+// gets a Show more and a clipped one always does. Streaming text is
+// re-measured on each render, since the clipped box no longer resizes.
+function measureLiveUpdate(): void {
+  const el = liveUpdateBodyEl.value
+  if (!el) {
+    liveUpdateOverflows.value = false
+    return
+  }
+  if (liveUpdateExpanded.value) return
+  liveUpdateOverflows.value = el.scrollHeight > el.clientHeight + 1
+}
+useResizeObserver(liveUpdateBodyEl, measureLiveUpdate)
+
+// A new text step replaces the old one collapsed.
+watch(() => [props.chatId, liveUpdateKey.value] as const, () => {
+  liveUpdateExpanded.value = false
+  liveUpdateOverflows.value = false
+  nextTick(measureLiveUpdate)
+})
+// Announced once per text step, when it is finished rather than per token.
+// Opening another chat is not a new step: its latest one is on screen,
+// unannounced. A step that ends as the reply is announced as the reply.
+watch(() => [props.chatId, liveCommittedIndex.value] as const, ([chatId, index], [previousChat]) => {
+  if (index < 0 || chatId !== previousChat) {
+    liveUpdateAnnouncement.value = ''
+    return
+  }
+  const entry = view.currentTimeline[index]
+  const words = plainText(entry?.kind === 'text' ? entry.content : '')
+  const clipped = words.length > LIVE_UPDATE_ANNOUNCE_CHARS ? `${words.slice(0, LIVE_UPDATE_ANNOUNCE_CHARS).trimEnd()}…` : words
+  liveUpdateAnnouncement.value = clipped ? `Update: ${clipped}` : ''
+})
+watch(showLiveUpdate, shown => { if (shown) nextTick(measureLiveUpdate) })
+
+// Where the streaming update's text starts in the transcript viewport, read
+// before the turn's end re-renders, so the reply can start at the same place.
+function liveUpdateHandoverTop(): number | null {
+  const el = messagesEl.value
+  const body = liveUpdateBodyEl.value
+  if (!el || !body || !el.contains(body) || !liveUpdateShownStreaming) return null
+  return body.getBoundingClientRect().top - el.getBoundingClientRect().top
+}
+
+function toggleLiveUpdate(): void {
+  const expanding = !liveUpdateExpanded.value
+  liveUpdateExpanded.value = expanding
+  if (!expanding) return
+  // The reader opened it to read on: keep the transcript where it is rather
+  // than following the tail past the text they just revealed.
+  const el = messagesEl.value
+  if (!el) return
+  const top = el.scrollTop
+  nextTick(() => {
+    el.scrollTop = top
+    lastScrollTop = top
+    if (el.scrollHeight - el.scrollTop - el.clientHeight > 4) {
+      isNearBottom.value = false
+      // Hold the finished trace open at the turn's end, so the text being
+      // read does not fold away under the reader.
+      liveTraceReading.value = true
+    }
+  })
+}
 
 // Image extensions get routed through openImage so the binary streams
 // directly instead of round-tripping through the text endpoint. Everything
@@ -4472,6 +4674,7 @@ const renderItems = computed<RenderItem[]>(() => {
       && msg.tool_name !== '_filecard'
       && msg.tool_name !== '_subagent'
       && msg.tool_name !== '_shell'
+      && msg.tool_name !== '_schedule'
     ) {
       flushTurn()
       items.push(withKey({ kind: 'system', msg }))
@@ -4529,21 +4732,13 @@ watch(() => props.chatId, () => {
   // The dock disclosure is per-chat state; carrying it across a switch meant a
   // chat you never expanded opened with its dock already open.
   dockExpanded.value = false
-  nextTick(() => {
-    if (messagesEl.value) messagesEl.value.scrollTop = messagesEl.value.scrollHeight
-    lastScrollTop = messagesEl.value?.scrollTop ?? 0
-    // Hold the bottom while the incoming transcript's height settles, rather
-    // than measuring it once against whatever was on screen at this instant
-    // (usually the loading skeleton).
-    pinToBottom()
-  })
+  nextTick(scrollToBottom)
 })
 
 // The transcript replacing the loading skeleton is the moment the real height
-// arrives, and it happens after the switch above has already scrolled. Pin
-// again from there so the reveal itself lands at the bottom.
+// arrives, and it can happen after the switch has already scrolled.
 watch(blockingHistoryLoad, (loading, wasLoading) => {
-  if (!loading && wasLoading) nextTick(() => pinToBottom())
+  if (!loading && wasLoading) nextTick(stickToBottomIfNeeded)
 })
 
 watch(() => view.isStreaming, (streaming) => {
@@ -4593,6 +4788,8 @@ watch(
     prevStreaming = streaming
     prevStreamingChatId = props.chatId
     if (justFinished) {
+      // Read before this render removes the live block.
+      const handoverTop = liveUpdateHandoverTop()
       if (liveTraceReading.value && (!isNearBottom.value || (liveTraceOpen.value && !liveBodyAtBottom.value))) {
         // The reader scrolled away from the bottom (of the transcript, or of
         // the live body while it is still open): hold the finished trace
@@ -4603,7 +4800,7 @@ watch(
         return
       }
       if (isNearBottom.value) {
-        nextTick(landOnReply)
+        nextTick(() => handoverTop === null ? landOnReply() : landOnReplyAt(handoverTop))
         return
       }
     }
@@ -4801,7 +4998,16 @@ const retryCoveredFixable = computed(() => {
   const msg = retryCoveredItem.value
   return Boolean(msg) && errorQuickAction(msg!.content) === 'fix'
 })
-const readyRecovery = ref<{ chatId: string; failureId: string; rowIndex: number } | null>(null)
+// How a verified failure is retried: 'resend' re-sends the original request
+// (the failed turn never reached the agent, so there is nothing to continue),
+// 'continue' resumes the provider session with "continue".
+type RecoveryMode = 'resend' | 'continue'
+const readyRecovery = ref<{ chatId: string; failureId: string; rowIndex: number; mode: RecoveryMode } | null>(null)
+// True while the failure shown is being verified, so a disabled Retry says why.
+const recoveryChecking = ref(false)
+// The verified failure reached the agent and left no session: there is nothing
+// to continue and the request may have run, so it is not re-sent automatically.
+const recoverySentWithoutSession = ref(false)
 let recoveryReadGeneration = 0
 watch(
   () => [chat.value?.chat_id, chat.value?.failure_id, view.isStreaming,
@@ -4809,6 +5015,8 @@ watch(
   async () => {
     const generation = ++recoveryReadGeneration
     readyRecovery.value = null
+    recoveryChecking.value = false
+    recoverySentWithoutSession.value = false
     const chatId = chat.value?.chat_id
     if (!chatId || view.isStreaming) return
     const index = renderItems.value.findIndex((_it, i) => isErrorItem(i) && !hasLaterItem(i))
@@ -4816,6 +5024,7 @@ watch(
     if (!item || !('msg' in item) || typeof item.msg.i !== 'number') return
     const displayed = item.msg
     const rowIndex = item.msg.i
+    recoveryChecking.value = true
     try {
       const path = `/api/chats/${encodeURIComponent(chatId)}`
       const before = await api.get<ChatInfo>(path)
@@ -4834,17 +5043,25 @@ watch(
         }
       }
       const after = await api.get<ChatInfo>(path)
+      if (generation === recoveryReadGeneration && after.failure_id && before.failure_id === after.failure_id
+          && chat.value?.failure_id === after.failure_id && !after.session_id
+          && !after.resend_eligible && !after.recovery_eligible && after.retry?.status !== 'pending') {
+        recoverySentWithoutSession.value = true
+      }
       const last = [...rows].reverse().find(row => !row.tool_name && ['user', 'assistant', 'system'].includes(row.role))
       const lastUser = [...rows].reverse().find(row => row.role === 'user')
       if (generation !== recoveryReadGeneration || chat.value?.chat_id !== chatId || view.isStreaming
-          || !before.failure_id || before.failure_id !== after.failure_id || chat.value.failure_id !== after.failure_id || !after.recovery_eligible
+          || !before.failure_id || before.failure_id !== after.failure_id || chat.value.failure_id !== after.failure_id
+          || !(after.resend_eligible || after.recovery_eligible)
           || before.user_turn_count !== after.user_turn_count || typeof after.user_turn_count !== 'number'
           || lastUser?.turn_index !== after.user_turn_count - 1
           || !last || last.i !== displayed.i || last.content.trim() !== displayed.content.trim()
           || !(last.is_error || (last.role === 'system' && isErrorMsg(last.content)))) return
-      readyRecovery.value = { chatId, failureId: after.failure_id, rowIndex }
+      readyRecovery.value = { chatId, failureId: after.failure_id, rowIndex, mode: after.resend_eligible ? 'resend' : 'continue' }
     } catch {
       // A failed or lagging read cannot establish which failure is displayed.
+    } finally {
+      if (generation === recoveryReadGeneration) recoveryChecking.value = false
     }
   }, { immediate: true },
 )
@@ -4963,13 +5180,37 @@ function errorHasActions(errorIdx: number, content: string): boolean {
   const signIn = isProviderAuthError(content) && canRetry && !chat.value.archived
   return canRetry || errorBubbleAction(errorIdx, content) !== null || signIn
 }
+// Why the error card's Retry cannot run now, or '' when it can. Shown under the
+// card and as the button's title, so a disabled Retry is never a silent no-op.
+function retryBlockedReason(errorIdx: number): string {
+  if (view.isStreaming) return 'Retry is available when the current turn ends.'
+  if (recoveryForError(errorIdx)) return ''
+  if (recoveryChecking.value) return 'Checking this failure before Retry is offered…'
+  if (recoverySentWithoutSession.value) {
+    return 'The request reached the agent and may have run, and no session is left to continue, so it cannot be resent automatically. Send a new message to try again.'
+  }
+  return 'Retry is unavailable: this failure and its history could not be verified. Refresh the chat to check again.'
+}
+// What the error card's Retry will send, for the line under the card.
+function retryNote(errorIdx: number): string {
+  const ready = recoveryForError(errorIdx)
+  if (!ready) return retryBlockedReason(errorIdx)
+  return ready.mode === 'resend'
+    ? 'The request never reached the agent. Retry sends the original request again.'
+    : 'Retry sends “continue”, not the original request. The provider may no longer have the session.'
+}
+// Run a verified retry: re-send the request that never reached the agent, or continue the session.
+async function sendRecovery(ready: { chatId: string; failureId: string; mode: RecoveryMode }) {
+  if (ready.mode === 'resend') await store.resendFailedTurn(ready.chatId, ready.failureId)
+  else await store.continueRecovery(ready.chatId, ready.failureId, true)
+}
 async function retryFromError(errorIdx: number) {
   const ready = recoveryForError(errorIdx)
   if (!ready || chat.value.archived || hasPendingRetry.value) return
   try {
-    await store.continueRecovery(ready.chatId, ready.failureId, true)
+    await sendRecovery(ready)
   } catch (e) {
-    store.pushErrorToast('Could not continue', store.unknownRecoveryOutcomes[ready.chatId]
+    store.pushErrorToast(ready.mode === 'resend' ? 'Could not retry' : 'Could not continue', store.unknownRecoveryOutcomes[ready.chatId]
       ? 'The outcome is unknown. Check recovery status and reconcile the chat; do not retry yet.'
       : `The failure may have changed or another retry is pending. Inspect the saved schedule. ${errorMessage(e)}`)
   }
@@ -4991,6 +5232,9 @@ function errorBubbleAction(errorIdx: number, content: string): 'retry-hourly' | 
   if (action === 'switch-model') return 'switch-model'
   if (!lastUserBefore(errorIdx)) return 'fix'
   if (action === 'sign-in') return null
+  // Hourly recovery sends "continue"; a request that never reached the agent
+  // has nothing to continue, so its Retry is the only resend.
+  if (recoveryForError(errorIdx)?.mode === 'resend') return null
   return 'retry-hourly'
 }
 
@@ -5103,7 +5347,7 @@ function openRecoveryPicker(errorIdx: number | null) {
   if (view.isStreaming) return
   const ready = errorIdx === null ? readyRecovery.value : recoveryForError(errorIdx)
   if (!ready || ready.chatId !== chat.value.chat_id) return
-  recoveryContext.value = { chatId: ready.chatId, failureId: ready.failureId, errorIdx }
+  recoveryContext.value = { chatId: ready.chatId, failureId: ready.failureId, errorIdx, mode: ready.mode }
   pickerMode.value = 'recovery'
   stagedThinkingLevel.value = null
   showModelPicker.value = true
@@ -5257,7 +5501,7 @@ async function runRecovery(recovery: RecoveryContext) {
   // The user may have moved to another chat while the picker was open: the
   // retry belongs to the chat it was captured in.
   if (chat.value?.chat_id !== recovery.chatId) return
-  await store.continueRecovery(recovery.chatId, recovery.failureId, true)
+  await sendRecovery(recovery)
 }
 
 async function selectModel(value: string | string[], sectionKey = '') {
@@ -6242,6 +6486,56 @@ onMounted(() => {
   line-height: 1.55;
 }
 
+/* The latest interim update under the live Working line: the agent's own
+   words, set like an answer, clipped to ten lines until Show more. A new
+   update replaces it in place; only its opacity eases in, so the height
+   change is a single step the bottom pin absorbs. */
+.live-update {
+  margin: 2px 0 4px;
+  font-size: var(--text-base);
+  line-height: 1.55;
+  color: var(--fg);
+}
+.live-update-body {
+  max-height: calc(1.55em * 10);
+  overflow: hidden;
+  animation: live-update-in 180ms var(--ease);
+}
+.live-update-body--expanded { max-height: none; }
+.live-update--clipped .live-update-body {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 3em), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 3em), transparent);
+}
+.live-update-more {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg2);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.live-update-more:hover { color: var(--fg); }
+.live-update-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+@media (pointer: coarse) {
+  .live-update-more { min-height: var(--touch); }
+}
+@keyframes live-update-in {
+  from { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-update-body { animation: none; }
+}
+
 /* A message's actions and the turn's facts. The row is always laid out, so it
    holds its height whether or not it shows: revealing it on hover never moves
    the transcript. Its buttons and facts fade in while the pointer is over the
@@ -6385,8 +6679,17 @@ onMounted(() => {
   font-weight: 600;
   cursor: pointer;
 }
-.retry-btn:hover { background: var(--border-strong); border-color: var(--fg2); }
-.retry-btn:active { transform: scale(0.97); }
+.retry-btn:hover:not(:disabled) { background: var(--border-strong); border-color: var(--fg2); }
+.retry-btn:active:not(:disabled) { transform: scale(0.97); }
+/* A disabled action reads as unavailable (same treatment as .btn-primary);
+   the note under the card says why. */
+.retry-btn:disabled {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--fg3);
+  cursor: not-allowed;
+  transform: none;
+}
 @media (pointer: coarse) {
   .retry-btn { min-height: var(--touch); }
 }
@@ -6397,7 +6700,7 @@ onMounted(() => {
 }
 
 .fix-btn { color: var(--accent); border-color: var(--accent); }
-.fix-btn:hover { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+.fix-btn:hover:not(:disabled) { background: var(--accent); color: var(--bg); border-color: var(--accent); }
 
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
 

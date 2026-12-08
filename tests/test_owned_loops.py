@@ -138,8 +138,8 @@ def test_an_ordinary_row_keeps_the_revision_it_had_before_loops(tmp_path: Path) 
         "last_triggered_on", "last_dispatched_at", "last_run_chat_id", "last_status",
         "last_recovered_on", "last_dispatch_id", "last_completed_on",
         "created_at", "scope", "editable", "removable", "fail_streak", *LOOP_KEYS,
-        # Added after loops; that release had no such field, and 0 stays out.
-        "agent_hops",
+        # Added after loops; unset fields must stay out of the old digest.
+        "agent_hops", "command_approval",
     }
     content = {k: v for k, v in asdict(old).items() if k not in excluded}
     raw = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)

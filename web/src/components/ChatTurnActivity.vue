@@ -23,7 +23,7 @@
     <!-- The turn as a step timeline: one row per thought, note, tool batch or
          file, each with its kind's glyph on a shared left rule. -->
     <div v-if="open" class="trace-body" @click="emit('body-click', $event)">
-      <template v-for="(step, j) in steps" :key="j">
+      <template v-for="(step, j) in bodySteps" :key="j">
         <div v-if="step.tool_name === '_activity'" class="trace-step trace-step--tool">
           <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 4 4-4 4M11 16h8" /></svg></span>
           <div class="trace-tools">
@@ -121,6 +121,11 @@
         </ul>
       </div>
     </div>
+    <!-- A schedule the turn saved stays visible with the trace closed: it is a
+         live object with its own switch, not a step to read back. -->
+    <div v-if="scheduleSteps.length" class="trace-schedules">
+      <ScheduleCard v-for="(step, k) in scheduleSteps" :key="`${step.schedule!.id}-${k}`" :card="step.schedule!" />
+    </div>
   </div>
 </template>
 
@@ -143,6 +148,8 @@
 import AppIcon from './AppIcon.vue'
 import SubagentCard from './SubagentCard.vue'
 import ShellCard from './ShellCard.vue'
+import ScheduleCard from './ScheduleCard.vue'
+import { computed } from 'vue'
 import {
   activityLines,
   fileCardBasename,
@@ -156,7 +163,7 @@ import {
 import type { ChatMessage } from '../lib/types'
 import { formatDuration } from '../lib/time'
 
-defineProps<{
+const props = defineProps<{
   /** The turn's intermediate assistant text and tool calls, in order. */
   steps: ChatMessage[]
   /** Files the turn wrote, listed in the collapsible Outputs disclosure. */
@@ -176,6 +183,10 @@ defineProps<{
   /** Wall-clock length of the turn, from its closing bubble's meta, when known. */
   durationMs?: number
 }>()
+
+// Schedule cards render below the trace, open or not; the timeline holds the rest.
+const scheduleSteps = computed(() => props.steps.filter(step => step.tool_name === '_schedule' && step.schedule))
+const bodySteps = computed(() => props.steps.filter(step => step.tool_name !== '_schedule'))
 
 // The file row's verb, from the tool's recorded action.
 function fileCardVerb(action?: string): string {

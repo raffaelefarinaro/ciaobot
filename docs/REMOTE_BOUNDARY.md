@@ -61,11 +61,11 @@ carried by the session.
   confers no MCP access. Declared and streamed bodies
   are capped at 1,048,576 bytes; malformed or excessively nested JSON is refused
   before SDK dispatch. Discovery and calls recheck the live grant.
-  Attended `memory_update`, `note_create`, and `chat_archive` require the exact grant attached to the current,
+  `memory_update`, `note_create`, and `chat_archive` require the exact grant attached to the current,
   unstopped stream and the same persisted workspace lifetime captured when
   that attachment was issued. Workspace registry ownership is held through
   the synchronous admission. Managed `chat_archive` only queues the caller's
-  own chat on a person-typed turn outside plan mode. The deferred request
+  own chat outside plan mode, regardless of turn origin. The deferred request
   must still match the workspace lifetime and the same successfully completed
   turn with no Stop, newer send, queued messages, or outstanding background
   work. The engine checks again under registry ownership at the metadata
@@ -285,14 +285,14 @@ An agent with vault write access can forge the `via=pwa` memory rows and `actor=
 
 ### Agent file access (2.0)
 
-Ciaobot applies no filesystem sandbox and no file-access scope. Every chat, schedule and webhook-triggered run has the same file access as the engine's user account, limited only by the CLI's own permission mode. Unattended runs keep their chat's own permission mode (`build_agent_request` in `ciao/web/project_chats.py` no longer forces `bypass`). Nobody watches an unattended turn, so the permission broker denies every approval request it would have to wait on (`ciao/providers/acp/permissions.py`): a scheduled prompt cannot escalate past what its chat's mode allows without asking, and an escalation in `auto` fails closed. A schedule stores no mode of its own; its chat takes the workspace default, so a `bypass` default gives a scheduled prompt an unconfined bypass agent.
+Ciaobot applies no filesystem sandbox and no file-access scope. Every chat, schedule and webhook-triggered run has the same file access as the engine's user account, limited only by the CLI's own permission mode. Automated turns keep their chat's permission mode and can ask the signed-in user for approval. The provider action stays pending until answered or cancelled. A schedule stores no mode of its own; a new run chat takes the workspace default, so a `bypass` default gives a schedule an unconfined bypass agent.
 
 What disappears: the Seatbelt (macOS) and bwrap (Linux) sandbox, Claude `sandbox.filesystem`, and the `claude_file_tool_guard` hook. There is no data-root grant and no engine-supplied `GH_TOKEN`. A stored `agent_fs_scope` is ignored on load and dropped on the next workspace save.
 
 What each CLI still enforces:
 
-- Claude Code: the permission mode passed per chat (`permission_mode`); `can_use_tool` routes asks to Ciaobot's permission cards with unattended auto-deny. The user's own `~/.claude/settings.json` and project `.claude/settings*.json` `permissions.deny` rules and its own `sandbox` settings still load because `setting_sources=["user","project","local"]` and Ciaobot no longer passes a `sandbox` value. In default mode, reads outside the working directory and all Bash commands ask; `auto` uses the CLI's classifier; `bypass` enforces nothing.
-- Ciaobot's own surfaces keep their guards: the `ciao` control plane (mode gates, `unattended_forbidden`, workspace confinement of its verbs), `is_credential_adjacent` on `ciao` CLI file flags, `/api/*` session auth, and loopback-only routes.
+- Claude Code: the permission mode passed per chat (`permission_mode`); `can_use_tool` routes asks to Ciaobot's permission cards. The user's own `~/.claude/settings.json` and project `.claude/settings*.json` `permissions.deny` rules and its own `sandbox` settings still load because `setting_sources=["user","project","local"]` and Ciaobot no longer passes a `sandbox` value. In default mode, reads outside the working directory and all Bash commands ask; `auto` uses the CLI's classifier; `bypass` enforces nothing.
+- Ciaobot's own surfaces keep their guards: the `ciao` control plane (mode gates, live execution and workspace confinement), `is_credential_adjacent` on `ciao` CLI file flags, `/api/*` session auth, and loopback-only routes.
 
 The PWA's file, binary and image viewers, the in-PWA editor and snapshot restore have no workspace sandbox either: they read (and the editor and restore write) any path on disk, with relative paths anchored to the workspace root. The extension allowlist (no `.env`, no key files) and the size caps are the only guards, so a secret in an allowlisted file elsewhere on the machine is reachable from an authenticated PWA session.
 

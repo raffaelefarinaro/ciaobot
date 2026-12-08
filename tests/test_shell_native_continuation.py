@@ -259,7 +259,7 @@ def test_the_claimed_card_is_published_before_the_continuation_reply(monkeypatch
         lambda: session._close_late(),
     ])
     echo = _FakeStream.published[0]
-    assert echo["type"] == "user_echo" and echo["origin"] == "background_run"
+    assert echo["type"] == "wake_notice" and echo["origin"] == "background_run"
     assert echo["text"].splitlines()[0] == "[Ciaobot] 1 background run finished."
     assert any(p["type"] == "text_delta" for p in _FakeStream.published[1:])
 
@@ -296,6 +296,6 @@ def test_a_superseded_drain_keeps_the_claim_and_the_card_for_the_next_drain(monk
         lambda: session._close_late(),
     ])
     assert len(recorder.turns) == 1 and recorder.turns[0]["prompt"].splitlines()[0] == "[Ciaobot] 1 background run finished."
-    cards = [p for p in _FakeStream.published if p["type"] == "user_echo"]
+    cards = [p for p in _FakeStream.published if p["type"] == "wake_notice"]
     assert len(cards) == 1  # the card was published once, by the drain that could publish it
     assert manager._claimed_notices.get("chat-1") in (None, [])

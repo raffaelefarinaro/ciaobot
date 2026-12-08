@@ -131,6 +131,7 @@ private final class TrayFakeNotificationMenu: NotificationMenuProviding {
 
     @discardableResult func performMenuAction() -> Bool { actionCount += 1; return true }
     func refreshIfNeeded() {}
+    func refreshAuthorization() {}
     func stop() {}
 }
 

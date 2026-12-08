@@ -299,7 +299,7 @@
                 class="schedule-mark"
                 title="This automation is working"
               ><ActivityGlyph kind="working" /><span class="sr-only">Working</span></span>
-              <span v-if="s.missed" class="schedule-mark missed-dot" title="Expected to run but didn't"><ActivityGlyph kind="alert" /><span class="sr-only">Missed a run</span></span>
+              <span v-if="s.missed" class="schedule-mark missed-dot" :title="slotNeverRan(s) ? 'Expected to run but didn\'t' : 'The last run failed'"><ActivityGlyph kind="alert" /><span class="sr-only">{{ slotNeverRan(s) ? 'Missed a run' : 'The last run failed' }}</span></span>
             </SidebarRow>
           </div>
         </div>
@@ -997,7 +997,7 @@ import NotificationBell from './NotificationBell.vue'
 import { isApplePlatform } from '../lib/platform'
 import { scheduleInWorkspace, scheduleNeedsAttention } from '../lib/automationWorkspace'
 import { useWorkspaceSchedules } from '../composables/useWorkspaceSchedules'
-import { groupAutomations, lastRunState, nextUpSchedules, scheduleTitle, untilNext } from '../lib/scheduleList'
+import { groupAutomations, lastRunState, nextUpSchedules, scheduleTitle, slotNeverRan, untilNext } from '../lib/scheduleList'
 import { AUTOMATIONS_PAGES, automationsPageFor, automationsPagePath, type AutomationsPage } from '../lib/automationsNav'
 import { useWebhookStore } from '../stores/webhooks'
 import SidebarRow from './SidebarRow.vue'

@@ -13,6 +13,8 @@ STATEMENT_CHARS = 1_500
 NOTE_TITLE_CHARS = 100
 
 ReviewAction = Literal["approve", "confirm_applied", "dismiss", "snooze", "reopen"]
+# How extracted evidence supports a statement; None for user-authored or older proposals.
+Basis = Literal["user_said", "observed", "inferred"]
 CareResult = Literal["low_value", "keep", "failed", "unavailable"]
 ProposalStatus = Literal[
     "pending", "snoozed", "approved_unapplied", "reviewed", "archived", "purged",
@@ -71,6 +73,7 @@ class Proposal(BaseModel):
     created_at: AwareDatetime
     last_evidence_at: AwareDatetime
     evidence_ids: tuple[str, ...] = Field(repr=False)
+    basis: Basis | None = None
     care_review: CareReview | None = None
     explicit: bool = False
     conflicting: bool = False

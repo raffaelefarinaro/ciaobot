@@ -7,9 +7,12 @@ export interface ErrorAttribution {
 }
 
 // The provider CLI is signed out or its login lapsed. Same shapes as
-// `_is_retryable_auth_error` in ciao/web/chat_service.py, which retries them.
+// `_is_retryable_auth_error` in ciao/web/chat_service.py, which retries them,
+// plus the fixed OpenCode sign-in sentence (`_OPENCODE_AUTH_FAILED` in
+// ciao/providers/acp/session.py), which is not retried: only a new sign-in helps.
 export function isProviderAuthError(errorText: string): boolean {
   const text = (errorText || '').toLowerCase()
+  if (text.includes('run `opencode auth login`')) return true
   if (text.includes('oauth session expired')) return true
   if (text.includes('could not be refreshed') && (text.includes('failed to authenticate') || text.includes('session expired'))) return true
   return text.includes('not logged in') && text.includes('/login')

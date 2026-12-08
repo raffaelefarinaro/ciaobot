@@ -5,7 +5,8 @@ import httpx
 import json
 import asyncio
 import logging
-import threading
+import shlex
+import sys
 from dataclasses import replace
 import threading
 import contextlib
@@ -31,11 +32,14 @@ from tests.test_task_delegation import (
 
 
 @pytest.mark.parametrize("case", ["success", "error", "stopped", "stop_during_render",
-                                  "send_during_render", "queue_then_remove", "unattended",
+                                  "send_during_render", "queue_then_remove", "schedule", "webhook", "loop",
+                                  "request_during_turn", "approved_watcher",
                                   "workspace_changed", "background_during_render", "metadata_failure",
                                   "collision_success", "collision_metadata_failure"])
 async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkeypatch, case) -> None:
     from ciao.models import AgentRequest, ChatContext, ResultEvent
+    from ciao.schedules import ScheduleEntry
+    from ciao.web.schedule_dispatch import ScheduleDispatcher
 
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
@@ -65,7 +69,7 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
         )
 
     async def provider_turn(_chat_id, prompt, **kwargs):
-        if prompt == "Archive this chat":
+        if prompt == "Archive this chat" or (case == "approved_watcher" and "Merged example/repo#17" in prompt):
             pcm._broker.get(chat_id).managed_mcp = attachment
             first_entered.set()
             await finish_first.wait()
@@ -127,7 +131,43 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
         pcm._save()
     record("Archive this chat", "Final reply")
     live_bytes = live_transcript()
-    first = pcm.start_stream(chat_id, "Archive this chat")
+    unattended = case in {"schedule", "webhook", "loop", "request_during_turn", "approved_watcher"}
+    schedule_task = None
+    if case == "approved_watcher":
+        ready = tmp_path / "ci-green"
+        merged = tmp_path / "merged-pr"
+        script = (
+            "from pathlib import Path\n"
+            f"if Path({str(ready)!r}).is_file():\n"
+            f"    Path({str(merged)!r}).write_text('example/repo#17')\n"
+            "    print('Merged example/repo#17')\n"
+        )
+        watcher = ScheduleEntry(
+            "watcher", "", "Archive this chat", 0, "", frequency="interval",
+            interval_minutes=5, workspace=project.workspace, web_chat_id=chat_id,
+            command=shlex.join([sys.executable, "-c", script]),
+        )
+        workspace = config.workspace(project.workspace)
+        watcher.command_approval = watcher.command_scope_key(project.project_id, workspace.lifetime_id)
+        dispatcher = ScheduleDispatcher(pcm)
+
+        async def tick(entry):
+            return await dispatcher.dispatch_schedule(entry, entry.prompt, chat.model, chat.mode, chat.provider)
+
+        assert await tick(watcher) == {"status": "ok"}
+        assert not merged.exists() and pcm._broker.get(chat_id) is None
+        ready.touch()
+        assert await tick(replace(watcher, command=watcher.command.replace("#17", "#18"))) == {"status": "error"}
+        assert not merged.exists()
+        schedule_task = asyncio.create_task(tick(watcher))
+        await asyncio.wait_for(first_entered.wait(), 5)
+        first = pcm._broker.get(chat_id)
+        assert merged.read_text() == "example/repo#17"
+    else:
+        first = pcm.start_stream(
+            chat_id, "Archive this chat", unattended=unattended,
+            origin="loop" if case == "request_during_turn" else case if unattended else "",
+        )
     app = create_app(config, mcp_service=service)
     transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
     try:
@@ -144,21 +184,12 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
                             return result.structuredContent["error"]["code"]
 
                         assert await archive_error() == "execution_unverified"
-                        assert service.registry.begin_execution(token, unattended=case == "unattended")
-                        if case == "unattended":
-                            assert await archive_error() == "execution_unverified"
-                            assert not plane._deferred_actions
-                            finish_first.set()
-                            await wait_until(lambda: first.done)
-                            return
+                        assert service.registry.begin_execution(token, unattended=unattended)
                         if case == "success":
                             chat.mode = "plan"
                             assert await archive_error() == "plan_mode_read_only"
                             chat.mode = "auto"
                             assert await archive_error({"chat_id": "foreign-chat"}) == "managed_write_forbidden"
-                            chat.user_turn_origin["0"] = "webhook"
-                            assert await archive_error() == "unattended_forbidden"
-                            del chat.user_turn_origin["0"]
                             first.managed_mcp = None
                             assert await archive_error() == "execution_unverified"
                             first.managed_mcp = attachment
@@ -166,17 +197,23 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
                             assert await archive_error() == "chat_busy"
                             assert pcm.remove_queue(chat_id, "waiting-entry")
                         result = await session.call_tool("chat_archive", {"chat_id": "this chat"})
+                        assert result.structuredContent["ok"] is True, result.structuredContent
                         receipt = result.structuredContent["data"]
                         assert receipt["deferred"] and receipt["status"] == "queued"
                         assert not chat.archived and live_transcript() == live_bytes
                         action = plane._deferred_actions[receipt["action_id"]]
+                        if case == "request_during_turn":
+                            result = await session.call_tool("chat_needs_action", {
+                                "kind": "command", "params": {"command": "git status"},
+                            })
+                            assert result.structuredContent["ok"] is True
         if case == "queue_then_remove":
             assert pcm.queue_message(chat_id, "New request", entry_id="new-entry")
             assert pcm.remove_queue(chat_id, "new-entry")
         service.registry.end_execution(token)
         finish_first.set()
         await wait_until(lambda: first.done)
-        if case in {"success", "stop_during_render", "send_during_render", "workspace_changed",
+        if case in {"success", "schedule", "webhook", "loop", "approved_watcher", "stop_during_render", "send_during_render", "workspace_changed",
                     "background_during_render", "metadata_failure", "collision_success",
                     "collision_metadata_failure"}:
             await asyncio.wait_for(rendering.wait(), 5)
@@ -199,13 +236,18 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
         archives = set(pcm._transcripts.archive_dir(ctx, chat.provider).glob("*.md"))
         if prior_archive is not None:
             assert prior_archive.read_bytes() == prior_bytes
-        if case in {"success", "collision_success"}:
+        if case in {"success", "schedule", "webhook", "loop", "collision_success", "approved_watcher"}:
             assert action["status"] == "completed"
             assert chat.archived and stored["archived"]
             assert not pcm._transcripts.has_current(ctx, chat.provider)
             archive, = postprocessed
             assert "Final reply" in archive.read_text()
             assert stored["archive_path"] == archive.relative_to(config.workspace_root).as_posix()
+            if schedule_task is not None:
+                assert (await schedule_task)["status"] == "ok"
+                merged.unlink()
+                assert await tick(watcher) == {"status": "error"}
+                assert not merged.exists()
             if prior_archive is not None:
                 assert archive != prior_archive
                 assert archives == {archive, prior_archive}
@@ -474,22 +516,22 @@ async def test_mcp_progress_respects_revision_and_ownership(tmp_path) -> None:
     await _end_turns(pcm)
 
 
-def test_managed_execution_is_single_use_and_input_requires_attendance() -> None:
+def test_managed_execution_is_single_use_for_all_origins() -> None:
     registry = AgentSessionRegistry()
     token, _ = registry.issue(chat_id="chat", project_id="project", workspace="workspace",
                               provider="provider")
     assert registry.mark_discovered(token)
-    assert not registry.input_allowed(token)
+    assert not registry.execution_active(token)
     assert registry.begin_execution(token, unattended=False)
-    assert registry.input_allowed(token)
+    assert registry.execution_active(token)
     registry.end_execution(token)
     assert not registry.begin_execution(token, unattended=False)
-    assert not registry.input_allowed(token)
+    assert not registry.execution_active(token)
     unattended, _ = registry.issue(chat_id="chat", project_id="project", workspace="workspace",
                                     provider="provider", fresh=True)
     assert registry.mark_discovered(unattended)
     assert registry.begin_execution(unattended, unattended=True)
-    assert not registry.input_allowed(unattended)
+    assert registry.execution_active(unattended)
 
 
 @pytest.mark.asyncio
@@ -570,7 +612,7 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                     changed = await session.call_tool("memory_update", {
                         "region": "memory", "action": "add", "entry": "sample"
                     })
-                    assert changed.structuredContent["error"]["code"] == "managed_write_forbidden"
+                    assert changed.structuredContent["error"]["code"] == "chat_not_found"
                     service.registry.end_execution(token)
                     late = await session.call_tool("memory_update", {
                         "region": "memory", "action": "add", "entry": "late"
@@ -620,7 +662,8 @@ def managed_memory_turn(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_attended_memory_edits_the_workspace_guide(managed_memory_turn, monkeypatch) -> None:
+@pytest.mark.parametrize("unattended", [False, True])
+async def test_live_turn_edits_the_workspace_guide(managed_memory_turn, monkeypatch, unattended) -> None:
     from ciao.workspaces import active_registry_owner
 
     service, _, _, stream, guide = managed_memory_turn
@@ -634,7 +677,7 @@ async def test_attended_memory_edits_the_workspace_guide(managed_memory_turn, mo
     monkeypatch.setattr(plane, "memory_update", checked_write)
     token = stream.managed_mcp.bearer
     assert service.registry.mark_discovered(token)
-    assert service.registry.begin_execution(token, unattended=False)
+    assert service.registry.begin_execution(token, unattended=unattended)
     dispatcher = AgentDispatcher(service)
     original = guide.read_text()
 
@@ -770,7 +813,7 @@ async def test_memory_queue_question_ask_binds_one_question_to_an_unsure_line(ma
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provenance", ["unattended", "webhook", "excluded", "stale_turn", "stale_registry"])
-async def test_memory_queue_questions_require_current_person_typed_turn(
+async def test_memory_queue_questions_require_current_turn_and_workspace(
     managed_question_turn, provenance,
 ) -> None:
     from ciao.workspaces import acquire_workspace_registry
@@ -790,6 +833,12 @@ async def test_memory_queue_questions_require_current_person_typed_turn(
             owner.replace(owner.current + b"\n", expected=owner.current)
 
     dispatcher = AgentDispatcher(service)
+    if provenance not in {"stale_turn", "stale_registry"}:
+        status, created = await dispatcher.dispatch(token, "memory_queue_question_ask", {"question": "Keep this setting?"})
+        assert status == 200 and created["ok"]
+        status, read = await dispatcher.dispatch(token, "memory_queue_question_get", {"question_id": created["data"]["id"]})
+        assert status == 200 and read["ok"]
+        return
     for op, args in (
         ("memory_queue_question_ask", {"question": "Keep this setting?"}),
         ("memory_queue_question_get", {"question_id": f"q-{'a' * 32}"}),
@@ -858,7 +907,6 @@ async def test_memory_queue_questions_confine_sources_and_lookup_to_workspace(ma
     ("stopped_stream", "execution_unverified"),
     ("stopped_grant", "execution_unverified"),
     ("plan", "plan_mode_read_only"),
-    ("unattended", "execution_unverified"),
 ])
 async def test_managed_memory_refuses_ineligible_turns(managed_memory_turn, state, error) -> None:
     from ciao.web.chat_broker import ChatStream
@@ -869,7 +917,7 @@ async def test_managed_memory_refuses_ineligible_turns(managed_memory_turn, stat
     original = guide.read_text()
     token = stream.managed_mcp.bearer
     assert service.registry.mark_discovered(token)
-    assert service.registry.begin_execution(token, unattended=state == "unattended")
+    assert service.registry.begin_execution(token, unattended=True)
     if state == "replacement_stream":
         replacement = ChatStream()
         replacement.managed_mcp = service.attachment_for_chat(chat, project)
@@ -1026,16 +1074,16 @@ async def test_queued_note_denied_before_worker_effect(managed_memory_turn, monk
         service.config.persist_workspace_registry()
     elif state == "stream_replaced":
         broker.register("chat-1", ChatStream())
-        assert service.registry.input_allowed(token)
+        assert service.registry.execution_active(token)
     elif state == "attachment_replaced":
         stream.managed_mcp = service.attachment_for_chat(chat, project)
         assert stream.managed_mcp.bearer != token
         # The superseded grant can no longer act.
-        assert not service.registry.input_allowed(token)
+        assert not service.registry.execution_active(token)
     elif state == "same_grant_replaced":
         stream.managed_mcp = replace(stream.managed_mcp)
         assert stream.managed_mcp.bearer == token
-        assert service.registry.input_allowed(token)
+        assert service.registry.execution_active(token)
     elif state == "plan":
         manager.update_chat(chat.chat_id, mode="plan")
     elif state == "project_moved":
@@ -1071,7 +1119,6 @@ async def test_queued_note_denied_before_worker_effect(managed_memory_turn, monk
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("state", "error"), [
-    ("unattended", "execution_unverified"),
     ("replacement_stream", "execution_unverified"),
     ("stopped_stream", "execution_unverified"),
     ("stopped_grant", "execution_unverified"),
@@ -1084,7 +1131,7 @@ async def test_note_denied_at_admission(managed_memory_turn, state, error) -> No
     service, chat, project, stream, _ = managed_memory_turn
     token = stream.managed_mcp.bearer
     assert service.registry.mark_discovered(token)
-    assert service.registry.begin_execution(token, unattended=state == "unattended")
+    assert service.registry.begin_execution(token, unattended=True)
     if state == "replacement_stream":
         replacement = ChatStream()
         replacement.managed_mcp = service.attachment_for_chat(chat, project)
@@ -1107,76 +1154,33 @@ async def test_note_denied_at_admission(managed_memory_turn, state, error) -> No
 
 
 @pytest.mark.asyncio
-async def test_only_active_initial_care_execution_can_update_memory(tmp_path) -> None:
-    from ciao.web.chat_broker import CareDispatchToken, ChatStream, ExecutionIdentity, FIRST_EXECUTION
-    from tests.test_workspace_archive import _config
-
-    service, plane = _service(tmp_path)
-    config = _config(tmp_path)
-    config.persist_workspace_registry()
-    workspace = config.workspace("personal")
-    assert workspace is not None
-    plane.config = config
-    token, _ = service.registry.issue(
-        chat_id="chat", project_id="project", workspace="personal",
-        provider="provider",
-    )
+async def test_automated_memory_update_requires_the_live_attachment(managed_memory_turn) -> None:
+    service, chat, _, stream, guide = managed_memory_turn
+    attachment = stream.managed_mcp
+    token = attachment.bearer
     assert service.registry.mark_discovered(token)
     assert service.registry.begin_execution(token, unattended=True)
-    stream = ChatStream()
-    stream.admitted_turn = (0, "turn-id")
-    stream.execution = ExecutionIdentity(FIRST_EXECUTION, stream.admitted_turn)
-    stream.managed_mcp = SimpleNamespace(bearer=token, registry=service.registry)
-    chat = SimpleNamespace(
-        project_id="project", provider="provider", user_turn_count=1,
-        user_turn_unattended={"0": True}, user_turn_origin={"0": "schedule"}, user_turn_hops={},
-        turn_reference=lambda index: (index, "turn-id"),
-    )
-    stops = [0]
-    dispatch = CareDispatchToken("personal", workspace.lifetime_id, chat, 0, 0)
-    stream.care_dispatch_token = dispatch
-    plane.pcm = SimpleNamespace(
-        get_chat=lambda _: chat, get_project=lambda _: SimpleNamespace(workspace="personal"),
-        _broker=SimpleNamespace(get=lambda _: stream), _stop_count=lambda _: stops[0],
-    )
     dispatcher = AgentDispatcher(service)
 
     async def update():
         return (await dispatcher.dispatch(token, "memory_update", {
-            "region": "memory", "action": "add", "entry": "care",
+            "region": "memory", "action": "add", "entry": "A verified preference",
         }))[1]
 
     assert (await update())["ok"] is True
-    stream.managed_mcp.bearer = "wrong"
-    assert (await update())["ok"] is False
-    stream.managed_mcp.bearer = token
-    stream.care_dispatch_token = None
-    assert (await update())["ok"] is False
-    stream.care_dispatch_token = dispatch
-    stream.care_dispatch_token = CareDispatchToken("other", workspace.lifetime_id, chat, 0, 0)
-    assert (await update())["ok"] is False
-    stream.care_dispatch_token = dispatch
-    chat.user_turn_unattended.clear()
-    assert (await update())["ok"] is False
-    chat.user_turn_unattended["0"] = True
-    plane.mode = "plan"
+    assert "A verified preference" in guide.read_text()
+    stream.managed_mcp = None
+    assert (await update())["error"]["code"] == "execution_unverified"
+    stream.managed_mcp = attachment
+    chat.mode = "plan"
     assert (await update())["error"]["code"] == "plan_mode_read_only"
-    plane.mode = "auto"
-    stream.execution = ExecutionIdentity(2, stream.admitted_turn)
-    assert (await update())["ok"] is False
-    stream.execution = ExecutionIdentity(FIRST_EXECUTION, stream.admitted_turn)
-    chat.user_turn_count = 2
-    assert (await update())["ok"] is False
-    chat.user_turn_count = 1
+    chat.mode = "auto"
     stream.user_stopped = True
-    assert (await update())["ok"] is False
+    assert (await update())["error"]["code"] == "execution_unverified"
     stream.user_stopped = False
-    stops[0] += 1
-    assert (await update())["ok"] is False
-    stops[0] -= 1
     service.registry.stop_execution(token)
-    assert (await update())["ok"] is False
-    assert len(plane.memory_updates) == 1
+    assert (await update())["error"]["code"] == "execution_unverified"
+    assert guide.read_text().count("A verified preference") == 1
 
 
 @pytest.mark.asyncio
@@ -1238,7 +1242,7 @@ async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> Non
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     pcm = _work_project_pcm()
-    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
+    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False, provider="opencode",
                            mode="auto", user_turn_count=1, user_turn_origin={"0": ""}, user_turn_hops={},
                            user_turn_unattended={}, helper={})
     pcm.get_chat = lambda _: chat
@@ -1264,7 +1268,7 @@ async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> Non
                     assert 'call "preview"' in service.operation_table["schedule"].description
                     tool = next(item for item in tools.tools if item.name == "schedule_draft")
                     assert tool.inputSchema["additionalProperties"] is False
-                    assert "command" not in tool.inputSchema["properties"]
+                    assert {"command", "target_current_chat"} <= tool.inputSchema["properties"].keys()
                     refused = await session.call_tool("schedule_draft", {"title": "Proposal"})
                     assert refused.structuredContent["error"]["code"] == "execution_unverified"
                     assert service.registry.begin_execution(token, unattended=False)
@@ -1276,8 +1280,8 @@ async def test_schedule_draft_sdk_and_cli_boundary(tmp_path, monkeypatch) -> Non
                     assert result.structuredContent["ok"]
                     draft_id = result.structuredContent["data"]["draft_id"]
                     assert schedules._store.get_draft(draft_id)["fields"] == {"title": "Proposal"}
-                    with pytest.raises(McpError):
-                        await session.call_tool("schedule_draft", {"command": "bad"})
+                    denied = await session.call_tool("schedule_draft", {"command": "git status"})
+                    assert denied.structuredContent["error"]["code"] == "invalid_schedule_draft"
     assert schedules.list_entries() == []
 
 
@@ -1599,20 +1603,15 @@ async def test_sdk_task_operations_keep_real_workspace_scope(tmp_path, monkeypat
             chat = service.control_plane.pcm.chat
             chat.user_turn_origin = {"0": "schedule"}
             background_edit = {**edit, "expected_revision": revision}
-            blocked = await personal.call_tool("task_update", background_edit)
-            assert blocked.structuredContent["error"]["code"] == "unattended_forbidden"
-            blocked = await personal.call_tool("task_action", completion)
-            assert blocked.structuredContent["error"]["code"] == "unattended_forbidden"
-            chat.user_turn_origin = {}
-            done = await personal.call_tool("task_action", completion)
+            edited = await personal.call_tool("task_update", background_edit)
+            assert edited.structuredContent["ok"] is True
+            done = await personal.call_tool("task_action", {
+                **completion, "expected_revision": edited.structuredContent["data"]["revision"],
+            })
             assert done.structuredContent["ok"] is True
             assert done.structuredContent["data"]["status"] == "done"
             revision = done.structuredContent["data"]["revision"]
             deletion = {"task_id": task_id, "expected_revision": revision}
-            chat.user_turn_origin = {"0": "schedule"}
-            blocked = await personal.call_tool("task_delete", deletion)
-            assert blocked.structuredContent["error"]["code"] == "unattended_forbidden"
-            chat.user_turn_origin = {}
             denied = await work.call_tool("task_delete", deletion)
             assert denied.structuredContent["error"]["code"] == "task_not_found"
             stale = await personal.call_tool("task_delete", {**deletion, "expected_revision": edit["expected_revision"]})
@@ -1722,7 +1721,7 @@ async def test_sdk_prompted_chat_uses_scoped_control_plane(tmp_path, monkeypatch
                         provider="provider",
                     )
                     assert child_token != token
-                    assert not service.registry.input_allowed(child_token)
+                    assert not service.registry.execution_active(child_token)
                     foreign = await session.call_tool("chat_create", {"prompt": "no", "project_id": "project-work"})
                     assert foreign.structuredContent["ok"] is False
                     source.mode = "plan"

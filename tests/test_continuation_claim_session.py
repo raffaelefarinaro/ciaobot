@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from dataclasses import replace
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -95,6 +97,36 @@ def test_a_continuation_that_speaks_before_the_drain_dequeues_the_shell_end_is_s
     shell_end = next(item for item in queued if isinstance(item, ShellFinishedEvent))
     manager._note_shell_finished("chat-1", shell_end)
     assert manager._recorder.started == [] and manager._recorder.queued == []
+
+
+def test_a_claiming_end_reports_the_exit_status_claude_wrote_in_the_trailer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    # The continuation settles a dead shell and claims it in one step, so the end is read before the
+    # async tail read can run: without the synchronous read the notice reports no exit status at all.
+    manager = _manager(monkeypatch)
+    journal = _Journal()
+    out = Path(os.path.realpath(tmp_path)) / "tasks" / "bryx9ml6w.output"
+    out.parent.mkdir()
+    out.write_text("boom\n\n[exited with code 3]\n")
+
+    async def run() -> list[Any]:
+        session = _session(journal)
+        session.continuation_hook = partial(manager._continuation_started, "chat-1")
+        shell = TrackedShell(pid=0, started="", command="make", output_path=str(out), launched_at=time.monotonic())
+        session._end_shell("call-1", shell, None, claiming=True)
+        session._claim_continuation()
+        # The claim has already happened; the tail-read task has not run yet.
+        notice = journal.rows[0][1][0]
+        assert "exit 3" in notice
+        assert "exit status unknown" not in notice and "None" not in notice
+        await asyncio.sleep(0.05)
+        return _queued(session)
+
+    queued = asyncio.run(run())
+    shell_end = next(item for item in queued if isinstance(item, ShellFinishedEvent))
+    assert (shell_end.exit_code, shell_end.killed) == (3, False)
+    assert shell_end.output_tail == ["boom"]  # the trailer became the verdict, not a tail line
 
 
 def test_with_no_drain_running_the_claim_and_the_journal_still_happen(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 final class ShareViewController: UIViewController {
     override func viewDidLoad() {
@@ -21,20 +20,6 @@ final class ShareViewController: UIViewController {
     }
 }
 
-struct SharedItem: Identifiable {
-    enum Kind { case text(String), link(URL), file(CiaoClient.Upload, preview: UIImage?) }
-    let id = UUID()
-    let kind: Kind
-
-    var title: String {
-        switch kind {
-        case .text(let text): return text
-        case .link(let url): return url.absoluteString
-        case .file(let upload, _): return upload.filename
-        }
-    }
-}
-
 @MainActor
 final class ShareModel: ObservableObject {
     enum Phase: Equatable { case loading, ready, sending, sent, failed(String) }
@@ -49,19 +34,24 @@ final class ShareModel: ObservableObject {
     @Published var projectsProblem: String?
 
     private weak var context: NSExtensionContext?
-    static let maxBytes = 50 * 1024 * 1024
+    /// The chat a failed send already created, so Send again fills it
+    /// instead of leaving an empty chat behind.
+    private var createdChat: (serverID: UUID, projectID: String, chatID: String)?
 
     init(context: NSExtensionContext?) { self.context = context }
 
     var server: Server? { servers.first { $0.id == serverID } }
     var signedIn: Bool { server.map { CiaoClient(server: $0).isSignedIn } ?? false }
+    var failedCount: Int { items.filter { $0.failure != nil }.count }
+
+    func remove(at offsets: IndexSet) {
+        items.remove(atOffsets: offsets)
+        if case .failed = phase { phase = .ready }
+    }
 
     func load() async {
         let providers = (context?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
-        var loaded: [SharedItem] = []
-        for provider in providers.prefix(10) {
-            if let item = await Self.load(provider) { loaded.append(item) }
-        }
+        var loaded = await ShareItemLoader.load(providers)
         // A page shared from Safari arrives as its URL plus its title as text;
         // keep the link and put the title in the note.
         if loaded.contains(where: { if case .link = $0.kind { return true } else { return false } }) {
@@ -89,7 +79,7 @@ final class ShareModel: ObservableObject {
     }
 
     func send() async {
-        guard let server, let projectID else { return }
+        guard let server, let projectID, failedCount == 0 else { return }
         phase = .sending
         Haptic.send.play()
         let client = CiaoClient(server: server)
@@ -103,10 +93,17 @@ final class ShareModel: ObservableObject {
                 case .text(let text): lines.append(text)
                 case .link(let url): lines.append(url.absoluteString)
                 case .file(let upload, _): uploads.append(upload)
+                case .failed: continue
                 }
             }
             let titleSource = lines.first ?? uploads.first?.filename ?? ""
-            let chatID = try await client.createChat(projectID: projectID, title: ShareTitle.make(from: titleSource, fallback: "Shared from iPhone"))
+            let chatID: String
+            if let createdChat, createdChat.serverID == server.id, createdChat.projectID == projectID {
+                chatID = createdChat.chatID
+            } else {
+                chatID = try await client.createChat(projectID: projectID, title: ShareTitle.make(from: titleSource, fallback: "Shared from iPhone"))
+                createdChat = (server.id, projectID, chatID)
+            }
             var images: [String] = []
             if !uploads.isEmpty {
                 let result = try await client.upload(uploads, chatID: chatID)
@@ -130,49 +127,6 @@ final class ShareModel: ObservableObject {
     func cancel() {
         context?.cancelRequest(withError: NSError(domain: "ciaobot.share", code: NSUserCancelledError))
     }
-
-    private static func load(_ provider: NSItemProvider) async -> SharedItem? {
-        if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
-           let url = try? await provider.loadItem(forTypeIdentifier: UTType.url.identifier) as? URL {
-            if url.isFileURL { return file(at: url) }
-            return SharedItem(kind: .link(url))
-        }
-        if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-            let item = try? await provider.loadItem(forTypeIdentifier: UTType.image.identifier)
-            if let url = item as? URL { return file(at: url) }
-            if let image = item as? UIImage, let data = image.jpegData(compressionQuality: 0.9) {
-                return SharedItem(kind: .file(.init(filename: "image.jpg", mimeType: "image/jpeg", data: data), preview: image))
-            }
-            if let data = item as? Data {
-                return SharedItem(kind: .file(.init(filename: "image.jpg", mimeType: "image/jpeg", data: data), preview: UIImage(data: data)))
-            }
-        }
-        for type in [UTType.pdf, .data, .item] where provider.hasItemConformingToTypeIdentifier(type.identifier) {
-            if let url = try? await provider.loadItem(forTypeIdentifier: type.identifier) as? URL, url.isFileURL {
-                return file(at: url)
-            }
-        }
-        if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
-           let text = try? await provider.loadItem(forTypeIdentifier: UTType.plainText.identifier) as? String {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let url = URL(string: trimmed), url.scheme?.hasPrefix("http") == true, !trimmed.contains(" ") {
-                return SharedItem(kind: .link(url))
-            }
-            return trimmed.isEmpty ? nil : SharedItem(kind: .text(String(trimmed.prefix(100_000))))
-        }
-        return nil
-    }
-
-    private static func file(at url: URL) -> SharedItem? {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= maxBytes,
-              let data = try? Data(contentsOf: url) else { return nil }
-        let type = UTType(filenameExtension: url.pathExtension)
-        let mime = type?.preferredMIMEType ?? "application/octet-stream"
-        let preview = type?.conforms(to: .image) == true ? UIImage(data: data) : nil
-        return SharedItem(kind: .file(.init(filename: url.lastPathComponent, mimeType: mime, data: data), preview: preview))
-    }
 }
 
 struct ShareView: View {
@@ -193,6 +147,14 @@ struct ShareView: View {
                             .focused($noteFocused)
                         ForEach(model.items) { item in
                             ItemRow(item: item)
+                        }
+                        .onDelete { model.remove(at: $0) }
+                    } footer: {
+                        if model.failedCount > 0 {
+                            Text(model.failedCount == 1
+                                 ? "One item couldn't be read. Swipe it away to send the rest."
+                                 : "\(model.failedCount) items couldn't be read. Swipe them away to send the rest.")
+                                .foregroundStyle(Color("WarnColor"))
                         }
                     }
 
@@ -259,7 +221,7 @@ struct ShareView: View {
     }
 
     private var canSend: Bool {
-        model.signedIn && model.projectID != nil && model.phase != .loading
+        model.signedIn && model.projectID != nil && model.phase != .loading && model.failedCount == 0
             && (!model.items.isEmpty || !model.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 }
@@ -272,10 +234,15 @@ private struct ItemRow: View {
             thumbnail
                 .frame(width: 44, height: 44)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            Text(item.title)
-                .font(.subheadline)
-                .lineLimit(2)
-                .truncationMode(.middle)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                    .font(.subheadline)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                if let failure = item.failure {
+                    Text(failure).font(.caption).foregroundStyle(Color("WarnColor"))
+                }
+            }
         }
     }
 
@@ -287,6 +254,8 @@ private struct ItemRow: View {
             Image(systemName: "doc").font(.title3).frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(.secondarySystemFill))
         case .link:
             Image(systemName: "link").font(.title3).frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(.secondarySystemFill))
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill").font(.title3).foregroundStyle(Color("WarnColor")).frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(.secondarySystemFill))
         case .text:
             Image(systemName: "text.quote").font(.title3).frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(.secondarySystemFill))
         }

@@ -229,7 +229,7 @@ describe('ChatPanel live trace', () => {
     expect(wrapper.get('.trace-block.live .live-preview').text()).toBe('Thinking…')
   })
 
-  it('summarizes streamed text without exposing its contents or restarting per token', async () => {
+  it('summarizes streamed text in the Working line without restarting per token', async () => {
     const { wrapper, store } = await mountPanel()
     store.messages['chat-1'] = turnMessages().slice(0, 1)
     store.streaming['chat-1'] = true
@@ -283,6 +283,90 @@ describe('ChatPanel live trace', () => {
     const [entry] = store.currentTimeline
     expect(entry.kind).toBe('tool')
     expect(entry.kind === 'tool' ? entry.content.match(/shell ls/g) : null).toHaveLength(2)
+  })
+
+  it('shows what a resumed subagent is doing once the main update has ended', async () => {
+    // chat-73e4e000: a Claude background Agent's launch ack settles its card,
+    // SendMessage resumes it, the main agent writes an update and goes quiet
+    // while the subagent's own calls stream under the settled card.
+    const { wrapper, store, send } = await mountWithSocket()
+    send({ type: 'tool_use', tool_name: 'Agent', tool_input: '[general-purpose] Fix the retry', tool_use_id: 'agent' })
+    send({ type: 'tool_result', tool_use_id: 'agent' })
+    send({ type: 'tool_use', tool_name: 'SendMessage', tool_input: 'aee6a279', tool_use_id: 'send' })
+    send({ type: 'text_delta', text: "I've sent the original agent back to fix these." })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Writing response…')
+    const responseKey = livePreviewKey(wrapper)
+
+    send({ type: 'tool_use', tool_name: 'Bash', tool_input: 'pytest -n auto tests/', tool_use_id: 'child', parent_tool_use_id: 'agent' })
+    await flushPromises()
+    expect(store.currentTimeline.at(-1)?.kind).toBe('text')
+    expect(wrapper.get('.live-preview-text').text()).toBe('Subagent · pytest -n auto tests/')
+    expect(livePreviewKey(wrapper)).not.toBe(responseKey)
+    expect(wrapper.text()).not.toContain('Sharing an update')
+    // The trace stays one line until the reader opens it.
+    expect(wrapper.find('.trace-block.live .trace-body').exists()).toBe(false)
+
+    send({ type: 'tool_use', tool_name: 'Edit', tool_input: 'web/src/components/ChatPanel.vue', tool_use_id: 'child-2', parent_tool_use_id: 'agent',
+      file_touch: { file_path: 'web/src/components/ChatPanel.vue', action: 'edit' } })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Subagent · Editing ChatPanel.vue')
+
+    // Opening the trace shows the settled card working again, its steps inside, newest last.
+    await wrapper.get('.trace-block.live .trace-summary').trigger('click')
+    const card = wrapper.get('.trace-step--subagent .subagent-card')
+    expect(card.get('.subagent-card-state-label').text()).toBe('Running')
+    expect(card.get('.subagent-card-toggle').attributes('aria-expanded')).toBe('true')
+    const body = card.get('.subagent-card-body').text()
+    expect(body.indexOf('pytest -n auto tests/')).toBeLessThan(body.indexOf('ChatPanel.vue'))
+
+    // The main agent speaks again: its own step is the current one.
+    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'main' })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('shell ls')
+    expect(card.get('.subagent-card-state-label').text()).toBe('Done')
+  })
+
+  it('says waiting for a subagent when its latest event names no step', async () => {
+    const { wrapper, send } = await mountWithSocket()
+    send({ type: 'tool_use', tool_name: 'Agent', tool_input: '[general] Look around', tool_use_id: 'agent' })
+    send({ type: 'tool_result', tool_use_id: 'agent' })
+    send({ type: 'text_delta', text: 'Back soon.' })
+    send({ type: 'tool_use', tool_name: 'Read', tool_input: 'a.py', tool_use_id: 'nested', parent_tool_use_id: 'agent' })
+    send({ type: 'text_delta', text: 'thinking aloud', parent_tool_use_id: 'nested-agent' })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Waiting for subagent…')
+  })
+
+  it('names the background work a finished update is waiting on', async () => {
+    const { wrapper, store, send } = await mountWithSocket()
+    // OpenCode shape: the launch ack keeps the card running and the engine counts it.
+    send({ type: 'tool_use', tool_name: 'subagent', tool_input: '[general] Check', tool_use_id: 'agent' })
+    send({ type: 'tool_result', tool_use_id: 'agent', background: true })
+    send({ type: 'text_delta', text: 'Started the check; I will report back.' })
+    send({ type: 'tool_use', tool_name: 'read', tool_input: 'a.py', tool_use_id: 'child', parent_tool_use_id: 'agent' })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Subagent · Reading a.py')
+
+    // With two subagents in the turn, the description says which one.
+    send({ type: 'tool_use', tool_name: 'subagent', tool_input: '[general] Check more', tool_use_id: 'agent-2' })
+    send({ type: 'tool_result', tool_use_id: 'agent-2', background: true })
+    send({ type: 'tool_use', tool_name: 'read', tool_input: 'b.py', tool_use_id: 'child-2', parent_tool_use_id: 'agent-2' })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Check more · Reading b.py')
+
+    // The main agent's update ends while both still run.
+    send({ type: 'text_delta', text: 'Both are running.' })
+    store.streamingText['chat-1'] = ''
+    store.timelineFor('chat-1').push({ kind: 'text', content: 'Both are running.' })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Waiting for 2 background agents…')
+
+    // Finished text with no live evidence of what follows: the plain word.
+    send({ type: 'tool_result', tool_use_id: 'agent', subagent_status: 'completed' })
+    send({ type: 'tool_result', tool_use_id: 'agent-2', subagent_status: 'completed' })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Waiting…')
   })
 
   it('does not change the preview key when elapsed time advances', async () => {
@@ -382,6 +466,229 @@ describe('ChatPanel live trace', () => {
     const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
     return { wrapper, store, send }
   }
+
+  describe('latest interim update', () => {
+    const FIRST = 'The independent review found no serious bugs. I have sent the original agent back to fix these:\n\n1. one\n2. two'
+    const SECOND = 'All six fixes are in; running the full suite again.'
+
+    function liveUpdate(wrapper: VueWrapper) {
+      return wrapper.find('.trace-block.live .live-update')
+    }
+    function announcement(wrapper: VueWrapper): string {
+      return wrapper.get('.trace-block.live > .sr-only[aria-live="polite"]').text()
+    }
+
+    it('shows streaming text under the collapsed Working line from its first words', async () => {
+      const { wrapper, send } = await mountWithSocket()
+      send({ type: 'tool_use', tool_name: 'Agent', tool_input: '[general-purpose] Fix the review', tool_use_id: 'agent' })
+      send({ type: 'tool_result', tool_use_id: 'agent' })
+      send({ type: 'text_delta', text: 'The independent review' })
+      await flushPromises()
+      // Visible while it streams; the Working line still names the phase.
+      expect(wrapper.get('.live-preview-text').text()).toBe('Writing response…')
+      expect(liveUpdate(wrapper).text()).toBe('The independent review')
+      const key = liveUpdate(wrapper).attributes('data-update-key')
+      // Not announced per token: only a finished step is announced.
+      expect(announcement(wrapper)).toBe('')
+
+      send({ type: 'text_delta', text: FIRST.slice('The independent review'.length) })
+      await new Promise(resolve => setTimeout(resolve, 150))
+      await flushPromises()
+      expect(liveUpdate(wrapper).text()).toContain('The independent review found no serious bugs.')
+      expect(announcement(wrapper)).toBe('')
+
+      send({ type: 'tool_use', tool_name: 'Bash', tool_input: 'pytest', tool_use_id: 'child', parent_tool_use_id: 'agent' })
+      await flushPromises()
+      expect(wrapper.find('.trace-block.live .trace-body').exists()).toBe(false)
+      const update = liveUpdate(wrapper)
+      // The committed step is the same text in the same element: no remount.
+      expect(update.attributes('data-update-key')).toBe(key)
+      // Rendered as message text (markdown), not as a one-line summary.
+      expect(update.get('.live-update-body').classes()).toContain('message-content')
+      expect(update.findAll('.live-update-body li')).toHaveLength(2)
+      expect(wrapper.get('.live-preview-text').text()).toBe('Subagent · pytest')
+      expect(announcement(wrapper)).toBe(`Update: ${'The independent review found no serious bugs. I have sent the original agent back to fix these: one two'}`)
+      // A short update fits: no Show more (jsdom reports no overflow).
+      expect(update.find('.live-update-more').exists()).toBe(false)
+
+      // Later steps, including the subagent's, do not move it or announce it again.
+      send({ type: 'tool_use', tool_name: 'Edit', tool_input: 'a.py', tool_use_id: 'child-2', parent_tool_use_id: 'agent' })
+      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'main' })
+      await flushPromises()
+      expect(wrapper.get('.live-preview-text').text()).toBe('shell ls')
+      expect(liveUpdate(wrapper).text()).toContain('The independent review found no serious bugs.')
+      expect(announcement(wrapper)).toContain('The independent review')
+    })
+
+    it('shows an update followed by nothing', async () => {
+      // A Claude background agent can run silently after the update: no event
+      // ever commits the text, and it used to stay invisible.
+      const { wrapper, send } = await mountWithSocket()
+      send({ type: 'tool_use', tool_name: 'Agent', tool_input: '[general-purpose] Fix the review', tool_use_id: 'agent' })
+      send({ type: 'tool_result', tool_use_id: 'agent' })
+      send({ type: 'text_delta', text: FIRST })
+      await flushPromises()
+      expect(liveUpdate(wrapper).text()).toContain('The independent review found no serious bugs.')
+      expect(liveUpdate(wrapper).findAll('li')).toHaveLength(2)
+    })
+
+    it('replaces the update with the next one as soon as it starts, and announces each once', async () => {
+      const { wrapper, send } = await mountWithSocket()
+      send({ type: 'text_delta', text: FIRST })
+      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'a' })
+      await flushPromises()
+      const firstKey = liveUpdate(wrapper).attributes('data-update-key')
+      expect(announcement(wrapper)).toContain('The independent review')
+
+      send({ type: 'text_delta', text: SECOND })
+      await flushPromises()
+      expect(wrapper.findAll('.trace-block.live .live-update')).toHaveLength(1)
+      expect(liveUpdate(wrapper).text()).toBe(SECOND)
+      expect(liveUpdate(wrapper).attributes('data-update-key')).not.toBe(firstKey)
+      // Still streaming: the previous announcement stands.
+      expect(announcement(wrapper)).toContain('The independent review')
+
+      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'pytest', tool_use_id: 'b' })
+      await flushPromises()
+      expect(liveUpdate(wrapper).text()).toBe(SECOND)
+      expect(liveUpdate(wrapper).text()).not.toContain('independent review')
+      expect(announcement(wrapper)).toBe(`Update: ${SECOND}`)
+    })
+
+    it('offers Show more only when the update is clipped, and resets it for the next update', async () => {
+      const { wrapper, send } = await mountWithSocket()
+      const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains('live-update-body') ? 400 : 0
+      })
+      const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains('live-update-body') ? 217 : 0
+      })
+      send({ type: 'text_delta', text: `${FIRST}\n\n${'More detail. '.repeat(80)}` })
+      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'a' })
+      await flushPromises()
+      const more = wrapper.get('.live-update-more')
+      expect(more.text()).toBe('Show more')
+      expect(more.attributes('aria-expanded')).toBe('false')
+      expect(more.attributes('aria-controls')).toBe(wrapper.get('.live-update-body').attributes('id'))
+      expect(liveUpdate(wrapper).classes()).toContain('live-update--clipped')
+
+      await more.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.live-update-more').text()).toBe('Show less')
+      expect(wrapper.get('.live-update-more').attributes('aria-expanded')).toBe('true')
+      expect(wrapper.get('.live-update-body').classes()).toContain('live-update-body--expanded')
+      expect(liveUpdate(wrapper).classes()).not.toContain('live-update--clipped')
+
+      // The next update starts clipped again.
+      send({ type: 'text_delta', text: `${SECOND} ${'Again. '.repeat(120)}` })
+      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'pytest', tool_use_id: 'b' })
+      await flushPromises()
+      expect(wrapper.get('.live-update-more').text()).toBe('Show more')
+      expect(wrapper.get('.live-update-body').classes()).not.toContain('live-update-body--expanded')
+      height.mockRestore()
+      client.mockRestore()
+    })
+
+    it('does not show the update twice while the trace is expanded', async () => {
+      const { wrapper, send } = await mountWithSocket()
+      send({ type: 'text_delta', text: FIRST })
+      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'a' })
+      await flushPromises()
+      expect(liveUpdate(wrapper).exists()).toBe(true)
+
+      await wrapper.get('.trace-block.live .trace-summary').trigger('click')
+      expect(liveUpdate(wrapper).exists()).toBe(false)
+      const copies = wrapper.findAll('.trace-block.live .trace-text').filter(el => el.text().includes('independent review'))
+      expect(copies).toHaveLength(1)
+      expect(copies[0].element.closest('.trace-body')).not.toBeNull()
+
+      await wrapper.get('.trace-block.live .trace-summary').trigger('click')
+      expect(liveUpdate(wrapper).text()).toContain('independent review')
+    })
+
+    it('removes the pinned copy when the final message arrives and folds it into the trace', async () => {
+      const { wrapper, send } = await mountWithSocket()
+      send({ type: 'text_delta', text: FIRST })
+      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'a' })
+      await flushPromises()
+      expect(liveUpdate(wrapper).exists()).toBe(true)
+
+      send({ type: 'text_delta', text: 'Everything is fixed and merged.' })
+      send({ type: 'result', text: 'Everything is fixed and merged.', session_id: 's1' })
+      await flushPromises()
+      expect(wrapper.find('.trace-block.live').exists()).toBe(false)
+      expect(wrapper.find('.live-update').exists()).toBe(false)
+      const bubbles = wrapper.findAll('.message.assistant')
+      expect(bubbles).toHaveLength(1)
+      expect(bubbles[0].text()).toContain('Everything is fixed and merged.')
+      expect(bubbles[0].text()).not.toContain('independent review')
+      // Still reachable by expanding the finished turn's trace.
+      const trace = wrapper.findAll('.trace-block').at(-1)!
+      expect(trace.classes()).not.toContain('open')
+      await trace.get('.trace-summary').trigger('click')
+      expect(wrapper.findAll('.trace-block').at(-1)!.text()).toContain('The independent review found no serious bugs.')
+    })
+
+    // Streams REPLY as the final reply and ends the turn. The streaming text
+    // starts 300px down the viewport (600px tall) and the reply, once drawn,
+    // starts 700px down; its whole bubble is `replyHeight` tall.
+    async function handOver(opts: { replyHeight: number; scrolledUp?: boolean }) {
+      const { wrapper, send } = await mountWithSocket()
+      const REPLY = 'All six findings are fixed and the suite passes.\n\nThe PR is ready for your review.'
+      send({ type: 'text_delta', text: FIRST })
+      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'a' })
+      send({ type: 'text_delta', text: REPLY })
+      await flushPromises()
+      expect(liveUpdate(wrapper).text()).toContain('The PR is ready for your review.')
+
+      const messages = wrapper.get('.messages').element as HTMLElement
+      stubMetrics(messages, { scrollHeight: 9000, clientHeight: 600, scrollTop: 8400 })
+      // The drawn reply adds 1000px below where the clipped update ended.
+      Object.defineProperty(messages, 'scrollHeight', { configurable: true, get: () => messages.querySelector('.live-update') ? 9000 : 10000 })
+      await wrapper.get('.messages').trigger('scroll')
+      if (opts.scrolledUp) {
+        messages.scrollTop = 3000
+        await wrapper.get('.messages').trigger('scroll')
+      }
+      const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        const top = this.classList.contains('live-update-body') ? 300
+          : this.matches('.message.assistant .message-content') ? 700 : 0
+        return { top, bottom: top, left: 0, right: 0, width: 0, height: 0, x: 0, y: top, toJSON: () => ({}) } as DOMRect
+      })
+      const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.dataset.msgRole === 'assistant' ? opts.replyHeight : 0
+      })
+      send({ type: 'result', text: REPLY, session_id: 's1' })
+      await flushPromises()
+      rect.mockRestore()
+      height.mockRestore()
+      expect(wrapper.find('.trace-block.live').exists()).toBe(false)
+      expect(wrapper.find('.live-update').exists()).toBe(false)
+      // Exactly one copy of the reply: the bubble, not the trace as well.
+      expect(wrapper.text().split('The PR is ready for your review.')).toHaveLength(2)
+      const bubbles = wrapper.findAll('.message.assistant')
+      expect(bubbles).toHaveLength(1)
+      expect(bubbles[0].text()).toContain('The PR is ready for your review.')
+      return messages
+    }
+
+    it('lands a streamed final reply that fits the viewport at the bottom, once', async () => {
+      const messages = await handOver({ replyHeight: 200 })
+      // Its actions show and nothing covers its last line.
+      expect(messages.scrollTop).toBe(10000)
+    })
+
+    it('holds a streamed final reply taller than the viewport where its text started, once', async () => {
+      const messages = await handOver({ replyHeight: 900 })
+      // 400px of new content above it in the viewport moves the transcript by exactly that.
+      expect(messages.scrollTop).toBe(8400 + 700 - 300)
+    })
+
+    it('leaves a reader who scrolled up where they are at the handover', async () => {
+      const messages = await handOver({ replyHeight: 200, scrolledUp: true })
+      expect(messages.scrollTop).toBe(3000)
+    })
+  })
 
   it('draws a subagent call as a card with its child lines inside it', async () => {
     try {

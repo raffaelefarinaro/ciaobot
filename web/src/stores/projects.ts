@@ -29,6 +29,7 @@ import {
   shellTitle,
   type ShellCard,
 } from '../lib/shellCard'
+import { scheduleCardFromResult, type ScheduleCardRef } from '../lib/scheduleCard'
 import { useTaskSignalsStore } from './taskSignals'
 import { isRateLimitTelemetry } from '../lib/rateLimit'
 import { isCompactedStatus, stampAfter, type LiveContextReport } from '../lib/contextUsage'
@@ -331,6 +332,11 @@ export const useProjectStore = defineStore('projects', () => {
   const streaming = ref<Record<string, boolean>>({})
   const streamingText = ref<Record<string, string>>({})
   const streamingTextPhase = ref<Record<string, ChatMessage['phase']>>({})
+  // Per chat, the subagent call whose own event (text, thinking, tool call or
+  // result with `parent_tool_use_id`) arrived after the main agent's last one.
+  // Set means the main agent is quiet while that subagent works: the live
+  // Working line says so instead of naming a step the main agent finished.
+  const liveSubagentActivity = ref<Record<string, string>>({})
   // Per-chat in-flight thinking buffer. Mirrors `streamingText` but for
   // `thinking_delta` events: we accumulate the model's reasoning text and
   // commit it as a `kind: 'thinking'` timeline entry the moment a visible
@@ -418,6 +424,8 @@ export const useProjectStore = defineStore('projects', () => {
     | { kind: 'subagent'; card: SubagentCard; started_at?: number }
     // One shell call; its output tail and state are on the card, not in the trace lines.
     | { kind: 'shell'; card: ShellCard; started_at?: number }
+    // A schedule the call saved; the card reads its live state from the schedules list.
+    | { kind: 'schedule'; card: ScheduleCardRef }
   const streamingTimeline = ref<Record<string, StreamEntry[]>>({})  // per-chat interleaved tool/text entries
   // per-chat ids of refused calls this turn; the live label reads them (#1618)
   const deniedToolUseIds = ref<Record<string, string[]>>({})
@@ -667,7 +675,7 @@ export const useProjectStore = defineStore('projects', () => {
       else mountedChats.delete(chatId)
     }
   }
-  // Home's unsent prompt and staged files live in its mounted composer.
+  // A mounted Home composer can stop an automatic open from navigating away.
   const homeDraftGuards = new Set<() => boolean>()
   function registerHomeDraftGuard(guard: () => boolean): () => void {
     homeDraftGuards.add(guard)
@@ -1200,6 +1208,7 @@ export const useProjectStore = defineStore('projects', () => {
   function isMessageHistoryLoading(chatId: string): boolean { return Boolean(loadingMessages.value[chatId]) }
   function isChatWakeStreaming(chatId: string): boolean { return Boolean(wakeStreaming.value[chatId]) }
   function streamingTextFor(chatId: string): string { return streamingText.value[chatId] || '' }
+  function liveSubagentActivityFor(chatId: string): string { return liveSubagentActivity.value[chatId] || '' }
   function streamingThinkingFor(chatId: string): string { return streamingThinking.value[chatId] || '' }
   function queuedFor(chatId: string): QueuedMessage[] { return queuedMessages.value[chatId] || [] }
   function timelineFor(chatId: string): StreamEntry[] { return streamingTimeline.value[chatId] || [] }
@@ -1488,7 +1497,7 @@ export const useProjectStore = defineStore('projects', () => {
   function pushErrorToast(
     title: string,
     errorText: string,
-    opts?: { fixRoute?: string; fixLabel?: string },
+    opts?: { fixRoute?: string; fixLabel?: string; noFix?: boolean },
   ): InAppToast {
     return pushToast({
       chat_id: '',
@@ -2521,6 +2530,7 @@ export const useProjectStore = defineStore('projects', () => {
     streamingTimeline.value[chatId] = []
     delete deniedToolUseIds.value[chatId]
     delete streamingTextPhase.value[chatId]
+    delete liveSubagentActivity.value[chatId]
     delete liveUsage.value[chatId]
     delete streamStartedAt.value[chatId]
     persistStreamStartedAt()
@@ -3159,12 +3169,9 @@ export const useProjectStore = defineStore('projects', () => {
     updates: { model: string; provider: RuntimeProvider },
   ) {
     return enqueueChatMutation(chatId, async () => {
-      const visibleMessages = normalizeMessages(messages.value[chatId] || [])
+      // The engine carries the chat's history from its own transcript.
       const readStart = chatReadStart()
-      const c = await api.post<ChatInfo>(`/api/chats/${chatId}/handover`, {
-        ...updates,
-        messages: visibleMessages,
-      })
+      const c = await api.post<ChatInfo>(`/api/chats/${chatId}/handover`, updates)
       replaceChat(c, readStart)
       await loadMessages(chatId)
       if (isViewedChat(chatId)) {
@@ -3474,6 +3481,23 @@ export const useProjectStore = defineStore('projects', () => {
       if ((e as { status?: number })?.status === 409) {
         await refreshRetryAfterConflict(chatId)
       }
+      throw e
+    }
+  }
+
+  // Re-send a failed turn that never reached the agent. The server checks the
+  // failure is still the current one and starts the turn as a Retry.
+  async function resendFailedTurn(chatId: string, failureId: string) {
+    const readStart = chatReadStart()
+    try {
+      const c = await api.post<ChatInfo>(`/api/chats/${encodeURIComponent(chatId)}/retry`, {
+        action: 'resend_failed', failure_id: failureId,
+      })
+      replaceChat(c, readStart)
+      reattachActiveChatSocket(chatId)
+      return c
+    } catch (e) {
+      if ((e as { status?: number })?.status === 409) await refreshRetryAfterConflict(chatId)
       throw e
     }
   }
@@ -4788,17 +4812,15 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   // Detect and recover half-open sockets (readyState OPEN, no keepalive for
-  // WS_STALE_MS). Closing the events socket triggers its onclose→reconnect,
-  // whose `snapshot` reconciles any missed turn/subagent state; the per-chat
-  // socket is reloaded+reconnected so a result delivered during the dead
-  // window shows up without the user having to send a message.
+  // WS_STALE_MS). The replacement events socket's snapshot reconciles missed
+  // turn and subagent state. Reload history alongside the per-chat reconnect
+  // so a reply delivered during the gap appears without another message.
   function checkWsLiveness() {
     if (typeof WebSocket === 'undefined') return
     const now = nowMs()
     const ews = eventsSocket.value
     if (ews && ews.readyState === WebSocket.OPEN && lastEventsFrameAt && now - lastEventsFrameAt > WS_STALE_MS) {
-      lastEventsFrameAt = now // don't re-fire before the reconnect lands
-      try { ews.close() } catch { /* ignore */ }
+      reconnectEventsWs()
     }
     for (const chatId of viewedChatIds()) {
       const cws = sockets.value[chatId]
@@ -4818,25 +4840,9 @@ export const useProjectStore = defineStore('projects', () => {
     // reconnect brings no events and the UI stays on the stale state.
     // Mirrors what switchChat does, so users don't have to re-tap the
     // chat in the sidebar.
-    // A const arrow rather than a function declaration: no-inner-declarations
-    // objects to hoisting a declaration out of this block, and both callers
-    // below run from listeners, well after this line.
-    const resumeActiveChat = async () => {
-      await Promise.all(viewedChatIds().map(id => reloadAndReconnectChat(id)))
-      const ews = eventsSocket.value
-      if (ews && ews.readyState === WebSocket.OPEN) {
-        try { ews.close() } catch { /* ignore */ }
-      } else {
-        // Covers both null and a leftover CONNECTING/CLOSING/CLOSED socket. A
-        // long sleep/background period can close the socket without ever
-        // invoking onclose (JS execution was frozen), leaving eventsSocket
-        // pointing at a dead object that this check used to ignore — no
-        // snapshot ever arrived to correct a chat left showing "in progress"
-        // after its turn actually finished. connectEventsWs() itself no-ops
-        // if a live CONNECTING/OPEN socket already exists, so this is safe
-        // to call unconditionally.
-        connectEventsWs()
-      }
+    const resumeActiveChat = () => {
+      reconnectEventsWs()
+      for (const id of viewedChatIds()) void reloadAndReconnectChat(id)
     }
 
     // Liveness watchdog: cheap timer, only acts on genuinely stale sockets.
@@ -4856,7 +4862,7 @@ export const useProjectStore = defineStore('projects', () => {
     // A phone resumed from a push can wake before its network does, so the
     // resume fetches fail. Retry the moment the network is back.
     listen(window, 'online', () => {
-      void resumeActiveChat()
+      resumeActiveChat()
     })
 
     listen(document, 'visibilitychange', () => {
@@ -4866,7 +4872,7 @@ export const useProjectStore = defineStore('projects', () => {
         // is backgrounded (screen lock, home button). On resume the
         // WebSockets can be silently dead — `readyState` may still
         // report OPEN, but no messages flow.
-        void resumeActiveChat()
+        resumeActiveChat()
         void syncLatest()
         // A claim expires server-side, and a window left open on one chat never
         // changes its own boolean, so nothing else would renew it. This handler
@@ -4888,7 +4894,7 @@ export const useProjectStore = defineStore('projects', () => {
     // case, so force-refresh here too.
     listen(window, 'pageshow', ((ev: Event) => {
       if ((ev as PageTransitionEvent).persisted || document.visibilityState === 'visible') {
-        void resumeActiveChat()
+        resumeActiveChat()
         checkPendingTarget()
       }
     }) as EventListener)
@@ -4948,9 +4954,7 @@ export const useProjectStore = defineStore('projects', () => {
       chatReconnectAttempts[chatId] = 0
       void reloadAndReconnectChat(chatId)
     }
-    const socket = eventsSocket.value
-    if (socket && socket.readyState === WebSocket.OPEN) socket.close()   // onclose reconnects after 50 ms
-    else if (!socket || socket.readyState > WebSocket.OPEN) connectEventsWs()
+    reconnectEventsWs()
   }
 
   function disconnectWs(chatId: string) {
@@ -5010,6 +5014,7 @@ export const useProjectStore = defineStore('projects', () => {
     streamingText.value[chatId] = ''
     streamingThinking.value[chatId] = ''
     delete streamingTextPhase.value[chatId]
+    delete liveSubagentActivity.value[chatId]
     delete liveUsage.value[chatId]
     delete streamStartedAt.value[chatId]
     persistStreamStartedAt()
@@ -5020,6 +5025,17 @@ export const useProjectStore = defineStore('projects', () => {
   // identically on every attempt, so a fixed 2s retry becomes a request
   // storm that fills the server log.
   let eventsWsFailureStreak = 0
+
+  function reconnectEventsWs() {
+    // A suspended WebKit socket can delay onclose. Detach it first so neither
+    // a late close nor buffered frames can affect the replacement.
+    const previous = eventsSocket.value
+    eventsSocket.value = null
+    if (previous && previous.readyState <= WebSocket.OPEN) {
+      try { previous.close() } catch { /* ignore */ }
+    }
+    connectEventsWs()
+  }
 
   function connectEventsWs() {
     if (eventsSocket.value && eventsSocket.value.readyState <= WebSocket.OPEN) return
@@ -5188,7 +5204,14 @@ export const useProjectStore = defineStore('projects', () => {
         // so the UI doesn't stay stuck on the prior turn / "Working..."
         // until a manual reload.
         for (const viewed of viewedChatIds()) {
-          if ((streaming.value[viewed] || wasStreaming.has(viewed)) && !projectStreaming.value[viewed]) void reconcileAfterResult(viewed)
+          if (projectStreaming.value[viewed] || !(streaming.value[viewed] || wasStreaming.has(viewed))) continue
+          // If the reply is already visible, an idle snapshot can clear the
+          // stale trace now. History can still refresh independently.
+          const last = messages.value[viewed]?.at(-1)
+          if (streaming.value[viewed] && !optimisticStreamOwner[viewed] && last && isSettledHistoryRow(last)) {
+            clearStreamingState(viewed)
+          }
+          void reconcileAfterResult(viewed)
         }
         // A `tasks_changed` published while the socket was down is gone (the
         // hub keeps no replay), so every (re)connect re-reads the board.
@@ -5218,7 +5241,7 @@ export const useProjectStore = defineStore('projects', () => {
       case 'chat_streaming_started':
         {
           const startedChat = chats.value.find(c => c.chat_id === msg.chat_id)
-          if (startedChat) { startedChat.failure_id = ''; startedChat.recovery_eligible = false }
+          if (startedChat) { startedChat.failure_id = ''; startedChat.recovery_eligible = false; startedChat.resend_eligible = false }
         }
         // A new stream (a wake, a provider's own continuation) starts a new reply: the
         // previous turn's text must not run on into it in the same bubble.
@@ -5242,6 +5265,7 @@ export const useProjectStore = defineStore('projects', () => {
           doneChat.last_error = msg.last_error || ''
           doneChat.failure_id = msg.failure_id || ''
           doneChat.recovery_eligible = false
+          doneChat.resend_eligible = false
         }
         if (doneChat && msg.repo_location) doneChat.repo_location = msg.repo_location
         // The per-chat WS may have missed the `result` event for this
@@ -6310,13 +6334,15 @@ export const useProjectStore = defineStore('projects', () => {
   // ── Images ──────────────────────────────────────────────────────────
 
   /** Stage uploaded images on the chat. A HEIC photo the engine could not
-   *  convert comes back as a file: it is staged as one, and the user told. */
-  async function uploadImages(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<string[]> {
+   *  convert comes back as a file: it is staged as one, and the user told.
+   *  An image the engine refused is not staged, and the user is told which
+   *  one and why, so nothing goes out without it unnoticed. */
+  async function uploadImages(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<ImageUploadResult> {
     const result = await postImages(chatId, files, onProgress)
     addPendingImageRefs(chatId, result.refs)
     if (result.files.length) addPendingFiles(chatId, result.files)
     for (const notice of result.notices) pushUploadNotice(notice)
-    return result.refs
+    return result
   }
 
   /** Upload images for a comment, which takes image refs only: a HEIC photo
@@ -6338,7 +6364,13 @@ export const useProjectStore = defineStore('projects', () => {
     for (const f of files) form.append(f.name, f)
     const { status, body } = await postFormWithProgress(`/api/chats/${chatId}/images`, form, onProgress)
     if (status < 200 || status >= 300) throw new Error('Image upload failed')
-    return parseImageUploadResults(body)
+    const result = parseImageUploadResults(body)
+    // A refused image is an input limit (size, format), not an engine fault:
+    // a fix chat could only restate it, so the toast offers none.
+    for (const failure of result.failures) {
+      pushErrorToast(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
+    }
+    return result
   }
 
   function pushUploadNotice(notice: UploadNotice): InAppToast {
@@ -6387,9 +6419,16 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   // The open card of a subagent call in this turn's timeline, if there is one.
+  // The card of a subagent call: in this turn's timeline, else in an earlier turn's row. A
+  // background subagent outlives the turn that launched it, so its later steps and its end
+  // arrive in a later stream and still belong to that row's card.
   function _findSubagentCard(chatId: string, toolUseId: string): SubagentCard | undefined {
     for (const entry of streamingTimeline.value[chatId] || []) {
       if (entry.kind === 'subagent' && entry.card.tool_use_id === toolUseId) return entry.card
+    }
+    const rows = messages.value[chatId] || []
+    for (let index = rows.length - 1; index >= 0; index--) {
+      if (rows[index].subagent?.tool_use_id === toolUseId) return rows[index].subagent
     }
     return undefined
   }
@@ -6500,6 +6539,7 @@ export const useProjectStore = defineStore('projects', () => {
     const entries = streamingTimeline.value[chatId] || []
     streamingTimeline.value[chatId] = []
     delete deniedToolUseIds.value[chatId]
+    delete liveSubagentActivity.value[chatId]
     return entries
   }
 
@@ -6517,7 +6557,7 @@ export const useProjectStore = defineStore('projects', () => {
     // `status: stopped` is excluded too: it is the Stop request's ack, sent
     // after the turn's terminal `result`, so counting it would put the
     // spinner back on a finished turn until history reconciliation gave up.
-    const streamingEventTypes = new Set(['text_delta', 'tool_use', 'thinking', 'status', 'user_echo', 'token_usage'])
+    const streamingEventTypes = new Set(['text_delta', 'tool_use', 'thinking', 'status', 'user_echo', 'wake_notice', 'token_usage'])
     const impliesStreaming = streamingEventTypes.has(event.type)
       && !(event.type === 'status' && event.message === 'stopped')
       // A duplicate echo repeats a send the engine already owns; it must not
@@ -6536,6 +6576,13 @@ export const useProjectStore = defineStore('projects', () => {
     if (impliesStreaming && !streamStartedAt.value[chatId]) {
       streamStartedAt.value[chatId] = Date.now()
       persistStreamStartedAt()
+    }
+
+    // Who spoke last in this turn: a subagent (its events carry the call they
+    // nest under) or the main agent. A status line is neither.
+    if (event.type === 'text_delta' || event.type === 'thinking' || event.type === 'tool_use' || event.type === 'tool_result') {
+      if (event.parent_tool_use_id) liveSubagentActivity.value[chatId] = event.parent_tool_use_id
+      else delete liveSubagentActivity.value[chatId]
     }
 
     switch (event.type) {
@@ -6662,6 +6709,27 @@ export const useProjectStore = defineStore('projects', () => {
         messages.value[chatId] = normalizeMessages([...msgs])
         // Flushed turn = we're streaming again. Make sure the flag reflects it.
         if (!streaming.value[chatId]) streaming.value[chatId] = true
+        break
+      }
+
+      case 'wake_notice': {
+        // The notice a provider's own continuation answers. History records it
+        // as a system row with this origin and no turn index, so it is drawn as
+        // that row: the post-result reconcile then pairs the two by content.
+        const text = (event.text || '').trim()
+        if (!text) break
+        // A reconnect replays the stream's buffer: the row is already drawn when
+        // the current turn (the rows after the last user bubble) holds it.
+        let lastUser = -1
+        for (let i = msgs.length - 1; i >= 0; i--) {
+          if (msgs[i].role === 'user') { lastUser = i; break }
+        }
+        const drawn = msgs.slice(lastUser + 1).some(
+          m => m.role === 'system' && m.origin === event.origin && m.content === text,
+        )
+        if (drawn) break
+        msgs.push({ role: 'system', content: text, timestamp: '', origin: event.origin })
+        messages.value[chatId] = normalizeMessages([...msgs])
         break
       }
 
@@ -6938,6 +7006,12 @@ export const useProjectStore = defineStore('projects', () => {
       }
 
       case 'tool_result': {
+        // A saved schedule gets its own card after the call's trace line.
+        const schedule = scheduleCardFromResult(event)
+        if (schedule) {
+          if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
+          streamingTimeline.value[chatId].push({ kind: 'schedule', card: schedule })
+        }
         // A subagent call's result settles its card: a launch acknowledgement
         // (background) leaves it running, a terminal child status or a plain
         // completion closes it. Child results (parent_tool_use_id) are steps.
@@ -7215,6 +7289,14 @@ export const useProjectStore = defineStore('projects', () => {
               tool_name: '_shell',
               shell: { ...entry.card },
             })
+          } else if (entry.kind === 'schedule') {
+            msgs.push({
+              role: 'system',
+              content: entry.card.title || 'Schedule',
+              timestamp: now,
+              tool_name: '_schedule',
+              schedule: { ...entry.card },
+            })
           } else if (entry.kind === 'status') {
             // Transient trace-only line (e.g. compaction ticks) — never
             // persisted as a chat message, live view only.
@@ -7475,7 +7557,7 @@ export const useProjectStore = defineStore('projects', () => {
     // Computed
     workspaceProjects, workspaceOptions, activeChat, activeProject, activeMessages,
     isViewedChat, viewedChatIds, chatById, messagesFor, isMessageHistoryLoading, isChatWakeStreaming,
-    streamingTextFor, streamingThinkingFor, queuedFor, timelineFor,
+    streamingTextFor, liveSubagentActivityFor, streamingThinkingFor, queuedFor, timelineFor,
     deniedToolUseIdsFor, streamStartedAtFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
     isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,
     chatUnread, chatNeedsInput, chatFailed, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead,
@@ -7493,7 +7575,7 @@ export const useProjectStore = defineStore('projects', () => {
     fetchCompletedProjects, restoreProject,
     generalProject,
     createChat, recoverDiscussionDraft, newChatInGeneral, newChatInProject, renameChat, updateChat, handoverChat, forkChat, moveChat, deleteChat, closeChat, clearActiveChatView, archiveChat, continueArchivedChat, newSession,
-    setChatRetry, stopChatRetry, stopRecovery, tryChatRetryNow, continueRecovery, checkRecoveryStatus, acknowledgeRecoveryReconciled, unknownRecoveryOutcomes, recoveryOutcomeStorageUnavailable,
+    setChatRetry, stopChatRetry, stopRecovery, tryChatRetryNow, continueRecovery, resendFailedTurn, checkRecoveryStatus, acknowledgeRecoveryReconciled, unknownRecoveryOutcomes, recoveryOutcomeStorageUnavailable,
     switchChat, attachBesideChat, switchWorkspace, setWorkspaceSwitchGuard, clearWorkspaceSwitchGuard, registerWorkspaceSwitchGuard, registerHomeDraftGuard, hasHomeDraft, registerMountedChat, openChatFromDeepLink, ensureWorkspaceForChat,
     syncLatest, reconcileChatList,
     sendMessage, stopChat, compactChat, compactRequests, compactState, contextReports, respondPermission, respondQuestion, respondCapability, markResolvedQuestion, uploadImages, uploadImageRefs, pushUploadNotice, addPendingImageRefs, removePendingImage, clearPendingImages, addPendingFiles, removePendingFile,

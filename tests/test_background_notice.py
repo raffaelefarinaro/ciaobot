@@ -129,3 +129,14 @@ def test_background_notice_imports_no_provider_sdk_or_web_module() -> None:
         assert module.split(".", 1)[0] not in sdk_roots, module
 
 
+
+
+def test_an_unknown_status_and_a_missing_log_are_left_out_not_printed() -> None:
+    # A background shell whose provider sends no exit code and no output file.
+    text, any_failed = format_finished_runs(
+        [_entry(status="unknown", exit_code=None, log_path=None, last_lines=None)], tail_lines=50
+    )
+
+    assert "— adoption report (bg-1)" in text.splitlines()
+    assert "unknown" not in text and "None" not in text and "log:" not in text
+    assert any_failed is False

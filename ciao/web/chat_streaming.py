@@ -264,6 +264,17 @@ class ChatStreamingHost(Protocol):
         quota_reset_at: datetime | None = None,
     ) -> bool: ...
 
+    def arm_network_retry(
+        self, chat_id: str, prompt: str = "", *, provenance: dict | None = None,
+        image_refs: list[str] | None = None,
+    ) -> str: ...
+
+    @staticmethod
+    def _failed_turn_provenance(chat: ChatInfo | None) -> dict: ...
+
+    @staticmethod
+    def _image_refs(images: list[ImageAttachment] | None) -> list[str]: ...
+
     def _stop_result_payload(
         self, chat_id: str, *, turn_index: int | None, text: str
     ) -> dict[str, object]: ...
@@ -305,7 +316,6 @@ class ChatStreamingHost(Protocol):
 
     def _settle_stop_notice(self, chat_id: str) -> None: ...
 
-    def note_unattended_denial(self, chat_id: str) -> None: ...
 
     def notify_loop_run_end(self, chat_id: str) -> None: ...
 
@@ -700,6 +710,9 @@ class ChatStreaming:
 
         hidden_turn = False
         retry_armed = False
+        # The failed turn's request when its prompt never reached the agent
+        # (``ResultEvent.prompt_not_sent``): a Retry re-sends it as it was.
+        unsent_failure: dict[str, Any] | None = None
         not_started: PromptNotStartedEvent | None = None
         completed_execution: ExecutionIdentity | None = None
 
@@ -712,6 +725,42 @@ class ChatStreaming:
             armed = bool(self._host._arm_retry(*args, **kwargs))
             retry_armed = retry_armed or armed
             return armed
+
+        def _arm_network_retry(
+            prompt_text: str,
+            prompt_images: list[ImageAttachment] | None,
+            *,
+            reason: str,
+            unattended_turn: bool,
+        ) -> None:
+            """Arm a retry for a turn the network stopped before its prompt was sent.
+
+            An unattended turn (a schedule, webhook or network-retry run) gets the
+            network retry an agent arms with ``chat_retry``: backoff, cap, and the
+            schedule row waits as "retrying". A person's turn gets the connection
+            retry, which keeps it attended. Both replay the original prompt:
+            nothing reached the agent, so there is nothing to continue.
+            """
+            if compact or hidden_turn:
+                return
+            if unattended_turn:
+                outcome = self._host.arm_network_retry(
+                    chat_id, prompt_text,
+                    provenance=self._host._failed_turn_provenance(self._host._chats.get(chat_id)),
+                    image_refs=self._host._image_refs(prompt_images),
+                )
+                logger.info("chat %s: network retry after a pre-agent network failure: %s", chat_id, outcome)
+                return
+            _arm_retry(
+                chat_id,
+                stream,
+                kind="connection",
+                current_prompt=prompt_text,
+                current_images=prompt_images,
+                had_progress=False,
+                reason=reason,
+                unattended=False,
+            )
 
         try:
             while True:
@@ -752,7 +801,7 @@ class ChatStreaming:
                     nonlocal question_paused, had_error, last_error_text
                     nonlocal had_provider_progress, turn_result_published
                     nonlocal last_assistant_text, last_answer_text
-                    nonlocal not_started
+                    nonlocal not_started, unsent_failure
                     # Set once Stop cancelled this turn's prompt: the turn's
                     # bookkeeping was rolled back, so its result must not
                     # recreate any of it.
@@ -875,42 +924,6 @@ class ChatStreaming:
                             had_provider_progress = True
                         if isinstance(event, PermissionRequestEvent):
                             self._host._notify_permission(chat_id, event)
-                            if unattended:
-                                self._host.note_unattended_denial(chat_id)
-                                permission_result = await self._host.respond_permission(
-                                    chat_id,
-                                    request_id=event.request_id,
-                                    approved=False,
-                                    reason=(
-                                        "Scheduled runs cannot wait for "
-                                        "interactive approval."
-                                    ),
-                                    session_id=event.session_id,
-                                )
-                                if not permission_result.ok and permission_result.retryable:
-                                    logger.warning(
-                                        "unattended permission deny was not acknowledged; retrying",
-                                        extra={"chat_id": chat_id, "request_id": event.request_id},
-                                    )
-                                    permission_result = await self._host.respond_permission(
-                                        chat_id,
-                                        request_id=event.request_id,
-                                        approved=False,
-                                        reason=(
-                                            "Scheduled runs cannot wait for "
-                                            "interactive approval."
-                                        ),
-                                        session_id=event.session_id,
-                                    )
-                                if not permission_result.ok:
-                                    logger.error(
-                                        "unattended permission deny failed",
-                                        extra={
-                                            "chat_id": chat_id,
-                                            "request_id": event.request_id,
-                                            "error": permission_result.error,
-                                        },
-                                    )
                         if (
                             isinstance(event, ToolUseEvent)
                             and event.tool_name == "AskUserQuestion"
@@ -938,18 +951,6 @@ class ChatStreaming:
                                 cm_q.pending_question = question_payload
                                 self._host._save()
                             if event.request_id:
-                                if unattended:
-                                    q_provider = self._host._providers.get(chat_id)
-                                    if q_provider is not None:
-                                        try:
-                                            await q_provider.stop_active()
-                                        except Exception:
-                                            logger.exception(
-                                                "interrupt unattended question failed for chat %s",
-                                                chat_id,
-                                            )
-                                    question_paused = True
-                                    return
                                 continue
                             q_provider = self._host._providers.get(chat_id)
                             if q_provider is not None:
@@ -980,7 +981,23 @@ class ChatStreaming:
                                 had_error = True
                                 result_text = event.result or ""
                                 last_error_text = result_text
-                                if event.quota_limited or chat_service._is_retryable_quota_error(result_text):
+                                unsent_failure = (
+                                    {
+                                        "prompt": run_prompt,
+                                        "images": self._host._image_refs(run_images) or [],
+                                        "unattended": run_unattended,
+                                    }
+                                    if event.prompt_not_sent and not (run_compact or hidden_turn) and run_prompt.strip()
+                                    else None
+                                )
+                                if event.network_unavailable and event.prompt_not_sent:
+                                    _arm_network_retry(
+                                        run_prompt,
+                                        run_images,
+                                        reason=result_text or "network unavailable",
+                                        unattended_turn=run_unattended,
+                                    )
+                                elif event.quota_limited or chat_service._is_retryable_quota_error(result_text):
                                     _arm_retry(
                                         chat_id,
                                         stream,
@@ -1485,6 +1502,7 @@ class ChatStreaming:
                     else ""
                 )
                 chat_meta.failure_id = uuid.uuid4().hex if had_error else ""
+                chat_meta.failure_resend = dict(unsent_failure) if had_error and unsent_failure else {}
                 if not had_error and last_answer_text.strip():
                     # The sidebar snippet rides this save rather than a second
                     # full registry write after the repo refresh below.
@@ -1922,12 +1940,6 @@ class ChatStreaming:
         tool_events: list[dict[str, Any]] = []
 
         if images and not self._host._agent_accepts_images(chat):
-            if unattended:
-                yield SystemStatusEvent(
-                    type="system",
-                    status=capability_image_message,
-                )
-                return
             request_id = f"cap-{uuid.uuid4().hex[:12]}"
             stream = self._host._broker.get(chat_id)
             registered = stream is not None and stream.open_capability(request_id)
@@ -2452,8 +2464,10 @@ class ChatStreaming:
                         }
                     )
                 if pending_echo is not None:
-                    # The same card a wake draws: the notice, then the reply it produced.
-                    stream.publish({"type": "user_echo", "text": pending_echo, "origin": "background_run"})
+                    # The notice, then the reply it produced. Not a user_echo: the turn is
+                    # recorded with the notice as a system row and no user turn index, and
+                    # the live row must be the same row so the reconcile pairs them.
+                    stream.publish({"type": "wake_notice", "text": pending_echo, "origin": "background_run"})
                     pending_echo = None
                 live_chat = self._host._chats.get(chat_id)
                 live_turn = live_chat.turn_reference(live_chat.user_turn_count - 1) if live_chat is not None else None
@@ -2508,6 +2522,7 @@ class ChatStreaming:
                             chat_now.last_response_status = "success"
                             chat_now.last_error = ""
                             chat_now.failure_id = ""
+                            chat_now.failure_resend = {}
                             self._host._save()
                         title = chat_now.title if chat_now else "Ciaobot"
                         if settled:
@@ -2543,6 +2558,7 @@ class ChatStreaming:
                             )
                             chat_now.last_error = last_error
                             chat_now.failure_id = uuid.uuid4().hex if is_error else ""
+                            chat_now.failure_resend = {}
                             self._host._save()
                         if settled:
                             self._host._flush_result_announce(chat_id)

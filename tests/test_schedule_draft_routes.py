@@ -172,6 +172,46 @@ def test_same_workspace_source_move_and_legacy_draft_fail_closed(tmp_path):
     assert client.post(url + "/create", json=body).status_code == 404
 
 
+def test_command_draft_requires_signed_approval_for_exact_command_and_chat(tmp_path):
+    command = "gh pr checks 17 --repo example/repo"
+    store = ScheduleStore(tmp_path)
+    draft = store.create_draft(
+        source_chat_id="source", source_project_id="project", workspace="work",
+        fields={"command": command, "chat_id": "source"},
+    )
+    serializer = URLSafeTimedSerializer("test-secret")
+    app = Starlette(routes=[
+        Route("/api/schedule-drafts/{draft_id}/create", create_schedule_draft, methods=["POST"]),
+    ], middleware=[Middleware(AuthMiddleware, serializer=serializer)])
+    project = SimpleNamespace(project_id="project", workspace="work", name="Work", kind="user")
+    chat = SimpleNamespace(project_id="project", archived=False, title="Watcher", helper={})
+    app.state.schedule_manager = ScheduleManager(store=store)
+    app.state.project_chat_manager = SimpleNamespace(
+        _config=SimpleNamespace(
+            workspace_names=lambda: ["work"],
+            workspace=lambda _: SimpleNamespace(_lifetime_persisted=True, lifetime_id="work-lifetime"),
+        ),
+        get_chat=lambda key: chat if key in {"source", "other"} else None,
+        get_project=lambda key: project if key == "project" else None,
+    )
+    client = TestClient(app)
+    url = f"/api/schedule-drafts/{draft['draft_id']}/create"
+    body = {"workspace": "work", "web_chat_id": "source", "frequency": "interval",
+            "interval_minutes": 5, "prompt": "Report when merged.", "command": command}
+    assert client.post(url, json={**body, "approve_command": True}).status_code == 401
+    client.cookies.set(SESSION_COOKIE, serializer.dumps({"user": "owner"}))
+    assert client.post(url, json=body).status_code == 400
+    body["approve_command"] = True
+    assert client.post(url, json={**body, "web_chat_id": "other"}).status_code == 400
+    assert client.post(url, json={**body, "command": command.replace("17", "18")}).status_code == 400
+    assert not store.list_entries()
+    created = client.post(url, json=body)
+    assert created.status_code == 201, created.text
+    entry, = store.list_entries()
+    assert entry.command == command and entry.web_chat_id == "source"
+    assert entry.command_approval == entry.command_scope_key("project", "work-lifetime")
+
+
 def test_source_move_queued_during_commit_happens_after_commit(tmp_path):
     projects = {key: SimpleNamespace(project_id=key, workspace="work", name=key, kind="user")
                 for key in ("one", "two")}

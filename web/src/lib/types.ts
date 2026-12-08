@@ -1,6 +1,7 @@
 import type { AppearancePayload } from './appearance'
 import type { SubagentCard } from './subagentCard'
 import type { ShellCard } from './shellCard'
+import type { ScheduleCardRef } from './scheduleCard'
 
 export type WorkspaceName = string
 
@@ -292,6 +293,9 @@ export interface ChatInfo {
   last_error?: string
   failure_id?: string
   recovery_eligible?: boolean
+  // The failed turn never reached the agent: Retry re-sends the original
+  // request (`resend_failed`) instead of recovering with "continue".
+  resend_eligible?: boolean
   user_turn_count?: number
   local?: boolean
   // Transient UI flag: 'pending' while the server is auto-titling a brand
@@ -466,6 +470,8 @@ export interface ChatMessage {
   subagent?: SubagentCard
   // Populated when tool_name === '_shell': one shell call's card, its command, state and output tail.
   shell?: ShellCard
+  // Populated when tool_name === '_schedule': the schedule a managed `schedule` call saved.
+  schedule?: ScheduleCardRef
   usage?: Record<string, string>
   quota?: Record<string, unknown>
   images?: string[]
@@ -561,6 +567,8 @@ export type WsEvent =
       shell_id?: string;
       shell_pid?: number;
       output_path?: string;
+      // A schedule a managed `schedule` create or update saved (lib/scheduleCard.ts).
+      schedule?: ScheduleCardRef;
     }
   | { type: 'thinking'; text: string; parent_tool_use_id?: string }
   | { type: 'status'; message: string }
@@ -618,6 +626,10 @@ export type WsEvent =
       // repeat of a turn that ran, and no second turn was started.
       duplicate?: boolean;
     }
+  // The notice a provider's own continuation answers (background work that
+  // finished). History serves it as a system row with the same origin and no
+  // turn index, so the live view draws exactly that row.
+  | { type: 'wake_notice'; text: string; origin: TurnOrigin }
   // A tool call was refused (user Deny, or the auto-deny on an unattended
   // run). The call never executed, so any file card already painted for this
   // tool_use_id has to be retracted.
@@ -712,6 +724,9 @@ export interface InAppToast {
   fixRoute?: string
   // Button label for the Fix action when fixRoute is set.
   fixLabel?: string
+  // An error the user resolves themselves (an input limit, not an engine
+  // fault): it persists and reads as an error, but offers no Fix action.
+  noFix?: boolean
   // An external link shown as a small action on an info toast (e.g. "What's
   // new" on the update-available toast). Opens in a new tab.
   linkUrl?: string
@@ -798,6 +813,10 @@ export interface Schedule {
   next_run: string | null
   last_expected_run: string | null
   missed: boolean
+  // Why `missed` is true: the slot was never dispatched ('not_run'), or its run
+  // started and ended in error ('failed'). Null when not missed. Optional for
+  // fixtures and an older engine, which read as 'not_run'.
+  missed_reason?: 'not_run' | 'failed' | null
   enabled: boolean
   archive_policy: ScheduleArchivePolicy
   title?: string

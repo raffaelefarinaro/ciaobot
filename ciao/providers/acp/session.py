@@ -51,13 +51,13 @@ from ciao.models import (
     ToolUseEvent,
 )
 from ciao.os_support.processes import process_table
-from ciao.providers.acp.connection import AcpConnection, PromptWrite
+from ciao.providers.acp.connection import SUBAGENT_SESSION_UPDATE, SUBAGENT_UPDATE_KINDS, AcpConnection, PromptWrite
 from ciao.providers.acp.normalize import TurnText, UpdateNormalizer, canonical, chunk_text, result_event
 from ciao.providers.acp.permissions import PermissionBroker, mode_choices, pick_value
 from ciao.providers.acp.shell_liveness import CHECK_INTERVAL_S, ShellLiveness, TrackedShell
-from ciao.providers.acp.shell_output import read_tail
+from ciao.providers.acp.shell_output import claude_shell_end, read_tail
 from ciao.providers.acp.spec import AgentSpec
-from ciao.redact import redact_text
+from ciao.redact import redact_secret_line, redact_text
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +74,13 @@ _SHELL_COMMANDS_LIMIT = 64
 SHELL_TAIL_READ_S = 5.0
 # A chat's model string is user-controlled, so a status line echoes at most this many characters.
 _STATUS_MODEL_CHARS = 80
+# OpenCode reports model-provider failures as a JSON-RPC error whose
+# ``data.errorName`` names the kind. These two mean the account is out of
+# usage or credits; the turn is retried on the quota ladder.
+_OPENCODE_AUTH_FAILED = (
+    "OpenCode could not sign in to the model provider. If its sign-in expired, "
+    "run `opencode auth login` in a terminal, then retry."
+)
 
 class _IdleCheckpoint:
     """Private late-reader marker; never a provider or transcript event."""
@@ -203,6 +210,54 @@ class PromptDispatchRefused(Exception):
         self.event = event
 
 
+# OpenCode tags a failed model call with `data.errorName = "provider.<kind>"`
+# and puts the provider's own user-facing sentence in the JSON-RPC message
+# (e.g. "ChatGPT usage limit reached. Check ChatGPT Settings → Usage ...").
+# These kinds mean the account's allowance is spent, not a transient 429.
+_OPENCODE_QUOTA_ERRORS = frozenset({
+    "provider.budget-limit",
+    "provider.chatgpt-limit",
+    "provider.chatgpt-workspace-limit",
+    "provider.free-limit",
+    "provider.go-limit",
+    "provider.model-budget-limit",
+    "provider.quota",
+})
+_PROVIDER_ERROR_MAX_CHARS = 500
+
+
+def _model_provider(model: str) -> str:
+    """The upstream provider id an OpenCode model is routed through (`ollama-cloud/kimi` -> `ollama-cloud`)."""
+    head, sep, _ = model.partition("/")
+    if not sep:
+        return ""
+    return "".join(ch for ch in head if ch.isascii() and (ch.isalnum() or ch in "._-"))[:64]
+
+
+def _opencode_provider_error(
+    exc: RequestError, data: Mapping[str, Any], *, model: str = "",
+) -> str | None:
+    """The provider's sentence from an OpenCode provider error, redacted and bounded.
+
+    Prefixed with the upstream provider id when the model names one: a
+    provider's own sentence often does not ("you have reached your session
+    usage limit"), and an OpenCode chat can route through many providers.
+    """
+    name = data.get("errorName")
+    if not isinstance(name, str) or not name.startswith("provider."):
+        return None
+    # Redact per line first (labelled values), then per word: a bare token
+    # inside a sentence carries no label for the line rules to see.
+    text = redact_text(str(exc.args[0] if exc.args else ""))
+    text = " ".join(redact_secret_line(word) for word in text.split())
+    text = text.removeprefix("Internal error:").strip()
+    if len(text) > _PROVIDER_ERROR_MAX_CHARS:
+        text = text[: _PROVIDER_ERROR_MAX_CHARS - 1].rstrip() + "…"
+    provider = _model_provider(model)
+    text = text or f"The model provider returned an error ({name})."
+    return f"{provider}: {text}" if provider else text
+
+
 def _missing_session(exc: RequestError, session_id: str) -> bool:
     """Only an explicitly identified missing session can trigger replacement."""
     return (
@@ -210,6 +265,12 @@ def _missing_session(exc: RequestError, session_id: str) -> bool:
         and isinstance(exc.data, Mapping)
         and exc.data.get("uri") == session_id
     )
+
+
+def _marks_own_turn_end(update: Mapping[str, Any]) -> bool:
+    """Whether a ``usage_update`` closes a turn the agent ran on its own: Claude stamps its origin there."""
+    meta = update.get("_meta")
+    return isinstance(meta, Mapping) and isinstance(meta.get("_claude/origin"), Mapping)
 
 
 def _update_body(update: Mapping[str, Any]) -> dict[str, Any]:
@@ -262,6 +323,12 @@ class AcpSession:
         self._late_followups_pending = False
         self._background_stopped = False
         self._prompt_active = False
+        # When the running turn began (``time.monotonic``): an end observed before it is not one
+        # this turn could have answered, even if its tail read lands after the turn started.
+        self._prompt_started_at = 0.0
+        # When a running turn last produced output of its own (``time.monotonic``). A deferred end
+        # older than it arrived before that output, so the turn answered it and it is not announced.
+        self._last_turn_output_at = 0.0
         self._replaying = False
         self._replay: list[dict[str, Any]] = []
         self._text = TurnText()
@@ -466,6 +533,20 @@ class AcpSession:
         """Enqueue one update. Synchronous: no await before the queue put."""
         session_id = update.get("sessionId")
         if isinstance(session_id, str) and self.session_id and session_id != self.session_id:
+            if self._replaying and self.spec.subagent_sessions:
+                # A load replays child sessions too; ``_rebuild`` keeps those this root announced.
+                self._replay.append(dict(update))
+                return
+            # A subagents-RFD child session reports its own work.
+            if self._normalizer.owns_child_session(session_id) and not self._replaying and not (
+                self._background_stopped and not self._in_setup_rpc
+            ):
+                body = _update_body(update)
+                kind = canonical(body).get("sessionUpdate")
+                self._note_child_events(
+                    self._normalizer.feed_child_session(session_id, body),
+                    kind=kind if isinstance(kind, str) else "",
+                )
             return
         if self._replaying:
             self._replay.append(dict(update))
@@ -473,12 +554,23 @@ class AcpSession:
         if self._background_stopped and not self._in_setup_rpc:
             return
         body = _update_body(update)
+        canon = canonical(body)
         events = self._normalizer.feed(body)
         if self._normalizer.compacted:
             self._normalizer.compacted = False
             events.append(ContextCompactedEvent(type="context_compacted"))
-        kind = canonical(body).get("sessionUpdate")
+        kind = canon.get("sessionUpdate")
         self._note_update(events, kind=kind if isinstance(kind, str) else "")
+        if (
+            self.spec.marks_own_turn_end
+            and kind == "usage_update"
+            and not self._prompt_active
+            and self._late_open
+            and _marks_own_turn_end(canon)
+        ):
+            # The agent's own turn ended at a marker it sent itself: what it says next is a new
+            # reply, not more of this one. While a prompt runs, that turn's own end closes it.
+            self._close_late()
 
     def on_ext(
         self,
@@ -492,16 +584,26 @@ class AcpSession:
         auth status, a child of another session) must not touch the late turn: an empty late turn
         would otherwise open, close as substantive, and wake the chat for nothing.
         """
-        if self._replaying or not isinstance(payload, Mapping):
+        if not isinstance(payload, Mapping):
             return
-        events = hook(self._normalizer, method, payload)
+        if self._replaying:
+            if method == SUBAGENT_SESSION_UPDATE:
+                self._replay.append(dict(payload))  # the replayed children's announcements and ends
+            return
+        self._note_child_events(hook(self._normalizer, method, payload), kind="ext")
+
+    def _note_child_events(self, events: list[StreamEvent], *, kind: str) -> None:
+        """Enqueue ``events`` with the child rounds they started or ended."""
         lifecycle = self._normalizer.take_child_lifecycle()
         # A native round can finish without a transcript result, e.g. after
         # its provisional Agent row was reassigned to another child.
         for child in self._normalizer.take_finished_children():
+            if child.reports_in_turn and self._prompt_active:
+                # The agent tells the running turn itself: no notice and no wake for it.
+                continue
             self._end_background_work(child.notice_id, child.description, "", child.started_at, None, subagent=True)
         if lifecycle or events:
-            self._note_update([*lifecycle, *events], kind="ext" if events else "child_round")
+            self._note_update([*lifecycle, *events], kind=kind if events else "child_round")
         else:
             # A child can start under an existing Agent row without a transcript event.
             self._report_shells()
@@ -521,6 +623,7 @@ class AcpSession:
         self._track_shells(events)
         self._report_shells()
         if self._prompt_active:
+            self._note_turn_output(events)
             for event in events:
                 self._queue.put_nowait(event)
                 self._text.feed(event)
@@ -541,6 +644,21 @@ class AcpSession:
             self._setup_events.extend(events)
             return
         self._touch_late(events, substantive=kind not in _LATE_QUIET)
+
+    def _note_turn_output(self, events: list[StreamEvent]) -> None:
+        """Remember when the running turn last produced output of its own.
+
+        Only the agent's own top-level reply and its calls on other tools count. The ending shell's
+        own completion is exactly what the turn has not answered yet, and a subagent's text is not
+        the turn's answer to it.
+        """
+        for event in events:
+            if isinstance(event, AssistantTextDelta) and event.parent_tool_use_id is None:
+                self._last_turn_output_at = time.monotonic()
+            elif isinstance(event, ToolUseEvent) and event.parent_tool_use_id is None:
+                if event.tool_use_id in self._ended_shells:
+                    continue
+                self._last_turn_output_at = time.monotonic()
 
     def _finish_shells(self, events: list[StreamEvent]) -> None:
         """End tracking of each background shell the provider has settled, with its exit code when sent.
@@ -586,6 +704,10 @@ class AcpSession:
             exit_code=exit_code,
             ended_at=time.monotonic(),
         )
+        if claiming and event.exit_code is None and output_path:
+            # A claiming end is offered to the continuation in this same step, before the tail read
+            # below can run: take the trailer's verdict here, or the notice it builds has no status.
+            self._read_tail_into(event, output_path)
         # Kept here, not only in the queue: a continuation may speak before the drain dequeues this end.
         self._ended_shells[call_id] = event
         while len(self._ended_shells) > _SHELL_COMMANDS_LIMIT:
@@ -609,9 +731,23 @@ class AcpSession:
         ):
             self._queue_idle_checkpoint()
 
+    def _read_tail_into(self, event: ShellFinishedEvent, path: str) -> None:
+        """Read *event*'s output tail and take Claude's trailer as the verdict; a no-op once read."""
+        if event.output_tail is not None:
+            return
+        try:
+            event.output_tail = read_tail(path)
+        except OSError:
+            event.output_tail = None
+        ended = claude_shell_end(path, event.output_tail) if event.exit_code is None else None
+        if ended is not None and event.output_tail is not None:
+            # The trailer becomes the notice's verdict, so it is not repeated in the tail.
+            event.killed, event.exit_code = ended
+            event.output_tail = event.output_tail[:-1]
+
     async def _read_tail_then_deliver(self, event: ShellFinishedEvent, path: str) -> None:
         try:
-            event.output_tail = await asyncio.wait_for(asyncio.to_thread(read_tail, path), SHELL_TAIL_READ_S)
+            await asyncio.wait_for(asyncio.to_thread(self._read_tail_into, event, path), SHELL_TAIL_READ_S)
         except (TimeoutError, OSError):
             event.output_tail = None
         self._deliver_end(event)
@@ -628,8 +764,23 @@ class AcpSession:
         self._touch_late([event], substantive=False)
 
     def _flush_deferred_ends(self) -> None:
+        """Announce the ends the finished prompt did not answer; the ones it did are dropped.
+
+        A turn that went on after a shell's end, with output of its own, was told about that end and
+        answered it, so a notice now would report the same end twice. An end with no output after it
+        is still announced: Ciaobot must not silently lose a completion the agent never reported.
+        """
         pending, self._deferred_ends = self._deferred_ends, []
         for event in pending:
+            if (
+                not event.subagent
+                and self._prompt_started_at <= event.ended_at < self._last_turn_output_at
+            ):
+                # A background subagent ends with no reply of its own and the turn is never told,
+                # so only a shell's end can be covered by what followed it.
+                logger.info("Background work %s ended and its turn answered it; it is covered", event.tool_use_id)
+                self._ended_shells.pop(event.tool_use_id, None)
+                continue
             self._touch_late([event], substantive=False)
 
     def _track_shells(self, events: list[StreamEvent]) -> None:
@@ -862,7 +1013,21 @@ class AcpSession:
         for update in updates:
             body = _update_body(update)
             fields = canonical(body)
-            if fields.get("sessionUpdate") == "user_message_chunk":
+            kind = fields.get("sessionUpdate")
+            if kind in SUBAGENT_UPDATE_KINDS:
+                events = normalizer.feed_subagent(update)
+            elif update.get("sessionId") not in (None, self.session_id):
+                events = normalizer.feed_child_session(str(update.get("sessionId")), body)
+            else:
+                events = None
+            if events is not None:
+                if events:
+                    flush()
+                    message = None
+                for event in events:
+                    self._journal_event(event)
+                continue
+            if kind == "user_message_chunk":
                 if normalizer.parent_of(fields) is not None:
                     continue
                 # A message is the chunks that share a messageId (both real adapters stamp
@@ -880,6 +1045,9 @@ class AcpSession:
             for event in normalizer.feed(body):
                 self._journal_event(event)
         flush()
+        # A replayed subagent with no end in the replay is not running in this process.
+        for event in normalizer.stop_children():
+            self._journal_event(event)
 
     async def apply(
         self, *, mode: BridgeMode, model: str, thinking: str,
@@ -973,17 +1141,15 @@ class AcpSession:
         blocks: list[dict[str, Any]],
         *,
         display: str,
-        unattended: bool,
         dispatch: PromptWrite | None = None,
     ) -> AsyncGenerator[StreamEvent, None]:
-        return self._prompt(blocks, display=display, unattended=unattended, dispatch=dispatch)
+        return self._prompt(blocks, display=display, dispatch=dispatch)
 
     async def _prompt(
         self,
         blocks: list[dict[str, Any]],
         *,
         display: str,
-        unattended: bool,
         dispatch: PromptWrite | None,
     ) -> AsyncGenerator[StreamEvent, None]:
         if self._managed and dispatch is None:
@@ -1000,7 +1166,7 @@ class AcpSession:
                         nonlocal written
                         write()
                         written = True
-                        self._begin_prompt(display, unattended=unattended)
+                        self._begin_prompt(display)
 
                     dispatch(start)
 
@@ -1012,7 +1178,7 @@ class AcpSession:
 
             try:
                 if dispatch is None:
-                    self._begin_prompt(display, unattended=unattended)
+                    self._begin_prompt(display)
                 # Until the guarded write, updates still belong to the native
                 # late reader and the new user prompt has no journal row.
                 task = asyncio.create_task(run())
@@ -1060,15 +1226,15 @@ class AcpSession:
                 self._flush_deferred_ends()
                 self._queue_idle_checkpoint()
 
-    def _begin_prompt(self, display: str, *, unattended: bool) -> None:
+    def _begin_prompt(self, display: str) -> None:
         self._background_stopped = False
         if not self._idle_checkpoint_closed:
             self._idle_checkpoint_enabled = True
         self._normalizer.resume_children()
         self._prompt_active = True
+        self._prompt_started_at = time.monotonic()
         if self._late_open:
             self._close_late()
-        self._broker.unattended = unattended
         self._journal.user(display)
         self._text = TurnText()
 
@@ -1105,6 +1271,22 @@ class AcpSession:
                             pass
                 elif self.spec.id == "codex" and data.get("codexErrorInfo") == "usageLimitExceeded":
                     quota_limited = True
+                elif self.spec.id == "opencode":
+                    error_name = data.get("errorName")
+                    if error_name == "provider.auth":
+                        return ResultEvent(
+                            type="result", result=_OPENCODE_AUTH_FAILED,
+                            session_id=self.session_id, is_error=True,
+                        )
+                    if (message := _opencode_provider_error(
+                        exc, data, model=self._current_model(),
+                    )) is not None:
+                        logger.warning("opencode prompt failed with provider error %s.", error_name)
+                        return ResultEvent(
+                            type="result", result=message,
+                            session_id=self.session_id, is_error=True,
+                            quota_limited=error_name in _OPENCODE_QUOTA_ERRORS,
+                        )
                 if quota_limited:
                     return ResultEvent(
                         type="result", result="Provider quota limit reached.",
@@ -1165,10 +1347,16 @@ class AcpSession:
         if not (self._prompt_active or self._late_open or self.background_shells_running):
             return None
         partial: ResultEvent | None = None
+        children: list[str] = []
         if background:
             # The host stops the late reader. Final adapter notifications from
             # this cancelled turn must not open another turn with no reader.
             self._background_stopped = True
+            # Subagents still working are this Stop's too: each child session is cancelled
+            # below, since cancelling the root session interrupts only its own turn.
+            children = self._normalizer.working_child_sessions
+            # Their cards settle in the journal before the stopped turn's partial result.
+            self._stop_children()
             partial = self._end_late(stopped=True)
             self._drop_background_shells()
             self._discard_late_queue()
@@ -1179,6 +1367,11 @@ class AcpSession:
         if answered:
             await self._connection.wait_until_responses_flushed(answered)
         await self._connection.conn.cancel(self.session_id)
+        for child in children:
+            try:
+                await self._connection.conn.cancel(child)
+            except Exception as exc:  # noqa: BLE001 — the adapter's error text is never logged
+                logger.warning("%s could not cancel a subagent session (%s).", self.spec.id, type(exc).__name__)
         return partial
 
     def _discard_late_queue(self) -> None:
@@ -1235,11 +1428,20 @@ class AcpSession:
     def running_agents(self) -> int:
         return self._normalizer.running_agents
 
+    def owns_child_session(self, session_id: str) -> bool:
+        """Whether ``session_id`` is a subagents-RFD child session of this session."""
+        return self._normalizer.owns_child_session(session_id)
+
     def on_agent_exit(self) -> None:
         """The connection's exit watcher publishes zero; stop accepting child notifications."""
         self._invalidate_idle_checkpoints(closed=True)
-        self._normalizer.stop_children()
+        self._stop_children()
         self._agents_reported = 0
+
+    def _stop_children(self) -> None:
+        """Stop tracking running children; journal the results that settle their cards."""
+        for event in self._normalizer.stop_children():
+            self._journal_event(event)
 
     def _report_shells(self) -> None:
         """Tell the host when a running background-work count changes. Never raises."""
@@ -1278,7 +1480,7 @@ class AcpSession:
         self._ended_shells.clear()
         self._shells.clear()
         self._shell_commands.clear()
-        self._normalizer.stop_children()
+        self._stop_children()
         self._report_shells()
 
     async def close(self) -> None:

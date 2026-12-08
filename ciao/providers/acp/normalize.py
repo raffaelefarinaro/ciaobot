@@ -7,6 +7,7 @@ one :class:`UpdateNormalizer` and closes the turn with :func:`result_event`.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -15,6 +16,7 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+from urllib.parse import quote
 
 from ciao.models import (
     AssistantTextDelta,
@@ -49,6 +51,12 @@ _CHILD_END = {"completed": False, "failed": True, "interrupted": True}
 # Child usage, model, mode and compaction updates must never change the root chat's state.
 _CHILD_UPDATES = frozenset({"agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"})
 _LOG_KIND = re.compile(r"[a-z_]{1,40}")
+# A subagents-RFD child's work states: these two mean it works now; ``idle`` and ``unknown`` end it.
+_RFD_WORKING = frozenset({"running", "requires_action"})
+# How an RFD child's ``idle`` stop reason ends its round. Any other reason is a failure, and an
+# idle without one (the SDK did not say how the task ended) or ``unknown`` (no longer observable)
+# is an interruption: never a success, and never left running.
+_RFD_END = {"end_turn": "completed", "cancelled": "interrupted"}
 # Claude's subagent tool (`Task` before it was renamed to `Agent`) and OpenCode's `subagent`.
 _AGENT_TOOLS = frozenset({"Agent", "Task"})
 # A shell call's output kept for the journal: the last lines, bounded, control characters stripped.
@@ -63,9 +71,11 @@ _ANSI = re.compile(
 # its pid and the file its output streams to. Each is matched strictly; nothing else is taken.
 _SHELL_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _SHELL_ID_TEXT = re.compile(r"(?:shell ID|with ID): ([A-Za-z0-9_-]{1,64})")
-# The pid and output path come from structured provider metadata only, never from text the
-# command printed (a command may echo "PID: 1234" or "streaming to: ...").
-# No ``..`` or ``.`` segment may appear: the path must be the one the shell really wrote to.
+# The pid comes from structured provider metadata only, never from text the command printed
+# (a command may echo "PID: 1234"). The output path comes from structured metadata, or from the
+# launch acknowledgement when it names the file of the shell id the provider gave as structured
+# data (Claude's ``backgroundTaskId``, OpenCode's ``shellID``); neither adapter sends the path any
+# other way. No ``..`` or ``.`` segment may appear: the path must be the one the shell wrote to.
 _SHELL_OUTPUT_PATH = re.compile(
     r"/(?:(?!\.{1,2}/)[^/\s]+/)*(?:shell/[0-9a-f]{1,64}/sh_[A-Za-z0-9_-]{1,64}\.out|tasks/[A-Za-z0-9_-]{1,64}\.output)"
 )
@@ -194,6 +204,8 @@ class FinishedChild:
     notice_id: str
     description: str
     started_at: float
+    # A subagents-RFD child: the agent reports its end to the main agent itself, in the turn.
+    reports_in_turn: bool = False
 
 
 @dataclass(slots=True)
@@ -214,10 +226,23 @@ class _ChildRound:
     calls: dict[str, _ChildCall] = field(default_factory=dict)
     orphan_node: bool = False
     status: str = ""
+    role: str = ""  # a subagents-RFD child's agent type, for its card's summary
+    # A subagents-RFD child idle at the end of its turn while its own background shells run: its
+    # work goes on (the agent resumes it when they end), so the round stays open until they end.
+    waiting_on_shells: bool = False
 
     @property
     def anchor(self) -> str:
         return next(iter(self.calls), self.node_id)
+
+
+@dataclass(slots=True)
+class _KnownChild:
+    """A child session the subagents RFD announced: its parent session and its labels."""
+
+    owner: str
+    title: str
+    role: str
 
 
 @dataclass(slots=True)
@@ -291,6 +316,10 @@ class UpdateNormalizer:
         self._dropped_child_kinds: set[str] = set()
         # Background shells acknowledged but not yet ended, in launch order (see `_remember_acked_shell`).
         self._acked_shells: dict[str, None] = {}
+        # Child sessions the subagents RFD announced under this root, by session id (bounded).
+        self._known_children: dict[str, _KnownChild] = {}
+        # The background shells each RFD child launched that have not ended, by child session id.
+        self._child_shells: dict[str, dict[str, None]] = {}
 
     def parent_of(self, update: Mapping[str, Any]) -> str | None:
         meta = update.get("_meta")
@@ -328,12 +357,22 @@ class UpdateNormalizer:
         events, self._child_lifecycle = self._child_lifecycle, []
         return events
 
-    def stop_children(self) -> None:
+    def stop_children(self) -> list[StreamEvent]:
+        """Stop tracking every running child: each is interrupted, with no end notice.
+
+        Returns the results that settle the cards those children showed, for the journal, so a
+        reloaded trace does not show them running.
+        """
         self._children_stopped = True
+        settled: list[StreamEvent] = []
         for child in self._children.values():
             child.status = "interrupted"
             self._remember_closed_child(child)
+            settled.extend(self._child_result(child, call_id) for call_id in child.calls)
+            if child.orphan_node:
+                settled.append(self._child_result(child, child.node_id))
         self._children.clear()
+        self._child_shells.clear()
         self._pending_agents.clear()
         for call_id, call in list(self._calls.items()):
             if call.name == "subagent":
@@ -341,6 +380,7 @@ class UpdateNormalizer:
         self._finished_children.clear()
         self._child_lifecycle.clear()
         self._children_limit_logged = False
+        return settled
 
     def resume_children(self) -> None:
         self._children_stopped = False
@@ -417,6 +457,153 @@ class UpdateNormalizer:
             events.extend(self.feed(body, owner=child_id))
         return events
 
+    def owns_child_session(self, session_id: object) -> bool:
+        """Whether ``session_id`` is a child session the subagents RFD announced under this root."""
+        return isinstance(session_id, str) and session_id in self._known_children
+
+    @property
+    def working_child_sessions(self) -> list[str]:
+        """The subagents-RFD child sessions that work now, for a Stop to cancel."""
+        return [child_id for child_id in self._children if child_id in self._known_children]
+
+    def feed_subagent(self, payload: Mapping[str, Any]) -> list[StreamEvent]:
+        """One subagents-RFD ``session/update`` the SDK does not type, with its whole params.
+
+        ``subagent_update`` announces a child session and reports its work state on its parent:
+        a working state starts a round, ``idle`` or ``unknown`` ends it. ``session_message`` from
+        a parent names the call that delegated the child's current run, which becomes the id of
+        the round's Agent card. Each round is one Agent card, settled by the round's end; a
+        resumed child (SendMessage) runs a new round under a new card. Message text is never kept.
+        """
+        update = payload.get("update")
+        parent = payload.get("sessionId")
+        if self._children_stopped or not isinstance(update, Mapping) or not isinstance(parent, str):
+            return []
+        if parent != self.session_id and parent not in self._known_children:
+            return []
+        kind = update.get("sessionUpdate")
+        if kind == "subagent_update":
+            return self._subagent_update(parent, update)
+        if kind == "session_message":
+            return self._session_message(parent, update)
+        return []
+
+    def feed_child_session(self, session_id: str, update: Mapping[str, Any]) -> list[StreamEvent]:
+        """A ``session/update`` of a subagents-RFD child session, nested under its round's card.
+
+        Only message, thought and tool-call updates pass: a child's model, mode, usage or command
+        updates must never change the root chat's state.
+        """
+        if self._children_stopped or session_id not in self._known_children:
+            return []
+        kind = update.get("sessionUpdate", update.get("session_update"))
+        if not isinstance(kind, str) or kind not in _CHILD_UPDATES:
+            label = loggable_kind(kind)
+            if label not in self._dropped_child_kinds:
+                self._dropped_child_kinds.add(label)
+                logger.debug("dropped child session update kind %s", label)
+            return []
+        child = self._children.get(session_id)
+        events = self._show_round(child) if child is not None else []
+        return events + self.feed(update, owner=session_id)
+
+    def _subagent_update(self, parent: str, update: Mapping[str, Any]) -> list[StreamEvent]:
+        child_id = update.get("sessionId")
+        if (not isinstance(child_id, str) or child_tool_id(child_id) is None
+                or child_id in (self.session_id, parent)):
+            return []
+        known = self._known_children.get(child_id)
+        if known is not None and known.owner != parent:
+            return []
+        title = bounded_text(update.get("title")) or (known.title if known else "")
+        role = bounded_text(update.get("description"), _SUBAGENT_TYPE_CHARS) or (known.role if known else "")
+        if known is None:
+            self._known_children[child_id] = _KnownChild(parent, title, role)
+            while len(self._known_children) > _CHILD_LIMIT:
+                oldest = next(child for child in self._known_children if child not in self._children)
+                del self._known_children[oldest]
+        else:
+            known.title, known.role = title, role
+        state = update.get("state")
+        work = state.get("state") if isinstance(state, Mapping) else None
+        child = self._children.get(child_id)
+        if work in _RFD_WORKING:
+            if child is not None:
+                child.waiting_on_shells = False
+                return []
+            if len(self._children) >= _CHILD_LIMIT:
+                if not self._children_limit_logged:
+                    self._children_limit_logged = True
+                    logger.debug("subagent sessions over %d live at once are not shown", _CHILD_LIMIT)
+                return []
+            self._child_sequence += 1
+            # A child's first round is its own node; a resumed child gets a node per round.
+            node_id = (f"child-round:{self._child_sequence}:{child_id}"
+                       if known is not None else f"child:{child_id}")
+            parent_anchor = self.session_anchor(parent) if parent != self.session_id else None
+            child = _ChildRound(child_id, parent, parent_anchor, node_id, title, time.monotonic(), role=role)
+            self._children[child_id] = child
+            self._child_lifecycle.append(ChildRoundEvent("child_round", child.round_id, "started"))
+            return []
+        if work in ("idle", "unknown") and child is not None:
+            assert isinstance(state, Mapping)
+            reason = state.get("stopReason") if work == "idle" else None
+            status = _RFD_END.get(reason, "failed") if isinstance(reason, str) else "interrupted"
+            if state.get("error") is not None:
+                status = "failed"
+            if status == "completed" and self._child_shells.get(child_id):
+                # Its turn ended on a wait for its own background shells: the round ends with them.
+                child.waiting_on_shells = True
+                return self._show_round(child)
+            return self._show_round(child) + self._finish_child(child, status)
+        return []
+
+    def _note_child_shell(self, call_id: str, owner: str) -> None:
+        """Count a background shell an RFD child launched as that child's work until it ends."""
+        if owner in self._known_children:
+            self._child_shells.setdefault(owner, {})[call_id] = None
+
+    def _end_child_shell(self, call_id: str) -> list[StreamEvent]:
+        """A child's background shell ended: a round waiting on it ends with its last shell."""
+        owner = next((child_id for child_id, shells in self._child_shells.items() if call_id in shells), None)
+        if owner is None:
+            return []
+        shells = self._child_shells[owner]
+        del shells[call_id]
+        if shells:
+            return []
+        del self._child_shells[owner]
+        child = self._children.get(owner)
+        if child is None or not child.waiting_on_shells:
+            return []
+        return self._show_round(child) + self._finish_child(child, "completed")
+
+    def _session_message(self, parent: str, update: Mapping[str, Any]) -> list[StreamEvent]:
+        """The sender's copy of a delegation: its id is the call that started the child's run."""
+        recipient = update.get("recipientSessionId")
+        child = self._children.get(recipient) if isinstance(recipient, str) else None
+        if update.get("senderSessionId") != parent or child is None or child.owner != parent:
+            return []
+        message = update.get("messageId")
+        card = message if (
+            child_tool_id(message) is not None and isinstance(message, str)
+            and message not in self._closed_children and message not in self._calls
+        ) else None
+        return self._show_round(child, card)
+
+    def _show_round(self, child: _ChildRound, card: str | None = None) -> list[StreamEvent]:
+        """The Agent card of an RFD round, once: under ``card`` when its delegation is known."""
+        if child.orphan_node or child.child_id not in self._known_children:
+            return []
+        if card is not None:
+            child.node_id = card
+        child.orphan_node = True
+        return [ToolUseEvent(
+            type="tool_use", tool_name="Agent",
+            tool_input=_agent_summary({"description": child.title, "subagent_type": child.role}),
+            tool_use_id=child.node_id, parent_tool_use_id=child.parent_anchor,
+        )]
+
     def _finish_child(self, child: _ChildRound, status: str) -> list[StreamEvent]:
         child.status = status
         if self._children.pop(child.child_id, None) is not None:
@@ -425,6 +612,7 @@ class UpdateNormalizer:
             description = call.description if call is not None else ""
             self._finished_children.append(FinishedChild(
                 child.anchor, description or child.title, child.started_at,
+                reports_in_turn=child.child_id in self._known_children,
             ))
         self._remember_closed_child(child)
         events: list[StreamEvent] = [self._child_result(child, call_id) for call_id in child.calls]
@@ -600,13 +788,14 @@ class UpdateNormalizer:
                 parent_tool_use_id=parent,
                 is_error=False,
                 exit_code=_terminal_exit(u),
-            )]
+            ), *self._end_child_shell(call_id)]
         if status in ("completed", "failed"):
             known = self._calls.pop(call_id, None)
             if known is not None and known.kind == "execute":
                 result = _shell_result(call_id, u, status, known, parent)
                 if result.background:
-                    self._remember_acked_shell(call_id)
+                    self._note_child_shell(call_id, known.owner)
+                    return [result, *self._remember_acked_shell(call_id)]
                 return [result]
             self._pending_agents.pop(call_id, None)
             if status == "completed" and _is_launch_ack(u):
@@ -620,6 +809,7 @@ class UpdateNormalizer:
                     tool_use_id=call_id,
                     parent_tool_use_id=parent if parent is not None else (known.parent if known else None),
                     is_error=status == "failed",
+                    schedule=saved_schedule(known, u) if status == "completed" and known is not None else None,
                 )
             ]
         call = self._calls.get(call_id)
@@ -647,11 +837,18 @@ class UpdateNormalizer:
         # `_pushToolLine`). A re-announce is sent only when the rendered name or input changed.
         return self._announce(call_id, call)
 
-    def _remember_acked_shell(self, call_id: str) -> None:
-        """Keep a background shell's call id until its process ends (bounded; the oldest goes first)."""
+    def _remember_acked_shell(self, call_id: str) -> list[StreamEvent]:
+        """Keep a background shell's call id until its process ends (bounded; the oldest goes first).
+
+        A forgotten shell's end can no longer be read, so a child round waiting on it ends now.
+        """
         self._acked_shells[call_id] = None
+        events: list[StreamEvent] = []
         while len(self._acked_shells) > _ACKED_SHELL_LIMIT:
-            del self._acked_shells[next(iter(self._acked_shells))]
+            oldest = next(iter(self._acked_shells))
+            del self._acked_shells[oldest]
+            events.extend(self._end_child_shell(oldest))
+        return events
 
     def _remember_subagent(self, call_id: str, call: _Call) -> None:
         """Keep the launch facts until a child round claims the transcript call."""
@@ -802,8 +999,12 @@ def _summary(call: _Call, raw: Any, name: str) -> str:
     if name == "Agent":
         return _agent_summary(raw)
     if name == "Skill":
-        skill = (raw.get("name") or raw.get("skill")) if isinstance(raw, Mapping) else None
-        return bounded_text(summarize_claude_tool_input("Skill", {"skill": bounded_text(skill)}))
+        if isinstance(raw, Mapping):
+            for key in ("name", "skill", "id", "skill_name"):
+                skill = bounded_text(raw.get(key)).strip()
+                if skill:
+                    return skill
+        return ""
     if call.kind == "execute":
         # A shell call is its command, one line of plain text; its working directory is not its summary.
         command = raw.get("command") if isinstance(raw, Mapping) else None
@@ -866,6 +1067,62 @@ def _content_text(u: Mapping[str, Any]) -> str:
         if isinstance(inner, Mapping) and inner.get("type") == "text" and isinstance(inner.get("text"), str):
             parts.append(inner["text"])
     return "\n".join(parts)
+
+
+# The managed ``schedule`` tool as each agent names it: Claude ``mcp__ciaobot__schedule``,
+# OpenCode ``ciaobot_schedule``, Codex ``Tool: ciaobot/schedule``.
+_SCHEDULE_TOOL = re.compile(r"(?:^|[\s:])(?:mcp__ciaobot__|ciaobot[_./])schedule$")
+_SCHEDULE_TITLE_CHARS = 120
+
+
+def _result_texts(u: Mapping[str, Any]) -> list[str]:
+    """Every text a completed call's frame carries: its ``content`` blocks and its ``rawOutput``."""
+    texts = [_content_text(u)]
+    raw = u.get("rawOutput")
+    # Claude sends the MCP result's blocks; OpenCode an object with the text as ``output``.
+    values = [raw.get("output"), raw.get("content")] if isinstance(raw, Mapping) else [raw]
+    for value in values:
+        if isinstance(value, str):
+            texts.append(value)
+        for block in value if isinstance(value, list) else []:
+            if isinstance(block, Mapping) and block.get("type") == "text" and isinstance(block.get("text"), str):
+                texts.append(block["text"])
+    return [text for text in texts if text.strip()]
+
+
+def saved_schedule(call: _Call, u: Mapping[str, Any]) -> dict[str, str] | None:
+    """``{"id", "action", "title"}`` when a completed managed ``schedule`` call saved a schedule.
+
+    Only a ``create`` or ``update`` whose result is ``{"ok": true, "data": {...}}`` naming the
+    saved schedule and its ``/schedules/<id>`` link counts. A preview (no link), a draft (another
+    tool), a refusal (``ok: false``) or an error text is None.
+    """
+    if not any(_SCHEDULE_TOOL.search(name) for name in (call.claude_tool, call.name) if name):
+        return None
+    # The completed frame may be the first to carry the full input.
+    raw = call.raw_input if isinstance(call.raw_input, Mapping) and call.raw_input else u.get("rawInput")
+    if isinstance(raw, Mapping) and isinstance(raw.get("arguments"), Mapping):
+        raw = raw["arguments"]  # Codex wraps an MCP call's arguments with its server and tool.
+    action = raw.get("action") if isinstance(raw, Mapping) else None
+    if action not in ("create", "update"):
+        return None
+    for text in _result_texts(u):
+        try:
+            result = json.loads(text)
+        except ValueError:
+            continue
+        data = result.get("data") if isinstance(result, dict) and result.get("ok") is True else None
+        schedule_id = data.get("schedule_id") if isinstance(data, dict) else None
+        if not isinstance(schedule_id, str) or not schedule_id or not isinstance(data, dict):
+            continue
+        if data.get("href") != f"/schedules/{quote(schedule_id, safe='')}":
+            continue
+        return {
+            "id": schedule_id,
+            "action": action,
+            "title": bounded_text(data.get("title"), _SCHEDULE_TITLE_CHARS).strip(),
+        }
+    return None
 
 
 def _has_terminal_exit(u: Mapping[str, Any]) -> bool:
@@ -959,13 +1216,33 @@ def _shell_pid(meta: Mapping[str, Any]) -> int | None:
 def _shell_output_path(meta: Mapping[str, Any]) -> str:
     """The output file from structured launch metadata, only when it lies where a shell writes its output.
 
-    No provider metadata carries it today (the fixtures show it only in the acknowledgement text,
-    which is never read), so this is empty until an adapter sends ``metadata.outputPath``.
+    No provider metadata carries it today: :func:`_named_output_path` reads it from the launch
+    acknowledgement instead, and holds that path to these same checks.
     """
     path = meta.get("outputPath")
     if not isinstance(path, str) or len(path) > _SHELL_PATH_CHARS or ".." in path.split("/"):
         return ""
     return path if _SHELL_OUTPUT_PATH.fullmatch(path) else ""
+
+
+def _named_output_path(text: str, shell_id: str) -> str:
+    """The output file the launch acknowledgement *text* names for the structured *shell_id*, else "".
+
+    Claude says "Output is being written to: <dir>/tasks/<id>.output." and OpenCode "Output is
+    streaming to: <dir>/shell/<hex>/<id>.out". A path counts only after ``": "``, ending in the
+    file name of *shell_id* (an id the text itself supplied is not enough), and only when the
+    text names exactly one such path. It is then held to the same checks as a structured path.
+    """
+    if not shell_id or not _SHELL_ID.fullmatch(shell_id):
+        return ""
+    name = re.escape(shell_id)
+    pattern = re.compile(
+        rf": (/[^\s]*?/(?:tasks/{name}\.output|shell/[0-9a-f]{{1,64}}/{name}\.out))(?=\.?(?:\s|$))"
+    )
+    found = {match.group(1) for match in pattern.finditer(text)}
+    if len(found) != 1:
+        return ""
+    return _shell_output_path({"outputPath": found.pop()})
 
 
 def _shell_result(
@@ -991,6 +1268,9 @@ def _shell_result(
     )
     parent_id = parent if parent is not None else known.parent
     if is_ack:
+        structured_id = meta.get("shellID")
+        if not isinstance(structured_id, str) or not _SHELL_ID.fullmatch(structured_id):
+            structured_id = known.shell_task
         return ToolUseEvent(
             type="tool_result",
             tool_use_id=call_id,
@@ -1000,7 +1280,7 @@ def _shell_result(
             shell=True,
             shell_id=_shell_id(meta, known.shell_task, ack_text),
             shell_pid=_shell_pid(meta),
-            output_path=_shell_output_path(meta),
+            output_path=_shell_output_path(meta) or _named_output_path(ack_text, structured_id),
         )
     code = meta.get("exit")
     if not _is_int(code):

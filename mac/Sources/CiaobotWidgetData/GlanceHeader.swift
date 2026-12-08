@@ -14,29 +14,18 @@ public struct GlanceHeader: View {
     }
     public var body: some View {
         HStack(spacing: 6) {
-            if let mark = Self.mark {
-                // Use the PNG's alpha, so the black source pixels don't disappear in tinted widgets.
-                Rectangle()
-                    .fill(renderingMode == .fullColor ? accent : Color.primary)
-                    .mask(mark.resizable().scaledToFit())
-                    .frame(width: 17, height: 17)
-                    .accessibilityHidden(true)
-            }
+            // A filled shape, not the template PNG: tinted and clear Home
+            // Screens left the PNG's slot empty, even as a mask; a shape
+            // renders like the text beside it.
+            CiaoMark()
+                .fill(renderingMode == .fullColor ? accent : Color.primary)
+                .frame(width: 17, height: 17)
+                .accessibilityHidden(true)
             Text(title).font(.caption.weight(.semibold)).lineLimit(1)
             Spacer(minLength: 4)
             Text(source).font(.caption2).foregroundStyle(.secondary).lineLimit(1).privacySensitive()
         }
     }
-
-    // The app and widget extension ship this PNG as a loose bundle resource.
-    private static let mark: Image? = {
-        guard let url = Bundle.main.url(forResource: "mark_template", withExtension: "png") else { return nil }
-        #if os(macOS)
-        return NSImage(contentsOf: url).map { Image(nsImage: $0) }
-        #else
-        return UIImage(contentsOfFile: url.path).map { Image(uiImage: $0) }
-        #endif
-    }()
 }
 
 public enum GlancePalette {

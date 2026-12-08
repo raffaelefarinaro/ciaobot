@@ -163,8 +163,8 @@ class _AdmissionSnapshot:
         "user_turn_count", "turn_owner", "last_activity_at", "last_read_at",
         "user_turn_images", "user_turn_ids", "user_turn_timings", "user_turn_unattended",
         "user_turn_origin", "user_turn_hops", "user_turn_send_ids", "helper", "postprocess",
-        "failure_id", "retry_recovery", "retry_schedule_id", "agent_retries", "agent_turn_starts",
-        "agent_creates",
+        "failure_id", "failure_resend", "retry_recovery", "retry_schedule_id", "agent_retries",
+        "agent_turn_starts", "agent_creates",
     )
 
     def __init__(self, chat: ChatInfo, *, source_only: bool = False) -> None:
@@ -281,6 +281,8 @@ from ciao.config import (
     DEFAULT_WORKSPACE_NAME,
     MAX_IMAGE_SIZE_BYTES,
     BridgeConfig,
+    image_too_large_message,
+    registered_workspace_name,
 )
 from ciao import shared_brain
 from ciao.context.capsule import (
@@ -582,6 +584,19 @@ def _stored_retry_prompt_parts(row: dict[str, Any]) -> PromptParts:
     if not schedule_id or not isinstance(record, dict) or record.get("schedule_id") != schedule_id:
         return ()
     return verified_prompt_parts(record.get("parts"), str(row.get("retry_prompt") or ""))
+
+
+def _stored_failure_resend(value: object) -> dict:
+    """A saved unsent-failure request, or {} when the record is not one."""
+    if not isinstance(value, dict):
+        return {}
+    prompt = value.get("prompt")
+    images = value.get("images")
+    if not isinstance(prompt, str) or not prompt.strip():
+        return {}
+    if not isinstance(images, list) or not all(isinstance(ref, str) for ref in images):
+        return {}
+    return {"prompt": prompt, "images": list(images), "unattended": value.get("unattended") is True}
 
 
 def _recovery_state(marker: object) -> str:
@@ -1068,6 +1083,11 @@ class ChatInfo:
     # last turn did not fail; cleared when a new turn starts.
     last_error: str = ""
     failure_id: str = ""
+    # The failed turn's request when its prompt never reached the agent
+    # (``{"prompt", "images", "unattended"}``), else empty. Set with
+    # ``failure_id``; a Retry then re-sends it instead of "continue"
+    # (``resend_unsent_failure``).
+    failure_resend: dict = field(default_factory=dict)
     # restart_resume.PROCESS_TOKEN of the process running this chat's turn, set
     # when a turn starts and cleared when it ends; a foreign token at boot is a
     # turn a restart or crash cut off (#2128). Never sent to clients.
@@ -1324,8 +1344,15 @@ class ChatInfo:
             "failure_id": self.failure_id,
             "recovery_eligible": bool(not self.archived and self.session_id and self.last_error
                                       and self.failure_id and self.last_response_status == "error"
+                                      and not self.failure_resend
                                       and (self.retry_status != "pending" or
                                            isinstance(self.retry_recovery, dict) and self.retry_recovery.get("mode") == "continue" and self.retry_recovery.get("state") == "active")),
+            # The failed turn never reached the agent: a Retry re-sends the original
+            # request (``resend_unsent_failure``) rather than recovering with "continue".
+            "resend_eligible": bool(not self.archived and self.memory_draft is None
+                                    and self.failure_resend and self.last_error
+                                    and self.failure_id and self.last_response_status == "error"
+                                    and self.retry_status != "pending"),
             "title_status": self.title_status,
             "actions": [action_payload(a) for a in self.actions],
             "pending_question": self.pending_question,
@@ -1668,9 +1695,6 @@ class ProjectChatManager:
         # replies to the same chat cancel the previous timer and start a
         # new one (coalesce rapid replies into a single push).
         self._pending_push: dict[str, asyncio.Task] = {}
-        # Chats whose current unattended turn had a permission request denied.
-        # A loop run that hit one is not a quiet run, whatever its text says.
-        self._unattended_denials: set[str] = set()
         self._archive_locks: dict[str, asyncio.Lock] = {}
         # Only tracked while an ordinary archive is in flight, including lock waiters.
         self._archive_send_generation: dict[str, int] = {}
@@ -1811,6 +1835,7 @@ class ProjectChatManager:
                 last_response_status=cd.get("last_response_status", ""),
                 last_error=cd.get("last_error", ""),
                 failure_id=cd.get("failure_id", ""),
+                failure_resend=_stored_failure_resend(cd.get("failure_resend")),
                 turn_owner=str(cd.get("turn_owner", "") or ""),
                 user_turn_count=cd.get("user_turn_count", 0),
                 turn_index_base=int(cd.get("turn_index_base", 0) or 0),
@@ -1846,7 +1871,7 @@ class ProjectChatManager:
                 retry_provenance=_load_retry_provenance(cd.get("retry_provenance")),
                 retry_schedule_id=_literal_schedule_id(cid, cd),
                 retry_recovery=cd.get("retry_recovery", ""),
-                handover_messages=chat_service._normalize_handover_messages(
+                handover_messages=chat_service._clean_handover_messages(
                     list(cd.get("handover_messages", []))
                 ),
                 handover_context_pending=bool(cd.get("handover_context_pending", False)),
@@ -1968,6 +1993,7 @@ class ProjectChatManager:
                     "last_response_status": c.last_response_status,
                     "last_error": c.last_error,
                     "failure_id": c.failure_id,
+                    "failure_resend": c.failure_resend,
                     "turn_owner": c.turn_owner,
                     "user_turn_count": c.user_turn_count,
                     "turn_index_base": c.turn_index_base,
@@ -5163,11 +5189,10 @@ class ProjectChatManager:
         )
         new_chat.thinking_level = chat.thinking_level
         
-        # Seed handover messages
-        new_chat.handover_messages = chat_service._normalize_handover_messages(
-            chat_service.strip_engine_fields(parsed_messages),
-            max_messages=chat_service._PROVIDER_HANDOVER_MAX_MESSAGES,
-            max_chars=chat_service._PROVIDER_HANDOVER_MAX_CHARS,
+        # The whole archived history stays visible; `_format_handover_context`
+        # bounds what the next prompt carries.
+        new_chat.handover_messages = chat_service._clean_handover_messages(
+            chat_service.strip_engine_fields(parsed_messages)
         )
         new_chat.handover_context_pending = True
         
@@ -5313,21 +5338,22 @@ class ProjectChatManager:
         *,
         provider: str,
         model: str,
-        messages: list[dict] | None = None,
     ) -> ChatInfo | None:
         """Switch a started chat to a new provider via explicit handover.
 
         This intentionally bypasses `update_chat`'s cross-provider guard by
-        resetting the active provider session and preserving visible messages
-        as a handover context pack for the next turn.
+        resetting the active provider session. The chat's whole visible history
+        is read here, from its earlier handover rows and the old provider's
+        durable transcript, never from the caller; only the context pack the
+        next turn carries is bounded.
         """
         if chat_id not in self._chats:
             return None
         with self._chat_lifecycle_guard(chat_id):
-            return self._handover_chat_guarded(chat_id, provider=provider, model=model, messages=messages)
+            return self._handover_chat_guarded(chat_id, provider=provider, model=model)
 
     def _handover_chat_guarded(
-        self, chat_id: str, *, provider: str, model: str, messages: list[dict] | None = None
+        self, chat_id: str, *, provider: str, model: str
     ) -> ChatInfo | None:
         chat = self._chats.get(chat_id)
         if chat is None:
@@ -5351,24 +5377,38 @@ class ProjectChatManager:
 
         old_provider = chat.provider
         old_model = chat.model
-        # `sent_context` is engine-written only: a client row carrying one is
-        # stripped so the disclosure always reflects what this handover sent.
-        messages = chat_service.strip_engine_fields(messages)
-        rows = chat_service._normalize_handover_messages(
-            messages,
+        ctx = ChatContext.for_web(chat_id)
+        # Everything the chat showed before this handover: the history earlier
+        # handovers carried (with their engine-written markers), then the old
+        # provider's durable transcript from where its stint began. Every
+        # provider records its turns there, so tool and thinking traces drop
+        # out but no user or assistant text does.
+        prior = chat_service._clean_handover_messages(chat.handover_messages)
+        stint = self._transcripts.current_messages(
+            ctx, old_provider,
+            start_turn=chat_service.handover_transcript_start(prior),
+        )
+        rows = [*prior, *chat_service._clean_handover_messages(stint)]
+        marker = chat_service._handover_marker(
+            old_provider=old_provider,
+            old_model=old_model,
+            new_provider=provider,
+            new_model=resolved_model,
+        )
+        # Only the pack the next turn carries is bounded; the rows stay whole
+        # because they are also the chat's visible pre-handover history.
+        pack_rows = chat_service._normalize_handover_messages(
+            rows,
             max_messages=chat_service._PROVIDER_HANDOVER_MAX_MESSAGES,
             max_chars=chat_service._PROVIDER_HANDOVER_MAX_CHARS,
         )
-        rows.append(
-            chat_service._handover_marker(
-                old_provider=old_provider,
-                old_model=old_model,
-                new_provider=provider,
-                new_model=resolved_model,
-            )
-        )
-        rows[-1]["sent_context"] = chat_service.format_provider_handover(rows)
-        chat.handover_messages = rows
+        marker["sent_context"] = chat_service.format_provider_handover([*pack_rows, marker])
+        # Turns the new provider's transcript already holds (an earlier stint
+        # on it) are carried above, so its stint starts after them.
+        transcript_start = self._transcripts.peek_turn_count(ctx, provider)
+        if transcript_start:
+            marker["transcript_start"] = transcript_start
+        chat.handover_messages = [*rows, marker]
         chat.handover_context_pending = True
         chat.provider = provider
         chat.model = resolved_model
@@ -5384,7 +5424,6 @@ class ProjectChatManager:
         chat.turn_index_base = chat.user_turn_count
         chat.last_activity_at = chat_service._now_iso()
 
-        ctx = ChatContext.for_web(chat_id)
         self._state.reset_active_session(ctx)
         self._cancel_between_turns_drain(chat_id)
         provider_service = self._pop_provider(chat_id)
@@ -6884,8 +6923,9 @@ class ProjectChatManager:
         the routine firing at all, which is worse than running it in the primary
         workspace. The mismatch is logged so a misconfigured entry is visible.
         """
-        workspace = (getattr(entry, "workspace", "") or "").strip().lower()
-        if self._is_known_workspace(workspace):
+        stored = (getattr(entry, "workspace", "") or "").strip()
+        workspace = registered_workspace_name(stored, self._workspace_names())
+        if workspace:
             return workspace
 
         schedule_id = getattr(entry, "schedule_id", "") or ""
@@ -6896,11 +6936,11 @@ class ProjectChatManager:
         # hardcode "personal", since an install may have no workspace by that
         # name at all.
         primary = self._config.primary_workspace()
-        if workspace:
+        if stored:
             logger.info(
                 "Schedule %s names unknown workspace %r; running in %r",
                 schedule_id or "<unknown>",
-                workspace,
+                stored,
                 primary,
             )
         return primary
@@ -7290,7 +7330,6 @@ class ProjectChatManager:
         managed_mcp = None
         if service is not None and project is not None and require_mcp:
             managed_mcp = service.attachment_for_chat(chat, project)
-            self.actions_runtime.bind_input_answer_grant(chat.chat_id, managed_mcp.generation)
             from dataclasses import replace
             managed_mcp = replace(
                 managed_mcp,
@@ -8876,7 +8915,10 @@ class ProjectChatManager:
         self._settle_schedule_retry(chat_id, succeeded=False)
         return chat
 
-    def arm_network_retry(self, chat_id: str, prompt: str = "", *, provenance: dict | None = None) -> str:
+    def arm_network_retry(
+        self, chat_id: str, prompt: str = "", *, provenance: dict | None = None,
+        image_refs: list[str] | None = None,
+    ) -> str:
         """Arm or re-arm a deferred re-run of this chat's prompt after a network outage.
 
         Returns "armed", "exhausted", "no_prompt" or "not_found". With no prompt,
@@ -8897,6 +8939,9 @@ class ProjectChatManager:
             text = (live.prompt_text or "").strip()
         if not text:
             return "no_prompt"
+        images = list(image_refs or [])
+        if not images and chat.retry_status == "pending" and chat.retry_kind == _NETWORK_RETRY_KIND and text == chat.retry_prompt:
+            images = list(chat.retry_image_refs)
         if chat.retry_kind != _NETWORK_RETRY_KIND:
             # Same budget rule as _arm_retry: a new kind starts at zero.
             chat.retry_kind = _NETWORK_RETRY_KIND
@@ -8909,6 +8954,7 @@ class ProjectChatManager:
             text,
             reason=_NETWORK_RETRY_REASON,
             interval_seconds=_network_retry_interval(chat.retry_attempts),
+            image_refs=images,
             _network=True,
             _prompt_parts=prompt_parts,
             _provenance=provenance,
@@ -8918,6 +8964,51 @@ class ProjectChatManager:
         if live is not None:
             live.network_retry_armed = True
         return "armed"
+
+    def resend_unsent_failure(self, chat_id: str, failure_id: str) -> ChatStream | None:
+        """Re-send the request of a failed turn whose prompt never reached the agent.
+
+        The person's Retry on such a failure: nothing ran, so the original
+        request is sent again as it was (a "continue" would answer a turn the
+        agent never saw). Goes through the literal retry slot, so it fires as
+        a Retry turn with the failed turn's author and unattended flag. Returns
+        the started stream, or None when the failure changed, a retry is
+        already pending, or the chat is busy.
+        """
+        chat = self._chats.get(chat_id)
+        if chat is None or chat.archived or chat.memory_draft is not None:
+            return None
+        resend = chat.failure_resend
+        if (
+            not resend or not failure_id or chat.failure_id != failure_id
+            or chat.last_response_status != "error" or chat.retry_status == "pending"
+            or self._broker.get(chat_id) is not None
+        ):
+            return None
+        prompt = str(resend.get("prompt") or "")
+        unattended = resend.get("unattended") is True
+        provenance = self._failed_turn_provenance(chat)
+        origin = str(provenance.get("origin") or "")
+        armed = self.set_chat_retry(
+            chat_id,
+            prompt,
+            image_refs=list(resend.get("images") or []),
+            reason=chat.last_error or "retry",
+            unattended=unattended,
+            _prompt_parts=() if unattended else ((origin, prompt.strip()),),
+            _provenance=provenance,
+            require_empty=True,
+        )
+        if armed is None:
+            return None
+        stream = self.try_chat_retry_now(chat_id, schedule_id=armed.retry_schedule_id)
+        if stream is None:
+            # Never leave an hourly retry behind a click that did not start.
+            try:
+                self.stop_chat_retry(chat_id, allow_recovery=False, schedule_id=armed.retry_schedule_id)
+            except ValueError:
+                logger.info("chat %s: the unstarted resend's retry already changed", chat_id)
+        return stream
 
     def _exhaust_network_retry(self, chat: ChatInfo) -> None:
         logger.warning(
@@ -9609,11 +9700,11 @@ class ProjectChatManager:
                     self._release_shell_finished_waiting(chat_id)
                     chat_meta.last_error = ""
                     chat_meta.failure_id = ""
+                    chat_meta.failure_resend = {}
                     with stream.publish_lock:
                         turn_index = chat_meta.user_turn_count
                         chat_meta.user_turn_count = turn_index + 1
                         chat_meta.user_turn_ids[str(turn_index)] = uuid.uuid4().hex
-                        self._unattended_denials.discard(chat_id)
                         chat_meta.turn_owner = restart_resume.PROCESS_TOKEN
                         if image_refs:
                             chat_meta.user_turn_images[str(turn_index)] = list(image_refs)
@@ -10056,10 +10147,6 @@ class ProjectChatManager:
         except Exception:
             logger.exception("Schedule run notice could not be published for %s", chat_id)
 
-    def note_unattended_denial(self, chat_id: str) -> None:
-        """A permission request was denied for an unattended turn of this chat."""
-        self._unattended_denials.add(chat_id)
-
     def _loop_run_quiet(self, chat: ChatInfo) -> bool:
         """True for a clean run of a chat-owned loop that is still going.
 
@@ -10076,7 +10163,7 @@ class ProjectChatManager:
             or chat.pending_permission
             or chat.last_error
             or chat.last_response_status != "success"
-            or chat.chat_id in self._unattended_denials
+            or any(action.state in ("open", "working", "waiting") for action in chat.actions)
         ):
             return False
         store = self.schedule_store
@@ -10198,7 +10285,6 @@ class ProjectChatManager:
         failed = (
             bool(chat.last_error)
             or chat.last_response_status != "success"
-            or chat.chat_id in self._unattended_denials
         )
         return failed and owned[0].fail_streak + 1 >= LOOP_FAIL_LIMIT
 
@@ -11664,14 +11750,38 @@ class ProjectChatManager:
     async def _llm_chat_title(
         self, chat: ChatInfo, user_text: str, assistant_text: str
     ) -> str | None:
-        """One-shot model fallback for the chat title, or None on any failure.
+        """One-shot model fallback for the chat title, or None on any failure."""
+        project = self._projects.get(chat.project_id)
+        return await self.llm_title(
+            user_text,
+            assistant_text,
+            provider=getattr(chat, "provider", "") or "claude",
+            workspace=getattr(project, "workspace", None) if project else None,
+            source_model=chat.model,
+            cwd=self._agent_root_for_chat(chat.chat_id),
+            label=chat.chat_id,
+        )
+
+    async def llm_title(
+        self,
+        user_text: str,
+        assistant_text: str = "",
+        *,
+        provider: str,
+        workspace: str | None,
+        source_model: str = "",
+        cwd: Path,
+        timeout_s: float = _TITLE_LLM_TIMEOUT_S,
+        label: str = "",
+    ) -> str | None:
+        """The titler's one-shot model call: a short title for a text, or None on any failure.
 
         Runs through the same one-shot plumbing as insights and the schedule
         attention classifier (model resolution included), so a slow local
-        model or an unavailable backend degrades to the deterministic
-        fallback instead of raising into the titler task.
+        model or an unavailable backend degrades to the caller's
+        deterministic fallback instead of raising. Chats and schedules
+        created from the web form share it.
         """
-        provider = getattr(chat, "provider", "") or "claude"
         user_text = (user_text or "").strip()
         if not user_text or not provider_registry.is_enabled(self._config, provider):
             return None
@@ -11679,22 +11789,20 @@ class ProjectChatManager:
             from ciao.insights import resolve_insights_model
             from ciao.providers.oneshot import run_oneshot
 
-            project = self._projects.get(chat.project_id)
-            workspace = getattr(project, "workspace", None) if project else None
             model = resolve_insights_model(
-                self._config, workspace, provider, source_model=chat.model
+                self._config, workspace, provider, source_model=source_model
             )
             reply = (assistant_text or "").strip()
             text = await run_oneshot(
                 _title_prompt(user_text, reply),
                 system_prompt=_TITLE_SYSTEM_PROMPT,
                 model=model,
-                timeout_s=_TITLE_LLM_TIMEOUT_S,
+                timeout_s=timeout_s,
                 provider=provider,
-                cwd=self._agent_root_for_chat(chat.chat_id),
+                cwd=cwd,
             )
-        except Exception:  # noqa: BLE001 — any titler failure degrades to tier 3
-            logger.info("LLM title fallback failed for %s", chat.chat_id, exc_info=True)
+        except Exception:  # noqa: BLE001 — any titler failure degrades to the fallback
+            logger.info("LLM title fallback failed for %s", label, exc_info=True)
             return None
         return chat_service._clean_llm_title(text)
 
@@ -11883,6 +11991,15 @@ class ProjectChatManager:
         The re-home of a deleted target counts too: that project is where the
         run's chat would be opened.
         """
+        if entry.command_approval:
+            chat = self._chats.get(entry.web_chat_id or "")
+            project = self._projects.get(chat.project_id) if chat is not None else None
+            registration = self._config.workspace(entry.workspace)
+            if (chat is None or chat.archived or project is None
+                    or entry.web_project_id or project.workspace != entry.workspace
+                    or registration is None or not registration._lifetime_persisted
+                    or entry.command_scope_key(project.project_id, registration.lifetime_id) != entry.command_approval):
+                return "the approved command or its original chat changed"
         project_id = getattr(entry, "web_project_id", "") or ""
         if project_id:
             project = self._projects.get(project_id)
@@ -12018,16 +12135,18 @@ class ProjectChatManager:
         fallback_project_id = getattr(entry, "fallback_project_id", "") or ""
         if fallback_project_id and fallback_project_id in self._projects:
             return self._projects[fallback_project_id]
-        workspace = getattr(entry, "workspace", "") or ""
+        # Workspace names are unique case-insensitively, and a stored name may
+        # differ in case from the registered spelling the projects carry.
+        workspace = (getattr(entry, "workspace", "") or "").strip().casefold()
         if workspace:
             for p in self._projects.values():
-                if p.workspace == workspace and p.name == "General":
+                if p.workspace.casefold() == workspace and p.name == "General":
                     return p
             for p in self._projects.values():
                 # The app's own Memory project is never a re-home target: a
                 # run there would open an ordinary chat in a project where
                 # every chat is silenced.
-                if p.workspace == workspace and p.kind != MEMORY_PROJECT_KIND:
+                if p.workspace.casefold() == workspace and p.kind != MEMORY_PROJECT_KIND:
                     return p
         return None
 
@@ -12249,7 +12368,7 @@ class ProjectChatManager:
         target.write_bytes(data)
         if len(data) > MAX_IMAGE_SIZE_BYTES:
             target.unlink(missing_ok=True)
-            raise ValueError("Image too large")
+            raise ValueError(image_too_large_message(MAX_IMAGE_SIZE_BYTES))
         mime = guess_media_type(filename) or f"image/{ext.lstrip('.')}"
         return ImageAttachment(
             path=target.resolve(),

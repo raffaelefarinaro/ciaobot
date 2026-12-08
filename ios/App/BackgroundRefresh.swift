@@ -1,6 +1,5 @@
 import BackgroundTasks
 import UserNotifications
-import WidgetKit
 
 /// Best-effort catch-up while the app is suspended, until the engine can push:
 /// iOS decides when this runs. It refreshes the widget feed and posts a
@@ -46,6 +45,6 @@ enum BackgroundRefresh {
         }
         seen = current
         defaults.set(Array(seen), forKey: seenKey)
-        WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.kind)
+        await MainActor.run { WidgetReloads.reloadNow(WidgetSnapshot.kind, TaskGlance.kind) }
     }
 }

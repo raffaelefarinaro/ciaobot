@@ -352,7 +352,7 @@ web/
                            the Chat details window's surface, border, radius, shadow and 44px title bar
                            over hairline `docked-row` links and `docked-fact` definition rows
     components/Automation*.vue  the Automations pages: AutomationSchedulesPage (system routines, your
-                           routines, the Missed notice, Recent runs), AutomationLoopsPage, AutomationListRow
+                           routines, the Needs a rerun notice, Recent runs), AutomationLoopsPage, AutomationListRow
                            (one automation as a ListRow), AutomationsSwitcher (the phone / collapsed-sidebar
                            three-segment switcher); SchedulePanel.vue hosts them and the Webhooks page
     components/WorkspaceTile.vue  the tinted 1-9 / initial tile for a workspace on the settings pages
@@ -515,6 +515,8 @@ Comment highlights inside an HTML artifact are painted with the CSS Custom Highl
 ### WebSocket suspension
 
 iOS Safari suspends JS and WebSockets when the PWA is backgrounded. On resume, `readyState` may still report `OPEN` while no events flow. Listen for `visibilitychange` (visible) and `pageshow` (bfcache restore) on any view that depends on a WebSocket, and force-disconnect + reconnect.
+
+For chats, replace the events socket without waiting for the old socket to close or for transcript history to load. The new snapshot is authoritative for whether the engine is working, including automatic follow-up turns. An idle snapshot clears a stale live indicator immediately if the reply is already visible.
 
 ### Model chips and the workspace default
 
@@ -982,6 +984,9 @@ heading bars and project indentation as the loaded sidebar.
   as an app, Notifications, Keyboard shortcuts (the binding list is collapsed
   by default), Start at sign-in, Appearance (`#appearance`) and Open source.
   On Ciaobot for Mac, This Mac offers Start at sign-in and Show in Menu Bar.
+  On a phone (`isPhone()` in `lib/pwaPlatform.ts`: iPhone or Android phone,
+  not iPad), General drops Keyboard shortcuts and Start at sign-in, and the
+  Devices pairing card shows the address to add instead of its QR code.
   The Appearance card holds Theme and Font size rows in `SettingsView.vue`, and
   `settings/SettingsAppearance.vue` (Text contrast, Body font, Custom colours with `settings/CustomColorsDialog.vue`; `lib/contrast.ts` holds the WCAG maths and refuses unreadable pairs). Appearance is engine-wide:
   `composables/useAppearanceSettings.ts` mirrors `/api/settings/appearance`, applies

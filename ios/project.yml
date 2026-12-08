@@ -20,11 +20,14 @@ targets:
       - path: App
       - path: ../mac/Sources/CiaobotMac/ForegroundPageReceipt.swift
       - path: Shared
-      - path: ../mac/Sources/CiaobotMac/Resources/mark_template.png
-        buildPhase: resources
+      - path: ../mac/Sources/CiaobotWidgetData/CiaoRing.swift
+      - path: ../mac/Sources/CiaobotWidgetData/GlanceGlyphs.swift
+      - path: ../mac/Sources/CiaobotWidgetData/ShareTitle.swift
       - path: ../mac/Sources/CiaobotWidgetData/GlanceHeader.swift
       - path: ../mac/Sources/CiaobotWidgetData/NativeDisplayText.swift
       - path: ../mac/Sources/CiaobotWidgetData/TaskGlance.swift
+      - path: ../mac/Sources/CiaobotWidgetData/WidgetReloadCoalescer.swift
+      - path: ../mac/Sources/CiaobotWidgetData/WorkingGlyphFrame.swift
       # Also in the app for its Debug widget preview (-CiaobotDebugWidgets).
       - path: Widgets/ChatsWidgetView.swift
     dependencies:
@@ -63,13 +66,14 @@ targets:
     platform: iOS
     sources:
       - path: Widgets
-      - path: ../mac/Sources/CiaobotMac/Resources/mark_template.png
-        buildPhase: resources
-      - path: ../mac/Sources/CiaobotWidgetData/TaskGlanceView.swift
       - path: Shared
+      - path: ../mac/Sources/CiaobotWidgetData/CiaoRing.swift
+      - path: ../mac/Sources/CiaobotWidgetData/GlanceGlyphs.swift
       - path: ../mac/Sources/CiaobotWidgetData/GlanceHeader.swift
       - path: ../mac/Sources/CiaobotWidgetData/NativeDisplayText.swift
       - path: ../mac/Sources/CiaobotWidgetData/TaskGlance.swift
+      - path: ../mac/Sources/CiaobotWidgetData/TaskGlanceView.swift
+      - path: ../mac/Sources/CiaobotWidgetData/WorkingGlyphFrame.swift
     entitlements:
       path: Widgets/CiaobotWidgets.entitlements
       properties:
@@ -94,9 +98,13 @@ targets:
     sources:
       - path: Share
       - path: Shared
+      - path: ../mac/Sources/CiaobotWidgetData/CiaoRing.swift
+      - path: ../mac/Sources/CiaobotWidgetData/GlanceGlyphs.swift
+      - path: ../mac/Sources/CiaobotWidgetData/ShareTitle.swift
       - path: ../mac/Sources/CiaobotWidgetData/GlanceHeader.swift
       - path: ../mac/Sources/CiaobotWidgetData/NativeDisplayText.swift
       - path: ../mac/Sources/CiaobotWidgetData/TaskGlance.swift
+      - path: ../mac/Sources/CiaobotWidgetData/WorkingGlyphFrame.swift
     entitlements:
       path: Share/CiaobotShare.entitlements
       properties:

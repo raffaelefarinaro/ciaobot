@@ -130,12 +130,14 @@
           <p class="hint">These preferences also apply in the Mac app’s menu-bar Settings.</p>
         </section>
 
-        <SettingsKeyboardShortcuts id="settings-keyboard-shortcuts" />
+        <!-- Phones have no hardware keyboard to bind, and the sign-in switch
+             belongs to the computer running the engine. -->
+        <SettingsKeyboardShortcuts v-if="!phone" id="settings-keyboard-shortcuts" />
 
         <!-- Start at sign-in. It changes whether the engine service starts at
              the *next* sign-in, never the engine running now, and never the
              optional app window SettingsAppInstall owns. -->
-        <SettingsEngineLogin v-if="!desktopClient || (!packageLoading && packageStatus?.mode !== 'bundled_app')" :app-managed="packageStatus?.mode === 'bundled_app'" />
+        <SettingsEngineLogin v-if="!phone && (!desktopClient || (!packageLoading && packageStatus?.mode !== 'bundled_app'))" :app-managed="packageStatus?.mode === 'bundled_app'" />
 
         <!-- Appearance: theme, type and colours, shared by every device. Its id is
              where /settings/appearance lands (router.ts). -->
@@ -1265,7 +1267,7 @@ import { ref, computed, nextTick, onMounted, onUnmounted, watch, provide } from 
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../lib/api'
 import { withoutProviderCatalogs } from '../lib/modelCatalogs'
-import { isDesktopClient, isIosClient } from '../lib/pwaPlatform'
+import { isDesktopClient, isIosClient, isPhone } from '../lib/pwaPlatform'
 import { describeInterruptedCards, type RestartBlocker } from '../lib/restartBlockers'
 import { errorMessage, apiErrorMessage, errorPayload, errorPayloadList } from '../lib/errorMessage'
 import {
@@ -1364,6 +1366,7 @@ const route = useRoute()
 const engineHost = window.location.hostname || 'Not reported'
 const desktopClient = isDesktopClient()
 const iosClient = isIosClient()
+const phone = isPhone()
 const router = useRouter()
 const fileViewer = useFileViewerStore()
 const projectStore = useProjectStore()

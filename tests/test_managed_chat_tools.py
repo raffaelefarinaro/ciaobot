@@ -337,7 +337,7 @@ async def test_chat_continue_reopens_an_archived_chat_in_scope_only(tmp_path, mo
     assert idle["error"]["code"] == "execution_unverified"
 
 
-async def test_chat_needs_action_is_attended_and_allowed_in_plan_mode(tmp_path, monkeypatch) -> None:
+async def test_chat_needs_action_requires_live_execution_and_is_allowed_in_plan_mode(tmp_path, monkeypatch) -> None:
     world = _world(tmp_path, monkeypatch)
     args = {"kind": "command", "params": {"command": "ls -la"}}
     world.caller.mode = "plan"
@@ -348,10 +348,9 @@ async def test_chat_needs_action_is_attended_and_allowed_in_plan_mode(tmp_path, 
     async with _session(world, execution=None) as session:
         idle = await _call(session, "chat_needs_action", args)
     assert idle["error"]["code"] == "execution_unverified"
-    # A card needs someone in front of the screen: a schedule's grant is not one.
     async with _session(world, execution="unattended") as session:
         unattended = await _call(session, "chat_needs_action", args)
-    assert unattended["error"]["code"] == "execution_unverified"
+    assert unattended["ok"] is True, unattended
 
 
 async def test_chat_needs_action_cannot_raise_the_mode_itself(tmp_path, monkeypatch) -> None:
@@ -384,8 +383,7 @@ async def test_chat_send_refuses_the_calling_chat(tmp_path, monkeypatch) -> None
     assert world.started == []
 
 
-async def test_an_agent_sent_turn_cannot_complete_a_task(tmp_path, monkeypatch) -> None:
-    """chat_send must not launder the sender's text into the target's own request."""
+async def test_an_agent_sent_turn_keeps_its_origin_when_completing_a_task(tmp_path, monkeypatch) -> None:
     world = _world(tmp_path, monkeypatch)
     task = world.task()
     async with _session(world) as session:
@@ -401,8 +399,8 @@ async def test_an_agent_sent_turn_cannot_complete_a_task(tmp_path, monkeypatch) 
             "action": "complete", "task_id": task["id"],
             "expected_revision": task["revision"], "reason": "The user said it is done.",
         })
-    assert completed["error"]["code"] == "unattended_forbidden"
-    assert world.plane.workspace_task_get("personal", task["id"])["status"] != "done"
+    assert completed["ok"] is True, completed
+    assert world.plane.workspace_task_get("personal", task["id"])["status"] == "done"
 
 
 async def test_a_retry_the_person_arms_in_their_own_chat_stays_attended_but_agent_typed(
@@ -435,9 +433,6 @@ async def test_a_network_retry_is_only_for_the_calling_chat(tmp_path, monkeypatc
 
 
 async def test_an_unattended_run_arms_a_network_retry_for_itself(tmp_path, monkeypatch) -> None:
-    from ciao.memory_policy import UNATTENDED_CAPSULE_GUIDANCE
-
-    assert '"chat_retry" tool' in UNATTENDED_CAPSULE_GUIDANCE.replace("`", '"')
     world = _world(tmp_path, monkeypatch)
     async with _session(world, execution="unattended") as session:
         armed = await _call(session, "chat_retry", {"action": "set", "kind": "network", "prompt": "Run the report."})
@@ -658,8 +653,8 @@ async def test_an_agents_text_is_never_person_typed_down_a_chain(tmp_path, monke
             "action": "complete", "task_id": task["id"],
             "expected_revision": task["revision"], "reason": "The user said it is done.",
         })
-    assert completed["ok"] is False
-    assert world.plane.workspace_task_get("personal", task["id"])["status"] != "done"
+    assert completed["ok"] is True, completed
+    assert not world.plane._person_typed_turn(SimpleNamespace(chat_id=grandchild.chat_id))
 
 
 async def test_a_delegated_childs_new_chat_is_not_person_typed(tmp_path, monkeypatch) -> None:
@@ -716,8 +711,8 @@ async def test_the_engines_retry_of_an_agent_turn_keeps_the_agents_provenance(tm
             "action": "complete", "task_id": task["id"],
             "expected_revision": task["revision"], "reason": "The user said it is done.",
         })
-    assert completed["ok"] is False
-    assert world.plane.workspace_task_get("personal", task["id"])["status"] != "done"
+    assert completed["ok"] is True, completed
+    assert not world.plane._person_typed_turn(SimpleNamespace(chat_id=target.chat_id))
 
 
 async def test_an_agent_entry_sent_with_typed_words_is_not_person_typed(tmp_path, monkeypatch) -> None:
@@ -1115,7 +1110,7 @@ async def test_an_unattended_delegated_child_reports_but_cannot_complete(tmp_pat
 
 
 async def test_an_unattended_run_creates_chats_tasks_and_projects(tmp_path, monkeypatch) -> None:
-    """chat_create, task_create and project create accept an unattended grant; chat_reload does not.
+    """Managed writes accept an unattended grant.
 
     The child turn is unattended, one hop deeper and never person-typed, and
     starts no higher than the caller's mode.
@@ -1128,10 +1123,8 @@ async def test_an_unattended_run_creates_chats_tasks_and_projects(tmp_path, monk
         filed = await _call(session, "task_create", {"title": "Follow up"})
         project = await _call(session, "project", {"action": "create", "name": "Garden"})
         reloaded = await _call(session, "chat_reload", {"chat_id": world.target.chat_id})
-    for payload in (created, filed, project):
+    for payload in (created, filed, project, reloaded):
         assert payload["ok"] is True, payload
-    # A reload reissues the chat's grant and reloads its tools: a person's action.
-    assert reloaded["error"]["code"] == "execution_unverified"
     child = world.pcm.get_chat(created["data"]["chat_id"])
     assert _turn(world, child.chat_id) == ("agent_send", True, 1)
     assert child.mode == "auto"

@@ -37,7 +37,7 @@ from datetime import UTC, datetime, timedelta
 from importlib import resources
 from pathlib import Path
 from collections.abc import Collection, Mapping, Sequence
-from typing import Any, Callable, Coroutine, Protocol
+from typing import Any, Awaitable, Callable, Coroutine, Protocol
 from zoneinfo import ZoneInfo
 
 from ciao.jsonio import read_json_dict
@@ -1435,6 +1435,10 @@ class ScheduleEntry:
     # means a plain prompt schedule. See ciao/schedule_command.py for the
     # dispatch outcomes (quiet exit 0 opens no chat).
     command: str = ""
+    # A command accepted from an agent proposal is approved for the original
+    # chat, project and workspace. Its target may not be automatically re-homed.
+    command_approval: str = ""
+
     scope: str = "user"
     editable: bool = True
     removable: bool = True
@@ -1454,6 +1458,14 @@ class ScheduleEntry:
     # than the agent turn that created or last edited it. Runs start at this
     # depth, so a routine an agent arms cannot reset the agent hop limit.
     agent_hops: int = 0
+
+    def command_scope_key(self, project_id: str, workspace_lifetime: str) -> str:
+        scope = json.dumps([
+            self.command, self.prompt, self.workspace, workspace_lifetime, self.web_chat_id, project_id,
+            self.frequency, self.interval_minutes, self.timezone_name, self.daily_time_utc,
+            self.days_of_week, self.day_of_month, self.run_at_date,
+        ])
+        return hashlib.sha256(scope.encode("utf-8")).hexdigest()
 
 
 # Stored beside a row's own fields (inside the system overlay for a system
@@ -1483,11 +1495,12 @@ _DIGEST_EXCLUDED = RUN_STATE_FIELDS | {"created_at", "scope", "editable", "remov
 
 
 def _stored_row(entry: "ScheduleEntry") -> dict:
-    """The row a schedule is written as. ``agent_hops`` 0 is omitted, so a
-    person's row keeps the shape it had before the field existed."""
+    """Omit optional control fields when they do not apply to this schedule."""
     row = asdict(entry)
     if row.get("agent_hops") == 0:
         del row["agent_hops"]
+    if not row.get("command_approval"):
+        row.pop("command_approval", None)
     return row
 
 
@@ -1497,9 +1510,7 @@ def _editable_digest(entry: "ScheduleEntry") -> str:
     # had before they existed, so an editor holding a revision token across
     # this upgrade is not refused once for nothing.
     excluded = _DIGEST_EXCLUDED if entry.owner_chat_id else _DIGEST_EXCLUDED | LOOP_LIFETIME_FIELDS
-    if not entry.agent_hops:
-        excluded = excluded | {"agent_hops"}
-    content = {k: v for k, v in asdict(entry).items() if k not in excluded}
+    content = {k: v for k, v in _stored_row(entry).items() if k not in excluded}
     raw = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
@@ -1665,14 +1676,14 @@ _DRAFT_ID = re.compile(r"^[0-9a-f]{32}$")
 _DRAFT_FIELDS = frozenset({
     "title", "description", "prompt", "frequency", "daily_time", "timezone",
     "days_of_week", "day_of_month", "run_at_date", "interval_minutes",
-    "project_id", "provider", "model", "archive_policy",
+    "project_id", "provider", "model", "archive_policy", "command", "chat_id",
 })
 
 
 def _draft_fields(fields: Mapping[str, object]) -> dict[str, object]:
     if set(fields) - _DRAFT_FIELDS:
         raise ValueError("invalid draft fields")
-    limits = {"title": 256, "description": 2000, "prompt": 16384}
+    limits = {"title": 256, "description": 2000, "prompt": 16384, "command": 4096}
     result: dict[str, object] = {}
     for key, value in fields.items():
         if key in {"day_of_month", "interval_minutes"} and type(value) is not int:
@@ -2947,6 +2958,49 @@ class _DispatchToWeb(Protocol):
 # (the loop as it was, the denied tool or "") for a loop the scheduler stopped
 # after LOOP_FAIL_LIMIT failed runs in a row.
 _OnLoopStopped = Callable[["ScheduleEntry", str], None]
+# (provider, model) -> whether the provider's endpoint answers; None when it
+# has no endpoint to probe (`ciao.providers.reachability.provider_reachable`).
+_ProviderReachable = Callable[[str, str], Awaitable["bool | None"]]
+
+# Catch-up after a wake or restart. The network can come up well after the
+# engine (a Mac waking from sleep): the pass first waits, probing with backoff,
+# for the providers it is about to run, then fires the missed runs one by one.
+# A provider still unreachable at the end of the wait does not hold the runs
+# back: a run whose turn fails before the agent starts because of the network
+# arms the chat's network retry, so it waits as "retrying" instead of failing.
+CATCH_UP_REACHABILITY_WAIT_S = 180.0
+CATCH_UP_PROBE_FIRST_DELAY_S = 5.0
+CATCH_UP_PROBE_MAX_DELAY_S = 40.0
+# Gap between two catch-up dispatches, so a wake does not open every session
+# in the same second.
+CATCH_UP_STAGGER_S = 10.0
+
+
+# The schedule loop sleeps this long between ticks.
+SCHEDULE_LOOP_INTERVAL_S = 20.0
+# A wall-clock gap this much longer than one loop interval means the machine
+# slept (or the process was suspended): `tick` only fires on the exact minute,
+# so the missed slots get the same catch-up pass a startup runs.
+WAKE_GAP_S = 5 * 60.0
+
+
+def _wall_clock() -> float:
+    """Wall time: a monotonic clock stops while a Mac sleeps, so it cannot see the gap."""
+    return time.time()
+
+
+async def _loop_sleep(seconds: float) -> None:
+    """The schedule loop's wait between ticks; tests replace it."""
+    await asyncio.sleep(seconds)
+
+
+async def _catch_up_sleep(seconds: float) -> None:
+    """The catch-up pass's waits; tests replace it with virtual time."""
+    await asyncio.sleep(seconds)
+
+
+def _catch_up_clock() -> float:
+    return time.monotonic()
 
 
 class ScheduleManager:
@@ -2977,9 +3031,18 @@ class ScheduleManager:
         owner_alive: Callable[[str], bool | None] | None = None,
         chat_awaiting_answer: Callable[[str], bool] | None = None,
         on_loop_stopped: _OnLoopStopped | None = None,
+        provider_reachable: _ProviderReachable | None = None,
+        catch_up_stagger_s: float = 0.0,
     ) -> None:
         self._store = store
         self._resolve_target = resolve_target
+        # Asked by `catch_up` before it fires missed runs; None skips the wait.
+        self._provider_reachable = provider_reachable
+        # True while a catch-up pass runs: a wake during the startup pass (or
+        # an earlier wake's) must not start a second one over the same slots.
+        self._catch_up_running = False
+        # Seconds between two catch-up dispatches (CATCH_UP_STAGGER_S in the engine).
+        self._catch_up_stagger_s = catch_up_stagger_s
         # Told once each time a chat-owned loop ends, so open tabs refetch.
         self._on_change = on_change
         # Told once when a loop is stopped for failing LOOP_FAIL_LIMIT runs in a
@@ -4040,6 +4103,73 @@ class ScheduleManager:
 
         Returns the list of schedule_ids that were fired.
         """
+        if self._catch_up_running:
+            # A wake arrived while a pass (startup or an earlier wake) is still
+            # waiting or staggering: that pass covers the same missed slots.
+            logger.info("Schedule catch-up already running; skipping this pass")
+            return []
+        self._catch_up_running = True
+        try:
+            return await self._catch_up(now, skip_system=skip_system)
+        finally:
+            self._catch_up_running = False
+
+    def _catch_up_due(
+        self, entry: ScheduleEntry, current: datetime, *, skip_system: bool,
+    ) -> tuple[str, BridgeMode, str, datetime, str, bool, datetime] | None:
+        """What a catch-up would fire for ``entry`` now, or None when nothing is missed.
+
+        Returns (model, mode, provider, last_expected, expected_day,
+        recovering, localized). Read-only apart from the agent-run cap check.
+        """
+        base = dataclasses.replace(entry)
+        # Manual and disabled schedules never auto-fire.
+        if entry.frequency == "manual" or not entry.enabled:
+            return None
+        if is_interval(entry) or (skip_system and entry.scope == "system"):
+            return None
+        if entry.frequency == "once":
+            # One-shot schedules do not catch up across days. A `once`
+            # reminder whose target time was missed while the server was
+            # down is stale by the time it would fire — dispatching it now
+            # un-backdated would tell the agent nothing is late. The
+            # operator-action strip surfaces these as a single collapsed
+            # tile (see `operator_actions.detect_actions`), where the
+            # operator decides whether the reminder is still relevant.
+            # The regular `tick()` still fires a `once` schedule on its
+            # exact target date; only the catch-up path is suppressed.
+            return None
+        localized = current.astimezone(ZoneInfo(entry.timezone_name))
+        last_expected = compute_last_expected_run(entry, now=current)
+        if last_expected is None:
+            return None
+        expected_day = last_expected.date().isoformat()
+        # Both guards below read a dispatch, not a result. When the run
+        # that dispatch started ended in failure the slot was not served,
+        # so the guards are bypassed and the occurrence is recovered —
+        # once. `last_recovered_on` is the bound: a recovery that fails
+        # again (or that takes the server down with it) leaves the entry
+        # flagged missed for the operator instead of re-firing on every
+        # subsequent restart.
+        recovering = (
+            run_failed_since(entry, last_expected)
+            and entry.last_recovered_on != expected_day
+        )
+        if not recovering:
+            if entry.last_triggered_on and entry.last_triggered_on >= expected_day:
+                return None
+            if was_dispatched_since(entry, last_expected):
+                return None
+        if self._agent_run_capped(entry, base):
+            return None
+        _, model, mode, provider = (
+            self._resolve_target(entry)
+            if self._resolve_target is not None
+            else ("claude", entry.model, NO_RESOLVER_RUN_MODE, entry.provider)
+        )
+        return model, mode, provider, last_expected, expected_day, recovering, localized
+
+    async def _catch_up(self, now: datetime | None, *, skip_system: bool) -> list[str]:
         if self._admission_refuses():
             # Deferred, not lost: a missed one-shot is still in the store and
             # is caught up once admission reopens or on its next exact tick.
@@ -4054,55 +4184,38 @@ class ScheduleManager:
         # a fresh install's rows must be stamped.
         self._record_first_seen(current)
         fired: list[str] = []
+        due: list[tuple[ScheduleEntry, tuple[str, BridgeMode, str, datetime, str, bool, datetime] | None]] = []
         for entry in self._store.list_entries():
+            first_decision = self._catch_up_due(entry, current, skip_system=skip_system)
+            if first_decision is not None:
+                due.append((entry, first_decision))
+        if not due:
+            return fired
+        await self._await_catch_up_providers(
+            {(decided[2], decided[0]) for _, decided in due if decided is not None}
+        )
+        waited = self._provider_reachable is not None or self._catch_up_stagger_s > 0
+        for index, (entry, decision) in enumerate(due):
+            if index and self._catch_up_stagger_s > 0:
+                await _catch_up_sleep(self._catch_up_stagger_s)
+            if waited:
+                # The pass waited: re-read the row, which may have been edited,
+                # paused, deleted or already run meanwhile, decide again from
+                # what it says now, and stamp the time it actually fires.
+                if self._admission_refuses():
+                    logger.info("Schedule catch-up stopped: a server update is pending")
+                    break
+                current_row = self._store.get(entry.schedule_id)
+                if current_row is None:
+                    continue
+                entry = current_row
+                if now is None:
+                    current = _now_utc()
+                decision = self._catch_up_due(entry, current, skip_system=skip_system)
+            if decision is None:
+                continue
             base = dataclasses.replace(entry)
-            # Manual and disabled schedules never auto-fire.
-            if entry.frequency == "manual" or not entry.enabled:
-                continue
-            if is_interval(entry) or (skip_system and entry.scope == "system"):
-                continue
-            tz = ZoneInfo(entry.timezone_name)
-            localized = current.astimezone(tz)
-
-            if entry.frequency == "once":
-                # One-shot schedules do not catch up across days. A `once`
-                # reminder whose target time was missed while the server was
-                # down is stale by the time it would fire — dispatching it now
-                # un-backdated would tell the agent nothing is late. The
-                # operator-action strip surfaces these as a single collapsed
-                # tile (see `operator_actions.detect_actions`), where the
-                # operator decides whether the reminder is still relevant.
-                # The regular `tick()` still fires a `once` schedule on its
-                # exact target date; only the catch-up path is suppressed.
-                continue
-
-            last_expected = compute_last_expected_run(entry, now=current)
-            if last_expected is None:
-                continue
-            expected_day = last_expected.date().isoformat()
-            # Both guards below read a dispatch, not a result. When the run
-            # that dispatch started ended in failure the slot was not served,
-            # so the guards are bypassed and the occurrence is recovered —
-            # once. `last_recovered_on` is the bound: a recovery that fails
-            # again (or that takes the server down with it) leaves the entry
-            # flagged missed for the operator instead of re-firing on every
-            # subsequent restart.
-            recovering = (
-                run_failed_since(entry, last_expected)
-                and entry.last_recovered_on != expected_day
-            )
-            if not recovering:
-                if entry.last_triggered_on and entry.last_triggered_on >= expected_day:
-                    continue
-                if was_dispatched_since(entry, last_expected):
-                    continue
-            if self._agent_run_capped(entry, base):
-                continue
-            _, model, mode, provider = (
-                self._resolve_target(entry)
-                if self._resolve_target is not None
-                else ("claude", entry.model, NO_RESOLVER_RUN_MODE, entry.provider)
-            )
+            model, mode, provider, last_expected, expected_day, recovering, localized = decision
             logger.info(
                 "Schedule %s: catch-up fire (latest missed %s, now %s%s)",
                 entry.schedule_id,
@@ -4135,10 +4248,76 @@ class ScheduleManager:
             fired.append(entry.schedule_id)
         return fired
 
+    async def _await_catch_up_providers(self, providers: set[tuple[str, str]]) -> None:
+        """Wait, bounded, until every provider the catch-up will run answers.
+
+        Polls with exponential backoff for at most CATCH_UP_REACHABILITY_WAIT_S.
+        A provider with no endpoint to probe, or whose probe raised, counts as
+        reachable: the wait only ever delays the pass, it never drops a run.
+        """
+        if self._provider_reachable is None or not providers:
+            return
+        probe = self._provider_reachable
+        pending = sorted(providers)
+        deadline = _catch_up_clock() + CATCH_UP_REACHABILITY_WAIT_S
+        delay = CATCH_UP_PROBE_FIRST_DELAY_S
+        waited = False
+        while True:
+            results = await asyncio.gather(
+                *(probe(provider, model) for provider, model in pending), return_exceptions=True,
+            )
+            pending = [key for key, result in zip(pending, results) if result is False]
+            if not pending:
+                if waited:
+                    logger.info("Schedule catch-up: providers reachable again; firing missed runs")
+                return
+            remaining = deadline - _catch_up_clock()
+            if remaining <= 0:
+                logger.warning(
+                    "Schedule catch-up: %s still unreachable after %ds; firing anyway "
+                    "(a run that cannot reach its provider arms its network retry)",
+                    ", ".join(sorted({provider for provider, _ in pending})),
+                    int(CATCH_UP_REACHABILITY_WAIT_S),
+                )
+                return
+            if not waited:
+                logger.info(
+                    "Schedule catch-up: waiting up to %ds for %s to become reachable",
+                    int(CATCH_UP_REACHABILITY_WAIT_S),
+                    ", ".join(sorted({provider for provider, _ in pending})),
+                )
+            waited = True
+            await _catch_up_sleep(min(delay, remaining))
+            delay = min(delay * 2, CATCH_UP_PROBE_MAX_DELAY_S)
+
+    def _note_wake(self, gap_s: float) -> asyncio.Task[Any] | None:
+        """Start the catch-up pass after a sleep, unless one is already running."""
+        if self._catch_up_running:
+            return None
+        logger.info("Schedule loop woke after %ds; running catch-up for missed slots", int(gap_s))
+
+        async def run() -> None:
+            try:
+                fired = await self.catch_up()
+                if fired:
+                    logger.info("Wake catch-up fired %d schedule(s): %s", len(fired), ", ".join(fired))
+            except Exception:
+                logger.exception("Wake catch-up failed")
+
+        task = asyncio.create_task(run(), name="schedule-wake-catch-up")
+        # Tracked like a run task, so `stop` cancels and joins it.
+        self._run_tasks.add(task)
+        task.add_done_callback(self._run_tasks.discard)
+        return task
+
     async def _loop(self) -> None:
         while True:
             try:
                 await self.tick()
             except Exception:
                 logger.exception("Schedule loop tick failed")
-            await asyncio.sleep(20)
+            before = _wall_clock()
+            await _loop_sleep(SCHEDULE_LOOP_INTERVAL_S)
+            gap = _wall_clock() - before
+            if gap > SCHEDULE_LOOP_INTERVAL_S + WAKE_GAP_S:
+                self._note_wake(gap)

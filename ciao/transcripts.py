@@ -981,21 +981,28 @@ class TranscriptStore:
         return "\n\n".join(prompts)
 
     def current_messages(
-        self, ctx: ChatContext, provider: str = "claude"
+        self, ctx: ChatContext, provider: str = "claude", *, start_turn: int = 0
     ) -> list[dict[str, Any]]:
-        """Render the durable in-progress transcript as PWA message rows."""
+        """Render the durable in-progress transcript as PWA message rows.
+
+        ``start_turn`` skips the turns before it (an earlier stint on this
+        provider that a handover already carried); later rows keep the turn
+        indices they would have had.
+        """
         transcript = self._load_current(ctx, provider)
-        return self.current_messages_from_data(transcript)
+        return self.current_messages_from_data(transcript, start_turn=start_turn)
 
     @staticmethod
-    def current_messages_from_data(transcript: object) -> list[dict[str, Any]]:
+    def current_messages_from_data(
+        transcript: object, *, start_turn: int = 0
+    ) -> list[dict[str, Any]]:
         """Render already-decoded durable transcript data as PWA message rows."""
         turns = transcript.get("turns") if isinstance(transcript, dict) else None
         if not isinstance(turns, list):
             return []
         rows: list[dict[str, Any]] = []
         user_index = 0
-        for turn in turns:
+        for position, turn in enumerate(turns):
             if not isinstance(turn, dict):
                 continue
             timestamp = str(turn.get("timestamp") or "")
@@ -1006,6 +1013,8 @@ class TranscriptStore:
             index = user_index
             if not origin:
                 user_index += 1
+            if position < start_turn:
+                continue
             if prompt and origin:
                 # A turn the engine ran on its own (a background wake): its
                 # prompt is a notice, not something the person sent, and it

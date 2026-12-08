@@ -19,7 +19,7 @@
       <div class="toast-title">{{ t.title }}</div>
       <div class="toast-body">{{ t.body }}</div>
       <button
-        v-if="t.variant === 'error'"
+        v-if="t.variant === 'error' && !t.noFix"
         class="toast-fix"
         @click.stop="onFix(t)"
       >{{ t.restoreDraft ? 'Restore draft' : (t.fixRoute ? (t.fixLabel || 'Fix in Settings') : 'Fix this error') }}</button>

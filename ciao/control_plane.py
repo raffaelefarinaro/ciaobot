@@ -855,6 +855,10 @@ class CiaoControlPlane:
 
     def _workspace(self, principal: AgentPrincipal, requested: str = "") -> str:
         workspace = requested.strip() or principal.workspace
+        # Names keep their case but are unique case-insensitively, and the
+        # principal carries the registered spelling: "personal" names "Personal".
+        if principal.workspace and workspace.casefold() == principal.workspace.casefold():
+            workspace = principal.workspace
         if not workspace:
             raise ControlPlaneError("workspace_required", "No active workspace is available.")
         if workspace != principal.workspace:
@@ -1097,18 +1101,7 @@ class CiaoControlPlane:
         return self.workspace_vault_root(self._workspace(principal))
 
     def _unattended_turn(self, principal: AgentPrincipal) -> bool:
-        """Whether the turn asking right now was fired by a schedule, not a person.
-
-        The chat records the flag per turn, and only an unattended turn ever gets
-        a key written — so this reads the CURRENT turn, not the most recent
-        unattended one. ``max(...)`` answered "has this chat ever run
-        unattended", and one scheduled turn then refused every later attended
-        action in that chat, permanently.
-
-        A chat this process cannot see is attended: an unattributable turn is a
-        turn nobody fired automatically, and a caller's provenance label must not
-        claim a schedule wrote something a person asked for.
-        """
+        """Read the current turn's automation flag for provenance and run limits."""
         chat = self.pcm.get_chat(principal.chat_id) if principal.chat_id else None
         if chat is None:
             return False
@@ -1116,25 +1109,14 @@ class CiaoControlPlane:
         return bool(chat.user_turn_unattended.get(current_turn))
 
     #: Turn origins a person's own message produces. ``retry`` replays an
-    #: earlier prompt, whether the person asked for it or the engine's deferred
-    #: retry ran it; an unattended retry is still refused by
-    #: ``_unattended_turn``. Every other origin in ``TURN_ORIGINS`` is the
-    #: engine's.
+    #: earlier prompt. Callers check the automation flag separately to tell a
+    #: person-requested replay from the engine's deferred retry.
     _PERSON_TURN_ORIGINS = frozenset({"", "retry"})
     #: Helper chats the engine starts from its own prompt, not a typed one.
     _ENGINE_HELPER_KINDS = frozenset({"memory_pass"})
 
     def _person_typed_turn(self, principal: AgentPrincipal) -> bool:
-        """Whether the turn asking right now is one a person typed into this chat.
-
-        Stricter than "not scheduled": a webhook, a delegated-task turn, a task
-        wake or an update task runs with nobody watching, and so do the engine's
-        own helper chats, so none of them may delete or close the user's
-        records. The current turn's origin must be empty (typed) or ``retry``.
-
-        A chat this process cannot see is allowed, as in
-        :meth:`_unattended_turn`.
-        """
+        """Classify the current turn's author for attribution and run limits."""
         chat = self.pcm.get_chat(principal.chat_id) if principal.chat_id else None
         if chat is None:
             return True
@@ -1198,14 +1180,6 @@ class CiaoControlPlane:
         if not self._unattended_turn(principal) and self._person_typed_turn(principal):
             return 0
         return self._agent_turn(principal).hops
-
-    def _require_person_typed_turn(self, principal: AgentPrincipal, what: str) -> None:
-        """Refuse *what* unless the person asked for it in this chat themselves."""
-        if self._unattended_turn(principal) or not self._person_typed_turn(principal):
-            raise ControlPlaneError(
-                "unattended_forbidden",
-                f"{what} requires a turn the user typed: ask them to request it in the chat themselves.",
-            )
 
     @staticmethod
     def _safe_relative(root: Path, relative_path: str, *, must_exist: bool = False) -> Path:
@@ -1332,8 +1306,8 @@ class CiaoControlPlane:
             guide,
         ))
 
-    def _attended_question_store(self, principal: AgentPrincipal) -> tuple[CaptureStore, Path]:
-        """Use the registry claim already held by the attended MCP dispatch."""
+    def _scoped_question_store(self, principal: AgentPrincipal) -> tuple[CaptureStore, Path]:
+        """Use the registry claim already held by the live MCP dispatch."""
         from ciao.workspaces import active_registry_owner
 
         config = self.config
@@ -1350,7 +1324,7 @@ class CiaoControlPlane:
         item_id: str | None = None,
     ) -> dict[str, Any]:
         """Save a structured question under the caller's current workspace lifetime."""
-        store, vault = self._attended_question_store(principal)
+        store, vault = self._scoped_question_store(principal)
         source_rows: list[dict[str, str]] = []
         if sources:
             try:
@@ -1375,7 +1349,7 @@ class CiaoControlPlane:
 
     def memory_queue_question_get(self, principal: AgentPrincipal, question_id: str) -> dict[str, Any]:
         """Read one answer receipt from the caller's current workspace lifetime."""
-        store, _ = self._attended_question_store(principal)
+        store, _ = self._scoped_question_store(principal)
         try:
             row = store.read_question(question_id)
         except FileNotFoundError as exc:
@@ -2037,9 +2011,8 @@ class CiaoControlPlane:
             raise ControlPlaneError("empty_prompt", "Prompt is required.")
         _bounded(prompt=text)
         turn = self._agent_turn(principal)
-        # ``agent_send``: the turn is the calling agent's text, not the user's,
-        # so ``_person_typed_turn`` refuses it the actions only a person's own
-        # request allows (task completion, archiving, input requests).
+        # ``agent_send`` is the calling agent's text; preserve that provenance
+        # independently of the destination chat's permissions.
         if self.pcm.queue_message(
             chat_id, text, origin="agent_send", unattended=turn.unattended, hops=turn.hops,
             mode_ceiling=self.chat_mode(principal), _evidence_excluded=True,
@@ -2066,14 +2039,13 @@ class CiaoControlPlane:
         })
 
     def propose_mail_draft(self, principal: AgentPrincipal, draft: object) -> dict[str, Any]:
-        """Offer an unsent, transient draft to the calling attended chat."""
+        """Offer an unsent, transient draft to the calling chat."""
         chat_id = principal.chat_id
         if not chat_id or self.pcm.get_chat(chat_id) is None:
             raise ControlPlaneError("chat_not_found", "The calling chat was not found.")
         chat, _project = self._chat_scope(principal, chat_id)
         if chat.archived:
             raise ControlPlaneError("chat_archived", "Cannot ask the user in an archived chat.")
-        self._require_person_typed_turn(principal, "A mail draft")
         try:
             receipt = self.pcm.actions_runtime.propose_mail_draft(principal, draft)
         except ChatActionError as exc:
@@ -2081,15 +2053,13 @@ class CiaoControlPlane:
         return _ok({"status": "pending", **receipt})
 
     def request_input(self, principal: AgentPrincipal, question: str, fields: list[dict[str, Any]]) -> dict[str, Any]:
-        """Ask the signed-in user for information in this attended chat."""
+        """Ask the signed-in user for information in the calling chat."""
         chat_id = principal.chat_id
         if not chat_id or self.pcm.get_chat(chat_id) is None:
             raise ControlPlaneError("chat_not_found", "The calling chat was not found.")
         chat, _project = self._chat_scope(principal, chat_id)
         if chat.archived:
             raise ControlPlaneError("chat_archived", "Cannot ask the user in an archived chat.")
-        if not self.pcm.actions_runtime.is_input_answer_turn(principal):
-            self._require_person_typed_turn(principal, "A request for input")
         try:
             receipt = self.pcm.actions_runtime.request_input(principal, question, fields)
         except ChatActionError as exc:
@@ -2097,14 +2067,13 @@ class CiaoControlPlane:
         return _ok({"status": "pending", **receipt})
 
     def request_provider_settings(self, principal: AgentPrincipal, destination: str) -> dict[str, Any]:
-        """Propose a provider-owned settings handoff in the calling attended chat."""
+        """Propose a provider-owned settings handoff in the calling chat."""
         chat_id = principal.chat_id
         if not chat_id or self.pcm.get_chat(chat_id) is None:
             raise ControlPlaneError("chat_not_found", "The calling chat was not found.")
         chat, _project = self._chat_scope(principal, chat_id)
         if chat.archived:
             raise ControlPlaneError("chat_archived", "Cannot ask the user in an archived chat.")
-        self._require_person_typed_turn(principal, "A request for provider settings")
         try:
             receipt = self.pcm.actions_runtime.request_provider_settings(principal, destination)
         except ChatActionError as exc:
@@ -2135,8 +2104,7 @@ class CiaoControlPlane:
         the engine validates the rest through ``validate_params``.
 
         Plan mode may still ask: the request is a card the user reviews, the
-        same classification ``file_surface`` has. An unattended turn may not:
-        a schedule has nobody in front of the screen to review it.
+        same classification ``file_surface`` has.
         """
         chat_id = str(principal.chat_id or "").strip()
         if not chat_id:
@@ -2150,9 +2118,6 @@ class CiaoControlPlane:
             raise ControlPlaneError("chat_archived", "Cannot ask the user in an archived chat.")
         if kind not in AGENT_ACTION_KINDS:
             raise ControlPlaneError("invalid_action_kind", "The agent cannot raise this kind of request.")
-        # Not just "not scheduled": a webhook or task turn runs with nobody
-        # watching, and its payload must not put a card in front of the user.
-        self._require_person_typed_turn(principal, "A request for the user")
         if not isinstance(params, Mapping):
             raise ControlPlaneError("invalid_action", "The request was refused (invalid_type).")
         raw: dict[str, Any] = dict(params)
@@ -2282,7 +2247,9 @@ class CiaoControlPlane:
         return _ok(chat.to_dict(local=True))
 
     def chat_reload(self, principal: AgentPrincipal, chat_id: str) -> dict[str, Any]:
-        chat_id = self._chat_id(principal, chat_id)
+        target = self._chat(principal, chat_id)
+        self._require_mode_ceiling(principal, target)
+        chat_id = target.chat_id
         if self.pcm.provider_reload_blocked(chat_id):
             raise ControlPlaneError(
                 "chat_busy",
@@ -2317,25 +2284,18 @@ class CiaoControlPlane:
     ) -> dict[str, Any]:
         """Continue a chat on a fresh provider session, carrying its own history.
 
-        The carried history is read from the chat's transcript here, never
-        taken from the caller: rows an agent wrote would reach the new session
+        The manager reads the carried history from the chat's own transcript,
+        never from the caller: rows an agent wrote would reach the new session
         as the chat's own past turns.
         """
-        from ciao.web import transcript_service
-
         target = self._chat(principal, chat_id)
         self._require_mode_ceiling(principal, target)
         chat_id = str(target.chat_id)
 
         async def _handover() -> Any:
-            chat_now = self.pcm.get_chat(chat_id)
-            if chat_now is None:
-                return None
-            rows = await transcript_service._assemble_chat_messages(self.pcm, self.config, chat_now)
             with _lifecycle_conflicts():
                 return self.pcm.handover_chat(
                     chat_id, provider=provider.strip(), model=model.strip(),
-                    messages=[row for row in rows if isinstance(row, dict)],
                 )
 
         if chat_id == principal.chat_id:
@@ -2359,7 +2319,6 @@ class CiaoControlPlane:
         target_id = self._archive_target(principal, chat_id)
         if target_id != principal.chat_id:
             raise ControlPlaneError("managed_write_forbidden", "Managed MCP can only archive its own chat.")
-        self._require_person_typed_turn(principal, "Archiving a chat")
         chat = self.pcm.get_chat(target_id)
         project = self.pcm.get_project(principal.project_id)
         stream = self.pcm._broker.get(target_id)
@@ -2371,10 +2330,6 @@ class CiaoControlPlane:
             or turn != chat.turn_reference(chat.user_turn_count - 1)
         ):
             raise ControlPlaneError("execution_unverified", "The current chat turn cannot be verified.")
-        if stream.foreground_origin and not (
-            stream.foreground_origin == "excluded" and chat.user_turn_origin.get(str(turn[0])) == "retry"
-        ):
-            raise ControlPlaneError("unattended_forbidden", "Archiving requires a turn the user typed.")
         if chat.pending_queue or stream.has_pending:
             raise ControlPlaneError("chat_busy", "The chat has queued messages.", retryable=True)
 
@@ -2400,6 +2355,7 @@ class CiaoControlPlane:
                         or chat.turn_reference(chat.user_turn_count - 1) != turn
                         or not stream.done or stream.completed_execution != execution
                         or chat.pending_queue or stream.has_pending or chat.pending_question or chat.pending_permission
+                        or any(action.state in ("open", "working", "waiting") for action in chat.actions)
                         or chat.retry_status == "pending"
                         or self._chat_is_working(target_id) or self.pcm._background_followups_blocked(target_id)
                     ):
@@ -3057,6 +3013,7 @@ class CiaoControlPlane:
         resolution: str | None = None,
         reason: str | None = None,
         placement: Mapping[str, object] | Placement | None = None,
+        capture_decision: bool = True,
     ) -> dict[str, Any]:
         """One board gesture: ``move``, ``complete`` or ``reassign``.
 
@@ -3159,7 +3116,7 @@ class CiaoControlPlane:
             resolution=resolution,
             placement=placement,
         )
-        if verb == "complete" and actor == "agent":
+        if verb == "complete" and actor == "agent" and capture_decision:
             self._record_task_decision(
                 workspace, kind="complete", task=task, actor=actor, reason=note
             )
@@ -5094,11 +5051,8 @@ class CiaoControlPlane:
         expected_revision: str,
         changes: Mapping[str, object],
         body: str | None = None,
-        require_person_typed_turn: bool = False,
     ) -> dict[str, Any]:
         """Edit one task at the revision it was read at; done goes through ``complete``."""
-        if require_person_typed_turn:
-            self._require_person_typed_turn(principal, "Task editing")
         return _ok(
             self.workspace_task_update(
                 self._workspace(principal),
@@ -5114,7 +5068,6 @@ class CiaoControlPlane:
         self, principal: AgentPrincipal, task_id: str, *, expected_revision: str,
     ) -> dict[str, Any]:
         """Return a signed-app confirmation link; do not write or delete."""
-        self._require_person_typed_turn(principal, "Task deletion review")
         workspace = self._workspace(principal)
         task = self.workspace_task_get(workspace, task_id)
         if task["revision"] != expected_revision:
@@ -5142,14 +5095,9 @@ class CiaoControlPlane:
         """Move, complete or reassign one task.
 
         An agent completes only on the user's clear say-so and must pass the
-        user's ``reason``; ``move`` to done stays refused. Completion is
-        attended-only, like deletion.
+        user's ``reason``; ``move`` to done stays refused. Only a human-authored
+        turn's reason is eligible for the operator decision log.
         """
-        # The callee strips the verb, so the gate must see the same verb: a
-        # padded " complete" would otherwise skip it and still complete.
-        action = str(action or "").strip()
-        if action == "complete":
-            self._require_person_typed_turn(principal, "Task completion")
         return _ok(
             self.workspace_task_action(
                 self._workspace(principal),
@@ -5162,6 +5110,7 @@ class CiaoControlPlane:
                 due=due,
                 actor="agent",
                 reason=reason,
+                capture_decision=not self._unattended_turn(principal) and self._person_typed_turn(principal),
             )
         )
 
@@ -5529,9 +5478,8 @@ class CiaoControlPlane:
         """Validate a schedule's shell command as a managed chat may set it.
 
         A command runs later with no model turn and no permission prompt, so
-        it carries the authority of an unprompted shell. A scheduled
-        (unattended) turn may never set one. An attended turn may set one only
-        from a ``bypass`` chat, where the agent already runs shell commands
+        it carries the authority of an unprompted shell. An agent may set one
+        from a ``bypass`` chat, where it already runs shell commands
         without a prompt; anywhere else only the user can add it, in the
         PWA. Clearing a command, or restating the one the schedule already
         runs, is always allowed.
@@ -5553,6 +5501,7 @@ class CiaoControlPlane:
         return command
 
     def schedule_draft(self, principal: AgentPrincipal, *, schedule_id: str | None = None,
+                       target_current_chat: bool = False,
                        **values: Any) -> dict[str, Any]:
         """Store an inactive, incomplete proposal; only a browser operator can commit it."""
         workspace = self._workspace(principal)
@@ -5568,8 +5517,13 @@ class CiaoControlPlane:
                 or self.pcm.background_stream_active(principal.chat_id)):
             raise ControlPlaneError("draft_unavailable", "The source chat is unavailable.")
         self._require_schedule_operator(principal)
-        self._require_person_typed_turn(principal, "Proposing a schedule")
         try:
+            if "chat_id" in values or ("command" in values and not target_current_chat):
+                raise ValueError("a command proposal must target its source chat")
+            if target_current_chat:
+                if schedule_id is not None or "project_id" in values or not normalize_schedule_command(values.get("command")):
+                    raise ValueError("a command proposal must name only its source chat")
+                values["chat_id"] = principal.chat_id
             fields = _draft_fields(values)
             edit_target = None
             if schedule_id is not None:
@@ -5870,6 +5824,10 @@ class CiaoControlPlane:
         **changes: Any,
     ) -> dict[str, Any]:
         entry = self._schedule(principal, schedule_id)
+        if entry.command_approval and any(key not in {"enabled", "title", "description"} for key in changes):
+            raise ControlPlaneError("command_requires_operator", "Changing an approved command schedule requires a new operator review.")
+        if entry.command_approval and changes.get("enabled") is True:
+            raise ControlPlaneError("command_requires_operator", "Only the operator can resume an approved command schedule.")
         run_hops: int | None = None
         if any(changes.get(field) is not None for field in self._SCHEDULE_RUN_FIELDS):
             self._require_schedule_operator(principal)
@@ -5897,7 +5855,7 @@ class CiaoControlPlane:
         # nobody watching, so a move there is operator business, not something a
         # managed chat can talk a token into.
         if changes.get("workspace") is not None:
-            target = self._workspace(principal, str(changes["workspace"]).strip().lower())
+            target = self._workspace(principal, str(changes["workspace"]).strip())
             changes["workspace"] = target
         else:
             target = origin
@@ -6003,7 +5961,7 @@ class CiaoControlPlane:
                         normalized["web_project_name"] = general.name
         # A loop's owner, expiry and run cap are fixed at creation (see
         # ``LOOP_LIFETIME_FIELDS``), so they are not editable fields at all.
-        known = set(ScheduleEntry.__dataclass_fields__) - LOOP_LIFETIME_FIELDS
+        known = set(ScheduleEntry.__dataclass_fields__) - LOOP_LIFETIME_FIELDS - {"command_approval"}
         unknown = sorted(set(normalized) - known)
         if unknown:
             raise ControlPlaneError("invalid_fields", f"Unknown schedule fields: {', '.join(unknown)}")
@@ -6096,7 +6054,8 @@ class CiaoControlPlane:
         return result
 
     async def schedule_run(self, principal: AgentPrincipal, schedule_id: str) -> dict[str, Any]:
-        self._schedule(principal, schedule_id)
+        if self._schedule(principal, schedule_id).command_approval:
+            raise ControlPlaneError("command_requires_operator", "Only the operator can run an approved command outside its scheduled times.")
         hops = self._automation_hops(principal)
         result = self._raise_if_run_refused(await self.schedules.dispatch_now(schedule_id, agent_hops=hops))
         publish_automations_changed(self.pcm)
@@ -6440,12 +6399,3 @@ class CiaoControlPlane:
                 stream_state = "active"
         return viewers, stream_state
 
-    async def sync_skills(self, principal: AgentPrincipal) -> dict[str, Any]:
-        self._workspace(principal)
-        from ciao.sync_skills import sync_workspace_skills
-
-        result = await asyncio.to_thread(
-            sync_workspace_skills,
-            self.config.workspace_root,
-        )
-        return _ok(asdict(result))

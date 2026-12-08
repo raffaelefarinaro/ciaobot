@@ -38,3 +38,9 @@ Apply the [admission gate](references/unsure-and-proposals.md#admission-gate) be
   5. An entry in an explicit event section (`## Events`, `## History`, `## Log`, `## Journal`, `## Changelog`, …), a dated record in leading-date-plus-completed-past-tense form, and an exempt note type (`log`, `journal`, `workspace`) are never aged. A bare calendar date is not an exemption: a lease that ends on the 30th is a current-state assertion that happens to carry a date.
   6. Re-read the note after every write, before judging a second fact against it.
 - Write present-tense facts, not a story of the session ("User said X → assistant did Y"), but keep what was tried and why it failed. Store a credential's name, never its value, and never copy a secret from a transcript into memory or onto the Unsure list. Search local memory first, ask only when a missing detail blocks a correct attended write, and keep private data inside the user's workspace.
+- Keep outcomes, not progress: decisions, preferences, finished results and constraints the person states, not the steps or a status as of one moment. The person's own words outrank an agent's observation; never write a guess as fact.
+
+  | Progress (skip) | Outcome (keep) |
+  |---|---|
+  | CI failed at abc123; rebased and pushed | PR merged |
+  | Waiting on the vendor's reply as of Tuesday | Vendor declined the custom SLA |

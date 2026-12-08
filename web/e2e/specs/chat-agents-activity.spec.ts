@@ -49,19 +49,28 @@ test('tracked child stays visible through navigation and reconnect, then clears'
   await expect(row.locator('.chat-signal--working')).toHaveCount(0)
 })
 
-test('mobile idle background composer remains keyboard usable', async ({ page }, testInfo) => {
+test('mobile idle composer shows the live subagent count and remains keyboard usable', async ({ page }, testInfo) => {
   await isolate(page, `agents-mobile-${testInfo.workerIndex}`)
   await page.setViewportSize({ width: 390, height: 844 })
+  let socket: WebSocketRoute | undefined
+  let snapshotForwarded = false
   await page.routeWebSocket('**/ws/events', ws => {
+    socket = ws
     const server = ws.connectToServer()
     server.onMessage(message => {
-      const frame = JSON.parse(String(message))
-      if (frame.type === 'snapshot') frame.running_agents = { 'alpha-chat-1': 1 }
-      ws.send(JSON.stringify(frame))
+      ws.send(message)
+      if (JSON.parse(String(message)).type === 'snapshot') snapshotForwarded = true
     })
   })
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  await expect.poll(() => snapshotForwarded).toBe(true)
+  const counter = page.locator('.composer-activity-seg--agents')
+  await expect(counter).toHaveCount(0)
+  socket!.send(JSON.stringify({ type: 'chat_agents', chat_id: 'alpha-chat-1', project_id: 'alpha', running_agents: 1 }))
   await expect(page.locator('.background-activity')).toBeVisible()
+  await expect(counter).toBeInViewport()
+  await expect(counter).toHaveAccessibleName('1 agent running')
+  await expect(counter.locator('.composer-activity-count')).toHaveText('1')
   await page.locator(COMPOSER).focus()
   await expect(page.locator(COMPOSER)).toBeFocused()
   await page.keyboard.type('Next message')
@@ -71,4 +80,6 @@ test('mobile idle background composer remains keyboard usable', async ({ page },
   expect(box!.width).toBeGreaterThanOrEqual(43.5)
   expect(box!.height).toBeGreaterThanOrEqual(43.5)
   await page.screenshot({ path: testInfo.outputPath('mobile-background.png') })
+  socket!.send(JSON.stringify({ type: 'chat_agents', chat_id: 'alpha-chat-1', project_id: 'alpha', running_agents: 0 }))
+  await expect(counter).toHaveCount(0)
 })

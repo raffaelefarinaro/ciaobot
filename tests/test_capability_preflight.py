@@ -117,7 +117,8 @@ async def _consume_answering(stream, pcm, chat_id, responder) -> list[dict]:
 # ── Pre-flight flow through ProjectChatManager ─────────────────────────
 
 
-async def test_preflight_question_shape_and_cancel(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("unattended", [False, True])
+async def test_preflight_question_shape_and_cancel(tmp_path: Path, monkeypatch, unattended: bool) -> None:
     """A non-vision model with images pauses on a well-formed question.
 
     The current model is the only candidate, disabled: the agent refuses
@@ -139,7 +140,7 @@ async def test_preflight_question_shape_and_cancel(tmp_path: Path, monkeypatch) 
 
     pcm._drive_stream = fake_drive  # type: ignore[assignment]
 
-    stream = pcm.start_stream(chat.chat_id, "what is this?", images=[_img(tmp_path)])
+    stream = pcm.start_stream(chat.chat_id, "what is this?", images=[_img(tmp_path)], unattended=unattended)
     events = await asyncio.wait_for(
         _consume_answering(
             stream,
@@ -311,34 +312,6 @@ async def test_preflight_skips_without_images(tmp_path: Path, monkeypatch) -> No
 
     assert seen == [_TEXT_ONLY]
     assert not any(e.get("type") == "model_capability_question" for e in events)
-
-
-async def test_preflight_unattended_never_blocks(tmp_path: Path, monkeypatch) -> None:
-    """Scheduled turns skip the question and close with the bubble instead."""
-    _stub_agent_images(monkeypatch, False)
-    pcm = _make_manager(tmp_path)
-    project = pcm.create_project("cap", workspace="personal")
-    chat = pcm.create_chat(project.project_id, title="cap-test")
-    _opencode_chat(pcm, chat)
-
-    drive_calls: list[str] = []
-
-    async def fake_drive(*, chat_id, request, outcome):
-        drive_calls.append(request.model)
-        yield  # pragma: no cover - never reached in this test
-
-    pcm._drive_stream = fake_drive  # type: ignore[assignment]
-
-    stream = pcm.start_stream(
-        chat.chat_id, "what is this?", images=[_img(tmp_path)], unattended=True
-    )
-    events = await asyncio.wait_for(_consume(stream), timeout=_TURN_TIMEOUT_S)
-
-    assert not any(e.get("type") == "model_capability_question" for e in events)
-    status = [e for e in events if e.get("type") == "status"]
-    assert any(_CAPABILITY_IMAGE_MSG in (e.get("message") or "") for e in status)
-    assert drive_calls == []
-    assert not any(e.get("type") == "result" for e in events)
 
 
 # ── Slow-path probes ────────────────────────────────────────────────────

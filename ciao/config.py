@@ -861,8 +861,33 @@ RESTART_EXIT_CODE = 75
 # The workspace name used when a chat or project names none.
 DEFAULT_WORKSPACE_NAME = "personal"
 
+
+def registered_workspace_name(raw: object, names: Iterable[str]) -> str:
+    """The registered spelling of ``raw``, or "" when no workspace has that name.
+
+    Workspace names keep the case the user typed (``Personal``) and are unique
+    case-insensitively (``workspace_from_request``), so a case-insensitive match
+    is unambiguous. Lowercasing a stored name instead turns ``Personal`` into an
+    unknown workspace, and every caller then falls back to the primary one: a
+    routine of one workspace runs in another's General project.
+    """
+    wanted = str(raw or "").strip()
+    if not wanted:
+        return ""
+    registered = [str(name) for name in names if str(name)]
+    if wanted in registered:
+        return wanted
+    folded = wanted.casefold()
+    return next((name for name in registered if name.casefold() == folded), "")
+
 # Upload size caps for chat attachments.
 MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024
+
+
+def image_too_large_message(limit_bytes: int) -> str:
+    """The refusal shown for an image over ``limit_bytes``, naming the limit
+    so the person knows what to send instead."""
+    return f"Larger than the {limit_bytes / (1024 * 1024):g} MB image limit."
 
 # Anthropic model aliases offered in the picker; the first is the default.
 CLAUDE_MODELS = ("opus", "sonnet", "haiku", "fable")

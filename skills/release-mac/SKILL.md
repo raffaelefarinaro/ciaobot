@@ -5,7 +5,7 @@ description: Release the Ciaobot for Mac app (the Swift package in mac/) — bui
 
 # Releasing Ciaobot for Mac
 
-> **Publishing is operator-only.** The app's source, its update feed (the `updates` appcast, see [Feed](#feed)) and the release pipeline all live in this repository. `release-on-main` creates the version release `v<version>` when a release PR merges into `main`, and `publish.yml` builds the engine for it. The DMG is attached and both appcast feeds are published by hand, in the order given in section 6. Four things stay with the operator and never run in CI or in an agent session: the Developer ID Application identity, the App Store Connect notary key, the Sparkle EdDSA private key (all in the operator's keychain or outside the repository), and the merge into `main`. Without `--repo`, `scripts/publish-release.sh` targets `raffaelefarinaro/ciaobot`. An urgent 1.x client fix is cut in `raffaelefarinaro/ciaobot-mac` with that repository's copy of this skill, then brought here with `git subtree pull --prefix=mac https://github.com/raffaelefarinaro/ciaobot-mac.git main`.
+> **Publishing is operator-only.** The app's source, its update feed (the `updates` appcast, see [Feed](#feed)) and the release pipeline all live in this repository. `release-on-main` creates the version release `v<version>` when a release PR merges into `main`, and `publish.yml` builds the engine for it. The DMG is attached and the appcast feed is published by hand, in the order given in section 6. Four things stay with the operator and never run in CI or in an agent session: the Developer ID Application identity, the App Store Connect notary key, the Sparkle EdDSA private key (all in the operator's keychain or outside the repository), and the merge into `main`. Without `--repo`, `scripts/publish-release.sh` targets `raffaelefarinaro/ciaobot`.
 
 This repository is public. Treat every committed file as publishable: no
 private keys, app-specific passwords, keychain profile names, Apple Account
@@ -232,20 +232,8 @@ release `release-on-main` creates is a **pre-release that is not latest**.
    `updates` release a pre-release so it never becomes "latest" and never
    replaces the download page. `gh release edit --prerelease=true` is the flag
    that actually sets it. The 2.x app reads this feed (`UPDATE_FEED_URL`).
-6. **Append the same signed item** to the legacy `ciaobot-mac` feed, so 0.5.x
-   clients are offered the 2.x app: download `updates/appcast.xml` from
-   `raffaelefarinaro/ciaobot-mac`, add the one `<item>` that step 5's appcast
-   holds for this version, and upload the combined file as `appcast.xml` on that
-   repository's `updates` release. Keep every existing item. See
-   [Bridging 0.5.x](#bridging-05x).
-7. Confirm each feed downloads the appcast you just published, and diff it
-   against the local file: `UPDATE_FEED_URL` from `release/update-config.env`,
-   then `https://github.com/raffaelefarinaro/ciaobot-mac/releases/download/updates/appcast.xml`.
-
-Releases 0.1.6 and older keep their ZIP (and checksum) assets until the feed
-points at a DMG release. Remove those old assets only **after** the new appcast
-is live and an installed client has moved to it; deleting them early breaks
-clients that are still fetching the old enclosure.
+6. Confirm the feed at `UPDATE_FEED_URL` (from `release/update-config.env`)
+   downloads the appcast you just published, and diff it against the local file.
 
 A brand-new asset on a brand-new release can briefly 404 on the public
 `/releases/download/<tag>/<asset>` path while the API already serves it. Re-upload
@@ -278,17 +266,13 @@ confirm the client refuses it and keeps running.
 - The `updates` release is a **pre-release**. `releases/latest` never resolves to a pre-release, so the feed release cannot become the latest release, replace the download page, or be read as the engine manifest source.
 - `publish.yml`'s `build-engine` job skips that release. Publishing the feed fires the same `release: published` event as a version release, so the job's `if:` also requires `github.event.release.tag_name != 'updates'`. `tests/test_ci_workflow.py::test_publish_workflow_skips_the_updates_feed_release` pins the guard.
 
-### Bridging 0.5.x
-
-Installed 0.5.x clients still poll `https://github.com/raffaelefarinaro/ciaobot-mac/releases/download/updates/appcast.xml`. Append the 2.0.0 item to that file once, as section 6 step 5 describes, and never again. The other items in the file stay. Its `CFBundleVersion` is 20000, above the 14 that 0.5.0 shipped, or Sparkle will not offer it. Append it only after the 2.0.0 DMG it points at is downloadable.
-
 ## Rollback
 
 Undo in the reverse order of section 6, and never delete a release or an asset:
 installed clients may be fetching them.
 
-1. **Appcast first.** Remove the bad version's `<item>` from both feeds and
-   re-upload each as `appcast.xml` (`gh release upload updates appcast.xml
+1. **Appcast first.** Remove the bad version's `<item>` from the feed and
+   re-upload it as `appcast.xml` (`gh release upload updates appcast.xml
    --clobber`). Sparkle never downgrades, so a client that already installed it
    needs a fixed **higher** build.
 2. **Stop new downloads.** Put the previous release back as latest, then demote

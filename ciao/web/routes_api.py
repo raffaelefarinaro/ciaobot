@@ -70,7 +70,7 @@ from ciao.web.auth import (
     is_loopback_client,
 )
 from ciao.web.heif_images import HEIF_EXTENSIONS, HEIF_TOO_LARGE, HeifNotConverted
-from ciao.config import CLAUDE_MODELS, MAX_IMAGE_SIZE_BYTES, CiaoConfig, RESTART_EXIT_CODE, WorkspaceConfig, shared_brain_row
+from ciao.config import CLAUDE_MODELS, MAX_IMAGE_SIZE_BYTES, CiaoConfig, image_too_large_message, RESTART_EXIT_CODE, WorkspaceConfig, registered_workspace_name, shared_brain_row
 from ciao.model_tiers import MAX_MODEL_ID_CHARS
 from ciao.models import THINKING_LEVELS, ChatContext
 from ciao.workspaces import (
@@ -186,7 +186,7 @@ logger = logging.getLogger(__name__)
 _UPLOAD_READ_CHUNK_BYTES = 1024 * 1024
 
 
-async def _read_upload_limited(upload, max_bytes: int) -> bytes:
+async def _read_upload_limited(upload, max_bytes: int, too_large: str = "file too large") -> bytes:
     """Read an UploadFile while buffering at most its size cap plus one byte.
 
     Starlette spools multipart files, but ``UploadFile.read()`` without a size
@@ -203,7 +203,7 @@ async def _read_upload_limited(upload, max_bytes: int) -> bytes:
             return bytes(data)
         data.extend(chunk)
         if len(data) > max_bytes:
-            raise ValueError("file too large")
+            raise ValueError(too_large)
 
 
 def _known_workspace_names(pcm: object) -> set[str]:
@@ -2080,7 +2080,7 @@ async def desktop_drop_import(request: Request) -> JSONResponse:
                 if path.stat().st_size > MAX_IMAGE_SIZE_BYTES:
                     if heif:
                         raise HeifNotConverted(None, HEIF_TOO_LARGE)
-                    raise ValueError("image too large")
+                    raise ValueError(image_too_large_message(MAX_IMAGE_SIZE_BYTES))
                 try:
                     image_data = await asyncio.to_thread(
                         _read_native_file_limited, path, MAX_IMAGE_SIZE_BYTES
@@ -2604,15 +2604,8 @@ async def chat_handover(request: Request) -> JSONResponse:
             {"error": f"model must be text of at most {MAX_MODEL_ID_CHARS} characters"},
             status_code=400,
         )
-    raw_messages = body.get("messages", [])
-    messages = raw_messages if isinstance(raw_messages, list) else []
     try:
-        chat = pcm.handover_chat(
-            chat_id,
-            provider=provider,
-            model=model,
-            messages=[m for m in messages if isinstance(m, dict)],
-        )
+        chat = pcm.handover_chat(chat_id, provider=provider, model=model)
     except RecoveryLifecycleConflict as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
     except ValueError as exc:
@@ -2839,6 +2832,13 @@ async def _chat_retry_action(request: Request, body: dict[str, Any]) -> JSONResp
             return JSONResponse({"error": "Use an attended send or Retry now for this Queue draft."}, status_code=409)
         if chat.failure_id != failure_id or not chat.session_id or not chat.last_error or chat.last_response_status != "error":
             return JSONResponse({"error": "failure or session changed, chat is busy, or a retry is pending"}, status_code=409)
+        if chat.failure_resend:
+            # The failed request never reached the agent: "continue" would answer
+            # a turn it never saw. The request is re-sent with `resend_failed`.
+            return JSONResponse(
+                {"error": "the failed request never reached the agent; use resend_failed", "code": "resend_required"},
+                status_code=409,
+            )
         if chat.retry_status == "pending":
             if action != "continue_recovery_now" or not pcm._valid_recovery_retry(chat) or chat.retry_recovery == "":
                 return JSONResponse({"error": "retry already pending"}, status_code=409)
@@ -2851,6 +2851,20 @@ async def _chat_retry_action(request: Request, body: dict[str, Any]) -> JSONResp
                 return JSONResponse({"error": "failure or session changed, chat is busy, or a retry is pending"}, status_code=409)
         if action == "continue_recovery_now" and pcm.try_chat_retry_now(chat_id) is None:
             return JSONResponse({"error": "recovery not started"}, status_code=409)
+    elif action == "resend_failed":
+        # A failed turn whose prompt never reached the agent: send the original
+        # request again (there is nothing to "continue").
+        failure_id = body.get("failure_id")
+        if set(body) != {"action", "failure_id"} or not isinstance(failure_id, str) or not failure_id:
+            return JSONResponse({"error": "only action and failure_id are accepted"}, status_code=400)
+        chat = pcm.get_chat(chat_id)
+        if chat is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        if pcm.resend_unsent_failure(chat_id, failure_id) is None:
+            return JSONResponse(
+                {"error": "failure changed, chat is busy, or a retry is pending"}, status_code=409,
+            )
+        chat = pcm.get_chat(chat_id)
     elif action == "try_now":
         chat = pcm.get_chat(chat_id)
         draft_intent = {"_confirmed_draft": True} if (
@@ -2910,11 +2924,17 @@ async def chat_prompt(request: Request) -> JSONResponse:
             {"error": "chat is archived", "archived": True}, status_code=409
         )
 
+    refs = body.get("images") or []
+    if not isinstance(refs, list) or not all(isinstance(ref, str) and ref for ref in refs):
+        return JSONResponse({"error": "images must be a list of image refs"}, status_code=400)
     images: list[ImageAttachment] = []
-    for ref in body.get("images", []):
+    for ref in refs:
         attachment = pcm.resolve_image_ref(ref)
-        if attachment:
-            images.append(attachment)
+        if attachment is None:
+            # Refuse rather than send without it: the sender believes the
+            # image is attached (an expired or mistyped ref from /images).
+            return JSONResponse({"error": f"image not found: {ref[:80]}"}, status_code=400)
+        images.append(attachment)
 
     try:
         draft_intent = {"_memory_draft_intent": "foreground"} if getattr(chat, "memory_draft", None) else {}
@@ -3232,13 +3252,12 @@ async def chat_images(request: Request) -> JSONResponse:
         filename = getattr(upload, "filename", "image.jpg") or "image.jpg"
         # A HEIC over the image limit is still kept, as a file, up to the
         # chat attachment limit it had when it went up as a plain file.
-        limit = (
-            chat_service._PROJECT_UPLOAD_MAX_BYTES
-            if Path(filename).suffix.lower() in HEIF_EXTENSIONS
-            else MAX_IMAGE_SIZE_BYTES
-        )
+        heif = Path(filename).suffix.lower() in HEIF_EXTENSIONS
+        limit = chat_service._PROJECT_UPLOAD_MAX_BYTES if heif else MAX_IMAGE_SIZE_BYTES
         try:
-            data = await _read_upload_limited(upload, limit)
+            data = await _read_upload_limited(
+                upload, limit, "file too large" if heif else image_too_large_message(limit)
+            )
             attachment = await asyncio.to_thread(pcm.save_image_upload, data, filename)
             results.append({
                 "ref": attachment.path.name,
@@ -5444,21 +5463,33 @@ async def libreoffice_status_endpoint(request: Request) -> JSONResponse:
 
 
 async def workspace_binary(request: Request) -> Response:
-    """Serve an allowlisted binary file from the workspace."""
+    """Preview an allowlisted binary, or download an allowlisted original."""
     config = request.app.state.config
     raw = request.query_params.get("path", "").strip()
     roots = _allowed_roots(config)
-    result = _resolve_workspace_path(roots, raw, allow_fuzzy=True)
+    download = request.query_params.get("download") == "1"
+    result = _resolve_workspace_path(roots, raw, allow_fuzzy=not download)
     if isinstance(result, Response):
         return result
     resolved = result
 
-    if resolved.suffix.lower() not in _WORKSPACE_BINARY_EXTS:
+    source_ext = resolved.suffix.lower()
+    extensions = _WORKSPACE_BINARY_EXTS
+    if download:
+        extensions = extensions | _WORKSPACE_FILE_EXTS | _WORKSPACE_IMAGE_EXTS
+    if source_ext not in extensions:
         return JSONResponse({"error": "unsupported type"}, status_code=415)
     if resolved.stat().st_size > _WORKSPACE_BINARY_MAX_BYTES:
         return JSONResponse({"error": "file too large"}, status_code=413)
 
-    source_ext = resolved.suffix.lower()
+    if download:
+        return FileResponse(
+            resolved,
+            media_type="application/octet-stream",
+            filename=resolved.name,
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
+
     is_raw = request.query_params.get("raw") == "1"
     filename = resolved.name
     media_type: str | None = None
@@ -5787,6 +5818,7 @@ def _enrich_schedule(
     # Interval entries never report a missed run: compute_last_expected_run
     # returns None for them, so this stays False by construction.
     missed = False
+    missed_reason = None
     if last_expected is not None:
         expected_day = last_expected.date().isoformat()
         # A schedule is "missed" only if the cron path skipped this slot. A
@@ -5811,7 +5843,13 @@ def _enrich_schedule(
         )
         overdue = ((now or datetime.now(UTC)) - last_expected) > timedelta(minutes=5)
         missed = not_triggered and overdue
+        if missed:
+            # Say which: a slot whose run started and failed is not one that
+            # never ran, and the row, the Missed banner and Home must not tell
+            # the operator it "did not run" when its chat shows it did.
+            missed_reason = "failed" if failed_since_expected else "not_run"
     entry_dict["missed"] = missed
+    entry_dict["missed_reason"] = missed_reason
     entry_dict["last_dispatched_at"] = entry.last_dispatched_at or None
     return entry_dict
 
@@ -5928,8 +5966,8 @@ def _schedule_create_values(body, pcm):
     # Stamp the workspace from the target project so the schedule still routes
     # correctly after a fresh init regenerates project IDs (web_project_id goes
     # stale; workspace survives). Explicit body override wins.
-    workspace = (body.get("workspace") or "").strip().lower()
     known_workspaces = _known_workspace_names(pcm)
+    workspace = registered_workspace_name(body.get("workspace"), known_workspaces)
     target_project = pcm.get_project(web_project_id) if web_project_id else None
     if workspace not in known_workspaces and web_project_id:
         workspace = target_project.workspace if target_project else ""
@@ -5971,6 +6009,57 @@ def _schedule_create_values(body, pcm):
         )
 
 
+# The web form's untitled schedule gets a model title, or keeps its prompt's first line.
+_SCHEDULE_TITLE_TIMEOUT_S = 15.0
+_SCHEDULE_TITLE_TASKS: set[asyncio.Task[None]] = set()
+
+
+async def _title_schedule(app: Any, schedule_id: str, prompt: str, fallback: str, revision: str) -> None:
+    """Replace a web-form schedule's first-line title with the chat titler's, if still unchanged.
+
+    The fallback is saved first, so a slow or failed model call leaves a usable name. A late
+    answer is written only while the row still has the revision it was created with: any edit
+    made meanwhile (title, prompt or anything else editable) keeps the person's version. The
+    write itself bumps the revision.
+    """
+    sm = app.state.schedule_manager
+    pcm = app.state.project_chat_manager
+    config = app.state.config
+    try:
+        current = sm.get_with_revision(schedule_id)
+        if current is None or current[1] != revision:
+            return
+        provider, model, workspace = pcm.schedule_effective_routing(current[0])
+        title = await pcm.llm_title(
+            prompt,
+            provider=provider,
+            workspace=workspace or None,
+            source_model=model,
+            cwd=config.agent_root(workspace or config.primary_workspace()),
+            timeout_s=_SCHEDULE_TITLE_TIMEOUT_S,
+            label=f"schedule {schedule_id}",
+        )
+        current = sm.get_with_revision(schedule_id)
+        if not title or title == fallback or current is None or current[1] != revision:
+            return
+        entry = current[0]
+        sm.replace(dataclasses.replace(entry, title=title), base=entry, expected_revision=revision)
+    except (ScheduleConflict, ScheduleNotFound, ScheduleStoreCorrupt):
+        return
+    except Exception:  # noqa: BLE001 - the saved fallback title stands
+        logger.info("Schedule auto-title failed for %s", schedule_id, exc_info=True)
+        return
+    publish_automations_changed(pcm)
+
+
+async def _cancel_schedule_titles() -> None:
+    """Engine shutdown: drop pending auto-title calls; the saved fallback titles stand."""
+    tasks = list(_SCHEDULE_TITLE_TASKS)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def create_schedule(request: Request) -> JSONResponse:
     sm = request.app.state.schedule_manager
     pcm = request.app.state.project_chat_manager
@@ -5978,6 +6067,10 @@ async def create_schedule(request: Request) -> JSONResponse:
     values = _schedule_create_values(body, pcm)
     if isinstance(values, JSONResponse):
         return values
+    # Only the web form asks (`auto_title`); an agent or script names its own schedule.
+    auto_title = body.get("auto_title") is True and not values["title"]
+    if auto_title:
+        values["title"] = chat_service._fallback_title(values["prompt"]) or ""
     try:
         entry = sm.create(**values)
     except ScheduleStoreCorrupt:
@@ -5991,6 +6084,16 @@ async def create_schedule(request: Request) -> JSONResponse:
     publish_automations_changed(pcm)
     current = sm.get_with_revision(entry.schedule_id)
     created, revision = current if current is not None else (entry, None)
+    if auto_title and values["title"] and revision:
+        task = asyncio.create_task(
+            _title_schedule(request.app, entry.schedule_id, values["prompt"], values["title"], revision)
+        )
+        _SCHEDULE_TITLE_TASKS.add(task)
+        task.add_done_callback(_SCHEDULE_TITLE_TASKS.discard)
+        # The engine's shutdown hooks (`app.state.shutdown_callbacks`) cancel what is still pending.
+        callbacks = getattr(request.app.state, "shutdown_callbacks", None)
+        if isinstance(callbacks, list) and _cancel_schedule_titles not in callbacks:
+            callbacks.append(_cancel_schedule_titles)
     return JSONResponse(
         {**_enrich_schedule(created, pcm), "revision": revision}, status_code=201
     )
@@ -6081,6 +6184,12 @@ async def create_schedule_draft(request: Request) -> JSONResponse:
         project_id, chat_id = body.get("web_project_id"), body.get("web_chat_id")
         if bool(project_id) == bool(chat_id):
             raise _DraftCreateRefused(_draft_response({"error": "choose one target"}, 400))
+        proposed_command = record["fields"].get("command")
+        if proposed_command and (
+            body.get("approve_command") is not True or body.get("command") != proposed_command
+            or workspace != record["workspace"] or chat_id != record["source_chat_id"]
+        ):
+            raise _DraftCreateRefused(_draft_response({"error": "Approve the proposed command and its original target."}, 400))
         target_chat = pcm.get_chat(chat_id) if chat_id else None
         target_project = pcm.get_project(project_id) if project_id else (
             pcm.get_project(target_chat.project_id) if target_chat else None
@@ -6102,7 +6211,13 @@ async def create_schedule_draft(request: Request) -> JSONResponse:
         if isinstance(values, JSONResponse):
             raise _DraftCreateRefused(values)
         entry = sm._store.prepare_create(**values)
-        stamp_fallback_project(entry, pcm)
+        if proposed_command:
+            registration = pcm._config.workspace(workspace)
+            if registration is None or not registration._lifetime_persisted:
+                raise _DraftCreateRefused(_draft_response({"error": "The original workspace is unavailable."}, 409))
+            entry.command_approval = entry.command_scope_key(record["source_project_id"], registration.lifetime_id)
+        else:
+            stamp_fallback_project(entry, pcm)
         return entry
 
     try:
@@ -6304,9 +6419,8 @@ async def schedule_detail(request: Request) -> JSONResponse:
         entry.workspace = project.workspace if project else ""
         entry.web_project_name = project.name if project else ""
     if "workspace" in body:
-        ws = (body["workspace"] or "").strip().lower()
         pcm = request.app.state.project_chat_manager
-        entry.workspace = ws if ws in _known_workspace_names(pcm) else ""
+        entry.workspace = registered_workspace_name(body["workspace"], _known_workspace_names(pcm))
     if "model" in body:
         # Empty means "inherit workspace default" and must stay empty so the
         # next dispatch observes any workspace configuration change.

@@ -378,6 +378,11 @@ final class EventStreamTests: XCTestCase {
             .chatRead(chatID: "chat-1")
         )
         XCTAssertNil(ChatEventDecoder.decode(Data(#"{"type":"chat_read"}"#.utf8)))
+        XCTAssertEqual(
+            ChatEventDecoder.decode(Data(#"{"type":"tasks_changed","workspace":"Work"}"#.utf8)),
+            .tasksChanged(workspace: "Work")
+        )
+        XCTAssertEqual(ChatEventDecoder.decode(Data(#"{"type":"tasks_changed"}"#.utf8)), .ignored)
         XCTAssertNil(ChatEventDecoder.decode(Data(#"{"type":"snapshot"}"#.utf8)))
         XCTAssertNil(ChatEventDecoder.decode(Data(#"{"type":"chat_result_ready"}"#.utf8)))
         XCTAssertNil(ChatEventDecoder.decode(Data("not json".utf8)))

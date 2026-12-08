@@ -23,7 +23,7 @@ def offline_session(spec: AgentSpec, session_id: str, *, journal: Any = None) ->
         spec,
         session_id=session_id,
         config_options=[],
-        journal=cast(SessionJournal, journal if journal is not None else SimpleNamespace()),
+        journal=cast(SessionJournal, journal if journal is not None else SimpleNamespace(event=lambda _row: None)),
         broker=PermissionBroker(lambda _event: None),
     )
 

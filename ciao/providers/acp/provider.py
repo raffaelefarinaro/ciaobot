@@ -13,6 +13,7 @@ import contextlib
 import json
 import logging
 import math
+import os
 import time
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import aclosing
@@ -37,8 +38,15 @@ from ciao.models import (
 )
 from ciao import adapter_install
 from ciao.adapter_install import AdapterNotReady
+from ciao.providers import reachability
+from ciao.providers.connect_errors import classify_connection_error
 from ciao.cli_envelopes import CONTEXT_URI
-from ciao.providers.acp.connection import AcpConnection, AgentStartError, AgentVersionError
+from ciao.providers.acp.connection import (
+    SUBAGENT_SESSION_UPDATE,
+    AcpConnection,
+    AgentStartError,
+    AgentVersionError,
+)
 from ciao.providers.acp.normalize import UpdateNormalizer
 from ciao.providers.acp.permissions import PermissionBroker
 from ciao.providers.acp.session import (
@@ -112,6 +120,81 @@ def invalidate_acp_catalog(agent_id: str) -> None:
 
 
 _DESCRIPTION_MAX = 80
+
+
+_ERROR_KIND_KEYS = ("errorName", "errorKind", "codexErrorInfo")
+
+
+def _error_kind(exc: BaseException) -> str:
+    """Name a failure for the log without its message, which can carry private text."""
+    kind = type(exc).__name__
+    data = getattr(exc, "data", None) if isinstance(exc, RequestError) else None
+    if isinstance(data, Mapping):
+        for key in _ERROR_KIND_KEYS:
+            value = data.get(key)
+            if isinstance(value, str):
+                name = "".join(ch for ch in value if ch.isascii() and (ch.isalnum() or ch in "._-"))[:64]
+                if name:
+                    return f"{kind}:{name}"
+    return kind
+
+
+# Phases from which the prompt may have reached the agent. A failure in any
+# earlier phase (start, session open, discovery, config, prompt preparation)
+# means nothing ran.
+_PROMPT_PHASES = frozenset({"begin_execution", "prompt"})
+
+# Error text of a failed request that names a network cause, beyond the shared
+# connection-error markers (`connect_errors`). Node's and the SDKs' own words.
+_NETWORK_MARKERS = (
+    "fetch failed",
+    "eai_again",
+    "enetunreach",
+    "ehostunreach",
+    "econnreset",
+    "network is unreachable",
+    "no route to host",
+    "socket hang up",
+)
+# A request that failed for one of these is the account's, never the network's.
+_NOT_NETWORK_MARKERS = ("rate limit", "rate_limit", "usage limit", "quota", "overloaded", "credit balance")
+_ERROR_TEXT_MAX = 4000
+
+
+def pre_agent_failure_cause(exc: BaseException, *, connection_alive: bool) -> str:
+    """Why a turn failed before its prompt reached the agent: "network", "other" or "unknown".
+
+    Narrow on purpose: only a failure that names a network cause is "network".
+    An adapter that died (``connection_alive`` False) or a local error is
+    "other", as is any JSON-RPC error other than an internal error (auth
+    required, invalid params, not found). An internal error or a session-setup
+    timeout that names no cause is "unknown": claude-agent-acp reports a Claude
+    Code that could not start as a bare internal error whose ``data.details``
+    is the SDK's message, and a session that never opens as a timeout, so the
+    caller decides those by probing the provider's endpoint.
+    """
+    if not connection_alive:
+        return "other"
+    if isinstance(exc, TimeoutError):
+        return "unknown"
+    if not isinstance(exc, RequestError):
+        return "other"
+    if exc.code != -32603:
+        return "other"
+    try:
+        detail = json.dumps(exc.data, default=str) if exc.data is not None else ""
+    except (TypeError, ValueError):
+        detail = ""
+    text = f"{exc.args[0] if exc.args else ''} {detail}"[:_ERROR_TEXT_MAX].lower()
+    if any(marker in text for marker in _NOT_NETWORK_MARKERS):
+        return "other"
+    category = classify_connection_error(text)
+    if category in {"auth", "reauth"}:
+        return "other"
+    if category in {"dns", "refused", "connect"} or any(marker in text for marker in _NETWORK_MARKERS):
+        return "network"
+    # "timed out" alone does not say whether the network or the CLI stalled.
+    return "unknown"
 
 
 def _short_description(description: object) -> str:
@@ -214,6 +297,10 @@ class AgentClient(acp.Client):
             return RequestPermissionResponse(outcome=DeniedOutcome())
         call = tool_call.model_dump(by_alias=True, exclude_none=True)
         stored = [option.model_dump(by_alias=True, exclude_none=True) for option in options]
+        session = self._target_session()
+        if session is not None and session.owns_child_session(session_id):
+            # A subagent's request is the chat's: the PWA answers it under the chat's session.
+            session_id = session.session_id
         outcome = await broker.request(session_id, call, stored)
         if outcome.get("outcome") == "selected":
             # The broker selects only options with a usable optionId, so this is never None.
@@ -312,8 +399,11 @@ class AcpProvider(BaseProvider):
         """Events for one extension notification the agent sends (``_<method>`` on the wire).
 
         ``normalizer`` is the live session's, so tool facts carry over from ``session/update``.
-        The default ignores every notification.
+        A subagents-RFD update the SDK does not type arrives as ``SUBAGENT_SESSION_UPDATE`` (only
+        for a spec with ``subagent_sessions``). The default ignores every other notification.
         """
+        if method == SUBAGENT_SESSION_UPDATE:
+            return normalizer.feed_subagent(payload)
         return []
 
     @classmethod
@@ -374,7 +464,7 @@ class AcpProvider(BaseProvider):
                     await self._start(request, key)
                 except AgentVersionError as exc:
                     # The gate's refusal is a fixed, user-facing sentence by design.
-                    yield ResultEvent(type="result", is_error=True, result=str(exc))
+                    yield ResultEvent(type="result", is_error=True, result=str(exc), prompt_not_sent=True)
                     return
                 except AgentStartError as exc:
                     # The adapter's error text and stderr stay in the log (stderr keyword-redacted);
@@ -393,7 +483,7 @@ class AcpProvider(BaseProvider):
                     result = f"{self.spec.id} agent did not start."
                     if isinstance(exc.__cause__, AdapterNotReady):
                         result = f"{self.spec.id} agent did not start: {exc.__cause__}"
-                    yield ResultEvent(type="result", is_error=True, result=result)
+                    yield ResultEvent(type="result", is_error=True, result=result, prompt_not_sent=True)
                     return
             connection = self._connection
             assert connection is not None
@@ -434,6 +524,7 @@ class AcpProvider(BaseProvider):
                     is_error=True,
                     result=f"{self.spec.id} could not set the requested mode; the turn did not run.",
                     session_id=session.session_id,
+                    prompt_not_sent=True,
                 )
                 return
             for event in applied:
@@ -486,7 +577,6 @@ class AcpProvider(BaseProvider):
                 async with aclosing(session.prompt(
                     blocks,
                     display=request.visible_prompt,
-                    unattended=request.unattended,
                     dispatch=dispatch_prompt if attachment is not None else None,
                 )) as stream:
                     async for event in stream:
@@ -503,20 +593,36 @@ class AcpProvider(BaseProvider):
                 handle.session = None
         except Exception as exc:
             # Any failure the adapter did not classify (open, config, image read, prompt)
-            # is logged with its detail; the PWA gets a fixed sentence, never exception text.
+            # is logged (managed turns: kind only; others: with traceback); the PWA
+            # gets a fixed sentence, never exception text.
+            connection_alive = self._connection is not None and self._connection.alive
             if attachment is not None:
                 logger.warning(
-                    "%s managed MCP turn failed phase=%s outcome=%s elapsed_ms=%d connection_alive=%s.",
+                    "%s managed MCP turn failed phase=%s outcome=%s error=%s elapsed_ms=%d connection_alive=%s.",
                     self.spec.id, phase,
                     discovery_outcome or ("timeout" if isinstance(exc, TimeoutError) else "error"),
+                    _error_kind(exc),
                     int((time.monotonic() - started_at) * 1000),
-                    str(self._connection is not None and self._connection.alive).lower(),
+                    str(connection_alive).lower(),
                 )
                 await self.disconnect()
             else:
                 logger.exception("%s turn failed", self.spec.id)
+            unsent = phase not in _PROMPT_PHASES
+            network = unsent and await self._network_unavailable(exc, request, connection_alive=connection_alive)
+            if network:
+                logger.warning(
+                    "%s turn did not start: the provider endpoint is unreachable (phase=%s).", self.spec.id, phase,
+                )
             yield ResultEvent(
-                type="result", is_error=True, result=f"{self.spec.id} could not complete the turn."
+                type="result",
+                is_error=True,
+                result=(
+                    f"{self.spec.id} could not reach its provider: the network is unavailable. The turn did not run."
+                    if network else f"{self.spec.id} could not complete the turn."
+                ),
+                prompt_not_sent=unsent,
+                network_unavailable=network,
             )
         finally:
             register_handle(None)
@@ -531,6 +637,33 @@ class AcpProvider(BaseProvider):
                         self._managed_attachment = None
                     else:
                         await self.disconnect()
+
+    async def _network_unavailable(
+        self, exc: BaseException, request: AgentRequest, *, connection_alive: bool,
+    ) -> bool:
+        """Whether a failure before the prompt was sent came from the network.
+
+        Only a failure that names a network cause, or names none, is a
+        candidate; the provider's endpoint is then probed (`reachability`).
+        An endpoint that answers means the failure was local (a refused MCP
+        server or proxy, a stalled CLI), so it is not retried as a network
+        one. With no known endpoint, a named cause decides alone and an
+        unnamed one is never a network failure.
+        """
+        cause = pre_agent_failure_cause(exc, connection_alive=connection_alive)
+        if cause == "other":
+            return False
+        try:
+            # The agent's own environment: a request or spawn env can point it
+            # at a gateway, which the public host says nothing about.
+            env = {**os.environ, **self.spec.env, **self.process_env(request)}
+            reachable = await reachability.provider_reachable(self.spec.id, request.model, env=env)
+        except Exception:  # noqa: BLE001 — the probe is advisory; the turn already failed
+            logger.exception("%s reachability probe failed", self.spec.id)
+            reachable = None
+        if reachable is None:
+            return cause == "network"
+        return reachable is False
 
     def _managed_entry_refusal(self, request: AgentRequest) -> StreamEvent | None:
         if request.prompt_entry_check is not None:

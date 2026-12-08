@@ -48,6 +48,7 @@ from ciao.background_notice import format_finished_runs
 from ciao.models import ChatContext
 from ciao.transcripts import merge_transcript, parse_turn_log, turn_log_path
 from ciao.rate_limits import is_rate_limit_telemetry
+from ciao.web import chat_service
 from ciao.web.chat_broker import extract_file_touches, normalize_file_touch_paths
 
 logger = logging.getLogger(__name__)
@@ -690,9 +691,9 @@ def _native_task_notice(content: str) -> str | None:
     card, the same card an OpenCode subagent wake gets. The first
     notification decides: a ``Monitor event`` or an unrecognised summary falls
     through to the one-line status bubble. A record can concatenate several
-    completions; the consecutive native ones share one notice. No log path:
-    the provider's output file is not copied into the notice. A subagent's tail
-    is its inline report.
+    completions; the consecutive native ones share one notice. A shell's log
+    path is the output file its notification names; a subagent's tail is its
+    inline report.
     """
     runs: list[cli_envelopes.NativeTaskRun] = []
     for fields, _task_ids in cli_envelopes.envelope_notifications(content):
@@ -709,7 +710,7 @@ def _native_task_notice(content: str) -> str | None:
             "run_id": run.run_id,
             "exit_code": run.exit_code,
             "error": run.error,
-            "log_path": None,
+            "log_path": run.output_file,
             "last_lines": list(run.tail) or None,
         }
         for run in runs
@@ -953,6 +954,22 @@ class _ShellCard:
         }
 
 
+def _schedule_card(record: dict) -> dict | None:
+    """The ``schedule`` a ``tool_result`` record names (``normalize.saved_schedule``), or None.
+
+    Mirrors ``web/src/lib/scheduleCard.ts``: the card names the saved schedule; its live state
+    is read from the schedules list when it renders.
+    """
+    raw = record.get("schedule")
+    if record.get("is_error") or not isinstance(raw, dict):
+        return None
+    schedule_id, action = raw.get("id"), raw.get("action")
+    if not isinstance(schedule_id, str) or not schedule_id or action not in ("create", "update"):
+        return None
+    title = raw.get("title")
+    return {"id": schedule_id, "action": action, "title": title if isinstance(title, str) else ""}
+
+
 def _render_acp_journal(
     records: list[dict],
     chat: Any,
@@ -1146,6 +1163,17 @@ def _render_acp_journal(
             shell = shells.get(call_id)
             if shell is not None and not parent:
                 shell.settle(record)
+            schedule = _schedule_card(record) if not parent else None
+            if schedule is not None:
+                flush_text()
+                flush_tools()
+                result.append({
+                    "role": "system",
+                    "content": schedule["title"] or "Schedule",
+                    "tool_name": "_schedule",
+                    "tool_use_id": call_id,
+                    "schedule": schedule,
+                })
         elif kind == "result":
             # A turn ends here. Its reply text must not run on into the next turn's
             # (a provider's own continuation has no user row between them).
@@ -1804,13 +1832,17 @@ async def _assemble_chat_messages(
     """
     chat_id = chat.chat_id
     handover_messages = list(getattr(chat, "handover_messages", []) or [])
+    # A handover back to a provider leaves that provider's earlier stint in its
+    # durable transcript; the handover rows already show it.
+    stint_start = chat_service.handover_transcript_start(handover_messages)
     if not chat.session_id:
         # A provider may fail before creating its session (for example while
         # opencode is starting). The durable transcript still contains the
         # user turn and the persisted error, so do not hide it behind the
         # session-less handover fast path.
         current = pcm._transcripts.current_messages(
-            ChatContext.for_web(chat_id), getattr(chat, "provider", "claude")
+            ChatContext.for_web(chat_id), getattr(chat, "provider", "claude"),
+            start_turn=stint_start,
         )
         if current:
             return [*handover_messages, *current]
@@ -1860,7 +1892,7 @@ async def _assemble_chat_messages(
             return [*handover_messages, *acp_rows]
     if not provider_registry.flag(provider, "session_jsonl_history"):
         current = pcm._transcripts.current_messages(
-            ChatContext.for_web(chat_id), provider
+            ChatContext.for_web(chat_id), provider, start_turn=stint_start
         )
         if current:
             _overlay_assistant_timings(current, chat.user_turn_timings)

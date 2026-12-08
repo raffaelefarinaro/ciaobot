@@ -147,43 +147,27 @@ struct ProjectSummary: Codable, Identifiable, Hashable {
 /// The three tiers every glanceable surface uses, in the Home precedence:
 /// a chat waiting for an answer outranks a working one, which outranks one
 /// with unread results.
-enum ChatTier: String, Codable, CaseIterable {
-    case needsYou, working, unread, recent
-
-    var label: String {
-        switch self {
-        case .needsYou: return "Needs you"
-        case .working: return "In progress"
-        case .unread: return "New result"
-        case .recent: return "Recent"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .needsYou: return "exclamationmark.bubble.fill"
-        case .working: return "ellipsis.circle"
-        case .unread: return "circle.fill"
-        case .recent: return "bubble.left"
-        }
-    }
-}
-
 struct TieredChat: Codable, Hashable, Identifiable {
     let chat: ChatSummary
-    let tier: ChatTier
+    /// Home's tier (`CiaobotWidgetData`'s `ChatGlanceStatus`), which also
+    /// carries the app's words and glyphs.
+    let tier: ChatGlanceStatus
     var id: String { chat.id }
 }
 
 enum ChatTiers {
+    /// Home files a chat under one tier, in this order and with this
+    /// precedence: a question waiting for the owner, then an unread reply, then
+    /// a running agent, then everything else (`groupHomeTiers` in
+    /// `web/src/lib/homeLanes.ts`).
     static func tiered(_ chats: [ChatSummary], working: Set<String>) -> [TieredChat] {
         let rows = chats.filter { ChatSummary.isValidID($0.chatID) }.map { chat -> TieredChat in
-            let tier: ChatTier = chat.needsInput ? .needsYou
-                : working.contains(chat.chatID) ? .working
-                : chat.unread ? .unread : .recent
+            let tier: ChatGlanceStatus = chat.needsInput ? .needsYou
+                : chat.unread ? .unread
+                : working.contains(chat.chatID) ? .working : .earlier
             return TieredChat(chat: chat, tier: tier)
         }
-        let order = Dictionary(uniqueKeysWithValues: ChatTier.allCases.enumerated().map { ($1, $0) })
+        let order = Dictionary(uniqueKeysWithValues: ChatGlanceStatus.allCases.enumerated().map { ($1, $0) })
         // Stable: the server already sorts by recency within each tier.
         return rows.enumerated().sorted { a, b in
             let lhs = order[a.element.tier]!, rhs = order[b.element.tier]!

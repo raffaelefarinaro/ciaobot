@@ -248,3 +248,49 @@ def test_chat_compact_refused_while_a_question_is_open() -> None:
     assert resp.json() == {
         "error": "Answer the open question before sending another message."
     }
+
+
+def test_chat_prompt_passes_resolved_images() -> None:
+    pcm = _FakePCM()
+    pcm.resolved_images = ["web_aaaa1111.jpg"]
+    client, cookies = _client(pcm=pcm)
+    resp = client.post(
+        "/api/chats/chat-123/prompt",
+        json={"prompt": "Look", "images": ["web_aaaa1111.jpg"]},
+        cookies=cookies,
+        headers={"Origin": _ORIGIN},
+    )
+    assert resp.status_code == 200
+    assert [image.original_filename for image in pcm.stream_started["images"]] == ["web_aaaa1111.jpg"]
+
+
+def test_chat_prompt_refuses_an_unknown_image_instead_of_dropping_it() -> None:
+    """A ref that resolves to nothing used to be skipped, so the turn went out
+    without the image while the sender (the iOS share sheet) believed it was
+    attached."""
+    pcm = _FakePCM()
+    pcm.resolved_images = ["web_aaaa1111.jpg"]
+    client, cookies = _client(pcm=pcm)
+    resp = client.post(
+        "/api/chats/chat-123/prompt",
+        json={"prompt": "Look", "images": ["web_aaaa1111.jpg", "web_missing0.jpg"]},
+        cookies=cookies,
+        headers={"Origin": _ORIGIN},
+    )
+    assert resp.status_code == 400
+    assert "web_missing0.jpg" in resp.json()["error"]
+    assert pcm.stream_started is None
+
+
+def test_chat_prompt_refuses_malformed_images() -> None:
+    pcm = _FakePCM()
+    client, cookies = _client(pcm=pcm)
+    for images in ("web_aaaa1111.jpg", [None], [""], {"ref": "x"}):
+        resp = client.post(
+            "/api/chats/chat-123/prompt",
+            json={"prompt": "Look", "images": images},
+            cookies=cookies,
+            headers={"Origin": _ORIGIN},
+        )
+        assert resp.status_code == 400, images
+    assert pcm.stream_started is None

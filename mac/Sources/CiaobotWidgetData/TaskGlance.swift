@@ -5,11 +5,35 @@ import Foundation
 public struct TaskGlance: Codable, Equatable {
     public static let kind = "CiaobotTasks"
     static let orderedLanes = ["in_review", "backlog", "in_progress"]
+    /// Only the agent states a card's mark reads are kept in the snapshot.
+    static let knownAttempts: Set<String> = ["running", "needs_you", "ready_for_review"]
     public struct Card: Codable, Equatable, Identifiable {
         public let id: String
         public let title: String
         public let status: String
         public let project: String?
+        /// The card's agent band (`attempt_state`); nil on older snapshots.
+        public var attempt: String?
+        /// The task rail's mark (`taskRailMark` in web/src/lib/taskBoard.ts).
+        public var mark: Mark? {
+            switch attempt {
+            case "running": return .working
+            case "needs_you": return .needsYou
+            case "ready_for_review": return .review
+            default: return nil
+            }
+        }
+        public enum Mark: Equatable {
+            case needsYou, working, review
+            /// `taskRailLabel`'s words.
+            public var name: String {
+                switch self {
+                case .needsYou: return "needs you"
+                case .working: return "working"
+                case .review: return "ready to review"
+                }
+            }
+        }
         public var label: String {
             switch status {
             case "in_review": return "In review"
@@ -27,7 +51,7 @@ public struct TaskGlance: Codable, Equatable {
         value.utf8.count == 32 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
     public struct Board: Decodable {
-        struct Row: Decodable { let id: String; let title: String?; let status: String?; let project_id: String? }
+        struct Row: Decodable { let id: String; let title: String?; let status: String?; let project_id: String?; var attempt_state: String? = nil }
         struct Order: Decodable { let sequences: [String: [String]] }
         let tasks: [Row]
         let order: Order?
@@ -46,7 +70,8 @@ public struct TaskGlance: Codable, Equatable {
             for id in ids where selected.count < 4 {
                 guard let row = byID[id], row.status == lane, seen.insert(id).inserted else { continue }
                 selected.append(Card(id: id, title: NativeDisplayText.sanitize(row.title ?? "", limit: 160, fallback: "Untitled task"), status: lane,
-                                     project: row.project_id.flatMap { projects[$0] }.map { NativeDisplayText.sanitize($0, limit: 64, fallback: "") }))
+                                     project: row.project_id.flatMap { projects[$0] }.map { NativeDisplayText.sanitize($0, limit: 64, fallback: "") },
+                                     attempt: Self.knownAttempts.contains(row.attempt_state ?? "") ? row.attempt_state : nil))
             }
         }
         cards = selected
@@ -67,7 +92,7 @@ public struct TaskGlance: Codable, Equatable {
         return parts.string
     }
     public static var example: TaskGlance {
-        let board = Board(tasks: [.init(id: String(repeating: "a", count: 32), title: "Approve the launch checklist", status: "in_review", project_id: "app"), .init(id: String(repeating: "b", count: 32), title: "Verify offline pairing", status: "in_progress", project_id: "app")], order: nil, workspace: "Studio")
+        let board = Board(tasks: [.init(id: String(repeating: "a", count: 32), title: "Approve the launch checklist", status: "in_review", project_id: "app", attempt_state: "ready_for_review"), .init(id: String(repeating: "b", count: 32), title: "Verify offline pairing", status: "in_progress", project_id: "app", attempt_state: "running")], order: nil, workspace: "Studio")
         return TaskGlance(board: board, projects: ["app": "Mobile app"])
     }
 }

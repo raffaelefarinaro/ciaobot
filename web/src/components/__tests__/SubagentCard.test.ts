@@ -90,4 +90,29 @@ describe('SubagentCard', () => {
     await nextTick()
     expect(toggle(wrapper).attributes('aria-controls')).toBeTruthy()
   })
+
+  it('follows the newest steps of a live card and counts the earlier ones above them', () => {
+    const steps: SubagentStep[] = Array.from({ length: 60 }, (_, n) => ({ kind: 'activity', line: `$ step ${n}`, tool_use_id: `k${n}` }))
+    const wrapper = mount(SubagentCard, { props: { card: card({ steps, step_count: 60 }), live: true } })
+    const lines = wrapper.findAll('.subagent-card-body .activity-line')
+    expect(lines).toHaveLength(50)
+    expect(lines[0].text()).toBe('$ step 10')
+    expect(lines.at(-1)?.text()).toBe('$ step 59')
+    expect(wrapper.get('.subagent-card-more').text()).toBe('+10 earlier')
+
+    const history = mount(SubagentCard, { props: { card: card({ steps, step_count: 60 }) } })
+    expect(history.findAll('.subagent-card-body .activity-line')[0].text()).toBe('$ step 0')
+    expect(history.get('.subagent-card-more').text()).toBe('+10 more')
+  })
+
+  it('shows a settled card as running and opens it while its subagent is active again', async () => {
+    const wrapper = mount(SubagentCard, { props: { card: card({ state: 'done' }), live: true } })
+    expect(toggle(wrapper).attributes('aria-expanded')).toBe('false')
+    await wrapper.setProps({ active: true })
+    expect(toggle(wrapper).get('.subagent-card-state-label').text()).toBe('Running')
+    expect(toggle(wrapper).attributes('aria-expanded')).toBe('true')
+    await wrapper.setProps({ active: false })
+    expect(toggle(wrapper).get('.subagent-card-state-label').text()).toBe('Done')
+    expect(toggle(wrapper).attributes('aria-expanded')).toBe('true')
+  })
 })

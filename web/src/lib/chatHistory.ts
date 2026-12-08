@@ -9,6 +9,7 @@ import { isPlausibleFilePath } from './filePaths'
 import { isHostConnectionUnavailableMessage } from './chatWs'
 import { subagentCardFromHistory } from './subagentCard'
 import { shellCardFromHistory } from './shellCard'
+import { scheduleCardFromHistory } from './scheduleCard'
 import type { ChatMessage, TurnOrigin } from './types'
 
 export function stripLegacyContextPrefix(content: string): string {
@@ -331,7 +332,7 @@ export function mergeMetadata(server: ChatMessage[], local: ChatMessage[]): Chat
   return mergedMessages
 }
 
-export type ServerRow = { role: string; content: string; tool_name?: string; images?: string[]; turn_index?: number; sent_at?: string; duration_ms?: number; is_error?: boolean; file_path?: string; action?: string; tool?: string; phase?: 'commentary' | 'final_answer'; i?: number; lazy?: boolean; full_length?: number; unattended?: boolean; origin?: TurnOrigin; sent_context?: string; usage?: Record<string, string>; quota?: Record<string, unknown>; effective_model?: string; subagent?: unknown; shell?: unknown }
+export type ServerRow = { role: string; content: string; tool_name?: string; images?: string[]; turn_index?: number; sent_at?: string; duration_ms?: number; is_error?: boolean; file_path?: string; action?: string; tool?: string; phase?: 'commentary' | 'final_answer'; i?: number; lazy?: boolean; full_length?: number; unattended?: boolean; origin?: TurnOrigin; sent_context?: string; usage?: Record<string, string>; quota?: Record<string, unknown>; effective_model?: string; subagent?: unknown; shell?: unknown; schedule?: unknown }
 
 export const toChatMessage = (m: ServerRow) => ({
   role: m.role as 'user' | 'assistant' | 'system',
@@ -367,6 +368,8 @@ export const toChatMessage = (m: ServerRow) => ({
   subagent: subagentCardFromHistory(m.subagent) ?? undefined,
   // _shell card; undefined for every other row.
   shell: shellCardFromHistory(m.shell) ?? undefined,
+  // _schedule card; undefined for every other row.
+  schedule: scheduleCardFromHistory(m.schedule) ?? undefined,
   phase: m.phase,
   // Envelope annotations (absolute index + lazy marker). Undefined on
   // legacy flat responses.
@@ -392,6 +395,7 @@ export function isLiveTraceRow(m: ChatMessage): boolean {
     || m.tool_name === '_filecard'
     || m.tool_name === '_subagent'
     || m.tool_name === '_shell'
+    || m.tool_name === '_schedule'
   )
 }
 

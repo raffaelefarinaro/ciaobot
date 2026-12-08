@@ -168,7 +168,7 @@ def _queue_request(
                     {
                         **_source(row.source), "id": item.id, "statement": item.statement,
                         "status": item.status, "revision": item.revision, "evidence_ids": item.evidence_ids,
-                        "outcome": item.outcome,
+                        "outcome": item.outcome, "basis": item.basis,
                         "application_title": item.application.title
                         if item.application is not None and item.outcome != "applied" else None,
                         "note_path": item.application.filename
