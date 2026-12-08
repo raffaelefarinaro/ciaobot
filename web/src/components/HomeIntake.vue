@@ -173,8 +173,41 @@
   </section>
 </template>
 
+<script lang="ts">
+type StagedItem = { id: number; name: string } & (
+  | { file: File; image: boolean; grantId?: never }
+  | { grantId: string; file?: never; image: false }
+)
+interface HomeDraft {
+  prompt: string
+  staged: StagedItem[]
+  attachmentSequence: number
+  preferredProjectId: string
+  selectedModel: NewChatRuntime | null
+  starting: boolean
+}
+
+// Home unmounts when a chat opens. Keep drafts for the lifetime of the
+// app's store, scoped to the workspace, including files that are still local.
+const homeDrafts = new WeakMap<ReturnType<typeof useProjectStore>, Map<string, HomeDraft>>()
+
+function homeDraftFor(store: ReturnType<typeof useProjectStore>, workspace: string): HomeDraft {
+  let drafts = homeDrafts.get(store)
+  if (!drafts) {
+    drafts = new Map()
+    homeDrafts.set(store, drafts)
+  }
+  let draft = drafts.get(workspace)
+  if (!draft) {
+    draft = reactive({ prompt: '', staged: [], attachmentSequence: 0, preferredProjectId: '', selectedModel: null, starting: false })
+    drafts.set(workspace, draft)
+  }
+  return draft
+}
+</script>
+
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, toRefs, watch } from 'vue'
 import { useProjectStore, type NewChatRuntime } from '../stores/projects'
 import { useTaskStore } from '../stores/tasks'
 import { homeNewChatProjectId, openNewChatPicker } from '../lib/newChat'
@@ -204,6 +237,23 @@ const ComposerImageChip = defineAsyncComponent(() => import('./ComposerImageChip
 const ComposerUploadProgress = defineAsyncComponent(() => import('./ComposerUploadProgress.vue'))
 
 const store = useProjectStore()
+const draft = shallowRef(homeDraftFor(store, store.activeWorkspace))
+watch(() => store.activeWorkspace, workspace => {
+  draft.value = homeDraftFor(store, workspace)
+}, { flush: 'sync' })
+const { prompt, staged, starting, preferredProjectId, selectedModel } = toRefs(
+  reactive({
+    get prompt() { return draft.value.prompt },
+    set prompt(value) { draft.value.prompt = value },
+    get staged() { return draft.value.staged },
+    set staged(value) { draft.value.staged = value },
+    get starting() { return draft.value.starting },
+    get preferredProjectId() { return draft.value.preferredProjectId },
+    set preferredProjectId(value) { draft.value.preferredProjectId = value },
+    get selectedModel() { return draft.value.selectedModel },
+    set selectedModel(value) { draft.value.selectedModel = value },
+  }),
+)
 const composer = useComposerFileInputs({
   files: stageFiles,
   native: stageNative,
@@ -212,16 +262,12 @@ const composer = useComposerFileInputs({
 })
 const { dragOver, hoverZone, inPlacePending } = composer
 const { uploads, trackUpload } = useComposerUploads()
-const prompt = ref('')
 const promptEl = ref<HTMLTextAreaElement>()
 watch(prompt, () => resizeComposerInput(promptEl.value), { flush: 'post' })
 const slash = useSlashCommands({ draft: prompt, input: promptEl })
 const incoming = ref<SharedContent | null>(null)
 const shareError = ref('')
-const starting = ref(false)
 let mounted = true
-const preferredProjectId = ref('')
-const draftsByWorkspace = new Map<string, string>()
 const hasProjects = computed(() => store.projects.some(
   project => project.workspace === store.activeWorkspace,
 ))
@@ -265,7 +311,6 @@ const tasks = useTaskStore()
 const showModelPicker = ref(false)
 const modelPickerPending = ref(false)
 let modelPickerRequest = 0
-const selectedModel = ref<NewChatRuntime | null>(null)
 const activeWorkspaceInfo = computed(() => store.workspaceOptions.find(
   workspace => workspace.name === store.activeWorkspace,
 ))
@@ -381,23 +426,6 @@ const enterSends = () => keyboard.settings.value.keyboard_send_mode === 'enter' 
 const sendChord = computed(() => enterSends() ? '↩' : (isApplePlatform() ? '⌘↩' : 'Ctrl+↩'))
 const sendKeyshortcuts = computed(() => enterSends() ? 'Enter' : (isApplePlatform() ? 'Meta+Enter' : 'Control+Enter'))
 
-// A workspace switch changes the project set underneath this form. Preserve
-// each scope's unsent prompt instead of carrying Personal text into Work (or
-// silently replacing the other workspace's draft with it).
-watch(
-  () => store.activeWorkspace,
-  (next, previous) => {
-    if (previous) draftsByWorkspace.set(previous, prompt.value)
-    prompt.value = draftsByWorkspace.get(next) ?? ''
-    preferredProjectId.value = ''
-    // Another workspace has another default provider; an override picked for
-    // this one must not silently carry across.
-    selectedModel.value = null
-  },
-  { immediate: true, flush: 'sync' },
-)
-watch(prompt, value => draftsByWorkspace.set(store.activeWorkspace, value))
-
 // Commands and skills follow the provider the next chat starts on and the
 // workspace whose assets they come from.
 watch(
@@ -418,30 +446,19 @@ watch(() => store.projects, () => {
 }, { deep: true })
 
 // ── Attachments ──────────────────────────────────────────────────────
-type StagedItem = { id: number; name: string } & (
-  | { file: File; image: boolean; grantId?: never }
-  | { grantId: string; file?: never; image: false }
-)
-const staged = ref<StagedItem[]>([])
 const stagedImages = computed(() => staged.value.flatMap(item => item.image && item.file
   ? [{ id: item.id, name: item.name, file: item.file }]
   : []))
-const stagedByWorkspace = new Map<string, StagedItem[]>()
-watch(() => store.activeWorkspace, (next, previous) => {
-  if (previous) stagedByWorkspace.set(previous, staged.value)
-  staged.value = stagedByWorkspace.get(next) ?? []
-}, { flush: 'sync' })
 const hasDraft = computed(() => !!prompt.value.trim() || staged.value.length > 0)
 const unregisterHomeDraftGuard = store.registerHomeDraftGuard(() => !!prompt.value || !!staged.value.length || !!incoming.value || inPlacePending.value > 0)
 onBeforeUnmount(unregisterHomeDraftGuard)
 const fileInput = ref<HTMLInputElement | null>(null)
 const dropOverlay = ref<InstanceType<typeof ComposerDropOverlay>>()
-let stagedSeq = 0
 
 function stageFiles(files: File[]): void {
   if (starting.value) return
   for (const file of files) {
-    staged.value.push({ id: ++stagedSeq, name: file.name || 'pasted image', image: isImageUpload(file), file })
+    staged.value.push({ id: ++draft.value.attachmentSequence, name: file.name || 'pasted image', image: isImageUpload(file), file })
   }
 }
 
@@ -474,15 +491,15 @@ function onDrop(event: DragEvent): void {
 function stageNative(grant: NativeDropGrant): void {
   if (starting.value) return
   staged.value.push({
-    id: ++stagedSeq,
+    id: ++draft.value.attachmentSequence,
     name: grant.names.join(', ') || 'Dropped files',
     image: false,
     grantId: grant.grantId,
   })
 }
 function beginInPlace(): (grant: NativeDropGrant) => Promise<void> {
-  const workspace = store.activeWorkspace
-  const original = prompt.value
+  const target = draft.value
+  const original = target.prompt
   const start = promptEl.value?.selectionStart
   const end = promptEl.value?.selectionEnd
   return async grant => {
@@ -493,16 +510,15 @@ function beginInPlace(): (grant: NativeDropGrant) => Promise<void> {
       store.pushErrorToast('Could not insert paths', 'The Home draft closed. Choose the files again.')
       return
     }
-    const active = store.activeWorkspace === workspace
-    const text = active ? prompt.value : draftsByWorkspace.get(workspace) ?? ''
-    const el = active ? promptEl.value : undefined
+    const text = target.prompt
+    const el = draft.value === target ? promptEl.value : undefined
     const insertion = composerInsertion(text, result.token,
       text === original ? start : el?.selectionStart, text === original ? end : el?.selectionEnd)
-    if (active) {
-      prompt.value = insertion.text
+    target.prompt = insertion.text
+    if (el) {
       await nextTick()
-      if (store.activeWorkspace === workspace && prompt.value === insertion.text) el?.setSelectionRange(insertion.caret, insertion.caret)
-    } else draftsByWorkspace.set(workspace, insertion.text)
+      if (draft.value === target && target.prompt === insertion.text) el.setSelectionRange(insertion.caret, insertion.caret)
+    }
     if (result.notice) store.pushToast(result.notice)
   }
 }
@@ -674,12 +690,14 @@ async function chooseProject(): Promise<void> {
 
 async function startWork(options: { workspace?: string; projectId?: string; rememberOnly?: boolean } = {}): Promise<void> {
   if (starting.value || inPlacePending.value || !hasProjects.value) return
-  const message = options.rememberOnly ? '' : prompt.value.trim()
   const workspace = options.workspace || store.activeWorkspace
-  const items = staged.value.slice()
-  const runtime = selectedModel.value ?? undefined
+  const submitted = homeDraftFor(store, workspace)
+  const text = submitted.prompt
+  const message = options.rememberOnly ? '' : text.trim()
+  const items = submitted.staged.slice()
+  const runtime = submitted.selectedModel ?? undefined
   const stillHere = () => mounted && store.activeWorkspace === workspace
-  starting.value = true
+  submitted.starting = true
   try {
     // The chip already names where this chat goes, so sending uses it
     // directly; the picker only opens from the chip, or when the workspace
@@ -705,10 +723,7 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
       const chat = await store.createChat(projectId, undefined, undefined, runtime, { deferOpen: true })
       if (!stillHere()) return
       const attached = await attachStaged(chat.chat_id, projectId, items)
-      const remaining = (store.activeWorkspace === workspace ? staged.value : stagedByWorkspace.get(workspace) ?? [])
-        .filter(item => !items.includes(item))
-      if (store.activeWorkspace === workspace) staged.value = remaining
-      else stagedByWorkspace.set(workspace, remaining)
+      submitted.staged = submitted.staged.filter(item => !items.includes(item))
       if (!attached || !stillHere() || !store.sendMessage(chat.chat_id, message)) {
         writeChatDraft(chat.chat_id, message, undefined, { projectId, workspace })
         if (!attached) store.pushErrorToast('First message not sent', 'Review the attachments in the new chat and send when ready.')
@@ -722,18 +737,15 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
       if (message && !store.sendMessage(chat.chat_id, message)) return
     }
 
-    draftsByWorkspace.delete(workspace)
-    if (store.activeWorkspace === workspace) {
-      prompt.value = ''
-      slash.dismiss()
-    }
+    if (submitted.prompt === text) submitted.prompt = ''
+    if (stillHere()) slash.dismiss()
   } catch (error) {
     store.pushErrorToast(
       'Could not start the work',
       error instanceof Error ? error.message : 'The request failed.',
     )
   } finally {
-    starting.value = false
+    submitted.starting = false
   }
 }
 </script>

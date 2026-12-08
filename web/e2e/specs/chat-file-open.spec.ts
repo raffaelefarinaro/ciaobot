@@ -58,6 +58,38 @@ for (const mobile of [false, true]) {
   })
 }
 
+test('downloads the original chat document when the preview is unavailable', async ({ page }, testInfo) => {
+  await isolate(page, `chat-file-download-${testInfo.workerIndex}`)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const path = 'exports/brief.docx'
+  const canonical = `/fixture/work/${path}`
+  const original = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0xff, 0x00])
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({ json: [
+    { role: 'user', content: 'Write a brief', turn_index: 0 },
+    { role: 'assistant', content: `Open \`${path}\`.`, turn_index: 0 },
+  ] }))
+  await page.route('**/api/chats/alpha-chat-1/file-paths/resolve', route => route.fulfill({ json: {
+    results: [{ input: path, path: canonical }],
+  } }))
+  await page.route('**/api/chats/alpha-chat-1/file-path?*', route => route.fulfill({ json: { path: canonical } }))
+  await page.route('**/api/workspace-file?*', route => route.fulfill({ status: 415, json: { error: 'unsupported type' } }))
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  await page.locator(`a[data-file-path="${canonical}"]`).click()
+  const viewer = page.getByRole('dialog')
+  await expect(viewer.getByText('No preview available for this file.')).toBeVisible()
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    viewer.getByRole('link', { name: 'Download original' }).click(),
+  ])
+  const params = new URL(download.url()).searchParams
+  expect(params.get('path')).toBe(canonical)
+  expect(params.get('download')).toBe('1')
+  expect(download.suggestedFilename()).toBe('brief.docx')
+  expect(readFileSync(await download.path())).toEqual(original)
+  await expect(viewer).toBeVisible()
+  await expect(page).toHaveURL(/\/chat\/alpha-chat-1$/)
+})
+
 test('Back closes the file viewer and leaves the chat where it was', async ({ browser }, testInfo) => {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true })
   const page = await context.newPage()

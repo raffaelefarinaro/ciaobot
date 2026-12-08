@@ -118,7 +118,7 @@ edited text or sends mail.
 | POST | `/api/workspace-file` | Write user-edited text file (extension allowlist). Optional `expected_content`: the save happens only when the file exists and holds exactly that text, else 409 `{error, code: "file_changed"}` and nothing is written (the proposal Reject and Undo send the text they read); without it the save is unconditional |
 | GET | `/api/workspace-html` | Render an `.html` artifact as `text/html` in a sandboxing CSP (panel Preview) |
 | GET | `/api/workspace-image` | Read allowed image file (`?chat_id=` anchors a relative path to that chat's agent and vault roots, exact match only, no fuzzy walk; absolute and `..` paths keep the unrestricted viewer policy) |
-| GET | `/api/workspace-binary` | Read an allowed binary file (up to 50 MB), including inline MP4 with byte-range seeking |
+| GET | `/api/workspace-binary` | Read an allowed binary file (up to 50 MB), including inline MP4 with byte-range seeking. `download=1` serves the original bytes as an attachment for the existing binary, text and image allowlists, with exact path matching and the same 50 MB cap. |
 | GET | `/api/libreoffice-status` | Whether LibreOffice (`soffice`) is available to render `.pptx` previews |
 | POST | `/api/libreoffice-install` | Install LibreOffice via Homebrew Cask (macOS); no restart needed |
 | POST | `/api/workspace-open` | Open a workspace file (or directory) with the OS default app on the machine running Ciao; loopback clients only (403 otherwise) |

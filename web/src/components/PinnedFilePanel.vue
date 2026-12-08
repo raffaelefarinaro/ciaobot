@@ -50,8 +50,8 @@
                 <DropdownMenuItem v-if="kind !== 'folder'" as-child @select="showInFolder">
                   <button type="button">Show in folder</button>
                 </DropdownMenuItem>
-                <DropdownMenuItem v-if="kind !== 'folder'" as-child :disabled="loading || !!error" @select="downloadFile">
-                  <button type="button">Download</button>
+                <DropdownMenuItem v-if="downloadHref" as-child>
+                  <a :href="downloadHref" download>Download</a>
                 </DropdownMenuItem>
                 <DropdownMenuItem v-if="canOpenExternally" as-child :disabled="loading || !!error || openExternalState === 'loading'" @select="openExternally">
                   <button type="button">{{ openExternalState === 'ok' ? 'Opened' : 'Open in default app' }}</button>
@@ -110,7 +110,13 @@
           @navigate="browsedFolder = $event"
           @open-file="onFolderOpenFile"
         />
-        <div v-else-if="error" class="pfp-error">{{ error }}</div>
+        <div v-else-if="error" class="pfp-error">
+          <template v-if="downloadHref">
+            {{ error === 'Unsupported file type.' ? 'No preview available for this file.' : error }}
+            <a class="file-download-recovery" :href="downloadHref" download>Download original</a>
+          </template>
+          <template v-else>{{ error }}</template>
+        </div>
         <div v-else-if="kind === 'image' && imageError" class="pfp-error" role="alert">{{ imageError }}</div>
         <img
           v-else-if="kind === 'image'"
@@ -122,6 +128,7 @@
         <div v-else-if="kind === 'pdf' && pptxNeedsLibreoffice" class="pfp-libreoffice-notice hint hint--warn">
           <strong>LibreOffice is required to preview PowerPoint files.</strong>
           <span v-if="libreofficeInstallError"> {{ libreofficeInstallError }}</span>
+          <a v-if="downloadHref" class="file-download-recovery" :href="downloadHref" download>Download original</a>
           <button
             class="btn-primary btn-small"
             @click="installLibreofficeInChat"
@@ -363,7 +370,8 @@ import { isLoopbackPage } from '../lib/loopback'
 import { isCsvPath } from '../lib/csv'
 import { shortDirname } from '../lib/chatActivity'
 import { parentFolderOf } from '../lib/folderBrowserDriver'
-import { imageLoadErrorMessage } from '../lib/fileLoadError'
+import { fileLoadErrorMessage, imageLoadErrorMessage } from '../lib/fileLoadError'
+import { workspaceDownloadHref } from '../lib/filePaths'
 import { useHoverPinPopover } from '../composables/useHoverPinPopover'
 import { useFileComments } from '../composables/useFileComments'
 import { useTypeToComment } from '../composables/useTypeToComment'
@@ -558,6 +566,11 @@ const basename = computed(() => {
   return idx === -1 ? p : p.slice(idx + 1)
 })
 const fileBasenameForPop = computed(() => basename.value)
+const downloadHref = computed(() => {
+  if (isFolder.value || loading.value || !cleanPath.value) return ''
+  if (error.value && error.value !== fileLoadErrorMessage(413) && error.value !== fileLoadErrorMessage(415)) return ''
+  return workspaceDownloadHref(cleanPath.value)
+})
 const isMarkdown = computed(() => /\.(md|markdown)$/i.test(cleanPath.value))
 const isCsv = computed(() => !isFolder.value && isCsvPath(cleanPath.value))
 
@@ -644,11 +657,7 @@ async function load(): Promise<void> {
       pathsPromise,
     ])
     if (!resp.ok) {
-      if (resp.status === 404) error.value = 'File not found.'
-      else if (resp.status === 403) error.value = 'Forbidden: path is outside the workspace.'
-      else if (resp.status === 413) error.value = 'File is too large to preview (>2 MB).'
-      else if (resp.status === 415) error.value = 'Unsupported file type.'
-      else error.value = `Failed to load file (HTTP ${resp.status}).`
+      error.value = fileLoadErrorMessage(resp.status)
       return
     }
     content.value = await resp.text()
@@ -746,33 +755,6 @@ function refresh(): void {
   load().then(() => {
     setTimeout(() => { refreshed.value = false }, 800)
   })
-}
-
-function downloadFile(): void {
-  if (loading.value || error.value) return
-  const cleaned = cleanPath.value.replace(/:\d+$/, '')
-  const name = (() => {
-    const idx = cleaned.lastIndexOf('/')
-    return idx === -1 ? cleaned : cleaned.slice(idx + 1)
-  })()
-  const a = document.createElement('a')
-  a.download = name || 'download'
-  if (kind.value === 'image') {
-    a.href = `/api/workspace-image?path=${encodeURIComponent(cleaned)}`
-  } else if (kind.value === 'pdf' || kind.value === 'video') {
-    a.href = `/api/workspace-binary?path=${encodeURIComponent(cleaned)}&raw=1`
-  } else if (kind.value === 'html') {
-    // Straight from the endpoint, not from `content`: an artifact in Preview
-    // view has never fetched its source, so the in-memory blob would be empty.
-    a.href = `/api/workspace-file?path=${encodeURIComponent(cleaned)}`
-  } else {
-    const blob = new Blob([content.value], { type: 'text/plain;charset=utf-8' })
-    a.href = URL.createObjectURL(blob)
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000)
-  }
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
 }
 
 async function openExternally(): Promise<void> {
@@ -1591,6 +1573,14 @@ defineExpose({ isBusyAuthoring })
   text-align: center;
   color: var(--error-text);
 }
+.file-download-recovery {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--touch);
+  width: fit-content;
+}
+.pfp-error .file-download-recovery { margin-inline: auto; }
 
 /* ── Skeleton loading (mirrors file + metadata card shape) ─────────────── */
 .pfp-skeleton {
@@ -1698,7 +1688,7 @@ defineExpose({ isBusyAuthoring })
   background: var(--bg-elev);
   box-shadow: 0 12px 32px rgb(0 0 0 / 35%);
 }
-.pfp-actions-menu button {
+.pfp-actions-menu :is(button, a) {
   display: flex;
   align-items: center;
   width: 100%;
@@ -1713,12 +1703,13 @@ defineExpose({ isBusyAuthoring })
   text-align: left;
   cursor: pointer;
 }
-.pfp-actions-menu button:hover,
-.pfp-actions-menu button[data-highlighted] { background: var(--bg3); }
+.pfp-actions-menu :is(button, a):hover,
+.pfp-actions-menu :is(button, a)[data-highlighted] { background: var(--bg3); }
 .pfp-actions-menu button[data-disabled] { color: var(--fg3); cursor: default; }
-.pfp-actions-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pfp-actions-menu :is(button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pfp-actions-menu a { text-decoration: none; }
 @media (pointer: coarse) {
-  .pfp-actions-menu button { min-height: var(--touch); }
+  .pfp-actions-menu :is(button, a) { min-height: var(--touch); }
 }
 
 .pfp-meta {

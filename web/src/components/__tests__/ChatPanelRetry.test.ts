@@ -1396,6 +1396,9 @@ describe('ChatPanel retry from error bubble', () => {
 
     Object.defineProperty(messages, 'scrollHeight', { configurable: true, value: 200 })
     Object.defineProperty(messages, 'clientHeight', { configurable: true, value: 100 })
+    messages.scrollTop = 100
+    await wrapper.find('.messages').trigger('scroll')
+
     messages.scrollTop = 0
     await wrapper.find('.messages').trigger('scroll')
     expect(messages.style.overflowAnchor).toBe('auto')

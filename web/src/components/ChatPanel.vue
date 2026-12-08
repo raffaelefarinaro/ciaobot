@@ -139,11 +139,11 @@
 
     <!-- Messages + comment sidebar -->
     <div class="chat-with-sidebar">
-    <div class="messages" :class="{ 'messages--empty': !blockingHistoryLoad && transcriptEmpty && !inputText.trim() }" ref="messagesEl" :aria-busy="view.messageHistoryLoading" :style="{ overflowAnchor: isNearBottom ? 'none' : 'auto' }" @click="handleHighlightClick" @mouseover="onChatHighlightHover" @mouseout="onChatHighlightHoverOut">
+    <div class="messages" :class="{ 'messages--empty': !blockingHistoryLoad && transcriptEmpty && !inputText.trim() }" ref="messagesEl" :aria-busy="view.messageHistoryLoading" :style="{ overflowAnchor: isNearBottom ? 'none' : 'auto' }" @scroll.passive="checkScroll" @click="handleHighlightClick" @mouseover="onChatHighlightHover" @mouseout="onChatHighlightHoverOut">
       <!-- Selecting a message (click or Enter) outlines it and shows its
          actions, leaving the rest of the transcript readable; clicking the
          message again or pressing Esc puts it back. -->
-      <div class="messages-content" data-rail-column>
+      <div ref="messagesContentEl" class="messages-content" data-rail-column>
       <Transition name="history-loading">
         <!-- Placeholder for the transcript, in the transcript's own shape: a
              right-aligned user bubble, the left-aligned assistant bubbles with
@@ -1773,6 +1773,7 @@ function primaryAction() {
 // changes.
 const slash = useSlashCommands({ draft: inputText, input: inputEl })
 const messagesEl = ref<HTMLElement>()
+const messagesContentEl = ref<HTMLElement>()
 const scrollAnchor = ref<HTMLElement>()
 const editingTitle = ref(false)
 const titleValue = ref('')
@@ -2674,8 +2675,11 @@ function checkScroll() {
   const el = messagesEl.value
   if (!el) return
   const threshold = 4
-  isNearBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight <= threshold
   const movedUp = el.scrollTop < lastScrollTop - 1
+  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= threshold
+  // A scroll event can also fire during reflow. Remaining at the same offset
+  // while the transcript grows does not mean the reader left the bottom.
+  isNearBottom.value = atBottom || (isNearBottom.value && !movedUp)
   lastScrollTop = el.scrollTop
   if (view.isStreaming && movedUp && !isNearBottom.value) liveTraceReading.value = true
   const collapseIdx = pendingCollapseIdx.value
@@ -2729,8 +2733,6 @@ function landOnReply() {
   const replies = Array.from(el.querySelectorAll<HTMLElement>('[data-msg-role="assistant"]'))
     .filter(r => !lastUserEl || Boolean(lastUserEl.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING))
   const reply = replies.length ? replies[replies.length - 1] : null
-  // A deliberate landing wins over the chat-open bottom pin.
-  releasePin()
   if (!reply) {
     scrollToBottom()
   } else if (reply.offsetHeight > el.clientHeight - 32) {
@@ -2745,61 +2747,18 @@ function landOnReply() {
 function scrollToBottom() {
   if (messagesEl.value) {
     messagesEl.value.scrollTop = messagesEl.value.scrollHeight
+    lastScrollTop = messagesEl.value.scrollTop
   }
   isNearBottom.value = true
-}
-
-// ---------- opening a chat lands at the bottom ----------
-// Setting scrollTop once when a chat opens is not enough, which is why a chat
-// used to appear scrolled to the top and then travel down on its own a moment
-// later. The height of the transcript keeps changing for a few hundred
-// milliseconds after its rows first paint — the history fetch resolves after
-// the skeleton has already been measured, images and avatars load, the
-// composer resizes — and each of those
-// growths leaves the viewport where it was, i.e. at the top. The
-// stick-to-bottom watcher only catches up on the *next* change, so the
-// correction was always visible as a scroll.
-//
-// Pinning the scroll to the bottom on every frame for a short window after
-// the open makes the first frame the user sees the bottom, and keeps it there
-// while the height settles. It costs one rAF per frame for well under a
-// second, and only while a chat is being opened.
-const OPEN_PIN_MS = 700
-let pinUntil = 0
-let pinRafId = 0
-
-function pinToBottom(ms = OPEN_PIN_MS) {
-  pinUntil = performance.now() + ms
-  if (pinRafId) return
-  const step = () => {
-    pinRafId = 0
-    const el = messagesEl.value
-    if (!el) {
-      pinUntil = 0
-      return
-    }
-    el.scrollTop = el.scrollHeight
-    isNearBottom.value = true
-    if (performance.now() < pinUntil) pinRafId = requestAnimationFrame(step)
-    else checkScroll()
-  }
-  pinRafId = requestAnimationFrame(step)
-}
-
-/** The user scrolling during the settle window wins immediately — a pin that
- * fought a deliberate scroll would be worse than the jump it removes. */
-function releasePin() {
-  pinUntil = 0
-  if (pinRafId) {
-    cancelAnimationFrame(pinRafId)
-    pinRafId = 0
-  }
 }
 
 // Scroll after layout when we're already following the tail. Call checkScroll
 // only after scrolling — running it first clears isNearBottom when new content
 // just grew the list (user bubble, streaming indicator, etc.).
 function stickToBottomIfNeeded() {
+  // ResizeObserver can run before the scroll event. Give a reader who has
+  // already moved upward the same chance to leave the tail in that frame.
+  if (messagesEl.value && messagesEl.value.scrollTop < lastScrollTop - 1) checkScroll()
   if (!isNearBottom.value) return
   scrollToBottom()
 }
@@ -3995,29 +3954,23 @@ onMounted(async () => {
   window.addEventListener('ciao:native-file-drag-enter', onNativeDragEnter)
   window.addEventListener('ciao:native-file-drag-leave', onNativeDragLeave)
   window.addEventListener('ciao:native-file-drop', onNativeDrop)
-  await loadModels()
-  await slash.load(chat.value.provider || '', project.value?.workspace || store.activeWorkspace || '')
-  await loadMentionAgents()
-  notifyChatFocused(chat.value?.chat_id)
-  messagesEl.value?.addEventListener('scroll', checkScroll, { passive: true })
-  // Any hands-on scroll gesture releases the open-time bottom pin.
-  messagesEl.value?.addEventListener('wheel', releasePin, { passive: true })
-  messagesEl.value?.addEventListener('touchmove', releasePin, { passive: true })
-  // Covers a scrollbar drag, which produces scroll events but no wheel.
-  messagesEl.value?.addEventListener('pointerdown', releasePin, { passive: true })
-  if (messagesEl.value && typeof ResizeObserver !== 'undefined') {
+  scrollToBottom()
+  if (messagesEl.value && messagesContentEl.value && typeof ResizeObserver !== 'undefined') {
+    // The scroll viewport can stay the same size while a message above it grows.
+    // Observe both boxes and keep following only while the reader is at the end.
     messagesResizeObserver = new ResizeObserver(() => {
       stickToBottomIfNeeded()
       checkScroll()
     })
     messagesResizeObserver.observe(messagesEl.value)
+    messagesResizeObserver.observe(messagesContentEl.value)
   }
+  await loadModels()
+  await slash.load(chat.value.provider || '', project.value?.workspace || store.activeWorkspace || '')
+  await loadMentionAgents()
+  notifyChatFocused(chat.value?.chat_id)
   nextTick(() => {
     autoResize()
-    if (messagesEl.value) {
-      messagesEl.value.scrollTop = messagesEl.value.scrollHeight
-      pinToBottom()
-    }
     if (!startupFocusCancelled) {
       cancelStartupFocus()
       focusComposerOnOpen()
@@ -4035,11 +3988,6 @@ onBeforeUnmount(() => {
   if (typeof document !== 'undefined') {
     document.removeEventListener('selectionchange', onChatSelectionChange)
   }
-  messagesEl.value?.removeEventListener('scroll', checkScroll)
-  messagesEl.value?.removeEventListener('wheel', releasePin)
-  messagesEl.value?.removeEventListener('touchmove', releasePin)
-  messagesEl.value?.removeEventListener('pointerdown', releasePin)
-  releasePin()
   messagesResizeObserver?.disconnect()
   messagesResizeObserver = null
   if (clockTimer) { clearInterval(clockTimer); clockTimer = null }
@@ -4529,21 +4477,13 @@ watch(() => props.chatId, () => {
   // The dock disclosure is per-chat state; carrying it across a switch meant a
   // chat you never expanded opened with its dock already open.
   dockExpanded.value = false
-  nextTick(() => {
-    if (messagesEl.value) messagesEl.value.scrollTop = messagesEl.value.scrollHeight
-    lastScrollTop = messagesEl.value?.scrollTop ?? 0
-    // Hold the bottom while the incoming transcript's height settles, rather
-    // than measuring it once against whatever was on screen at this instant
-    // (usually the loading skeleton).
-    pinToBottom()
-  })
+  nextTick(scrollToBottom)
 })
 
 // The transcript replacing the loading skeleton is the moment the real height
-// arrives, and it happens after the switch above has already scrolled. Pin
-// again from there so the reveal itself lands at the bottom.
+// arrives, and it can happen after the switch has already scrolled.
 watch(blockingHistoryLoad, (loading, wasLoading) => {
-  if (!loading && wasLoading) nextTick(() => pinToBottom())
+  if (!loading && wasLoading) nextTick(stickToBottomIfNeeded)
 })
 
 watch(() => view.isStreaming, (streaming) => {

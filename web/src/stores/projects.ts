@@ -667,7 +667,7 @@ export const useProjectStore = defineStore('projects', () => {
       else mountedChats.delete(chatId)
     }
   }
-  // Home's unsent prompt and staged files live in its mounted composer.
+  // A mounted Home composer can stop an automatic open from navigating away.
   const homeDraftGuards = new Set<() => boolean>()
   function registerHomeDraftGuard(guard: () => boolean): () => void {
     homeDraftGuards.add(guard)

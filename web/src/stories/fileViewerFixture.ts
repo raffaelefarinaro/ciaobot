@@ -162,6 +162,7 @@ export function seedFileViewer(pinia: Pinia, seed: FileViewerSeed = {}): void {
   viewer.isOpen = seed.isOpen ?? false
   viewer.kind = seed.kind ?? 'text'
   viewer.path = seed.path ?? ''
+  viewer.downloadPath = seed.error ? '' : viewer.path
   viewer.line = seed.line ?? null
   viewer.content = seed.content ?? ''
   viewer.imageUrl = seed.imageUrl ?? ''

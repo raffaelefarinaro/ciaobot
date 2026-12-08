@@ -485,7 +485,7 @@ describe('PinnedFilePanel', () => {
     expect(wrapper.find('button[aria-label="Refresh"]').exists()).toBe(false)
     await wrapper.get('button[aria-label="More file actions"]').trigger('keydown', { key: 'Enter' })
     await flushPromises()
-    const items = Array.from(document.querySelectorAll('.pfp-actions-menu button')).map(b => b.textContent?.trim())
+    const items = Array.from(document.querySelectorAll('.pfp-actions-menu [role="menuitem"]')).map(item => item.textContent?.trim())
     expect(items).toEqual(['Refresh', 'Copy path', 'Show in folder', 'Download', 'Open in default app', 'Open in memory map'])
     wrapper.unmount()
   })
