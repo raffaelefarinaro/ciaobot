@@ -49,6 +49,11 @@ class AgentSpec:
     # must travel only in the session's ``_meta``, not in the process env).
     unset_env: tuple[str, ...] = ()
     client_meta: Mapping[str, Any] = field(default_factory=dict)  # clientCapabilities._meta opt-ins
+    # The ACP subagents RFD (``clientCapabilities.subagents``): the agent reports each subagent
+    # as a child session, announced and settled with ``subagent_update`` on its parent. The
+    # Python SDK types neither ``subagent_update`` nor ``session_message``, so the connection
+    # hands those two raw to the provider's ``ext_update`` (see ``connection.connect_client``).
+    subagent_sessions: bool = False
     # The agent resumes the session on its own when a background shell it started ends, with a
     # reply that carries no prompt from Ciaobot (captured for OpenCode and Claude). Ciaobot then
     # records that reply as the shell's one turn instead of sending its own wake.
