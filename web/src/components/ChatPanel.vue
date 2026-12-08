@@ -2779,14 +2779,16 @@ function turnReplyEl(el: HTMLElement): HTMLElement | null {
   return replies.length ? replies[replies.length - 1] : null
 }
 
-// The reply was already on screen as the streaming update: start it where
-// that text started, so the handover neither jumps nor re-lands. Following
-// the tail resumes only if that leaves the reader at the bottom.
+// The reply was already on screen as the streaming update. A reply that fits
+// the viewport lands at the bottom, so its actions show and nothing covers its
+// last line. A taller one starts where that text started, so the handover
+// neither jumps nor re-lands; following the tail resumes only if that leaves
+// the reader at the bottom.
 function landOnReplyAt(top: number) {
   const el = messagesEl.value
   if (!el) return
   const reply = turnReplyEl(el)
-  if (!reply) {
+  if (!reply || reply.offsetHeight <= el.clientHeight - 32) {
     landOnReply()
     return
   }

@@ -629,7 +629,10 @@ describe('ChatPanel live trace', () => {
       expect(wrapper.findAll('.trace-block').at(-1)!.text()).toContain('The independent review found no serious bugs.')
     })
 
-    it('hands a streaming final reply over to the reply bubble in place, once', async () => {
+    // Streams REPLY as the final reply and ends the turn. The streaming text
+    // starts 300px down the viewport (600px tall) and the reply, once drawn,
+    // starts 700px down; its whole bubble is `replyHeight` tall.
+    async function handOver(opts: { replyHeight: number; scrolledUp?: boolean }) {
       const { wrapper, send } = await mountWithSocket()
       const REPLY = 'All six findings are fixed and the suite passes.\n\nThe PR is ready for your review.'
       send({ type: 'text_delta', text: FIRST })
@@ -638,17 +641,27 @@ describe('ChatPanel live trace', () => {
       await flushPromises()
       expect(liveUpdate(wrapper).text()).toContain('The PR is ready for your review.')
 
-      // The reader follows the tail; the streaming text starts 300px down the
-      // viewport and the reply, once drawn, starts 900px down.
       const messages = wrapper.get('.messages').element as HTMLElement
-      stubMetrics(messages, { scrollHeight: 8000, clientHeight: 600, scrollTop: 4400 })
+      stubMetrics(messages, { scrollHeight: 9000, clientHeight: 600, scrollTop: 8400 })
+      // The drawn reply adds 1000px below where the clipped update ended.
+      Object.defineProperty(messages, 'scrollHeight', { configurable: true, get: () => messages.querySelector('.live-update') ? 9000 : 10000 })
+      await wrapper.get('.messages').trigger('scroll')
+      if (opts.scrolledUp) {
+        messages.scrollTop = 3000
+        await wrapper.get('.messages').trigger('scroll')
+      }
       const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
         const top = this.classList.contains('live-update-body') ? 300
-          : this.matches('.message.assistant .message-content') ? 900 : 0
+          : this.matches('.message.assistant .message-content') ? 700 : 0
         return { top, bottom: top, left: 0, right: 0, width: 0, height: 0, x: 0, y: top, toJSON: () => ({}) } as DOMRect
+      })
+      const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.dataset.msgRole === 'assistant' ? opts.replyHeight : 0
       })
       send({ type: 'result', text: REPLY, session_id: 's1' })
       await flushPromises()
+      rect.mockRestore()
+      height.mockRestore()
       expect(wrapper.find('.trace-block.live').exists()).toBe(false)
       expect(wrapper.find('.live-update').exists()).toBe(false)
       // Exactly one copy of the reply: the bubble, not the trace as well.
@@ -656,10 +669,24 @@ describe('ChatPanel live trace', () => {
       const bubbles = wrapper.findAll('.message.assistant')
       expect(bubbles).toHaveLength(1)
       expect(bubbles[0].text()).toContain('The PR is ready for your review.')
-      // The reply starts where the streamed text started: 600px of new content
-      // above it in the viewport moves the transcript by exactly that.
-      expect(messages.scrollTop).toBe(5000)
-      rect.mockRestore()
+      return messages
+    }
+
+    it('lands a streamed final reply that fits the viewport at the bottom, once', async () => {
+      const messages = await handOver({ replyHeight: 200 })
+      // Its actions show and nothing covers its last line.
+      expect(messages.scrollTop).toBe(10000)
+    })
+
+    it('holds a streamed final reply taller than the viewport where its text started, once', async () => {
+      const messages = await handOver({ replyHeight: 900 })
+      // 400px of new content above it in the viewport moves the transcript by exactly that.
+      expect(messages.scrollTop).toBe(8400 + 700 - 300)
+    })
+
+    it('leaves a reader who scrolled up where they are at the handover', async () => {
+      const messages = await handOver({ replyHeight: 200, scrolledUp: true })
+      expect(messages.scrollTop).toBe(3000)
     })
   })
 
