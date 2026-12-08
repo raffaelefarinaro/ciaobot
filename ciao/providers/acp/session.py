@@ -323,6 +323,12 @@ class AcpSession:
         self._late_followups_pending = False
         self._background_stopped = False
         self._prompt_active = False
+        # When the running turn began (``time.monotonic``): an end observed before it is not one
+        # this turn could have answered, even if its tail read lands after the turn started.
+        self._prompt_started_at = 0.0
+        # When a running turn last produced output of its own (``time.monotonic``). A deferred end
+        # older than it arrived before that output, so the turn answered it and it is not announced.
+        self._last_turn_output_at = 0.0
         self._replaying = False
         self._replay: list[dict[str, Any]] = []
         self._text = TurnText()
@@ -617,6 +623,7 @@ class AcpSession:
         self._track_shells(events)
         self._report_shells()
         if self._prompt_active:
+            self._note_turn_output(events)
             for event in events:
                 self._queue.put_nowait(event)
                 self._text.feed(event)
@@ -637,6 +644,21 @@ class AcpSession:
             self._setup_events.extend(events)
             return
         self._touch_late(events, substantive=kind not in _LATE_QUIET)
+
+    def _note_turn_output(self, events: list[StreamEvent]) -> None:
+        """Remember when the running turn last produced output of its own.
+
+        Only the agent's own top-level reply and its calls on other tools count. The ending shell's
+        own completion is exactly what the turn has not answered yet, and a subagent's text is not
+        the turn's answer to it.
+        """
+        for event in events:
+            if isinstance(event, AssistantTextDelta) and event.parent_tool_use_id is None:
+                self._last_turn_output_at = time.monotonic()
+            elif isinstance(event, ToolUseEvent) and event.parent_tool_use_id is None:
+                if event.tool_use_id in self._ended_shells:
+                    continue
+                self._last_turn_output_at = time.monotonic()
 
     def _finish_shells(self, events: list[StreamEvent]) -> None:
         """End tracking of each background shell the provider has settled, with its exit code when sent.
@@ -742,8 +764,23 @@ class AcpSession:
         self._touch_late([event], substantive=False)
 
     def _flush_deferred_ends(self) -> None:
+        """Announce the ends the finished prompt did not answer; the ones it did are dropped.
+
+        A turn that went on after a shell's end, with output of its own, was told about that end and
+        answered it, so a notice now would report the same end twice. An end with no output after it
+        is still announced: Ciaobot must not silently lose a completion the agent never reported.
+        """
         pending, self._deferred_ends = self._deferred_ends, []
         for event in pending:
+            if (
+                not event.subagent
+                and self._prompt_started_at <= event.ended_at < self._last_turn_output_at
+            ):
+                # A background subagent ends with no reply of its own and the turn is never told,
+                # so only a shell's end can be covered by what followed it.
+                logger.info("Background work %s ended and its turn answered it; it is covered", event.tool_use_id)
+                self._ended_shells.pop(event.tool_use_id, None)
+                continue
             self._touch_late([event], substantive=False)
 
     def _track_shells(self, events: list[StreamEvent]) -> None:
@@ -1195,6 +1232,7 @@ class AcpSession:
             self._idle_checkpoint_enabled = True
         self._normalizer.resume_children()
         self._prompt_active = True
+        self._prompt_started_at = time.monotonic()
         if self._late_open:
             self._close_late()
         self._journal.user(display)
