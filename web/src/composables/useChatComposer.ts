@@ -34,7 +34,7 @@ export interface ComposerAttachmentStore {
   pendingImagesFor(chatId: string): string[]
   addPendingFiles(chatId: string, files: AttachedFile[]): void
   removePendingFile(chatId: string, index: number): void
-  pushErrorToast(title: string, errorText: string): unknown
+  pushErrorToast(title: string, errorText: string, opts?: { fixRoute?: string; fixLabel?: string; noFix?: boolean }): unknown
   pushUploadNotice(notice: UploadNotice): unknown
   pushToast(toast: { chat_id: string; title: string; body: string }): unknown
 }
@@ -251,7 +251,9 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
     return async (grant: NativeDropGrant) => {
       const result = await trackUpload(uploadLabel(grant.names), 0,
         () => readDesktopPaths(grant.grantId, { chatId: id, projectId: projectId || '' }, doFetch))
-      for (const failure of result.failures) store.pushErrorToast(`Could not use ${failure.filename}`, failure.error)
+      // A named file the engine refused is the file's own limit, not an engine
+      // fault, so the toast offers no fix chat (as the image path does).
+      for (const failure of result.failures) store.pushErrorToast(`Could not use ${failure.filename}`, failure.error, { noFix: true })
       if (!result.token) return
       const insert = mountedDrafts.get(id) ?? (!disposed && id === chatId() ? insertPaths : undefined)
       if (insert) insert(result.token, selection)
@@ -295,7 +297,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
       if (!toValue(options.vaultFolder)) throw new Error('This project has no folder for uploaded files.')
       const result = await trackUpload(uploadLabel(documents.map(f => f.name)), totalBytes(documents),
         onProgress => uploadChatAttachments(id, documents, onProgress, postForm))
-      for (const failure of result.failures) store.pushErrorToast(`Could not attach ${failure.filename}`, failure.error)
+      for (const failure of result.failures) store.pushErrorToast(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
       store.addPendingFiles(id, result.files)
     } catch (error) {
       store.pushErrorToast('Could not attach file', errorText(error))
@@ -330,7 +332,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
       const result = await trackUpload(uploadLabel(grant.names.length ? grant.names : ['files']), 0,
         () => importDesktopDrop(grant.grantId, { chatId: id, projectId: toValue(options.projectId) || '' }, doFetch))
       for (const failure of result.failures) {
-        store.pushErrorToast(`Could not attach ${failure.filename}`, failure.error)
+        store.pushErrorToast(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
       }
       for (const notice of result.notices) store.pushUploadNotice(notice)
       store.addPendingFiles(id, result.files)

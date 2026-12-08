@@ -441,7 +441,7 @@ describe('useChatComposer attachments', () => {
       const [, init] = (fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } }).mock.calls[0]
       expect(JSON.parse(init.body as string)).toMatchObject({ grant_id: GRANT, chat_id: CHAT_ID, mode: 'in_place' })
       expect(composer.draft.value).toBe('Read `/fixtures/data set` `/fixtures/notes.md` please')
-      expect(store.pushErrorToast).toHaveBeenCalledWith('Could not use missing', 'not found')
+      expect(store.pushErrorToast).toHaveBeenCalledWith('Could not use missing', 'not found', { noFix: true })
       expect(store.addPendingFiles).not.toHaveBeenCalled()
       expect(store.pushToast).not.toHaveBeenCalled()
     })
@@ -488,7 +488,7 @@ describe('useChatComposer attachments', () => {
       await composer.handleDrop(dropEvent([textFile('notes.md')]), 'in-place')
 
       expect(store.addPendingFiles).not.toHaveBeenCalled()
-      expect(store.pushErrorToast).toHaveBeenCalledWith('Could not use notes.md', expect.any(String))
+      expect(store.pushErrorToast).toHaveBeenCalledWith('Could not use notes.md', expect.any(String), { noFix: true })
       expect(store.pushToast).not.toHaveBeenCalled()
     })
 
@@ -570,7 +570,7 @@ describe('useChatComposer attachments', () => {
 
       await composer.handleDrop(dropEvent([textFile('bad')]), 'in-place')
 
-      expect(store.pushErrorToast).toHaveBeenCalledWith('Could not use bad', 'only files and folders can be used where they are')
+      expect(store.pushErrorToast).toHaveBeenCalledWith('Could not use bad', 'only files and folders can be used where they are', { noFix: true })
     })
   })
 

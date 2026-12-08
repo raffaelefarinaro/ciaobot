@@ -668,6 +668,51 @@ describe('HomeIntake', () => {
     expect(readChatDraft('refused-image')).toBe('Compare these')
     // The store names the refused file itself; Home adds no vaguer duplicate.
     expect(toast.mock.calls.map(([title]) => title)).toEqual(['First message not sent'])
+    // The unsent first message reports an input the engine refused, so it does
+    // not offer the "Fix this error" chat either.
+    expect(toast.mock.calls.every(([, , options]) => options?.noFix === true)).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('drops the fix action from a refused document and the unsent first message', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    store.projects = [{ project_id: 'general', workspace: 'personal', order: 0 }] as typeof store.projects
+    vi.spyOn(api, 'post').mockResolvedValue({ chat_id: 'refused-document', project_id: 'general' })
+    class FakeXhr {
+      status = 0
+      responseText = ''
+      upload = { onprogress: null as null | ((event: unknown) => void) }
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      onabort: (() => void) | null = null
+      open(): void {}
+      send(): void {
+        this.status = 200
+        this.responseText = JSON.stringify({ file_refs: [], errors: [{ filename: 'brief.pdf', error: 'File too large.' }] })
+        queueMicrotask(() => this.onload?.())
+      }
+    }
+    vi.stubGlobal('XMLHttpRequest', FakeXhr)
+    const toast = vi.spyOn(store, 'pushErrorToast')
+    const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+    vi.spyOn(store, 'switchChat').mockResolvedValue(undefined as never)
+    const wrapper = mount(HomeIntake)
+    const doc = new File(['x'], 'brief.pdf', { type: 'application/pdf' })
+    await wrapper.get('form').trigger('drop', { dataTransfer: { items: [], files: [doc] } })
+    await wrapper.get('#home-intake-prompt').setValue('Summarise this')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(send).not.toHaveBeenCalled()
+    expect(readChatDraft('refused-document')).toBe('Summarise this')
+    // A named file the engine refused, and the first message it left unsent,
+    // are input limits: neither toast opens a fix chat.
+    expect(toast.mock.calls.map(([title, , options]) => [title, options?.noFix ?? false])).toEqual([
+      ['Could not attach brief.pdf', true],
+      ['First message not sent', true],
+    ])
+    vi.unstubAllGlobals()
     wrapper.unmount()
   })
 
