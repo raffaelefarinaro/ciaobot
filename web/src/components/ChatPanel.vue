@@ -559,6 +559,35 @@
           </span>
           <span class="sr-only">, {{ liveTraceOpen ? 'expanded' : 'collapsed' }}</span>
         </button>
+        <!-- The agent's latest text step, readable under the Working line while
+             the trace is closed, from its first streamed word. An open trace
+             shows it as its newest step instead. At the turn's end it folds
+             into the finished trace, or becomes the reply in place. Announced
+             once per text step, when the step is finished. -->
+        <span class="sr-only" aria-live="polite" aria-atomic="true">{{ liveUpdateAnnouncement }}</span>
+        <div
+          v-if="showLiveUpdate"
+          class="live-update"
+          :class="{ 'live-update--clipped': liveUpdateOverflows && !liveUpdateExpanded }"
+          :data-update-key="liveUpdateKey"
+        >
+          <div
+            :id="domId('live-update-body')"
+            :key="liveUpdateKey"
+            ref="liveUpdateBodyEl"
+            class="live-update-body message-content"
+            :class="{ 'live-update-body--expanded': liveUpdateExpanded }"
+            v-html="liveUpdateHtml"
+          ></div>
+          <button
+            v-if="liveUpdateOverflows"
+            type="button"
+            class="live-update-more"
+            :aria-expanded="liveUpdateExpanded"
+            :aria-controls="domId('live-update-body')"
+            @click="toggleLiveUpdate"
+          >{{ liveUpdateExpanded ? 'Show less' : 'Show more' }}</button>
+        </div>
         <div
           v-if="liveTraceOpen && (view.currentTimeline.length || view.currentStreamingText || view.currentStreamingThinking)"
           ref="liveTraceBodyEl"
@@ -1435,6 +1464,8 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
+import { plainText } from '../lib/searchText'
 import { useProjectStore } from '../stores/projects'
 import { errorMessage } from '../lib/errorMessage'
 import { nativeHaptic } from '../lib/pwaPlatform'
@@ -2738,15 +2769,39 @@ function expandLazyStep(step: { i?: number }): void {
 
 // Land the viewport on the start of the reply when it is taller than the
 // viewport, otherwise at the bottom. Direct scrollTop assignments only.
-function landOnReply() {
-  const el = messagesEl.value
-  if (!el) return
-  // Only a reply that follows the last user message belongs to this turn.
+// The reply of the turn that just ended: only a reply that follows the last
+// user message belongs to it.
+function turnReplyEl(el: HTMLElement): HTMLElement | null {
   const users = el.querySelectorAll<HTMLElement>('[data-msg-role="user"]')
   const lastUserEl = users.length ? users[users.length - 1] : null
   const replies = Array.from(el.querySelectorAll<HTMLElement>('[data-msg-role="assistant"]'))
     .filter(r => !lastUserEl || Boolean(lastUserEl.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING))
-  const reply = replies.length ? replies[replies.length - 1] : null
+  return replies.length ? replies[replies.length - 1] : null
+}
+
+// The reply was already on screen as the streaming update. A reply that fits
+// the viewport lands at the bottom, so its actions show and nothing covers its
+// last line. A taller one starts where that text started, so the handover
+// neither jumps nor re-lands; following the tail resumes only if that leaves
+// the reader at the bottom.
+function landOnReplyAt(top: number) {
+  const el = messagesEl.value
+  if (!el) return
+  const reply = turnReplyEl(el)
+  if (!reply || reply.offsetHeight <= el.clientHeight - 32) {
+    landOnReply()
+    return
+  }
+  const text = reply.querySelector<HTMLElement>('.message-content') || reply
+  el.scrollTop = el.scrollTop + (text.getBoundingClientRect().top - el.getBoundingClientRect().top) - top
+  lastScrollTop = el.scrollTop
+  isNearBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight <= 4
+}
+
+function landOnReply() {
+  const el = messagesEl.value
+  if (!el) return
+  const reply = turnReplyEl(el)
   if (!reply) {
     scrollToBottom()
   } else if (reply.offsetHeight > el.clientHeight - 32) {
@@ -4308,6 +4363,141 @@ const liveStepIdentity = computed(() => {
   return `activity:${entryIndex}:${last.kind}`
 })
 
+// The main agent's latest text step, shown under the Working line: the text
+// it is writing now, or else the newest text step a later call ended. A
+// subagent's words never reach either. It may turn out to be the reply; the
+// turn's end then hands it over to the reply bubble in place.
+// Primitives throughout: a tool line or a clock tick re-runs the scan but not
+// the markdown below it.
+const liveCommittedText = computed(() => {
+  const timeline = view.currentTimeline
+  let count = 0
+  let last = -1
+  for (let i = 0; i < timeline.length; i++) {
+    if (timeline[i].kind === 'text') {
+      count++
+      last = i
+    }
+  }
+  return { count, last }
+})
+const liveCommittedIndex = computed(() => liveCommittedText.value.last)
+const liveCommittedCount = computed(() => liveCommittedText.value.count)
+const liveUpdateStreaming = computed(() => Boolean(view.currentStreamingText.trim()))
+// Which text step this is: its place among the turn's text steps. A streaming
+// step keeps the same key once committed, so it does not remount or re-fade.
+const liveUpdateKey = computed(() => liveUpdateStreaming.value ? liveCommittedCount.value : liveCommittedCount.value - 1)
+const liveUpdateRaw = computed(() => {
+  if (liveUpdateStreaming.value) return view.currentStreamingText
+  const entry = view.currentTimeline[liveCommittedIndex.value]
+  return entry?.kind === 'text' ? entry.content : ''
+})
+// Streaming text re-renders at most every LIVE_UPDATE_RENDER_MS rather than
+// per token, and outside the markdown cache, which would fill with prefixes.
+const LIVE_UPDATE_RENDER_MS = 100
+const liveUpdateSource = ref('')
+const liveUpdateSourceStreaming = ref(false)
+let liveUpdateTimer: ReturnType<typeof setTimeout> | null = null
+// Whether the update on screen was text still being written: at the turn's
+// end that text is the reply, and the reply takes its place on screen.
+let liveUpdateShownStreaming = false
+function flushLiveUpdate(): void {
+  if (liveUpdateTimer) clearTimeout(liveUpdateTimer)
+  liveUpdateTimer = null
+  liveUpdateSource.value = liveUpdateRaw.value
+  liveUpdateSourceStreaming.value = liveUpdateStreaming.value
+  if (liveUpdateSource.value) liveUpdateShownStreaming = liveUpdateSourceStreaming.value
+  nextTick(measureLiveUpdate)
+}
+watch([liveUpdateRaw, liveUpdateKey], ([text, key], [, previousKey]) => {
+  const growing = liveUpdateStreaming.value && key === previousKey && Boolean(liveUpdateSource.value) && text.startsWith(liveUpdateSource.value)
+  if (!growing) {
+    flushLiveUpdate()
+    return
+  }
+  if (!liveUpdateTimer) liveUpdateTimer = setTimeout(flushLiveUpdate, LIVE_UPDATE_RENDER_MS)
+}, { immediate: true })
+onBeforeUnmount(() => { if (liveUpdateTimer) clearTimeout(liveUpdateTimer) })
+const liveUpdateHtml = computed(() => {
+  const text = liveUpdateSource.value
+  if (!text) return ''
+  return liveUpdateSourceStreaming.value
+    ? renderSafeMarkdown(text, knownFilePaths.value, knownChatLinks.value, { openLocal: true, chatId: props.chatId })
+    : renderMarkdown(text)
+})
+// An open trace already shows the update as its newest text step.
+const showLiveUpdate = computed(() => view.isStreaming && !liveTraceOpen.value && Boolean(liveUpdateSource.value))
+const liveUpdateBodyEl = ref<HTMLElement>()
+const liveUpdateExpanded = ref(false)
+const liveUpdateOverflows = ref(false)
+const liveUpdateAnnouncement = ref('')
+const LIVE_UPDATE_ANNOUNCE_CHARS = 600
+
+// The clamp is measured, not guessed from length, so a short update never
+// gets a Show more and a clipped one always does. Streaming text is
+// re-measured on each render, since the clipped box no longer resizes.
+function measureLiveUpdate(): void {
+  const el = liveUpdateBodyEl.value
+  if (!el) {
+    liveUpdateOverflows.value = false
+    return
+  }
+  if (liveUpdateExpanded.value) return
+  liveUpdateOverflows.value = el.scrollHeight > el.clientHeight + 1
+}
+useResizeObserver(liveUpdateBodyEl, measureLiveUpdate)
+
+// A new text step replaces the old one collapsed.
+watch(() => [props.chatId, liveUpdateKey.value] as const, () => {
+  liveUpdateExpanded.value = false
+  liveUpdateOverflows.value = false
+  nextTick(measureLiveUpdate)
+})
+// Announced once per text step, when it is finished rather than per token.
+// Opening another chat is not a new step: its latest one is on screen,
+// unannounced. A step that ends as the reply is announced as the reply.
+watch(() => [props.chatId, liveCommittedIndex.value] as const, ([chatId, index], [previousChat]) => {
+  if (index < 0 || chatId !== previousChat) {
+    liveUpdateAnnouncement.value = ''
+    return
+  }
+  const entry = view.currentTimeline[index]
+  const words = plainText(entry?.kind === 'text' ? entry.content : '')
+  const clipped = words.length > LIVE_UPDATE_ANNOUNCE_CHARS ? `${words.slice(0, LIVE_UPDATE_ANNOUNCE_CHARS).trimEnd()}…` : words
+  liveUpdateAnnouncement.value = clipped ? `Update: ${clipped}` : ''
+})
+watch(showLiveUpdate, shown => { if (shown) nextTick(measureLiveUpdate) })
+
+// Where the streaming update's text starts in the transcript viewport, read
+// before the turn's end re-renders, so the reply can start at the same place.
+function liveUpdateHandoverTop(): number | null {
+  const el = messagesEl.value
+  const body = liveUpdateBodyEl.value
+  if (!el || !body || !el.contains(body) || !liveUpdateShownStreaming) return null
+  return body.getBoundingClientRect().top - el.getBoundingClientRect().top
+}
+
+function toggleLiveUpdate(): void {
+  const expanding = !liveUpdateExpanded.value
+  liveUpdateExpanded.value = expanding
+  if (!expanding) return
+  // The reader opened it to read on: keep the transcript where it is rather
+  // than following the tail past the text they just revealed.
+  const el = messagesEl.value
+  if (!el) return
+  const top = el.scrollTop
+  nextTick(() => {
+    el.scrollTop = top
+    lastScrollTop = top
+    if (el.scrollHeight - el.scrollTop - el.clientHeight > 4) {
+      isNearBottom.value = false
+      // Hold the finished trace open at the turn's end, so the text being
+      // read does not fold away under the reader.
+      liveTraceReading.value = true
+    }
+  })
+}
+
 // Image extensions get routed through openImage so the binary streams
 // directly instead of round-tripping through the text endpoint. Everything
 // else (markdown, code, config, plain text) goes through `open`. Binary
@@ -4598,6 +4788,8 @@ watch(
     prevStreaming = streaming
     prevStreamingChatId = props.chatId
     if (justFinished) {
+      // Read before this render removes the live block.
+      const handoverTop = liveUpdateHandoverTop()
       if (liveTraceReading.value && (!isNearBottom.value || (liveTraceOpen.value && !liveBodyAtBottom.value))) {
         // The reader scrolled away from the bottom (of the transcript, or of
         // the live body while it is still open): hold the finished trace
@@ -4608,7 +4800,7 @@ watch(
         return
       }
       if (isNearBottom.value) {
-        nextTick(landOnReply)
+        nextTick(() => handoverTop === null ? landOnReply() : landOnReplyAt(handoverTop))
         return
       }
     }
@@ -6292,6 +6484,56 @@ onMounted(() => {
   background: transparent;
   border: 0;
   line-height: 1.55;
+}
+
+/* The latest interim update under the live Working line: the agent's own
+   words, set like an answer, clipped to ten lines until Show more. A new
+   update replaces it in place; only its opacity eases in, so the height
+   change is a single step the bottom pin absorbs. */
+.live-update {
+  margin: 2px 0 4px;
+  font-size: var(--text-base);
+  line-height: 1.55;
+  color: var(--fg);
+}
+.live-update-body {
+  max-height: calc(1.55em * 10);
+  overflow: hidden;
+  animation: live-update-in 180ms var(--ease);
+}
+.live-update-body--expanded { max-height: none; }
+.live-update--clipped .live-update-body {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 3em), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 3em), transparent);
+}
+.live-update-more {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg2);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.live-update-more:hover { color: var(--fg); }
+.live-update-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+@media (pointer: coarse) {
+  .live-update-more { min-height: var(--touch); }
+}
+@keyframes live-update-in {
+  from { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-update-body { animation: none; }
 }
 
 /* A message's actions and the turn's facts. The row is always laid out, so it
