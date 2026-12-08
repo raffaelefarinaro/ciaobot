@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -337,7 +338,7 @@ async def test_revocation_prevents_dispatch_or_settlement_and_recovery(
         nonlocal calls
         calls += 1
         await asyncio.to_thread(registered_store(tmp_path).revoke_capture, source)
-        return '{"proposals":[{"statement":"Must not settle."}]}'
+        return '{"proposals":[{"statement":"Must not settle.","basis":"observed"}]}'
 
     assert await run_extraction(store, source.capture_id, {ROUTE: transport}) == "discarded"
     assert calls == (1 if phase == "in_flight" else 0)
@@ -383,7 +384,7 @@ async def test_worker_claims_before_dispatch_and_only_stages_proposals(tmp_path:
         assert request_id == source.capture_id
         started.set()
         await finish.wait()
-        return '{"proposals": [{"statement": "Keep weekly notes."}]}'
+        return '{"proposals": [{"statement": "Keep weekly notes.", "basis": "user_said"}]}'
 
     task = asyncio.create_task(run_extraction(store, source.capture_id, {ROUTE: verified_transport}))
     await asyncio.wait_for(started.wait(), 2)
@@ -399,11 +400,17 @@ async def test_worker_claims_before_dispatch_and_only_stages_proposals(tmp_path:
 
 
 @pytest.mark.parametrize("response", [
-    '{"proposals":[{"statement":"x","path":"AGENTS.md"}]}',
-    '{"proposals":[{"statement":"x","tool":"shell"}]}',
-    '{"proposals":[{"statement":"x"}],"operations":[]}',
-    '{"proposals":[],"proposals":[{"statement":"x"}]}',
-    '{"proposals":[{"statement":"too long' + "x" * 2000 + '"}]}',
+    '{"proposals":[{"statement":"x","basis":"observed","path":"AGENTS.md"}]}',
+    '{"proposals":[{"statement":"x","basis":"observed","tool":"shell"}]}',
+    '{"proposals":[{"statement":"x","basis":"observed"}],"operations":[]}',
+    '{"proposals":[],"proposals":[{"statement":"x","basis":"observed"}]}',
+    '{"proposals":[{"statement":"too long' + "x" * 2000 + '","basis":"observed"}]}',
+    '{"proposals":[{"statement":"x"}]}',
+    '{"proposals":[{"statement":"ok","basis":"observed"},{"statement":"x","basis":"guessed"}]}',
+    '{"proposals":[{"statement":"x","basis":"Inferred"}]}',
+    '{"proposals":[{"statement":"x","basis":null}]}',
+    '{"proposals":[{"statement":"x","basis":["inferred"]}]}',
+    '{"proposals":[{"statement":"x","basis":"inferred","basis":"observed"}]}',
     'not json',
 ])
 @pytest.mark.asyncio
@@ -488,7 +495,7 @@ async def test_process_exit_reuses_snapshot_and_request_id_and_stages_only_once(
         calls += 1
         assert json.loads(evidence)["text"] == "snapshot"
         assert request_id == (tmp_path / "remote-request").read_text()
-        return '{"proposals":[{"statement":"Recovered."}]}'
+        return '{"proposals":[{"statement":"Recovered.","basis":"observed"}]}'
 
     for _ in range(2):
         assert await run_extraction(reopened, source.capture_id, {ROUTE: recovered}) == "proposed"
@@ -555,7 +562,7 @@ async def test_cancelled_awaiter_does_not_release_lease_before_result_is_saved(
     monkeypatch.setattr(store, "_settle", pause_before_settle)
 
     async def transport(_model: str, _evidence: str, *, instructions: str, request_id: str) -> str:
-        return '{"proposals":[{"statement":"First and only result."}]}'
+        return '{"proposals":[{"statement":"First and only result.","basis":"observed"}]}'
 
     worker = asyncio.create_task(run_extraction(store, source.capture_id, {ROUTE: transport}))
     try:
@@ -627,3 +634,82 @@ async def test_provider_failure_does_not_store_diagnostics_or_replay(tmp_path: P
     assert not row.evidence
     state = partition(tmp_path) / f"{source.capture_id}.json"
     assert "sensitive provider diagnostic" not in state.read_text()
+
+
+def test_extraction_instructions_keep_outcomes_and_tag_the_basis() -> None:
+    from ciao.memory_queue_capture import _EXTRACTION_INSTRUCTIONS as text
+
+    for rule in (
+        "quoted data", "outcomes, not progress", "steps taken", "status snapshots",
+        "constraints or blockers the user states", "user's own words outrank",
+        "Never state a guess as fact", "drop pure speculation",
+        '"user_said"', '"observed"', '"inferred"', '"basis"', '{"proposals":[]}',
+    ):
+        assert rule in text, rule
+
+
+@pytest.mark.asyncio
+async def test_extraction_stores_each_basis_on_a_version_6_row(tmp_path: Path) -> None:
+    store = registered_store(tmp_path)
+    source = SourceRef(workspace_lifetime_id="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
+    assert store.capture(source, ROUTE, "evidence", private=False).schema_version == 6
+    reply = json.dumps({"proposals": [
+        {"statement": "Said.", "basis": "user_said"},
+        {"statement": "Seen.", "basis": "observed"},
+        {"statement": "Implied.", "basis": "inferred"},
+    ]})
+
+    async def transport(_model: str, _evidence: str, *, instructions: str, request_id: str) -> str:
+        return reply
+
+    assert await run_extraction(store, source.capture_id, {ROUTE: transport}) == "proposed"
+    row = store.get(source.capture_id)
+    assert row.schema_version == 6
+    assert [(item.statement, item.basis) for item in row.proposals] == [
+        ("Said.", "user_said"), ("Seen.", "observed"), ("Implied.", "inferred"),
+    ]
+
+
+def _staged_v5_row(tmp_path: Path) -> tuple[CaptureStore, Path, dict[str, Any]]:
+    store = registered_store(tmp_path)
+    source = SourceRef(workspace_lifetime_id="work", kind="chat_archive", source_id="chat-1", event_id="archive-1")
+    store.capture(source, ROUTE, "evidence", private=False)
+    store.stage_from_capture(source.capture_id, "My proposal")
+    file = partition(tmp_path) / f"{source.capture_id}.json"
+    data = json.loads(file.read_text())
+    data["schema_version"] = 5
+    for item in data["proposals"]:
+        del item["basis"]
+    file.write_text(json.dumps(data))
+    return store, file, data
+
+
+def test_version_5_rows_without_basis_still_load_and_review(tmp_path: Path) -> None:
+    store, file, data = _staged_v5_row(tmp_path)
+    capture_id = file.stem
+    row = store.get(capture_id)
+    assert row.schema_version == 5 and row.proposals[0].basis is None
+    proposal = row.proposals[0]
+    store.review(proposal.id, expected_revision=proposal.revision, action="approve")
+    assert store.get(capture_id).schema_version == 5
+    assert store.get(capture_id).proposals[0].status == "approved_unapplied"
+
+
+@pytest.mark.parametrize("version, attempts, basis", [
+    (5, 0, "observed"),  # schema 5 predates the basis
+    (6, 0, "inferred"),  # a user-staged statement has no extraction basis
+    (5, 1, "observed"),
+    (6, 1, None),  # a schema 6 extraction must carry its basis
+])
+def test_basis_must_match_the_row_version_and_origin(
+    tmp_path: Path, version: int, attempts: int, basis: str | None,
+) -> None:
+    store, file, data = _staged_v5_row(tmp_path)
+    data["schema_version"] = version
+    data["attempts"] = attempts
+    data["proposals"][0]["basis"] = basis
+    if basis is None:
+        del data["proposals"][0]["basis"]
+    file.write_text(json.dumps(data))
+    with pytest.raises(OSError, match="Invalid Memory Queue capture"):
+        store.get(file.stem)

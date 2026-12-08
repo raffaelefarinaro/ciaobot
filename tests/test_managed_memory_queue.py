@@ -1107,7 +1107,7 @@ async def test_real_sources_can_be_staged_and_reviewed_in_the_managed_queue(tmp_
         assert json.loads(evidence) == {"source_kind": "chat_archive", "text": human}
         assert "quoted data" in instructions
         assert request_id == chat_capture
-        return json.dumps({"proposals": [{"statement": "Ask for a second reviewer."}]})
+        return json.dumps({"proposals": [{"statement": "Ask for a second reviewer.", "basis": "inferred"}]})
 
     assert await draft_captured_event(config, work, chat_capture, {row.route: transport}) == "proposed"
     payload = client.get(path).json()
@@ -1115,6 +1115,8 @@ async def test_real_sources_can_be_staged_and_reviewed_in_the_managed_queue(tmp_
     assert [item["statement"] for item in payload["proposals"] if item["status"] == "pending"] == [
         "Ask for a second reviewer.",
     ]
+    assert {item["statement"]: item["basis"] for item in payload["proposals"]}["Ask for a second reviewer."] == "inferred"
+    assert dismissed["basis"] is None  # user-staged proposals carry no extraction basis
     assert history.read_bytes() == original
     assert unsure.read_bytes() == prior_decisions
     assert not (Path(config.workspace_vault_root("work")) / "Workspace" / "Proposals").exists()
