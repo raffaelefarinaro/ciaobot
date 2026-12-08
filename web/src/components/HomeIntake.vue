@@ -604,7 +604,9 @@ async function attachStaged(chatId: string, projectId: string, items: StagedItem
   }
   const report = (failures: { filename: string; error: string }[]) => {
     if (failures.length) ok = false
-    for (const failure of failures) store.pushErrorToast(`Could not attach ${failure.filename}`, failure.error)
+    // A file the engine refused by name (a size or format limit) is the file's
+    // own problem, not an engine fault: a fix chat could only restate it.
+    for (const failure of failures) store.pushErrorToast(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
   }
   if (images.length) {
     try {
@@ -726,7 +728,7 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
       submitted.staged = submitted.staged.filter(item => !items.includes(item))
       if (!attached || !stillHere() || !store.sendMessage(chat.chat_id, message)) {
         writeChatDraft(chat.chat_id, message, undefined, { projectId, workspace })
-        if (!attached) store.pushErrorToast('First message not sent', 'Review the attachments in the new chat and send when ready.')
+        if (!attached) store.pushErrorToast('First message not sent', 'Review the attachments in the new chat and send when ready.', { noFix: true })
       }
       if (stillHere()) void store.switchChat(chat.chat_id, { skipHistory: true, shouldOpen: stillHere })
     } else {
