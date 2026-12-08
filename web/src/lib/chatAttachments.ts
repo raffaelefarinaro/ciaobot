@@ -12,7 +12,7 @@ const BLOCK_RE = /(?:^|\n\n)Attached files:\n((?:- .+(?:\n|$))+)$/
 const LINE_RE = /^- (.+?): `(.+)`$/
 
 type FileRef = { ref: string; name?: string; outside?: boolean; sensitive?: boolean; path?: string }
-type UploadFailure = { filename: string; error: string }
+export type UploadFailure = { filename: string; error: string }
 /** A file the engine kept, but not the way it was sent (a HEIC photo it could not convert). */
 export type UploadNotice = { filename: string; message: string }
 
@@ -78,13 +78,16 @@ export interface ImageUploadResult {
   /** Photos the engine kept as plain files because it could not convert them. */
   files: AttachedFile[]
   notices: UploadNotice[]
+  /** Images the engine refused, e.g. over its size limit. The request still
+   *  succeeds (HTTP 200), so these must be shown or the image goes missing. */
+  failures: UploadFailure[]
 }
 
 /** Read `POST /api/chats/{id}/images`: one entry per file, with a `ref`, or a
  *  `file_ref` and a `notice` for a HEIC photo kept as a file, or an `error`. */
 export function parseImageUploadResults(body: unknown): ImageUploadResult {
   const entries = Array.isArray(body)
-    ? (body as { ref?: string; file_ref?: FileRef; notice?: string; filename?: string }[])
+    ? (body as { ref?: string; file_ref?: FileRef; notice?: string; filename?: string; error?: unknown }[])
     : []
   return {
     refs: entries.filter(e => typeof e.ref === 'string' && e.ref).map(e => e.ref as string),
@@ -92,6 +95,12 @@ export function parseImageUploadResults(body: unknown): ImageUploadResult {
     notices: entries
       .filter(e => e.file_ref && typeof e.notice === 'string')
       .map(e => ({ filename: cleanName(e.filename), message: e.notice as string })),
+    failures: entries
+      .filter(e => e.error !== undefined && e.error !== null && !e.ref && !e.file_ref)
+      .map(e => ({
+        filename: cleanName(e.filename),
+        error: typeof e.error === 'string' && e.error.trim() ? e.error.trim() : 'The engine could not store this image.',
+      })),
   }
 }
 

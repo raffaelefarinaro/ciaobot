@@ -21,7 +21,7 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from ciao.config import CiaoConfig
+from ciao.config import MAX_IMAGE_SIZE_BYTES, CiaoConfig, image_too_large_message
 from ciao.models import AgentRequest
 from ciao.providers.acp.agents import ClaudeAcpProvider
 from ciao.providers.base import build_prompt
@@ -428,8 +428,24 @@ def test_images_route_attaches_a_heic_over_the_image_limit_as_a_file(
     assert heic["notice"].endswith(f"{heif_images.HEIF_TOO_LARGE}.")
     expanded = Path(pcm.expand_file_refs(f"ciao-drop:{heic['file_ref']['ref']}", chat.chat_id))
     assert expanded.read_bytes() == big
-    # Other images keep the image limit.
-    assert "error" in png and "ref" not in png
+    # Other images keep the image limit, and the refusal names it.
+    assert "ref" not in png
+    assert png == {"error": image_too_large_message(64), "filename": "shot.png"}
+
+
+def test_the_image_limit_refusal_names_the_limit() -> None:
+    assert image_too_large_message(MAX_IMAGE_SIZE_BYTES) == "Larger than the 10 MB image limit."
+
+
+def test_save_image_upload_refuses_an_oversized_image_by_naming_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("ciao.web.project_chats.MAX_IMAGE_SIZE_BYTES", 1024 * 1024)
+    pcm = _make_manager(tmp_path)
+
+    with pytest.raises(ValueError, match=r"^Larger than the 1 MB image limit\.$"):
+        pcm.save_image_upload(b"\x89PNG\r\n\x1a\n" + b"\x00" * (1024 * 1024), "shot.png")
+    assert not any(pcm._config.media_root.glob("web_*"))
 
 
 def test_images_route_bounds_a_heic_by_the_attachment_limit(

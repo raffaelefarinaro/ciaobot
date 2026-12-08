@@ -720,6 +720,9 @@ export interface InAppToast {
   fixRoute?: string
   // Button label for the Fix action when fixRoute is set.
   fixLabel?: string
+  // An error the user resolves themselves (an input limit, not an engine
+  // fault): it persists and reads as an error, but offers no Fix action.
+  noFix?: boolean
   // An external link shown as a small action on an info toast (e.g. "What's
   // new" on the update-available toast). Opens in a new tab.
   linkUrl?: string

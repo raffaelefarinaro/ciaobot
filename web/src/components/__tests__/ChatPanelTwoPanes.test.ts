@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h } from 'vue'
 import { flushPromises, mount, shallowMount, type VueWrapper } from '@vue/test-utils'
 import { api } from '../../lib/api'
+import type { ImageUploadResult } from '../../lib/chatAttachments'
 import type { ChatInfo, ProjectInfo } from '../../lib/types'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
@@ -169,8 +170,8 @@ describe('two ChatPanels on screen', () => {
 
   it('Send stays disabled while an upload is in flight', async () => {
     const { a, store } = mountTwoPanes()
-    let finish: (refs: string[]) => void = () => {}
-    const upload = vi.spyOn(store, 'uploadImages').mockReturnValue(new Promise<string[]>((resolve) => { finish = resolve }))
+    let finish: (result: ImageUploadResult) => void = () => {}
+    const upload = vi.spyOn(store, 'uploadImages').mockReturnValue(new Promise<ImageUploadResult>((resolve) => { finish = resolve }))
     await flushPromises()
 
     const png = new File([new Uint8Array([1])], 'shot.png', { type: 'image/png' })
@@ -184,7 +185,7 @@ describe('two ChatPanels on screen', () => {
     expect(a.find('.send-btn').attributes('disabled')).toBeDefined()
     expect(a.find('.send-btn').attributes('title')).toBe('Wait for the upload to finish')
 
-    finish([])
+    finish({ refs: [], files: [], notices: [], failures: [] })
     await flushPromises()
     expect(a.find('.send-btn').attributes('disabled')).toBeUndefined()
   })

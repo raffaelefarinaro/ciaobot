@@ -11,7 +11,12 @@ import { useTaskStore } from '../../stores/tasks'
 import type { ChatInfo } from '../../lib/types'
 import { api } from '../../lib/api'
 import { readChatDraft } from '../../lib/chatDrafts'
+import type { ImageUploadResult } from '../../lib/chatAttachments'
 import ComposerAttachButton from '../ComposerAttachButton.vue'
+
+function imageResult(over: Partial<ImageUploadResult> = {}): ImageUploadResult {
+  return { refs: [], files: [], notices: [], failures: [], ...over }
+}
 
 const openPicker = vi.hoisted(() => vi.fn())
 const shared = vi.hoisted(() => ({ read: vi.fn(), remove: vi.fn() }))
@@ -542,7 +547,7 @@ describe('HomeIntake', () => {
     ] as unknown as typeof store.projects
     store.activeWorkspace = 'personal'
     vi.spyOn(api, 'post').mockResolvedValue({ chat_id: 'fresh', project_id: 'general' })
-    const uploadImages = vi.spyOn(store, 'uploadImages').mockResolvedValue(['img_1'])
+    const uploadImages = vi.spyOn(store, 'uploadImages').mockResolvedValue(imageResult({ refs: ['img_1'] }))
     const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
     const xhrUrls: string[] = []
     class FakeXhr {
@@ -598,7 +603,7 @@ describe('HomeIntake', () => {
       return Promise.resolve({}) as never
     })
     store.registerWorkspaceSwitchGuard(async () => false)
-    const upload = vi.spyOn(store, 'uploadImages').mockResolvedValue(['image'])
+    const upload = vi.spyOn(store, 'uploadImages').mockResolvedValue(imageResult({ refs: ['image'] }))
     const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
     const search = store.createChat('general', 'Find saved chats', 'search draft', undefined, { requireNew: true, shouldOpen: () => false })
     const wrapper = mount(HomeIntake)
@@ -621,7 +626,7 @@ describe('HomeIntake', () => {
     store.activeWorkspace = 'personal'
     store.projects = [{ project_id: 'general', workspace: 'personal', order: 0 }] as typeof store.projects
     vi.spyOn(api, 'post').mockResolvedValue({ chat_id: 'attachment-recovery', project_id: 'general' })
-    vi.spyOn(store, 'uploadImages').mockResolvedValue([])
+    vi.spyOn(store, 'uploadImages').mockResolvedValue(imageResult())
     const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
     const switchChat = vi.spyOn(store, 'switchChat').mockImplementation(async chatId => {
       expect(readChatDraft(chatId)).toBe('Read this screenshot')
@@ -636,6 +641,33 @@ describe('HomeIntake', () => {
     expect(send).not.toHaveBeenCalled()
     expect(switchChat).toHaveBeenCalledWith('attachment-recovery', expect.objectContaining({ skipHistory: true }))
     expect(readChatDraft('attachment-recovery')).toBe('Read this screenshot')
+    wrapper.unmount()
+  })
+
+  it('names an image the engine refused and keeps the first message unsent', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    store.projects = [{ project_id: 'general', workspace: 'personal', order: 0 }] as typeof store.projects
+    vi.spyOn(api, 'post').mockResolvedValue({ chat_id: 'refused-image', project_id: 'general' })
+    vi.spyOn(store, 'uploadImages').mockResolvedValue(imageResult({
+      refs: ['web_ok.png'],
+      failures: [{ filename: 'huge.png', error: 'file too large' }],
+    }))
+    const toast = vi.spyOn(store, 'pushErrorToast')
+    const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+    vi.spyOn(store, 'switchChat').mockResolvedValue(undefined as never)
+    const wrapper = mount(HomeIntake)
+    const ok = new File(['a'], 'ok.png', { type: 'image/png' })
+    const huge = new File(['b'], 'huge.png', { type: 'image/png' })
+    await wrapper.get('form').trigger('drop', { dataTransfer: { items: [], files: [ok, huge] } })
+    await wrapper.get('#home-intake-prompt').setValue('Compare these')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(send).not.toHaveBeenCalled()
+    expect(readChatDraft('refused-image')).toBe('Compare these')
+    // The store names the refused file itself; Home adds no vaguer duplicate.
+    expect(toast.mock.calls.map(([title]) => title)).toEqual(['First message not sent'])
     wrapper.unmount()
   })
 

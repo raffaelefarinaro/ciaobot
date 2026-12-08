@@ -70,7 +70,7 @@ from ciao.web.auth import (
     is_loopback_client,
 )
 from ciao.web.heif_images import HEIF_EXTENSIONS, HEIF_TOO_LARGE, HeifNotConverted
-from ciao.config import CLAUDE_MODELS, MAX_IMAGE_SIZE_BYTES, CiaoConfig, RESTART_EXIT_CODE, WorkspaceConfig, registered_workspace_name, shared_brain_row
+from ciao.config import CLAUDE_MODELS, MAX_IMAGE_SIZE_BYTES, CiaoConfig, image_too_large_message, RESTART_EXIT_CODE, WorkspaceConfig, registered_workspace_name, shared_brain_row
 from ciao.model_tiers import MAX_MODEL_ID_CHARS
 from ciao.models import THINKING_LEVELS, ChatContext
 from ciao.workspaces import (
@@ -187,7 +187,7 @@ logger = logging.getLogger(__name__)
 _UPLOAD_READ_CHUNK_BYTES = 1024 * 1024
 
 
-async def _read_upload_limited(upload, max_bytes: int) -> bytes:
+async def _read_upload_limited(upload, max_bytes: int, too_large: str = "file too large") -> bytes:
     """Read an UploadFile while buffering at most its size cap plus one byte.
 
     Starlette spools multipart files, but ``UploadFile.read()`` without a size
@@ -204,7 +204,7 @@ async def _read_upload_limited(upload, max_bytes: int) -> bytes:
             return bytes(data)
         data.extend(chunk)
         if len(data) > max_bytes:
-            raise ValueError("file too large")
+            raise ValueError(too_large)
 
 
 def _known_workspace_names(pcm: object) -> set[str]:
@@ -2085,7 +2085,7 @@ async def desktop_drop_import(request: Request) -> JSONResponse:
                 if path.stat().st_size > MAX_IMAGE_SIZE_BYTES:
                     if heif:
                         raise HeifNotConverted(None, HEIF_TOO_LARGE)
-                    raise ValueError("image too large")
+                    raise ValueError(image_too_large_message(MAX_IMAGE_SIZE_BYTES))
                 try:
                     image_data = await asyncio.to_thread(
                         _read_native_file_limited, path, MAX_IMAGE_SIZE_BYTES
@@ -3257,13 +3257,12 @@ async def chat_images(request: Request) -> JSONResponse:
         filename = getattr(upload, "filename", "image.jpg") or "image.jpg"
         # A HEIC over the image limit is still kept, as a file, up to the
         # chat attachment limit it had when it went up as a plain file.
-        limit = (
-            chat_service._PROJECT_UPLOAD_MAX_BYTES
-            if Path(filename).suffix.lower() in HEIF_EXTENSIONS
-            else MAX_IMAGE_SIZE_BYTES
-        )
+        heif = Path(filename).suffix.lower() in HEIF_EXTENSIONS
+        limit = chat_service._PROJECT_UPLOAD_MAX_BYTES if heif else MAX_IMAGE_SIZE_BYTES
         try:
-            data = await _read_upload_limited(upload, limit)
+            data = await _read_upload_limited(
+                upload, limit, "file too large" if heif else image_too_large_message(limit)
+            )
             attachment = await asyncio.to_thread(pcm.save_image_upload, data, filename)
             results.append({
                 "ref": attachment.path.name,
