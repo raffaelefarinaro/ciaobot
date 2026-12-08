@@ -79,7 +79,7 @@ private struct ChatWidgetView: View {
                         HStack {
                             if let count = entry.content.attention { Text(ChatGlanceWords.attention(count)).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                             Spacer(minLength: 3)
-                            if let key = entry.routeKey { Link("New chat", destination: WidgetLink.newChat(key).url).font(.caption.weight(.semibold)) }
+                            if let key = entry.routeKey { Link("New chat", destination: WidgetLink.newChat(key).url).font(.caption.weight(.semibold)).foregroundStyle(.primary) }
                         }
                     }
                     .fixedSize(horizontal: false, vertical: true)
