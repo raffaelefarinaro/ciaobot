@@ -10,16 +10,15 @@ from typing import Any
 
 from ciao.prompt_fence import fence
 
-# Verdict of a run whose exit status the engine cannot know (a background shell).
-UNKNOWN_VERDICT = "exit status unknown"
-
 
 def format_finished_runs(
     entries: list[dict[str, Any]], *, tail_lines: int
 ) -> tuple[str, bool]:
     """Header and per-run blocks of a "background runs finished" notice.
 
-    Returns ``(text, any_failed)``, the format ``parseInjectedPrompt`` reads.
+    Returns ``(text, any_failed)``, the format ``parseInjectedPrompt`` reads. A fact the
+    provider did not report is left out: a run with status ``unknown`` (a background shell whose
+    exit status is not on the wire) has no verdict, and a run without a log path no ``log:`` line.
     """
     lines = [
         f"[Ciaobot] {len(entries)} background run"
@@ -34,21 +33,24 @@ def format_finished_runs(
             verdict = "CANCELLED"
         elif status == "unknown":
             # A background shell's exit status is not on the wire: it is not a failure.
-            verdict = UNKNOWN_VERDICT
+            verdict = ""
         else:
             verdict = "FAILED"
             any_failed = True
         exit_code = entry.get("exit_code")
         name = entry.get("label") or entry.get("run_id") or "run"
-        head = f"— {name} ({entry.get('run_id')}, {verdict}"
-        if exit_code is not None:
-            head += f", exit {exit_code}"
+        head = f"— {name} ({entry.get('run_id')}"
+        if verdict:
+            head += f", {verdict}"
+            if exit_code is not None:
+                head += f", exit {exit_code}"
         head += ")"
         lines.append("")
         lines.append(head)
         if entry.get("error"):
             lines.append(f"error: {entry['error']}")
-        lines.append(f"log: {entry.get('log_path')}")
+        if entry.get("log_path"):
+            lines.append(f"log: {entry['log_path']}")
         tail = [row for row in entry.get("last_lines") or [] if row.strip()]
         tail = tail[-tail_lines:]
         if tail:

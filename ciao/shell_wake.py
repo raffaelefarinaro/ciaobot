@@ -152,6 +152,8 @@ def _label(event: ShellFinishedEvent) -> str:
 
 def _status(event: ShellFinishedEvent) -> tuple[str, int | None]:
     """The run status and exit code the notice shows: the real code when there is one, else unknown."""
+    if event.killed:
+        return "cancelled", None
     if event.exit_code is None:
         return "unknown", None
     return ("ok" if event.exit_code == 0 else "failed"), event.exit_code

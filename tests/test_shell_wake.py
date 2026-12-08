@@ -46,11 +46,12 @@ def _task_file(root: Path, name: str, content: bytes | str = b"") -> Path:
 # -- the notice text --------------------------------------------------------------------------
 
 
-def test_the_notice_reuses_the_run_format_and_says_the_exit_status_is_unknown() -> None:
+def test_the_notice_reuses_the_run_format_and_leaves_out_an_unknown_exit_status() -> None:
     text = shell_wake.shell_finished_prompt([_event("call-1", "npm run dev", ["ready"])])
     lines = text.splitlines()
     assert lines[0] == "[Ciaobot] 1 background run finished."
-    assert lines[2] == "— npm run dev (ran 42 s) (call-1, exit status unknown)"
+    assert lines[2] == "— npm run dev (ran 42 s) (call-1)"
+    assert "unknown" not in text
     assert "FAILED" not in text and "ok)" not in text
     assert "log: /x/out.log" in text
 
@@ -68,7 +69,7 @@ def test_a_real_exit_code_is_shown_and_a_nonzero_one_is_a_failure() -> None:
 def test_a_wake_for_several_shells_counts_them_in_one_header() -> None:
     text = shell_wake.shell_finished_prompt([_event("a", "one", None), _event("b", "two", [])])
     assert text.splitlines()[0] == "[Ciaobot] 2 background runs finished."
-    assert text.count("exit status unknown") == 2
+    assert "— one (ran 42 s) (a)" in text and "— two (ran 42 s) (b)" in text
 
 
 def test_an_unreadable_output_claims_no_output_and_an_empty_one_says_so() -> None:
@@ -519,7 +520,7 @@ def test_a_subagent_end_is_labelled_as_a_subagent_with_its_description() -> None
         duration_s=28.2, subagent=True,
     )
     head = shell_wake.shell_finished_prompt([event]).splitlines()[2]
-    assert head == "— subagent [general] Curate the vault (ran 28 s) (call_9, exit status unknown)"
+    assert head == "— subagent [general] Curate the vault (ran 28 s) (call_9)"
     bare = ShellFinishedEvent(type="shell_finished", tool_use_id="call_9", duration_s=3.0, subagent=True)
     assert shell_wake.shell_finished_prompt([bare]).splitlines()[2].startswith("— subagent (ran 3 s)")
 
@@ -552,3 +553,10 @@ def test_waiting_claimed_and_unsent_notices_keep_a_follow_up_pending() -> None:
     assert manager._follow_up_pending("chat-1") is True
     manager._unsent_echo.clear()
     assert manager._follow_up_pending("chat-1") is False
+
+
+def test_a_shell_without_an_output_file_has_no_log_line() -> None:
+    text = shell_wake.shell_finished_prompt([
+        ShellFinishedEvent(type="shell_finished", tool_use_id="call-2", command="sleep 1", duration_s=1.0),
+    ])
+    assert "log:" not in text and "None" not in text

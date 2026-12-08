@@ -626,6 +626,10 @@ export type WsEvent =
       // repeat of a turn that ran, and no second turn was started.
       duplicate?: boolean;
     }
+  // The notice a provider's own continuation answers (background work that
+  // finished). History serves it as a system row with the same origin and no
+  // turn index, so the live view draws exactly that row.
+  | { type: 'wake_notice'; text: string; origin: TurnOrigin }
   // A tool call was refused (user Deny, or the auto-deny on an unattended
   // run). The call never executed, so any file card already painted for this
   // tool_use_id has to be retracted.

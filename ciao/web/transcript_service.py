@@ -691,9 +691,9 @@ def _native_task_notice(content: str) -> str | None:
     card, the same card an OpenCode subagent wake gets. The first
     notification decides: a ``Monitor event`` or an unrecognised summary falls
     through to the one-line status bubble. A record can concatenate several
-    completions; the consecutive native ones share one notice. No log path:
-    the provider's output file is not copied into the notice. A subagent's tail
-    is its inline report.
+    completions; the consecutive native ones share one notice. A shell's log
+    path is the output file its notification names; a subagent's tail is its
+    inline report.
     """
     runs: list[cli_envelopes.NativeTaskRun] = []
     for fields, _task_ids in cli_envelopes.envelope_notifications(content):
@@ -710,7 +710,7 @@ def _native_task_notice(content: str) -> str | None:
             "run_id": run.run_id,
             "exit_code": run.exit_code,
             "error": run.error,
-            "log_path": None,
+            "log_path": run.output_file,
             "last_lines": list(run.tail) or None,
         }
         for run in runs

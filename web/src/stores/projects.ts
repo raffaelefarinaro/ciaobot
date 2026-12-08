@@ -6557,7 +6557,7 @@ export const useProjectStore = defineStore('projects', () => {
     // `status: stopped` is excluded too: it is the Stop request's ack, sent
     // after the turn's terminal `result`, so counting it would put the
     // spinner back on a finished turn until history reconciliation gave up.
-    const streamingEventTypes = new Set(['text_delta', 'tool_use', 'thinking', 'status', 'user_echo', 'token_usage'])
+    const streamingEventTypes = new Set(['text_delta', 'tool_use', 'thinking', 'status', 'user_echo', 'wake_notice', 'token_usage'])
     const impliesStreaming = streamingEventTypes.has(event.type)
       && !(event.type === 'status' && event.message === 'stopped')
       // A duplicate echo repeats a send the engine already owns; it must not
@@ -6709,6 +6709,27 @@ export const useProjectStore = defineStore('projects', () => {
         messages.value[chatId] = normalizeMessages([...msgs])
         // Flushed turn = we're streaming again. Make sure the flag reflects it.
         if (!streaming.value[chatId]) streaming.value[chatId] = true
+        break
+      }
+
+      case 'wake_notice': {
+        // The notice a provider's own continuation answers. History records it
+        // as a system row with this origin and no turn index, so it is drawn as
+        // that row: the post-result reconcile then pairs the two by content.
+        const text = (event.text || '').trim()
+        if (!text) break
+        // A reconnect replays the stream's buffer: the row is already drawn when
+        // the current turn (the rows after the last user bubble) holds it.
+        let lastUser = -1
+        for (let i = msgs.length - 1; i >= 0; i--) {
+          if (msgs[i].role === 'user') { lastUser = i; break }
+        }
+        const drawn = msgs.slice(lastUser + 1).some(
+          m => m.role === 'system' && m.origin === event.origin && m.content === text,
+        )
+        if (drawn) break
+        msgs.push({ role: 'system', content: text, timestamp: '', origin: event.origin })
+        messages.value[chatId] = normalizeMessages([...msgs])
         break
       }
 

@@ -55,7 +55,7 @@ from ciao.providers.acp.connection import SUBAGENT_SESSION_UPDATE, SUBAGENT_UPDA
 from ciao.providers.acp.normalize import TurnText, UpdateNormalizer, canonical, chunk_text, result_event
 from ciao.providers.acp.permissions import PermissionBroker, mode_choices, pick_value
 from ciao.providers.acp.shell_liveness import CHECK_INTERVAL_S, ShellLiveness, TrackedShell
-from ciao.providers.acp.shell_output import read_tail
+from ciao.providers.acp.shell_output import claude_shell_end, read_tail
 from ciao.providers.acp.spec import AgentSpec
 from ciao.redact import redact_secret_line, redact_text
 
@@ -665,6 +665,10 @@ class AcpSession:
             exit_code=exit_code,
             ended_at=time.monotonic(),
         )
+        if claiming and event.exit_code is None and output_path:
+            # A claiming end is offered to the continuation in this same step, before the tail read
+            # below can run: take the trailer's verdict here, or the notice it builds has no status.
+            self._read_tail_into(event, output_path)
         # Kept here, not only in the queue: a continuation may speak before the drain dequeues this end.
         self._ended_shells[call_id] = event
         while len(self._ended_shells) > _SHELL_COMMANDS_LIMIT:
@@ -688,9 +692,23 @@ class AcpSession:
         ):
             self._queue_idle_checkpoint()
 
+    def _read_tail_into(self, event: ShellFinishedEvent, path: str) -> None:
+        """Read *event*'s output tail and take Claude's trailer as the verdict; a no-op once read."""
+        if event.output_tail is not None:
+            return
+        try:
+            event.output_tail = read_tail(path)
+        except OSError:
+            event.output_tail = None
+        ended = claude_shell_end(path, event.output_tail) if event.exit_code is None else None
+        if ended is not None and event.output_tail is not None:
+            # The trailer becomes the notice's verdict, so it is not repeated in the tail.
+            event.killed, event.exit_code = ended
+            event.output_tail = event.output_tail[:-1]
+
     async def _read_tail_then_deliver(self, event: ShellFinishedEvent, path: str) -> None:
         try:
-            event.output_tail = await asyncio.wait_for(asyncio.to_thread(read_tail, path), SHELL_TAIL_READ_S)
+            await asyncio.wait_for(asyncio.to_thread(self._read_tail_into, event, path), SHELL_TAIL_READ_S)
         except (TimeoutError, OSError):
             event.output_tail = None
         self._deliver_end(event)

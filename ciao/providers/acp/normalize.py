@@ -71,9 +71,11 @@ _ANSI = re.compile(
 # its pid and the file its output streams to. Each is matched strictly; nothing else is taken.
 _SHELL_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _SHELL_ID_TEXT = re.compile(r"(?:shell ID|with ID): ([A-Za-z0-9_-]{1,64})")
-# The pid and output path come from structured provider metadata only, never from text the
-# command printed (a command may echo "PID: 1234" or "streaming to: ...").
-# No ``..`` or ``.`` segment may appear: the path must be the one the shell really wrote to.
+# The pid comes from structured provider metadata only, never from text the command printed
+# (a command may echo "PID: 1234"). The output path comes from structured metadata, or from the
+# launch acknowledgement when it names the file of the shell id the provider gave as structured
+# data (Claude's ``backgroundTaskId``, OpenCode's ``shellID``); neither adapter sends the path any
+# other way. No ``..`` or ``.`` segment may appear: the path must be the one the shell wrote to.
 _SHELL_OUTPUT_PATH = re.compile(
     r"/(?:(?!\.{1,2}/)[^/\s]+/)*(?:shell/[0-9a-f]{1,64}/sh_[A-Za-z0-9_-]{1,64}\.out|tasks/[A-Za-z0-9_-]{1,64}\.output)"
 )
@@ -1214,13 +1216,33 @@ def _shell_pid(meta: Mapping[str, Any]) -> int | None:
 def _shell_output_path(meta: Mapping[str, Any]) -> str:
     """The output file from structured launch metadata, only when it lies where a shell writes its output.
 
-    No provider metadata carries it today (the fixtures show it only in the acknowledgement text,
-    which is never read), so this is empty until an adapter sends ``metadata.outputPath``.
+    No provider metadata carries it today: :func:`_named_output_path` reads it from the launch
+    acknowledgement instead, and holds that path to these same checks.
     """
     path = meta.get("outputPath")
     if not isinstance(path, str) or len(path) > _SHELL_PATH_CHARS or ".." in path.split("/"):
         return ""
     return path if _SHELL_OUTPUT_PATH.fullmatch(path) else ""
+
+
+def _named_output_path(text: str, shell_id: str) -> str:
+    """The output file the launch acknowledgement *text* names for the structured *shell_id*, else "".
+
+    Claude says "Output is being written to: <dir>/tasks/<id>.output." and OpenCode "Output is
+    streaming to: <dir>/shell/<hex>/<id>.out". A path counts only after ``": "``, ending in the
+    file name of *shell_id* (an id the text itself supplied is not enough), and only when the
+    text names exactly one such path. It is then held to the same checks as a structured path.
+    """
+    if not shell_id or not _SHELL_ID.fullmatch(shell_id):
+        return ""
+    name = re.escape(shell_id)
+    pattern = re.compile(
+        rf": (/[^\s]*?/(?:tasks/{name}\.output|shell/[0-9a-f]{{1,64}}/{name}\.out))(?=\.?(?:\s|$))"
+    )
+    found = {match.group(1) for match in pattern.finditer(text)}
+    if len(found) != 1:
+        return ""
+    return _shell_output_path({"outputPath": found.pop()})
 
 
 def _shell_result(
@@ -1246,6 +1268,9 @@ def _shell_result(
     )
     parent_id = parent if parent is not None else known.parent
     if is_ack:
+        structured_id = meta.get("shellID")
+        if not isinstance(structured_id, str) or not _SHELL_ID.fullmatch(structured_id):
+            structured_id = known.shell_task
         return ToolUseEvent(
             type="tool_result",
             tool_use_id=call_id,
@@ -1255,7 +1280,7 @@ def _shell_result(
             shell=True,
             shell_id=_shell_id(meta, known.shell_task, ack_text),
             shell_pid=_shell_pid(meta),
-            output_path=_shell_output_path(meta),
+            output_path=_shell_output_path(meta) or _named_output_path(ack_text, structured_id),
         )
     code = meta.get("exit")
     if not _is_int(code):
