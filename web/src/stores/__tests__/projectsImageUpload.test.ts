@@ -59,8 +59,8 @@ describe('projects store uploadImages', () => {
     expect(result.failures).toEqual([{ filename: 'huge.png', error: 'file too large' }])
     expect(store.pendingImagesFor('c3')).toEqual(['web_ok.png'])
     expect(store.pendingFilesFor('c3')).toEqual([])
-    expect(store.toasts.map(t => [t.title, t.body, t.variant])).toEqual([
-      ['Could not attach huge.png', 'file too large', 'error'],
+    expect(store.toasts.map(t => [t.title, t.body, t.variant, t.noFix])).toEqual([
+      ['Could not attach huge.png', 'file too large', 'error', true],
     ])
   })
 

@@ -1497,7 +1497,7 @@ export const useProjectStore = defineStore('projects', () => {
   function pushErrorToast(
     title: string,
     errorText: string,
-    opts?: { fixRoute?: string; fixLabel?: string },
+    opts?: { fixRoute?: string; fixLabel?: string; noFix?: boolean },
   ): InAppToast {
     return pushToast({
       chat_id: '',
@@ -6365,7 +6365,11 @@ export const useProjectStore = defineStore('projects', () => {
     const { status, body } = await postFormWithProgress(`/api/chats/${chatId}/images`, form, onProgress)
     if (status < 200 || status >= 300) throw new Error('Image upload failed')
     const result = parseImageUploadResults(body)
-    for (const failure of result.failures) pushErrorToast(`Could not attach ${failure.filename}`, failure.error)
+    // A refused image is an input limit (size, format), not an engine fault:
+    // a fix chat could only restate it, so the toast offers none.
+    for (const failure of result.failures) {
+      pushErrorToast(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
+    }
     return result
   }
 

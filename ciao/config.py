@@ -883,6 +883,12 @@ def registered_workspace_name(raw: object, names: Iterable[str]) -> str:
 # Upload size caps for chat attachments.
 MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024
 
+
+def image_too_large_message(limit_bytes: int) -> str:
+    """The refusal shown for an image over ``limit_bytes``, naming the limit
+    so the person knows what to send instead."""
+    return f"Larger than the {limit_bytes / (1024 * 1024):g} MB image limit."
+
 # Anthropic model aliases offered in the picker; the first is the default.
 CLAUDE_MODELS = ("opus", "sonnet", "haiku", "fable")
 

@@ -281,6 +281,7 @@ from ciao.config import (
     DEFAULT_WORKSPACE_NAME,
     MAX_IMAGE_SIZE_BYTES,
     BridgeConfig,
+    image_too_large_message,
     registered_workspace_name,
 )
 from ciao import shared_brain
@@ -12367,7 +12368,7 @@ class ProjectChatManager:
         target.write_bytes(data)
         if len(data) > MAX_IMAGE_SIZE_BYTES:
             target.unlink(missing_ok=True)
-            raise ValueError("Image too large")
+            raise ValueError(image_too_large_message(MAX_IMAGE_SIZE_BYTES))
         mime = guess_media_type(filename) or f"image/{ext.lstrip('.')}"
         return ImageAttachment(
             path=target.resolve(),
