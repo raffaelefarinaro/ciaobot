@@ -785,19 +785,11 @@ def test_chat_update_resolves_both_the_chat_title_and_the_project_name(tmp_path:
     assert pcm.updated == [("chat-1", {"title": "Renamed", "project_id": "project-2", "title_origin": "adapter"})]
 
 
-def test_chat_handover_turns_a_teardown_refusal_into_a_tool_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_chat_handover_turns_a_teardown_refusal_into_a_tool_error(tmp_path: Path) -> None:
     from ciao.control_plane import ControlPlaneError, McpPrincipal
-    from ciao.web import transcript_service
     from ciao.web.project_chats import _TEARDOWN_CONFLICT, ChatTeardownConflict
 
     _service_, plane, pcm = _names_service(tmp_path)
-
-    async def _no_rows(*_args, **_kwargs):
-        return []
-
-    monkeypatch.setattr(transcript_service, "_assemble_chat_messages", _no_rows)
 
     def _refuse(*_args, **_kwargs):
         raise ChatTeardownConflict(_TEARDOWN_CONFLICT)

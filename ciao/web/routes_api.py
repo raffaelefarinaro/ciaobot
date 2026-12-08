@@ -2609,15 +2609,8 @@ async def chat_handover(request: Request) -> JSONResponse:
             {"error": f"model must be text of at most {MAX_MODEL_ID_CHARS} characters"},
             status_code=400,
         )
-    raw_messages = body.get("messages", [])
-    messages = raw_messages if isinstance(raw_messages, list) else []
     try:
-        chat = pcm.handover_chat(
-            chat_id,
-            provider=provider,
-            model=model,
-            messages=[m for m in messages if isinstance(m, dict)],
-        )
+        chat = pcm.handover_chat(chat_id, provider=provider, model=model)
     except RecoveryLifecycleConflict as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
     except ValueError as exc:

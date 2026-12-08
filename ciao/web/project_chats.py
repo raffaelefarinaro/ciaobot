@@ -1844,7 +1844,7 @@ class ProjectChatManager:
                 retry_provenance=_load_retry_provenance(cd.get("retry_provenance")),
                 retry_schedule_id=_literal_schedule_id(cid, cd),
                 retry_recovery=cd.get("retry_recovery", ""),
-                handover_messages=chat_service._normalize_handover_messages(
+                handover_messages=chat_service._clean_handover_messages(
                     list(cd.get("handover_messages", []))
                 ),
                 handover_context_pending=bool(cd.get("handover_context_pending", False)),
@@ -5161,11 +5161,10 @@ class ProjectChatManager:
         )
         new_chat.thinking_level = chat.thinking_level
         
-        # Seed handover messages
-        new_chat.handover_messages = chat_service._normalize_handover_messages(
-            chat_service.strip_engine_fields(parsed_messages),
-            max_messages=chat_service._PROVIDER_HANDOVER_MAX_MESSAGES,
-            max_chars=chat_service._PROVIDER_HANDOVER_MAX_CHARS,
+        # The whole archived history stays visible; `_format_handover_context`
+        # bounds what the next prompt carries.
+        new_chat.handover_messages = chat_service._clean_handover_messages(
+            chat_service.strip_engine_fields(parsed_messages)
         )
         new_chat.handover_context_pending = True
         
@@ -5311,21 +5310,22 @@ class ProjectChatManager:
         *,
         provider: str,
         model: str,
-        messages: list[dict] | None = None,
     ) -> ChatInfo | None:
         """Switch a started chat to a new provider via explicit handover.
 
         This intentionally bypasses `update_chat`'s cross-provider guard by
-        resetting the active provider session and preserving visible messages
-        as a handover context pack for the next turn.
+        resetting the active provider session. The chat's whole visible history
+        is read here, from its earlier handover rows and the old provider's
+        durable transcript, never from the caller; only the context pack the
+        next turn carries is bounded.
         """
         if chat_id not in self._chats:
             return None
         with self._chat_lifecycle_guard(chat_id):
-            return self._handover_chat_guarded(chat_id, provider=provider, model=model, messages=messages)
+            return self._handover_chat_guarded(chat_id, provider=provider, model=model)
 
     def _handover_chat_guarded(
-        self, chat_id: str, *, provider: str, model: str, messages: list[dict] | None = None
+        self, chat_id: str, *, provider: str, model: str
     ) -> ChatInfo | None:
         chat = self._chats.get(chat_id)
         if chat is None:
@@ -5349,24 +5349,38 @@ class ProjectChatManager:
 
         old_provider = chat.provider
         old_model = chat.model
-        # `sent_context` is engine-written only: a client row carrying one is
-        # stripped so the disclosure always reflects what this handover sent.
-        messages = chat_service.strip_engine_fields(messages)
-        rows = chat_service._normalize_handover_messages(
-            messages,
+        ctx = ChatContext.for_web(chat_id)
+        # Everything the chat showed before this handover: the history earlier
+        # handovers carried (with their engine-written markers), then the old
+        # provider's durable transcript from where its stint began. Every
+        # provider records its turns there, so tool and thinking traces drop
+        # out but no user or assistant text does.
+        prior = chat_service._clean_handover_messages(chat.handover_messages)
+        stint = self._transcripts.current_messages(
+            ctx, old_provider,
+            start_turn=chat_service.handover_transcript_start(prior),
+        )
+        rows = [*prior, *chat_service._clean_handover_messages(stint)]
+        marker = chat_service._handover_marker(
+            old_provider=old_provider,
+            old_model=old_model,
+            new_provider=provider,
+            new_model=resolved_model,
+        )
+        # Only the pack the next turn carries is bounded; the rows stay whole
+        # because they are also the chat's visible pre-handover history.
+        pack_rows = chat_service._normalize_handover_messages(
+            rows,
             max_messages=chat_service._PROVIDER_HANDOVER_MAX_MESSAGES,
             max_chars=chat_service._PROVIDER_HANDOVER_MAX_CHARS,
         )
-        rows.append(
-            chat_service._handover_marker(
-                old_provider=old_provider,
-                old_model=old_model,
-                new_provider=provider,
-                new_model=resolved_model,
-            )
-        )
-        rows[-1]["sent_context"] = chat_service.format_provider_handover(rows)
-        chat.handover_messages = rows
+        marker["sent_context"] = chat_service.format_provider_handover([*pack_rows, marker])
+        # Turns the new provider's transcript already holds (an earlier stint
+        # on it) are carried above, so its stint starts after them.
+        transcript_start = self._transcripts.peek_turn_count(ctx, provider)
+        if transcript_start:
+            marker["transcript_start"] = transcript_start
+        chat.handover_messages = [*rows, marker]
         chat.handover_context_pending = True
         chat.provider = provider
         chat.model = resolved_model
@@ -5382,7 +5396,6 @@ class ProjectChatManager:
         chat.turn_index_base = chat.user_turn_count
         chat.last_activity_at = chat_service._now_iso()
 
-        ctx = ChatContext.for_web(chat_id)
         self._state.reset_active_session(ctx)
         self._cancel_between_turns_drain(chat_id)
         provider_service = self._pop_provider(chat_id)

@@ -527,8 +527,7 @@ def test_fork_handover_and_archive_of_a_chat_with_a_pending_log(tmp_path: Path) 
     assert [m["content"] for m in fork.handover_messages if m["role"] == "user"] == [
         "from the base", "from the log"
     ]
-    handed = manager.handover_chat(chat.chat_id, provider="opencode", model="opencode/big-pickle",
-                                   messages=rows)
+    handed = manager.handover_chat(chat.chat_id, provider="opencode", model="opencode/big-pickle")
     assert handed is not None
     assert [m["content"] for m in handed.handover_messages if m["role"] == "user"] == [
         "from the base", "from the log"

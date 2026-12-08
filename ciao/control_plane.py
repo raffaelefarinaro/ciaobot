@@ -2284,25 +2284,18 @@ class CiaoControlPlane:
     ) -> dict[str, Any]:
         """Continue a chat on a fresh provider session, carrying its own history.
 
-        The carried history is read from the chat's transcript here, never
-        taken from the caller: rows an agent wrote would reach the new session
+        The manager reads the carried history from the chat's own transcript,
+        never from the caller: rows an agent wrote would reach the new session
         as the chat's own past turns.
         """
-        from ciao.web import transcript_service
-
         target = self._chat(principal, chat_id)
         self._require_mode_ceiling(principal, target)
         chat_id = str(target.chat_id)
 
         async def _handover() -> Any:
-            chat_now = self.pcm.get_chat(chat_id)
-            if chat_now is None:
-                return None
-            rows = await transcript_service._assemble_chat_messages(self.pcm, self.config, chat_now)
             with _lifecycle_conflicts():
                 return self.pcm.handover_chat(
                     chat_id, provider=provider.strip(), model=model.strip(),
-                    messages=[row for row in rows if isinstance(row, dict)],
                 )
 
         if chat_id == principal.chat_id:

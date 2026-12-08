@@ -199,7 +199,7 @@ def _chat() -> SimpleNamespace:
 
 def _pcm() -> SimpleNamespace:
     return SimpleNamespace(
-        _transcripts=SimpleNamespace(current_messages=lambda _ctx, _p: []),
+        _transcripts=SimpleNamespace(current_messages=lambda _ctx, _p, **_kw: []),
         _agent_root_for_chat=lambda _cid: "/tmp",
     )
 

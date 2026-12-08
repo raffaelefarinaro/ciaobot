@@ -235,7 +235,7 @@ async def test_history_source_is_local_transcript_only_for_non_claude(
     monkeypatch.setattr(transcript_service, "_acp_history_rows", no_acp_rows)
     current = [{"role": "assistant", "text": "LOCAL"}]
     pcm = SimpleNamespace(
-        _transcripts=SimpleNamespace(current_messages=lambda ctx, p: current),
+        _transcripts=SimpleNamespace(current_messages=lambda ctx, p, **_kw: current),
         _agent_root_for_chat=lambda chat_id: tmp_path,
     )
     config = SimpleNamespace(workspace_root=tmp_path)
@@ -410,7 +410,7 @@ async def test_history_edge_ids_serve_the_local_transcript(tmp_path: Path, monke
     monkeypatch.setattr(transcript_service, "_acp_history_rows", no_acp_rows)
     current = [{"role": "assistant", "text": "LOCAL"}]
     pcm = SimpleNamespace(
-        _transcripts=SimpleNamespace(current_messages=lambda ctx, p: current),
+        _transcripts=SimpleNamespace(current_messages=lambda ctx, p, **_kw: current),
         _agent_root_for_chat=lambda chat_id: tmp_path,
     )
     chat = SimpleNamespace(

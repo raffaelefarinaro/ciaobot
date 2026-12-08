@@ -172,6 +172,21 @@ def test_current_messages_renders_origin_turns_as_system_rows_without_shifting_t
     assert [row["turn_index"] for row in rows if row["role"] == "user"] == [0, 1]
 
 
+def test_current_messages_from_a_start_turn_keep_their_turn_indices(tmp_path: Path) -> None:
+    store = TranscriptStore(tmp_path / ".runtime", tmp_path / "archives")
+    for prompt in ("first", "second", "third"):
+        store.record_turn(
+            AgentRequest(prompt=prompt, model="sonnet", mode="auto", resume_session=None, images=[]),
+            ctx=CTX, response_text=f"re {prompt}", effective_model="sonnet", session_id=None,
+            usage={}, quota={}, input_kind="text",
+        )
+
+    rows = store.current_messages(CTX, start_turn=2)
+
+    assert [(row["role"], row["content"]) for row in rows] == [("user", "third"), ("assistant", "re third")]
+    assert rows[0]["turn_index"] == 2
+
+
 def test_archive_keeps_user_turn_indices_across_a_wake_turn(tmp_path: Path) -> None:
     from types import SimpleNamespace
 

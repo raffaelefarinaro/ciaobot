@@ -3159,12 +3159,9 @@ export const useProjectStore = defineStore('projects', () => {
     updates: { model: string; provider: RuntimeProvider },
   ) {
     return enqueueChatMutation(chatId, async () => {
-      const visibleMessages = normalizeMessages(messages.value[chatId] || [])
+      // The engine carries the chat's history from its own transcript.
       const readStart = chatReadStart()
-      const c = await api.post<ChatInfo>(`/api/chats/${chatId}/handover`, {
-        ...updates,
-        messages: visibleMessages,
-      })
+      const c = await api.post<ChatInfo>(`/api/chats/${chatId}/handover`, updates)
       replaceChat(c, readStart)
       await loadMessages(chatId)
       if (isViewedChat(chatId)) {

@@ -408,8 +408,13 @@ word once meant two different things.
 
 `handover` is pinned for the same reason: it is a provider-session word, and
 the persisted key `handover_context_pending` cannot be renamed. It moves one
-chat's recent turns into a fresh provider session
-(`ChatInfo.handover_messages`, `handover_context_pending`); the workspace
+chat into a fresh provider session (`ChatInfo.handover_messages`,
+`handover_context_pending`). The engine builds the carried history itself:
+earlier handover rows plus the old provider's durable transcript from where its
+stint began (the marker's `transcript_start`), never rows from the caller.
+`handover_messages` keeps that whole history because it is also what the chat
+shows before the handover; only the context pack on the marker
+(`sent_context`) is bounded to the last 12 rows / 12,000 characters. The workspace
 move reuses it to mark chats whose old provider session was stranded by
 the move. The multi-device host /
 client role handover that once shared the word is gone, along with
