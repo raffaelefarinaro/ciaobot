@@ -74,6 +74,14 @@ _SHELL_COMMANDS_LIMIT = 64
 SHELL_TAIL_READ_S = 5.0
 # A chat's model string is user-controlled, so a status line echoes at most this many characters.
 _STATUS_MODEL_CHARS = 80
+# OpenCode reports model-provider failures as a JSON-RPC error whose
+# ``data.errorName`` names the kind. These two mean the account is out of
+# usage or credits; the turn is retried on the quota ladder.
+_OPENCODE_QUOTA_ERRORS = frozenset({"provider.chatgpt-limit", "provider.quota"})
+_OPENCODE_AUTH_FAILED = (
+    "OpenCode could not sign in to the model provider. If its sign-in expired, "
+    "run `opencode auth login` in a terminal, then retry."
+)
 
 class _IdleCheckpoint:
     """Private late-reader marker; never a provider or transcript event."""
@@ -1105,6 +1113,15 @@ class AcpSession:
                             pass
                 elif self.spec.id == "codex" and data.get("codexErrorInfo") == "usageLimitExceeded":
                     quota_limited = True
+                elif self.spec.id == "opencode":
+                    error_name = data.get("errorName")
+                    if error_name in _OPENCODE_QUOTA_ERRORS:
+                        quota_limited = True
+                    elif error_name == "provider.auth":
+                        return ResultEvent(
+                            type="result", result=_OPENCODE_AUTH_FAILED,
+                            session_id=self.session_id, is_error=True,
+                        )
                 if quota_limited:
                     return ResultEvent(
                         type="result", result="Provider quota limit reached.",

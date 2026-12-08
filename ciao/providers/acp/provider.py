@@ -114,6 +114,23 @@ def invalidate_acp_catalog(agent_id: str) -> None:
 _DESCRIPTION_MAX = 80
 
 
+_ERROR_KIND_KEYS = ("errorName", "errorKind", "codexErrorInfo")
+
+
+def _error_kind(exc: BaseException) -> str:
+    """Name a failure for the log without its message, which can carry private text."""
+    kind = type(exc).__name__
+    data = getattr(exc, "data", None) if isinstance(exc, RequestError) else None
+    if isinstance(data, Mapping):
+        for key in _ERROR_KIND_KEYS:
+            value = data.get(key)
+            if isinstance(value, str):
+                name = "".join(ch for ch in value if ch.isascii() and (ch.isalnum() or ch in "._-"))[:64]
+                if name:
+                    return f"{kind}:{name}"
+    return kind
+
+
 def _short_description(description: object) -> str:
     """The adapter's note on one entry, untrusted: the part before " · ", capped.
 
@@ -503,12 +520,14 @@ class AcpProvider(BaseProvider):
                 handle.session = None
         except Exception as exc:
             # Any failure the adapter did not classify (open, config, image read, prompt)
-            # is logged with its detail; the PWA gets a fixed sentence, never exception text.
+            # is logged (managed turns: kind only; others: with traceback); the PWA
+            # gets a fixed sentence, never exception text.
             if attachment is not None:
                 logger.warning(
-                    "%s managed MCP turn failed phase=%s outcome=%s elapsed_ms=%d connection_alive=%s.",
+                    "%s managed MCP turn failed phase=%s outcome=%s error=%s elapsed_ms=%d connection_alive=%s.",
                     self.spec.id, phase,
                     discovery_outcome or ("timeout" if isinstance(exc, TimeoutError) else "error"),
+                    _error_kind(exc),
                     int((time.monotonic() - started_at) * 1000),
                     str(self._connection is not None and self._connection.alive).lower(),
                 )
