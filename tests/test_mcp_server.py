@@ -760,6 +760,27 @@ def test_schedule_draft_is_scoped_inert_and_has_no_defaults(tmp_path: Path) -> N
         plane.schedule_draft(_chat_create_principal(), title="Moved")
 
 
+def test_command_draft_is_inert_and_targets_only_its_source_chat(tmp_path: Path) -> None:
+    pcm = _work_project_pcm()
+    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
+                           mode="auto", user_turn_count=1)
+    pcm.get_chat = lambda chat_id: chat if chat_id == "chat-1" else None
+    plane, schedules = _schedule_control_plane(tmp_path, pcm)
+    draft = plane.schedule_draft(
+        _chat_create_principal(), prompt="Report and archive after the merge.",
+        command=" gh pr checks 17 --repo example/repo ", target_current_chat=True,
+    )["data"]
+    record = schedules._store.get_draft(draft["draft_id"])
+    assert record["fields"] == {
+        "prompt": "Report and archive after the merge.",
+        "command": "gh pr checks 17 --repo example/repo",
+        "chat_id": "chat-1",
+    }
+    assert schedules.list_entries() == []
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), command="git status", chat_id="other-chat")
+
+
 def test_existing_schedule_prompt_proposal_keeps_the_schedule_unchanged(tmp_path: Path) -> None:
     pcm = _work_project_pcm()
     chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
@@ -788,7 +809,7 @@ def test_existing_schedule_prompt_proposal_keeps_the_schedule_unchanged(tmp_path
 
 
 @pytest.mark.parametrize("change", ["plan", "unattended", "synthetic", "missing", "idle", "background"])
-def test_schedule_draft_refuses_unattended_and_unavailable_source(tmp_path: Path, change: str) -> None:
+def test_schedule_draft_requires_an_available_source(tmp_path: Path, change: str) -> None:
     pcm = _work_project_pcm()
     chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
                            mode="plan" if change == "plan" else "auto", user_turn_count=1,
@@ -800,10 +821,14 @@ def test_schedule_draft_refuses_unattended_and_unavailable_source(tmp_path: Path
     if change == "background":
         pcm.background_stream_active = lambda _: True
     plane, schedules = _schedule_control_plane(tmp_path, pcm)
-    with pytest.raises(ControlPlaneError):
-        plane.schedule_draft(_chat_create_principal(), title="No")
+    if change in {"unattended", "synthetic"}:
+        draft = plane.schedule_draft(_chat_create_principal(), title="Review")["data"]
+        assert schedules._store.get_draft(draft["draft_id"])["fields"] == {"title": "Review"}
+    else:
+        with pytest.raises(ControlPlaneError):
+            plane.schedule_draft(_chat_create_principal(), title="No")
+        assert not (tmp_path / "schedules.json").exists()
     assert schedules.list_entries() == []
-    assert not (tmp_path / "schedules.json").exists()
 
 
 def test_schedule_draft_accepts_exact_text_boundaries(tmp_path: Path) -> None:

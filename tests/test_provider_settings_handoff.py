@@ -31,7 +31,7 @@ from ciao.web.app import create_app
 @pytest.mark.asyncio
 @pytest.mark.parametrize("phase", ["before", "after", "unattended", "attended"])
 @pytest.mark.parametrize("destination", ["cli_mcp", "claude_hosted_connectors"])
-async def test_mcp_provider_settings_requires_active_attended_execution(tmp_path, monkeypatch, phase, destination):
+async def test_mcp_provider_settings_requires_active_execution(tmp_path, monkeypatch, phase, destination):
     service, manager, _ = _offer_service(tmp_path)
     project, chat = _offer_chat(manager)
     token, _ = service.registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
@@ -60,7 +60,7 @@ async def test_mcp_provider_settings_requires_active_attended_execution(tmp_path
                     if phase == "after":
                         service.registry.end_execution(token)
                     result = (await session.call_tool("request_provider_settings", {"destination": destination})).structuredContent
-    if phase == "attended":
+    if phase in {"attended", "unattended"}:
         assert result["ok"] is True
         assert result["data"]["status"] == "pending"
         assert len(manager.chat_action_payloads(chat.chat_id)) == 1

@@ -572,7 +572,6 @@ async def test_care_memory_write_uses_real_dispatch_and_admission(
     from ciao.agent_surface import AgentDispatcher
     from ciao.control_plane import CiaoControlPlane
     from ciao.mcp_server import CiaoMcpService
-    from ciao.models import ManagedMcpAttachment
     from tests.test_memory_per_root import _write_guide
 
     config = workspace_config(tmp_path)
@@ -603,13 +602,10 @@ async def test_care_memory_write_uses_real_dispatch_and_admission(
         chat = manager.get_chat(chat_id)
         stream = manager._broker.get(chat_id)
         assert chat is not None and stream is not None
-        token, principal = service.registry.issue(
-            chat_id=chat_id, project_id=chat.project_id, workspace="personal",
-            provider=chat.provider, fresh=True,
-        )
+        stream.managed_mcp = service.attachment_for_chat(chat, manager.get_project(chat.project_id))
+        token = stream.managed_mcp.bearer
         assert service.registry.mark_discovered(token)
         assert service.registry.begin_execution(token, unattended=True)
-        stream.managed_mcp = ManagedMcpAttachment(service.mcp_url, principal.token_id, token, service.registry)
         if case == "replacement":
             old = config.workspace("personal")
             assert old is not None
@@ -645,11 +641,10 @@ async def test_care_memory_write_uses_real_dispatch_and_admission(
         child = manager.start_stream("chat-1", "child follow-up", unattended=True, origin="background_run")
         async for _ in child.subscribe():
             pass
-    assert [item["ok"] for item in results] == (
-        [True, False] if case == "child" else [case == "canonical"]
-    )
+    writable = case not in {"replacement", "stale-registry", "busy-registry"}
+    assert [item["ok"] for item in results] == ([True, True] if case == "child" else [writable])
     guide = (config.agent_root("personal") / "CLAUDE.md").read_text()
-    assert ("scheduler integration" in guide) == (case in {"canonical", "child"})
+    assert ("scheduler integration" in guide) == writable
 
 
 def _system_entry(*, scope: str = "system") -> ScheduleEntry:
@@ -2018,6 +2013,27 @@ async def test_a_follow_up_asking_for_approval_ends_the_wait_before_the_cap(
 
     assert result["status"] == "skipped" and rows[0].status == "skipped"
     assert host.classified_text == [] and host.archives == []
+
+
+@pytest.mark.asyncio
+async def test_scheduled_turn_leaves_its_approval_pending(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    host = _archiving_host(tmp_path, [])
+    rows = _capture_run_records(monkeypatch)
+    stream = ChatStream()
+
+    def start(chat_id: str, _prompt: str, **kwargs: Any) -> ChatStream:
+        assert kwargs["unattended"] is True
+        host._chats[chat_id].pending_permission = {"request_id": "approval"}
+        stream.publish({"type": "permission_request", "request_id": "approval"})
+        return stream
+
+    monkeypatch.setattr(host, "start_stream", start)
+    result = await _dispatch(host)
+    assert result["status"] == rows[0].status == "skipped"
+    assert not stream.done
+    assert host.archives == []
+    assert (await _dispatch(host))["status"] == "skipped"
+    assert host._chats["chat-1"].pending_permission == {"request_id": "approval"}
 
 
 @pytest.mark.asyncio

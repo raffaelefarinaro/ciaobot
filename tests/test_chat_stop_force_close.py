@@ -96,18 +96,18 @@ async def test_stop_closes_exact_managed_window_before_cancel_ack(tmp_path: Path
     await _wait_for(lambda: stream.turn_task is not None)
     stop = asyncio.create_task(pcm.stop_chat(chat.chat_id))
     observed = asyncio.get_running_loop().create_future()
-    asyncio.get_running_loop().call_soon(lambda: observed.set_result(registry.input_allowed(token)))
+    asyncio.get_running_loop().call_soon(lambda: observed.set_result(registry.execution_active(token)))
     try:
         assert not await observed
         await asyncio.wait_for(entered.wait(), 2)
-        assert not registry.input_allowed(token)
+        assert not registry.execution_active(token)
         newer, _ = registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
                                   workspace="work", provider="fake", fresh=True)
         assert registry.mark_discovered(newer)
         assert registry.begin_execution(newer, unattended=False)
         turn_release.set()
         assert await asyncio.wait_for(stop, 2)
-        assert registry.input_allowed(newer)
+        assert registry.execution_active(newer)
     finally:
         release.set()
         turn_release.set()

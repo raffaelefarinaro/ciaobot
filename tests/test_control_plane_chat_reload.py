@@ -88,7 +88,8 @@ async def test_own_chat_with_a_foreground_stream_arms_the_reload(tmp_path: Path)
     gate.set()
 
 
-async def test_mcp_reload_keeps_attendance_plan_scope_and_busy_guards(tmp_path: Path) -> None:
+@pytest.mark.parametrize("unattended", [False, True])
+async def test_mcp_reload_keeps_plan_scope_and_busy_guards(tmp_path: Path, unattended: bool) -> None:
     pcm, plane, project = _setup(tmp_path)
     chat = pcm.create_chat(project.project_id, title="own")
     service = CiaoMcpService(plane.config)
@@ -104,10 +105,7 @@ async def test_mcp_reload_keeps_attendance_plan_scope_and_busy_guards(tmp_path: 
         assert service.registry.begin_execution(token, unattended=unattended)
         return token
 
-    unattended = grant(unattended=True)
-    status, result = await dispatcher.dispatch(unattended, "chat_reload", {})
-    assert status == 422 and result["error"]["code"] == "execution_unverified"
-    token = grant(unattended=False)
+    token = grant(unattended=unattended)
     chat.mode = "plan"
     status, result = await dispatcher.dispatch(token, "chat_reload", {})
     assert status == 422 and result["error"]["code"] == "plan_mode_read_only"

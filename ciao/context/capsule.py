@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from urllib.parse import quote
 
-from ciao.memory_policy import UNATTENDED_CAPSULE_GUIDANCE
+from ciao.memory_policy import UNATTENDED_MARKER
 from ciao.tool_path import engine_path_export, engine_powershell_export
 
 
@@ -311,7 +311,7 @@ def build_context_capsule(
 
     dynamic: list[str] = [f"today={datetime.now(UTC).date().isoformat()}"]
     if unattended:
-        dynamic.append(UNATTENDED_CAPSULE_GUIDANCE)
+        dynamic.append(UNATTENDED_MARKER)
     if permission_mode:
         line = f"permission_mode={_field(permission_mode, limit=20)}"
         hint = PERMISSION_MODE_HINTS.get(permission_mode)
