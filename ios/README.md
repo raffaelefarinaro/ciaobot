@@ -42,9 +42,14 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   (iOS decides when, roughly every 15+ min) catches up on chats needing you.
 - **No banner for a confirmed on-screen result.** The active, uncovered page of the notification’s server must confirm a visible toast for the same event ID within 500 ms. Needs-you notices always retain system delivery. Another workspace, another server, a covered or loading page, navigation, and a missing reply also keep the system notification. The icon badge still comes from the chat feed.
 - **Widgets.** Chats and Tasks share a transparent C mark, a trailing server label and workspace colour dots. Medium and large Chats widgets fit whole rows between the header and footer. Edit Tasks to choose a server and pick one of its workspaces. Tap a task to open it or New task to compose on its board. On small widgets the whole surface opens the first task (or a new draft on an empty board). Home Screen (small/medium/large) and Lock Screen (inline,
-  circular, rectangular): Needs you → Working → New result → Recent, from
-  `GET /api/menubar-chats` with the shared session. They show the age of the
-  data when the server can't be reached. Plus a Control Center "New chat" button.
+  circular, rectangular) use the app's own tiers, words and glyphs — needs you,
+  unread, working, earlier, with the sidebar's alert triangle, unread eye and
+  still working grid — from `GET /api/menubar-chats` with the shared session.
+  They show the age of the data when the server can't be reached. The live
+  event stream asks WidgetKit for a reload on chat and task changes, coalesced
+  to one a second; iOS may still defer it, and in the background the widget
+  refreshes when the system runs the background task. Plus a Control Center
+  "New chat" button.
 - **Share extension.** Text, links, photos and files (≤ 50 MB each, 10 items) go
   to a new chat in the project you pick: images through `/images`, other files
   through `/attachments` and referenced as `ciao-drop:` refs in the prompt.

@@ -58,26 +58,39 @@ final class WidgetFeed {
     private var taskReads: [String: TaskRead] = [:]
     private var routedSnapshots: [String: WidgetSnapshot] = [:]
     private var pinnedReads = Set<String>()
+    private var deferredTaskReads = Set<String>()
     private var published: WidgetSnapshot?
     private(set) var displayedWorkspace: String?
 
     init?(file: URL? = WidgetSnapshot.file(), defaults: UserDefaults = .standard, hosts: HostListStoring? = nil,
-          localAvailable: Bool = false, ownPorts: @escaping () -> Set<Int> = { [] }, reload: @escaping () -> Void = {
-        WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.kind)
-        WidgetCenter.shared.reloadTimelines(ofKind: TaskGlance.kind)
-    }) {
+          localAvailable: Bool = false, ownPorts: @escaping () -> Set<Int> = { [] },
+          reload: (() -> Void)? = nil) {
         guard let file else { return nil }
         self.localAvailable = localAvailable
         self.ownPorts = ownPorts
         self.hosts = hosts
         self.file = file
         self.defaults = defaults
-        self.reload = reload
+        self.reload = reload ?? Self.coalescedReload()
     }
+
+    /// Both widget kinds, reloaded at most once a second however many tray
+    /// changes land meanwhile. The snapshot is written before each request.
+    static func coalescedReload() -> () -> Void {
+        let coalescer = WidgetReloadCoalescer { kinds in
+            kinds.forEach { WidgetCenter.shared.reloadTimelines(ofKind: $0) }
+        }
+        return { coalescer.request(WidgetSnapshot.kind, TaskGlance.kind) }
+    }
+
+    /// The shortest gap between two reads of one board that a `tasks_changed`
+    /// may force; a later change in the gap is read when it ends.
+    static let taskEventInterval: TimeInterval = 2
 
     func start(list: ChatListProviding, activity: ChatActivityProviding, session: AppSessionStatus) {
         guard subscriptions.isEmpty else { return }
         self.session = session
+        activity.tasksChangedPublisher.sink { [weak self] workspace in self?.tasksChanged(workspace) }.store(in: &subscriptions)
         Timer.publish(every: 60, on: .main, in: .common).autoconnect().sink { [weak self] _ in self?.refreshPinned() }.store(in: &subscriptions)
         NotificationCenter.default.publisher(for: UserDefaultsHostListStore.changed)
             .sink { [weak self] _ in self?.publishCurrent() }.store(in: &subscriptions)
@@ -98,6 +111,7 @@ final class WidgetFeed {
         routedSnapshots.removeAll()
         session = nil
         taskReads.removeAll()
+        deferredTaskReads.removeAll()
         currentOrigin = nil
         currentList = nil
         currentActivity = nil
@@ -180,11 +194,28 @@ final class WidgetFeed {
         routeKey = content.status == .ready ? routeKey ?? UUID() : nil
         content.tasks = workspace.flatMap { taskReads[$0.name]?.glance }
         publish(content)
-        requested.forEach(refreshTasks)
+        requested.forEach { refreshTasks($0) }
     }
 
-    private func refreshTasks(_ workspace: String) {
-        guard let session, taskReads[workspace].map({ Date().timeIntervalSince($0.started) >= 60 }) ?? true else { return }
+    /// A board the widgets show changed: read it now rather than at the next
+    /// minute, so the Tasks widget follows the board as the tray does.
+    func tasksChanged(_ workspace: String) {
+        guard let read = taskReads[workspace] else { return }
+        let wait = Self.taskEventInterval - Date().timeIntervalSince(read.started)
+        guard wait > 0 else { return refreshTasks(workspace, force: true) }
+        guard !deferredTaskReads.contains(workspace) else { return }
+        deferredTaskReads.insert(workspace)
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.deferredTaskReads.remove(workspace)
+                if self.taskReads[workspace] != nil { self.refreshTasks(workspace, force: true) }
+            }
+        }
+    }
+
+    private func refreshTasks(_ workspace: String, force: Bool = false) {
+        guard let session, force || taskReads[workspace].map({ Date().timeIntervalSince($0.started) >= 60 }) ?? true else { return }
         let request = TaskRead(glance: taskReads[workspace]?.glance)
         taskReads[workspace] = request
         session.readWidgetTasks(workspace: workspace) { [weak self] glance in
@@ -331,10 +362,11 @@ final class WidgetFeed {
         let scopedList = ChatListSnapshot(origin: list.origin, chats: chats, attentionCount: nil,
                                           fetchedAt: list.fetchedAt)
         let sections = TrayChatList.sections(snapshot: scopedList, activity: activity)
-        let needsYou = sections.first { $0.tier == .needsYou }?.rows.map(\.chat) ?? []
-        let working = sections.first { $0.tier == .working }?.rows.map(\.chat) ?? []
-        var seen = Set((needsYou + working).map(\.chatID))
-        let recent = chats.sorted { $0.lastActivityAt > $1.lastActivityAt }
+        // Home's tiers and precedence (the tray's): needs you, unread, working, earlier.
+        func tier(_ tier: TrayChatTier) -> [MenubarChat] { sections.first { $0.tier == tier }?.rows.map(\.chat) ?? [] }
+        let needsYou = tier(.needsYou), unread = tier(.unread), working = tier(.working)
+        var seen = Set((needsYou + unread + working).map(\.chatID))
+        let earlier = chats.sorted { $0.lastActivityAt > $1.lastActivityAt }
             .filter { seen.insert($0.chatID).inserted }
         func rows(_ chats: [MenubarChat], section: WidgetChat.Section) -> [WidgetChat] {
             chats.lazy.filter { WidgetLink.isValidChatID($0.chatID) }.prefix(2).map { chat in
@@ -349,11 +381,12 @@ final class WidgetFeed {
             ? nil : chats.first?.workspace)
         var content = WidgetContent(
             status: .ready, workspace: label.map { MenuTextSanitizer.sanitize($0, limit: 48, fallback: "Workspace") },
-            rows: rows(needsYou, section: .needsYou) + rows(working, section: .working) + rows(recent, section: .recent),
+            rows: rows(needsYou, section: .needsYou) + rows(unread, section: .unread) + rows(working, section: .working)
+                + rows(earlier, section: .earlier),
             workingKnown: activity?.isLive(for: list.origin) == true,
             color: workspace?.color
         )
-        content.attention = needsYou.count
+        content.attention = needsYou.count + unread.count
         return content
     }
 }

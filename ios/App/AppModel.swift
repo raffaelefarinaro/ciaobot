@@ -1,7 +1,6 @@
 import Combine
 import SwiftUI
 import WebKit
-import WidgetKit
 
 /// The app's state: saved servers, which one is on screen, and one event
 /// stream per server while the app is active.
@@ -164,7 +163,7 @@ final class AppModel: ObservableObject {
         sidebarServers.remove(id)
         pageState[id] = nil
         reload()
-        WidgetCenter.shared.reloadAllTimelines()
+        WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind)
     }
 
     func move(from source: IndexSet, to destination: Int) {
@@ -224,7 +223,7 @@ final class AppModel: ObservableObject {
             SessionVault.remove(serverID: serverID)
             streams[serverID]?.stop()
             streams[serverID] = nil
-            WidgetCenter.shared.reloadAllTimelines()
+            WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind)
         }
     }
 
@@ -303,12 +302,12 @@ final class AppModel: ObservableObject {
         case .snapshot(let active):
             working[server.id] = active
             WidgetSnapshot.updateWorking(active, serverID: server.id)
-            WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.kind)
+            WidgetReloads.request(WidgetSnapshot.kind)
         case .streamingStarted(let chatID):
             ciaoLog.notice("Turn started in \(chatID, privacy: .public); visible \(self.visibleChatID ?? "none", privacy: .public)")
             working[server.id, default: []].insert(chatID)
             WidgetSnapshot.updateWorking(working[server.id] ?? [], serverID: server.id)
-            WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.kind)
+            WidgetReloads.request(WidgetSnapshot.kind)
         case .streamingDone(let chatID):
             working[server.id]?.remove(chatID)
             WidgetSnapshot.updateWorking(working[server.id] ?? [], serverID: server.id)
@@ -333,6 +332,10 @@ final class AppModel: ObservableObject {
         case .chatRead(let chatID):
             Notifications.clear(server: server.id, chatID: chatID)
             Task { await refreshFeed(server.id) }
+        case .tasksChanged:
+            // The engine says which board changed; every Tasks widget reloads
+            // and re-reads its own workspace, as the tray does on the Mac.
+            WidgetReloads.request(TaskGlance.kind)
         case .ignored: break
         }
     }
@@ -344,11 +347,11 @@ final class AppModel: ObservableObject {
             let feed = try await CiaoClient(server: server).chatFeed()
             feeds[id] = feed
             WidgetSnapshot.store(.init(feed: feed, working: working[id] ?? [], updatedAt: Date()), serverID: id)
-            WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.kind)
+            WidgetReloads.request(WidgetSnapshot.kind)
             if id == selected?.id { Notifications.setBadge(feed.attentionCount) }
             return feed
         } catch {
-            if case CiaoClientError.signedOut = error { WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.kind) }
+            if case CiaoClientError.signedOut = error { WidgetReloads.request(WidgetSnapshot.kind) }
             return nil
         }
     }

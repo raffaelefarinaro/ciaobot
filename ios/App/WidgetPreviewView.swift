@@ -10,7 +10,7 @@ struct WidgetPreviewView: View {
     private var recentEntry: ChatsEntry {
         guard case .feed(let server, let rows, _, let updatedAt, _) = entry.state else { return entry }
         return ChatsEntry(date: entry.date, state: .feed(
-            server, rows.map { TieredChat(chat: $0.chat, tier: .recent) }, attention: 0, updatedAt: updatedAt, live: true
+            server, rows.map { TieredChat(chat: $0.chat, tier: .earlier) }, attention: 0, updatedAt: updatedAt, live: true
         ))
     }
 
