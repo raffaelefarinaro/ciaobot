@@ -506,9 +506,10 @@ class AcpProvider(BaseProvider):
             # is logged with its detail; the PWA gets a fixed sentence, never exception text.
             if attachment is not None:
                 logger.warning(
-                    "%s managed MCP turn failed phase=%s outcome=%s elapsed_ms=%d connection_alive=%s.",
+                    "%s managed MCP turn failed phase=%s outcome=%s error=%s elapsed_ms=%d connection_alive=%s.",
                     self.spec.id, phase,
                     discovery_outcome or ("timeout" if isinstance(exc, TimeoutError) else "error"),
+                    type(exc).__name__,
                     int((time.monotonic() - started_at) * 1000),
                     str(self._connection is not None and self._connection.alive).lower(),
                 )

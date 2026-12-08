@@ -348,6 +348,77 @@ async def test_prompt_quota_contracts_and_invalid_resets(
         assert "private adapter detail" not in harness.session._journal.path.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+    ("error_name", "message", "expected_result", "expected_quota"),
+    [
+        (
+            "provider.chatgpt-limit",
+            "Internal error: ChatGPT usage limit reached. Check ChatGPT Settings → Usage for details.",
+            "ChatGPT usage limit reached. Check ChatGPT Settings → Usage for details.",
+            True,
+        ),
+        ("provider.auth", "Internal error: Invalid API key\n  for openai", "Invalid API key for openai", False),
+        ("provider.quota", "Internal error:", "The model provider returned an error (provider.quota).", True),
+        ("provider.rate-limit", "Too many requests", "Too many requests", False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_opencode_provider_error_is_shown(
+    tmp_path: Path, error_name: str, message: str, expected_result: str, expected_quota: bool,
+) -> None:
+    async with _started(
+        tmp_path, provider_id="opencode",
+        prompts=[{"steps": [{"prompt_error": {
+            "code": -32603, "message": message,
+            "data": {"service": "session", "errorName": error_name, "status": 200},
+        }}]}],
+    ) as harness:
+        event = (await _collect(harness))[-1]
+        assert isinstance(event, ResultEvent)
+        assert event.is_error is True
+        assert event.result == expected_result
+        assert event.quota_limited is expected_quota
+        assert event.session_id == harness.session.session_id
+
+
+@pytest.mark.asyncio
+async def test_opencode_provider_error_is_redacted_and_bounded(tmp_path: Path) -> None:
+    secret = "sk-proj-" + "a" * 40
+    async with _started(
+        tmp_path, provider_id="opencode",
+        prompts=[{"steps": [{"prompt_error": {
+            "code": -32603, "message": f"Internal error: bad key {secret} " + "word " * 300,
+            "data": {"errorName": "provider.auth"},
+        }}]}],
+    ) as harness:
+        event = (await _collect(harness))[-1]
+        assert isinstance(event, ResultEvent)
+        assert secret not in event.result
+        assert event.result.startswith("bad key ")
+        assert len(event.result) <= 500
+        assert secret not in harness.session._journal.path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("provider_id", "data"),
+    [
+        ("opencode", {"errorName": "session.busy"}),
+        ("opencode", {"service": "session"}),
+        ("codex", {"errorName": "provider.chatgpt-limit"}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_non_provider_errors_keep_fixed_failure(
+    tmp_path: Path, provider_id: str, data: dict[str, Any],
+) -> None:
+    async with _started(
+        tmp_path, provider_id=provider_id,
+        prompts=[{"steps": [{"prompt_error": {"message": "private adapter detail", "data": data}}]}],
+    ) as harness:
+        with pytest.raises(RequestError):
+            await _collect(harness)
+
+
 @pytest.mark.asyncio
 async def test_updates_before_prompt_response_are_all_delivered(tmp_path: Path) -> None:
     steps = [{"update_detached": _text("x")} for _ in range(200)]
