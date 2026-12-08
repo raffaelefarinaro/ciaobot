@@ -2929,11 +2929,17 @@ async def chat_prompt(request: Request) -> JSONResponse:
             {"error": "chat is archived", "archived": True}, status_code=409
         )
 
+    refs = body.get("images") or []
+    if not isinstance(refs, list) or not all(isinstance(ref, str) and ref for ref in refs):
+        return JSONResponse({"error": "images must be a list of image refs"}, status_code=400)
     images: list[ImageAttachment] = []
-    for ref in body.get("images", []):
+    for ref in refs:
         attachment = pcm.resolve_image_ref(ref)
-        if attachment:
-            images.append(attachment)
+        if attachment is None:
+            # Refuse rather than send without it: the sender believes the
+            # image is attached (an expired or mistyped ref from /images).
+            return JSONResponse({"error": f"image not found: {ref[:80]}"}, status_code=400)
+        images.append(attachment)
 
     try:
         draft_intent = {"_memory_draft_intent": "foreground"} if getattr(chat, "memory_draft", None) else {}
