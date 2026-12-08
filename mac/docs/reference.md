@@ -6,7 +6,7 @@ The generated `.app` also carries the brand artwork — the cream tile with the 
 
 ## Download
 
-[Download the latest Ciaobot for Mac release](https://github.com/raffaelefarinaro/ciaobot-mac/releases/latest). Apple silicon, macOS 14 or later. Open the `.dmg`, drag **Ciaobot** into **Applications**, and launch it from there — not from the download folder or the mounted image, or it cannot update itself.
+[Download the latest Ciaobot for Mac release](https://github.com/raffaelefarinaro/ciaobot/releases/latest). Apple silicon, macOS 14 or later. Open the `.dmg`, drag **Ciaobot** into **Applications**, and launch it from there — not from the download folder or the mounted image, or it cannot update itself.
 
 On first launch you enter a server's address, or use the Ciaobot engine bundled in the app where that is offered. The app does not install a server on this Mac. Closing the window leaves the app in the menu bar with its engine still running, so chats and schedules carry on. Quitting the app stops a bundled engine: **Quit Ciaobot** asks first when the engine is running and drains it before the app leaves. An external server is never stopped by the app. Releases are previews for now; existing copies update themselves.
 
