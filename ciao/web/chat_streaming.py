@@ -2464,8 +2464,10 @@ class ChatStreaming:
                         }
                     )
                 if pending_echo is not None:
-                    # The same card a wake draws: the notice, then the reply it produced.
-                    stream.publish({"type": "user_echo", "text": pending_echo, "origin": "background_run"})
+                    # The notice, then the reply it produced. Not a user_echo: the turn is
+                    # recorded with the notice as a system row and no user turn index, and
+                    # the live row must be the same row so the reconcile pairs them.
+                    stream.publish({"type": "wake_notice", "text": pending_echo, "origin": "background_run"})
                     pending_echo = None
                 live_chat = self._host._chats.get(chat_id)
                 live_turn = live_chat.turn_reference(live_chat.user_turn_count - 1) if live_chat is not None else None

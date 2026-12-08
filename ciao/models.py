@@ -490,6 +490,8 @@ class ShellFinishedEvent(StreamEvent):
     output_tail: list[str] | None = None
     # A background subagent ended, not a shell: ``command`` is then its description.
     subagent: bool = False
+    # The provider reported that the shell was killed (Claude's ``[killed]`` output trailer).
+    killed: bool = False
 
 
 @dataclass(slots=True)

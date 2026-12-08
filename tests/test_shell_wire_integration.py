@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -68,9 +69,14 @@ async def test_opencode_wire_pid_ends_the_shell_with_no_exit_code_and_no_tail(mo
     assert notice.tool_use_id == "call_fd55161349d04c0cacb10e22"
     assert notice.command == "sleep 6; echo done-marker ."  # raw; the notice label is the redacted form
     assert notice.exit_code is None  # the process table cannot tell how a shell ended
-    assert notice.output_tail is None  # OpenCode sends no structured output path: no tail
+    # The acknowledgement names the output file for the structured shell id; it is not on disk here.
+    assert notice.output_path.endswith("/opencode/shell/76b56d5800384272111af87202d68b80645ae8ae/sh_1f9c51ffc001wckE0JXzA9OOcD.out")
+    assert notice.output_tail is None
     text = _notice_text(ended)
-    assert "exit status unknown" in text and "log: None" in text
+    # No verdict and no "None": a fact the provider did not report is left out.
+    assert "— sleep 6 ; echo done-marker . (ran 0 s) (call_fd55161349d04c0cacb10e22)" in text
+    assert f"log: {notice.output_path}" in text
+    assert "exit status unknown" not in text and "None" not in text
     assert "(no output)" not in text
 
 
@@ -85,12 +91,69 @@ async def test_claude_wire_terminal_exit_ends_the_shell_once_and_is_never_polled
     (notice,) = ended
     assert notice.tool_use_id == "toolu_01Y1rtNLi2z9mzENhKthat2r"
     assert notice.command == "sleep 6; echo done-marker"
-    # The terminal_exit carries a null exit code: the notice says the status is unknown.
+    # The terminal_exit carries a null exit code: the notice gives no verdict rather than a guess.
     assert notice.exit_code is None
-    assert notice.output_tail is None  # Claude sends the path only as text: never read
+    assert notice.output_path == (
+        "/private/tmp/claude-501/-private-tmp-work/00000000-0000-4000-8000-000000000002/tasks/bryx9ml6w.output"
+    )
     assert session._shell_task is None and not session._shells.polling  # never polled
     assert not session._shells.tracking  # settled by the terminal_exit, not left running
-    assert "exit status unknown" in _notice_text(ended)
+    text = _notice_text(ended)
+    assert "(toolu_01Y1rtNLi2z9mzENhKthat2r)" in text
+    assert "exit status unknown" not in text and "None" not in text
+
+
+@pytest.mark.asyncio
+async def test_claude_wire_notice_names_the_output_file_and_shows_its_tail(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    # The recorded frames, with the output file the acknowledgement names moved to a real folder.
+    recorded = "/private/tmp/claude-501/-private-tmp-work/00000000-0000-4000-8000-000000000002/tasks/bryx9ml6w.output"
+    out = Path(os.path.realpath(tmp_path)) / "tasks" / "bryx9ml6w.output"
+    out.parent.mkdir()
+    out.write_text("working\ndone-marker\n\n[exited with code 0]\n")
+    table = {1: (0, "boot")}
+    ended: list[ShellFinishedEvent] = []
+    session = _session(CLAUDE, monkeypatch, table, ended)
+    for params in _frames("shell_claude_wire_background.jsonl"):
+        session.on_update(json.loads(json.dumps(params).replace(recorded, str(out))))
+    await _settle(session)
+    (notice,) = ended
+    assert notice.output_path == str(out)
+    # Claude Code's own trailer is the exit status; it is not repeated in the tail.
+    assert (notice.exit_code, notice.killed) == (0, False)
+    assert notice.output_tail == ["working", "done-marker"]
+    text = _notice_text(ended)
+    assert "(toolu_01Y1rtNLi2z9mzENhKthat2r, ok, exit 0)" in text
+    assert f"log: {out}" in text
+    assert "done-marker" in text.split("<run-log-tail>")[1]
+    assert "exit status unknown" not in text and "None" not in text
+
+
+@pytest.mark.asyncio
+async def test_opencode_wire_notice_names_the_output_file_and_shows_its_tail(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    data = Path(os.path.realpath(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    recorded = "/Users/example/.local/share/opencode/shell/"
+    out = data / "opencode" / "shell" / "76b56d5800384272111af87202d68b80645ae8ae" / "sh_1f9c51ffc001wckE0JXzA9OOcD.out"
+    out.parent.mkdir(parents=True)
+    out.write_text("done-marker\n")
+    table = {22660: (1, STARTED)}
+    ended: list[ShellFinishedEvent] = []
+    session = _session(OPENCODE, monkeypatch, table, ended)
+    for params in _frames("shell_opencode_wire_background.jsonl"):
+        session.on_update(json.loads(json.dumps(params).replace(recorded, f"{data}/opencode/shell/")))
+    del table[22660]
+    table[1] = (0, "boot")
+    await asyncio.wait_for(session._shell_task, timeout=2)
+    await _settle(session)
+    (notice,) = ended
+    assert notice.output_path == str(out)
+    assert notice.output_tail == ["done-marker"]
+    text = _notice_text(ended)
+    assert f"log: {out}" in text and "None" not in text
 
 
 @pytest.mark.asyncio
@@ -123,3 +186,40 @@ async def test_opencode_wire_reports_zero_when_the_poll_finds_the_pid_gone(monke
     await asyncio.wait_for(session._shell_task, timeout=2)
     await _settle(session)
     assert counts == [1, 0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("content", "verdict"), [
+    ("boom\n\n[exited with code 3]\n", "FAILED, exit 3"),
+    ("partial\n\n[killed]\n", "CANCELLED"),
+])
+async def test_claude_wire_notice_takes_the_trailer_as_the_exit_status(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, content: str, verdict: str,
+) -> None:
+    recorded = "/private/tmp/claude-501/-private-tmp-work/00000000-0000-4000-8000-000000000002/tasks/bryx9ml6w.output"
+    out = Path(os.path.realpath(tmp_path)) / "tasks" / "bryx9ml6w.output"
+    out.parent.mkdir()
+    out.write_text(content)
+    ended: list[ShellFinishedEvent] = []
+    session = _session(CLAUDE, monkeypatch, {1: (0, "boot")}, ended)
+    for params in _frames("shell_claude_wire_background.jsonl"):
+        session.on_update(json.loads(json.dumps(params).replace(recorded, str(out))))
+    await _settle(session)
+    assert f"(toolu_01Y1rtNLi2z9mzENhKthat2r, {verdict})" in _notice_text(ended)
+
+
+@pytest.mark.asyncio
+async def test_a_trailer_the_command_printed_before_its_last_line_is_not_the_status(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    recorded = "/private/tmp/claude-501/-private-tmp-work/00000000-0000-4000-8000-000000000002/tasks/bryx9ml6w.output"
+    out = Path(os.path.realpath(tmp_path)) / "tasks" / "bryx9ml6w.output"
+    out.parent.mkdir()
+    out.write_text("[exited with code 0]\nstill writing\n")  # no trailer last: the CLI wrote none yet
+    ended: list[ShellFinishedEvent] = []
+    session = _session(CLAUDE, monkeypatch, {1: (0, "boot")}, ended)
+    for params in _frames("shell_claude_wire_background.jsonl"):
+        session.on_update(json.loads(json.dumps(params).replace(recorded, str(out))))
+    await _settle(session)
+    (notice,) = ended
+    assert notice.exit_code is None and notice.output_tail == ["[exited with code 0]", "still writing"]

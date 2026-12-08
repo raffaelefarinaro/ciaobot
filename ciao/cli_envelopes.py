@@ -316,6 +316,10 @@ _RUN_ID_RE = re.compile(r"[^,()]+")
 # First summary line of a Task subagent completion: 'Agent "X" finished'.
 _AGENT_SUMMARY_RE = re.compile(r'^Agent "(?P<label>.*)" [a-z]')
 _AGENT_TAIL_LINES = 50
+# The output file a shell's notification names: absolute, Claude's ``tasks/<task id>.output``
+# shape, no ``.``/``..`` segment and no whitespace. Shown as the notice's log path, never read.
+_OUTPUT_FILE_RE = re.compile(r"/(?:(?!\.{1,2}/)[^/\s]+/)*tasks/(?P<task>[A-Za-z0-9_-]{1,64})\.output")
+_OUTPUT_FILE_CHARS = 512
 
 
 @dataclass(frozen=True)
@@ -329,6 +333,8 @@ class NativeTaskRun:
     error: str
     # Last lines of a subagent's inline report; shells carry none.
     tail: tuple[str, ...] = ()
+    # The shell's output file, as the notification names it ("" when it names none that fits).
+    output_file: str = ""
 
 
 def _native_status(raw_status: str) -> str:
@@ -367,9 +373,9 @@ def native_task_run(fields: dict[str, str]) -> NativeTaskRun | None:
     """Parse a task-notification's fields into a native shell completion.
 
     None for subagent completions (``Agent "X" ...``) and mid-stream
-    ``Monitor event`` lines. The notice carries only a summary: the
-    ``output-file`` is not copied into the notice, so there is deliberately no
-    log path and no output tail.
+    ``Monitor event`` lines. The ``output-file`` becomes the run's log path when
+    it is the file of this task id (see ``_output_file``); the file is never
+    read, so there is no output tail.
     """
     match = _NATIVE_SUMMARY_RE.match(fields.get("summary", "").strip())
     if match is None:
@@ -388,5 +394,14 @@ def native_task_run(fields: dict[str, str]) -> NativeTaskRun | None:
     # One line: the frontend parser reads the notice line by line.
     error = " ".join((match.group("other") or "").split())
     return NativeTaskRun(
-        label=label, run_id=run_id, status=status, exit_code=exit_code, error=error
+        label=label, run_id=run_id, status=status, exit_code=exit_code, error=error,
+        output_file=_output_file(fields.get("output-file", ""), task_id),
     )
+
+
+def _output_file(path: str, task_id: str) -> str:
+    """*path* when it is the output file of *task_id* in Claude's shape, else ""."""
+    if not path or len(path) > _OUTPUT_FILE_CHARS:
+        return ""
+    match = _OUTPUT_FILE_RE.fullmatch(path)
+    return path if match is not None and match.group("task") == task_id else ""

@@ -4677,6 +4677,67 @@ describe('chat closing', () => {
   })
 })
 
+describe('provider continuation wake notice', () => {
+  // Frames recorded from a disposable engine: a Claude background shell ended
+  // and Claude's own continuation answered the claimed notice.
+  const NOTICE = '[Ciaobot] 1 background run finished.\n\n— sleep 8 ; echo bg-done-marker (ran 8 s) (toolu_01WW)\nlog: /private/tmp/claude-501/s/tasks/bkudb0t2v.output'
+  const REPLY = 'The background sleep finished, so `bg-done-marker` was printed.'
+  const envelope = (items: Array<Record<string, unknown>>) => (path: string) =>
+    path.includes('/messages')
+      ? Promise.resolve({ items, total: items.length, offset: 0, limit: 50, hasMore: false, nextOffset: null })
+      : Promise.resolve([])
+  const firstTurn = [
+    { role: 'user', content: 'run it in the background', turn_index: 0, sent_at: '2026-12-08T15:33:59Z', i: 0 },
+    { role: 'assistant', content: 'Started it.', sent_at: '2026-12-08T15:34:01Z', i: 1 },
+  ]
+
+  async function liveWake(chatId: string) {
+    const store = useProjectStore()
+    store.activeChatId = chatId
+    apiGet.mockImplementation(envelope(firstTurn))
+    await store.loadMessages(chatId)
+    store.connectWs(chatId)
+    const socket = fakeSockets[fakeSockets.length - 1]
+    const send = (frame: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(frame) })
+    return { store, send }
+  }
+
+  test('draws the notice as the system row history serves, so the reconcile keeps one copy', async () => {
+    const chatId = 'chat-wake-notice'
+    const { store, send } = await liveWake(chatId)
+    send({ type: 'wake_notice', text: NOTICE, origin: 'background_run' })
+    send({ type: 'text_delta', text: REPLY })
+    send({ type: 'result', text: REPLY, is_error: false })
+
+    const live = store.messages[chatId]
+    expect(live.filter(m => m.content === NOTICE)).toEqual([
+      expect.objectContaining({ role: 'system', origin: 'background_run' }),
+    ])
+
+    // The post-result reconcile reads the recorded turn: the notice as a system
+    // row with no turn index, then the reply.
+    apiGet.mockImplementation(envelope([
+      ...firstTurn,
+      { role: 'system', content: NOTICE, origin: 'background_run', i: 2 },
+      { role: 'assistant', content: REPLY, sent_at: '2026-12-08T15:34:10Z', i: 3 },
+    ]))
+    await store.loadMessages(chatId, { background: true })
+
+    const rows = store.messages[chatId]
+    expect(rows.filter(m => m.content === NOTICE)).toHaveLength(1)
+    expect(rows.filter(m => m.role === 'assistant' && m.content === REPLY)).toHaveLength(1)
+    expect(rows.map(m => m.content)).toEqual(['run it in the background', 'Started it.', NOTICE, REPLY])
+  })
+
+  test('a reconnect replaying the buffered notice does not draw it again', async () => {
+    const chatId = 'chat-wake-notice-replay'
+    const { store, send } = await liveWake(chatId)
+    send({ type: 'wake_notice', text: NOTICE, origin: 'background_run' })
+    send({ type: 'wake_notice', text: NOTICE, origin: 'background_run' })
+    expect(store.messages[chatId].filter(m => m.content === NOTICE)).toHaveLength(1)
+  })
+})
+
 describe('queued message replay handling', () => {
   test('user_echo carries origin onto the pushed bubble', () => {
     const store = useProjectStore()

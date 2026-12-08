@@ -32,6 +32,8 @@ TAIL_BYTES = 2000
 _READ_CAP = 64 * 1024
 _OPENCODE_NAME = re.compile(r"/shell/[0-9a-f]{1,64}/sh_[A-Za-z0-9_-]{1,64}\.out$")
 _CLAUDE_NAME = re.compile(r"/tasks/[A-Za-z0-9_-]{1,64}\.output$")
+# The line Claude Code appends to a background shell's output file once the process has ended.
+_CLAUDE_TRAILER = re.compile(r"\[exited with code (-?\d{1,5})\]|\[killed\]")
 
 
 def _opencode_shell_root() -> str:
@@ -100,3 +102,22 @@ def read_tail(path: str) -> list[str] | None:
     # The last line alone is over the byte limit: its final bytes are the part that matters.
     tail_bytes = lines[-1].encode("utf-8", "replace")[-TAIL_BYTES:].decode("utf-8", "ignore").strip()
     return [tail_bytes] if tail_bytes else None
+
+
+def claude_shell_end(path: str, tail: list[str] | None) -> tuple[bool, int | None] | None:
+    """How a Claude background shell ended, from the trailer Claude Code writes, else None.
+
+    Claude Code appends ``[exited with code N]`` or ``[killed]`` as the last line of a
+    ``tasks/<id>.output`` file after the process ends: claude-agent-acp's ``terminal_exit`` carries
+    a null code, so that line is where the provider reports the exit status. Returns
+    ``(killed, exit_code)``. Only the last line counts, so a command that printed the same text
+    earlier is followed by the real one. OpenCode writes no trailer.
+    """
+    if not tail or not _CLAUDE_NAME.search(path):
+        return None
+    match = _CLAUDE_TRAILER.fullmatch(tail[-1].strip())
+    if match is None:
+        return None
+    if match.group(1) is None:
+        return True, None
+    return False, int(match.group(1))
