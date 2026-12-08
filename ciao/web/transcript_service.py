@@ -953,6 +953,22 @@ class _ShellCard:
         }
 
 
+def _schedule_card(record: dict) -> dict | None:
+    """The ``schedule`` a ``tool_result`` record names (``normalize.saved_schedule``), or None.
+
+    Mirrors ``web/src/lib/scheduleCard.ts``: the card names the saved schedule; its live state
+    is read from the schedules list when it renders.
+    """
+    raw = record.get("schedule")
+    if record.get("is_error") or not isinstance(raw, dict):
+        return None
+    schedule_id, action = raw.get("id"), raw.get("action")
+    if not isinstance(schedule_id, str) or not schedule_id or action not in ("create", "update"):
+        return None
+    title = raw.get("title")
+    return {"id": schedule_id, "action": action, "title": title if isinstance(title, str) else ""}
+
+
 def _render_acp_journal(
     records: list[dict],
     chat: Any,
@@ -1146,6 +1162,17 @@ def _render_acp_journal(
             shell = shells.get(call_id)
             if shell is not None and not parent:
                 shell.settle(record)
+            schedule = _schedule_card(record) if not parent else None
+            if schedule is not None:
+                flush_text()
+                flush_tools()
+                result.append({
+                    "role": "system",
+                    "content": schedule["title"] or "Schedule",
+                    "tool_name": "_schedule",
+                    "tool_use_id": call_id,
+                    "schedule": schedule,
+                })
         elif kind == "result":
             # A turn ends here. Its reply text must not run on into the next turn's
             # (a provider's own continuation has no user row between them).

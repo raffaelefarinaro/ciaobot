@@ -7,6 +7,7 @@ one :class:`UpdateNormalizer` and closes the turn with :func:`result_event`.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -15,6 +16,7 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+from urllib.parse import quote
 
 from ciao.models import (
     AssistantTextDelta,
@@ -620,6 +622,7 @@ class UpdateNormalizer:
                     tool_use_id=call_id,
                     parent_tool_use_id=parent if parent is not None else (known.parent if known else None),
                     is_error=status == "failed",
+                    schedule=saved_schedule(known, u) if status == "completed" and known is not None else None,
                 )
             ]
         call = self._calls.get(call_id)
@@ -870,6 +873,62 @@ def _content_text(u: Mapping[str, Any]) -> str:
         if isinstance(inner, Mapping) and inner.get("type") == "text" and isinstance(inner.get("text"), str):
             parts.append(inner["text"])
     return "\n".join(parts)
+
+
+# The managed ``schedule`` tool as each agent names it: Claude ``mcp__ciaobot__schedule``,
+# OpenCode ``ciaobot_schedule``, Codex ``Tool: ciaobot/schedule``.
+_SCHEDULE_TOOL = re.compile(r"(?:^|[\s:])(?:mcp__ciaobot__|ciaobot[_./])schedule$")
+_SCHEDULE_TITLE_CHARS = 120
+
+
+def _result_texts(u: Mapping[str, Any]) -> list[str]:
+    """Every text a completed call's frame carries: its ``content`` blocks and its ``rawOutput``."""
+    texts = [_content_text(u)]
+    raw = u.get("rawOutput")
+    # Claude sends the MCP result's blocks; OpenCode an object with the text as ``output``.
+    values = [raw.get("output"), raw.get("content")] if isinstance(raw, Mapping) else [raw]
+    for value in values:
+        if isinstance(value, str):
+            texts.append(value)
+        for block in value if isinstance(value, list) else []:
+            if isinstance(block, Mapping) and block.get("type") == "text" and isinstance(block.get("text"), str):
+                texts.append(block["text"])
+    return [text for text in texts if text.strip()]
+
+
+def saved_schedule(call: _Call, u: Mapping[str, Any]) -> dict[str, str] | None:
+    """``{"id", "action", "title"}`` when a completed managed ``schedule`` call saved a schedule.
+
+    Only a ``create`` or ``update`` whose result is ``{"ok": true, "data": {...}}`` naming the
+    saved schedule and its ``/schedules/<id>`` link counts. A preview (no link), a draft (another
+    tool), a refusal (``ok: false``) or an error text is None.
+    """
+    if not any(_SCHEDULE_TOOL.search(name) for name in (call.claude_tool, call.name) if name):
+        return None
+    # The completed frame may be the first to carry the full input.
+    raw = call.raw_input if isinstance(call.raw_input, Mapping) and call.raw_input else u.get("rawInput")
+    if isinstance(raw, Mapping) and isinstance(raw.get("arguments"), Mapping):
+        raw = raw["arguments"]  # Codex wraps an MCP call's arguments with its server and tool.
+    action = raw.get("action") if isinstance(raw, Mapping) else None
+    if action not in ("create", "update"):
+        return None
+    for text in _result_texts(u):
+        try:
+            result = json.loads(text)
+        except ValueError:
+            continue
+        data = result.get("data") if isinstance(result, dict) and result.get("ok") is True else None
+        schedule_id = data.get("schedule_id") if isinstance(data, dict) else None
+        if not isinstance(schedule_id, str) or not schedule_id or not isinstance(data, dict):
+            continue
+        if data.get("href") != f"/schedules/{quote(schedule_id, safe='')}":
+            continue
+        return {
+            "id": schedule_id,
+            "action": action,
+            "title": bounded_text(data.get("title"), _SCHEDULE_TITLE_CHARS).strip(),
+        }
+    return None
 
 
 def _has_terminal_exit(u: Mapping[str, Any]) -> bool:

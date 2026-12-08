@@ -1905,6 +1905,27 @@ describe('per-chat WS auto-reconnect', () => {
     expect(rows[0]?.shell).toMatchObject({ tool_use_id: 'sh1', background: true, command: 'ping 127.0.0.1' })
   })
 
+  test('a saved schedule becomes one card after its call; an error or a subagent result does not', () => {
+    const store = useProjectStore()
+    const chatId = 'c-schedule-card'
+    store.activeChatId = chatId
+    store.connectWs(chatId)
+    const socket = fakeSockets[0]
+    const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
+
+    send({ type: 'tool_use', tool_name: 'mcp__ciaobot__schedule', tool_input: 'create', tool_use_id: 's1' })
+    send({ type: 'tool_result', tool_name: '', tool_use_id: 's1', schedule: { id: 'sch_1', action: 'create', title: 'Digest' } })
+    send({ type: 'tool_result', tool_name: '', tool_use_id: 's2', is_error: true, schedule: { id: 'sch_2', action: 'create', title: '' } })
+    send({ type: 'tool_result', tool_name: '', tool_use_id: 's3', parent_tool_use_id: 'p', schedule: { id: 'sch_3', action: 'update', title: '' } })
+    send({ type: 'tool_result', tool_name: '', tool_use_id: 's4' })
+    expect(store.currentTimeline.map(e => e.kind)).toEqual(['tool', 'schedule'])
+
+    send({ type: 'result', text: 'Scheduled.' })
+    const rows = store.messagesFor(chatId).filter(m => m.tool_name === '_schedule')
+    expect(rows.map(m => m.schedule)).toEqual([{ id: 'sch_1', action: 'create', title: 'Digest' }])
+    expect(rows[0]?.content).toBe('Digest')
+  })
+
   test('a subagent card keeps only its launch result when the child is still running', () => {
     const store = useProjectStore()
     const chatId = 'c-subagent-running'

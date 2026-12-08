@@ -307,6 +307,12 @@
   margin: 4px 0 0;
   border-top: 0;
 }
+/* A turn's saved schedules, under its Activity line whether it is open or not. */
+.trace-schedules {
+  display: flex;
+  flex-direction: column;
+  max-width: 560px;
+}
 /* Under an answer the disclosure joins the reply's footer row: its button
    sits first, on the Copy/Fork line, and its list wraps onto a line of its
    own under the whole row. */

@@ -583,6 +583,10 @@
               <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 4 4-4 4M11 16h8" /></svg></span>
               <ShellCard :card="entry.card" />
             </div>
+            <div v-else-if="entry.kind === 'schedule'" class="trace-step trace-step--schedule">
+              <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></svg></span>
+              <ScheduleCard :card="entry.card" />
+            </div>
             <div v-else-if="entry.kind === 'subagent'" class="trace-step trace-step--subagent">
               <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11h14v8H5zM12 4v3M9 15h.01M15 15h.01" /></svg></span>
               <SubagentCard :card="entry.card" @open-file="openFileCard" />
@@ -1442,6 +1446,7 @@ import ChatLoopChip from './ChatLoopChip.vue'
 import { isOwnedLoop, loopEndsLabel } from '../lib/loops'
 import SubagentCard from './SubagentCard.vue'
 import ShellCard from './ShellCard.vue'
+import ScheduleCard from './ScheduleCard.vue'
 import ComposerActivity from './ComposerActivity.vue'
 import { NO_RUNNING_WORK } from '../lib/runningWork'
 import { composerRunningWork } from '../lib/composerRunningWork'
@@ -4207,6 +4212,7 @@ const liveStepLabel = computed(() => {
   const last = view.currentTimeline[view.currentTimeline.length - 1]
   if (!last) return ''
   if (last.kind === 'filecard' && last.file_path) return `Editing ${fileCardBasename(last.file_path)}`
+  if (last.kind === 'schedule') return last.card.action === 'create' ? 'Created a schedule' : 'Updated a schedule'
   if (last.kind !== 'tool') return ''
   return liveToolStep(activityLines(last.content), last.tool_use_ids, openPermissionLines.value, new Set(view.currentDeniedToolUseIds))
 })
@@ -4216,7 +4222,7 @@ const liveStepPreview = computed(() => {
   if (view.currentStreamingThinking) return 'Thinking…'
   if (view.currentStreamingText) return 'Writing response…'
   const last = view.currentTimeline[view.currentTimeline.length - 1]
-  if (last?.kind === 'tool' || last?.kind === 'filecard' || last?.kind === 'subagent' || last?.kind === 'shell') return liveStepLabel.value || LIVE_STEP_PLACEHOLDER
+  if (last?.kind === 'tool' || last?.kind === 'filecard' || last?.kind === 'subagent' || last?.kind === 'shell' || last?.kind === 'schedule') return liveStepLabel.value || LIVE_STEP_PLACEHOLDER
   if (last?.kind === 'status') return last.content
   if (last?.kind === 'text') return 'Sharing an update…'
   return 'Thinking…'
@@ -4420,6 +4426,7 @@ const renderItems = computed<RenderItem[]>(() => {
       && msg.tool_name !== '_filecard'
       && msg.tool_name !== '_subagent'
       && msg.tool_name !== '_shell'
+      && msg.tool_name !== '_schedule'
     ) {
       flushTurn()
       items.push(withKey({ kind: 'system', msg }))

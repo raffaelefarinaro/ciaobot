@@ -634,6 +634,9 @@ def event_to_json(event: StreamEvent) -> dict | None:
                 payload["exit_code"] = event.exit_code
             if event.output_tail:
                 payload["output_tail"] = event.output_tail
+            if event.schedule:
+                # A schedule the call saved: the chat's schedule card (transcript_service `_schedule`).
+                payload["schedule"] = dict(event.schedule)
             if event.tool_input:
                 payload["detail"] = event.tool_input
             if event.parent_tool_use_id:

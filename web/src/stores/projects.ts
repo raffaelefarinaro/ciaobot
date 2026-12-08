@@ -29,6 +29,7 @@ import {
   shellTitle,
   type ShellCard,
 } from '../lib/shellCard'
+import { scheduleCardFromResult, type ScheduleCardRef } from '../lib/scheduleCard'
 import { useTaskSignalsStore } from './taskSignals'
 import { isRateLimitTelemetry } from '../lib/rateLimit'
 import { isCompactedStatus, stampAfter, type LiveContextReport } from '../lib/contextUsage'
@@ -418,6 +419,8 @@ export const useProjectStore = defineStore('projects', () => {
     | { kind: 'subagent'; card: SubagentCard; started_at?: number }
     // One shell call; its output tail and state are on the card, not in the trace lines.
     | { kind: 'shell'; card: ShellCard; started_at?: number }
+    // A schedule the call saved; the card reads its live state from the schedules list.
+    | { kind: 'schedule'; card: ScheduleCardRef }
   const streamingTimeline = ref<Record<string, StreamEntry[]>>({})  // per-chat interleaved tool/text entries
   // per-chat ids of refused calls this turn; the live label reads them (#1618)
   const deniedToolUseIds = ref<Record<string, string[]>>({})
@@ -6936,6 +6939,12 @@ export const useProjectStore = defineStore('projects', () => {
       }
 
       case 'tool_result': {
+        // A saved schedule gets its own card after the call's trace line.
+        const schedule = scheduleCardFromResult(event)
+        if (schedule) {
+          if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
+          streamingTimeline.value[chatId].push({ kind: 'schedule', card: schedule })
+        }
         // A subagent call's result settles its card: a launch acknowledgement
         // (background) leaves it running, a terminal child status or a plain
         // completion closes it. Child results (parent_tool_use_id) are steps.
@@ -7212,6 +7221,14 @@ export const useProjectStore = defineStore('projects', () => {
               timestamp: now,
               tool_name: '_shell',
               shell: { ...entry.card },
+            })
+          } else if (entry.kind === 'schedule') {
+            msgs.push({
+              role: 'system',
+              content: entry.card.title || 'Schedule',
+              timestamp: now,
+              tool_name: '_schedule',
+              schedule: { ...entry.card },
             })
           } else if (entry.kind === 'status') {
             // Transient trace-only line (e.g. compaction ticks) — never

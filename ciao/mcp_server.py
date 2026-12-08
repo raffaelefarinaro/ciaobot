@@ -986,6 +986,9 @@ async def _op_schedule(service: CiaoMcpService, action: str, prompt: str | None 
     and it pauses after 288 runs until the user resumes it.
 
     Fields (preview/create use the defaults below):
+        title: short name for Automations and the chat card, 3-8 words
+            (e.g. "Morning inbox digest"). Pass one on create; without it the
+            prompt's first line is shown.
         prompt: run each time. Open with the goal in 3-7 words (the chat title
             hint) and keep only schedule-specific logic: a project run already
             inherits canonical docs and skills. Aim for <=1000 chars for a
