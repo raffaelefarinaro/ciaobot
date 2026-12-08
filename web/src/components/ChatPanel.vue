@@ -4218,13 +4218,34 @@ const liveStepLabel = computed(() => {
 })
 // The label already says Working, so a step with no detail shows only an ellipsis.
 const LIVE_STEP_PLACEHOLDER = '…'
+// The main agent is waiting rather than producing: its own text has ended
+// (a later event committed it to the timeline, or a subagent spoke since),
+// or a subagent's events are the latest while its card is the last step.
+const liveIsWaiting = computed(() => {
+  if (view.currentStreamingThinking) return false
+  const subagentActive = Boolean(view.currentSubagentActivity)
+  if (view.currentStreamingText) return subagentActive
+  const last = view.currentTimeline[view.currentTimeline.length - 1]
+  return last?.kind === 'text' || (last?.kind === 'subagent' && subagentActive)
+})
+// What the turn waits on, from live evidence only: running agents the engine
+// tracks, a subagent whose events are the latest, then running shells. With
+// none, the plain word, never a step that already ended.
+const liveWaitingPreview = computed(() => {
+  const agents = runningWork.value.agents.length
+  if (agents) return agents === 1 ? 'Waiting for background agent…' : `Waiting for ${agents} background agents…`
+  if (view.currentSubagentActivity) return 'Waiting for subagent…'
+  const shells = runningWork.value.shells.length
+  if (shells) return shells === 1 ? 'Waiting for background shell…' : `Waiting for ${shells} background shells…`
+  return 'Waiting…'
+})
 const liveStepPreview = computed(() => {
   if (view.currentStreamingThinking) return 'Thinking…'
+  if (liveIsWaiting.value) return liveWaitingPreview.value
   if (view.currentStreamingText) return 'Writing response…'
   const last = view.currentTimeline[view.currentTimeline.length - 1]
   if (last?.kind === 'tool' || last?.kind === 'filecard' || last?.kind === 'subagent' || last?.kind === 'shell' || last?.kind === 'schedule') return liveStepLabel.value || LIVE_STEP_PLACEHOLDER
   if (last?.kind === 'status') return last.content
-  if (last?.kind === 'text') return 'Sharing an update…'
   return 'Thinking…'
 })
 // Key the selected activity, not its rendered description: IDs distinguish
@@ -4232,6 +4253,7 @@ const liveStepPreview = computed(() => {
 // Live phases get a stable key, so token additions and clock ticks never slide.
 const liveStepIdentity = computed(() => {
   if (view.currentStreamingThinking) return 'phase:thinking'
+  if (liveIsWaiting.value) return `phase:waiting:${liveWaitingPreview.value}`
   if (view.currentStreamingText) return 'phase:response'
   const last = view.currentTimeline[view.currentTimeline.length - 1]
   if (!last) return 'phase:thinking'

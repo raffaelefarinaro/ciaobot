@@ -285,6 +285,57 @@ describe('ChatPanel live trace', () => {
     expect(entry.kind === 'tool' ? entry.content.match(/shell ls/g) : null).toHaveLength(2)
   })
 
+  it('says the main agent waits on a resumed subagent once its update has ended', async () => {
+    // chat-73e4e000: a Claude background Agent's launch ack settles its card,
+    // SendMessage resumes it, the main agent writes an update and goes quiet
+    // while the subagent's own calls stream under the settled card.
+    const { wrapper, store, send } = await mountWithSocket()
+    send({ type: 'tool_use', tool_name: 'Agent', tool_input: '[general-purpose] Fix the retry', tool_use_id: 'agent' })
+    send({ type: 'tool_result', tool_use_id: 'agent' })
+    send({ type: 'tool_use', tool_name: 'SendMessage', tool_input: 'aee6a279', tool_use_id: 'send' })
+    send({ type: 'text_delta', text: "I've sent the original agent back to fix these." })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Writing response…')
+    const responseKey = livePreviewKey(wrapper)
+
+    send({ type: 'tool_use', tool_name: 'Bash', tool_input: 'pytest', tool_use_id: 'child', parent_tool_use_id: 'agent' })
+    await flushPromises()
+    expect(store.currentTimeline.at(-1)?.kind).toBe('text')
+    expect(wrapper.get('.live-preview-text').text()).toBe('Waiting for subagent…')
+    expect(livePreviewKey(wrapper)).not.toBe(responseKey)
+    expect(wrapper.text()).not.toContain('Sharing an update')
+
+    // The main agent speaks again: its own step is the current one.
+    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'main' })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('shell ls')
+  })
+
+  it('names the background work a finished update is waiting on', async () => {
+    const { wrapper, store, send } = await mountWithSocket()
+    // OpenCode shape: the launch ack keeps the card running and the engine counts it.
+    send({ type: 'tool_use', tool_name: 'subagent', tool_input: '[general] Check', tool_use_id: 'agent' })
+    send({ type: 'tool_result', tool_use_id: 'agent', background: true })
+    send({ type: 'text_delta', text: 'Started the check; I will report back.' })
+    send({ type: 'tool_use', tool_name: 'read', tool_input: 'a.py', tool_use_id: 'child', parent_tool_use_id: 'agent' })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Waiting for background agent…')
+
+    send({ type: 'tool_use', tool_name: 'subagent', tool_input: '[general] Check more', tool_use_id: 'agent-2' })
+    send({ type: 'tool_result', tool_use_id: 'agent-2', background: true })
+    send({ type: 'text_delta', text: 'Both are running.' })
+    send({ type: 'tool_use', tool_name: 'read', tool_input: 'b.py', tool_use_id: 'child-2', parent_tool_use_id: 'agent-2' })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Waiting for 2 background agents…')
+
+    // Finished text with no live evidence of what follows: the plain word.
+    send({ type: 'tool_result', tool_use_id: 'agent', subagent_status: 'completed' })
+    send({ type: 'tool_result', tool_use_id: 'agent-2', subagent_status: 'completed' })
+    store.timelineFor('chat-1').push({ kind: 'text', content: 'Both checks passed.' })
+    await flushPromises()
+    expect(wrapper.get('.live-preview-text').text()).toBe('Waiting…')
+  })
+
   it('does not change the preview key when elapsed time advances', async () => {
     vi.useFakeTimers()
     const { wrapper, send } = await mountWithSocket()
