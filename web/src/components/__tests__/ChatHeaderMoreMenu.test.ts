@@ -124,6 +124,23 @@ describe('ChatHeaderMoreMenu', () => {
     expect(items().map(el => el.textContent?.trim())).toEqual(['Chat details', 'Notifications', 'Back to Home'])
   })
 
+  it('gives a long Back label a truncating label box and its full text as the title', async () => {
+    const long = 'Back to Ciaobot codebase improvements from development review and follow-up fixes'
+    nav.canBack.value = true
+    nav.backLabel.value = long
+    try {
+      await mountMenu({ canArchive: true })
+      await openMenu()
+      const back = itemNamed('Back to')!
+      expect(back.getAttribute('title')).toBe(long)
+      expect(back.querySelector('.chat-more-label')?.textContent).toBe(long)
+      // Every item's text sits in the box that truncates, never bare in the row.
+      for (const item of items()) expect(item.querySelector('.chat-more-label')).not.toBeNull()
+    } finally {
+      nav.backLabel.value = 'Back to Home'
+    }
+  })
+
   it('emits details and archive', async () => {
     const { wrapper: w } = await mountMenu({ canArchive: true })
     await openMenu()

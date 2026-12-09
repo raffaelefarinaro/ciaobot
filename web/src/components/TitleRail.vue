@@ -437,6 +437,14 @@ onBeforeUnmount(() => {
    title line. */
 .title-rail-item .chat-title-shimmer { flex: none; width: 10rem; max-width: 100%; height: 12px; margin-block: calc((var(--text-lg) * 1.25 - 12px) / 2); }
 .title-rail-project { flex: none; display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: var(--text-xs)/1.3 var(--font-mono); color: var(--fg3); }
+/* A phone header is one row: the menu, this title and the ⋯ control. The title
+   steps down to body size there so more of it fits between the two buttons; it
+   stays one line, with the project beneath it. Same breakpoint as PaneHeader's
+   phone grid. */
+@media (max-width: 768px) {
+  .title-rail-item .title-rail-title { font-size: var(--text-base); }
+  .title-rail-item .chat-title-shimmer { margin-block: calc((var(--text-base) * 1.25 - 12px) / 2); }
+}
 /* On the header's bottom edge: the measured drop sets `bottom`; this fallback is the
    61px desktop header with the rail centred in it. */
 .title-rail-track { --gap: 3px; position: absolute; left: calc(var(--pad-l, 0px) + (100% - var(--pad-l, 0px) - var(--pad-r, 0px)) / 2); bottom: calc((var(--touch) - 61px) / 2); transform: translateX(-50%);

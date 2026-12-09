@@ -160,6 +160,11 @@ describe('PaneHeader page tag, title and controls', () => {
       const titled = mount(PaneHeader, { slots: { title: '<span>Chat</span>' } })
       await vi.waitFor(() => expect(titled.get('.header-center .server-chip').classes()).toContain('header-native-chip--titled'))
       expect(titled.find('.header-center .server-name').exists()).toBe(false)
+      // The chip is a centre, but an open item still gets the one-row phone
+      // header: the compact tile in the lead stands in for the chip there.
+      expect(titled.classes()).not.toContain('pane-header--no-center')
+      expect(titled.classes()).toContain('pane-header--item')
+      expect(titled.find('.header-lead .server-chip--compact').exists()).toBe(true)
       titled.unmount()
 
       const panel = mount(PaneHeader, { props: { noServerChip: true }, slots: { title: '<span>notes.md</span>' } })
@@ -231,6 +236,9 @@ describe('PaneHeader page tag, title and controls', () => {
     })
     expect(titled.get('.page-tag').element.tagName).toBe('SPAN')
     expect(titled.findAll('h2')).toHaveLength(1)
+    // A tagged view is not an open item: its title keeps its own phone row.
+    expect(titled.classes()).not.toContain('pane-header--item')
+    expect(bare.classes()).not.toContain('pane-header--item')
     titled.unmount()
   })
 
@@ -249,6 +257,7 @@ describe('PaneHeader page tag, title and controls', () => {
       slots: { title: '<h2 class="pane-title">An item</h2>' },
     })
     expect(wrapper.classes()).toContain('pane-header--no-center')
+    expect(wrapper.classes()).toContain('pane-header--item')
     expect(wrapper.get('h2').text()).toBe('An item')
     expect(wrapper.find('.header-center').exists()).toBe(true)
     expect(wrapper.find('img').exists()).toBe(false)

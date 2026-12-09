@@ -159,7 +159,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 
 ## Layout
 
-- Reflow to **pane** width. Keep the shared page grid, sidebar and header grammar; collapse secondary chrome without removing the action or content. Home keeps its accessible heading without a desktop header, even with the sidebar collapsed; the collapsed desktop rail is 48px wide. Protect the prompt, title and transcript before secondary controls. Chat details uses the same section/row grammar as it docks or becomes an overlay.
+- Reflow to **pane** width. Keep the shared page grid, sidebar and header grammar; collapse secondary chrome without removing the action or content. Home keeps its accessible heading without a desktop header, even with the sidebar collapsed; the collapsed desktop rail is 48px wide. Protect the prompt, title and transcript before secondary controls. At a viewport 768px wide or narrower (a phone, a portrait iPad, a narrow desktop window) an open item's header is one row: the menu button, the title on one line at body size with its project beneath, and one ⋯ control. Chat details uses the same section/row grammar as it docks or becomes an overlay.
 - Settings and Schedule detail use the page grid and `DockedWindow` for supporting facts and destinations. At 940px pane width or less, the windows follow the main content; Settings' section index appears only alongside multiple sections. The forms and their actions stay in the main column.
 - A saved automation opened over chat uses the same detail cards, supporting
   status, links and actions as its routed page, without its navigation rail.
@@ -168,7 +168,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   and stacks status below the editor rather than squeezing or hiding it.
   Discard confirmation sits above the sheet, and a revision conflict leaves
   the unsaved card visible alongside the changed record.
-- Keep overflow in intentional, discoverable regions. Compact tables fit content; wide tables keep labels readable and scroll independently. Long diagnostics start collapsed. Structured questions keep their answer footer visible and long details in a named, keyboard-scrollable region.
+- Keep overflow in intentional, discoverable regions. Compact tables fit content; wide tables keep labels readable and scroll independently. A phone chat never pans sideways as a whole: wide tables and code scroll inside their own box. Menus stay inside the screen and truncate a long label on one line, with the full text in its tooltip. Long diagnostics start collapsed. Structured questions keep their answer footer visible and long details in a named, keyboard-scrollable region.
 - Account for safe areas, small viewports and soft keyboards. Keep Workspace Care in Home's At a glance as the rail stacks. Memory Queue and Changes sit in the same window, and empty review groups take up no space.
 
 ## Elevation & Depth

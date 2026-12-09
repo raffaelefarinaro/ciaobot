@@ -5932,6 +5932,10 @@ onMounted(() => {
   --chat-rail-gap: var(--space-6);
   /* Wide blocks (tables, code) may grow past the measure up to this. */
   --chat-wide: 1120px;
+  /* How far the transcript's scroll box reaches past the text column, so focus
+     rings are not cut at the column edge. Never more than the page gutter: on a
+     phone the gutter is 16px, and a wider reach would hang off the viewport. */
+  --chat-bleed: min(22px, var(--page-gutter));
 }
 .chat-body {
   flex: 1;
@@ -6037,6 +6041,14 @@ onMounted(() => {
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
+  /* A box that scrolls on one axis scrolls on both, so nothing inside may be
+     wider than this one: the column would pan sideways as a whole, composer
+     included. Its padding box therefore holds the transcript's reach
+     (--chat-bleed) instead of leaving it to overflow, and the sideways axis is
+     closed as well. */
+  overflow-x: hidden;
+  margin-inline: calc(-1 * var(--chat-bleed));
+  padding-inline: var(--chat-bleed);
 }
 .chat-column > .commands-picker { flex-shrink: 0; max-height: min(240px, 50%); box-sizing: border-box; }
 
@@ -6233,11 +6245,11 @@ onMounted(() => {
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
   /* The column already carries the page gutter; the transcript only keeps
-     breathing room above and below. The scroll box reaches 22px past the
-     column on each side and pads it back, so the text stays aligned while
+     breathing room above and below. The scroll box reaches --chat-bleed past
+     the column on each side and pads it back, so the text stays aligned while
      focus rings are not clipped by the horizontal overflow guard below. */
-  margin-inline: -22px;
-  padding: 28px 22px 24px;
+  margin-inline: calc(-1 * var(--chat-bleed));
+  padding: 28px var(--chat-bleed) 24px;
   min-height: 0;
   position: relative;
 }
@@ -8031,14 +8043,14 @@ onMounted(() => {
    bubbles stay readable without extra scroll. */
 @container chat-split (max-width: 560px) {
   .messages {
-    padding: 8px 22px 16px;
+    padding: 8px var(--chat-bleed) 16px;
   }
   .message-wrap { width: 96%; max-width: 96%; }
   .message-wrap.assistant { width: 100%; max-width: 100%; }
 }
 @container chat-split (max-width: 400px) {
   .messages {
-    padding: 6px 22px 12px;
+    padding: 6px var(--chat-bleed) 12px;
   }
   .message-wrap,
   .message-wrap.assistant { width: 100%; max-width: 100%; }
@@ -8145,10 +8157,10 @@ onMounted(() => {
   display: flex;
   min-height: 0;
   overflow: hidden;
-  /* Its clip box reaches 22px past the text column (padded back), so the
+  /* Its clip box reaches --chat-bleed past the text column (padded back), so the
      transcript's widened scroll box fits inside it instead of being cut at the column edge. */
-  margin-inline: -22px;
-  padding-inline: 22px;
+  margin-inline: calc(-1 * var(--chat-bleed));
+  padding-inline: var(--chat-bleed);
 }
 .chat-with-sidebar > .messages {
   flex: 1;
