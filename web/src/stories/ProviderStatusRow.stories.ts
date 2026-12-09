@@ -109,14 +109,14 @@ export const BadgeNotInstalled: Story = {
   play: async ({ canvasElement }) => {
     expect(badge(canvasElement)?.textContent).toBe('Not installed')
     expect(badge(canvasElement)?.classList.contains('provider-state--neutral')).toBe(true)
-    expect(canvasElement.textContent).not.toContain('Not connected')
+    expect(canvasElement.textContent).not.toContain('not signed in')
   },
 }
 
 export const BadgeAdapterMissing: Story = {
   ...badgeOf('adapter_missing'),
   play: async ({ canvasElement }) => {
-    expect(badge(canvasElement)?.textContent).toBe('Not connected')
+    expect(badge(canvasElement)?.textContent).toBe('Installed, needs setup')
     expect(badge(canvasElement)?.classList.contains('provider-state--error')).toBe(true)
   },
 }
@@ -124,7 +124,7 @@ export const BadgeAdapterMissing: Story = {
 export const BadgeReady: Story = {
   ...badgeOf('ready'),
   play: async ({ canvasElement }) => {
-    expect(badge(canvasElement)?.textContent).toBe('Connected')
+    expect(badge(canvasElement)?.textContent).toBe('Ready')
     expect(badge(canvasElement)?.classList.contains('provider-state--ok')).toBe(true)
     expect(dotColour(badge(canvasElement))).toBe(tokenColour('--success'))
   },
@@ -133,7 +133,7 @@ export const BadgeReady: Story = {
 export const BadgeFailed: Story = {
   ...badgeOf('failed'),
   play: async ({ canvasElement }) => {
-    expect(badge(canvasElement)?.textContent).toBe('Not connected')
+    expect(badge(canvasElement)?.textContent).toBe('Installed, not signed in')
     expect(badge(canvasElement)?.classList.contains('provider-state--error')).toBe(true)
     expect(dotColour(badge(canvasElement))).toBe(tokenColour('--error-text'))
     expect(dotColour(badge(canvasElement))).not.toBe(tokenColour('--success'))

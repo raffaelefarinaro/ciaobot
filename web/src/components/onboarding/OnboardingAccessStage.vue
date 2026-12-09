@@ -89,18 +89,18 @@ function chooseApproval(value: string): void {
 
 <template>
   <OnboardingStack as="section" gap="xl" class="access-stage" aria-labelledby="access-title">
-    <h2 id="access-title">Choose how the agent asks for approval</h2>
+    <h2 id="access-title">Choose when Ciaobot asks before acting</h2>
 
     <OnboardingChoiceGroup label="Approval mode" name="approval" layout="segmented" :model-value="approval" :disabled="!provider" @update:model-value="chooseApproval">
-      <OnboardingChoice value="">Engine default{{ engineApproval ? ` (${engineApproval})` : ' (unknown)' }}</OnboardingChoice>
+      <OnboardingChoice value="">Default{{ engineApproval ? ` (${engineApproval})` : ' (unknown)' }}</OnboardingChoice>
       <OnboardingChoice value="auto">Auto</OnboardingChoice>
       <OnboardingChoice value="manual">Manual approvals</OnboardingChoice>
       <OnboardingChoice value="bypass">Bypass permissions</OnboardingChoice>
       <template #after>
-        <p v-if="!provider" class="hint">The runtime is not known yet, so approval mode is unknown.</p>
+        <p v-if="!provider" class="hint">Choose an AI first; approvals depend on it.</p>
         <p v-else-if="provider === 'claude'" class="hint">Recommended: Claude Auto. A classifier decides what is routine and what needs an approval card. This is not a safety guarantee.</p>
         <p v-else-if="provider === 'opencode'" class="hint">OpenCode manual approvals use configurable rules. Bypass relies on instructions to the model; those instructions are not enforced safeguards.</p>
-        <p v-else class="hint">No approval guidance is available for this runtime.</p>
+        <p v-else class="hint">No extra guidance for this AI tool.</p>
       </template>
     </OnboardingChoiceGroup>
     <p class="hint" data-testid="bypass-note">

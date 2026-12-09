@@ -75,7 +75,7 @@ describe('OnboardingAccessStage', () => {
   it('shows an explicit stored approval mode and the engine default separately', async () => {
     const wrapper = await mounted({ overrides: { claude: { permission_mode: 'manual', model: 'opus' } } })
     expect((wrapper.get('input[name="approval"][value="manual"]').element as HTMLInputElement).checked).toBe(true)
-    expect(wrapper.text()).toContain('Engine default (auto)')
+    expect(wrapper.text()).toContain('Default (auto)')
     expect(api.patch).not.toHaveBeenCalled()
   })
 

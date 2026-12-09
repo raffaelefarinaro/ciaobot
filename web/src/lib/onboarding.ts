@@ -1,11 +1,13 @@
 export type OnboardingStep = 'location' | 'runtime' | 'access_memory' | 'care' | 'finish'
 export type OnboardingStatus = 'in_progress' | 'completed' | 'legacy_exempt'
 export type OnboardingTarget = { kind: 'installation' } | { kind: 'workspace'; name: string }
+/** `short` is a folder adopted through setup: AI and model, access, finish. */
+export type OnboardingJourney = 'full' | 'short'
 
 export interface OnboardingReceipt {
   schema: 1
   revision: number
-  installation: { status: OnboardingStatus; step: OnboardingStep }
+  installation: { status: OnboardingStatus; step: OnboardingStep; journey?: OnboardingJourney }
   workspaces: Record<string, { status: OnboardingStatus; step: OnboardingStep }>
 }
 
@@ -14,6 +16,8 @@ export interface OnboardingStageContext {
   workspace: string
   revision: number
   provisioned: boolean
+  /** The short journey has no location or care step and no first task. */
+  journey?: OnboardingJourney
 }
 
 export interface StageState {
@@ -39,6 +43,13 @@ export const ONBOARDING_STEPS: { id: OnboardingStep; label: string }[] = [
   { id: 'care', label: 'Care' },
   { id: 'finish', label: 'Finish' },
 ]
+
+const SHORT_STEPS: OnboardingStep[] = ['runtime', 'access_memory', 'finish']
+
+/** The steps a journey walks, in order. */
+export function journeySteps(journey: OnboardingJourney | undefined): OnboardingStep[] {
+  return journey === 'short' ? SHORT_STEPS : ONBOARDING_STEPS.map(item => item.id)
+}
 
 export interface OnboardingStageProps { context: OnboardingStageContext; busy: boolean }
 

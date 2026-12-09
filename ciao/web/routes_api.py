@@ -81,7 +81,6 @@ from ciao.workspaces import (
     run_while_claimed,
     workspace_from_request,
     workspace_provider_options,
-    workspace_provider_values,
     workspace_to_dict,
 )
 # Kept as an alias: several call sites predate the shared module.
@@ -219,10 +218,6 @@ def _known_workspace_names(pcm: object) -> set[str]:
 
 def _workspace_provider_options(config) -> list[dict[str, str]]:
     return workspace_provider_options(config)
-
-
-def _workspace_provider_values(config) -> set[str]:
-    return workspace_provider_values(config)
 
 
 # ── Auth ────────────────────────────────────────────────────────────────
@@ -7085,17 +7080,9 @@ async def setup_finish_endpoint(request: Request) -> JSONResponse:
     workspace = str(body.get("workspace", "")).strip()
     if not workspace:
         return JSONResponse({"error": "workspace is required"}, status_code=400)
-    try:
-        port = int(body.get("port") or config.pwa_port)
-    except (TypeError, ValueError):
-        return JSONResponse({"error": "port must be an integer"}, status_code=400)
-    if port < 1 or port > 65535:
-        return JSONResponse({"error": "port must be between 1 and 65535"}, status_code=400)
-    default_provider = str(body.get("provider") or "claude").strip().lower()
-    if default_provider not in _workspace_provider_values(config):
-        return JSONResponse(
-            {"error": f"unknown provider '{default_provider}'"}, status_code=400
-        )
+    # The engine keeps the port it serves on, and the guided onboarding that
+    # opens after setup owns the runtime and model, so the wizard sends neither.
+    port = config.pwa_port
 
     from ciao.cli import detect_vault_mode, select_setup_vault, setup_workspace, validate_external_setup_vault
 
@@ -7172,14 +7159,12 @@ async def setup_finish_endpoint(request: Request) -> JSONResponse:
         "vault_root": vault_root_arg,
         "vault_mode": vault_mode,
         "workspace_name": workspace_name,
-        "default_provider": default_provider,
         "port": port,
         "_vault_selection": selection,
         "_adopt_exact_vault": bool(notes_folder),
         "_external_identity": notes_identity,
         "_complete_external_setup": not bool(notes_folder),
     }
-    setup_kwargs["python_path"] = str(body.get("python", "")).strip() or None
     setup_kwargs["launch_agents_dir"] = str(body.get("launch_agents_dir", "")).strip() or None
     setup_kwargs["app_dir"] = str(body.get("app_dir", "")).strip() or None
     transaction = None
@@ -7206,6 +7191,15 @@ async def setup_finish_endpoint(request: Request) -> JSONResponse:
     finally:
         if transaction is not None:
             transaction.close()
+    # A folder that already held Ciaobot data is exempt from the full journey;
+    # adopting it through this form still asks for the AI and approvals. Best
+    # effort: setup is already written, and an exempt receipt is a safe outcome.
+    from ciao.onboarding import OnboardingStateError, open_adopted_journey
+
+    try:
+        open_adopted_journey(resolved_workspace / ".runtime")
+    except (OSError, OnboardingStateError):
+        logger.warning("could not open the adopted-folder onboarding journey", exc_info=True)
     # Only the real per-user LaunchAgents dir may be registered with launchd —
     # scripted/test setups pass a custom dir and must not touch it. App mode is
     # the third exclusion: the Mac app owns the bundled engine, so setup must

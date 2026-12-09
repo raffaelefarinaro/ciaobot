@@ -9,7 +9,9 @@ from ciao.onboarding import (
     OnboardingConflictError,
     OnboardingProgress,
     OnboardingReceipt,
+    Journey,
     Step,
+    installation_journey,
     read_receipt,
     write_receipt,
 )
@@ -43,6 +45,10 @@ def get_progress(config: Any) -> OnboardingReceipt:
     if receipt is None:
         raise FileNotFoundError("onboarding receipt is not initialized")
     return receipt
+
+
+def get_journey(config: Any) -> Journey:
+    return installation_journey(_root(config))
 
 
 def register_new_workspace(config: Any, name: str) -> OnboardingReceipt:

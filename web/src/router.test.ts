@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter, type RouteRecordRaw } from 'vue-router'
 import { defineComponent } from 'vue'
-import { authGuard, routes, settingsSectionGuard } from './router'
+import { ONBOARDING_AUTO_OPENED_KEY, authGuard, onboardingEntryGuard, routes, settingsSectionGuard } from './router'
 
 const Stub = defineComponent({ render: () => null })
 
@@ -182,4 +182,76 @@ describe('router', () => {
   it('notifications_path_is_not_a_route', () => {
     expect(routes.find((r) => r.path === '/notifications')).toBeUndefined()
   })
+
+  describe('first landing in the setup journey', () => {
+    function receiptFetch(status: string | null, ok = true) {
+      return vi.fn(async (url: string) => {
+        if (url === '/api/auth/check') return new Response('{}', { status: 200 })
+        if (url === '/api/onboarding') {
+          if (!ok) return new Response('{}', { status: 503 })
+          return new Response(JSON.stringify({ schema: 1, revision: 0, installation: { status, step: 'location' }, workspaces: {} }), { status: 200 })
+        }
+        return new Response('{}', { status: 404 })
+      })
+    }
+
+    async function land(path = '/') {
+      setActivePinia(createPinia())
+      const router = makeRouter()
+      router.beforeEach(authGuard)
+      router.beforeEach(onboardingEntryGuard)
+      await router.push(path)
+      return router
+    }
+
+    afterEach(() => window.localStorage.clear())
+
+    it('opens the journey on the first Home landing while the installation is in progress, once', async () => {
+      vi.stubGlobal('fetch', receiptFetch('in_progress'))
+      const router = await land()
+      expect(router.currentRoute.value.name).toBe('onboarding')
+      expect(window.localStorage.getItem(ONBOARDING_AUTO_OPENED_KEY)).toBe('1')
+      // Leave setup returns Home within the app, and a later page load does not
+      // send the person back: the journey stays skippable.
+      await router.replace('/')
+      expect(router.currentRoute.value.name).toBe('chat')
+      const again = await land()
+      expect(again.currentRoute.value.name).toBe('chat')
+    })
+
+    it.each(['completed', 'legacy_exempt'])('leaves a %s installation on Home', async status => {
+      vi.stubGlobal('fetch', receiptFetch(status))
+      const router = await land()
+      expect(router.currentRoute.value.name).toBe('chat')
+      expect(window.localStorage.getItem(ONBOARDING_AUTO_OPENED_KEY)).toBeNull()
+    })
+
+    it('goes Home when the receipt cannot be read', async () => {
+      vi.stubGlobal('fetch', receiptFetch('in_progress', false))
+      const router = await land()
+      expect(router.currentRoute.value.name).toBe('chat')
+    })
+
+    it('does not redirect a deep link or a Home link with a query', async () => {
+      vi.stubGlobal('fetch', receiptFetch('in_progress'))
+      expect((await land('/chat/abc')).currentRoute.value.name).toBe('chat-detail')
+      expect((await land('/?shared=x')).currentRoute.value.name).toBe('chat')
+    })
+
+    it('leaves another device on Home', async () => {
+      vi.stubGlobal('fetch', receiptFetch('in_progress'))
+      vi.stubGlobal('location', { ...window.location, hostname: 'ciao.example.ts.net' })
+      const router = await land()
+      expect(router.currentRoute.value.name).toBe('chat')
+    })
+
+    it('sends the Mac app into the journey', async () => {
+      vi.stubGlobal('fetch', receiptFetch('in_progress'))
+      vi.stubGlobal('location', { ...window.location, hostname: 'ciao.example.ts.net' })
+      vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+      const router = await land()
+      expect(router.currentRoute.value.name).toBe('onboarding')
+    })
+  })
 })
+

@@ -12,8 +12,6 @@ import {
   json,
   listDirsRoute,
   listing,
-  providersReady,
-  providersSetupNeeded,
   renderLoginState,
   route,
   settled,
@@ -221,8 +219,8 @@ export const Narrow: Story = {
 }
 
 export const BootstrapSetup: Story = {
-  // The first-run wizard: run note, tour, workspace field with its
-  // probe, the ok provider card, and a blocked Finish until the form is done.
+  // The first-run wizard: run note, tour, workspace field with its probe,
+  // workspace name, password, and a blocked Finish until the form is done.
   parameters: {
     fixture: {
       routes: wizardRoutes(LOGIN_WORKSPACE, () => inspectAnswer({ macos_access_note: 'macOS may ask to confirm access to this folder before Ciaobot reads it.' })),
@@ -239,10 +237,12 @@ export const BootstrapSetup: Story = {
     expect((canvasElement.querySelector('#setup-workspace-name') as HTMLInputElement).value).toBe('personal')
     // The mount probe's note renders under the field.
     expect(canvasElement.querySelector('#setup-workspace-macos-access-note')?.textContent).toContain('confirm access to this folder')
-    const badge = canvasElement.querySelector('.provider-status-card .badge')
-    expect(badge?.className).toContain('badge--success')
-    expect(badge?.textContent?.trim()).toBe('[ok] Ready')
-    expect((canvasElement.querySelector('input[type="radio"][value="claude"]') as HTMLInputElement).checked).toBe(true)
+    // No provider choice, port or Python path: the guided onboarding after
+    // setup owns the runtime and model, and the engine keeps its port.
+    expect(canvasElement.querySelector('input[type="radio"]')).toBeNull()
+    expect(canvasElement.querySelector('.provider-status-card')).toBeNull()
+    expect(canvasElement.querySelector('#setup-advanced-toggle')).toBeNull()
+    expect(canvasElement.textContent).toContain('Next, a short guided setup helps you choose your assistant and model.')
     // The form is incomplete: the submit is actually blocked.
     expect(finishButton(canvasElement).disabled).toBe(true)
   },
@@ -284,7 +284,7 @@ export const BootstrapDetectedWorkspaces: Story = {
     const chips = [...canvasElement.querySelectorAll('.workspace-chip')]
     expect(chips.some((chip) => chip.textContent === 'storybook-personal')).toBe(true)
     expect(chips.some((chip) => chip.textContent === 'story-work')).toBe(true)
-    expect(canvasElement.textContent).toContain('Found 2 workspaces')
+    expect(canvasElement.textContent).toContain('Workspaces found')
     expect(canvasElement.querySelector('#setup-workspace-name')).toBeNull()
     expect(canvasElement.textContent).toContain('Live-syncing this folder with a cloud drive is not supported.')
   },
@@ -307,190 +307,6 @@ export const BootstrapFolderInspecting: Story = {
     expect(canvasElement.querySelectorAll('.workspace-chip')).toHaveLength(0)
     expect(canvasElement.querySelector('#setup-workspace-name')).toBeNull()
     await settled(canvasElement)
-  },
-}
-
-export const BootstrapProviderSetup: Story = {
-  // A provider not installed: error badge, the command box with Copy (the
-  // stubbed clipboard) and the PATH step, install link, auto-refresh hint and
-  // the app_path wording. The radio swaps the card to the other provider.
-  parameters: {
-    fixture: {
-      routes: [
-        statusRoute(() => json(bootstrapStatus({ provider_ready: false, providers: providersSetupNeeded() }))),
-        inspectRoute(LOGIN_WORKSPACE, () => inspectAnswer()),
-      ],
-    },
-  },
-  render: () => renderLoginState({ label: 'provider setup card', clipboard: true }),
-  play: async ({ canvasElement, userEvent }) => {
-    await wizardReady(canvasElement)
-    const badge = canvasElement.querySelector('.provider-status-card .badge')
-    expect(badge?.className).toContain('badge--error')
-    expect(badge?.textContent?.trim()).toBe('[!] Not Installed')
-    expect(canvasElement.textContent).toContain('The desktop app is installed, but Ciaobot drives the CLI. Install it in your Terminal:')
-    expect(canvasElement.textContent).toContain('provider-cli login')
-    expect(canvasElement.textContent).toContain('Then make it findable in new terminals:')
-    const link = canvasElement.querySelector('.install-link') as HTMLAnchorElement
-    expect(link.getAttribute('href')).toBe('https://install.example.test/provider')
-    expect(canvasElement.textContent).toContain('This check refreshes on its own')
-    const firstCopy = canvasElement.querySelectorAll('.command-row button')[0] as HTMLButtonElement
-    await userEvent.click(firstCopy)
-    await waitFor(() => expect(firstCopy.textContent?.trim()).toBe('Copied!'))
-    // The opencode radio swaps the card's row to that provider's answer.
-    const opencode = canvasElement.querySelector('input[type="radio"][value="opencode"]') as HTMLInputElement
-    await userEvent.click(opencode)
-    await waitFor(() => expect(canvasElement.textContent).toContain('opencode login'))
-    expect(canvasElement.textContent).not.toContain('Then make it findable in new terminals:')
-    // A provider that is not ready offers the clear deferral, not an .env key.
-    expect(canvasElement.querySelector('#setup-defer-provider')).toBeTruthy()
-    expect(canvasElement.querySelector('#setup-api-fallback')).toBeNull()
-    // The provider is not ready and no deferral is chosen: finish is blocked.
-    expect(finishButton(canvasElement).disabled).toBe(true)
-  },
-}
-
-export const BootstrapCodex: Story = {
-  // Codex joins the choices only when the server reports an existing CLI.
-  parameters: {
-    fixture: {
-      routes: [
-        statusRoute(() => json(bootstrapStatus({
-          providers: {
-            ...providersReady(),
-            codex: { ok: true, auth: 'signed_in', state: 'ready', command: 'codex login', detail: 'Signed in to Codex.' },
-          },
-        }))),
-        inspectRoute(LOGIN_WORKSPACE, () => inspectAnswer()),
-      ],
-    },
-  },
-  render: () => renderLoginState({ label: 'Codex already installed' }),
-  play: async ({ canvasElement, userEvent }) => {
-    await wizardReady(canvasElement)
-    const codex = canvasElement.querySelector('input[type="radio"][value="codex"]') as HTMLInputElement
-    expect(codex).toBeTruthy()
-    await userEvent.click(codex)
-    await waitFor(() => expect(canvasElement.querySelector('.provider-status-card')?.textContent).toContain('Signed in to Codex.'))
-    expect(canvasElement.querySelector('.provider-status-card .badge')?.textContent?.trim()).toBe('[ok] Ready')
-  },
-}
-
-export const BootstrapProviderInstalling: Story = {
-  // An adapter install already running reports progress, not a second install.
-  parameters: {
-    fixture: {
-      routes: [
-        statusRoute(() => json(bootstrapStatus({
-          provider_ready: false,
-          providers: {
-            claude: {
-              ok: false,
-              auth: 'not_installed',
-              state: 'adapter_missing',
-              installing: true,
-              command: 'install the adapter',
-              detail: 'The ACP adapter claude-agent-acp is installing in the background.',
-            },
-          },
-        }))),
-        inspectRoute(LOGIN_WORKSPACE, () => inspectAnswer()),
-      ],
-    },
-  },
-  render: () => renderLoginState({ label: 'adapter installing' }),
-  play: async ({ canvasElement }) => {
-    await wizardReady(canvasElement)
-    expect(canvasElement.querySelector('.provider-status-card .badge')?.textContent?.trim()).toBe('[..] Setting up')
-    expect(canvasElement.textContent).toContain('installing in the background')
-    expect(canvasElement.querySelector('.provider-status-card .command-box')).toBeNull()
-  },
-}
-
-export const BootstrapChangedPort: Story = {
-  // A direct loopback page gets the explicit new origin; it never probes the
-  // old port cross-origin.
-  parameters: {
-    fixture: {
-      routes: [
-        statusRoute(() => json(bootstrapStatus({
-          port: Number(window.location.port) || (window.location.protocol === 'https:' ? 443 : 80),
-        }))),
-        inspectRoute(LOGIN_WORKSPACE, () => inspectAnswer()),
-        route('POST', LOGIN_SETUP_DONE_PATH, () => json({ ok: true })),
-      ],
-    },
-  },
-  render: () => renderLoginState({ label: 'setup on a changed port' }),
-  play: async ({ canvasElement, userEvent }) => {
-    await wizardReady(canvasElement)
-    await userEvent.click(canvasElement.querySelector('#setup-advanced-toggle') as HTMLButtonElement)
-    const port = canvasElement.querySelector('#setup-port') as HTMLInputElement
-    await userEvent.clear(port)
-    await userEvent.type(port, '9443')
-    await fillPasswordFields(canvasElement, userEvent)
-    await userEvent.click(finishButton(canvasElement))
-    await waitFor(() => expect(canvasElement.querySelector('.restart-open')).toBeTruthy())
-    const heading = canvasElement.querySelector('.restart-heading') as HTMLElement
-    expect(heading.textContent).toBe('Ciaobot is restarting on port 9443')
-    expect(document.activeElement).toBe(heading)
-    expect(canvasElement.textContent).toContain('If this page goes through a proxy or SSH tunnel, forward that to port 9443 instead.')
-    const link = canvasElement.querySelector('.restart-open') as HTMLAnchorElement
-    expect(link.getAttribute('href')).toBe(`${window.location.protocol}//${window.location.hostname}:9443/login`)
-    expect(link.textContent).toBe('Open local address on port 9443')
-    expect(canvasElement.querySelector('.provider-status-card')).toBeNull()
-  },
-}
-
-export const BootstrapUnknownPort: Story = {
-  // An omitted engine port is not evidence that the old origin still answers:
-  // give generic guidance and never start the unchanged same-origin poll.
-  parameters: {
-    fixture: {
-      routes: [
-        statusRoute(() => json(bootstrapStatus({ port: undefined }))),
-        inspectRoute(LOGIN_WORKSPACE, () => inspectAnswer()),
-        route('POST', LOGIN_SETUP_DONE_PATH, () => json({ ok: true })),
-      ],
-    },
-  },
-  render: () => renderLoginState({ label: 'setup with an unknown engine port' }),
-  play: async ({ canvasElement, userEvent }) => {
-    await wizardReady(canvasElement)
-    await fillPasswordFields(canvasElement, userEvent)
-    await userEvent.click(finishButton(canvasElement))
-    await waitFor(() => expect(canvasElement.querySelector('.restart-heading')).toBeTruthy())
-    expect(canvasElement.querySelector('.restart-heading')?.textContent).toBe('Ciaobot is restarting')
-    expect(canvasElement.textContent).toContain('Open Ciaobot at its usual address.')
-    expect(canvasElement.querySelector('.restart-open')).toBeNull()
-    expect(canvasElement.querySelector('.restart-recovery')).toBeNull()
-  },
-}
-
-export const BootstrapAdvanced: Story = {
-  // The Advanced disclosure: Port and Python Path. The provider deferral is a
-  // plain choice beside the provider, not a hidden .env key field.
-  parameters: {
-    fixture: {
-      routes: wizardRoutes(LOGIN_WORKSPACE, () => inspectAnswer()),
-    },
-  },
-  render: () => renderLoginState({ label: 'setup advanced section' }),
-  play: async ({ canvasElement, userEvent }) => {
-    await wizardReady(canvasElement)
-    const toggle = canvasElement.querySelector('#setup-advanced-toggle') as HTMLButtonElement
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(canvasElement.querySelector('.advanced-options')).toBeNull()
-    expect(canvasElement.querySelector('#setup-api-fallback')).toBeNull()
-    await userEvent.click(toggle)
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    expect((canvasElement.querySelector('#setup-port') as HTMLInputElement).value).toBe('8443')
-    expect((canvasElement.querySelector('#setup-python') as HTMLInputElement).value).toBe('')
-    // Still incomplete (no password): the submit stays blocked.
-    expect(finishButton(canvasElement).disabled).toBe(true)
-    await userEvent.click(toggle)
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(canvasElement.querySelector('.advanced-options')).toBeNull()
   },
 }
 
@@ -517,7 +333,7 @@ export const BootstrapPasswordHint: Story = {
     await userEvent.type(setupPasswordConfirm(canvasElement), LOGIN_PASSWORD)
     await waitFor(() => expect(canvasElement.textContent).not.toContain('The two passwords do not match.'))
     expect(finishButton(canvasElement).disabled).toBe(false)
-    expect(finishButton(canvasElement).textContent?.trim()).toBe('Finish Setup')
+    expect(finishButton(canvasElement).textContent?.trim()).toBe('Finish setup')
   },
 }
 
@@ -637,6 +453,7 @@ export const Restarting: Story = {
     expect(canvasElement.textContent).toContain('// ciaobot is loading config')
     expect(canvasElement.textContent).toContain('finishing setup and moving to the background service.')
     expect(canvasElement.textContent).toContain('When it comes back, log in with the password you just set.')
+    expect(canvasElement.textContent).toContain('A short guided setup then helps you choose your assistant and model.')
     expect(canvasElement.querySelector('.spinner-container .caret')).toBeTruthy()
     expect(canvasElement.querySelector('.setup-wizard')).toBeNull()
     expect(canvasElement.querySelector('.restart-recovery')).toBeNull()
@@ -663,6 +480,6 @@ export const FinishError: Story = {
     expect(canvasElement.querySelector('.line--error .prompt--err')).toBeTruthy()
     expect(canvasElement.querySelector('.restarting-body')).toBeNull()
     expect(finishButton(canvasElement).disabled).toBe(false)
-    expect(finishButton(canvasElement).textContent?.trim()).toBe('Finish Setup')
+    expect(finishButton(canvasElement).textContent?.trim()).toBe('Finish setup')
   },
 }

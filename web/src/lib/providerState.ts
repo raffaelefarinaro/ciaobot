@@ -13,21 +13,23 @@ export interface ProviderStateView {
 }
 
 /**
- * The card and rail wording for one provider row. opencode says "CLI ready"
- * because its credentials are optional; the others say "Connected".
+ * The card, rail and onboarding wording for one provider row, in plain words.
+ * opencode works without an account, so a failed opencode CLI is "not ready"
+ * rather than "not signed in".
  */
 export function providerStateView(connKey: string, state: ProviderState): ProviderStateView {
-  const isCli = connKey === 'opencode'
   switch (state) {
     case 'disabled':
       return { label: 'Disabled', tone: 'neutral' }
     case 'ready':
-      return { label: isCli ? 'CLI ready' : 'Connected', tone: 'ok' }
+      return { label: 'Ready', tone: 'ok' }
     case 'not_installed':
       return { label: 'Not installed', tone: 'neutral' }
+    case 'adapter_missing':
+      return { label: 'Installed, needs setup', tone: 'error' }
     default:
-      // adapter_missing and failed, and any row without a known state: not
-      // connected, in the error tone, so nothing reads as ready by accident.
-      return { label: isCli ? 'CLI not ready' : 'Not connected', tone: 'error' }
+      // failed, and any row without a known state: installed but not usable,
+      // in the error tone, so nothing reads as ready by accident.
+      return { label: connKey === 'opencode' ? 'Installed, not ready' : 'Installed, not signed in', tone: 'error' }
   }
 }
