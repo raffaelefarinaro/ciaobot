@@ -24,6 +24,10 @@ BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
         "Home welcome card's Show in Finder; host-only (session + host_browser_request), "
         "opens the workspace root, takes no path"
     ),
+    "/api/runtime-issues/dismiss": (
+        "Home engine error notice's Dismiss; host-only (session + host_browser_request), "
+        "stops counting errors logged so far and keeps the log"
+    ),
     "/api/welcome/dismiss": (
         "Home welcome card's close control; deletes .runtime/welcome-pending for every device"
     ),

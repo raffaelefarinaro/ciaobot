@@ -2651,6 +2651,82 @@ async def test_attended_quota_turn_is_replayed_attended(tmp_path: Path) -> None:
     pcm.stop_chat_retry(chat.chat_id)
 
 
+def _quota_then(chat, *later: ResultEvent):
+    outcomes = iter([
+        ResultEvent(
+            type="result", result="usage limit reached", session_id="", is_error=True,
+            effective_model=chat.model, usage={}, quota={}, cost_usd=0.0,
+        ),
+        *later,
+    ])
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
+        yield next(outcomes)
+
+    return fake_stream_chat
+
+
+async def test_a_persons_successful_turn_supersedes_a_pending_quota_retry(tmp_path: Path) -> None:
+    """A schedule turn hit a usage limit; the person then switched model and got an answer.
+
+    The hourly replay of the old prompt, and its "usage limit reached" card, no
+    longer apply: the provider failure no longer blocks the chat and the person
+    has taken the conversation on.
+    """
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("retry", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="retry-test")
+    pcm.stream_chat = _quota_then(chat, _ok_result(chat))  # type: ignore[assignment]
+
+    stream = pcm.start_stream(chat.chat_id, "scheduled prompt", unattended=True)
+    await asyncio.wait_for(_consume(stream), timeout=10.0)
+    assert pcm.get_chat(chat.chat_id).retry_status == "pending"  # type: ignore[union-attr]
+    assert pcm.get_chat(chat.chat_id).retry_kind == "quota"  # type: ignore[union-attr]
+
+    stream = pcm.start_stream(chat.chat_id, "Go")
+    await asyncio.wait_for(_consume(stream), timeout=10.0)
+
+    updated = pcm.get_chat(chat.chat_id)
+    assert updated is not None
+    assert updated.retry_status == ""
+    assert updated.retry_last_error == ""
+    assert updated.retry_prompt == ""
+
+
+async def test_a_persons_failed_turn_keeps_the_pending_quota_retry(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("retry", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="retry-test")
+    pcm.stream_chat = _quota_then(chat, ResultEvent(  # type: ignore[assignment]
+        type="result", result="API Error: Request rejected (400): bad request body", session_id="",
+        is_error=True, effective_model=chat.model, usage={}, quota={}, cost_usd=0.0,
+    ))
+
+    stream = pcm.start_stream(chat.chat_id, "scheduled prompt", unattended=True)
+    await asyncio.wait_for(_consume(stream), timeout=10.0)
+    stream = pcm.start_stream(chat.chat_id, "Go")
+    await asyncio.wait_for(_consume(stream), timeout=10.0)
+
+    assert pcm.get_chat(chat.chat_id).retry_status == "pending"  # type: ignore[union-attr]
+    pcm.stop_chat_retry(chat.chat_id)
+
+
+async def test_an_unattended_successful_turn_keeps_the_pending_quota_retry(tmp_path: Path) -> None:
+    """Only a person taking the chat on supersedes the replay; another automation does not."""
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("retry", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="retry-test")
+    pcm.stream_chat = _quota_then(chat, _ok_result(chat))  # type: ignore[assignment]
+
+    stream = pcm.start_stream(chat.chat_id, "scheduled prompt", unattended=True)
+    await asyncio.wait_for(_consume(stream), timeout=10.0)
+    stream = pcm.start_stream(chat.chat_id, "webhook prompt", unattended=True)
+    await asyncio.wait_for(_consume(stream), timeout=10.0)
+
+    assert pcm.get_chat(chat.chat_id).retry_status == "pending"  # type: ignore[union-attr]
+    pcm.stop_chat_retry(chat.chat_id)
+
+
 async def test_failed_turn_sets_last_error_and_next_turn_clears_it(tmp_path: Path) -> None:
     """A failed turn persists its error on the chat and in the done event; a clean turn clears it."""
     pcm = _make_manager(tmp_path)

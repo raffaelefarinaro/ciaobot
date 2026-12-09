@@ -6,6 +6,8 @@ Builds Home's attended engine error review, trusted schedules'
 
 from __future__ import annotations
 
+import json
+import os
 import re
 from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
@@ -25,6 +27,11 @@ DEFAULT_LOG_RECORDS = 200
 DEFAULT_MAX_FAILED_JOBS = 20
 DEFAULT_MAX_FAILURE_AGE_DAYS = 7
 HOME_REPORT_MAX_CHARS = 12_000
+# Home's "Dismiss" stamp: errors logged before it no longer count in the notice.
+RUNTIME_ISSUES_DISMISSED_NAME = "runtime_issues_dismissed.json"
+# A stamp later than now by more than this is ignored (a clock set back, or a
+# hand-edited file), so it cannot hide every new error until that date.
+_DISMISS_CLOCK_SLACK = timedelta(minutes=5)
 
 
 def home_error_records(workspace_root: Path) -> list[str]:
@@ -35,7 +42,32 @@ def home_error_records(workspace_root: Path) -> list[str]:
     handover = handed_over_at()
     if handover is not None:
         floor = max(floor, handover)
+    dismissed = runtime_issues_dismissed_at(workspace_root)
+    if dismissed is not None:
+        floor = max(floor, dismissed)
     return split_error_records(tail_error_records(workspace_root, since=floor))
+
+
+def runtime_issues_dismissed_at(workspace_root: Path) -> datetime | None:
+    """When the operator last dismissed Home's engine error notice, or ``None``."""
+    try:
+        data = json.loads((workspace_root / ".runtime" / RUNTIME_ISSUES_DISMISSED_NAME).read_text(encoding="utf-8"))
+        when = datetime.fromisoformat(str(data["dismissed_at"]))
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    if when.tzinfo is None or when > datetime.now(UTC) + _DISMISS_CLOCK_SLACK:
+        return None
+    return when
+
+
+def dismiss_runtime_issues(workspace_root: Path) -> None:
+    """Hide every engine error logged so far from Home's notice; the log itself is kept."""
+    runtime = workspace_root / ".runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
+    target = runtime / RUNTIME_ISSUES_DISMISSED_NAME
+    temp = runtime / f".{RUNTIME_ISSUES_DISMISSED_NAME}.{os.getpid()}.tmp"
+    temp.write_text(json.dumps({"dismissed_at": datetime.now(UTC).isoformat()}), encoding="utf-8", newline="")
+    os.replace(temp, target)
 
 
 def runtime_issue_draft(records: list[str]) -> str:

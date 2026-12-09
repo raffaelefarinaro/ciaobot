@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -259,6 +260,36 @@ async def test_cancel_yields_stopped_result(tmp_path: Path) -> None:
         assert isinstance(result, ResultEvent)
         assert result.stopped is True
         assert result.is_error is False
+
+
+@pytest.mark.asyncio
+async def test_abandoned_prompt_leaves_no_pending_queue_reader(tmp_path: Path) -> None:
+    """A consumer cancelled mid-turn must not orphan the update-queue reader.
+
+    An orphaned `Queue.get()` task is destroyed while pending later and logs
+    "Task was destroyed but it is pending!" at ERROR in the engine log.
+    """
+
+    def queue_readers() -> list[asyncio.Task[Any]]:
+        return [
+            task for task in asyncio.all_tasks()
+            if not task.done() and "Queue.get" in repr(task.get_coro())
+        ]
+
+    async with _started(tmp_path, prompts=[{"steps": [{"await_cancel": True}]}]) as harness:
+        before = set(queue_readers())
+        consumer = asyncio.create_task(_collect(harness, "abandon-me"))
+        for _ in range(1000):
+            if "session/prompt" in _methods(harness.calls) and set(queue_readers()) - before:
+                break
+            await asyncio.sleep(0.01)
+        else:
+            raise AssertionError("prompt never waited on the update queue")
+        consumer.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await consumer
+        await asyncio.sleep(0)
+        assert set(queue_readers()) - before == set()
 
 
 @pytest.mark.asyncio

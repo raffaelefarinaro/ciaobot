@@ -6,9 +6,12 @@
     <p v-if="summary.workspace !== projects.activeWorkspace" class="docked-row-detail">
       Opens a draft in your primary workspace.
     </p>
-    <button class="btn-secondary btn-small" type="button" :disabled="pending" @click="checkErrors">
-      {{ pending ? 'Opening chat…' : 'Check errors' }}
-    </button>
+    <div class="runtime-errors-actions">
+      <button class="btn-secondary btn-small" type="button" :disabled="pending" @click="checkErrors">
+        {{ pending ? 'Opening chat…' : 'Check errors' }}
+      </button>
+      <button class="btn-secondary btn-small" type="button" :disabled="pending" @click="dismiss">Dismiss</button>
+    </div>
     <p v-if="error" class="docked-row-detail" role="alert">{{ error }}</p>
   </div>
 </template>
@@ -30,6 +33,22 @@ const error = ref('')
 let mounted = true
 
 onBeforeUnmount(() => { mounted = false })
+
+// Errors logged so far stop counting; the engine keeps its log, and a new
+// error shows the notice again.
+async function dismiss(): Promise<void> {
+  if (pending.value) return
+  pending.value = true
+  error.value = ''
+  try {
+    const report = await api.post<RuntimeIssues>('/api/runtime-issues/dismiss')
+    if (mounted) summary.value = report
+  } catch {
+    if (mounted) error.value = 'Could not dismiss these errors. Try again.'
+  } finally {
+    pending.value = false
+  }
+}
 
 async function checkErrors(): Promise<void> {
   if (pending.value || !summary.value) return
@@ -76,5 +95,6 @@ async function checkErrors(): Promise<void> {
   border-bottom: 1px solid var(--border);
 }
 .runtime-errors .docked-row-title { margin: 0; color: var(--error-text); }
+.runtime-errors-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .runtime-errors button { min-height: var(--touch); }
 </style>

@@ -1182,6 +1182,7 @@ class AcpSession:
                 # Until the guarded write, updates still belong to the native
                 # late reader and the new user prompt has no journal row.
                 task = asyncio.create_task(run())
+                incoming: asyncio.Task[StreamEvent] | None = None
                 try:
                     while True:
                         while True:
@@ -1217,6 +1218,11 @@ class AcpSession:
                     self._journal_event(result)
                     yield result
                 finally:
+                    # A consumer that stops mid-turn (cancelled, or the generator
+                    # closed) leaves the queue reader pending; cancel it so it is
+                    # not destroyed pending later, logged at ERROR by asyncio.
+                    if incoming is not None and not incoming.done():
+                        incoming.cancel()
                     if not task.done():
                         task.cancel()
                         with contextlib.suppress(asyncio.CancelledError):
