@@ -822,13 +822,29 @@ async def _op_request_provider_settings(
 async def _op_chat_needs_action(
     service: CiaoMcpService, kind: str, params: dict[str, Any] | None = None
 ) -> dict[str, Any]:
-    """Ask the user, in the calling chat, to do something only they can do.
+    """Show the user a card in this chat for a step only they can take.
 
-    ``kind`` is one of command, permission_mode, device_code,
-    system_setting, restart. ``params`` holds that kind's values as strings
-    (for command: ``command``, optional ``note``). Nothing is executed: the
-    request becomes a card the user acts on (in plan mode too). Invalid
-    values are refused.
+    Use it instead of only describing the step in prose. Nothing runs: the
+    user acts on the card (plan mode too), then continues the chat. Every
+    kind takes an optional ``note`` (why, at most 200 characters). Every
+    value is a string; the closed sets below are exact.
+
+    - command: {command, note?}. A shell command you cannot run yourself
+      (sudo, an interactive login, a GUI prompt). The card types it into
+      this chat's terminal without pressing Enter. At most 4096 bytes, no
+      control characters except newline/tab. Never a secret: use placeholders.
+    - permission_mode: {mode, note?}. mode: plan, normal, auto, bypass. Ask
+      the user to raise this chat's mode when it blocks the task.
+    - device_code: {tool, note?}. tool: gh or az. A CLI device-code sign-in
+      the engine starts; the card shows the code and link.
+    - system_setting: {setting, note?}. A macOS Privacy & Security pane:
+      full_disk_access, calendars, contacts, reminders, photos,
+      screen_recording, accessibility, automation, camera, microphone.
+    - restart: {reason, note?}. reason: config (a changed setting) or
+      update (a staged update); the card points at the Settings control.
+
+    For an MCP server sign-in, call request_provider_settings instead; to
+    ask for information, request_input. Refusals name a reason, never the value.
     """
     return await service._invoke(
         "chat_needs_action", lambda cp, p: cp.chat_needs_action(p, kind, params or {}),
