@@ -174,12 +174,14 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     /// recorder so no test shows a modal alert.
     private let loginItemExplanation: (LoginItemUnavailability) -> Void
     private let changeHost: (() -> Void)?
-    /// The app-owned engine, present when the app runs in local mode (S6):
-    /// it drives the restart row and keeps the change-server row usable
-    /// before a connection exists.
+    /// The app-owned engine (S6): it drives the restart row, whichever server
+    /// the window shows.
     private let engineSupervisor: EngineSupervisor?
-    /// True when this app runs the bundled engine: the change-server row
-    /// switches the engine mode itself, so it works without a connection.
+    /// Whether This Mac's engine should run (`ThisMacEngine.isEnabled`): the
+    /// restart row follows the engine, not the window's server.
+    private let thisMacEnabled: () -> Bool
+    /// True while the window shows This Mac: the change-server row leaves it
+    /// itself, so it works without a connection.
     private var localEngineMode: Bool
     /// The saved hosts that feed the Servers rows. Read when the menu is built,
     /// never fetched or probed.
@@ -264,6 +266,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         // Local-mode surfaces (S6). Nil/external keeps the external tray as it
         // was: no restart row, and the change-server row only when connected.
         engineSupervisor: EngineSupervisor? = nil,
+        thisMacEnabled: @escaping () -> Bool = { false },
         localEngineMode: Bool = false,
         hosts: HostListStoring? = nil,
         localEngineAvailable: Bool = false,
@@ -299,6 +302,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         self.loginItemExplanation = loginItemExplanation ?? Self.presentLoginItemUnavailable
         self.changeHost = changeHost
         self.engineSupervisor = engineSupervisor
+        self.thisMacEnabled = thisMacEnabled
         self.localEngineMode = localEngineMode
         self.hosts = hosts
         self.localEngineAvailable = localEngineAvailable
@@ -1245,9 +1249,9 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     }
 
     private func changeHostItem() -> NSMenuItem {
-        // In local mode the row switches the engine mode itself (S6): the
-        // confirmation stops the app-owned engine, so it works before a
-        // connection exists too. External mode stays exactly as it was.
+        // In local mode the row leaves This Mac itself, so it works before a
+        // connection exists too; the engine keeps running in the background.
+        // External mode stays exactly as it was.
         let available = status.isConnected || localEngineMode
         let item = NSMenuItem(
             title: Self.changeHostTitle,
@@ -1259,7 +1263,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         item.toolTip = !available
             ? "Connect to a server first."
             : localEngineMode && !status.isConnected
-                ? "Connect to another server; the Ciaobot engine on this Mac stops."
+                ? "Connect to another server; Ciaobot on this Mac keeps running in the background."
                 : "Return to the connection screen without contacting or restarting the server. Sign-in consent is asked again for the new host."
         return item
     }
@@ -1315,11 +1319,13 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         return item
     }
 
-    /// The recovery row for a local engine that is down (S6): a failed or
-    /// port-in-use engine is not running, and the tray row restarts it without
-    /// opening the window. Any other state adds no row.
+    /// The recovery row for This Mac's engine when it is down (S6): an enabled
+    /// engine that failed or lost its port is not running, and the tray row
+    /// restarts it without opening the window, whichever server the window
+    /// shows. A stopped engine (Stop on the Servers page) and any other state
+    /// add no row.
     private func engineRestartItem() -> NSMenuItem? {
-        guard localEngineMode, let engineSupervisor else { return nil }
+        guard thisMacEnabled(), let engineSupervisor else { return nil }
         switch engineSupervisor.state {
         case .failed, .portInUse:
             break
@@ -1341,7 +1347,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     /// re-checked at the click, so a row rebuilt moments before cannot start
     /// an engine that is already running or starting.
     @objc func restartEngine(_ sender: Any?) {
-        guard localEngineMode, let engineSupervisor else { return }
+        guard thisMacEnabled(), let engineSupervisor else { return }
         switch engineSupervisor.state {
         case .failed, .portInUse:
             engineSupervisor.start()

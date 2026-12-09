@@ -384,9 +384,10 @@ enum TakeoverCopy {
         return cleaned.count > adviceLimit ? String(cleaned.prefix(adviceLimit)) + "…" : cleaned
     }
 
-    /// The user left local mode after the Trash step was offered: the move is not
-    /// finished, and no engine is started until the next launch resumes it.
-    static let cancelledPastTrash = "Ciaobot moved into the app but did not start, because you left local mode. Your existing Ciaobot can no longer be restored. Nothing was deleted. Use Ciaobot on This Mac to continue."
+    /// The user stopped Ciaobot on This Mac after the Trash step was offered: the
+    /// move is not finished, and no engine is started until the next start
+    /// resumes it.
+    static let cancelledPastTrash = "Ciaobot moved into the app but did not start, because you stopped Ciaobot on this Mac. Your existing Ciaobot can no longer be restored. Nothing was deleted. Start Ciaobot on This Mac to continue."
 
     static func refused(code: String) -> String {
         switch code {
@@ -469,7 +470,7 @@ final class EngineTakeover: ObservableObject {
         /// The engine owns the workspace; `left` are 1.x items that stay in place.
         case done(left: [String])
         /// The user said Later, chats were running with no window to ask in, or
-        /// the user left local mode first. The old engine stays; the saved mode
+        /// the user stopped Ciaobot on This Mac first. The old engine stays; the saved mode
         /// is kept so the next launch asks again.
         case deferred(origin: Origin?)
         /// The plan or the apply refused, or the answer was lost and nothing was
@@ -477,7 +478,7 @@ final class EngineTakeover: ObservableObject {
         /// `advice` is the plan's own next step, carried only for `service_missing`.
         case refused(code: String, oldOrigin: Origin?, advice: String = "")
         /// The old install was restored after the bundled engine failed, or the
-        /// user left local mode mid-move. The old service is back.
+        /// user stopped Ciaobot on This Mac mid-move. The old service is back.
         case rolledBack(code: String, oldOrigin: Origin?)
     }
 
@@ -591,8 +592,9 @@ final class EngineTakeover: ObservableObject {
         settled = Settled(serial: serial, generation: run, outcome: outcome)
     }
 
-    /// The user left local mode (another server, or the tray's switch) while a run
-    /// is in flight. Nothing new starts: a run that has not applied yet defers, and
+    /// The user stopped Ciaobot on This Mac (the Servers page's Stop) while a run
+    /// is in flight. Moving the window to another server does not cancel: the run
+    /// finishes in the background. Nothing new starts: a run that has not applied yet defers, and
     /// one that has applied is rolled back, so the old install is never left half-moved.
     func cancel() {
         guard inFlight != nil else { return }
@@ -665,8 +667,8 @@ final class EngineTakeover: ObservableObject {
     /// (`pastTrash`): then the old install cannot be restored, the bundled engine
     /// is the only way forward, and a failure is reported as such.
     private func bundledTakeover(id: String, plan: TakeoverPlan, run: Int, pastTrash: Bool) async -> Outcome {
-        // A user who left local mode is not given a local engine back; the next
-        // launch's resume finishes the move. This is not a bundled-engine failure,
+        // A user who stopped This Mac is not given a local engine back; the next
+        // start's resume finishes the move. This is not a bundled-engine failure,
         // so it gets its own code and copy.
         if pastTrash, isCancelled(run) { return .refused(code: "cancelled_past_trash", oldOrigin: nil) }
         supervisor.start()
