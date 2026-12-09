@@ -1,5 +1,53 @@
 # Changelog
 
+## v2.1.0 - 2026-12-09
+
+**Heads up:**
+- **Document attachments reach the agent as the original file.** Ciaobot no longer converts Word, PowerPoint, Excel or PDF uploads to Markdown first; the agent reads the file itself. Files you attached before keep working.
+- **Schedules, loops and webhooks have the same authority as a turn you type.** What an action may do now depends only on the chat's permission mode and your approvals, not on who started the turn. Schedules an agent creates are limited to 10 live per workspace, at least 5 minutes apart.
+- **Mac: switching servers keeps Ciaobot on this Mac running.** Chats and schedules on This Mac continue in the background while the window shows another server, and notifications arrive from every saved server. Stop or start This Mac from the Servers page. Quitting the app still stops it.
+
+### New features
+- **Share to Ciaobot from any Mac app:** the macOS Share menu sends text, links, images and files into a new chat on the server and project you choose (macOS).
+- **Schedule cards in chat:** when the agent creates or changes a schedule, the chat shows its cadence and next run with a pause switch. Schedules made from the web form are named for you.
+- **See what the agent is doing while it works:** the latest interim update stays visible under the Working line, a subagent's current step shows while the main agent waits on it, and invoked skills are named in the trace.
+- **Update a provider CLI from Ciaobot:** Home and Settings → Providers → Chat providers run the approved update in a Ciaobot terminal.
+- **Dismiss the engine error notice on Home** once you have read it.
+- **Guided onboarding for new installs:** first-run setup asks three questions, then opens the guided onboarding.
+- **Open a Workspace Care finding's discussion** directly from the finding, including on phones.
+
+### Improvements
+- Agents can now raise "needs you" cards (run this command, sign in) and use the chat, task and project tools from any chat, scheduled runs included.
+- OpenCode failures say what went wrong (usage limit, expired sign-in, which upstream provider) instead of "could not complete the turn".
+- The chat's model picker can refresh the provider's model list, and the list is cached for an hour so the picker opens faster.
+- Use in place inserts file and folder paths at the cursor in chat and Home, and Home keeps an unsent draft and its attachments per workspace.
+- Memory Queue suggestions keep outcomes rather than progress updates, and each one says what it is based on. Clean Workspace Care runs archive themselves quietly.
+- Faster engine and smaller prompts: turns are appended to a per-chat log instead of rewriting the transcript, and tool descriptions are about a third shorter.
+- Phones hide Settings sections that only a computer can use, queued messages are simpler, and checked memory history collapses.
+- The Mac window's server button sits at the title bar's trailing edge, and General → Notifications explains how to restore blocked notifications (macOS).
+- Mac and iPhone widgets use the app's own glyphs and wording, stay within their bounds, and refresh with the tray. Tasks widgets keep to the server and workspace you picked.
+- A schedule run that fails because the network is not back yet after sleep is retried.
+
+### Bug fixes
+- A usage-limit retry card stayed after you switched the chat to another model; your next successful message now clears it.
+- A chat handed over from one provider to another showed only its last few rows.
+- A chat could keep showing "Working · Thinking…" after the reply finished, on iPhone and after the app resumed ([#3949](https://github.com/raffaelefarinaro/ciaobot/issues/3949))
+- A Claude background subagent showed as Done right after launch and was missing from the running-work count.
+- A finished background run was announced twice, with the wrong exit status, and Claude's consecutive replies ran together in one bubble.
+- Messages sent just as a turn finished could be lost.
+- An image the engine refused (for example over 10 MB) was dropped without a word; it is now named, and refused files no longer offer a "Fix this error" chat.
+- On phones the chat could be dragged sideways and the ⋯ menus could run off the screen; item headers now fit on one row.
+- A task delegated with a chosen model could start its first turn on a different model.
+- Sharing several images from another iPhone app could silently drop some of them.
+- Opening a notification could crash the iPhone app.
+- Original file downloads were missing for files without a preview, and chats did not always open at the newest message.
+- A routine in a workspace with a capitalised name ran in the wrong workspace, and a failed run was reported as if it had not run.
+- Skills, commands and agents left in the install root by older versions shadowed the current ones.
+- A Mac engine update could fail with "Bootstrap failed: 5: Input/output error" (macOS).
+- Web Push failures logged private endpoint addresses.
+
+[Full list of changes](https://github.com/raffaelefarinaro/ciaobot/compare/v2.0.0...v2.1.0)
+
 ## v2.0.0 - 2026-12-06
 
 **Heads up:**
