@@ -31,6 +31,8 @@ here. Read each at the point it is needed.
 
 The Mac app in `mac/` is released separately with **`/release-mac`** (`skills/release-mac/`); this skill never builds, signs or publishes it.
 
+The iOS app in `ios/` ships with **`/ciao-release-ios`** (`skills/ciao-release-ios/`) whenever the release range touches `ios/`; see Step 6 item 5.
+
 Everything runs in **this checkout, in one session**. There is no worktree, no
 external tree, and no separate reviewer process. If you find yourself wanting a
 worktree, you are about to make a change, and changes do not belong here.
@@ -361,7 +363,12 @@ findings land as inline comments.
    notarize the app, so 2.0.0 does not wait on CI signing. Release notes for a
    release 1.x users must move to by hand carry the 1.x upgrade note from
    `/ciao-release-notes`.
-5. A follow-up job merges `main` back into `develop`.
+5. **The iOS app, when the range touches `ios/`.** Check with
+   `git diff --stat <last-tag>..origin/develop -- ios/`. If it lists files, the
+   release also ships the iOS app with **`/ciao-release-ios`**: start it once
+   `develop` is final, upload to TestFlight, then submit the App Store version
+   for review. The release is not done until that version is submitted.
+6. A follow-up job merges `main` back into `develop`.
 
 No manual tag, no `gh release create`, no tap push, no separate desktop release —
 one merge ships the engine and `install.sh`. The DMG is the one artifact attached
