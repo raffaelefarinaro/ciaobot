@@ -1,41 +1,103 @@
 import { devices, expect, test } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
 
-test.use({ viewport: devices['iPhone 13'].viewport, isMobile: true, hasTouch: true })
+test.describe('on a phone', () => {
+  test.use({ viewport: devices['iPhone 13'].viewport, isMobile: true, hasTouch: true })
 
-test('follows late transcript growth after switching chats until the reader scrolls up', async ({ page }, testInfo) => {
-  await isolate(page, `chat-open-scroll-${testInfo.workerIndex}`)
-  await page.route('**/api/chats/alpha-chat-2/messages*', route => route.fulfill({
-    json: Array.from({ length: 18 }, (_, index) => ({
-      role: index % 2 ? 'assistant' : 'user',
-      content: `Conversation message ${index + 1}`,
-      timestamp: '2026-11-01T12:00:00Z',
-    })),
+  test('follows late transcript growth after switching chats until the reader scrolls up', async ({ page }, testInfo) => {
+    await isolate(page, `chat-open-scroll-${testInfo.workerIndex}`)
+    await page.route('**/api/chats/alpha-chat-2/messages*', route => route.fulfill({
+      json: Array.from({ length: 18 }, (_, index) => ({
+        role: index % 2 ? 'assistant' : 'user',
+        content: `Conversation message ${index + 1}`,
+        timestamp: '2026-11-01T12:00:00Z',
+      })),
+    }))
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    await page.getByRole('button', { name: 'Open sidebar', exact: true }).click()
+    await page.getByRole('link', { name: /alpha second conversation/ }).first().click()
+    await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
+    const transcript = page.locator('.chat-panel .messages')
+    await expect(transcript.getByText('Conversation message 18')).toBeVisible()
+    await expect(transcript.locator('.history-skeleton-stack')).toHaveCount(0)
+    const distanceFromBottom = () => transcript.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)
+    await expect.poll(distanceFromBottom).toBeLessThanOrEqual(4)
+
+    // Growing an already rendered row models a late image or rich preview.
+    // Finish closing the drawer before simulating independent content growth.
+    await expect(page.getByRole('button', { name: 'Open sidebar', exact: true })).toBeVisible()
+    const earlierMessage = transcript.getByText('Conversation message 1', { exact: true })
+    const previousHeight = await transcript.evaluate(el => el.scrollHeight)
+    await earlierMessage.evaluate(el => { el.closest<HTMLElement>('[data-msg-role]')!.style.minHeight = '260px' })
+    await expect.poll(() => transcript.evaluate(el => el.scrollHeight)).toBeGreaterThan(previousHeight + 100)
+    await expect.poll(distanceFromBottom).toBeLessThanOrEqual(4)
+
+    // The reader's own touch scroll is what lets them keep their place.
+    await transcript.evaluate(el => {
+      el.dispatchEvent(new Event('touchmove'))
+      el.scrollTop -= 200
+    })
+    await expect(page.getByRole('button', { name: 'Scroll to bottom', exact: true })).toBeVisible()
+    await transcript.getByText('Conversation message 18').evaluate(el => {
+      el.closest<HTMLElement>('[data-msg-role]')!.style.minHeight = '300px'
+    })
+    await expect.poll(distanceFromBottom).toBeGreaterThan(100)
+  })
+})
+
+test('keeps a running chat opened from Home at its newest message through a layout shift', async ({ page, browserName }, testInfo) => {
+  // Headless WebKit stops answering on Home while a chat runs, so Playwright
+  // cannot reach the sidebar row there. The transcript logic is the same.
+  test.skip(browserName === 'webkit', 'Home with a running chat stalls headless WebKit')
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await isolate(page, `chat-open-running-${testInfo.workerIndex}`)
+  const NEWEST = 'Newest message, sent while Ciao works'
+  await page.route('**/api/chats/alpha-chat-1/messages*', route => route.fulfill({
+    json: [
+      ...Array.from({ length: 12 }, (_, index) => ({
+        role: index % 2 ? 'assistant' : 'user',
+        content: `Conversation message ${index + 1}`,
+        timestamp: '2026-11-01T12:00:00Z',
+        ...(index % 2 ? {} : { turn_index: index / 2 }),
+      })),
+      { role: 'user', content: NEWEST, timestamp: '2026-11-01T12:10:00Z', turn_index: 6 },
+    ],
   }))
-  await boot(page, '/chat/alpha-chat-1', COMPOSER)
-  await page.getByRole('button', { name: 'Open sidebar', exact: true }).click()
-  await page.getByRole('link', { name: /alpha second conversation/ }).first().click()
-  await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
+  // The turn is running when the chat opens: the events snapshot says so and
+  // the chat socket replays its prompt and first step.
+  await page.request.post('/__fixture__/streams', { data: { chat_ids: ['alpha-chat-1'] } })
+  await boot(page, '/')
+  await page.request.post('/__fixture__/chat-frame', { data: { chat_id: 'alpha-chat-1', frames: [
+    { type: 'user_echo', text: NEWEST, turn_index: 6 },
+    { type: 'tool_use', tool_use_id: 'read-1', tool_name: 'Read', tool_input: '/fixture/first.md' },
+  ] } })
+  await page.getByRole('link', { name: /alpha first conversation/ }).first().click()
+  await expect(page).toHaveURL(/\/chat\/alpha-chat-1$/)
   const transcript = page.locator('.chat-panel .messages')
-  await expect(transcript.getByText('Conversation message 18')).toBeVisible()
-  await expect(transcript.locator('.history-skeleton-stack')).toHaveCount(0)
+  await expect(transcript.getByText(NEWEST)).toBeVisible()
+  await expect(transcript.locator('.trace-block.live')).toBeVisible()
   const distanceFromBottom = () => transcript.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)
   await expect.poll(distanceFromBottom).toBeLessThanOrEqual(4)
 
-  // Growing an already rendered row models a late image or rich preview.
-  // Finish closing the drawer before simulating independent content growth.
-  await expect(page.getByRole('button', { name: 'Open sidebar', exact: true })).toBeVisible()
-  await transcript.dispatchEvent('pointerdown')
-  const earlierMessage = transcript.getByText('Conversation message 1', { exact: true })
-  const previousHeight = await transcript.evaluate(el => el.scrollHeight)
-  await earlierMessage.evaluate(el => { el.closest<HTMLElement>('[data-msg-role]')!.style.minHeight = '260px' })
-  await expect.poll(() => transcript.evaluate(el => el.scrollHeight)).toBeGreaterThan(previousHeight + 100)
+  // A row above shrinks and the live turn grows before the next frame: the
+  // shrink clamps the offset down, the growth leaves the view short of the
+  // end. Neither is the reader scrolling, so the newest message stays in view.
+  const earlier = transcript.getByText('Conversation message 1', { exact: true })
+  await earlier.evaluate(el => { el.closest<HTMLElement>('[data-msg-role]')!.style.minHeight = '400px' })
   await expect.poll(distanceFromBottom).toBeLessThanOrEqual(4)
-
-  await transcript.evaluate(el => { el.scrollTop -= 200 })
-  await expect(page.getByRole('button', { name: 'Scroll to bottom', exact: true })).toBeVisible()
-  await transcript.getByText('Conversation message 18').evaluate(el => {
-    el.closest<HTMLElement>('[data-msg-role]')!.style.minHeight = '300px'
+  await transcript.evaluate(el => {
+    el.querySelector<HTMLElement>('[data-msg-role]')!.style.minHeight = ''
+    void el.scrollHeight
+    el.querySelector<HTMLElement>('.trace-block.live')!.style.paddingBottom = '360px'
   })
-  await expect.poll(distanceFromBottom).toBeGreaterThan(100)
+  await expect.poll(distanceFromBottom).toBeLessThanOrEqual(4)
+  await expect(page.getByRole('button', { name: 'Scroll to bottom', exact: true })).toHaveCount(0)
+  await expect(transcript.getByText(NEWEST)).toBeInViewport()
+
+  // The reader scrolling up with the wheel keeps their place as the turn grows.
+  await transcript.hover()
+  await page.mouse.wheel(0, -300)
+  await expect(page.getByRole('button', { name: 'Scroll to bottom', exact: true })).toBeVisible()
+  await transcript.evaluate(el => { el.querySelector<HTMLElement>('.trace-block.live')!.style.paddingBottom = '700px' })
+  await expect.poll(distanceFromBottom).toBeGreaterThan(600)
 })
