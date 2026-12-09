@@ -6303,6 +6303,38 @@ def _one_off_timing_error(run_at_date: object, time: object, timezone: object) -
     return "run_at_date must be in the future" if target_dt <= datetime.now(tz) else ""
 
 
+def _restamp_command_approval(entry: ScheduleEntry, base: ScheduleEntry, pcm: Any) -> str:
+    """Re-stamp an approved command schedule a person edited; '' or why it cannot be.
+
+    The approval records which command, prompt, timing and chat an operator
+    agreed to run, so an agent cannot change any of them on its own (the MCP
+    update path refuses those edits). This route is the operator's own signed
+    edit in Automations: the person making it is the approver, so the edited
+    row is approved as it now stands. The approval can only cover a live chat
+    in the row's workspace, though; a target it cannot cover is refused.
+    """
+    if (
+        entry.command_scope_key("", "") == base.command_scope_key("", "")
+        and entry.web_project_id == base.web_project_id
+    ):
+        return ""
+    error = (
+        "An approved command routine runs in one chat of its workspace; "
+        "choose a chat there, or create a new routine for this target."
+    )
+    chat = pcm.get_chat(entry.web_chat_id) if entry.web_chat_id else None
+    project = pcm.get_project(chat.project_id) if chat is not None else None
+    registration = pcm._config.workspace(entry.workspace)
+    if (
+        entry.web_project_id or chat is None or getattr(chat, "archived", False)
+        or project is None or project.workspace != entry.workspace
+        or registration is None or not registration._lifetime_persisted
+    ):
+        return error
+    entry.command_approval = entry.command_scope_key(project.project_id, registration.lifetime_id)
+    return ""
+
+
 async def schedule_detail(request: Request) -> JSONResponse:
     """Handle PATCH (update) and DELETE for a single schedule."""
     schedule_id = request.path_params["schedule_id"]
@@ -6468,6 +6500,10 @@ async def schedule_detail(request: Request) -> JSONResponse:
     # project. Also clears it when the entry becomes project-bound.
     if retargeting:
         stamp_fallback_project(entry, request.app.state.project_chat_manager)
+    if base.command_approval:
+        approval_error = _restamp_command_approval(entry, base, request.app.state.project_chat_manager)
+        if approval_error:
+            return JSONResponse({"error": approval_error}, status_code=400)
     try:
         request.app.state.schedule_manager.replace(
             entry,

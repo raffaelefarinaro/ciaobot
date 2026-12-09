@@ -1012,6 +1012,26 @@ class WebhookStore:
             self._write(records)
             return True
 
+    def release_agent_run(self, trigger_id: str) -> None:
+        """Give back a launch :meth:`count_agent_run` counted for a launch that never started.
+
+        A no-op for a trigger that is gone, a person's again, or has nothing
+        counted: a person taking it over already started the count over.
+        """
+        with self._mutation():
+            records = self._read()
+            record = records.get(trigger_id)
+            if record is None:
+                return
+            current = record.trigger
+            if not current.agent_hops or current.agent_runs <= 0:
+                return
+            records[trigger_id] = _StoredTrigger(
+                trigger=replace(current, agent_runs=current.agent_runs - 1),
+                secret_sha256=record.secret_sha256,
+            )
+            self._write(records)
+
     def delete(self, trigger_id: str, *, expected_revision: int) -> None:
         """Remove a trigger and its verifier under an optimistic revision check.
 

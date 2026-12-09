@@ -292,3 +292,50 @@ async def test_catch_up_uses_the_edited_rows_slot(tmp_path: Path, clock: _Clock)
     holder["clock"] = clock
     assert await mgr.catch_up(now=_NOW) == [entry.schedule_id]
     assert store.get(entry.schedule_id).last_triggered_on == "2026-01-18"
+
+
+async def test_a_wake_catch_up_keeps_the_post_setup_grace(tmp_path: Path, clock: _Clock) -> None:
+    """Startup skips system routines inside the post-setup grace; a wake must too."""
+    store = ScheduleStore(tmp_path)
+    seen: list[bool] = []
+
+    async def probe(provider: str, model: str) -> bool | None:
+        return True
+
+    for grace in (True, False):
+        mgr = ScheduleManager(store=store, provider_reachable=probe, catch_up_grace=lambda grace=grace: grace)
+
+        async def fake_catch_up(now=None, *, skip_system=False):
+            seen.append(skip_system)
+            return []
+
+        mgr.catch_up = fake_catch_up  # type: ignore[method-assign]
+        task = mgr._note_wake(86_400)
+        assert task is not None
+        await task
+    assert seen == [True, False]
+
+
+async def test_the_provider_wait_ends_when_a_drain_begins(tmp_path: Path, clock: _Clock) -> None:
+    """A wake catch-up waiting on the network must not hold an update drain open."""
+    store = ScheduleStore(tmp_path)
+    _missed(store, "a")
+    closed = [False]
+    dispatched: list[str] = []
+
+    async def probe(provider: str, model: str) -> bool | None:
+        closed[0] = True  # the drain starts while the pass is waiting
+        return False
+
+    async def dispatch(entry, model, mode, provider, *, target_chat_id=None):
+        dispatched.append(entry.schedule_id)
+
+    mgr = ScheduleManager(
+        store=store, dispatch_to_web=dispatch, provider_reachable=probe,
+        admission_closed=lambda: closed[0],
+    )
+    assert await mgr.catch_up(now=_NOW) == []
+    await _drain()
+    assert dispatched == []
+    assert clock.now < schedules.CATCH_UP_PROBE_MAX_DELAY_S
+    assert mgr.work_count() == 0

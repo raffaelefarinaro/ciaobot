@@ -3033,8 +3033,12 @@ class ScheduleManager:
         on_loop_stopped: _OnLoopStopped | None = None,
         provider_reachable: _ProviderReachable | None = None,
         catch_up_stagger_s: float = 0.0,
+        catch_up_grace: Callable[[], bool] | None = None,
     ) -> None:
         self._store = store
+        # True within the post-setup grace window: a wake's catch-up then
+        # leaves the system routines out, as the startup pass does.
+        self._catch_up_grace = catch_up_grace
         self._resolve_target = resolve_target
         # Asked by `catch_up` before it fires missed runs; None skips the wait.
         self._provider_reachable = provider_reachable
@@ -3052,8 +3056,9 @@ class ScheduleManager:
         # archived) ends it, None (its archive is in progress) skips this tick
         # so a refused archive cannot lose the loop.
         self._owner_alive = owner_alive
-        # Whether the chat holds an open question or approval for the person. A
-        # loop's wake would fail against it, so it skips and retries instead.
+        # Whether the chat holds an open question, approval or action card for
+        # the person. A loop's run would be skipped against it, so it skips and
+        # retries instead, before the run is counted.
         self._chat_awaiting_answer = chat_awaiting_answer
         self._dispatch_to_web = dispatch_to_web
         self._prepare_chat = prepare_chat
@@ -3377,6 +3382,7 @@ class ScheduleManager:
         now: datetime,
         *,
         slot_day: str | None = None,
+        agent_routine: bool | None = None,
     ) -> str:
         """Stamp a fresh dispatch identity on ``entry`` and return it.
 
@@ -3395,6 +3401,10 @@ class ScheduleManager:
         a dispatch with none (an interval run, or a manual run before the first
         slot) simply records no completion day.
 
+        ``agent_routine`` says whether the stored row is an agent's routine,
+        for a caller that raised this run's depth on the entry (an agent's
+        run-now on a person's routine is not counted against it).
+
         The caller persists the entry; this only mutates it.
         """
         if slot_day is None:
@@ -3404,18 +3414,21 @@ class ScheduleManager:
             )
         dispatch_id = new_dispatch_id(slot_day)
         entry.last_dispatch_id = dispatch_id
-        if is_agent_routine(entry):
+        if is_agent_routine(entry) if agent_routine is None else agent_routine:
             # Counted in the dispatch's own write: a run that starts is a run.
             entry.run_count += 1
         return dispatch_id
 
-    def _agent_run_capped(self, entry: ScheduleEntry, base: ScheduleEntry) -> bool:
+    def _agent_run_capped(
+        self, entry: ScheduleEntry, base: ScheduleEntry, *, agent_routine: bool | None = None,
+    ) -> bool:
         """Pause an agent schedule that has used its runs, instead of firing it.
 
         The row stays, paused, with ``last_status`` saying why, so the person
         sees it in Automations and can resume it (which lifts the cap).
         """
-        if not is_agent_routine(entry) or entry.run_count < AGENT_SCHEDULE_MAX_RUNS:
+        routine = is_agent_routine(entry) if agent_routine is None else agent_routine
+        if not routine or entry.run_count < AGENT_SCHEDULE_MAX_RUNS:
             return False
         if entry.enabled or entry.last_status != AGENT_RUN_CAP_STATUS:
             logger.warning(
@@ -3555,7 +3568,9 @@ class ScheduleManager:
         entry.last_status = "missing-chat"
         self._persist(entry, base)
 
-    async def _fire_interval(self, entry: ScheduleEntry, now: datetime) -> str | None:
+    async def _fire_interval(
+        self, entry: ScheduleEntry, now: datetime, *, agent_routine: bool | None = None,
+    ) -> str | None:
         """Start one interval run. Returns the target chat id, or None.
 
         ``prepare_chat`` may re-point ``entry.web_chat_id`` at a replacement
@@ -3585,7 +3600,7 @@ class ScheduleManager:
         # As read, before prepare_chat may re-point the binding: the scoped
         # write persists that re-home and nothing else.
         base = dataclasses.replace(entry)
-        if self._agent_run_capped(entry, base):
+        if self._agent_run_capped(entry, base, agent_routine=agent_routine):
             return None
         _, model, mode, provider = (
             self._resolve_target(entry)
@@ -3626,7 +3641,7 @@ class ScheduleManager:
         # Interval entries have no expected slot (compute_last_expected_run
         # returns None for them), so the id carries no occurrence — it is here
         # purely so a superseded run cannot write its status over a newer one.
-        dispatch_id = self._begin_dispatch(entry, now, slot_day="")
+        dispatch_id = self._begin_dispatch(entry, now, slot_day="", agent_routine=agent_routine)
         if not self._persist(entry, base):
             # Deleted since it was read: nothing may start for a row that is gone.
             return None
@@ -3755,7 +3770,7 @@ class ScheduleManager:
         await self._fire_interval(entry, now)
 
     async def _dispatch_interval_now(
-        self, entry: ScheduleEntry, now: datetime | None = None
+        self, entry: ScheduleEntry, now: datetime | None = None, *, agent_routine: bool | None = None,
     ) -> dict:
         """Fire one interval run immediately, even while the entry is disabled."""
         result: dict = {
@@ -3778,7 +3793,7 @@ class ScheduleManager:
                 "status": "busy",
                 "chat_id": entry.web_chat_id or "",
             }
-        chat_id = await self._fire_interval(entry, current)
+        chat_id = await self._fire_interval(entry, current, agent_routine=agent_routine)
         if self._store.get(entry.schedule_id) is None:
             # Deleted while the run was being started: nothing started.
             return {**result, "status": "refused", "error": "the schedule was deleted"}
@@ -3811,6 +3826,9 @@ class ScheduleManager:
             return {"schedule_id": entry.schedule_id, "status": "refused",
                     "error": f"an agent's schedule pauses after {AGENT_SCHEDULE_MAX_RUNS} runs; "
                              "a person resuming it lifts the cap"}
+        # Counting follows the stored row: an agent's run-now on a person's
+        # routine runs at the agent's depth but is not an agent routine's run.
+        agent_routine = is_agent_routine(entry)
         # Before `base` is taken, so the per-run depth is never written back.
         entry.agent_hops = max(entry.agent_hops, agent_hops)
         base = dataclasses.replace(entry)
@@ -3824,7 +3842,7 @@ class ScheduleManager:
             return {"status": "refused", "error": refusal}
         current = now or _now_utc()
         if is_interval(entry):
-            return await self._dispatch_interval_now(entry, current)
+            return await self._dispatch_interval_now(entry, current, agent_routine=agent_routine)
         _, model, mode, provider = (
             self._resolve_target(entry)
             if self._resolve_target is not None
@@ -3840,7 +3858,7 @@ class ScheduleManager:
         # serves today's slot, and one before it serves yesterday's, which is
         # the same rule `was_dispatched_since` has always applied to the
         # dispatch stamp.
-        self._begin_dispatch(entry, current)
+        self._begin_dispatch(entry, current, agent_routine=agent_routine)
         # Always dispatch in the background for manual "Run now" so the API can
         # return the prepared chat_id immediately and the PWA can link to the
         # live run while it is still streaming.
@@ -4254,6 +4272,8 @@ class ScheduleManager:
         Polls with exponential backoff for at most CATCH_UP_REACHABILITY_WAIT_S.
         A provider with no endpoint to probe, or whose probe raised, counts as
         reachable: the wait only ever delays the pass, it never drops a run.
+        Ends as soon as a restart drain closes admission: the pass holds
+        ``work_count`` up while it waits, and the caller stops on the same check.
         """
         if self._provider_reachable is None or not providers:
             return
@@ -4267,6 +4287,8 @@ class ScheduleManager:
                 *(probe(provider, model) for provider, model in pending), return_exceptions=True,
             )
             pending = [key for key, result in zip(pending, results) if result is False]
+            if self._admission_refuses():
+                return
             if not pending:
                 if waited:
                     logger.info("Schedule catch-up: providers reachable again; firing missed runs")
@@ -4298,7 +4320,8 @@ class ScheduleManager:
 
         async def run() -> None:
             try:
-                fired = await self.catch_up()
+                grace = self._catch_up_grace is not None and bool(self._catch_up_grace())
+                fired = await self.catch_up(skip_system=grace)
                 if fired:
                     logger.info("Wake catch-up fired %d schedule(s): %s", len(fired), ", ".join(fired))
             except Exception:

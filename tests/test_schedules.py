@@ -2159,3 +2159,35 @@ def test_a_rows_agent_hops_load_and_an_unreadable_value_stays_deep(
     (tmp_path / "schedules.json").write_text(json.dumps({"schedules": [row]}), encoding="utf-8")
     current = ScheduleStore(tmp_path).get("sched-hops1")
     assert current is not None and current.agent_hops == loaded
+
+
+@pytest.mark.parametrize("frequency", ["daily", "interval"])
+async def test_an_agents_run_now_does_not_count_against_a_persons_routine(
+    tmp_path, frequency: str
+) -> None:
+    """The run starts at the agent's depth; the row stays a person's, uncounted."""
+    from ciao.schedules import ScheduleManager, ScheduleStore
+
+    store = ScheduleStore(tmp_path)
+    entry = store.create(
+        daily_time_utc="08:00", prompt="mine", model="sonnet", chat_id=0,
+        frequency=frequency, provider="claude",
+        **({"interval_minutes": 30} if frequency == "interval" else {}),
+    )
+    seen_hops: list[int] = []
+
+    async def dispatch(entry, model, mode, provider, *, target_chat_id=None):
+        seen_hops.append(entry.agent_hops)
+        return {"status": "ok"}
+
+    mgr = ScheduleManager(
+        store=store, dispatch_to_web=dispatch,
+        prepare_chat=lambda entry, prompt, model, mode, provider: "chat-run",
+    )
+    await mgr.dispatch_now(entry.schedule_id, agent_hops=2)
+    await asyncio.gather(*mgr._run_tasks)
+
+    assert seen_hops == [2]
+    stored = store.get(entry.schedule_id)
+    assert stored is not None
+    assert (stored.agent_hops, stored.run_count) == (0, 0)

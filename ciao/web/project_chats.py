@@ -11909,6 +11909,20 @@ class ProjectChatManager:
         chat = self._chats.get(chat_id)
         return chat is not None and bool(chat.pending_question or chat.pending_permission)
 
+    def chat_needs_person(self, chat_id: str) -> bool:
+        """True while a scheduled run into this chat would be skipped for the person.
+
+        An open question or approval, or an open, working or waiting action
+        card: the same rule the schedule dispatcher skips a run on. The
+        scheduler asks it before it counts a loop's run, so a loop waiting on
+        a card does not spend its runs.
+        """
+        chat = self._chats.get(chat_id)
+        return chat is not None and bool(
+            chat.pending_question or chat.pending_permission
+            or any(action.state in ("open", "working", "waiting") for action in chat.actions)
+        )
+
     def _rehome_interval_chat(
         self, entry: ScheduleEntry, prompt: str
     ) -> ChatInfo | None:

@@ -873,6 +873,7 @@ class ScheduleDispatcher:
             return {"status": "error"}
         if command_requested:
             if entry.command_approval and self._target_has_pending_work(entry.web_chat_id or ""):
+                self._give_back_run(_sched_schedule_id, _sched_dispatch_id)
                 return {"status": "busy"}
             command_cwd, command_env = self._host.schedule_command_env(entry)
             command_workspace = command_env.get("CIAO_ACTIVE_WORKSPACE", "")
@@ -919,7 +920,7 @@ class ScheduleDispatcher:
             chat.pending_question or chat.pending_permission
             or any(action.state in ("open", "working", "waiting") for action in chat.actions)
         ):
-            self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, "skipped")
+            self._skip_unstarted(_sched_schedule_id, _sched_dispatch_id)
             return {**result, "status": "skipped"}
 
         # Save the original model for fixed-chat dispatches. Interval entries
@@ -1081,7 +1082,7 @@ class ScheduleDispatcher:
                 start_revision = self._host._chats.get(target_id)
                 start_index = start_revision.user_turn_count if start_revision is not None else 0
                 if entry.command_approval and self._target_has_pending_work(target_id):
-                    self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, "skipped")
+                    self._skip_unstarted(_sched_schedule_id, _sched_dispatch_id)
                     return {**result, "status": "skipped"}
                 care_token = (
                     CareDispatchToken(_sched_exec_workspace, queue_workspace.lifetime_id, start_revision, start_index, stops)
@@ -1101,7 +1102,7 @@ class ScheduleDispatcher:
                     start_revision.pending_question or start_revision.pending_permission
                     or any(action.state in ("open", "working", "waiting") for action in start_revision.actions)
                 ):
-                    self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, "skipped")
+                    self._skip_unstarted(_sched_schedule_id, _sched_dispatch_id)
                     return {**result, "status": "skipped"}
                 if care_token is not None:
                     stream = self._host.start_stream(
@@ -1375,11 +1376,33 @@ class ScheduleDispatcher:
         ))
         return result
 
-    def _stamp_row_outcome(self, schedule_id: str, dispatch_id: str, status: str) -> None:
-        """Write a run's outcome onto the stored row, if the row still names it."""
-        if not schedule_id or status not in {
+    def _skip_unstarted(self, schedule_id: str, dispatch_id: str) -> None:
+        """Record a run skipped before its turn started, and give back its count.
+
+        The scheduler counts an agent routine's run when it dispatches it; a
+        run that is refused, deferred or busy is not a run, and one skipped
+        here (the chat holds a question, an approval or an open action) never
+        started a turn either. A loop is not counted for this at all: the
+        scheduler checks the same rule before it counts a loop's run.
+        """
+        self._stamp_row_outcome(schedule_id, dispatch_id, "skipped", give_back_run=True)
+
+    def _give_back_run(self, schedule_id: str, dispatch_id: str) -> None:
+        """Give back the count of a run that stopped before its turn started."""
+        self._stamp_row_outcome(schedule_id, dispatch_id, "", give_back_run=True)
+
+    def _stamp_row_outcome(
+        self, schedule_id: str, dispatch_id: str, status: str, *, give_back_run: bool = False,
+    ) -> None:
+        """Write a run's outcome onto the stored row, if the row still names it.
+
+        With ``give_back_run`` the run the scheduler counted for this dispatch
+        is taken back off a loop or an agent routine, in the same write.
+        """
+        stamps = status in {
             "error", "ok", "skipped", schedule_support.RUN_STATUS_RETRYING,
-        }:
+        }
+        if not schedule_id or not (stamps or give_back_run):
             return
         store = cast(ScheduleStore | None, getattr(self._host, "schedule_store", None))
         if store is None:
@@ -1388,7 +1411,18 @@ class ScheduleDispatcher:
         if latest is None:
             return
         base = dataclasses.replace(latest)
-        if schedule_support.stamp_run_outcome(latest, dispatch_id, status):
+        changed = stamps and schedule_support.stamp_run_outcome(latest, dispatch_id, status)
+        if (
+            give_back_run
+            and latest.run_count > 0
+            and schedule_support.dispatch_is_current(latest, dispatch_id)
+            # A loop's count only goes up (the store refuses lowering it); the
+            # scheduler asks `chat_needs_person` before it counts one instead.
+            and schedule_support.is_agent_routine(latest)
+        ):
+            latest.run_count -= 1
+            changed = True
+        if changed:
             try:
                 store.replace(latest, base=base)
             except schedule_support.ScheduleNotFound:
