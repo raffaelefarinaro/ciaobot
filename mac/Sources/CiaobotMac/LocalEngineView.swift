@@ -12,9 +12,8 @@ struct LocalEngineView: View {
     let connection: LocalConnectionModel.Phase
     let canRetry: Bool
     let onTryAgain: () -> Void
-    /// **Connect to Another Server…** runs through the mode-switch
-    /// confirmation (S6) and then stops the engine, saves the external choice
-    /// and shows the ordinary connection screen.
+    /// **Connect to Another Server…** saves the external choice and shows the
+    /// ordinary connection screen; the engine is left as it is.
     let onConnectExternal: () -> Void
     /// Retry releasing the local WebKit view before clearing its saved store.
     var onForgetSavedSignIn: (() -> Void)? = nil
@@ -52,7 +51,7 @@ struct LocalEngineView: View {
                         Spacer(minLength: 8)
                         if shown.actions.contains(.connectElsewhere) {
                             Button("Connect to Another Server…", action: onConnectExternal)
-                                .accessibilityHint("Stops the engine and shows the connection screen for another server.")
+                                .accessibilityHint("Shows the connection screen for another server. Ciaobot on this Mac is left as it is.")
                         }
                     }
                 }

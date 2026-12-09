@@ -25,6 +25,7 @@ struct CiaobotMacApp: App {
                 appSettings: appDelegate.appSettings,
                 supervisor: appDelegate.supervisor,
                 takeover: appDelegate.takeover,
+                thisMac: appDelegate.thisMac,
                 engineMode: appDelegate.mode,
                 modeStore: appDelegate.engineMode,
                 onModeChange: { appDelegate.modeDidChange($0) }
@@ -456,6 +457,7 @@ final class TestWindowReporter {
 final class ConnectionViewTestHooks {
     var connectRunningEngine: ((Origin, LocalEngineTLSIdentity) -> Void)?
     var connectToAnotherServer: (() -> Void)?
+    var useThisMac: (() -> Void)?
     var localConnectionPhase: (() -> LocalConnectionModel.Phase)?
 }
 
@@ -476,9 +478,10 @@ struct ConnectionView: View {
     @State private var canRetryLocalForget = false
     @State private var didAutoConnect = false
     @State private var viewTracker = SessionViewTracker()
-    /// The engine mode this connection session runs in. Initialized from the
-    /// launch's resolved mode; **Connect to Another Server…** switches it to
-    /// external mid-session, behind the confirmation (S6).
+    /// The server this window shows: This Mac (local) or another (external).
+    /// Initialized from the launch's resolved mode; **Connect to Another
+    /// Server…** switches it to external mid-session while the engine keeps
+    /// running in the background.
     @State private var engineMode: EngineMode
     /// The local-mode connection decisions (probe, replace, failure, bounded
     /// retry). A class so the decisions stay testable without a rendered view.
@@ -500,6 +503,9 @@ struct ConnectionView: View {
     /// The 1.x takeover (#3129 S7) that runs before the local engine starts.
     /// Nil in tests and when the app carries no usable engine.
     private let takeover: EngineTakeover?
+    /// The engine on This Mac as a server of its own: the Servers page's Stop
+    /// and Start. Nil in tests unless injected.
+    private let thisMac: ThisMacEngine?
     /// Settled takeovers. A published value replays to a screen built later.
     private let settledEvents: AnyPublisher<EngineTakeover.Settled, Never>
     /// The running check or the last takeover result, shown as a card on this
@@ -519,9 +525,6 @@ struct ConnectionView: View {
     private let refreshOverview: () -> Void
     private let overviewFeed: () -> ChatListProviding?
     private let hostStore: HostListStoring
-    /// Presents the mode-switch confirmation (S6). The real one is the AppKit
-    /// dialog; tests record the call and decide.
-    private let presentModeSwitchDialog: @MainActor (EngineLifecycle.ModeSwitchDialog) -> Bool
     /// Tells the app delegate (quit path, tray) about an in-session mode switch.
     private let onModeChange: (@MainActor (EngineMode) -> Void)?
     /// Arm64 only: an Intel Mac has no bundled engine to use.
@@ -551,9 +554,9 @@ struct ConnectionView: View {
         appSettings: AppSettingsBridge? = nil,
         supervisor: EngineSupervisor? = nil,
         takeover: EngineTakeover? = nil,
+        thisMac: ThisMacEngine? = nil,
         engineMode: EngineMode = .external,
         modeStore: EngineModeStoring? = nil,
-        modeSwitchDialog: (@MainActor (EngineLifecycle.ModeSwitchDialog) -> Bool)? = nil,
         onModeChange: (@MainActor (EngineMode) -> Void)? = nil,
         testHooks: ConnectionViewTestHooks? = nil,
         hostIsArm64: Bool = EngineSupervisor.hostIsArm64,
@@ -570,11 +573,6 @@ struct ConnectionView: View {
         self.hostStore = hostStore
         self.refreshOverview = refreshOverview
         self.overviewFeed = overviewFeed
-        self.presentModeSwitchDialog = modeSwitchDialog ?? { dialog in
-            EngineLifecycle.presentConfirmation(
-                title: dialog.title, body: dialog.body, confirm: dialog.confirm, cancel: dialog.cancel
-            )
-        }
         #if DEBUG
         let testOrigin = TestLaunch.origin()
         let testLaunchRequested = TestLaunch.autoConnectRequested()
@@ -616,6 +614,7 @@ struct ConnectionView: View {
         self.autoConnectTarget = engineMode == .local ? nil : autoConnectTarget
         self.supervisor = supervisor
         self.takeover = takeover
+        self.thisMac = thisMac
         self.settledEvents = takeover?.$settled.compactMap { $0 }.eraseToAnyPublisher()
             ?? Empty<EngineTakeover.Settled, Never>(completeImmediately: false).eraseToAnyPublisher()
         self.modeStore = modeStore
@@ -645,7 +644,7 @@ struct ConnectionView: View {
                         connection: localPhase,
                         canRetry: localModel.canRetry,
                         onTryAgain: { self.tryAgainLocal() },
-                        onConnectExternal: { self.confirmAndConnectToAnotherServer() },
+                        onConnectExternal: { self.connectToAnotherServer() },
                         onForgetSavedSignIn: canRetryLocalForget ? { self.forgetLocalSavedSignIn() } : nil,
                         forgetMessage: forgetMessage
                     )
@@ -757,11 +756,20 @@ struct ConnectionView: View {
                            rename: { target, name in
                                hostStore.rename(target, label: name)
                                overviewHosts = hostStore.hosts
-                           }, forget: forgetOverviewHost)
+                           }, forget: forgetOverviewHost,
+                           thisMacEngine: thisMac.map { engine in
+                               ServerOverview.ThisMacEngineControls(
+                                   state: engine.supervisor.state,
+                                   states: engine.supervisor.$state.eraseToAnyPublisher(),
+                                   start: { engine.start() },
+                                   stop: { engine.requestStop() }
+                               )
+                           })
         }
         .onAppear {
             testHooks?.connectRunningEngine = { self.connectRunningEngine($0, tlsIdentity: $1) }
             testHooks?.connectToAnotherServer = { self.connectToAnotherServer() }
+            testHooks?.useThisMac = { self.useThisMac() }
             testHooks?.localConnectionPhase = { self.localConnectionPhase }
             launchOnAppear()
             // A tray request posted while this window had no view waits in the
@@ -770,10 +778,9 @@ struct ConnectionView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .ciaobotChangeServer)) { _ in
             if engineMode == .local {
-                // The app-menu command and the tray row land here too. Only
-                // the confirmation stops the engine (S6), and the dialog must
-                // not run inside a view update, so it steps out first.
-                DispatchQueue.main.async { self.confirmAndConnectToAnotherServer() }
+                // The app-menu command and the tray row land here too: the
+                // window leaves This Mac, and the engine keeps running.
+                DispatchQueue.main.async { self.connectToAnotherServer() }
                 return
             }
             guard origin != nil else { return }
@@ -792,7 +799,7 @@ struct ConnectionView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .ciaobotSwitchServer)) { note in
             // A Servers row in the tray. The request runs outside this view
-            // update, so the confirmation can appear, as Change Server's does.
+            // update, as Change Server's does.
             DispatchQueue.main.async { self.takeQueuedServerSwitch() }
         }
         // Editing the address to another server is a different connection
@@ -1212,14 +1219,17 @@ struct ConnectionView: View {
             : "Could not verify the server’s startup response. Check the address and try again."
     }
 
-    /// **Use Ciaobot on This Mac** (external → local): saves the local choice,
-    /// tells the app delegate, then starts the engine; the running-origin
-    /// watcher connects when it is up. (The 1.x takeover check, S7, runs
-    /// before the start once it exists.) Internal for tests.
+    /// **Use Ciaobot on This Mac** (external → local): saves the local choice
+    /// and enables This Mac, tells the app delegate, then shows the engine. An
+    /// engine already running in the background is connected at once (it
+    /// publishes no new generation); a starting one connects through the
+    /// running-origin watcher; a stopped one is started (the 1.x takeover
+    /// check, S7, runs before the start). Internal for tests.
     func useThisMac() {
         guard offersThisMac, let supervisor else { return }
         dropSession()
         modeStore?.mode = .local
+        modeStore?.thisMacEnabled = true
         modeStore?.rolledBackTakeovers = 0
         engineMode = .local
         localModel.reset()
@@ -1227,13 +1237,27 @@ struct ConnectionView: View {
         engineDown = false
         onModeChange?(.local)
         connectionResult = nil
-        // The 1.x takeover check (S7) runs first and starts the engine itself
-        // once it settles on "no takeover" or "moved". Without it, start now.
-        if let takeover {
-            connectionResult = .checking()
-            takeover.startLocal()
-        } else {
-            supervisor.start()
+        switch supervisor.state {
+        case .running:
+            if let identity = supervisor.runningTLSIdentity, let running = identity.origin {
+                connectRunningEngine(running, tlsIdentity: identity)
+            }
+        case .starting:
+            // A takeover still in flight owns this start; show its check.
+            if takeover?.isRunning == true { connectionResult = .checking() }
+        case .stopping:
+            // A Stop is draining; the status screen offers Try Again once it ends.
+            break
+        case .stopped, .failed, .portInUse:
+            // The 1.x takeover check (S7) runs first and starts the engine
+            // itself once it settles on "no takeover" or "moved". Without it,
+            // start now.
+            if let takeover {
+                connectionResult = .checking()
+                takeover.startLocal()
+            } else {
+                supervisor.start()
+            }
         }
     }
 
@@ -1276,7 +1300,12 @@ struct ConnectionView: View {
     }
 
     private func switchToExternal(connectTo origin: Origin?, saveChoice: Bool) {
-        if saveChoice { modeStore?.mode = .external }
+        if saveChoice {
+            // The engine stays off on purpose: the next launch neither shows
+            // nor starts This Mac until the user picks it again.
+            modeStore?.mode = .external
+            modeStore?.thisMacEnabled = false
+        }
         engineMode = .external
         onModeChange?(.external)
         localModel.reset()
@@ -1315,9 +1344,9 @@ struct ConnectionView: View {
     }
 
     /// One Servers row from the tray. This Mac is the same request as **Use
-    /// Ciaobot on This Mac**. A saved host is probed first; leaving local mode
-    /// for it asks the single S6 confirmation before the probe, and the engine
-    /// keeps running until the host answers. Internal for tests.
+    /// Ciaobot on This Mac**. A saved host is probed first; leaving This Mac for
+    /// it asks nothing, and the engine keeps running whatever the answer.
+    /// Internal for tests.
     func switchServer(to request: ServerSwitchRequest) {
         guard !busy else { return }
         switch request {
@@ -1329,17 +1358,15 @@ struct ConnectionView: View {
     }
 
     private func switchToHost(_ target: Origin, destination: PinnedWidgetDestination? = nil) {
-        let leavingLocal = engineMode == .local
-        if leavingLocal && !presentModeSwitchDialog(EngineLifecycle.modeSwitchDialog) { return }
-        probeAndSwitch(to: target, leavingLocal: leavingLocal, destination: destination)
+        probeAndSwitch(to: target, destination: destination)
     }
 
     /// Probes `target` and changes anything only after it answers. A host that
-    /// does not answer changes nothing: the mode stays as it was, the engine and
-    /// session keep running, and the reason is shown. Only an answering host is
-    /// remembered and saved (Connect's rules). When leaving local mode, the
-    /// engine stops only here, after the answer, through `connectToAnotherServer`.
-    private func probeAndSwitch(to target: Origin, leavingLocal: Bool, destination: PinnedWidgetDestination?) {
+    /// does not answer changes nothing: the window stays where it was, and the
+    /// reason is shown. Only an answering host is remembered and saved
+    /// (Connect's rules). Leaving This Mac goes through `connectToAnotherServer`,
+    /// which never stops the engine.
+    private func probeAndSwitch(to target: Origin, destination: PinnedWidgetDestination?) {
         // The live connection is the session's: it is what the tray shows, and
         // it is never stale inside a probe completion.
         guard session?.currentOrigin?.canonicalKey != target.canonicalKey, tasks.beginCheck() else { return }
@@ -1362,9 +1389,9 @@ struct ConnectionView: View {
             // Sign-in persistence and its default are computed for the address,
             // so the field names the new host before its session is built.
             self.address = target.url.absoluteString
-            if leavingLocal {
-                // Stops the engine, saves external, cancels any takeover and
-                // drops the local session in one step.
+            if self.engineMode == .local {
+                // Saves external and drops the local session in one step; the
+                // engine keeps running in the background.
                 self.connectToAnotherServer()
             } else {
                 // Same teardown as Change Server: the previous host's session
@@ -1446,23 +1473,16 @@ struct ConnectionView: View {
     }
 
     /// Every connect-to-another-server surface in local mode (the status
-    /// screen's button, the app-menu command ⇧⌘L, and the tray row) confirms
-    /// once before the engine stops (S6). Cancel leaves the engine and the
-    /// running session exactly as they were. External mode never shows this
-    /// dialog, so its surfaces keep their shipped behaviour.
-    func confirmAndConnectToAnotherServer() {
-        guard engineMode == .local, !forgetting else { return }
-        guard presentModeSwitchDialog(EngineLifecycle.modeSwitchDialog) else { return }
-        connectToAnotherServer()
-    }
-
-    /// **Connect to Another Server…** from the engine status screen (after
-    /// confirmation): stop the engine, save the external choice, and show the
-    /// ordinary connection screen. Internal for tests.
+    /// screen's button, the app-menu command ⇧⌘L, the tray row, and a Servers
+    /// row for a saved host once it answered): save the external choice and
+    /// show the ordinary connection screen. Nothing is asked and the engine is
+    /// not stopped: This Mac keeps serving chats and schedules in the
+    /// background and stays enabled; a 1.x takeover still in flight finishes
+    /// there too. Internal for tests.
     func connectToAnotherServer() {
         guard !forgetting else { return }
-        if let supervisor { supervisor.stop {} }
         modeStore?.mode = .external
+        modeStore?.thisMacEnabled = true
         modeStore?.rolledBackTakeovers = 0
         engineMode = .external
         onModeChange?(.external)

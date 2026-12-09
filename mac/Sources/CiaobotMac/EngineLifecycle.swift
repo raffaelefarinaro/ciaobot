@@ -98,17 +98,18 @@ enum EngineLifecycle {
     /// less time, so the stop is still bounded.
     static let systemQuitGrace: TimeInterval = 20
 
-    /// One quit decision for every launch shape:
-    /// - external mode, or no engine, leaves at once — there is nothing this
-    ///   app owns to stop (`portInUse` is the same: the port is held by
-    ///   something this app did not start, and quitting it does not stop that);
+    /// One quit decision from the engine alone, whichever server the window
+    /// shows (a This Mac engine running in the background drains too):
+    /// - no engine, or a stopped or failed one, leaves at once — there is
+    ///   nothing this app owns to stop (`portInUse` is the same: the port is
+    ///   held by something this app did not start, and quitting it does not
+    ///   stop that);
     /// - a stop that is already in progress is joined, so the app leaves only
     ///   after the drain finishes;
-    /// - a system quit of a starting or running local engine stops it and
-    ///   never asks;
-    /// - a user quit of a starting or running local engine asks first.
-    static func terminationPlan(mode: EngineMode, engineState: EngineState?, quitReason: QuitReason) -> TerminationPlan {
-        guard mode == .local, let engineState else { return .terminateNow }
+    /// - a system quit of a starting or running engine stops it and never asks;
+    /// - a user quit of a starting or running engine asks first.
+    static func terminationPlan(engineState: EngineState?, quitReason: QuitReason) -> TerminationPlan {
+        guard let engineState else { return .terminateNow }
         switch engineState {
         case .stopped, .failed, .portInUse:
             return .terminateNow
@@ -123,22 +124,36 @@ enum EngineLifecycle {
         }
     }
 
-    // MARK: Mode-switch confirmation copy
+    // MARK: This Mac engine
 
-    /// The mode-switch confirmation's fixed copy (S6).
-    struct ModeSwitchDialog: Equatable {
-        let title: String
-        let body: String
-        let confirm: String
-        let cancel: String
+    /// Whether the engine on This Mac should run. The stored choice wins; an
+    /// install that predates it (nil) follows the mode, so an existing local
+    /// install keeps its engine and an external one starts nothing new.
+    static func thisMacEnabled(saved: Bool?, mode: EngineMode) -> Bool {
+        saved ?? (mode == .local)
     }
 
-    static let modeSwitchDialog = ModeSwitchDialog(
-        title: "Connect to another server?",
-        body: "Ciaobot on this Mac stops while you use another server.",
-        confirm: "Connect to Another Server",
-        cancel: "Cancel"
-    )
+    /// Whether a launch starts the engine. Local mode always does (a missing
+    /// engine then reports its fixed failure on the status screen). Another
+    /// server in the window starts it only when This Mac is enabled and the
+    /// engine can actually run here.
+    static func startsEngineAtLaunch(mode: EngineMode, enabled: Bool, canRun: Bool) -> Bool {
+        mode == .local || (enabled && canRun)
+    }
+
+    /// The Stop confirmation's two buttons, in presentation order.
+    static let stopConfirmButton = "Stop"
+    static let stopCancelButton = "Cancel"
+
+    /// The Stop confirmation's fixed copy (Servers page). The blocker line
+    /// follows the quit dialog's rules.
+    static func stopMessage(blockers: Int?) -> (title: String, body: String) {
+        var body = "Chats and schedules on this Mac stop until you start it again."
+        if let blockers, blockers > 0 {
+            body += " Chats or background work are still running and will be interrupted."
+        }
+        return ("Stop Ciaobot on This Mac?", body)
+    }
 
     /// The real AppKit confirmation: a two-button modal alert with `confirm`
     /// first, so Return confirms and Escape cancels.
@@ -318,5 +333,42 @@ final class LoginLaunchWindowCloser {
             return
         }
         schedule(Self.interval) { [self] in attempt() }
+    }
+}
+
+/// The This Mac row's engine options and status line on the Servers page, as
+/// pure values so the decisions are testable without a sheet.
+enum ThisMacEngineRow {
+    enum Action: Hashable {
+        case stop
+        case start
+    }
+
+    static let stopTitle = "Stop Ciaobot on This Mac…"
+    static let startTitle = "Start Ciaobot on This Mac"
+
+    /// Stop while the engine is starting or running, offered only when This
+    /// Mac is not the window's server (the current one is stopped by quitting).
+    /// Start while it is stopped, failed or held off its port. Nothing while a
+    /// stop drains.
+    static func actions(state: EngineState, current: Bool) -> [Action] {
+        switch state {
+        case .starting, .running: return current ? [] : [.stop]
+        case .stopped, .failed, .portInUse: return [.start]
+        case .stopping: return []
+        }
+    }
+
+    /// The row's engine line while This Mac is not the window's server.
+    static func subtitle(state: EngineState) -> String {
+        switch state {
+        case .running: return "Running in the background"
+        case .starting: return "Starting…"
+        case .stopping: return "Stopping…"
+        case .stopped: return "Stopped"
+        case .portInUse(let port): return "Stopped: port \(port) is in use"
+        case .failed(let message):
+            return MenuTextSanitizer.sanitize(message, limit: 96, fallback: "Could not start")
+        }
     }
 }

@@ -482,8 +482,12 @@ final class ConnectionFlowTests: XCTestCase {
             "\"Update Ciaobot", "\"Try Updating Ciaobot", "\"Installing Ciaobot", "\"Ciaobot was updated",
             "\"Check Again",
         ]
+        // The Servers page's Start for This Mac's engine is not the removed
+        // installer's button, so its exact title is the one allowed match.
+        let allowed = ["\"Start Ciaobot on This Mac\""]
         for file in files {
-            let text = try String(contentsOf: file, encoding: .utf8)
+            var text = try String(contentsOf: file, encoding: .utf8)
+            for phrase in allowed { text = text.replacingOccurrences(of: phrase, with: "") }
             for term in banned {
                 XCTAssertNil(text.range(of: term, options: .caseInsensitive),
                              "\(file.lastPathComponent) still mentions the removed engine installer: \(term)")
