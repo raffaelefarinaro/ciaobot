@@ -7475,6 +7475,20 @@ async def runtime_issues_endpoint(request: Request) -> JSONResponse:
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
+async def runtime_issues_dismiss_endpoint(request: Request) -> JSONResponse:
+    """Home's Dismiss: stop counting the engine errors logged so far; the log is kept."""
+    if not host_browser_request(request):
+        return JSONResponse({"error": "Open Home on the computer running Ciaobot."}, status_code=403)
+
+    from ciao.debug_report import dismiss_runtime_issues, home_error_records
+
+    config = request.app.state.config
+    workspace = config.primary_workspace()
+    await asyncio.to_thread(dismiss_runtime_issues, config.workspace_root)
+    records = await asyncio.to_thread(home_error_records, config.workspace_root) if workspace else []
+    return JSONResponse({"workspace": workspace, "count": len(records)}, headers={"Cache-Control": "no-store"})
+
+
 def _workspace_move_guard(request: Request) -> JSONResponse | None:
     if _workspace_move_local(request):
         return None

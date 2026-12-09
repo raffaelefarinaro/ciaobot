@@ -138,6 +138,7 @@ from ciao.web.routes_api import (
     run_schedule_now,
     schedule_detail,
     startup_status_endpoint,
+    runtime_issues_dismiss_endpoint,
     runtime_issues_endpoint,
     menubar_chats_endpoint,
     status_endpoint,
@@ -480,6 +481,7 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         # host-only reads/opens: session + host_browser_request; never in _LOOPBACK_ONLY_API
         Route("/api/welcome", welcome_status, methods=["GET"]),
         Route("/api/runtime-issues", runtime_issues_endpoint, methods=["GET"]),
+        Route("/api/runtime-issues/dismiss", runtime_issues_dismiss_endpoint, methods=["POST"]),
         Route("/api/welcome/password", welcome_password, methods=["GET"]),
         Route("/api/welcome/open-folder", welcome_open_folder, methods=["POST"]),
         Route("/api/welcome/dismiss", welcome_dismiss, methods=["POST"]),
