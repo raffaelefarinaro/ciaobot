@@ -1198,8 +1198,11 @@
                 placement="top-start"
                 :labelled-by="isRecoveryPicker ? domId('model-picker-recovery-title') : ''"
                 :described-by="isRecoveryPicker ? domId('model-picker-recovery-note') : ''"
+                refreshable
+                :refreshing="modelsRefreshing"
                 @select="selectModel"
                 @close="handleModelPickerClose"
+                @refresh="refreshModels"
               >
                 <template v-if="isRecoveryPicker" #header>
                   <div class="model-picker-recovery">
@@ -3979,6 +3982,7 @@ const onNativeDragLeave = () => { if (!props.inactive) handleNativeFileDragLeave
 const onNativeDrop = (e: Event) => { if (!props.inactive) handleNativeFileDrop(e) }
 
 let modelsSeq = 0
+const modelsRefreshing = ref(false)
 function applyModelsResponse(response: ModelsResponse): void {
   modelsResponse.value = response
   models.value = response.models
@@ -3986,16 +3990,25 @@ function applyModelsResponse(response: ModelsResponse): void {
   providerDefaults.value = response.provider_defaults || {}
   thinkingLevels.value = response.thinking_levels || {}
 }
-async function loadModels(authChangeProviders: readonly string[] = []): Promise<void> {
+async function loadModels(authChangeProviders: readonly string[] = [], force = false): Promise<void> {
   const seq = ++modelsSeq
   try {
-    const r = await api.get<ModelsResponse>('/api/models')
+    const r = await api.get<ModelsResponse>(force ? '/api/models?refresh=1' : '/api/models')
     // Quick reopens can resolve out of order; only the newest request lands.
     if (seq !== modelsSeq) return
     applyModelsResponse(withoutProviderCatalogs(r, taskStore.uncertainModelProviders))
   } catch {
     if (seq !== modelsSeq || !authChangeProviders.length) return
     for (const provider of authChangeProviders) taskStore.markModelCatalogUncertain(provider)
+  }
+}
+async function refreshModels(): Promise<void> {
+  if (modelsRefreshing.value) return
+  modelsRefreshing.value = true
+  try {
+    await loadModels([], true)
+  } finally {
+    modelsRefreshing.value = false
   }
 }
 watch(
