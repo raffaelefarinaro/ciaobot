@@ -83,6 +83,13 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 logger = logging.getLogger(__name__)
 
+# Retries that wait out a failure of the provider a person was talking to (usage
+# limit, expired sign-in, lost connection on an attended turn). A person's
+# successful turn in the same chat supersedes them. Retries armed on purpose are
+# left alone: an agent's unattended network retry ("network") and a literal
+# hourly retry ("text").
+_PERSON_SUPERSEDES_RETRY_KINDS = frozenset({"quota", "auth", "connection"})
+
 CAPABILITY_QUESTION_TIMEOUT_S = 30
 CAPABILITY_IMAGE_MESSAGE = (
     "Image input not sent — this model can't see images. "
@@ -1564,6 +1571,26 @@ class ChatStreaming:
                 chat_now = self._host._chats.get(chat_id)
                 if chat_now is not None and chat_now.retry_status == "pending":
                     self._host._clear_chat_retry(chat_now)
+            elif (
+                turn_succeeded and not had_error and not is_retry and not turn_unattended
+                and not began_compact and not stream.network_retry_armed
+            ):
+                # A person's own turn just succeeded while an earlier prompt waits
+                # out a provider failure: that failure no longer blocks the chat
+                # (often the person switched model), and the person has taken the
+                # conversation on. Replaying the old prompt later would repeat
+                # work, and its "usage limit reached" card would stay up meanwhile.
+                chat_now = self._host._chats.get(chat_id)
+                if (
+                    chat_now is not None
+                    and chat_now.retry_status == "pending"
+                    and chat_now.retry_recovery == ""
+                    and chat_now.retry_kind in _PERSON_SUPERSEDES_RETRY_KINDS
+                ):
+                    logger.info("chat %s: a person's turn succeeded; dropping the pending %s retry",
+                                chat_id, chat_now.retry_kind)
+                    self._host._clear_chat_retry(chat_now)
+                    self._host._settle_schedule_retry(chat_id, succeeded=True)
             if not had_error and not_started is None and last_answer_text.strip():
                 snippet = self._host._result_snippet(last_answer_text)
                 chat_now = self._host._chats.get(chat_id)
