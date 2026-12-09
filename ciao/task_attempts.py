@@ -161,6 +161,9 @@ because it is the hand-off the next attempt reads, and bounded because the task
 file's log quotes it.
 """
 
+_MAX_RUNTIME_CHARS = 200
+"""Characters of a recorded provider or model id; longer is not an id."""
+
 MAX_HISTORY = 500
 """Records one workspace's document keeps in total.
 
@@ -257,6 +260,12 @@ class TaskAttempt:
     #: stop, detach or delegation) drops it. While the task's newest attempt
     #: carries it, an agent cannot complete the task.
     agent_released: bool = False
+    #: The provider and model the attempt's chat was created on: the explicit
+    #: choice, else the defaults that chat resolved. A retry re-delegates on
+    #: these, so it never lands on a different, unconfirmed runtime. Empty on
+    #: rows written before they were recorded.
+    provider: str = ""
+    model: str = ""
 
     @property
     def is_live(self) -> bool:
@@ -828,6 +837,8 @@ class TaskAttemptStore:
         attempt_id: str = "",
         state: str = "running",
         agent_released: bool = False,
+        provider: str = "",
+        model: str = "",
     ) -> AttemptStart:
         """Begin one attempt, or hand back the live one this task already has.
 
@@ -881,6 +892,8 @@ class TaskAttemptStore:
                 updated_at=now,
                 owner=_PROCESS_TOKEN,
                 agent_released=agent_released,
+                provider=_runtime_value(provider),
+                model=_runtime_value(model),
             )
             records[attempt.attempt_id] = attempt
             minted.append(attempt.attempt_id)
@@ -1194,7 +1207,15 @@ def _encode(record: TaskAttempt) -> dict[str, Any]:
         "summary": record.summary,
         "seen_update_id": record.seen_update_id,
         "agent_released": record.agent_released,
+        "provider": record.provider,
+        "model": record.model,
     }
+
+
+def _runtime_value(value: object) -> str:
+    """A recorded provider or model id, or ``""`` for anything that is not one."""
+    text = value.strip() if isinstance(value, str) else ""
+    return text if 0 < len(text) <= _MAX_RUNTIME_CHARS and text.isprintable() else ""
 
 
 def _decode_entry(attempt_id: Any, entry: Any, *, path_name: str) -> TaskAttempt:
@@ -1264,6 +1285,9 @@ def _decode_entry(attempt_id: Any, entry: Any, *, path_name: str) -> TaskAttempt
         seen_update_id=_seen_update_id(entry.get("seen_update_id")),
         # Absent on older rows: nothing an agent released was recorded then.
         agent_released=entry.get("agent_released") is True,
+        # Absent on older rows: a retry of one reads its chat instead.
+        provider=_runtime_value(entry.get("provider")),
+        model=_runtime_value(entry.get("model")),
     )
 
 

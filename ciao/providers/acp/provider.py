@@ -518,10 +518,17 @@ class AcpProvider(BaseProvider):
                     require_selected_model=request.require_selected_model,
                 )
             except ModelNotConfirmed:
+                # Same outcome as ModeNotApplied below: the prompt never reached the agent.
+                # prompt_not_sent makes the chat's Retry re-send the original request (here
+                # the delegated task prompt) rather than "continue" a turn the agent never
+                # saw, and the session id keeps that retry in this session.
+                logger.warning("%s did not start the turn: the selected model was not confirmed.", self.spec.id)
                 yield ResultEvent(
                     type="result",
                     is_error=True,
                     result=f"{self.spec.id} could not confirm the selected model; the turn did not run.",
+                    session_id=session.session_id,
+                    prompt_not_sent=True,
                 )
                 return
             except ModeNotApplied:

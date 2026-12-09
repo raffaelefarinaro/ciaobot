@@ -1185,6 +1185,9 @@ async def test_delegation_first_turn_preserves_the_selected_runtime(
         assert "could not confirm the selected model" in chat.last_error
         assert prompts == []
         assert chat.helper.get("require_selected_model") is True
+        # The task prompt never reached the agent, so the chat's Retry re-sends
+        # it as it was instead of asking the agent to "continue" a turn it never saw.
+        assert "Draft the synthetic runbook" in chat.failure_resend.get("prompt", "")
         assert len(model_sets) == (2 if selection == "unconfirmed" else 0)
     else:
         assert chat.last_response_status == "success", chat.last_error

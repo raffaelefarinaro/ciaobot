@@ -3713,6 +3713,10 @@ class CiaoControlPlane:
                 attempt_id=attempt_id,
                 state="running",
                 agent_released=inherited,
+                # The runtime the chat resolved, kept on the attempt so a retry
+                # repeats it even after this chat is deleted.
+                provider=str(getattr(chat, "provider", "") or ""),
+                model=str(getattr(chat, "model", "") or ""),
             ),
         )
         attempt = started.attempt
@@ -4744,6 +4748,12 @@ class CiaoControlPlane:
         is still working on would be a second turn nobody asked for. A released
         attempt holds nothing, so retrying it is the ordinary delegation of a free
         task and goes through the same path.
+
+        The retry runs on the provider and model the retried attempt ran on, and
+        holds that model to the same confirmation a delegation's explicit choice
+        gets. Without them the delegation would fall through to the workspace
+        default: a different model the person never chose for this task. A row
+        written before attempts recorded their runtime reads it from its chat.
         """
         if attempt.is_live:
             raise ControlPlaneError(
@@ -4752,6 +4762,10 @@ class CiaoControlPlane:
                 "before starting another.",
             )
         document = self._attempt_task(workspace, attempt)
+        provider, model = attempt.provider, attempt.model
+        if not provider and (chat := self.pcm.get_chat(attempt.chat_id)) is not None:
+            provider = str(getattr(chat, "provider", "") or "")
+            model = str(getattr(chat, "model", "") or "")
         outcome = self.workspace_task_delegate(
             workspace,
             document.record.id,
@@ -4759,6 +4773,8 @@ class CiaoControlPlane:
             project_id=None,
             actor=actor,
             mode=mode,
+            provider=provider or None,
+            model=model or None,
             turn=turn,
         )
         return {**outcome, "retried": True}
