@@ -52,7 +52,9 @@ from ciao.webhooks import (
     LAUNCHING,
     MAX_PENDING_RECEIPTS,
     WebhookReceiver,
+    WebhookReceiverError,
     WebhookStore,
+    WebhookStoreError,
     WebhookTrigger,
     _RateWindow,
     reset_rate_limits,
@@ -546,3 +548,74 @@ async def test_no_sender_input_reaches_model_or_permission_selection(
     assert escaped.count(EVENT_FENCE_OPEN) == 1
     assert escaped.count(EVENT_FENCE_CLOSE) == 1
     assert "</webhook-event>" not in escaped.replace(EVENT_FENCE_CLOSE, "", 1)
+
+
+# ── An agent-armed trigger's launch cap ─────────────────────────────────────
+
+
+def _arm_as_agent(world: _World) -> None:
+    current = world.store.get(world.trigger.trigger_id)
+    world.store.update(
+        current.trigger_id, expected_revision=current.revision, agent_hops=1
+    )
+    world.trigger = world.store.get(current.trigger_id)
+    assert world.trigger.agent_hops == 1 and world.trigger.agent_runs == 0
+
+
+@pytest.mark.parametrize("which", ["journal", "store"])
+async def test_an_unreadable_cap_settles_the_receipt_failed_instead_of_raising(
+    tmp_path: Path, monkeypatch, which: str
+) -> None:
+    """The cap check reads the journal and writes the store; either can refuse.
+
+    Raising out of dispatch left the receipt `accepted`, killed the route's
+    background task and stopped the startup sweep early. It is an outcome like
+    any other refusal: the receipt is `failed` and nothing ran.
+    """
+    world = _World(tmp_path, project_id="proj-alpha")
+    _arm_as_agent(world)
+    receipt_id = world.accept()
+    pcm = _FakePcm(_personal_world())
+    if which == "journal":
+        def unreadable(*_args: Any) -> int:
+            raise WebhookReceiverError("journal unreadable", code="receipt_unavailable")
+
+        monkeypatch.setattr(world.receiver, "launches_since", unreadable)
+    else:
+        def gone(*_args: Any, **_kwargs: Any) -> bool:
+            raise WebhookStoreError("no such trigger", code="not_found")
+
+        monkeypatch.setattr(world.store, "count_agent_run", gone)
+
+    settled = await dispatch_receipt(world.receiver, world.store, pcm, receipt_id)
+
+    assert settled is not None and settled.status == FAILED
+    assert "could not be checked" in settled.detail
+    assert pcm.created == [] and pcm.started == []
+
+
+async def test_a_launch_that_never_started_gives_its_agent_run_back(
+    tmp_path: Path,
+) -> None:
+    """Only a launch that started spends one of the trigger's lifetime runs."""
+    world = _World(tmp_path, project_id="proj-gone")
+    _arm_as_agent(world)
+    refused = await dispatch_receipt(
+        world.receiver, world.store, _FakePcm(_personal_world()), world.accept(key="k1")
+    )
+    assert refused is not None and refused.status == FAILED
+    assert world.store.get(world.trigger.trigger_id).agent_runs == 0
+
+    (tmp_path / "second").mkdir()
+    world2 = _World(tmp_path / "second", project_id="proj-alpha")
+    _arm_as_agent(world2)
+    failing = _FakePcm(_personal_world(), stream_error=RuntimeError("provider down"))
+    failed = await dispatch_receipt(world2.receiver, world2.store, failing, world2.accept(key="k1"))
+    assert failed is not None and failed.status == FAILED
+    assert world2.store.get(world2.trigger.trigger_id).agent_runs == 0
+
+    launched = await dispatch_receipt(
+        world2.receiver, world2.store, _FakePcm(_personal_world()), world2.accept(key="k2")
+    )
+    assert launched is not None and launched.status == LAUNCHED
+    assert world2.store.get(world2.trigger.trigger_id).agent_runs == 1
