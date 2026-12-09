@@ -38,9 +38,9 @@ for current commands; do not invent version-sensitive install or login syntax.
 For provider login or installation prefer the existing Settings flow. For MCP
 sign-in use [MCP servers](/settings/extensions#mcp) (Settings → Extensions → MCP servers), whose button runs the
 agent's own MCP command. Read `references/install-and-settings.md` for setup,
-manual setup details. For an operator-run command,
-provide the command for review and point to **Chat details → Open → Terminal**;
-the user runs it. See
+manual setup details. For an operator-run command, raise it with
+`chat_needs_action` (kind `command`): the user reviews it and runs it from the
+chat's terminal (**Chat details → Open → Terminal** also works without one). See
 `references/terminal.md` for the shell's boundaries.
 
 ## Capability areas

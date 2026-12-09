@@ -234,7 +234,7 @@ def test_disclosed_memory_procedures_remain_available() -> None:
         assert instruction in procedures, instruction
 
 
-def test_system_prompt_points_operator_steps_to_sidebar_terminal() -> None:
+def test_system_prompt_raises_user_steps_as_needs_action_cards() -> None:
     text = mi.managed_mcp_core()
-    for fact in ("Chat details → Open → Terminal", "engine's computer", "cannot drive", "bypass permissions", "dedicated sign-in", "provider TUI"):
+    for fact in ("`chat_needs_action`", "`request_provider_settings`", "sudo", "cannot drive", "bypass permissions", "provider TUI"):
         assert fact in text

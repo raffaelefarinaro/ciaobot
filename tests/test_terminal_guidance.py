@@ -216,3 +216,25 @@ def _mcp_sources() -> tuple[str, str]:
 
 def test_guidance_places_mcp_signin_in_chat_details_not_inline_cards() -> None:
     _assert_mcp_recovery_location(*_mcp_sources())
+
+
+def test_the_needs_action_tool_teaches_every_kind_and_its_closed_values() -> None:
+    """The agent only sees the tool description, so it must name every kind
+    the agent may raise and every value a closed set accepts."""
+    from ciao.chat_actions import _DEVICE_TOOLS, AGENT_ACTION_KINDS, RESTART_REASONS, SYSTEM_SETTINGS
+    from ciao.execution_modes import MODE_RANK
+
+    doc = OPERATIONS_BY_NAME["chat_needs_action"].description
+    expected = {*AGENT_ACTION_KINDS, *SYSTEM_SETTINGS, *RESTART_REASONS, *_DEVICE_TOOLS, *MODE_RANK}
+    missing = sorted(term for term in expected if not re.search(rf"\b{re.escape(term)}\b", doc))
+    assert not missing, f"chat_needs_action never names {missing}"
+    assert "request_provider_settings" in doc
+
+
+def test_guidance_sends_agents_to_the_needs_action_tool() -> None:
+    """Agents were told the card could not be raised, so they never raised it."""
+    prompt = (STOCK.parent / "system_prompt.md").read_text(encoding="utf-8")
+    offer = _section(_reference("terminal.md"), "Asking the user to run a command")
+    for text in (prompt, offer, _section(_skill(), "Connecting providers")):
+        assert "chat_needs_action" in text
+    assert "cannot currently raise" not in offer
