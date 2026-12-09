@@ -139,7 +139,7 @@
 
     <!-- Messages + comment sidebar -->
     <div class="chat-with-sidebar">
-    <div class="messages" :class="{ 'messages--empty': !blockingHistoryLoad && transcriptEmpty && !inputText.trim() }" ref="messagesEl" :aria-busy="view.messageHistoryLoading" :style="{ overflowAnchor: isNearBottom ? 'none' : 'auto' }" @scroll.passive="checkScroll" @click="handleHighlightClick" @mouseover="onChatHighlightHover" @mouseout="onChatHighlightHoverOut">
+    <div class="messages" :class="{ 'messages--empty': !blockingHistoryLoad && transcriptEmpty && !inputText.trim() }" ref="messagesEl" :aria-busy="view.messageHistoryLoading" :style="{ overflowAnchor: isNearBottom ? 'none' : 'auto' }" @scroll.passive="checkScroll" @wheel.passive="noteReaderScroll" @touchmove.passive="noteReaderScroll" @keydown="noteReaderScroll" @pointerdown="holdReaderPointer" @click="handleHighlightClick" @mouseover="onChatHighlightHover" @mouseout="onChatHighlightHoverOut">
       <!-- Selecting a message (click or Enter) outlines it and shows its
          actions, leaving the rest of the transcript readable; clicking the
          message again or pressing Esc puts it back. -->
@@ -2719,14 +2719,36 @@ function onLiveTraceBodyClick(e: MouseEvent): void {
   liveTraceOpen.value = false
 }
 
+// Only the reader's own input takes the transcript off the bottom. Layout
+// lowers the offset too: a row that shrinks clamps it, and when the live turn
+// grows before the next frame the view is left short of the newest message.
+// That is not the reader leaving, so the bottom keeps following.
+const READER_SCROLL_MS = 600
+let readerScrollUntil = 0
+let readerPointerHeld = false
+function noteReaderScroll() {
+  readerScrollUntil = performance.now() + READER_SCROLL_MS
+}
+// A scrollbar drag scrolls with the pointer held and no wheel or touch event.
+function holdReaderPointer() {
+  readerPointerHeld = true
+  noteReaderScroll()
+}
+function releaseReaderPointer() {
+  if (!readerPointerHeld) return
+  readerPointerHeld = false
+  noteReaderScroll()
+}
+function readerIsScrolling() {
+  return readerPointerHeld || performance.now() < readerScrollUntil
+}
+
 function checkScroll() {
   const el = messagesEl.value
   if (!el) return
   const threshold = 4
-  const movedUp = el.scrollTop < lastScrollTop - 1
+  const movedUp = el.scrollTop < lastScrollTop - 1 && readerIsScrolling()
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= threshold
-  // A scroll event can also fire during reflow. Remaining at the same offset
-  // while the transcript grows does not mean the reader left the bottom.
   isNearBottom.value = atBottom || (isNearBottom.value && !movedUp)
   lastScrollTop = el.scrollTop
   if (view.isStreaming && movedUp && !isNearBottom.value) liveTraceReading.value = true
@@ -2810,6 +2832,8 @@ function landOnReply() {
   } else if (reply.offsetHeight > el.clientHeight - 32) {
     const delta = reply.getBoundingClientRect().top - el.getBoundingClientRect().top
     el.scrollTop = el.scrollTop + delta - 16
+    lastScrollTop = el.scrollTop
+    isNearBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight <= 4
   } else {
     scrollToBottom()
   }
@@ -3842,8 +3866,10 @@ function scrollToHighlight(id: string): void {
   if (!root) return
   const hl = root.querySelector(`.comment-highlight[data-comment-id="${id}"]`) as HTMLElement | null
   if (!hl) return
-  const top = offsetTopWithin(hl, root) - (root.clientHeight - hl.offsetHeight) / 2
-  root.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+  const top = Math.max(0, offsetTopWithin(hl, root) - (root.clientHeight - hl.offsetHeight) / 2)
+  // A deliberate move up: stop following the bottom so the highlight stays put.
+  if (root.scrollHeight - top - root.clientHeight > 4) isNearBottom.value = false
+  root.scrollTo({ top, behavior: 'smooth' })
 }
 
 // Click from a pending chat-comment chip: scroll the conversation to the
@@ -4036,6 +4062,8 @@ onMounted(async () => {
   window.addEventListener('ciao:native-file-drag-enter', onNativeDragEnter)
   window.addEventListener('ciao:native-file-drag-leave', onNativeDragLeave)
   window.addEventListener('ciao:native-file-drop', onNativeDrop)
+  window.addEventListener('pointerup', releaseReaderPointer)
+  window.addEventListener('pointercancel', releaseReaderPointer)
   scrollToBottom()
   if (messagesEl.value && messagesContentEl.value && typeof ResizeObserver !== 'undefined') {
     // The scroll viewport can stay the same size while a message above it grows.
@@ -4070,6 +4098,8 @@ onBeforeUnmount(() => {
   if (typeof document !== 'undefined') {
     document.removeEventListener('selectionchange', onChatSelectionChange)
   }
+  window.removeEventListener('pointerup', releaseReaderPointer)
+  window.removeEventListener('pointercancel', releaseReaderPointer)
   messagesResizeObserver?.disconnect()
   messagesResizeObserver = null
   if (clockTimer) { clearInterval(clockTimer); clockTimer = null }

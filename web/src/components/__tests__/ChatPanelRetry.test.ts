@@ -1489,11 +1489,30 @@ describe('ChatPanel retry from error bubble', () => {
     messages.scrollTop = 100
     await wrapper.find('.messages').trigger('scroll')
 
+    // Only the reader's own scroll input leaves the bottom.
+    await wrapper.find('.messages').trigger('wheel')
     messages.scrollTop = 0
     await wrapper.find('.messages').trigger('scroll')
     expect(messages.style.overflowAnchor).toBe('auto')
 
     messages.scrollTop = 100
+    await wrapper.find('.messages').trigger('scroll')
+    expect(messages.style.overflowAnchor).toBe('none')
+    wrapper.unmount()
+  })
+
+  it('keeps following the bottom when layout, not the reader, lowers the offset', async () => {
+    const { wrapper } = await mountPanel()
+    const messages = wrapper.find('.messages').element as HTMLElement
+    Object.defineProperty(messages, 'scrollHeight', { configurable: true, value: 200 })
+    Object.defineProperty(messages, 'clientHeight', { configurable: true, value: 100 })
+    messages.scrollTop = 100
+    await wrapper.find('.messages').trigger('scroll')
+
+    // A row above shrinks, clamping the offset, and the live turn grows before
+    // the next frame: the view sits short of the end with no reader input.
+    Object.defineProperty(messages, 'scrollHeight', { configurable: true, value: 500 })
+    messages.scrollTop = 40
     await wrapper.find('.messages').trigger('scroll')
     expect(messages.style.overflowAnchor).toBe('none')
     wrapper.unmount()

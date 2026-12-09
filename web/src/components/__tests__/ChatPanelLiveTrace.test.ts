@@ -647,6 +647,7 @@ describe('ChatPanel live trace', () => {
       Object.defineProperty(messages, 'scrollHeight', { configurable: true, get: () => messages.querySelector('.live-update') ? 9000 : 10000 })
       await wrapper.get('.messages').trigger('scroll')
       if (opts.scrolledUp) {
+        messages.dispatchEvent(new Event('wheel'))
         messages.scrollTop = 3000
         await wrapper.get('.messages').trigger('scroll')
       }
@@ -790,8 +791,7 @@ describe('ChatPanel live trace', () => {
     await flushPromises()
 
     const messagesEl = wrapper.get('.messages').element
-    // End the open-time pin-to-bottom window (a rAF loop that re-pins for 700ms
-    // after mount) so it cannot overwrite the scroll positions stubbed below.
+    // The reader's wheel: only their own input takes the view off the bottom.
     messagesEl.dispatchEvent(new Event('wheel'))
     stubMetrics(messagesEl, { scrollHeight: 2000, clientHeight: 500, scrollTop: 1500 })
     messagesEl.dispatchEvent(new Event('scroll'))
@@ -810,15 +810,15 @@ describe('ChatPanel live trace', () => {
     expect(wrapper.get('.trace-block').classes()).not.toContain('open')
   })
 
-  async function streamingPanel(releaseOpenPin = true, expandLive = false) {
+  async function streamingPanel(readerScrolls = true, expandLive = false) {
     const ctx = await mountPanel()
     ctx.store.messages['chat-1'] = turnMessages().slice(0, 1)
     ctx.store.streaming['chat-1'] = true
     await flushPromises()
     if (expandLive) await ctx.wrapper.get('.trace-block.live .trace-summary').trigger('click')
     const messagesEl = ctx.wrapper.get('.messages').element
-    // End the open-time pin-to-bottom window so only turn-end logic moves the view.
-    if (releaseOpenPin) messagesEl.dispatchEvent(new Event('wheel'))
+    // The reader's wheel: only their own input takes the view off the bottom.
+    if (readerScrolls) messagesEl.dispatchEvent(new Event('wheel'))
     return { ...ctx, messagesEl }
   }
 
@@ -873,7 +873,7 @@ describe('ChatPanel live trace', () => {
     expect(wrapper.get('.trace-block').classes()).not.toContain('open')
   })
 
-  it('lands on a tall reply even while the chat-open bottom pin is still running', async () => {
+  it('lands on a tall reply when the reader never scrolled', async () => {
     const { store, messagesEl } = await streamingPanel(false)
     stubReplyGeometry(messagesEl)
     stubMetrics(messagesEl, { scrollHeight: 5000, clientHeight: 500, scrollTop: 4500 })
