@@ -565,28 +565,36 @@
              into the finished trace, or becomes the reply in place. Announced
              once per text step, when the step is finished. -->
         <span class="sr-only" aria-live="polite" aria-atomic="true">{{ liveUpdateAnnouncement }}</span>
+        <!-- The same text step the open trace draws (gutter rule, message
+             glyph, trace text), so it reads as part of the work, not as a
+             reply: only the trace's newest step, without its scroll box. -->
         <div
           v-if="showLiveUpdate"
-          class="live-update"
+          class="trace-body live-update"
           :class="{ 'live-update--clipped': liveUpdateOverflows && !liveUpdateExpanded }"
           :data-update-key="liveUpdateKey"
         >
-          <div
-            :id="domId('live-update-body')"
-            :key="liveUpdateKey"
-            ref="liveUpdateBodyEl"
-            class="live-update-body message-content"
-            :class="{ 'live-update-body--expanded': liveUpdateExpanded }"
-            v-html="liveUpdateHtml"
-          ></div>
-          <button
-            v-if="liveUpdateOverflows"
-            type="button"
-            class="live-update-more"
-            :aria-expanded="liveUpdateExpanded"
-            :aria-controls="domId('live-update-body')"
-            @click="toggleLiveUpdate"
-          >{{ liveUpdateExpanded ? 'Show less' : 'Show more' }}</button>
+          <div class="trace-step trace-step--note" :class="{ 'trace-step--now': liveUpdateStreaming }">
+            <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z" /></svg></span>
+            <div class="live-update-step">
+              <div
+                :id="domId('live-update-body')"
+                :key="liveUpdateKey"
+                ref="liveUpdateBodyEl"
+                class="trace-text live-update-body"
+                :class="{ 'trace-streaming': liveUpdateStreaming, 'live-update-body--expanded': liveUpdateExpanded }"
+                v-html="liveUpdateHtml"
+              ></div>
+              <button
+                v-if="liveUpdateOverflows"
+                type="button"
+                class="live-update-more"
+                :aria-expanded="liveUpdateExpanded"
+                :aria-controls="domId('live-update-body')"
+                @click="toggleLiveUpdate"
+              >{{ liveUpdateExpanded ? 'Show less' : 'Show more' }}</button>
+            </div>
+          </div>
         </div>
         <div
           v-if="liveTraceOpen && (view.currentTimeline.length || view.currentStreamingText || view.currentStreamingThinking)"
@@ -6499,18 +6507,18 @@ onMounted(() => {
   line-height: 1.55;
 }
 
-/* The latest interim update under the live Working line: the agent's own
-   words, set like an answer, clipped to ten lines until Show more. A new
-   update replaces it in place; only its opacity eases in, so the height
-   change is a single step the bottom pin absorbs. */
-.live-update {
-  margin: 2px 0 4px;
-  font-size: var(--text-base);
-  line-height: 1.55;
-  color: var(--fg);
+/* The latest interim update under the collapsed live Working line: the
+   open trace's newest text step (chatTrace.css draws the gutter rule, glyph
+   and trace text), without the open trace's scroll box, clipped to ten
+   lines until Show more. A new update replaces it in place; only its
+   opacity eases in, so the height change is a single step the bottom pin
+   absorbs. */
+.trace-block.live .trace-body.live-update {
+  max-height: none;
+  overflow: visible;
 }
 .live-update-body {
-  max-height: calc(1.55em * 10);
+  max-height: calc(1.5em * 10);
   overflow: hidden;
   animation: live-update-in 180ms var(--ease);
 }
