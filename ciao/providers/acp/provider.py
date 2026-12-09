@@ -15,7 +15,7 @@ import logging
 import math
 import os
 import time
-from collections.abc import AsyncGenerator, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -66,7 +66,9 @@ from ciao.providers.base import (
 
 logger = logging.getLogger(__name__)
 
-_CATALOG_TTL_S = 300.0
+_CATALOG_TTL_S = 3600.0
+_CATALOG_REFRESH_MIN_AGE_S = 300.0
+_CATALOG_REFRESH_CONCURRENCY = 4
 _CATALOG_PROBE_TIMEOUT_S = 25.0
 _CATALOG_DISCARD_TIMEOUT_S = 3.0
 _CATALOG_LOGOUT_WAIT_S = 32.0
@@ -74,9 +76,11 @@ _CATALOG_REQUEST_TIMEOUT_S = 45.0
 _MANAGED_MCP_SESSION_TIMEOUT_S = 30.0
 _MANAGED_MCP_DISCOVERY_TIMEOUT_S = 10.0
 _MANAGED_MCP_DISCOVERY_POLL_S = 0.05
-# Successful probes only: a failed probe is retried on the next call.
+# Successful probes only: a failed refresh keeps the last good rows and is retried.
 _catalog_cache: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
-_catalog_probes: dict[tuple[str, str], tuple[int, asyncio.Task[list[dict[str, Any]]]]] = {}
+_catalog_probes: dict[
+    tuple[str, str], tuple[int, asyncio.Task[list[dict[str, Any]] | None]]
+] = {}
 _catalog_epochs: dict[str, int] = {}
 _pending_catalog_logouts: dict[str, set[asyncio.Task[Any]]] = {}
 
@@ -117,6 +121,82 @@ def invalidate_acp_catalog(agent_id: str) -> None:
     _catalog_epochs[agent_id] = acp_catalog_epoch(agent_id) + 1
     for key in [key for key in _catalog_cache if key[0] == agent_id]:
         _catalog_cache.pop(key, None)
+
+
+async def refresh_cached_catalogs(config: object) -> None:
+    """Refresh every stale cached ACP model catalog in the background.
+
+    Catalogs are cached per provider and workspace. Only pairs already read by
+    callers are probed; an entry refreshed in the last five minutes is left
+    alone, and a workspace whose directory is gone is dropped instead of being
+    probed hourly.
+    """
+    cached_keys = list(_catalog_cache)
+    if not cached_keys:
+        return
+
+    from ciao import provider_registry
+
+    adapters: dict[str, type[BaseProvider]] = {}
+    for descriptor in provider_registry.descriptors():
+        if not descriptor.acp_spec_path or not provider_registry.is_enabled(config, descriptor.id):
+            continue
+        adapters[descriptor.id] = descriptor.factory()
+
+    now = time.monotonic()
+    semaphore = asyncio.Semaphore(_CATALOG_REFRESH_CONCURRENCY)
+
+    async def refresh(adapter: type[BaseProvider], workspace_root: Path) -> list[dict[str, Any]]:
+        async with semaphore:
+            return await adapter.model_catalog(workspace_root, force=True)
+
+    refreshes = []
+    for key in cached_keys:
+        agent_id, workspace_root = key
+        adapter = adapters.get(agent_id)
+        cached = _catalog_cache.get(key)
+        if adapter is None or cached is None:
+            continue
+        if now - cached[0] < _CATALOG_REFRESH_MIN_AGE_S:
+            continue
+        root = Path(workspace_root)
+        if not root.is_dir():
+            _catalog_cache.pop(key, None)
+            continue
+        refreshes.append(refresh(adapter, root))
+
+    if not refreshes:
+        return
+    results = await asyncio.gather(*refreshes, return_exceptions=True)
+    for result in results:
+        if isinstance(result, Exception):
+            logger.warning("model catalog background refresh failed (%s).", type(result).__name__)
+
+
+async def shutdown_catalog_probes() -> None:
+    """Cancel and drain probe sessions before the app closes."""
+    probes = [task for _, task in _catalog_probes.values()]
+    for task in probes:
+        task.cancel()
+    if probes:
+        await asyncio.gather(*probes, return_exceptions=True)
+    _catalog_probes.clear()
+
+
+async def run_catalog_refresh_loop(
+    config: object,
+    *,
+    interval_s: float | None = None,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> None:
+    """Keep cached model catalogs warm, refreshing each stale entry periodically."""
+    interval = _CATALOG_TTL_S if interval_s is None else interval_s
+    while True:
+        await sleep(interval)
+        try:
+            await refresh_cached_catalogs(config)
+        except Exception as exc:  # noqa: BLE001 — a background refresh must not stop future hours
+            logger.warning("model catalog background refresh failed (%s).", type(exc).__name__)
 
 
 _DESCRIPTION_MAX = 80
@@ -978,11 +1058,12 @@ class AcpProvider(BaseProvider):
     async def model_catalog(
         cls, workspace_root: Path, *, force: bool = False
     ) -> list[dict[str, Any]]:
-        """Models the agent offers in ``workspace_root``; ``[]`` when the probe fails.
+        """Models the agent offers in ``workspace_root``; ``[]`` when no probe ever succeeded.
 
         Runs on the catalog route only, never on status polls. Successful results are
         cached per (agent, workspace) for ``_CATALOG_TTL_S``; ``force`` bypasses the
         cache. Concurrent reads for the same agent and workspace share an active probe.
+        A failed refresh serves the last good cached rows instead of emptying the picker.
         """
         key = (cls.spec.id, str(workspace_root))
         try:
@@ -1001,7 +1082,12 @@ class AcpProvider(BaseProvider):
                         probe_epoch, task = active
                     rows = await asyncio.shield(task)
                     if epoch == probe_epoch:
-                        return [dict(row) for row in rows] if epoch == acp_catalog_epoch(cls.spec.id) else []
+                        if epoch != acp_catalog_epoch(cls.spec.id):
+                            return []
+                        if rows is not None:
+                            return [dict(row) for row in rows]
+                        cached = _catalog_cache.get(key)
+                        return [dict(row) for row in cached[1]] if cached is not None else []
                     # A request from a newer epoch waits for the old probe's cleanup, then
                     # checks the logout gate again before opening another provider session.
                 logger.warning("%s model catalog skipped while logout is still running.", cls.spec.id)
@@ -1010,7 +1096,9 @@ class AcpProvider(BaseProvider):
         return []
 
     @classmethod
-    async def _refresh_catalog(cls, key: tuple[str, str], epoch: int) -> list[dict[str, Any]]:
+    async def _refresh_catalog(
+        cls, key: tuple[str, str], epoch: int
+    ) -> list[dict[str, Any]] | None:
         try:
             try:
                 rows = await cls._probe_catalog(Path(key[1]))
@@ -1019,13 +1107,13 @@ class AcpProvider(BaseProvider):
                 logger.warning(
                     "%s model catalog probe timed out after %gs.", cls.spec.id, _CATALOG_PROBE_TIMEOUT_S
                 )
-                return []
-            except Exception as exc:  # noqa: BLE001 — a failed probe is an empty catalog
+                return None
+            except Exception as exc:  # noqa: BLE001 — a failed probe serves the last good rows
                 # The adapter's error text stays out of the log, as in the turn path.
                 logger.warning("%s model catalog probe failed (%s).", cls.spec.id, type(exc).__name__)
-                return []
+                return None
             if epoch != acp_catalog_epoch(cls.spec.id):
-                return []
+                return None
             _catalog_cache[key] = (time.monotonic(), rows)
             return rows
         finally:

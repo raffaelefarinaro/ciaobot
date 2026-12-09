@@ -953,6 +953,7 @@ async def archive_workspace_setting(request: Request) -> JSONResponse:
         except (OSError, WorkspaceRegistryConflict, ValueError, RecursionError) as exc:
             logger.exception("Could not save the registry after archiving %s", name)
             return _roll_back(f"the workspace registry could not be saved ({exc})")
+        _invalidate_all_acp_catalogs()
         _refresh_project_manager_workspaces(request)
         _publish_workspaces_changed(request)
         if schedules:
@@ -6499,6 +6500,19 @@ async def schedule_detail(request: Request) -> JSONResponse:
 
 
 # ── Models ───────────────────────────────────────────────────────────────
+
+def _invalidate_all_acp_catalogs() -> None:
+    """Drop provider catalogs whose workspace roots may have just disappeared."""
+    for descriptor in provider_registry.descriptors():
+        if not descriptor.acp_spec_path:
+            continue
+        try:
+            descriptor.factory().invalidate_model_catalog()
+        except Exception as exc:  # noqa: BLE001 — archiving must not fail on a cache drop
+            logger.warning(
+                "Could not invalidate the %s model catalog (%s).", descriptor.id, type(exc).__name__
+            )
+
 
 async def _acp_catalog(
     descriptor: provider_registry.ProviderDescriptor, workspace_root: Path, refresh: bool

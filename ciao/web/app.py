@@ -718,6 +718,8 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
 
         await asyncio.to_thread(login_shell_path)
 
+        from ciao.provider_service import run_catalog_refresh_loop, shutdown_catalog_probes
+
         # The one terminal session manager, started with the app: its
         # sweeper is what prunes the sessions nobody is attached to. It is
         # read off the app state, so the manager the routes use and the
@@ -731,6 +733,10 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
 
         watchdog = EventLoopWatchdog(in_flight_requests)
         watchdog.start()
+        catalog_refresh_task = asyncio.create_task(
+            run_catalog_refresh_loop(config),
+            name="model-catalog-refresh",
+        )
         try:
             if _app.state.mcp_service is not None:
                 _app.state.mcp_manager = make_manager(_app.state.mcp_service)
@@ -740,6 +746,9 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
                 yield
         finally:
             _app.state.mcp_manager = None
+            catalog_refresh_task.cancel()
+            await asyncio.gather(catalog_refresh_task, return_exceptions=True)
+            await shutdown_catalog_probes()
             await watchdog.stop()
             # Shutdown runs even if the lifespan exits by raising or
             # cancellation (not just a normal shutdown message), so provider
