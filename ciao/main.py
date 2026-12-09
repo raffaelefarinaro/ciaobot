@@ -266,6 +266,47 @@ def remove_legacy_background_state(runtime_root: Path) -> bool:
     return True
 
 
+# Runtime files nothing reads or writes since 2.0: the file snapshot store
+# (`<runtime>/snapshots/`, engine-made copies of workspace files for the removed
+# History and Diff tabs) and the lifetime totals of the removed MCP usage
+# table. Each boot deletes them if they are still there. Only these names,
+# each a direct child of the runtime root, and only when it has the kind the
+# engine wrote.
+RETIRED_RUNTIME_DIRNAMES = ("snapshots",)
+RETIRED_RUNTIME_FILENAMES = ("mcp_tool_calls_totals.json",)
+
+
+def remove_retired_runtime_files(runtime_root: Path) -> list[str]:
+    """Delete the retired runtime paths; the names removed.
+
+    A symlink is unlinked and its target left alone. A failure is logged and
+    the next boot tries again. Slow on a large snapshot folder: call it off the
+    event loop.
+    """
+    import shutil
+
+    removed: list[str] = []
+    retired = [(name, True) for name in RETIRED_RUNTIME_DIRNAMES]
+    retired += [(name, False) for name in RETIRED_RUNTIME_FILENAMES]
+    for name, is_dir in retired:
+        path = runtime_root / name
+        try:
+            if path.is_symlink():
+                path.unlink()
+            elif is_dir and path.is_dir():
+                shutil.rmtree(path)
+            elif not is_dir and path.is_file():
+                path.unlink()
+            else:
+                continue
+        except OSError:
+            logger.warning("could not remove retired runtime path %s", path, exc_info=True)
+            continue
+        logger.info("removed retired runtime path %s", path)
+        removed.append(name)
+    return removed
+
+
 # Web Push (RFC 8292) requires a VAPID "sub" contact URI. No push service
 # contacts it, but Apple's (web.push.apple.com, Safari and iOS PWAs) rejects a
 # `localhost` domain with 403 BadJwtToken, so the placeholder uses a real one.
@@ -1466,6 +1507,8 @@ async def _run_server_locked(
 
     # launchd's append-only stdout/stderr still need size maintenance.
     asyncio.create_task(asyncio.to_thread(cap_service_logs, config.state_path.parent))
+    # A large snapshot folder takes a while to delete; never hold startup for it.
+    asyncio.create_task(asyncio.to_thread(remove_retired_runtime_files, config.state_path.parent))
 
     # ── Stale-install self-heal ──────────────────────────────
     # Production updates replace the complete app bundle atomically and then
