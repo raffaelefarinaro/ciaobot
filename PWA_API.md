@@ -1849,4 +1849,8 @@ Onboarding mutations return the full receipt. Revisions are global: a successful
   command, and the original workspace and `web_chat_id`. The saved approval
   covers the command, chosen prompt and timing, and original chat and workspace
   lifetime. Changed inputs or a missing original target prevent the command
-  from running.
+  from running. A signed-in operator's `PATCH /api/schedules/{schedule_id}`
+  that changes those inputs re-stamps the approval for the edited row (the
+  operator's own edit is the approval); one that would move it off a live chat
+  in its workspace returns 400 with an `error` the Automations editor shows.
+  Agents cannot make these edits (`command_requires_operator`).
