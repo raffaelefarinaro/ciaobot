@@ -19,7 +19,12 @@ from ciao.workspaces import WORKSPACE_NAME_RE
 
 Status = Literal["in_progress", "completed", "legacy_exempt"]
 Step = Literal["location", "runtime", "access_memory", "care", "finish"]
+Journey = Literal["full", "short"]
 RECEIPT_FILENAME = "onboarding.json"
+#: Marks the installation journey as the short one (runtime, access, finish).
+#: A sidecar rather than a receipt field: the receipt schema is strict, and an
+#: older engine must still read the receipt after a downgrade.
+SHORT_JOURNEY_FILENAME = "onboarding-short-journey"
 
 
 class OnboardingStateError(ValueError):
@@ -186,3 +191,36 @@ def ensure_startup_receipt(runtime_root: Path, *, workspace_root: Path, bootstra
             (runtime_root / name).is_file() for name in ("web_projects.json", "state.json")
         )
     return ensure_receipt(runtime_root, established_install=established)
+
+
+def installation_journey(runtime_root: Path) -> Journey:
+    """Which installation journey the receipt's ``in_progress`` state means."""
+    return "short" if (runtime_root / SHORT_JOURNEY_FILENAME).is_file() else "full"
+
+
+def open_adopted_journey(runtime_root: Path) -> OnboardingReceipt | None:
+    """Give a folder adopted through the setup form the short journey.
+
+    Called only by browser setup. A folder with existing Ciaobot data gets a
+    ``legacy_exempt`` receipt from setup; here that exemption becomes an
+    in-progress short journey that starts at the runtime step. Completed and
+    in-progress receipts are left alone, and an engine that was already
+    running (which never passes through browser setup) keeps its exemption.
+    """
+    path = _path(runtime_root)
+    with keyed_lock(f"onboarding:{path.resolve()}"):
+        current = read_receipt(runtime_root)
+        if current is None or current.installation.status != "legacy_exempt":
+            return None
+        # The marker first: a reader never sees this in-progress journey as
+        # the full one. A marker beside an exempt receipt means nothing.
+        marker = runtime_root / SHORT_JOURNEY_FILENAME
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("1\n", encoding="utf-8", newline="\n")
+        updated = OnboardingReceipt(
+            current.revision + 1,
+            OnboardingProgress("in_progress", "runtime"),
+            dict(current.workspaces),
+        )
+        _atomic_write(path, _payload(updated))
+        return updated

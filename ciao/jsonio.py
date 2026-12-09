@@ -85,14 +85,18 @@ def write_private_text(path: Path, text: str) -> None:
 
 
 def extract_json(text: str) -> dict | None:
-    """Return the first JSON object in model text, ignoring fences and prose around it."""
+    """Return the first JSON object in model text, ignoring fences and prose around it.
+
+    Only an object counts: a bare array, string or number is not a result.
+    """
     text = text.strip()
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.MULTILINE)
     try:
-        parsed: dict = json.loads(text)
-        return parsed
+        parsed = json.loads(text)
     except Exception:
-        pass
+        parsed = None
+    if isinstance(parsed, dict):
+        return parsed
     start = text.find("{")
     if start == -1:
         return None
@@ -105,8 +109,8 @@ def extract_json(text: str) -> dict | None:
             if depth == 0:
                 blob = text[start : i + 1]
                 try:
-                    parsed_blob: dict = json.loads(blob)
-                    return parsed_blob
+                    parsed_blob = json.loads(blob)
                 except Exception:
                     return None
+                return parsed_blob if isinstance(parsed_blob, dict) else None
     return None

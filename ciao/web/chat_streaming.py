@@ -7,8 +7,8 @@ the between-turns drain, and the transient state those lifecycles need.
 
 The manager-facing methods remain delegating seams. The collaborator calls those
 seams through :class:`ChatStreamingHost`, so tests and integrations that patch
-``stream_chat``, ``_drive_stream``, ``_spawn_detached``, or a drain method on the
-manager still patch the code that executes.
+``stream_chat``, ``_drive_stream``, or a drain method on the manager
+still patch the code that executes.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -69,18 +69,26 @@ from ciao.web.chat_broker import (
     EventsHub,
     ExecutionIdentity,
     apply_file_touches_to_payload,
+    entry_hops,
+    CONTINUATION_ORIGINS,
     event_to_json,
     excludes_queue_evidence,
     transcript_input_origin,
     public_queue,
 )
-from ciao.web.file_snapshots import SnapshotStore
 from ciao import provider_registry, repo_location
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from ciao.web.project_chats import ChatInfo, ProjectInfo
 
 logger = logging.getLogger(__name__)
+
+# Retries that wait out a failure of the provider a person was talking to (usage
+# limit, expired sign-in, lost connection on an attended turn). A person's
+# successful turn in the same chat supersedes them. Retries armed on purpose are
+# left alone: an agent's unattended network retry ("network") and a literal
+# hourly retry ("text").
+_PERSON_SUPERSEDES_RETRY_KINDS = frozenset({"quota", "auth", "connection"})
 
 CAPABILITY_QUESTION_TIMEOUT_S = 30
 CAPABILITY_IMAGE_MESSAGE = (
@@ -158,7 +166,6 @@ class ChatStreamingHost(Protocol):
     _transcripts: TranscriptStore
     _broker: ChatStreamBroker
     _events: EventsHub
-    _snapshots: SnapshotStore
     _shutting_down: bool
 
     def _save(self, *, reason: str = ...) -> None: ...
@@ -170,8 +177,6 @@ class ChatStreamingHost(Protocol):
     def _get_provider(self, chat_id: str) -> ProviderService: ...
 
     def _agent_root_for_chat(self, chat_id: str) -> Path: ...
-
-    def _vault_root_for_chat(self, chat_id: str) -> Path | None: ...
 
     async def reload_provider(self, chat_id: str) -> bool: ...
 
@@ -266,6 +271,17 @@ class ChatStreamingHost(Protocol):
         quota_reset_at: datetime | None = None,
     ) -> bool: ...
 
+    def arm_network_retry(
+        self, chat_id: str, prompt: str = "", *, provenance: dict | None = None,
+        image_refs: list[str] | None = None,
+    ) -> str: ...
+
+    @staticmethod
+    def _failed_turn_provenance(chat: ChatInfo | None) -> dict: ...
+
+    @staticmethod
+    def _image_refs(images: list[ImageAttachment] | None) -> list[str]: ...
+
     def _stop_result_payload(
         self, chat_id: str, *, turn_index: int | None, text: str
     ) -> dict[str, object]: ...
@@ -278,6 +294,7 @@ class ChatStreamingHost(Protocol):
 
 
     def _clear_chat_retry(self, chat: ChatInfo, *, status: str = "") -> None: ...
+    def park_over_mode_ceiling(self, chat_id: str, entry: dict) -> bool: ...
 
     def _release_recovery_claim(self, chat_id: str) -> None: ...
     def _owns_retry(self, chat_id: str, stream: ChatStream) -> bool: ...
@@ -302,13 +319,10 @@ class ChatStreamingHost(Protocol):
         self, chat_id: str, project_id: str, title: str, snippet: str
     ) -> None: ...
 
-    async def _memory_pass_turn_finished(self, chat_id: str) -> bool: ...
-
     def _discard_result_announce(self, chat_id: str) -> None: ...
 
     def _settle_stop_notice(self, chat_id: str) -> None: ...
 
-    def note_unattended_denial(self, chat_id: str) -> None: ...
 
     def notify_loop_run_end(self, chat_id: str) -> None: ...
 
@@ -320,10 +334,6 @@ class ChatStreamingHost(Protocol):
     def _take_claimed_notice(self, chat_id: str, *, adopt: bool) -> str | None: ...
     def _keep_unsent_echo(self, chat_id: str, text: str) -> None: ...
     def _take_unsent_echo(self, chat_id: str) -> str | None: ...
-
-    def _spawn_detached(
-        self, coro: Coroutine[object, object, object], name: str
-    ) -> asyncio.Task[object]: ...
 
     def stream_chat(
         self,
@@ -622,6 +632,24 @@ class ChatStreaming:
         except OSError:
             logger.exception("chat registry save failed at turn end for %s", chat_id)
 
+    def _next_queued(self, chat_id: str, stream: ChatStream) -> dict | None:
+        """Claim one sendable entry, removing blank or over-ceiling chips."""
+        entry = stream.drain_one()
+        skipped = False
+        while entry is not None and (
+            not (str(entry.get("text", "")).strip() or entry.get("images"))
+            or self._host.park_over_mode_ceiling(chat_id, entry)
+        ):
+            stream.finish_drain_one(entry)
+            skipped = True
+            entry = stream.drain_one()
+        if skipped:
+            # The claimed chip clears only on its own user_echo.
+            remaining = stream.pending if entry is None else [entry, *stream.pending]
+            waiting = stream.waiting() if stream.waiting is not None else []
+            stream.publish({"type": "queue_state", "queue": public_queue(remaining, waiting)})
+        return entry
+
     async def drive(
         self,
         *,
@@ -659,6 +687,29 @@ class ChatStreaming:
         last_error_text = ""
         had_provider_progress = False
         repo_hints: list[str] = []
+        repo_loc: dict[str, Any] | None = None
+        refresh_attempted = False
+        refresh_cancelled = False
+
+        async def refresh_location() -> None:
+            nonlocal repo_loc, refresh_attempted, refresh_cancelled
+            refresh_attempted = True
+            repo_loc = None
+            current = asyncio.current_task()
+            if chat_meta is None or (current is not None and current.cancelling()):
+                return
+            try:
+                repo_loc = await asyncio.wait_for(
+                    self._host.refresh_repo_location(chat_id, repo_hints),
+                    repo_location.REFRESH_TIMEOUT_S,
+                )
+            except TimeoutError:
+                logger.warning("repo location refresh timed out for %s", chat_id)
+            except asyncio.CancelledError:
+                refresh_cancelled = True
+            except Exception:  # noqa: BLE001 — location is advisory; never block turn end
+                logger.exception("repo location refresh failed for %s", chat_id)
+
         withdrawn = await self._await_predecessor(chat_id, stream)
         # A compaction is a command, never a chip; only the first pass can be
         # withdrawn, so the flag is consumed there.
@@ -666,6 +717,9 @@ class ChatStreaming:
 
         hidden_turn = False
         retry_armed = False
+        # The failed turn's request when its prompt never reached the agent
+        # (``ResultEvent.prompt_not_sent``): a Retry re-sends it as it was.
+        unsent_failure: dict[str, Any] | None = None
         not_started: PromptNotStartedEvent | None = None
         completed_execution: ExecutionIdentity | None = None
 
@@ -679,8 +733,45 @@ class ChatStreaming:
             retry_armed = retry_armed or armed
             return armed
 
+        def _arm_network_retry(
+            prompt_text: str,
+            prompt_images: list[ImageAttachment] | None,
+            *,
+            reason: str,
+            unattended_turn: bool,
+        ) -> None:
+            """Arm a retry for a turn the network stopped before its prompt was sent.
+
+            An unattended turn (a schedule, webhook or network-retry run) gets the
+            network retry an agent arms with ``chat_retry``: backoff, cap, and the
+            schedule row waits as "retrying". A person's turn gets the connection
+            retry, which keeps it attended. Both replay the original prompt:
+            nothing reached the agent, so there is nothing to continue.
+            """
+            if compact or hidden_turn:
+                return
+            if unattended_turn:
+                outcome = self._host.arm_network_retry(
+                    chat_id, prompt_text,
+                    provenance=self._host._failed_turn_provenance(self._host._chats.get(chat_id)),
+                    image_refs=self._host._image_refs(prompt_images),
+                )
+                logger.info("chat %s: network retry after a pre-agent network failure: %s", chat_id, outcome)
+                return
+            _arm_retry(
+                chat_id,
+                stream,
+                kind="connection",
+                current_prompt=prompt_text,
+                current_images=prompt_images,
+                had_progress=False,
+                reason=reason,
+                unattended=False,
+            )
+
         try:
             while True:
+                refresh_attempted = False
                 turn_assistant_text = ""
                 turn_answer_text = ""
                 # True only once this turn produced a successful terminal (or a
@@ -717,7 +808,7 @@ class ChatStreaming:
                     nonlocal question_paused, had_error, last_error_text
                     nonlocal had_provider_progress, turn_result_published
                     nonlocal last_assistant_text, last_answer_text
-                    nonlocal not_started
+                    nonlocal not_started, unsent_failure
                     # Set once Stop cancelled this turn's prompt: the turn's
                     # bookkeeping was rolled back, so its result must not
                     # recreate any of it.
@@ -840,42 +931,6 @@ class ChatStreaming:
                             had_provider_progress = True
                         if isinstance(event, PermissionRequestEvent):
                             self._host._notify_permission(chat_id, event)
-                            if unattended:
-                                self._host.note_unattended_denial(chat_id)
-                                permission_result = await self._host.respond_permission(
-                                    chat_id,
-                                    request_id=event.request_id,
-                                    approved=False,
-                                    reason=(
-                                        "Scheduled runs cannot wait for "
-                                        "interactive approval."
-                                    ),
-                                    session_id=event.session_id,
-                                )
-                                if not permission_result.ok and permission_result.retryable:
-                                    logger.warning(
-                                        "unattended permission deny was not acknowledged; retrying",
-                                        extra={"chat_id": chat_id, "request_id": event.request_id},
-                                    )
-                                    permission_result = await self._host.respond_permission(
-                                        chat_id,
-                                        request_id=event.request_id,
-                                        approved=False,
-                                        reason=(
-                                            "Scheduled runs cannot wait for "
-                                            "interactive approval."
-                                        ),
-                                        session_id=event.session_id,
-                                    )
-                                if not permission_result.ok:
-                                    logger.error(
-                                        "unattended permission deny failed",
-                                        extra={
-                                            "chat_id": chat_id,
-                                            "request_id": event.request_id,
-                                            "error": permission_result.error,
-                                        },
-                                    )
                         if (
                             isinstance(event, ToolUseEvent)
                             and event.tool_name == "AskUserQuestion"
@@ -903,18 +958,6 @@ class ChatStreaming:
                                 cm_q.pending_question = question_payload
                                 self._host._save()
                             if event.request_id:
-                                if unattended:
-                                    q_provider = self._host._providers.get(chat_id)
-                                    if q_provider is not None:
-                                        try:
-                                            await q_provider.stop_active()
-                                        except Exception:
-                                            logger.exception(
-                                                "interrupt unattended question failed for chat %s",
-                                                chat_id,
-                                            )
-                                    question_paused = True
-                                    return
                                 continue
                             q_provider = self._host._providers.get(chat_id)
                             if q_provider is not None:
@@ -929,28 +972,6 @@ class ChatStreaming:
                             return
                         if isinstance(event, ToolUseEvent):
                             repo_hints.extend(repo_location.tool_event_hints(event))
-                            touches: list[dict] = []
-                            if payload:
-                                multi = payload.get("file_touches")
-                                if isinstance(multi, list) and multi:
-                                    touches = [t for t in multi if isinstance(t, dict)]
-                                elif isinstance(payload.get("file_touch"), dict):
-                                    touches = [payload["file_touch"]]
-                            for touch in touches:
-                                fp = touch.get("file_path") or ""
-                                if not fp:
-                                    continue
-                                try:
-                                    self._host._snapshots.schedule_capture(
-                                        chat_id=chat_id,
-                                        file_path=fp,
-                                        action=touch.get("action", "touched"),
-                                        tool=event.tool_name,
-                                    )
-                                except Exception:
-                                    logger.exception(
-                                        "schedule_capture failed for %s", fp
-                                    )
                         if isinstance(event, ResultEvent):
                             if event.stopped:
                                 # A normalized user stop settles the turn as a
@@ -967,7 +988,23 @@ class ChatStreaming:
                                 had_error = True
                                 result_text = event.result or ""
                                 last_error_text = result_text
-                                if event.quota_limited or chat_service._is_retryable_quota_error(result_text):
+                                unsent_failure = (
+                                    {
+                                        "prompt": run_prompt,
+                                        "images": self._host._image_refs(run_images) or [],
+                                        "unattended": run_unattended,
+                                    }
+                                    if event.prompt_not_sent and not (run_compact or hidden_turn) and run_prompt.strip()
+                                    else None
+                                )
+                                if event.network_unavailable and event.prompt_not_sent:
+                                    _arm_network_retry(
+                                        run_prompt,
+                                        run_images,
+                                        reason=result_text or "network unavailable",
+                                        unattended_turn=run_unattended,
+                                    )
+                                elif event.quota_limited or chat_service._is_retryable_quota_error(result_text):
                                     _arm_retry(
                                         chat_id,
                                         stream,
@@ -1242,36 +1279,9 @@ class ChatStreaming:
                             stream.publish_queue_state(cm_park.pending_queue)
                     break
 
-                if (
-                    not had_error and not stream.user_stopped
-                ):
+                if not had_error and not stream.user_stopped:
                     self._host._defer_live_background_followups(chat_id, stream)
-                next_pending = stream.drain_one()
-                skipped_blank = False
-                while next_pending is not None and not (
-                    str(next_pending.get("text", "")).strip()
-                    or next_pending.get("images")
-                ):
-                    # A follow-up with neither text nor images has nothing to
-                    # send. Continuing the turn loop with it would re-run the
-                    # previous prompt (#1102), so take the next entry instead.
-                    # Blank text alone is sendable when images ride along: the
-                    # turn goes out with an empty prompt and those images
-                    # rather than dropping them without a word (#1112).
-                    skipped_blank = True
-                    stream.finish_drain_one(next_pending)
-                    next_pending = stream.drain_one()
-                if skipped_blank:
-                    # Keep the entry we are about to run (or park) in the list:
-                    # its chip clears on its own user_echo.
-                    remaining = stream.pending
-                    if next_pending is not None:
-                        remaining = [next_pending, *remaining]
-                    waiting = stream.waiting() if stream.waiting is not None else []
-                    stream.publish({
-                        "type": "queue_state",
-                        "queue": public_queue(remaining, waiting),
-                    })
+                next_pending = self._next_queued(chat_id, stream)
                 # A user Stop holds the whole queue: what is queued is parked
                 # on the chat with its chips, not run. (The task board's Stop
                 # and Detach, #1103, are the same rule.)
@@ -1283,29 +1293,36 @@ class ChatStreaming:
                     stream.user_stopped = False
                 reload_requested = stream.reload_continue
                 stream.reload_continue = False
-                # `ciao chat reload`: drop the provider so the next turn respawns
+                # `chat_reload`: drop the provider so the next turn respawns
                 # it and resumes the same session with the changed MCP servers,
                 # plugins and skills. Consumed whatever happens; a queued user
                 # message runs on the fresh provider instead of a hidden turn.
+                reloaded = False
                 if reload_requested and not park_rest:
                     reloaded = await self._host.reload_provider(chat_id)
                     if not reloaded:
                         logger.info(
                             "Provider reload skipped for chat %s: still in use", chat_id
                         )
-                    elif next_pending is None and not had_error:
-                        current_prompt = RELOAD_CONTINUE_PROMPT
-                        current_images = None
-                        current_turn_index = None
-                        compact = False
-                        hidden_turn = True
-                        current_origin = "reload"
-                        stream.foreground_origin = current_origin
-                        stream.archive_prompt_parts = ()
-                        continue
-                # Stop can arrive while provider reload is awaiting. The
-                # earlier snapshot was consumed before that await, so recheck
-                # before deciding whether the drained entry runs or parks.
+                if next_pending is None and not (had_error or park_rest or stream.user_stopped):
+                    # Both reload and repository discovery yield while this
+                    # stream owns new sends. Recheck settlement and the FIFO
+                    # after the last await, before closing that admission.
+                    await refresh_location()
+                    if not (refresh_cancelled or stream.user_stopped):
+                        self._host._defer_live_background_followups(chat_id, stream)
+                        next_pending = self._next_queued(chat_id, stream)
+                        if reloaded and next_pending is None:
+                            current_prompt = RELOAD_CONTINUE_PROMPT
+                            current_images = None
+                            current_turn_index = None
+                            compact = False
+                            hidden_turn = True
+                            current_origin = "reload"
+                            stream.foreground_origin = current_origin
+                            stream.archive_prompt_parts = ()
+                            continue
+                # Stop can arrive during either await.
                 if stream.user_stopped:
                     park_rest = True
                     stream.user_stopped = False
@@ -1338,7 +1355,10 @@ class ChatStreaming:
                     if attachment:
                         merged_images.append(attachment)
 
-                turn_unattended = False
+                # An agent's queued send keeps the unattended flag and hops of
+                # the run that sent it; a person's queued message has neither.
+                turn_unattended = next_pending.get("unattended") is True
+                turn_hops = entry_hops(next_pending)
                 turn_index2: int | None = None
                 sent_at_iso2 = ""
                 queued_send_id = str(next_pending.get("send_id") or "")
@@ -1382,6 +1402,14 @@ class ChatStreaming:
                         }
                         if turn_origin:
                             chat_meta2.user_turn_origin[str(turn_index2)] = turn_origin
+                        if turn_unattended:
+                            chat_meta2.user_turn_unattended[str(turn_index2)] = True
+                        if turn_hops:
+                            chat_meta2.user_turn_hops[str(turn_index2)] = turn_hops
+                        elif not (turn_origin or turn_unattended):
+                            chat_meta2.agent_retries = 0  # a queued message the person typed
+                        if turn_origin not in CONTINUATION_ORIGINS:
+                            chat_meta2.agent_turn_starts = chat_meta2.agent_creates = 0  # a new run
                         if queued_send_ids:
                             chat_meta2.record_send_ids(turn_index2, queued_send_ids)
                     self.start_turn_perf(chat_id, turn_index2)
@@ -1414,8 +1442,10 @@ class ChatStreaming:
                 stream.followup_entry = None
                 stream.followup_position = None
                 if (
-                    chat_meta2 is not None and next_pending.get("evidence_excluded") is False
-                    and turn_origin in {"", "retry"}
+                    chat_meta2 is not None and (
+                        turn_origin == "background_run"
+                        or (next_pending.get("evidence_excluded") is False and turn_origin in {"", "retry"})
+                    )
                 ):
                     stream.followup_scope = self._host._background_followup_scope(chat_meta2)
                     if stream.followup_scope is not None:
@@ -1425,6 +1455,8 @@ class ChatStreaming:
             if terminal_succeeded and not (had_error or question_paused or compact or not_started):
                 completed_execution = execution
         finally:
+            stream.accepting_queue = False
+            snippet_saved_on: ChatInfo | None = None
             _late_fallback = chat_service._fallback_title(prompt) if prompt else None
             if (
                 prompt
@@ -1477,30 +1509,20 @@ class ChatStreaming:
                     else ""
                 )
                 chat_meta.failure_id = uuid.uuid4().hex if had_error else ""
+                chat_meta.failure_resend = dict(unsent_failure) if had_error and unsent_failure else {}
+                if not had_error and last_answer_text.strip():
+                    # The sidebar snippet rides this save rather than a second
+                    # full registry write after the repo refresh below.
+                    chat_meta.last_activity_at = chat_service._now_iso()
+                    chat_meta.last_snippet = self._host._result_snippet(last_answer_text)
+                    snippet_saved_on = chat_meta
                 # A terminal result event is not proof that a pending permission
                 # request was delivered. Keep the persisted card until the response
                 # endpoint returns success or an authoritative stale result.
                 self._save_at_turn_end(chat_id)
-            repo_loc: dict[str, Any] | None = None
-            refresh_cancelled = False
             current = asyncio.current_task()
-            if chat_meta is not None and not (
-                current is not None and current.cancelling()
-            ):
-                try:
-                    # The whole refresh is bounded, lock wait and git included.
-                    repo_loc = await asyncio.wait_for(
-                        self._host.refresh_repo_location(chat_id, repo_hints),
-                        repo_location.REFRESH_TIMEOUT_S,
-                    )
-                except TimeoutError:
-                    logger.warning("repo location refresh timed out for %s", chat_id)
-                except asyncio.CancelledError:
-                    # Finish the stream, publish done and run the rest of turn end
-                    # first; re-raise at the end of the finally.
-                    refresh_cancelled = True
-                except Exception:  # noqa: BLE001 — location is advisory; never block turn end
-                    logger.exception("repo location refresh failed for %s", chat_id)
+            if not refresh_attempted:
+                await refresh_location()
             # A reload failure, cancellation, or other exception can interrupt
             # the await after drain_one removed an entry. Park it on teardown so
             # its send id remains owned and the user's message is not lost.
@@ -1549,10 +1571,30 @@ class ChatStreaming:
                 chat_now = self._host._chats.get(chat_id)
                 if chat_now is not None and chat_now.retry_status == "pending":
                     self._host._clear_chat_retry(chat_now)
+            elif (
+                turn_succeeded and not had_error and not is_retry and not turn_unattended
+                and not began_compact and not stream.network_retry_armed
+            ):
+                # A person's own turn just succeeded while an earlier prompt waits
+                # out a provider failure: that failure no longer blocks the chat
+                # (often the person switched model), and the person has taken the
+                # conversation on. Replaying the old prompt later would repeat
+                # work, and its "usage limit reached" card would stay up meanwhile.
+                chat_now = self._host._chats.get(chat_id)
+                if (
+                    chat_now is not None
+                    and chat_now.retry_status == "pending"
+                    and chat_now.retry_recovery == ""
+                    and chat_now.retry_kind in _PERSON_SUPERSEDES_RETRY_KINDS
+                ):
+                    logger.info("chat %s: a person's turn succeeded; dropping the pending %s retry",
+                                chat_id, chat_now.retry_kind)
+                    self._host._clear_chat_retry(chat_now)
+                    self._host._settle_schedule_retry(chat_id, succeeded=True)
             if not had_error and not_started is None and last_answer_text.strip():
                 snippet = self._host._result_snippet(last_answer_text)
                 chat_now = self._host._chats.get(chat_id)
-                if chat_now is not None:
+                if chat_now is not None and chat_now is not snippet_saved_on:
                     chat_now.last_activity_at = chat_service._now_iso()
                     chat_now.last_snippet = snippet
                     self._save_at_turn_end(chat_id)
@@ -1604,15 +1646,6 @@ class ChatStreaming:
                 self._host._settle_schedule_retry(
                     chat_id, succeeded=not had_error and bool(last_assistant_text.strip())
                 )
-            # A memory pass settles on EVERY terminal turn, not only a clean one.
-            # An errored or empty pass is exactly what `attention` is for: left
-            # `running`, it holds its workspace slot forever and every pass
-            # queued behind it never starts. Scheduled once here, below the
-            # announce, so a clean turn still runs it once rather than twice.
-            self._host._spawn_detached(
-                self._host._memory_pass_turn_finished(chat_id),
-                f"memory-pass-{chat_id}",
-            )
             self._host._background_followup_terminal(
                 chat_id, park=had_error or question_paused or refresh_cancelled
                 or (not_started is not None and not_started.reason == "scope_changed"),
@@ -1751,8 +1784,16 @@ class ChatStreaming:
                     self._host._save()
             if isinstance(event, ResultEvent):
                 result_sid = event.session_id or provider.current_session_id
+                changed = False
+                # Retire the initial delegation's model requirement only when
+                # a prompt completes successfully. Failed or stopped turns can
+                # still be retried with the original model requirement.
+                if (
+                    request.require_selected_model and not (event.is_error or event.stopped)
+                    and (stream is None or not stream.user_stopped)
+                ):
+                    changed = chat.helper.pop("require_selected_model", None) is True
                 if result_sid:
-                    changed = False
                     if event.session_id and event.session_id != chat.session_id:
                         self._host._rotate_session_id(chat, event.session_id)
                         changed = True
@@ -1765,8 +1806,8 @@ class ChatStreaming:
                             )
                             or changed
                         )
-                    if changed:
-                        self._host._save()
+                if changed:
+                    self._host._save()
             yield event
 
     def record_stopped_turn(
@@ -1934,12 +1975,6 @@ class ChatStreaming:
         tool_events: list[dict[str, Any]] = []
 
         if images and not self._host._agent_accepts_images(chat):
-            if unattended:
-                yield SystemStatusEvent(
-                    type="system",
-                    status=capability_image_message,
-                )
-                return
             request_id = f"cap-{uuid.uuid4().hex[:12]}"
             stream = self._host._broker.get(chat_id)
             registered = stream is not None and stream.open_capability(request_id)
@@ -2464,8 +2499,10 @@ class ChatStreaming:
                         }
                     )
                 if pending_echo is not None:
-                    # The same card a wake draws: the notice, then the reply it produced.
-                    stream.publish({"type": "user_echo", "text": pending_echo, "origin": "background_run"})
+                    # The notice, then the reply it produced. Not a user_echo: the turn is
+                    # recorded with the notice as a system row and no user turn index, and
+                    # the live row must be the same row so the reconcile pairs them.
+                    stream.publish({"type": "wake_notice", "text": pending_echo, "origin": "background_run"})
                     pending_echo = None
                 live_chat = self._host._chats.get(chat_id)
                 live_turn = live_chat.turn_reference(live_chat.user_turn_count - 1) if live_chat is not None else None
@@ -2520,6 +2557,7 @@ class ChatStreaming:
                             chat_now.last_response_status = "success"
                             chat_now.last_error = ""
                             chat_now.failure_id = ""
+                            chat_now.failure_resend = {}
                             self._host._save()
                         title = chat_now.title if chat_now else "Ciaobot"
                         if settled:
@@ -2555,15 +2593,10 @@ class ChatStreaming:
                             )
                             chat_now.last_error = last_error
                             chat_now.failure_id = uuid.uuid4().hex if is_error else ""
+                            chat_now.failure_resend = {}
                             self._host._save()
                         if settled:
                             self._host._flush_result_announce(chat_id)
-                    # A pass that was waiting on background work ends here, and
-                    # ends once per terminal result whatever that result was.
-                    self._host._spawn_detached(
-                        self._host._memory_pass_turn_finished(chat_id),
-                        f"memory-pass-{chat_id}",
-                    )
         except asyncio.CancelledError:
             cancelled = True
             raise

@@ -201,7 +201,9 @@
   overflow-wrap: anywhere;
 }
 
-.trace-step--note > .trace-text { color: var(--fg); }
+/* Descendant, not child: the collapsed live update wraps its text with its
+   Show more button (ChatPanel's .live-update). */
+.trace-step--note .trace-text { color: var(--fg); }
 
 .thinking-block {
   min-width: 0;
@@ -306,6 +308,12 @@
 .answer-outputs--trace {
   margin: 4px 0 0;
   border-top: 0;
+}
+/* A turn's saved schedules, under its Activity line whether it is open or not. */
+.trace-schedules {
+  display: flex;
+  flex-direction: column;
+  max-width: 560px;
 }
 /* Under an answer the disclosure joins the reply's footer row: its button
    sits first, on the Copy/Fork line, and its list wraps onto a line of its

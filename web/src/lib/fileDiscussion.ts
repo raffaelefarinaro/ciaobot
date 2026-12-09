@@ -41,6 +41,10 @@ export interface FileDiscussionOptions {
   workspace?: string
   /** Cancel navigation if the initiating context changed during an async step. */
   stillCurrent?: () => boolean
+  /** Active Unsure finding for which the engine creates or reuses a discussion. */
+  unsureItemId?: string
+  unsureSection?: string
+  unsureToken?: string
   /** Leave opening to the caller after the draft and pin are ready. */
   deferOpen?: boolean
 }
@@ -48,7 +52,7 @@ export interface FileDiscussionOptions {
 /** The prepared chat, or null when it could not be prepared (a toast says why). */
 export async function startFileDiscussion(
   store: ProjectStore,
-  { path, seed, title, workspace, stillCurrent, deferOpen }: FileDiscussionOptions,
+  { path, seed, title, workspace, stillCurrent, deferOpen, unsureItemId, unsureSection, unsureToken }: FileDiscussionOptions,
 ): Promise<ChatInfo | null> {
   if (!path) return null
   if (stillCurrent && !stillCurrent()) return null
@@ -67,7 +71,7 @@ export async function startFileDiscussion(
   // pin cannot hold (a PDF or Office document the viewer converts) is not
   // resolved and not pinned: the chat still opens, as it always did.
   let identity = ''
-  if (isPinnableFilePath(path)) {
+  if (!unsureItemId && isPinnableFilePath(path)) {
     try {
       identity = (await api.get<{ path: string }>(`/api/workspace-file-path?path=${encodeURIComponent(path)}`)).path
     } catch (e) {
@@ -105,6 +109,14 @@ export async function startFileDiscussion(
   const draft = pending.length ? `${seed}\n\n${formatFileComments(pending)}` : seed
   try {
     const chatTitle = title || `Discuss ${path.split('/').pop() || path}`
+    if (unsureItemId) {
+      const chat = await store.createChat(general.project_id, chatTitle, draft, undefined, {
+        unsureItemId, unsureSection, unsureToken, deferOpen: true, shouldOpen: stillCurrent,
+      })
+      if (stillCurrent && !stillCurrent()) return null
+      await store.switchChat(chat.chat_id, { shouldOpen: stillCurrent })
+      return chat
+    }
     const chat = stillCurrent || deferOpen
       ? await store.createChat(general.project_id, chatTitle, draft, undefined, { shouldOpen: stillCurrent, deferOpen })
       : await store.createChat(general.project_id, chatTitle, draft)

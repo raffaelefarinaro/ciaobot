@@ -25,6 +25,7 @@ from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import ProjectChatManager
 from tests.conftest import attach_stub_mcp
+from tests.legacy_memory import legacy_memory_project
 
 ENV_VAR = "ENABLE_CLAUDEAI_MCP_SERVERS"
 # A quoted bare field name, or an attribute read. ``setting:claude_ai_connectors``
@@ -84,7 +85,7 @@ def _chat(manager: ProjectChatManager, provider: str):
 
 def _pass_chat(manager: ProjectChatManager, provider: str):
     """A memory pass in the workspace's Memory project."""
-    project = manager._memory_pass.ensure_project("work")
+    project = legacy_memory_project(manager, "work")
     return manager.create_chat(
         project.project_id,
         title="Memory pass · Pricing rework",

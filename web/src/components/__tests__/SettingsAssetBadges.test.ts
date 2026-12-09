@@ -42,7 +42,6 @@ const responses: Record<string, unknown> = {
     }],
     health: { status: 'ok', checks: [] },
   },
-  '/api/mcp/usage': {},
   '/api/settings/providers': { connections: {} },
 }
 

@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
+from acp.exceptions import RequestError
 
 from ciao import provider_registry
 from ciao.models import (
@@ -123,7 +124,7 @@ async def test_managed_candidate_discovery_gates_prompt_and_revokes(
                              sessions=["sess-1"], prompts=[_text_turn("done")])
     registry = AgentSessionRegistry()
     token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work",
-                                      provider="fake", audience="mcp")
+                                      provider="fake")
     attachment = ManagedMcpAttachment("http://127.0.0.1:123/mcp", principal.token_id, token, registry)
     original = AcpSession.open.__func__
 
@@ -137,18 +138,18 @@ async def test_managed_candidate_discovery_gates_prompt_and_revokes(
     events = await _turn(service, _request(managed_mcp=attachment))
     assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
     assert _count(calls, "session/prompt") == 1
-    assert await registry.verify_token(token, audience="mcp") is None
+    assert await registry.verify_token(token) is None
     await service.disconnect()
 
 
 @pytest.mark.asyncio
-async def test_acp_reconnects_between_cli_and_managed_with_the_same_reuse_value(
+async def test_acp_reconnects_between_unmanaged_and_managed_turns(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}})
     registry = AgentSessionRegistry()
     token, principal = registry.issue(
-        chat_id="chat", project_id="project", workspace="work", provider="fake", audience="mcp",
+        chat_id="chat", project_id="project", workspace="work", provider="fake",
     )
     attachment = ManagedMcpAttachment("http://127.0.0.1:123/mcp", principal.token_id, token, registry)
     original_open = AcpSession.open.__func__
@@ -161,13 +162,13 @@ async def test_acp_reconnects_between_cli_and_managed_with_the_same_reuse_value(
 
     monkeypatch.setattr(AcpSession, "open", classmethod(discover))
     service = ProviderService(config)
-    cli = _request(extra_env={"CIAO_AGENT_TOKEN": principal.token_id})
+    unmanaged = _request()
     try:
-        for request in (cli, _request(managed_mcp=attachment), cli):
+        for request in (unmanaged, _request(managed_mcp=attachment), unmanaged):
             events = await _turn(service, request)
             assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
         assert _count(calls, "initialize") == _count(calls, "session/prompt") == 3
-        assert await registry.verify_token(token, audience="mcp") is None
+        assert await registry.verify_token(token) is None
     finally:
         await service.disconnect()
 
@@ -253,17 +254,15 @@ async def test_managed_native_resume_at_acp_write_recovers_the_owned_followup(
             "sessionId": session.session_id, **_TEXT,
             "content": {"type": "text", "text": "native late reply"},
         })
-        access = await mcp.registry.verify_token(grants[0], audience="mcp")
+        access = await mcp.registry.verify_token(grants[0])
         assert access is not None
         auth = auth_context_var.set(AuthenticatedUser(access))
-        surface = mcp.surface_var.set("mcp")
         try:
             action = await mcp._invoke(
                 "dispatch_barrier_test", lambda *_: pytest.fail("native action was authorized"),
                 requires_input_execution=True,
             )
         finally:
-            mcp.surface_var.reset(surface)
             auth_context_var.reset(auth)
         assert action["error"]["code"] == "execution_unverified"
         assert not activations
@@ -274,7 +273,7 @@ async def test_managed_native_resume_at_acp_write_recovers_the_owned_followup(
         assert "saved follow-up" not in session._journal.path.read_text()
         assert chat.user_turn_count == 0 and chat.pending_queue == pending
         assert manager.has_pending_send(chat.chat_id, "saved-send")
-        assert await mcp.registry.verify_token(grants[0], audience="mcp") is None
+        assert await mcp.registry.verify_token(grants[0]) is None
 
         session._close_late()
         assert await asyncio.wait_for(reached.get(), 5) == 1
@@ -287,7 +286,7 @@ async def test_managed_native_resume_at_acp_write_recovers_the_owned_followup(
         assert chat.last_response_status == "success" and chat.last_response == "valid answer"
         assert chat.user_turn_count == 1 and chat.pending_queue == []
         assert manager.find_turn_by_send_id(chat.chat_id, "saved-send")["turn_index"] == 0
-        assert await mcp.registry.verify_token(grants[1], audience="mcp") is None
+        assert await mcp.registry.verify_token(grants[1]) is None
     finally:
         for barrier in release:
             barrier.set()
@@ -340,7 +339,7 @@ async def test_managed_second_turn_quiet_setup_updates_do_not_resume_native_work
     try:
         for index in range(2):
             token, principal = registry.issue(
-                chat_id="chat", project_id="project", workspace="work", provider="fake", audience="mcp",
+                chat_id="chat", project_id="project", workspace="work", provider="fake",
             )
             attachment = ManagedMcpAttachment("http://127.0.0.1:123/mcp", principal.token_id, token, registry)
             request = _request(managed_mcp=attachment, resume_session="sess-1" if index else None)
@@ -349,7 +348,7 @@ async def test_managed_second_turn_quiet_setup_updates_do_not_resume_native_work
             events = await _turn(service, request)
             assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
             assert events[-1].result in ("first", "second")
-            assert await registry.verify_token(token, audience="mcp") is None
+            assert await registry.verify_token(token) is None
         assert _count(calls, "session/load") == 1
         assert _count(calls, "session/prompt") == 2
         assert any(event.type == "session_title" and event.title == "Setup title" for event in events)
@@ -397,7 +396,7 @@ async def test_managed_explicit_model_setup_updates_are_not_a_late_reply(
     )
     registry = AgentSessionRegistry()
     token, principal = registry.issue(
-        chat_id="chat", project_id="project", workspace="work", provider="fake", audience="mcp",
+        chat_id="chat", project_id="project", workspace="work", provider="fake",
     )
     attachment = ManagedMcpAttachment("http://127.0.0.1:123/mcp", principal.token_id, token, registry)
     original_open = AcpSession.open.__func__
@@ -475,7 +474,7 @@ async def test_managed_explicit_model_setup_updates_are_not_a_late_reply(
                 assert any(event.type == "session_title" and event.title == "Setup title" for event in events)
             else:
                 assert any(event.type == "model_changed" and event.model == "opencode/big-pickle" for event in events)
-        assert await registry.verify_token(token, audience="mcp") is None
+        assert await registry.verify_token(token) is None
     finally:
         await service.disconnect()
 
@@ -488,17 +487,17 @@ async def test_managed_candidate_missing_discovery_never_prompts(
     config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}})
     registry = AgentSessionRegistry()
     token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work",
-                                      provider="fake", audience="mcp")
+                                      provider="fake")
     other, _ = registry.issue(chat_id="other", project_id="project", workspace="work",
-                              provider="fake", audience="mcp")
+                              provider="fake")
     assert registry.mark_discovered(other)
     service = ProviderService(config)  # type: ignore[arg-type]
     events = await _turn(service, _request(managed_mcp=ManagedMcpAttachment(
         "http://127.0.0.1:123/mcp", principal.token_id, token, registry)))
     assert isinstance(events[-1], ResultEvent) and events[-1].is_error
     assert _count(calls, "session/prompt") == 0
-    assert await registry.verify_token(token, audience="mcp") is None
-    assert await registry.verify_token(other, audience="mcp") is not None
+    assert await registry.verify_token(token) is None
+    assert await registry.verify_token(other) is not None
     assert registry.is_discovered(other)
     assert "phase=discovery" in caplog.text
     assert "outcome=timeout" in caplog.text
@@ -514,7 +513,7 @@ async def test_managed_discovery_disconnected_is_distinct(
     config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}})
     registry = AgentSessionRegistry()
     token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work",
-                                      provider="fake", audience="mcp")
+                                      provider="fake")
     original = AcpSession.open.__func__
 
     async def disconnected(cls, *args, **kwargs):  # type: ignore[no-untyped-def]
@@ -528,7 +527,7 @@ async def test_managed_discovery_disconnected_is_distinct(
         "http://127.0.0.1:123/mcp", principal.token_id, token, registry)))
     assert isinstance(events[-1], ResultEvent) and events[-1].is_error
     assert _count(calls, "session/prompt") == 0
-    assert await registry.verify_token(token, audience="mcp") is None
+    assert await registry.verify_token(token) is None
     assert "phase=discovery outcome=disconnected" in caplog.text
     assert "connection_alive=false" in caplog.text
     assert token not in caplog.text
@@ -549,7 +548,7 @@ async def test_managed_session_can_use_the_agent_startup_budget(
     ))
     registry = AgentSessionRegistry()
     token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work",
-                                      provider="fake", audience="mcp")
+                                      provider="fake")
     original = AcpSession.open.__func__
 
     async def opened_then_discover(cls, *args, **kwargs):  # type: ignore[no-untyped-def]
@@ -565,7 +564,7 @@ async def test_managed_session_can_use_the_agent_startup_budget(
         assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
         assert _count(calls, "session/load") == 1
         assert _count(calls, "session/prompt") == 1
-        assert await registry.verify_token(token, audience="mcp") is None
+        assert await registry.verify_token(token) is None
     finally:
         await service.disconnect()
 
@@ -580,7 +579,7 @@ async def test_managed_slow_load_gets_fresh_discovery_budget(
                              load_delay=0.3, prompts=[_text_turn("done")])
     registry = AgentSessionRegistry()
     token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work",
-                                      provider="fake", audience="mcp")
+                                      provider="fake")
     original = AcpSession.open.__func__
     discovery_tasks: list[asyncio.Task[None]] = []
 
@@ -602,7 +601,7 @@ async def test_managed_slow_load_gets_fresh_discovery_budget(
         assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
         assert _count(calls, "session/load") == 1
         assert _count(calls, "session/prompt") == 1
-        assert await registry.verify_token(token, audience="mcp") is None
+        assert await registry.verify_token(token) is None
     finally:
         for task in discovery_tasks:
             task.cancel()
@@ -626,9 +625,9 @@ async def test_managed_load_timeout_has_distinct_sanitized_phase(
                              **scenario)
     registry = AgentSessionRegistry()
     token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work",
-                                      provider="fake", audience="mcp")
+                                      provider="fake")
     other, _ = registry.issue(chat_id="other", project_id="project", workspace="work",
-                              provider="fake", audience="mcp")
+                              provider="fake")
     assert registry.mark_discovered(other)
     service = ProviderService(config)  # type: ignore[arg-type]
     events = await _turn(service, _request(resume_session="private-session", managed_mcp=ManagedMcpAttachment(
@@ -638,8 +637,8 @@ async def test_managed_load_timeout_has_distinct_sanitized_phase(
     assert _count(calls, "session/prompt") == 0
     provider = service.ensure_provider("fake")
     assert isinstance(provider, AcpProvider) and not provider.is_connected
-    assert await registry.verify_token(token, audience="mcp") is None
-    assert await registry.verify_token(other, audience="mcp") is not None
+    assert await registry.verify_token(token) is None
+    assert await registry.verify_token(other) is not None
     assert registry.is_discovered(other)
     assert "phase=session_load" in caplog.text
     assert f"outcome={outcome}" in caplog.text
@@ -663,7 +662,7 @@ async def test_stop_during_managed_discovery_prevents_later_execution(
     config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}})
     registry = AgentSessionRegistry()
     token, principal = registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
-                                      workspace="work", provider="fake", audience="mcp")
+                                      workspace="work", provider="fake")
     attachment = ManagedMcpAttachment("http://127.0.0.1:123/mcp", principal.token_id, token, registry)
     entered, release = asyncio.Event(), asyncio.Event()
     original = AcpSession.open.__func__
@@ -693,7 +692,7 @@ async def test_stop_during_managed_discovery_prevents_later_execution(
         release.set()
         await asyncio.wait_for(stop, 10)
         assert _count(calls, "session/prompt") == 0
-        assert not registry.input_allowed(token)
+        assert not registry.execution_active(token)
     finally:
         release.set()
         if stream.turn_task is not None and not stream.turn_task.done():
@@ -736,10 +735,10 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
         events = await _turn(provider, request)
         assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
         assert _methods(calls, "mcp/context_get")[0]["result"]["data"]["chat_id"] == chat.chat_id
-        assert _methods(calls, "mcp/memory_update")[0]["result"]["error"]["code"] == "managed_write_forbidden"
+        assert _methods(calls, "mcp/memory_update")[0]["result"]["error"]["code"] == "chat_not_found"
         assert not getattr(control_plane, "memory_updates", [])
         assert request.managed_mcp is not None
-        assert await mcp.registry.verify_token(request.managed_mcp.bearer, audience="mcp") is None
+        assert await mcp.registry.verify_token(request.managed_mcp.bearer) is None
     finally:
         await provider.disconnect()
         server.should_exit = True
@@ -800,7 +799,7 @@ async def test_fake_acp_question_survives_grant_close_and_signed_answer(
         assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
         assert _methods(calls, "mcp/request_input")[0]["result"]["ok"] is True
         assert request.managed_mcp is not None
-        assert await mcp.registry.verify_token(request.managed_mcp.bearer, audience="mcp") is None
+        assert await mcp.registry.verify_token(request.managed_mcp.bearer) is None
         chat.session_id = "sess-1"
         original_stream.finish()
         action = manager.chat_action_payloads(chat.chat_id)[0]
@@ -927,17 +926,6 @@ async def test_resume_same_session_reuses_connection(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.asyncio
-async def test_rotated_token_respawns_agent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    config, calls = _install(monkeypatch, tmp_path, sessions=["a"])
-    service = ProviderService(config)  # type: ignore[arg-type]
-
-    await _turn(service, _request(extra_env={"CIAO_AGENT_TOKEN": "first"}))
-    await _turn(service, _request(resume_session="a", extra_env={"CIAO_AGENT_TOKEN": "rotated"}))
-
-    assert _count(calls, "initialize") == 2
-
-
-@pytest.mark.asyncio
 async def test_a_linked_repo_change_respawns_agent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Link, relink and unlink each change the agent's working root, so the next turn restarts it;
     a turn with the same link reuses the running agent."""
@@ -1019,7 +1007,10 @@ async def test_stop_handle_cancels_and_result_is_stopped(monkeypatch: pytest.Mon
 
 
 @pytest.mark.asyncio
-async def test_respond_permission_through_service_contract(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("unattended", [False, True])
+async def test_respond_permission_through_service_contract(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unattended: bool,
+) -> None:
     steps = [{
         "permission": {
             "toolCall": {"toolCallId": "call-1", "title": "Bash", "kind": "execute", "rawInput": {"command": "ls"}},
@@ -1034,7 +1025,7 @@ async def test_respond_permission_through_service_contract(monkeypatch: pytest.M
     events: list[StreamEvent] = []
 
     async def run() -> None:
-        async for event in service.execute_streaming(_request()):
+        async for event in service.execute_streaming(_request(unattended=unattended)):
             events.append(event)
 
     task = asyncio.create_task(run())
@@ -1050,28 +1041,6 @@ async def test_respond_permission_through_service_contract(monkeypatch: pytest.M
     assert answer.ok is True
     outcomes = _methods(calls, "permission_outcome")
     assert outcomes == [{"outcome": {"outcome": "selected", "optionId": "once"}}]
-
-
-@pytest.mark.asyncio
-async def test_unattended_request_rejects_without_card(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    steps = [{
-        "permission": {
-            "toolCall": {"toolCallId": "call-1", "title": "Bash"},
-            "options": [
-                {"optionId": "once", "name": "Once", "kind": "allow_once"},
-                {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
-            ],
-        },
-    }]
-    config, calls = _install(monkeypatch, tmp_path, sessions=["a"], prompts=[{"steps": steps}])
-    service = ProviderService(config)  # type: ignore[arg-type]
-
-    # Without the rejection the fake waits forever for an answer, so the timeout is the failure mode.
-    events = await asyncio.wait_for(_collect(service, _request(unattended=True)), timeout=10)
-
-    assert not any(isinstance(event, PermissionRequestEvent) for event in events)
-    assert any(isinstance(event, SystemStatusEvent) and "Denied" in event.status for event in events)
-    assert _methods(calls, "permission_outcome") == [{"outcome": {"outcome": "selected", "optionId": "reject"}}]
 
 
 @pytest.mark.asyncio
@@ -1495,12 +1464,12 @@ async def test_managed_meta_reload_does_not_log_session_id(
 
     monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
     first, _ = registry.issue(chat_id="chat", project_id="project", workspace="work",
-                              provider="fake", audience="mcp")
+                              provider="fake")
     await _turn(service, _request(managed_mcp=ManagedMcpAttachment(
         "http://127.0.0.1:123/mcp", "generation", first, registry)))
     FakeAcpProvider.meta = {"changed": True}
     token, _ = registry.issue(chat_id="chat", project_id="project", workspace="work",
-                              provider="fake", audience="mcp")
+                              provider="fake")
     caplog.clear()
     events = await _turn(service, _request(resume_session="private-session", managed_mcp=ManagedMcpAttachment(
         "http://127.0.0.1:123/mcp", "generation", token, registry)))
@@ -1772,3 +1741,23 @@ async def test_an_adapter_that_is_not_ready_says_why_in_the_result(
     assert isinstance(events[0], ResultEvent)
     assert events[0].is_error is True
     assert events[0].result == f"fake agent did not start: {sentence}"
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected"),
+    [
+        (RuntimeError("private /Users/alice detail"), "RuntimeError"),
+        (RequestError(-32603, "private detail", {"errorName": "provider.chatgpt-limit"}), "RequestError:provider.chatgpt-limit"),
+        (RequestError(-32603, "x", {"codexErrorInfo": "usage limit; rm -rf /"}), "RequestError:usagelimitrm-rf"),
+        (RequestError(-32603, "x", {"errorName": 7}), "RequestError"),
+        (RequestError(-32603, "x", {"errorName": "!" * 64 + "provider.auth"}), "RequestError:provider.auth"),
+        (RequestError(-32603, "x", {"errorName": "a" * 100}), "RequestError:" + "a" * 64),
+        (RequestError(-32603, "x", {"errorName": "\n%\x1b", "errorKind": "rate_limit"}), "RequestError:rate_limit"),
+        (RequestError(-32603, "x", {"errorName": "ünïcode"}), "RequestError:ncode"),
+        (RequestError(-32603, "x", None), "RequestError"),
+    ],
+)
+def test_error_kind_names_failure_without_message(exc: BaseException, expected: str) -> None:
+    from ciao.providers.acp.provider import _error_kind
+
+    assert _error_kind(exc) == expected

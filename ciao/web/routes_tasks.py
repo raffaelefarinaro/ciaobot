@@ -1,8 +1,8 @@
 """``/api/tasks*``: the session-authenticated task board surface.
 
 Every task route is a thin wrapper over one workspace-scoped service — the same
-``workspace_task_*`` methods in ``ciao.control_plane`` that back ``ciao task …``
-on the agent surface — so the board a browser drives and the board an agent
+``workspace_task_*`` methods in ``ciao.control_plane`` that back the ``task_*`` MCP
+tools — so the board a browser drives and the board an agent
 reads cannot drift apart in what they are allowed to do. This module is
 transport only: request parsing, the workspace check, and the mapping of one
 typed refusal to one HTTP status. No task rule lives here, and nothing here
@@ -27,7 +27,7 @@ cannot silently overwrite what is on disk now.
 
 **Completing is the user's act, and this is the user's session.** The browser
 route acts as ``actor="user"``, so ``complete`` works here; the same operation
-through the agent CLI acts as ``actor="agent"`` and is refused by the store.
+from a managed agent tool acts as ``actor="agent"`` and is refused by the store.
 Nothing here relaxes that rule — it changes who is calling.
 """
 
@@ -50,6 +50,7 @@ from ciao.web.project_chats import UnknownModelError, validate_configured_model
 #: refusal cannot pick one by accident. Anything unmapped is a 500 — a refusal
 #: this surface does not understand is a bug, not a request it may answer.
 _STATUS_BY_CODE = {
+    "invalid_task_field": 400,
     "workspace_not_found": 400,
     "workspace_unavailable": 409,
     "project_not_found": 400,
@@ -552,7 +553,7 @@ async def task_complete(request: Request) -> JSONResponse:
     """Mark one task done, at ``expected_revision``.
 
     Reachable here because this is the signed-in user's own session; the same
-    operation through the agent CLI is refused by the store. A task whose turn is
+    operation from a managed agent tool is refused by the store. A task whose turn is
     still in flight is refused too — stop or detach it first. A task whose attempt
     has a result waiting for review is the exception the delegation block handles
     itself: approving Done releases the linkage and closes the task in one
@@ -598,31 +599,6 @@ async def task_complete(request: Request) -> JSONResponse:
     except ControlPlaneError as exc:
         return _error(exc)
     return JSONResponse({"workspace": workspace, "task": task, **order})
-
-
-async def task_resolution_review(request: Request) -> JSONResponse:
-    """Check the saved resolution and direct the reader to the Memory Queue."""
-    plane = _control_plane(request)
-    if plane is None:
-        return _unavailable()
-    body = await _body(request)
-    if isinstance(body, JSONResponse):
-        return body
-    revision = _revision(body)
-    if isinstance(revision, JSONResponse):
-        return revision
-    workspace = _workspace(request.app.state.config, body.get("workspace"))
-    if workspace is None:
-        return _workspace_required()
-    try:
-        result = await plane.workspace_task_resolution_review(
-            workspace,
-            str(request.path_params.get("task_id") or ""),
-            expected_revision=revision,
-        )
-    except ControlPlaneError as exc:
-        return _error(exc)
-    return JSONResponse({"workspace": workspace, **result})
 
 
 async def task_delete(request: Request) -> JSONResponse:

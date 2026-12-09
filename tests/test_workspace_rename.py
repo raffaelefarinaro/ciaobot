@@ -16,6 +16,7 @@ from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import ProjectChatManager, ProjectInfo
 from ciao.webhooks import WebhookStore
 from ciao.workspace_rename import rename_workspace
+from tests.legacy_memory import legacy_memory_project
 
 
 class _Projects:
@@ -574,7 +575,7 @@ def test_old_name_recreated_after_rename_does_not_take_over_projects(
     manager = _manager(tmp_path, config)
     renamed_general = _general_id(manager, "work")
     chat_id = manager.create_chat(renamed_general, title="Chat").chat_id
-    renamed_memory = manager._memory_pass.ensure_project("work").project_id
+    renamed_memory = legacy_memory_project(manager, "work").project_id
     schedules, webhooks = _stores(config, tmp_path)
 
     rename_workspace(
@@ -587,7 +588,7 @@ def test_old_name_recreated_after_rename_does_not_take_over_projects(
     )
     config.workspaces["work"] = WorkspaceConfig(name="work", vault_root="memory-vault/work")
     manager.refresh_workspaces()
-    new_memory = manager._memory_pass.ensure_project("work")
+    new_memory = legacy_memory_project(manager, "work")
 
     assert manager._projects[renamed_general].workspace == "acme"
     assert manager._chats[chat_id].project_id == renamed_general

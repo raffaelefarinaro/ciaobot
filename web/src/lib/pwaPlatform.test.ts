@@ -6,6 +6,7 @@ import {
   isGoogleChrome,
   isIos,
   isIpadDesktopMode,
+  isPhone,
   isWindows,
 } from './pwaPlatform'
 
@@ -116,6 +117,26 @@ describe('the install-route probes', () => {
     // so the Macintosh token is what keeps a Windows all-in-one out.
     setUserAgent(WINDOWS_CHROME_UA)
     expect(isIpadDesktopMode()).toBe(false)
+  })
+})
+
+describe('isPhone', () => {
+  it('is true for an iPhone and an Android phone', () => {
+    setUserAgent(IPHONE_UA)
+    expect(isPhone()).toBe(true)
+    setUserAgent(ANDROID_CHROME_UA)
+    expect(isPhone()).toBe(true)
+  })
+
+  it('is false for tablets and computers, which can take a hardware keyboard', () => {
+    setUserAgent('Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1')
+    expect(isPhone()).toBe(false)
+    setUserAgent('Mozilla/5.0 (Linux; Android 14; SM-X710) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36')
+    expect(isPhone()).toBe(false)
+    for (const ua of [MAC_SAFARI_UA, WINDOWS_CHROME_UA]) {
+      setUserAgent(ua)
+      expect(isPhone()).toBe(false)
+    }
   })
 })
 

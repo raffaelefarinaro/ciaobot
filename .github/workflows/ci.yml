@@ -135,7 +135,10 @@ jobs:
             exit 1
           fi
         done
-        web_paths="$(git diff --no-renames --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}" -- web/)"
+        # A change to this workflow can break the browser gate itself, so the gate
+        # runs for that PR too and the change is proven before merge rather than
+        # on the next web PR.
+        web_paths="$(git diff --no-renames --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}" -- web/ .github/workflows/ci.yml)"
         if [[ -n "$web_paths" ]]; then
           printf 'web_changed=true\n' >> "$GITHUB_OUTPUT"
         else
@@ -261,6 +264,30 @@ jobs:
     needs: web-scope
     if: ${{ always() && github.event_name == 'pull_request' && github.base_ref == 'develop' }}
     runs-on: ubuntu-24.04
+    # The official Playwright image ships Chromium, WebKit and every system library
+    # they need, so the job never runs `apt-get`. The old `playwright install --with-deps`
+    # step stalled for the whole 30-minute bound on Ubuntu mirror retries and never
+    # reached a test (three runs on 2026-12-08, ~90 minutes of runner time), which
+    # blocked every develop PR that touched `web/`. The tag must stay exactly the
+    # `@playwright/test` version in web/package-lock.json; a step below proves it
+    # rather than assuming it. `--ipc=host` is what the image's own docs require for
+    # Chromium's shared memory.
+    #
+    # The image also supplies the Node version (26.13.0 for this tag, which
+    # `web/package.json`'s engines admits), so the job pins no `setup-node`: the
+    # image tag pins the interpreter and the browsers together, and both were
+    # validated in it. Never add `npx playwright install` here — the image has no
+    # global Playwright, so npx would fetch a different version's browsers.
+    #
+    # The job keeps running when nothing under `web/` changed, so the required
+    # `linux-e2e` check still fails loudly when the scope detector breaks instead of
+    # silently skipping. A job-level container is pulled before any step can be
+    # skipped, so such a PR now pays one image pull for that guard. That is the
+    # deliberate trade: a bounded pull on every develop PR against a job that could
+    # stall for 30 minutes and block all of them.
+    container:
+      image: mcr.microsoft.com/playwright:v1.64.1-noble
+      options: --ipc=host
     timeout-minutes: 30
     steps:
     - name: Require successful web scope detection
@@ -269,20 +296,34 @@ jobs:
       run: test "$SCOPE_RESULT" = success
     - uses: actions/checkout@v7
       if: needs.web-scope.outputs.web_changed == 'true'
-    - uses: actions/setup-node@v7
-      if: needs.web-scope.outputs.web_changed == 'true'
-      with:
-        node-version: '22'
-        cache: 'npm'
-        cache-dependency-path: web/package-lock.json
     - name: Install frontend dependencies
       if: needs.web-scope.outputs.web_changed == 'true'
       working-directory: web
       run: npm ci
-    - name: Install Chromium
+    # The image tag and web/package-lock.json have to name the same Playwright, or
+    # the image's browsers are not the build this suite expects and every browser
+    # step fails with "Executable doesn't exist". Launching both proves it in
+    # seconds, and the message says which two values to move together.
+    - name: Check the image's browsers match the pinned Playwright
       if: needs.web-scope.outputs.web_changed == 'true'
       working-directory: web
-      run: npx playwright install --with-deps chromium webkit
+      env:
+        IMAGE_PLAYWRIGHT_VERSION: '1.64.1'
+      run: |
+        pinned="$(node -p "require('@playwright/test/package.json').version")"
+        if [ "$pinned" != "$IMAGE_PLAYWRIGHT_VERSION" ]; then
+          echo "::error::linux-e2e's container image is pinned to Playwright $IMAGE_PLAYWRIGHT_VERSION but web/package-lock.json wants $pinned. Bump the image tag in .github/workflows/ci.yml and IMAGE_PLAYWRIGHT_VERSION together."
+          exit 1
+        fi
+        node -e '
+          const { chromium, webkit } = require("@playwright/test");
+          Promise.all([chromium.launch(), webkit.launch()])
+            .then(async (browsers) => {
+              for (const browser of browsers) await browser.close();
+              console.log(`chromium and webkit launch from the image (playwright ${process.env.IMAGE_PLAYWRIGHT_VERSION})`);
+            })
+            .catch((error) => { console.error(error); process.exit(1); });
+        '
     # The workshop's gates ride the job that already holds node_modules and
     # Chromium: `build-storybook` also runs the story-index check, and
     # `test-storybook` executes every story and its play function in the same

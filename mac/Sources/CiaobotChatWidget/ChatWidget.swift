@@ -46,10 +46,12 @@ private struct ChatTimeline<Intent: WidgetTargetIntent>: AppIntentTimelineProvid
 
     private func sample() -> ChatEntry {
         var content = WidgetContent(status: .ready, workspace: "Work", rows: [
-            .init(id: "review", title: "Review release notes", section: .needsYou),
-            .init(id: "index", title: "Index project files", section: .working),
-            .init(id: "roadmap", title: "Roadmap notes", section: .recent),
+            .init(id: "review", title: "Review release notes", section: .needsYou, project: "Release"),
+            .init(id: "summary", title: "Summarise this week's inbox", section: .unread, project: "Inbox"),
+            .init(id: "index", title: "Index project files", section: .working, project: "Docs"),
+            .init(id: "roadmap", title: "Roadmap notes", section: .earlier, project: "Planning"),
         ])
+        content.attention = 2
         if taskPreview { content.tasks = .example }
         return ChatEntry(date: .now, content: content, routeKey: UUID())
     }
@@ -64,6 +66,7 @@ private struct ChatWidgetView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             GlanceHeader("Chats", source: entry.source ?? "", accent: accent)
+                .layoutPriority(1)
             if entry.content.status == .ready {
                 switch family {
                 case .systemSmall: small
@@ -71,12 +74,16 @@ private struct ChatWidgetView: View {
                 default: large
                 }
                 if family != .systemSmall {
-                    Divider()
-                    HStack {
-                        if let count = entry.content.attention { Text("\(count) need you").font(.caption2).foregroundStyle(.secondary) }
-                        Spacer(minLength: 3)
-                        if let key = entry.routeKey { Link("New chat", destination: WidgetLink.newChat(key).url).font(.caption.weight(.semibold)) }
+                    VStack(spacing: 8) {
+                        Divider()
+                        HStack {
+                            if let count = entry.content.attention { Text(ChatGlanceWords.attention(count)).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                            Spacer(minLength: 3)
+                            if let key = entry.routeKey { Link("New chat", destination: WidgetLink.newChat(key).url).font(.caption.weight(.semibold)).foregroundStyle(.primary) }
+                        }
                     }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
                 }
             } else {
                 Spacer(minLength: 0)
@@ -99,7 +106,12 @@ private struct ChatWidgetView: View {
 
     @ViewBuilder private var small: some View {
         if let row = entry.content.rows.first {
-            heading(row.section)
+            if row.section != .earlier {
+                HStack(spacing: 6) {
+                    glyph(row.section)
+                    Text(row.section.heading).font(.caption.monospaced()).foregroundStyle(row.section == .needsYou ? accent : Color.secondary)
+                }
+            }
             Text(row.title).font(.headline).lineLimit(2).privacySensitive()
             projectLabel(row)
             Spacer(minLength: 0)
@@ -110,60 +122,88 @@ private struct ChatWidgetView: View {
     }
 
     private var medium: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            if let first = entry.content.rows.first {
-                mediumRow(first)
-                if let next = entry.content.rows.dropFirst().first {
+        ViewThatFits(in: .vertical) {
+            if let first = entry.content.rows.first, let next = entry.content.rows.dropFirst().first {
+                VStack(alignment: .leading, spacing: 7) {
+                    mediumRow(first)
                     Divider()
                     mediumRow(next)
                 }
-            } else { Text("No open chats").foregroundStyle(.secondary) }
-            Spacer(minLength: 0)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            if let first = entry.content.rows.first {
+                mediumRow(first).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("No open chats").foregroundStyle(.secondary)
+            }
+            Color.clear.frame(height: 0)
         }
+        .frame(maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func mediumRow(_ row: WidgetChat) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: row.section == .needsYou ? "exclamationmark.circle" : row.section == .working ? "clock" : "bubble.left")
-                .foregroundStyle(accent).frame(width: 16)
+            glyph(row.section).frame(width: 16)
             chatLink(row)
         }
     }
 
     private var large: some View {
+        let rows = entry.content.rows
+        return ViewThatFits(in: .vertical) {
+            ForEach(Array(stride(from: rows.count, through: 1, by: -1)), id: \.self) { count in
+                sections(rows.prefix(count))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Color.clear.frame(height: 0)
+        }
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// Home's tier labels over their rows; an empty tier takes no space, as on Home.
+    private func sections(_ visibleRows: ArraySlice<WidgetChat>) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             ForEach(WidgetChat.Section.allCases, id: \.self) { section in
-                VStack(alignment: .leading, spacing: 6) {
-                    Divider()
-                    heading(section)
-                    ForEach(rows(section)) { row in
-                        chatLink(row)
-                    }
-                    if rows(section).isEmpty {
-                        Text(section == .working && !entry.content.workingKnown ? "Status unavailable" : "None")
-                            .font(.caption).foregroundStyle(.secondary)
+                let rows = visibleRows.filter { $0.section == section }
+                if !rows.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        heading(section)
+                        ForEach(rows) { row in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                glyph(row.section).frame(width: 16)
+                                chatLink(row)
+                            }
+                        }
                     }
                 }
             }
-            Spacer(minLength: 0)
+            if !entry.content.workingKnown {
+                Text("working status unavailable").font(.caption2.monospaced()).foregroundStyle(.secondary)
+            }
         }
     }
 
-    private func rows(_ section: WidgetChat.Section) -> [WidgetChat] {
-        entry.content.rows.filter { $0.section == section }
-    }
-
+    /// Home's lowercase tier label with its hairline below.
     private func heading(_ section: WidgetChat.Section) -> some View {
-        let label: (String, String)
-        switch section {
-        case .needsYou: label = ("Needs you", "exclamationmark.circle")
-        case .working: label = ("In progress", "clock")
-        case .recent: label = ("Recent", "bubble.left")
+        VStack(alignment: .leading, spacing: 3) {
+            Text(section.heading)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            Divider()
         }
-        return Label(label.0, systemImage: label.1)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(section == .needsYou ? accent : Color.secondary)
-            .lineLimit(1)
+    }
+
+    /// The app's glyph for the tier, in the workspace accent; earlier has none.
+    @ViewBuilder private func glyph(_ section: WidgetChat.Section) -> some View {
+        if let name = section.glyphName {
+            ChatStatusGlyph(section)
+                .foregroundStyle(accent)
+                .accessibilityLabel(name)
+        } else {
+            Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
+        }
     }
 
     private func chatLink(_ row: WidgetChat, fillsRow: Bool = true) -> some View {
@@ -186,11 +226,21 @@ private struct ChatWidgetView: View {
         .privacySensitive()
     }
 
+    /// The project after a dot in the workspace accent, then, where no tier
+    /// label sits above the row (Medium), Home's status phrase. A widget's
+    /// Small tile shows the tier label itself, and Large's rows are one line.
     @ViewBuilder private func projectLabel(_ row: WidgetChat) -> some View {
-        if let project = row.project, !project.isEmpty {
+        let project = row.project.flatMap { $0.isEmpty ? nil : $0 }
+        let phrase = family == .systemMedium && row.section != .earlier ? row.section.phrase : nil
+        if project != nil || phrase != nil {
             HStack(spacing: 4) {
-                Circle().fill(accent).frame(width: 6, height: 6)
-                Text(project).font(.caption).foregroundStyle(.secondary).lineLimit(1).privacySensitive()
+                if let project {
+                    Circle().fill(accent).frame(width: 6, height: 6)
+                    Text(project).font(.caption).foregroundStyle(.secondary).lineLimit(1).privacySensitive()
+                }
+                if let phrase {
+                    Text(project == nil ? phrase : "· \(phrase)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
         }
     }
@@ -239,7 +289,7 @@ struct CiaobotChatWidget: Widget {
             ChatWidgetView(entry: entry)
         }
         .configurationDisplayName("Ciaobot Chats")
-        .description("See which chats need you, what’s in progress, and where you left off.")
+        .description("What needs you, unread replies, working agents and where you left off.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }

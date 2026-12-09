@@ -49,7 +49,6 @@ _THEME_KEY_RE = re.compile(r"theme:[a-z0-9][a-z0-9-]{0,39}$")
 WRITE_CAP = 2500
 READ_OUTSIDE_CAP = 1000
 WINDOW_DAYS = 180
-MIN_RULE_ROWS = 5
 MAX_THEMES = 3
 MIN_THEME_SUPPORT = 3
 THEME_MARK = "(from free-text reasons)"
@@ -78,7 +77,6 @@ _FREE_TEXT_MAX = 20
 _TEXT_CAP = 120
 _REASON_CAP = 160
 _CITE_CAP = 60
-_FLIP_PREFIX = "Rule flip "
 _FLIP_RE = re.compile(r"^Rule flip (memory|task)/(.+?): (keep|drop) -> (keep|drop)\.")
 
 _LABELS = {
@@ -364,16 +362,6 @@ def build_digest(vault_root: Path, *, today: date, window_days: int = WINDOW_DAY
     memory = _section(vault_root, "memory", plain, mem_agent, approved, flips)
     task = _section(vault_root, "task", task_rows, task_agent, approved, flips)
     return {"today": today.isoformat(), "window_days": window_days, "memory": memory, "task": task}
-
-
-def stale_kinds(vault_root: Path, *, today: date) -> list[str]:
-    """Kinds with enough operator rows whose rules were not written from them."""
-    digest = build_digest(vault_root, today=today)
-    return [
-        kind
-        for kind in KINDS
-        if digest[kind]["rows"] >= MIN_RULE_ROWS and digest[kind]["fingerprint"] != digest[kind]["source"]
-    ]
 
 
 # ── File: managed section ────────────────────────────────────────────────

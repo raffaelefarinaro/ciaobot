@@ -2,7 +2,7 @@
 
 Agents used to write a note's YAML header by hand, so the canonical core
 (``type``, ``title``, ``description``, ``tags``, ``created``, ``updated``) was
-applied inconsistently. ``ciao note create`` routes through this module: it
+applied inconsistently. ``note_create`` routes through this module: it
 resolves the type against the vault's category registry, picks the folder,
 stamps the frontmatter and creates the file exclusively, so an existing note is
 never overwritten and a refusal writes nothing.

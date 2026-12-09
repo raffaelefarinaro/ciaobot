@@ -5,12 +5,12 @@
   <script>try{var t=localStorage.getItem("ciao-site-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>What's Built In · Ciaobot</title>
-  <meta name="description" content="The skills and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills, subagents and slash commands.">
+  <meta name="description" content="The skills and tools that ship with Ciaobot, and how to add your own MCP servers, skills, subagents and slash commands.">
   <link rel="canonical" href="https://www.raffaelefarinaro.com/ciaobot/builtin.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Ciaobot">
   <meta property="og:title" content="What&#x27;s Built In · Ciaobot">
-  <meta property="og:description" content="The skills and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills, subagents and slash commands.">
+  <meta property="og:description" content="The skills and tools that ship with Ciaobot, and how to add your own MCP servers, skills, subagents and slash commands.">
   <meta property="og:url" content="https://www.raffaelefarinaro.com/ciaobot/builtin.html">
   <meta property="og:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
   <meta property="og:image:type" content="image/png">
@@ -19,7 +19,7 @@
   <meta property="og:image:alt" content="Ciaobot — a personal assistant that remembers.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="What&#x27;s Built In · Ciaobot">
-  <meta name="twitter:description" content="The skills and command-line tool that ship with Ciaobot, and how to add your own MCP servers, skills, subagents and slash commands.">
+  <meta name="twitter:description" content="The skills and tools that ship with Ciaobot, and how to add your own MCP servers, skills, subagents and slash commands.">
   <meta name="twitter:image" content="https://www.raffaelefarinaro.com/ciaobot/assets/img/og.png">
   <link rel="icon" href="assets/img/favicon.png">
   <link rel="stylesheet" href="assets/style.css">
@@ -42,9 +42,9 @@
   <main class="narrow">
     <section>
       <h1>What's built in, and how to add more</h1>
-      <p class="lead">Ciaobot includes skills that teach it how to do things and a command-line tool it uses to run the app. You can add your own subagents, skills and slash commands too.</p>
+      <p class="lead">Ciaobot includes skills that teach it how to do things and built-in tools it uses to run the app. You can add your own subagents, skills and slash commands too.</p>
       <ul class="toc" aria-label="On this page">
-        <li><a href="#cli">The ciao tool</a></li>
+        <li><a href="#tools">Built-in tools</a></li>
         <li><a href="#subagents">Subagents</a></li>
         <li><a href="#skills">Skills</a></li>
         <li><a href="#commands">Commands</a></li>
@@ -52,9 +52,9 @@
       </ul>
     </section>
 
-    <section id="cli">
-      <h2>The <code>ciao</code> tool: how the assistant runs the app</h2>
-      <p>Ciaobot includes a command-line tool, <code>ciao</code>, that the AI uses to act on the app itself: search memory, create a project, archive a chat, schedule a task. That's why <strong>anything you can click, you can also ask for</strong>. You never need to type it yourself.</p>
+    <section id="tools">
+      <h2>Built-in tools: how the assistant runs the app</h2>
+      <p>Ciaobot gives the AI its own tools (an MCP server) to act on the app itself: search memory, create a project, archive a chat, schedule a task. That's why <strong>anything you can click, you can also ask for</strong>.</p>
     </section>
 
     <p class="note">Every skill below links to its file on GitHub, so you can read the exact prompt Ciaobot uses, or copy it as a starting point for your own.</p>
@@ -65,7 +65,7 @@
     </section>
 
     <section id="skills">
-      <h2>Skills <span class="tag">4 included</span></h2>
+      <h2>Skills <span class="tag">3 included</span></h2>
       <p>A skill is a short instruction file that teaches the assistant how to do one kind of task well. Only its one-line description is always visible; the full instructions load when a task calls for them. Ask for the task in chat, or invoke a skill by name with <code>/name</code> where your provider supports skill commands. Skills follow the open <a href="https://agentskills.io">Agent Skills</a> format, so they work in both Claude Code and opencode.</p>
       <p>In Settings → Extensions → Skills, your own skills appear alongside the ones that ship with Ciaobot.</p>
       <div class="table-wrap">
@@ -75,7 +75,6 @@
             <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/ciao-capabilities/SKILL.md"><code>ciao-capabilities</code></a></td><td>Answers feature questions and gives guidance on troubleshooting and working with memory.</td></tr>
             <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/html-artifact/SKILL.md"><code>html-artifact</code></a></td><td>Builds interactive pages (dashboards, charts, comparisons) shown beside the chat.</td></tr>
             <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/import-conversations/SKILL.md"><code>import-conversations</code></a></td><td>Files durable facts from your past Claude Code, OpenCode and Codex conversations into memory, a bounded batch at a time, with a checklist.</td></tr>
-            <tr><td><a href="https://github.com/raffaelefarinaro/ciaobot/blob/main/ciao/stock/skills/convert-documents-to-markdown/SKILL.md"><code>convert-documents-to-markdown</code></a></td><td>Uses bundled <a href="https://github.com/firecrawl/anydoc">AnyDoc</a> to convert Word, PowerPoint, Excel, PDF and more to Markdown.</td></tr>
           </tbody>
         </table>
       </div>

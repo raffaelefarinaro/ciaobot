@@ -7,11 +7,13 @@ so nothing touches the network.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,7 +35,7 @@ def git(cwd: Path, *args: str) -> str:
 
 
 class FakeConfig:
-    """The config surface ``validate_brain_path`` reads."""
+    """The config surface ``overlaps_protected`` reads."""
 
     def __init__(self, root: Path, vaults: dict[str, Path] | None = None) -> None:
         self.workspace_root = root / "install"
@@ -46,46 +48,6 @@ class FakeConfig:
 
     def workspace_vault_root(self, name: str) -> Path:
         return self._vaults[name]
-
-
-def _install_registry(config: "FakeConfig", *workspaces: object) -> bytes:
-    """Write authoritative registry bytes containing these workspace links."""
-    rows = []
-    for workspace in workspaces:
-        rows.append(
-            {
-                "name": workspace.name,
-                "vault_root": workspace.vault_root,
-                "shared_brains": [
-                    {
-                        "name": link.name,
-                        "path": link.path,
-                        "identity": link.identity,
-                        "lifetime_id": link.lifetime_id,
-                        "kind": link.kind,
-                        "sharing_policy": link.sharing_policy,
-                        "sharing_generation": link.sharing_generation,
-                        "sharing_consent": (
-                            {
-                                "generation": link.sharing_consent.generation,
-                                "identity": link.sharing_consent.identity,
-                                "lifetime_id": link.sharing_consent.lifetime_id,
-                                "granted_at": link.sharing_consent.granted_at,
-                            }
-                            if link.sharing_consent is not None
-                            else None
-                        ),
-                    }
-                    for link in workspace.shared_brains
-                ],
-            }
-        )
-    payload = json.dumps(rows).encode()
-    path = config.state_path.parent / "workspaces.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(payload)
-    config._workspace_registry_bytes = payload
-    return payload
 
 
 def make_checkout(path: Path, origin_url: str | None = None) -> Path:
@@ -101,22 +63,44 @@ def root(tmp_path: Path) -> Path:
     return tmp_path.resolve()
 
 
+_PAIR_TEMPLATE: list[Path] = []
+
+
+def _pair_template() -> Path:
+    """The ``pair`` repositories, built once per worker and copied per test."""
+    if not _PAIR_TEMPLATE:
+        root = Path(tempfile.mkdtemp(prefix="ciao-shared-brain-template-")).resolve()
+        atexit.register(shutil.rmtree, root, ignore_errors=True)
+        origin = root / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+        seed = make_checkout(root / "seed", str(origin))
+        (seed / "a.md").write_text("one\n", encoding="utf-8")
+        git(seed, "add", ".")
+        git(seed, "commit", "-q", "-m", "one")
+        git(seed, "push", "-q", "-u", "origin", "main")
+        clone = root / "clone"
+        subprocess.run(["git", "clone", "-q", str(origin), str(clone)], check=True)
+        # The clone's origin reads as a hosted address (identity needs one). Fetch and
+        # merge are steered back to the local bare repository on the command line, which
+        # the config vetting does not read, so the tests run without a network.
+        git(clone, "remote", "set-url", "origin", GITHUB_URL)
+        _PAIR_TEMPLATE.append(root)
+    return _PAIR_TEMPLATE[0]
+
+
 @pytest.fixture
 def pair(root: Path, monkeypatch) -> SimpleNamespace:
     """A bare origin, a seed that pushes to it, and a clone (the checkout under test)."""
-    origin = root / "origin.git"
-    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
-    seed = make_checkout(root / "seed", str(origin))
-    (seed / "a.md").write_text("one\n", encoding="utf-8")
-    git(seed, "add", ".")
-    git(seed, "commit", "-q", "-m", "one")
-    git(seed, "push", "-q", "-u", "origin", "main")
-    clone = root / "clone"
-    subprocess.run(["git", "clone", "-q", str(origin), str(clone)], check=True)
-    # The clone's origin reads as a hosted address (identity needs one). Fetch and
-    # merge are steered back to the local bare repository on the command line, which
-    # the config vetting does not read, so the tests run without a network.
-    git(clone, "remote", "set-url", "origin", GITHUB_URL)
+    template = _pair_template()
+    origin, seed, clone = root / "origin.git", root / "seed", root / "clone"
+    for name in ("origin.git", "seed", "clone"):
+        shutil.copytree(template / name, root / name, symlinks=True)
+    # The seed pushes to the copied origin; the clone's origin is the hosted
+    # address and needs no rewrite.
+    seed_config = seed / ".git" / "config"
+    text = seed_config.read_text(encoding="utf-8")
+    assert str(template / "origin.git") in text
+    seed_config.write_text(text.replace(str(template / "origin.git"), str(origin)), encoding="utf-8")
     monkeypatch.setattr(
         sb,
         "_HARDEN",
@@ -306,7 +290,9 @@ def test_shutdown_reaps_subprocess_pipes_before_asyncio_run_teardown() -> None:
     """Cancellation while Python 3.12 connects subprocess pipes is joined."""
     script = r'''
 import asyncio
+import atexit
 import sys
+import tempfile
 from pathlib import Path
 from ciao import shared_brain as sb
 
@@ -416,28 +402,7 @@ def test_validate_refuses_install_vault_and_runtime_overlap(root: Path, where: s
         "runtime": config.state_path.parent,
     }[where]
     make_checkout(target)
-    with pytest.raises(ValueError, match="outside the Ciaobot install"):
-        sb.validate_brain_path(config, str(target))
-
-
-def test_validate_refuses_non_checkout_and_subfolder(root: Path) -> None:
-    config = FakeConfig(root)
-    plain = root / "plain"
-    plain.mkdir()
-    with pytest.raises(ValueError):
-        sb.validate_brain_path(config, str(plain))
-    top = make_checkout(root / "repo")
-    with pytest.raises(ValueError):
-        sb.validate_brain_path(config, str(top / "sub"))
-
-
-def test_validate_returns_resolved_sibling_and_empty(root: Path) -> None:
-    config = FakeConfig(root)
-    sibling = make_checkout(root / "sibling")
-    assert sb.validate_brain_path(config, str(sibling)) == str(sibling.resolve())
-    assert sb.validate_brain_path(config, "") == ""
-    with pytest.raises(ValueError, match="control character"):
-        sb.validate_brain_path(config, str(sibling) + "\n")
+    assert sb.overlaps_protected(config, str(target.resolve()))
 
 
 def test_preview_detects_only_the_selected_checkout_and_does_not_opt_in(root: Path) -> None:
@@ -1011,7 +976,7 @@ def test_agent_workspace_list_omits_the_path(root: Path) -> None:
 
 def test_no_agent_surface_names_the_setting() -> None:
     ciao_dir = Path(sb.__file__).resolve().parent
-    for relative in ("agent_cli.py", "control_plane.py", "mcp_server.py"):
+    for relative in ("control_plane.py", "mcp_server.py"):
         source = (ciao_dir / relative).read_text(encoding="utf-8")
         assert "shared_brains" not in source, relative
 
@@ -1769,17 +1734,6 @@ async def test_queued_git_update_rechecks_registry_after_folder_adoption(tmp_pat
                 {"path": str(checkout), "kind": "folder"}
             ]}]))
     assert (await waiting)["reason"] == "registry_changed"
-
-
-def _child_merge_journal(state_path: str, lifetime: str, barrier) -> None:
-    import multiprocessing
-    from types import SimpleNamespace
-
-    from ciao import shared_brain
-
-    barrier.wait(timeout=10)
-    config = SimpleNamespace(state_path=Path(state_path))
-    shared_brain.merge_sharing_revocations(config, {(lifetime, 1)})
 
 
 @pytest.mark.asyncio

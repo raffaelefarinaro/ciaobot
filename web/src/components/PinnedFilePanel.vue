@@ -50,8 +50,8 @@
                 <DropdownMenuItem v-if="kind !== 'folder'" as-child @select="showInFolder">
                   <button type="button">Show in folder</button>
                 </DropdownMenuItem>
-                <DropdownMenuItem v-if="kind !== 'folder'" as-child :disabled="loading || !!error" @select="downloadFile">
-                  <button type="button">Download</button>
+                <DropdownMenuItem v-if="downloadHref" as-child>
+                  <a :href="downloadHref" download>Download</a>
                 </DropdownMenuItem>
                 <DropdownMenuItem v-if="canOpenExternally" as-child :disabled="loading || !!error || openExternalState === 'loading'" @select="openExternally">
                   <button type="button">{{ openExternalState === 'ok' ? 'Opened' : 'Open in default app' }}</button>
@@ -110,7 +110,13 @@
           @navigate="browsedFolder = $event"
           @open-file="onFolderOpenFile"
         />
-        <div v-else-if="error" class="pfp-error">{{ error }}</div>
+        <div v-else-if="error" class="pfp-error">
+          <template v-if="downloadHref">
+            {{ error === 'Unsupported file type.' ? 'No preview available for this file.' : error }}
+            <a class="file-download-recovery" :href="downloadHref" download>Download original</a>
+          </template>
+          <template v-else>{{ error }}</template>
+        </div>
         <div v-else-if="kind === 'image' && imageError" class="pfp-error" role="alert">{{ imageError }}</div>
         <img
           v-else-if="kind === 'image'"
@@ -122,6 +128,7 @@
         <div v-else-if="kind === 'pdf' && pptxNeedsLibreoffice" class="pfp-libreoffice-notice hint hint--warn">
           <strong>LibreOffice is required to preview PowerPoint files.</strong>
           <span v-if="libreofficeInstallError"> {{ libreofficeInstallError }}</span>
+          <a v-if="downloadHref" class="file-download-recovery" :href="downloadHref" download>Download original</a>
           <button
             class="btn-primary btn-small"
             @click="installLibreofficeInChat"
@@ -363,7 +370,8 @@ import { isLoopbackPage } from '../lib/loopback'
 import { isCsvPath } from '../lib/csv'
 import { shortDirname } from '../lib/chatActivity'
 import { parentFolderOf } from '../lib/folderBrowserDriver'
-import { imageLoadErrorMessage } from '../lib/fileLoadError'
+import { fileLoadErrorMessage, imageLoadErrorMessage } from '../lib/fileLoadError'
+import { workspaceDownloadHref } from '../lib/filePaths'
 import { useHoverPinPopover } from '../composables/useHoverPinPopover'
 import { useFileComments } from '../composables/useFileComments'
 import { useTypeToComment } from '../composables/useTypeToComment'
@@ -558,6 +566,11 @@ const basename = computed(() => {
   return idx === -1 ? p : p.slice(idx + 1)
 })
 const fileBasenameForPop = computed(() => basename.value)
+const downloadHref = computed(() => {
+  if (isFolder.value || loading.value || !cleanPath.value) return ''
+  if (error.value && error.value !== fileLoadErrorMessage(413) && error.value !== fileLoadErrorMessage(415)) return ''
+  return workspaceDownloadHref(cleanPath.value)
+})
 const isMarkdown = computed(() => /\.(md|markdown)$/i.test(cleanPath.value))
 const isCsv = computed(() => !isFolder.value && isCsvPath(cleanPath.value))
 
@@ -644,11 +657,7 @@ async function load(): Promise<void> {
       pathsPromise,
     ])
     if (!resp.ok) {
-      if (resp.status === 404) error.value = 'File not found.'
-      else if (resp.status === 403) error.value = 'Forbidden: path is outside the workspace.'
-      else if (resp.status === 413) error.value = 'File is too large to preview (>2 MB).'
-      else if (resp.status === 415) error.value = 'Unsupported file type.'
-      else error.value = `Failed to load file (HTTP ${resp.status}).`
+      error.value = fileLoadErrorMessage(resp.status)
       return
     }
     content.value = await resp.text()
@@ -746,33 +755,6 @@ function refresh(): void {
   load().then(() => {
     setTimeout(() => { refreshed.value = false }, 800)
   })
-}
-
-function downloadFile(): void {
-  if (loading.value || error.value) return
-  const cleaned = cleanPath.value.replace(/:\d+$/, '')
-  const name = (() => {
-    const idx = cleaned.lastIndexOf('/')
-    return idx === -1 ? cleaned : cleaned.slice(idx + 1)
-  })()
-  const a = document.createElement('a')
-  a.download = name || 'download'
-  if (kind.value === 'image') {
-    a.href = `/api/workspace-image?path=${encodeURIComponent(cleaned)}`
-  } else if (kind.value === 'pdf' || kind.value === 'video') {
-    a.href = `/api/workspace-binary?path=${encodeURIComponent(cleaned)}&raw=1`
-  } else if (kind.value === 'html') {
-    // Straight from the endpoint, not from `content`: an artifact in Preview
-    // view has never fetched its source, so the in-memory blob would be empty.
-    a.href = `/api/workspace-file?path=${encodeURIComponent(cleaned)}`
-  } else {
-    const blob = new Blob([content.value], { type: 'text/plain;charset=utf-8' })
-    a.href = URL.createObjectURL(blob)
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000)
-  }
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
 }
 
 async function openExternally(): Promise<void> {
@@ -1591,6 +1573,14 @@ defineExpose({ isBusyAuthoring })
   text-align: center;
   color: var(--error-text);
 }
+.file-download-recovery {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--touch);
+  width: fit-content;
+}
+.pfp-error .file-download-recovery { margin-inline: auto; }
 
 /* ── Skeleton loading (mirrors file + metadata card shape) ─────────────── */
 .pfp-skeleton {
@@ -1698,7 +1688,7 @@ defineExpose({ isBusyAuthoring })
   background: var(--bg-elev);
   box-shadow: 0 12px 32px rgb(0 0 0 / 35%);
 }
-.pfp-actions-menu button {
+.pfp-actions-menu :is(button, a) {
   display: flex;
   align-items: center;
   width: 100%;
@@ -1713,12 +1703,13 @@ defineExpose({ isBusyAuthoring })
   text-align: left;
   cursor: pointer;
 }
-.pfp-actions-menu button:hover,
-.pfp-actions-menu button[data-highlighted] { background: var(--bg3); }
+.pfp-actions-menu :is(button, a):hover,
+.pfp-actions-menu :is(button, a)[data-highlighted] { background: var(--bg3); }
 .pfp-actions-menu button[data-disabled] { color: var(--fg3); cursor: default; }
-.pfp-actions-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pfp-actions-menu :is(button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pfp-actions-menu a { text-decoration: none; }
 @media (pointer: coarse) {
-  .pfp-actions-menu button { min-height: var(--touch); }
+  .pfp-actions-menu :is(button, a) { min-height: var(--touch); }
 }
 
 .pfp-meta {
@@ -1916,91 +1907,6 @@ defineExpose({ isBusyAuthoring })
   z-index: 31;
   background: rgba(0, 0, 0, 0.32);
 }
-.pfp-comment-drawer {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 21;
-  width: 300px;
-  max-width: 85%;
-  border-left: 1px solid var(--border);
-  background: var(--bg2, rgba(20, 20, 40, 0.98));
-  box-shadow: -6px 0 20px rgba(0, 0, 0, 0.28);
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-.pfp-drawer-close {
-  background: transparent;
-  border: none;
-  color: var(--fg2);
-  cursor: pointer;
-  font-size: calc(16px * var(--font-scale));
-  line-height: 1;
-  padding: 0 4px;
-  margin-left: 6px;
-}
-.pfp-drawer-close:hover { color: var(--fg); }
-.pfp-drawer-empty {
-  padding: 16px 14px;
-  color: var(--fg2);
-  font-size: var(--text-sm);
-}
-.pfp-sidebar-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-}
-.pfp-sidebar-title {
-  font-weight: 600;
-  font-size: var(--text-sm);
-  color: var(--fg2);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-.pfp-sidebar-count {
-  font-size: var(--text-xs);
-  color: var(--fg2);
-  padding: 1px 6px;
-  border-radius: 8px;
-  background: var(--border);
-}
-.pfp-sidebar-list {
-  flex: 1;
-  overflow-y: auto;
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.pfp-sidebar-card {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 8px 10px;
-  font-size: var(--text-sm);
-  cursor: pointer;
-  transition: border-color 0.15s;
-}
-.pfp-sidebar-card:hover {
-  border-color: var(--accent, #60a5fa);
-}
-.pfp-sidebar-card-header {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  margin-bottom: 4px;
-}
-.pfp-sidebar-card-line {
-  font-size: var(--text-xs);
-  color: var(--fg2);
-  margin-right: auto;
-}
 .pfp-sidebar-card-remove {
   background: transparent;
   border: none;
@@ -2011,15 +1917,6 @@ defineExpose({ isBusyAuthoring })
   padding: 0 4px;
 }
 .pfp-sidebar-card-remove:hover { color: var(--error-text); }
-.pfp-sidebar-card-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  opacity: 0;
-  transition: opacity 0.15s;
-}
-.pfp-sidebar-card:hover .pfp-sidebar-card-actions,
-.pfp-sidebar-card.is-editing .pfp-sidebar-card-actions { opacity: 1; }
 .pfp-sidebar-card-edit {
   background: transparent;
   border: none;
@@ -2030,35 +1927,6 @@ defineExpose({ isBusyAuthoring })
   padding: 0 4px;
 }
 .pfp-sidebar-card-edit:hover { color: var(--accent, #60a5fa); }
-.pfp-sidebar-edit-body { margin-top: 4px; }
-.pfp-sidebar-edit-input {
-  width: 100%;
-  resize: vertical;
-  min-height: 44px;
-  font-family: inherit;
-  font-size: var(--text-base);
-  line-height: 1.45;
-  color: var(--fg);
-  background: var(--bg2, rgba(255, 255, 255, 0.04));
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 6px 8px;
-  outline: none;
-  box-sizing: border-box;
-  margin-bottom: 6px;
-}
-.pfp-sidebar-edit-input:focus { border-color: var(--accent, #60a5fa); }
-.pfp-sidebar-edit-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 6px;
-}
-.pfp-sidebar-card-quote {
-  color: var(--fg2);
-  font-style: italic;
-  margin-bottom: 4px;
-  word-break: break-word;
-}
 .pfp-sidebar-card-note {
   color: var(--fg);
   line-height: 1.45;
@@ -2088,23 +1956,11 @@ defineExpose({ isBusyAuthoring })
   .pfp-pop-actions .pfp-sidebar-card-edit,
   .pfp-pop-actions .pfp-sidebar-card-remove { min-height: var(--touch); }
 }
-.pfp-sidebar-draft-images {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 8px;
-}
 .pfp-sidebar-card-images {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
   margin-top: 4px;
-}
-.pfp-sidebar-edit-images {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 8px;
 }
 .draft-image-preview {
   position: relative;
@@ -2142,19 +1998,6 @@ defineExpose({ isBusyAuthoring })
   cursor: pointer;
   box-shadow: 0 1px 3px rgba(0,0,0,0.3);
 }
-.image-btn-sm {
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  color: var(--fg2);
-  transition: background 120ms var(--ease), color 120ms var(--ease), border-color 120ms var(--ease);
-}
-.image-btn-sm:hover { background: var(--bg3); color: var(--fg); border-color: var(--fg2); }
 
 /* ── Floating Comment trigger ────────────────────────────────────── */
 /* Comment trigger pill. Shape and behaviour match the danger-red variant
@@ -2183,27 +2026,6 @@ defineExpose({ isBusyAuthoring })
   .pfp-comment-trigger { min-height: var(--touch); }
 }
 
-/* Header "💬 N" pill: toggles the comment drawer. */
-.pfp-comments-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--fg2);
-  cursor: pointer;
-  font-size: var(--text-sm);
-  font-weight: 600;
-  transition: background 120ms var(--ease), color 120ms var(--ease), border-color 120ms var(--ease);
-}
-.pfp-comments-toggle:hover { background: var(--bg3); color: var(--fg); }
-.pfp-comments-toggle.active { border-color: var(--accent, #60a5fa); color: var(--fg); }
-.pfp-comments-toggle-icon { font-size: var(--text-sm); line-height: 1; }
-.pfp-comments-toggle-count { font-variant-numeric: tabular-nums; }
-
 /* Floating comment popovers: compose (at the selection) and read (at a pin). */
 .pfp-comment-pop {
   position: absolute;
@@ -2218,9 +2040,6 @@ defineExpose({ isBusyAuthoring })
   box-shadow: 0 14px 36px rgb(0 0 0 / 28%);
   font-size: var(--text-sm);
 }
-.pfp-pop-header {
-  display: none;
-}
 .pfp-pop-actions {
   display: flex;
   align-items: center;
@@ -2228,48 +2047,6 @@ defineExpose({ isBusyAuthoring })
   margin-top: 6px;
 }
 
-/* Sidebar draft composer: sits between header and the scrollable list. */
-.pfp-sidebar-draft {
-  padding: 10px 12px 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg);
-}
-.pfp-sidebar-draft-header {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 6px;
-}
-.pfp-sidebar-draft-label {
-  font-weight: 600;
-  font-size: var(--text-xs);
-  color: var(--accent, #60a5fa);
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
-  flex: 1;
-}
-.pfp-sidebar-draft-input {
-  width: 100%;
-  resize: vertical;
-  min-height: 60px;
-  font-family: inherit;
-  font-size: var(--text-base);
-  line-height: 1.45;
-  color: var(--fg);
-  background: var(--bg2, rgba(255, 255, 255, 0.04));
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 6px 8px;
-  outline: none;
-  box-sizing: border-box;
-  margin-bottom: 8px;
-}
-.pfp-sidebar-draft-input:focus { border-color: var(--accent, #60a5fa); }
-.pfp-sidebar-draft-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 6px;
-}
 /* Edit mode */
 .pfp-edit-shell {
   display: flex;
@@ -2302,20 +2079,6 @@ defineExpose({ isBusyAuthoring })
 
 /* ── Mobile fallback ─────────────────────────────────────────────── */
 @media (max-width: 720px) {
-  /* Drawer becomes a bottom sheet; comments stay reachable (they used to be
-     display:none here, i.e. unreachable). */
-  .pfp-comment-drawer {
-    left: 0;
-    top: auto;
-    width: auto;
-    max-width: none;
-    max-height: 60vh;
-    border-left: none;
-    border-top: 1px solid var(--border);
-    border-top-left-radius: 14px;
-    border-top-right-radius: 14px;
-    box-shadow: 0 -6px 20px rgba(0, 0, 0, 0.32);
-  }
   /* Popovers span the width so the note is readable on a phone. */
   .pfp-comment-pop {
     left: 8px !important;
@@ -2325,7 +2088,6 @@ defineExpose({ isBusyAuthoring })
   }
 }
 @media (pointer: coarse) {
-  .image-btn-sm,
   .pfp-comment-trigger {
     min-width: var(--touch);
     min-height: var(--touch);

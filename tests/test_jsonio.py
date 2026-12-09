@@ -38,3 +38,10 @@ def test_extract_json_finds_first_object_in_prose() -> None:
 
 def test_extract_json_returns_none_on_garbage() -> None:
     assert extract_json("no json here") is None
+
+
+def test_extract_json_returns_only_objects() -> None:
+    assert extract_json("[1, 2]") is None
+    assert extract_json('"text"') is None
+    assert extract_json("42") is None
+    assert extract_json('Note: [1] then {"ok": true}') == {"ok": True}

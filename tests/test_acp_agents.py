@@ -681,11 +681,11 @@ async def test_agent_process_inherits_provider_credentials_and_not_ciao_internal
     monkeypatch.setenv("PWA_AUTH_TOKEN", "pwa-login-token")
     config, calls = _install(
         monkeypatch, tmp_path, sessions=["a"],
-        record_env=[*_PROVIDER_KEYS, "CIAO_ENGINE_SECRET", "PWA_AUTH_TOKEN", "CIAO_AGENT_URL", "CIAO_AGENT_TOKEN"],
+        record_env=[*_PROVIDER_KEYS, "CIAO_ENGINE_SECRET", "PWA_AUTH_TOKEN", "CIAO_TURN_URL", "CIAO_TURN_TOKEN"],
     )
     request = _chat_request(
         _config(tmp_path),
-        extra_env={"CIAO_AGENT_URL": "http://127.0.0.1:9/agent", "CIAO_AGENT_TOKEN": "turn-bearer"},
+        extra_env={"CIAO_TURN_URL": "http://127.0.0.1:9/agent", "CIAO_TURN_TOKEN": "turn-bearer"},
     )
     request.provider = "fake"
 
@@ -699,8 +699,8 @@ async def test_agent_process_inherits_provider_credentials_and_not_ciao_internal
     # (b) Ciaobot's own internals from os.environ do not; only what extra_env passes does
     assert env["CIAO_ENGINE_SECRET"] is None
     assert env["PWA_AUTH_TOKEN"] is None
-    assert env["CIAO_AGENT_URL"] == "http://127.0.0.1:9/agent"
-    assert env["CIAO_AGENT_TOKEN"] == "turn-bearer"
+    assert env["CIAO_TURN_URL"] == "http://127.0.0.1:9/agent"
+    assert env["CIAO_TURN_TOKEN"] == "turn-bearer"
 
 
 @pytest.mark.asyncio
@@ -1043,14 +1043,6 @@ async def test_delete_session_warns_without_the_path_when_the_cli_file_cannot_go
 def test_codex_mode_table_covers_every_bridge_mode() -> None:
     assert set(CODEX.modes) == set(get_args(BridgeMode))
     assert all(choices for choices in CODEX.modes.values())
-
-
-def test_codex_spec_names_its_adapter_and_config_ids() -> None:
-    assert CODEX.id == "codex"
-    assert CODEX.binary == "codex-acp"
-    assert CODEX.model_config_id == "model"
-    assert CODEX.thought_config_id == "reasoning_effort"
-    assert CodexAcpProvider.spec is CODEX
 
 
 def test_codex_auth_command_builds_login_argv(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1514,16 +1506,6 @@ def test_running_not_launch_ack_opens_a_followup_round_for_the_same_id(tmp_path:
     assert [(event.tool_use_id, event.subagent_status) for event in done] == [("followup", "completed")]
     assert normalizer.feed(ack) == []
     assert normalizer.running_agents == 0
-
-
-def test_opencode_spec_routes_the_unprefixed_child_notification() -> None:
-    # The SDK routes only `_`-prefixed notifications to ext_notification; this is the one name
-    # the connection adds, exactly as opencode sends it.
-    assert OPENCODE.extension_notifications == (_CHILD,)
-
-
-def test_codex_spec_routes_auth_status_update() -> None:
-    assert CODEX.extension_notifications == ("auth/status_update",)
 
 
 def test_codex_auth_status_update_is_logged_at_debug_only(caplog: pytest.LogCaptureFixture) -> None:

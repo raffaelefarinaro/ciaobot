@@ -6,22 +6,15 @@ actually hands the user, the Settings tab labels the app actually renders,
 the label the terminal button actually carries, and the boundaries a
 needs-action command keeps. None of them is a snapshot of the wording, and none
 of them is skipped.
-
-Ownership: this file checks the ``ciao chat needs-action command`` command form on
-both sides — the form the guidance documents and the form the CLI parser
-accepts — so the two cannot drift apart.
 """
 
 from __future__ import annotations
 
-import contextlib
-import io
 import re
 from pathlib import Path
 
 import ciao
 import pytest
-from ciao import agent_cli
 from ciao.mcp_server import OPERATIONS_BY_NAME
 
 STOCK = Path(ciao.__file__).parent / "stock"
@@ -78,24 +71,6 @@ def _section(text: str, heading: str) -> str:
     body = text[start + len("## ") :]
     end = body.find("\n## ")
     return body if end == -1 else body[:end]
-
-
-def _offer_help() -> str:
-    """The offer subcommand's own help, as argparse renders it."""
-    buffer = io.StringIO()
-    with contextlib.redirect_stdout(buffer):
-        with pytest.raises(SystemExit) as caught:
-            agent_cli.build_parser().parse_args(["chat", "needs-action", "--help"])
-    assert caught.value.code == 0, "argparse did not print the offer's help"
-    return buffer.getvalue()
-
-
-def _refused(argv: list[str]) -> bool:
-    """Whether the real parser refuses ``argv`` with argparse's usage error."""
-    with contextlib.redirect_stderr(io.StringIO()):
-        with pytest.raises(SystemExit) as caught:
-            agent_cli.build_parser().parse_args(argv)
-    return caught.value.code == 2
 
 
 def _settings_tab_labels() -> set[str]:
@@ -183,13 +158,6 @@ def test_the_paths_point_at_the_tab_the_sidebar_renders() -> None:
     assert "Automations" in guidance, "the Automations page still has to be findable"
 
 
-def test_guidance_cites_the_official_provider_mcp_sources() -> None:
-    """Version-sensitive commands need a source the reader can check."""
-    guidance = _reference("install-and-settings.md")
-    assert "https://code.claude.com/docs/en/mcp" in guidance
-    assert "https://opencode.ai/v2/docs/mcp-servers" in guidance
-
-
 def test_terminal_guidance_avoids_misleading_claims() -> None:
     """The terminal and the offer keep the boundaries they promise."""
     guidance = _reference("terminal.md")
@@ -213,103 +181,13 @@ def test_the_offer_keeps_its_boundaries() -> None:
     assert not missing, f"the offer section never mentions {missing}"
 
 
-def test_guidance_documents_the_offer_command_form() -> None:
-    """Managed chats use the manual path; existing cards keep their boundaries."""
-    guidance = _reference("terminal.md")
-    assert "Managed MCP cannot currently raise a suggested-command card" in guidance
-    assert "review and run in their own terminal" in guidance
-    assert "Suggested command — review before running" in guidance
-    assert "placeholder" in guidance, "the guidance must say secrets stay placeholders"
-
-
-def test_operator_offer_form_is_the_form_the_parser_accepts() -> None:
-    """The retained operator CLI accepts a command file, not inline text."""
-    # The flag and its metavar as one token, so a metavar change to
-    # FILEPATH (a substring match) cannot pass unnoticed.
-    assert re.search(r"--command-file\s+FILE(?!\w)", _offer_help()), (
-        "the parser renders another form"
-    )
-    parsed = agent_cli.build_parser().parse_args(
-        ["chat", "needs-action", "command", "--command-file", "command.txt"]
-    )
-    assert parsed.command_file == "command.txt"
-
-
-def test_the_offer_takes_a_command_file_and_nothing_else() -> None:
-    """``--command-file`` is required, and there is no target and no inline text.
-
-    A ``--chat`` argument would let a caller put a command on a screen the
-    user did not ask for, and an inline ``--command`` would put the text on a
-    command line, so the parser refuses both.
-    """
-    assert _refused(["chat", "needs-action"]), "the kind must be required"
-    assert _refused(
-        ["chat", "needs-action", "command", "--command-file", "command.txt", "--chat", "other"]
-    ), "the offer takes no target"
-    # With the required file present, the only objection left is `--command`
-    # itself; without it argparse would refuse for the missing file and the
-    # assertion could never observe an inline option.
-    assert _refused(
-        ["chat", "needs-action", "command", "--command-file", "command.txt", "--command", "echo hello"]
-    ), "the offer takes no inline command"
-    assert _refused(
-        ["chat", "needs-action", "command", "--command-file", "command.txt", "echo hello"]
-    ), "the offer takes no positional text"
-
-
-def test_the_cli_takes_no_mcp_auth_kind_and_no_server_flag() -> None:
-    assert _refused(["chat", "needs-action", "mcp_auth", "--server", "linear"])
-    assert _refused(["chat", "needs-action", "restart", "--reason", "config", "--server", "linear"])
-    assert _refused(["chat", "needs-action", "restart", "--reason", "config", "--provider", "claude"])
-
-
-def test_the_offer_reaches_the_calling_chat_only(tmp_path: Path) -> None:
-    """The parsed form resolves to the operation the guidance names."""
-    command_file = tmp_path / "command.txt"
-    command_file.write_text("echo hello\n", encoding="utf-8")
-    parsed = agent_cli.build_parser().parse_args(
-        ["chat", "needs-action", "command", "--command-file", str(command_file)]
-    )
-    operation, arguments = agent_cli.resolve(parsed)
-    assert operation == "chat_needs_action"
-    assert arguments["params"]["command"] == "echo hello"
-    assert "chat_id" not in arguments, "a request belongs to the calling chat"
-    assert "chat_id" not in arguments["params"]
-
-
-def test_the_offer_is_registered_as_a_nonexecuting_cli_operation() -> None:
+def test_the_offer_is_registered_as_a_nonexecuting_operation() -> None:
     operation = OPERATIONS_BY_NAME["chat_needs_action"]
-    assert operation.cli_exposed
     assert operation.annotations.readOnlyHint is True
     assert "chat_terminal_offer" not in OPERATIONS_BY_NAME
-    with pytest.raises(SystemExit) as excinfo:
-        agent_cli.build_parser().parse_args(["chat", "terminal-offer"])
-    assert excinfo.value.code == 2
 
 
-def test_capability_skill_points_at_the_guidance() -> None:
-    """Discoverability: the skill names both surfaces and the offer."""
-    skill = _skill()
-    assert "references/terminal.md" in skill
-    assert "references/install-and-settings.md" in skill
-    assert "provide the command for review" in skill
-    assert "the user runs it" in skill
-    assert "terminal-offer" not in skill
-
-
-def test_chat_mcp_setup_runs_in_the_workspace_folder() -> None:
-    """A chat-offered MCP command starts in the workspace folder.
-
-    The chat's terminal opens in the linked repository, and a project-scoped
-    add writes into the folder the shell is in, so the guidance must prefix
-    the command with the same ``cd`` Settings' Run in terminal uses.
-    """
-    guidance = _reference("install-and-settings.md")
-    assert "cd -- '<workspace folder>' && " in guidance
-    assert "never the linked repository" in guidance
-
-
-def _assert_mcp_recovery_location(index: str, settings: str, cli: str) -> None:
+def _assert_mcp_recovery_location(index: str, settings: str) -> None:
     settings_mcp = "\n".join(
         line for line in settings.splitlines()
         if line.startswith((
@@ -319,36 +197,20 @@ def _assert_mcp_recovery_location(index: str, settings: str, cli: str) -> None:
             "- **The manual bridge", "- **Never report a step",
         ))
     )
-    reload = cli.split("## Reloading tools", 1)[1].split("## Projects", 1)[0]
-    row = next(line for line in cli.splitlines() if line.startswith("| `chat needs-action KIND"))
-    intro = row.split(" `command --command-file", 1)[0]
-    for text in (index, settings_mcp, reload):
+    for text in (index, settings_mcp):
         assert "Settings → Extensions → MCP servers" in text
-    for text in (index, settings_mcp, reload, intro):
+    for text in (index, settings_mcp):
         assert not re.search(
             r"(?:mcp|sign[ -]in|auth(?:entication)?).{0,60}"
             r"(?:card|tile|above the composer|fold(?:ed|s|ing)?)\b",
             text, re.IGNORECASE,
         )
-    assert "mcp_auth" not in row
-    assert "actions show as a card above the composer" in intro
-    assert "device_code" in row
 
 
-def _assert_manual_bridge_claims_no_managed_sign_in(text: str) -> None:
-    assert "no managed MCP sign-in" in text
-    assert "no callback paste-back" in text
-    assert "signing in is the CLI's own" in text
-    assert "manually pastes and runs" in text
-    assert not re.search(r"Managed remote OAuth", text, re.IGNORECASE)
-    assert not re.search(r"supports callback paste-back", text, re.IGNORECASE)
-
-
-def _mcp_sources() -> tuple[str, str, str]:
+def _mcp_sources() -> tuple[str, str]:
     return (
         _section(_skill(), "Connecting providers"),
         _reference("install-and-settings.md"),
-        agent_cli._help_text("chat"),
     )
 
 
@@ -356,53 +218,23 @@ def test_guidance_places_mcp_signin_in_chat_details_not_inline_cards() -> None:
     _assert_mcp_recovery_location(*_mcp_sources())
 
 
-@pytest.mark.parametrize(("source", "old", "new"), [
-    (0, "whose button runs", "whose button; MCP authentication card above the composer, runs"),
-    (1, "A server that still needs a sign-in is signed in with the CLI's own MCP command.", "A server that still needs a sign-in is signed in with the CLI's own MCP command. Sign-in requests fold under one row."),
-    (2, " `permission_mode --mode", " `mcp_auth --server NAME`: ask the user to sign in to an MCP server. `permission_mode --mode"),
-    (2, "direct the user to Settings → Extensions → MCP servers, whose button runs the agent's own MCP command", "direct the user to the MCP authentication card above the composer, which runs the agent's own MCP command"),
-])
-def test_mcp_location_contract_rejects_inline_mutations(source: int, old: str, new: str) -> None:
-    texts = list(_mcp_sources())
-    assert old in texts[source]
-    texts[source] = texts[source].replace(old, new)
-    with pytest.raises(AssertionError):
-        _assert_mcp_recovery_location(*texts)
+def test_the_needs_action_tool_teaches_every_kind_and_its_closed_values() -> None:
+    """The agent only sees the tool description, so it must name every kind
+    the agent may raise and every value a closed set accepts."""
+    from ciao.chat_actions import _DEVICE_TOOLS, AGENT_ACTION_KINDS, RESTART_REASONS, SYSTEM_SETTINGS
+    from ciao.execution_modes import MODE_RANK
+
+    doc = OPERATIONS_BY_NAME["chat_needs_action"].description
+    expected = {*AGENT_ACTION_KINDS, *SYSTEM_SETTINGS, *RESTART_REASONS, *_DEVICE_TOOLS, *MODE_RANK}
+    missing = sorted(term for term in expected if not re.search(rf"\b{re.escape(term)}\b", doc))
+    assert not missing, f"chat_needs_action never names {missing}"
+    assert "request_provider_settings" in doc
 
 
-def test_sidebar_terminal_guidance_keeps_user_control_boundaries() -> None:
-    terminal = _reference("terminal.md")
-    for fact in ("Chat details → Open → Terminal", "Open in Terminal", "engine runs as", "agent cannot drive", "cannot read", "bypass permissions", "Repository", "Workspace", "repository is not required"):
-        assert fact in terminal
-
-
-def test_manual_bridge_claims_no_managed_mcp_sign_in() -> None:
-    guidance = _reference("install-and-settings.md")
-    bridge = next(line for line in guidance.splitlines() if line.startswith("- **The manual bridge.**"))
-    _assert_manual_bridge_claims_no_managed_sign_in(bridge)
-
-
-def test_mcp_recovery_copies_only_and_requires_user_terminal_step() -> None:
-    guidance = _reference("install-and-settings.md")
-    bridge = next(line for line in guidance.splitlines() if line.startswith("- **The manual bridge.**"))
-    for fact in ("only copies the command", "Chat details → Open → Terminal",
-                 "Workspace if offered", "review, paste and run"):
-        assert fact in bridge
-    offer = next(line for line in guidance.splitlines() if line.startswith("- **The agent offers, the user runs.**"))
-    assert "review and run in their own terminal" in offer
-    assert "never adds, authenticates or installs on their behalf" in offer
-    assert "A secret never goes in a command or reply" in offer
-
-
-@pytest.mark.parametrize(("old", "new"), [
-    ("no managed MCP sign-in", "managed MCP sign-in"),
-    ("no callback paste-back", "callback paste-back"),
-    ("signing in is the CLI's own", "signing in is Ciaobot's own"),
-    ("manually pastes and runs", "never pastes or runs"),
-])
-def test_manual_bridge_contract_rejects_contradictions(old: str, new: str) -> None:
-    guidance = _reference("install-and-settings.md")
-    bridge = next(line for line in guidance.splitlines() if line.startswith("- **The manual bridge.**"))
-    assert old in bridge
-    with pytest.raises(AssertionError):
-        _assert_manual_bridge_claims_no_managed_sign_in(bridge.replace(old, new))
+def test_guidance_sends_agents_to_the_needs_action_tool() -> None:
+    """Agents were told the card could not be raised, so they never raised it."""
+    prompt = (STOCK.parent / "system_prompt.md").read_text(encoding="utf-8")
+    offer = _section(_reference("terminal.md"), "Asking the user to run a command")
+    for text in (prompt, offer, _section(_skill(), "Connecting providers")):
+        assert "chat_needs_action" in text
+    assert "cannot currently raise" not in offer

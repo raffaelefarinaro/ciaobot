@@ -373,26 +373,6 @@ def test_base_delete_session_default_supplies_no_signal(tmp_path: Path) -> None:
     assert _MinimalAdapter.capabilities == ProviderCapabilities()
 
 
-class _RecordingServer:
-    """Async context-manager stand-in for ``_EphemeralServer``."""
-
-    contexts: list[dict[str, Any]] = []
-
-    def __init__(self, workspace_root: Path) -> None:
-        _RecordingServer.last_root = str(workspace_root)
-
-    async def __aenter__(self) -> Any:
-        self.state: dict[str, Any] = {
-            "entered": True,
-            "client": _RecordingServer.client,
-        }
-        _RecordingServer.contexts.append(self.state)
-        return self.state["client"]
-
-    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        self.state["exit_error"] = exc
-
-
 def _acme_chat(pcm: ProjectChatManager, session_id: str, lineage: list[str]) -> ChatInfo:
     """A work-workspace chat owned by the synthetic third adapter."""
     chat = _archived_chat(pcm, "work", session_id)

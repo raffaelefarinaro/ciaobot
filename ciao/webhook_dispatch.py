@@ -10,9 +10,6 @@ module decides is whether a remote sender's event becomes an ordinary turn.
 Six rules; every one but the first is a refusal somebody could otherwise have taken:
 
 * **A webhook turn is an ordinary chat turn.**
-  This module calls ``start_stream(chat_id, prompt)`` and never names the
-  ``unattended`` argument at all, so the turn is interactive: approval cards
-  reach Needs-you, and nothing is auto-denied as a scheduled run's would be.
   The chat is created like any new chat, in the operator's new-chat default
   permission mode (Settings → Providers), and an approval card is an
   ordinary approval card that surfaces in Needs-you, exactly as it does for a
@@ -70,8 +67,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
 
+from ciao.schedules import AGENT_WEBHOOK_MAX_RUNS, AGENT_WEBHOOK_MAX_RUNS_PER_DAY
 from ciao.webhooks import (
     ACCEPTED,
     FAILED,
@@ -135,12 +134,8 @@ _IN_FLIGHT: set[str] = set()
 class WebhookDispatchHost(Protocol):
     """The ``ProjectChatManager`` surface dispatch uses, and nothing more.
 
-    Typed rather than ``Any`` for the same reason ``ScheduleDispatchHost`` is:
-    the point of this seam is that ``start_stream`` is declared with **no**
-    ``unattended`` parameter, so "a webhook turn is never unattended" is something the
-    type checker has to agree with instead of a comment nobody re-reads. The
-    real manager satisfies this structurally — a wider signature whose extra
-    parameters are all optional is compatible with a narrower protocol member.
+    Dispatch chooses only the target project and supplies the webhook's
+    provenance and agent depth. Provider and mode come from operator settings.
     """
 
     def list_projects(self, workspace: str | None = None) -> list[ProjectInfo]:
@@ -154,8 +149,8 @@ class WebhookDispatchHost(Protocol):
         a dispatch that tries to pick them.
         """
 
-    def start_stream(self, chat_id: str, prompt: str, *, origin: str = ...) -> ChatStream:
-        """Start the turn. No ``unattended``: see the module docstring. ``origin`` only tags the turn for history."""
+    def start_stream(self, chat_id: str, prompt: str, *, origin: str = ..., hops: int = ...) -> ChatStream:
+        """Start the turn with its history origin and the trigger's agent depth."""
 
 
 class _TargetRefusal(Exception):
@@ -296,6 +291,61 @@ async def _settle_launched(
         return None
 
 
+async def _agent_cap_refusal(
+    receiver: WebhookReceiver, store: WebhookStore, trigger: WebhookTrigger
+) -> str:
+    """Why an agent-armed trigger launches nothing more, or ''. Counts the launch otherwise.
+
+    An agent holds its own trigger's secret and could fire it in a loop, so a
+    trigger an agent armed launches at most AGENT_WEBHOOK_MAX_RUNS_PER_DAY chats
+    in any 24 hours and AGENT_WEBHOOK_MAX_RUNS in all. A person re-enabling it
+    or changing its instructions takes it over and lifts both.
+
+    The count is a reservation: a launch that then never starts gives it back
+    (:func:`_release_agent_run`), the same way its failed receipt drops out of
+    the 24-hour window. A journal or store that cannot answer fails closed, as
+    a refusal, because the caller promises not to raise for one.
+    """
+    since = datetime.now(UTC) - timedelta(days=1)
+    try:
+        launched = await asyncio.to_thread(receiver.launches_since, trigger.trigger_id, since)
+        if launched >= AGENT_WEBHOOK_MAX_RUNS_PER_DAY:
+            return (
+                f"an agent set this trigger up and it already launched {AGENT_WEBHOOK_MAX_RUNS_PER_DAY} "
+                "chats in the last 24 hours; a person re-enabling it lifts the cap"
+            )
+        counted = await asyncio.to_thread(
+            store.count_agent_run, trigger.trigger_id, cap=AGENT_WEBHOOK_MAX_RUNS
+        )
+    except (WebhookReceiverError, WebhookStoreError) as exc:
+        logger.exception(
+            "webhook dispatch: the launch cap of trigger %s could not be checked",
+            trigger.trigger_id,
+        )
+        return f"the agent launch cap could not be checked ({exc.code}); nothing was launched"
+    if not counted:
+        return (
+            f"an agent set this trigger up and it has launched its {AGENT_WEBHOOK_MAX_RUNS} chats; "
+            "a person re-enabling it lifts the cap"
+        )
+    return ""
+
+
+async def _release_agent_run(store: WebhookStore, trigger_id: str) -> None:
+    """Give back the run :func:`_agent_cap_refusal` counted, for a launch that never started.
+
+    Swallowed like :func:`_settle_failed`: the receipt is already the record
+    of the failure, and an unwritable store at worst leaves one run spent.
+    """
+    try:
+        await asyncio.to_thread(store.release_agent_run, trigger_id)
+    except WebhookStoreError:
+        logger.exception(
+            "webhook dispatch: trigger %s's unused launch could not be given back",
+            trigger_id,
+        )
+
+
 async def dispatch_receipt(
     receiver: WebhookReceiver,
     store: WebhookStore,
@@ -398,6 +448,19 @@ async def _dispatch_claimed(
             receiver, receipt.id, "the trigger is disabled and launches nothing"
         )
 
+    counted = False
+    if trigger.agent_hops:
+        refusal = await _agent_cap_refusal(receiver, store, trigger)
+        if refusal:
+            return await _settle_failed(receiver, receipt.id, refusal)
+        counted = True
+
+    async def fail(detail: str) -> WebhookReceipt | None:
+        # Only a launch that starts spends an agent-armed trigger's run.
+        if counted:
+            await _release_agent_run(store, trigger.trigger_id)
+        return await _settle_failed(receiver, receipt.id, detail)
+
     prompt = build_prompt(trigger, receipt)
     try:
         project = _resolve_project(pcm, trigger)
@@ -408,11 +471,9 @@ async def _dispatch_claimed(
             # new-chat defaults, and a sender has no reach into them.
         )
     except _TargetRefusal as exc:
-        return await _settle_failed(receiver, receipt.id, str(exc))
+        return await fail(str(exc))
     except Exception as exc:  # noqa: BLE001 — the receipt is the record of this
-        return await _settle_failed(
-            receiver, receipt.id, f"the chat could not be created ({exc})"
-        )
+        return await fail(f"the chat could not be created ({exc})")
 
     # The allocation is what recovery looks for, so it is a separate step from
     # the turn and gets its own refusal: a journal that could not record it means
@@ -421,19 +482,12 @@ async def _dispatch_claimed(
     try:
         await asyncio.to_thread(receiver.begin_launch, receipt.id)
     except Exception as exc:  # noqa: BLE001 — the receipt is the record of this
-        return await _settle_failed(
-            receiver, receipt.id, f"the turn was never attempted ({exc})"
-        )
+        return await fail(f"the turn was never attempted ({exc})")
 
     try:
-        # Deliberately not unattended: see the module docstring. A webhook event
-        # is not permission to escalate, and an approval card raised here is
-        # answered in the ordinary chat like any other.
-        pcm.start_stream(chat.chat_id, prompt, origin="webhook")
+        pcm.start_stream(chat.chat_id, prompt, origin="webhook", hops=trigger.agent_hops)
     except Exception as exc:  # noqa: BLE001 — any refusal is a failed launch
-        return await _settle_failed(
-            receiver, receipt.id, f"the turn could not be started ({exc})"
-        )
+        return await fail(f"the turn could not be started ({exc})")
 
     settled = await _settle_launched(receiver, receipt.id, chat.chat_id)
     logger.info(

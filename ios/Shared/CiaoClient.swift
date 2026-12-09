@@ -5,6 +5,7 @@ enum CiaoClientError: LocalizedError, Equatable {
     case server(Int, String)
     case unreachable(String)
     case invalidResponse
+    case notAttached([String])
 
     var errorDescription: String? {
         switch self {
@@ -12,6 +13,7 @@ enum CiaoClientError: LocalizedError, Equatable {
         case .server(let status, let message): return message.isEmpty ? "The server answered \(status)." : message
         case .unreachable(let reason): return "Can't reach the server. \(reason)"
         case .invalidResponse: return "The server sent something Ciaobot doesn't understand."
+        case .notAttached(let problems): return "Not sent. Couldn't attach " + problems.joined(separator: "; ") + "."
         }
     }
 }
@@ -81,28 +83,44 @@ struct CiaoClient {
     }
 
     struct FileRef: Decodable { let ref: String; let name: String? }
-    private struct ImageResult: Decodable { let ref: String?; let file_ref: FileRef?; let error: String? }
-    private struct AttachmentResult: Decodable { let file_refs: [FileRef]; let errors: [[String: String]]? }
+    private struct ImageResult: Decodable { let ref: String?; let file_ref: FileRef?; let error: String?; let filename: String? }
+    private struct UploadError: Decodable { let filename: String?; let error: String? }
+    private struct AttachmentResult: Decodable { let file_refs: [FileRef]; let errors: [UploadError]? }
 
     /// Images go to the image store (they reach the model as images); every
     /// other file becomes a chat attachment referenced from the prompt.
+    /// Throws `notAttached` when the engine refuses any file, so a share never
+    /// goes out without something the user picked.
     func upload(_ files: [Upload], chatID: String) async throws -> (images: [String], fileRefs: [FileRef]) {
         var images: [String] = []
         var refs: [FileRef] = []
+        var problems: [String] = []
         let pictures = files.filter(\.isImage)
         let others = files.filter { !$0.isImage }
         if !pictures.isEmpty {
             let results: [ImageResult] = try await multipart("/api/chats/\(escape(chatID))/images", files: pictures)
-            for result in results {
-                if let ref = result.ref { images.append(ref) }
-                if let fileRef = result.file_ref { refs.append(fileRef) }
+            for (index, upload) in pictures.enumerated() {
+                let result = index < results.count ? results[index] : nil
+                if let ref = result?.ref { images.append(ref) }
+                else if let fileRef = result?.file_ref { refs.append(fileRef) }
+                else { problems.append(Self.problem(upload.filename, result?.error)) }
             }
         }
         if !others.isEmpty {
             let result: AttachmentResult = try await multipart("/api/chats/\(escape(chatID))/attachments", files: others)
             refs += result.file_refs
+            let errors = result.errors ?? []
+            problems += errors.map { Self.problem($0.filename ?? "a file", $0.error) }
+            let missing = others.count - result.file_refs.count - errors.count
+            if missing > 0 { problems.append("\(missing) more file\(missing == 1 ? "" : "s")") }
         }
+        if !problems.isEmpty { throw CiaoClientError.notAttached(problems) }
         return (images, refs)
+    }
+
+    private static func problem(_ name: String, _ reason: String?) -> String {
+        let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return reason.isEmpty ? name : "\(name) (\(reason.prefix(120)))"
     }
 
     struct PromptResult: Decodable { let ok: Bool? }

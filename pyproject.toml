@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ciaobot"
-version = "2.0.0"
+version = "2.1.0"
 description = "Ciaobot personal assistant server."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -44,7 +44,6 @@ dependencies = [
   "cryptography==50.0.2",
   # `websockets` is already pulled in transitively by uvicorn[standard].
   "httpx==0.28.1",
-  "firecrawl-anydoc>=0.2.4,<0.3.0",
   # Plain-text reply excerpts need CommonMark parsing at runtime; the exact
   # release is already resolved in uv.lock (via pip-audit -> rich), so this
   # only promotes it to a direct requirement for wheel installs.
@@ -100,7 +99,6 @@ namespaces = false
   "retired-entity-types.yaml",
   "public/*.md",
   "workspace/*.md",
-  "operator_help/**/*.md",
   "skills/.gitkeep",
   "skills/**/*",
   "schedules.json",

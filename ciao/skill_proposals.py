@@ -265,11 +265,6 @@ def _read_proposals(vault_root: Path, kinds: tuple[str, ...], *, include_state: 
     return result
 
 
-def read_skill_proposals(vault_root: Path) -> dict[str, Any]:
-    """Read open skill-edit proposals, retaining the original endpoint contract."""
-    return _read_proposals(vault_root, (SKILL_EDIT,))
-
-
 def read_proposals(vault_root: Path) -> dict[str, Any]:
     """Read open proposals of every supported type with the same bounded scanner."""
     return _read_proposals(vault_root, proposal_files.PROPOSAL_TYPES, include_state=True)

@@ -10,7 +10,6 @@ the full unpruned row stays fetchable from the part endpoint by index.
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,7 +19,7 @@ from starlette.requests import Request
 from ciao.config import CiaoConfig
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
-from ciao.web.project_chats import ProjectChatManager
+from ciao.web.project_chats import MAX_SEND_IDS_PER_TURN, SEND_ID_HISTORY_TURNS, ProjectChatManager
 from ciao.web.routes_api import chat_message_part, chat_messages
 
 
@@ -104,6 +103,30 @@ _SIX = [
 ]
 
 _SEGMENTS = {"a0764c30-d9b6-57fb-a0ea-c0b1a04c9f50": _SIX}
+
+
+async def test_requested_send_receipts_use_chat_ownership_not_transcript_text(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("receipts", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="accepted")
+    other = pcm.create_chat(project.project_id, title="unrelated")
+    other.record_send_id(0, "elsewhere")
+    for turn in range(SEND_ID_HISTORY_TURNS + 1):
+        chat.record_send_id(turn, f"send-{turn}")
+    chat.record_send_ids(SEND_ID_HISTORY_TURNS, ["combined", "also-combined"])
+    chat.pending_queue = [{"id": "q", "text": "not yet sent", "send_id": "waiting", "images": []}]
+    pcm._save()
+    pcm = _make_manager(tmp_path)  # a reconnect after restart still sees retained owners
+    query = b"limit=1&send_id=send-0&send_id=combined&send_id=also-combined&send_id=waiting&send_id=elsewhere"
+    response = await chat_messages(_request(pcm, pcm._config, chat.chat_id, query))
+    assert json.loads(response.body)["send_receipts"] == {
+        "combined": {"turn_index": SEND_ID_HISTORY_TURNS},
+        "also-combined": {"turn_index": SEND_ID_HISTORY_TURNS},
+        "waiting": {"pending": True},
+    }
+    assert response.headers["cache-control"] == "no-store"
+    overflow = b"limit=1" + b"&send_id=waiting" * (MAX_SEND_IDS_PER_TURN + 1)
+    assert (await chat_messages(_request(pcm, pcm._config, chat.chat_id, overflow))).status_code == 400
 
 
 @pytest.mark.asyncio

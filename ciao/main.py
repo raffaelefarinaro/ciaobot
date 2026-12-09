@@ -9,6 +9,7 @@ import signal
 import sys
 import threading
 import time
+import uuid
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from datetime import UTC, datetime
@@ -18,7 +19,9 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal, Mapping
 from ciao import shared_brain
 from ciao.config import RESTART_EXIT_CODE, CiaoConfig
 from ciao.models import BridgeMode
+from ciao.providers.reachability import provider_reachable
 from ciao.schedules import (
+    CATCH_UP_STAGGER_S,
     ScheduleEntry,
     ScheduleManager,
     ScheduleStore,
@@ -29,6 +32,7 @@ from ciao.schedules import (
 from ciao.sessions import StateStore
 from ciao.signals import RestartRequested
 from ciao.transcripts import TranscriptStore
+from ciao.sync_skills import prune_install_root_projections, stale_install_root
 from ciao.upgrade import update_skills
 from ciao.web.app import create_app
 from ciao.error_log import cap_service_logs, install_asyncio_noise_filter, setup_error_logging
@@ -260,6 +264,47 @@ def remove_legacy_background_state(runtime_root: Path) -> bool:
         return False
     logger.info("removed legacy background state %s", path)
     return True
+
+
+# Runtime files nothing reads or writes since 2.0: the file snapshot store
+# (`<runtime>/snapshots/`, engine-made copies of workspace files for the removed
+# History and Diff tabs) and the lifetime totals of the removed MCP usage
+# table. Each boot deletes them if they are still there. Only these names,
+# each a direct child of the runtime root, and only when it has the kind the
+# engine wrote.
+RETIRED_RUNTIME_DIRNAMES = ("snapshots",)
+RETIRED_RUNTIME_FILENAMES = ("mcp_tool_calls_totals.json",)
+
+
+def remove_retired_runtime_files(runtime_root: Path) -> list[str]:
+    """Delete the retired runtime paths; the names removed.
+
+    A symlink is unlinked and its target left alone. A failure is logged and
+    the next boot tries again. Slow on a large snapshot folder: call it off the
+    event loop.
+    """
+    import shutil
+
+    removed: list[str] = []
+    retired = [(name, True) for name in RETIRED_RUNTIME_DIRNAMES]
+    retired += [(name, False) for name in RETIRED_RUNTIME_FILENAMES]
+    for name, is_dir in retired:
+        path = runtime_root / name
+        try:
+            if path.is_symlink():
+                path.unlink()
+            elif is_dir and path.is_dir():
+                shutil.rmtree(path)
+            elif not is_dir and path.is_file():
+                path.unlink()
+            else:
+                continue
+        except OSError:
+            logger.warning("could not remove retired runtime path %s", path, exc_info=True)
+            continue
+        logger.info("removed retired runtime path %s", path)
+        removed.append(name)
+    return removed
 
 
 # Web Push (RFC 8292) requires a VAPID "sub" contact URI. No push service
@@ -899,6 +944,27 @@ async def _run_server_locked(
             targets = config.agent_root_targets()
             for root, _name in targets:
                 update_skills(str(root))
+            # Nothing syncs the install root, so copies an older version seeded
+            # there would stay frozen and still be discovered from the parent
+            # directory by every provider. Remove the Ciaobot-owned ones.
+            agent_roots = [root for root, _name in targets]
+            install_root = stale_install_root(config.workspace_root, agent_roots)
+            if install_root is not None:
+                try:
+                    removed = prune_install_root_projections(install_root, agent_roots)
+                except Exception:
+                    # Cleanup only: never report the skill install as failed.
+                    logger.exception(
+                        "Could not prune stale Ciaobot assets from the install root %s",
+                        install_root,
+                    )
+                else:
+                    if removed:
+                        logger.info(
+                            "Removed %d stale Ciaobot asset(s) from the install root %s",
+                            removed,
+                            install_root,
+                        )
             tracker.done("update_skills")
         except Exception:
             tracker.fail("update_skills", "skill install failed")
@@ -916,7 +982,7 @@ async def _run_server_locked(
         default_mode=config.claude_mode,
     )
     transcript_root = config.logs_root / "Chats"
-    transcripts = TranscriptStore(config.state_path.parent, transcript_root)
+    transcripts = TranscriptStore(config.state_path.parent, transcript_root, archive_anchor=config.workspace_root)
 
     # Loops were folded into schedules as the `interval` cadence. Import any
     # legacy `.runtime/loops.json` before the store is read, so a device
@@ -1019,19 +1085,26 @@ async def _run_server_locked(
             return True
         return pcm.resolve_automation_project(entry) is not None
 
+    from ciao.setup_marker import catch_up_grace_active
+
     schedule_manager = ScheduleManager(
         store=schedule_store,
         resolve_target=_resolve_schedule_target,
         dispatch_to_web=_dispatch_to_web,
         prepare_chat=_prepare_chat,
         chat_busy=pcm.chat_stream_active,
-        chat_awaiting_answer=pcm.chat_awaiting_answer,
+        chat_awaiting_answer=pcm.chat_needs_person,
         chat_dispatchable=_interval_target_dispatchable,
         target_refusal=pcm.schedule_target_refusal,
         admission_closed=_update_admission_closed,
         on_change=lambda: publish_automations_changed(pcm),
         owner_alive=pcm.loop_owner_alive,
         on_loop_stopped=lambda entry, tool: pcm.note_loop_stopped(entry, tool),
+        # Catch-up after a wake waits for the network and staggers its runs.
+        provider_reachable=provider_reachable,
+        catch_up_stagger_s=CATCH_UP_STAGGER_S,
+        # A wake inside the post-setup grace leaves system routines out too.
+        catch_up_grace=lambda: catch_up_grace_active(config.state_path.parent),
     )
 
     # Create and wire up web app. The MCP control plane is mandatory for chat;
@@ -1127,7 +1200,7 @@ async def _run_server_locked(
 
     # Wire push delivery into the broker drive task so a successful turn
     # notifies subscribed devices even when no WebSocket client is connected.
-    def _notify_result(chat_id: str, title: str, snippet: str) -> None:
+    def _notify_result(chat_id: str, title: str, snippet: str, event_id: str) -> None:
         focused = app.state.focused_chats.get(chat_id, 0)
         if focused > 0:
             return  # someone has the chat open in foreground; skip OS push
@@ -1135,6 +1208,8 @@ async def _run_server_locked(
         if pm is None:
             return
         payload = {
+            "kind": "result",
+            "event_id": event_id,
             "title": title or "Ciaobot",
             "body": snippet or "New message",
             "chat_id": chat_id,
@@ -1162,6 +1237,8 @@ async def _run_server_locked(
             return
         body = f"{tool_name}: {message}" if tool_name else message
         payload = {
+            "kind": "approval",
+            "event_id": uuid.uuid4().hex,
             "title": "Ciaobot needs approval",
             "body": body or "Tool approval required",
             "chat_id": chat_id,
@@ -1200,6 +1277,8 @@ async def _run_server_locked(
         if pm is None:
             return
         payload = {
+            "kind": "question",
+            "event_id": uuid.uuid4().hex,
             "title": "Ciaobot has a question",
             "body": question_text or "The model needs your input",
             "chat_id": chat_id,
@@ -1238,18 +1317,6 @@ async def _run_server_locked(
         except Exception:
             logger.exception("Restart resume sweep failed")
 
-        # The memory-pass queue is durable on the memory chats' helpers, so a
-        # restart picks it back up: a pass that was running died with the old
-        # process and is surfaced for attention, and anything still queued is
-        # pumped again.
-        try:
-            from ciao.web import memory_pass
-
-            if memory_pass.MEMORY_PASS_CHATS:
-                await pcm.resume_memory_passes()
-        except Exception:
-            logger.exception("Memory pass resume failed")
-
         # Fire each schedule once when its latest expected occurrence was missed
         # (for example while the server was down). This does not replay every
         # skipped interval. Runs asynchronously so it doesn't block uvicorn from
@@ -1261,8 +1328,6 @@ async def _run_server_locked(
         # new conversation: within the post-setup grace window, system routines
         # are skipped here and simply fire at their next regular tick, instead
         # of all replaying their missed runs in parallel at first launch.
-        from ciao.setup_marker import catch_up_grace_active
-
         grace_active = catch_up_grace_active(config.state_path.parent)
         if grace_active:
             logger.info(
@@ -1444,6 +1509,8 @@ async def _run_server_locked(
 
     # launchd's append-only stdout/stderr still need size maintenance.
     asyncio.create_task(asyncio.to_thread(cap_service_logs, config.state_path.parent))
+    # A large snapshot folder takes a while to delete; never hold startup for it.
+    asyncio.create_task(asyncio.to_thread(remove_retired_runtime_files, config.state_path.parent))
 
     # ── Stale-install self-heal ──────────────────────────────
     # Production updates replace the complete app bundle atomically and then
@@ -1514,8 +1581,14 @@ async def _run_server_locked(
     async def _shutdown_children() -> None:
         await _shutdown_providers()
 
+    async def _compact_transcripts() -> None:
+        # After the providers stop no turn is recorded, so every turn log can be
+        # folded into its base: an older engine started next reads every turn.
+        await asyncio.to_thread(transcripts.compact_all)
+
     app.state.shutdown_callbacks = [
         _shutdown_children,
+        _compact_transcripts,
         _shutdown_vault_reads,
         _shutdown_backup,
     ]

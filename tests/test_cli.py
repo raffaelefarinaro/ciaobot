@@ -150,13 +150,6 @@ def test_supervise_is_registered_and_help_exits_zero() -> None:
     assert exc.value.code == 0
 
 
-def test_supervise_is_not_an_agent_command() -> None:
-    """`ciao supervise` is an operator launcher: the agent surface must not claim it."""
-    from ciao.agent_cli import is_agent_invocation
-
-    assert is_agent_invocation(["supervise"]) is False
-
-
 def test_cli_dev_dispatches_module(monkeypatch: pytest.MonkeyPatch) -> None:
     called = []
 
@@ -176,40 +169,36 @@ def test_cli_dev_dispatches_module(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
 
 
-def test_cli_memory_command_removed() -> None:
-    import pytest
-
-    with pytest.raises(SystemExit):
-        cli.main(["memory", "read", "--target", "memory"])
+_TMP_VAULT = str(Path("/tmp/vault"))
+_TMP_WORKSPACE = str(Path("/tmp/workspace"))
 
 
-def test_cli_vault_search_dispatches_command(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("argv", "handler", "expected"),
+    [
+        (["vault-search", "query", "--limit", "3"], "_vault_search_command", {"query": "query", "limit": 3}),
+        (["vault-index", "--workspace", "personal", "--format", "json"], "_vault_index_command",
+         {"workspace": "personal", "format": "json"}),
+        (["vault-lint", "--vault-root", _TMP_VAULT], "_vault_lint_command", {"vault_root": _TMP_VAULT}),
+        (["create-chat", "--prompt", "hello", "--workspace", "personal"], "_create_chat_command",
+         {"prompt": "hello", "workspace": "personal"}),
+        (["cleanup-sdk-blobs", "--workspace", _TMP_WORKSPACE, "--apply"], "_cleanup_sdk_blobs_command",
+         {"workspace": _TMP_WORKSPACE, "apply": True}),
+        (["sync-skills", "--workspace", _TMP_WORKSPACE, "--skip-upstream"], "_sync_skills_command",
+         {"workspace": _TMP_WORKSPACE, "skip_upstream": True}),
+    ],
+    ids=lambda value: value[0] if isinstance(value, list) else None,
+)
+def test_cli_dispatches_command(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], handler: str, expected: dict[str, object]
+) -> None:
     called = []
+    monkeypatch.setattr(cli, handler, lambda args: called.append(args) or 0)
 
-    monkeypatch.setattr(cli, "_vault_search_command", lambda args: called.append(args) or 0)
-
-    assert cli.main(["vault-search", "query", "--limit", "3"]) == 0
-    assert called[0].query == "query"
-    assert called[0].limit == 3
-
-
-def test_cli_vault_index_dispatches_command(monkeypatch: pytest.MonkeyPatch) -> None:
-    called = []
-
-    monkeypatch.setattr(cli, "_vault_index_command", lambda args: called.append(args) or 0)
-
-    assert cli.main(["vault-index", "--workspace", "personal", "--format", "json"]) == 0
-    assert called[0].workspace == "personal"
-    assert called[0].format == "json"
-
-
-def test_cli_vault_lint_dispatches_command(monkeypatch: pytest.MonkeyPatch) -> None:
-    called = []
-
-    monkeypatch.setattr(cli, "_vault_lint_command", lambda args: called.append(args) or 0)
-
-    assert cli.main(["vault-lint", "--vault-root", str(Path("/tmp/vault"))]) == 0
-    assert str(called[0].vault_root) == str(Path("/tmp/vault"))
+    assert cli.main(argv) == 0
+    for name, value in expected.items():
+        actual = getattr(called[0], name)
+        assert (str(actual) if isinstance(value, str) else actual) == value
 
 
 def _write_healthy_audit_workspace(root: Path) -> None:
@@ -310,56 +299,6 @@ def test_cli_os_audit_explicit_workspace_beats_an_ambient_runtime_root(
     report = json.loads(capsys.readouterr().out)
 
     assert report["job_runs_audit"]["runtime_root"] == str(workspace / ".runtime")
-
-
-def test_cli_create_chat_dispatches_command(monkeypatch: pytest.MonkeyPatch) -> None:
-    called = []
-
-    monkeypatch.setattr(cli, "_create_chat_command", lambda args: called.append(args) or 0)
-
-    assert cli.main(["create-chat", "--prompt", "hello", "--workspace", "personal"]) == 0
-    assert called[0].prompt == "hello"
-    assert called[0].workspace == "personal"
-
-
-def test_cli_cleanup_sdk_blobs_dispatches_command(monkeypatch: pytest.MonkeyPatch) -> None:
-    called = []
-
-    monkeypatch.setattr(cli, "_cleanup_sdk_blobs_command", lambda args: called.append(args) or 0)
-
-    assert cli.main(["cleanup-sdk-blobs", "--workspace", str(Path("/tmp/workspace")), "--apply"]) == 0
-    assert str(called[0].workspace) == str(Path("/tmp/workspace"))
-    assert called[0].apply is True
-
-
-def test_cli_skills_sync_removed() -> None:
-    # skills-sync command has been removed per simplification plan.
-    try:
-        cli.main(["skills-sync", "write-cache", "lock.json", "heads.json", "cache.json"])
-    except SystemExit as exc:
-        assert exc.code == 2
-    else:
-        assert False, "skills-sync should exit with code 2"
-
-
-def test_cli_sync_skills_dispatches_command(monkeypatch: pytest.MonkeyPatch) -> None:
-    called = []
-
-    monkeypatch.setattr(cli, "_sync_skills_command", lambda args: called.append(args) or 0)
-
-    assert (
-        cli.main(
-            [
-                "sync-skills",
-                "--workspace",
-                str(Path("/tmp/workspace")),
-                "--skip-upstream",
-            ]
-        )
-        == 0
-    )
-    assert str(called[0].workspace) == str(Path("/tmp/workspace"))
-    assert called[0].skip_upstream is True
 
 
 def test_setup_scaffolds_workspace_from_stock(tmp_path: Path) -> None:
@@ -1466,14 +1405,6 @@ def test_create_chat_accepts_a_configured_workspace(monkeypatch) -> None:
     assert called[0].workspace == "client"
 
 
-def test_create_chat_rejects_the_removed_model_bucket_flag(monkeypatch) -> None:
-    """The bucket named which upstream a tier alias resolved to; nothing reads it."""
-    monkeypatch.setattr(cli, "_create_chat_command", lambda args: 0)
-
-    with pytest.raises(SystemExit):
-        cli.main(["create-chat", "--prompt", "hi", "--model-bucket", "anthropic"])
-
-
 def test_create_chat_command_uses_active_workspace_without_name_clamp(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2324,3 +2255,43 @@ def test_setup_cli_does_not_recreate_disappeared_notes(tmp_path, monkeypatch, re
         "--app-dir", str(tmp_path / "apps")]) == 0
     assert not (workspace / ".runtime" / "external-setup-pending.json").exists()
     assert (notes / "existing.md").read_text(encoding="utf-8") == "private"
+
+
+def test_cli_skills_list_prints_the_workspace_inventory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`ciao skills list` reports a workspace's own skill with its description and path."""
+    skill = tmp_path / "skills" / "my-skill" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: my-skill\ndescription: Use when testing.\n---\n# x\n", encoding="utf-8")
+
+    assert cli.main(["skills", "list", "--workspace", str(tmp_path)]) == 0
+
+    inventory = json.loads(capsys.readouterr().out)
+    assert inventory["counts"]["custom"] == 1
+    (row,) = [entry for entry in inventory["skills"] if entry["name"] == "my-skill"]
+    assert (row["label"], row["description"], row["path"]) == (
+        "custom", "Use when testing.", "skills/my-skill/SKILL.md"
+    )
+
+
+def test_cli_scaffold_subagent_creates_a_package_and_refuses_a_path_name(tmp_path: Path) -> None:
+    """`ciao scaffold subagent` writes one package under subagents/, never outside it."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    assert cli.main(["scaffold", "subagent", "reviewer", "--workspace", str(workspace)]) == 0
+    package = workspace / "subagents" / "reviewer"
+    assert (package / "SKILL.md").read_text(encoding="utf-8").startswith("---\nname: reviewer\n")
+    assert (package / "scripts").is_dir() and (package / "resources").is_dir()
+
+    # A re-run keeps an edited role file.
+    (package / "SKILL.md").write_text("edited\n", encoding="utf-8")
+    assert cli.main(["scaffold", "subagent", "reviewer", "--workspace", str(workspace)]) == 0
+    assert (package / "SKILL.md").read_text(encoding="utf-8") == "edited\n"
+
+    for name in ("../escape", "a/b", ""):
+        with pytest.raises(ValueError):
+            cli.main(["scaffold", "subagent", name, "--workspace", str(workspace)])
+    assert not (workspace / "escape").exists() and not (tmp_path / "escape").exists()
+    assert [p.name for p in (workspace / "subagents").iterdir()] == ["reviewer"]

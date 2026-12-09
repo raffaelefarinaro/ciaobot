@@ -27,28 +27,30 @@
             <DropdownMenuItem as-child @select="emit('details')">
               <button type="button">
                 <svg class="chat-more-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><line x1="12" y1="11" x2="12" y2="16" /><line x1="12" y1="8" x2="12.01" y2="8" /></svg>
-                <span>Chat details</span>
+                <span class="chat-more-label">Chat details</span>
               </button>
             </DropdownMenuItem>
             <DropdownMenuItem as-child @select="requestSheet">
               <button type="button">
                 <svg class="chat-more-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d="M6 17V10a6 6 0 0 1 12 0v7" /><line x1="4" y1="17" x2="20" y2="17" /><line x1="10" y1="21" x2="14" y2="21" /></svg>
-                <span>Notifications</span>
+                <span class="chat-more-label">Notifications</span>
                 <span v-if="inbox.count > 0" class="chat-more-count" aria-hidden="true">{{ inbox.badgeText }}</span>
               </button>
             </DropdownMenuItem>
             <DropdownMenuItem v-if="canArchive" as-child @select="emit('archive')">
               <button type="button">
                 <svg class="chat-more-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="21 8 21 21 3 21 3 8" /><rect x="1" y="3" width="22" height="5" /><line x1="10" y1="12" x2="14" y2="12" /></svg>
-                <span>Archive</span>
+                <span class="chat-more-label">Archive</span>
               </button>
             </DropdownMenuItem>
             <template v-if="historyNav.canBack.value">
               <DropdownMenuSeparator class="chat-more-sep" />
               <DropdownMenuItem as-child @select="historyNav.back">
-                <button type="button">
+                <!-- The label names the page behind this one, so it can be any
+                     length: it truncates, and the title carries the whole of it. -->
+                <button type="button" :title="historyNav.backLabel.value">
                   <svg class="chat-more-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6" /></svg>
-                  <span>{{ historyNav.backLabel.value }}</span>
+                  <span class="chat-more-label">{{ historyNav.backLabel.value }}</span>
                 </button>
               </DropdownMenuItem>
             </template>
@@ -131,6 +133,9 @@ defineExpose({ focusTrigger })
   z-index: 100;
   box-sizing: border-box;
   min-width: 220px;
+  /* A menu, not a sheet: capped, and never wider than the screen less the 8px
+     the popper keeps from each edge and the safe-area insets. */
+  max-width: min(320px, calc(100vw - 2 * var(--space-2) - var(--safe-left) - var(--safe-right)));
   padding: var(--space-1);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
@@ -156,6 +161,14 @@ defineExpose({ focusTrigger })
   flex-shrink: 0;
   color: var(--fg2);
 }
+/* One line each; a long Back label gives up its tail rather than widening the menu. */
+.chat-more-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .chat-more-menu button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
@@ -163,6 +176,7 @@ defineExpose({ focusTrigger })
 .chat-more-menu button:hover,
 .chat-more-menu button[data-highlighted] { background: var(--bg3); }
 .chat-more-count {
+  flex: none;
   margin-left: auto;
   color: var(--fg3);
   font: 600 var(--text-xs) var(--font-mono);

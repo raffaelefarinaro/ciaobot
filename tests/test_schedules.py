@@ -8,15 +8,10 @@ import json
 import re
 from datetime import UTC, datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import pytest
 
 from ciao.schedules import ScheduleManager, ScheduleStore, normalize_days_of_week
-
-
-def _zurich(dt_utc: datetime) -> datetime:
-    return dt_utc.astimezone(ZoneInfo("Europe/Zurich"))
 
 
 @pytest.fixture
@@ -115,27 +110,6 @@ def test_system_schedules_load_from_stock_not_runtime(tmp_path: Path) -> None:
     assert store.get("sched-user").prompt == "user routine"
     assert store.get("system-old-copy") is None
     assert any(item.schedule_id == "system-memory-curation" for item in schedules)
-
-
-def _curation_text(prompt: str) -> str:
-    """The schedule prompt plus the durable-memory curation reference files it points at (#1462)."""
-    from importlib import resources
-
-    refs = resources.files("ciao.stock").joinpath("skills", "ciao-capabilities", "references", "memory-operations", "references")
-    return "\n\n".join([prompt, *(item.read_text(encoding="utf-8") for item in sorted(refs.iterdir(), key=lambda i: i.name) if item.name.endswith(".md"))])
-
-
-def test_stock_memory_curation_schedule_contains_the_procedure(tmp_path: Path) -> None:
-    """The schedule itself carries canonical-doc and memory-pass routing."""
-    store = ScheduleStore(tmp_path, include_system=True)
-    entry = store.get("system-memory-curation")
-    assert entry is not None
-    text = _curation_text(entry.prompt).lower()
-    assert "canonical doc" in text
-    # The post-archive writer is the memory pass; the one-shot insights stage
-    # this used to name was deleted in #627.
-    assert "memory pass" in text
-    assert "session-insights" not in text
 
 
 def test_system_schedule_state_persists_separately(tmp_path: Path) -> None:
@@ -1142,6 +1116,21 @@ def test_enrich_schedule_flags_an_interrupted_run_as_missed():
 
     assert enriched["last_expected_run"][:10] == "2026-06-15"
     assert enriched["missed"] is True
+    # The slot was dispatched and its run failed: the UI words it as a failed
+    # run, not as a slot that never ran.
+    assert enriched["missed_reason"] == "failed"
+
+
+def test_enrich_schedule_says_why_a_slot_is_missed():
+    from ciao.web.routes_api import _enrich_schedule
+
+    never_ran = _enrich_schedule(_entry(), now=datetime(2026, 6, 15, 12, 0, tzinfo=UTC))
+    assert never_ran["missed"] is True
+    assert never_ran["missed_reason"] == "not_run"
+
+    done = _enrich_schedule(_interrupted_entry(last_status="ok"), now=_AFTER_THE_SLOT)
+    assert done["missed"] is False
+    assert done["missed_reason"] is None
 
 
 def test_enrich_schedule_flags_an_interrupted_weekly_run_as_missed():
@@ -2154,3 +2143,51 @@ def test_a_stored_mode_key_is_ignored_on_load_and_dropped_on_the_next_write(
     stored = json.loads(path.read_text(encoding="utf-8"))["schedules"][0]
     assert "mode" not in stored
     assert stored["prompt"] == "New routine."
+
+
+@pytest.mark.parametrize(("stored", "loaded"), [(None, 0), (2, 2), ("3", 99), (-1, 99)])
+def test_a_rows_agent_hops_load_and_an_unreadable_value_stays_deep(
+    tmp_path: Path, stored: object, loaded: int,
+) -> None:
+    """N2: rows from before agent hops run at hop 0; a damaged value never resets to 0."""
+    row = {
+        "schedule_id": "sched-hops1", "daily_time_utc": "09:00", "prompt": "Routine.",
+        "chat_id": 0, "created_at": "2026-01-01T00:00:00Z", "enabled": True,
+    }
+    if stored is not None:
+        row["agent_hops"] = stored
+    (tmp_path / "schedules.json").write_text(json.dumps({"schedules": [row]}), encoding="utf-8")
+    current = ScheduleStore(tmp_path).get("sched-hops1")
+    assert current is not None and current.agent_hops == loaded
+
+
+@pytest.mark.parametrize("frequency", ["daily", "interval"])
+async def test_an_agents_run_now_does_not_count_against_a_persons_routine(
+    tmp_path, frequency: str
+) -> None:
+    """The run starts at the agent's depth; the row stays a person's, uncounted."""
+    from ciao.schedules import ScheduleManager, ScheduleStore
+
+    store = ScheduleStore(tmp_path)
+    entry = store.create(
+        daily_time_utc="08:00", prompt="mine", model="sonnet", chat_id=0,
+        frequency=frequency, provider="claude",
+        **({"interval_minutes": 30} if frequency == "interval" else {}),
+    )
+    seen_hops: list[int] = []
+
+    async def dispatch(entry, model, mode, provider, *, target_chat_id=None):
+        seen_hops.append(entry.agent_hops)
+        return {"status": "ok"}
+
+    mgr = ScheduleManager(
+        store=store, dispatch_to_web=dispatch,
+        prepare_chat=lambda entry, prompt, model, mode, provider: "chat-run",
+    )
+    await mgr.dispatch_now(entry.schedule_id, agent_hops=2)
+    await asyncio.gather(*mgr._run_tasks)
+
+    assert seen_hops == [2]
+    stored = store.get(entry.schedule_id)
+    assert stored is not None
+    assert (stored.agent_hops, stored.run_count) == (0, 0)

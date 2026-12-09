@@ -2,7 +2,7 @@
 
 When the care run re-checks a stale note against outside sources, two notes
 that disagree about the same subject would otherwise never be noticed.
-``ciao note related`` hands the agent the notes around the one it is judging:
+``note_related`` hands the agent the notes around the one it is judging:
 those the target links to, those linking to it, and those whose body names its
 title or an alias. Each row carries the note's content ``revision``.
 

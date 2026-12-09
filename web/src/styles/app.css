@@ -395,8 +395,8 @@ a:not(.btn-small, .btn-primary, .btn-chip, .btn-icon):hover {
   :root { --page-gutter: 16px; }
 }
 
-/* Rail vocabulary: a small heading, hairline key/value rows, hairline link
-   rows, and a muted note. Shared so every page's rail reads the same. */
+/* Rail vocabulary: a small heading, hairline key/value rows and a muted
+   note. Shared so every page's rail reads the same. */
 .rail-title {
   margin: 0 0 10px;
   color: var(--fg);
@@ -404,11 +404,11 @@ a:not(.btn-small, .btn-primary, .btn-chip, .btn-icon):hover {
   font-weight: 650;
   letter-spacing: -0.01em;
 }
-.rail-title + .rail-kvs, .rail-title + .rail-list { margin-top: 0; }
+.rail-title + .rail-kvs { margin-top: 0; }
 .rail-section + .rail-section { margin-top: var(--space-5); }
 .rail-label { margin: 0 0 4px; color: var(--fg3); font-size: var(--text-sm); }
 .rail-note { margin: 8px 0 0; color: var(--fg3); font-size: var(--text-sm); line-height: 1.45; }
-.rail-kvs, .rail-list { border-top: 1px solid var(--border); }
+.rail-kvs { border-top: 1px solid var(--border); }
 .rail-kv {
   display: flex;
   align-items: center;
@@ -420,26 +420,6 @@ a:not(.btn-small, .btn-primary, .btn-chip, .btn-icon):hover {
 }
 .rail-kv strong { color: var(--fg); font-weight: 600; text-align: right; }
 .rail-kv .rail-attention { color: var(--warning); }
-.rail-item {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  min-height: var(--touch);
-  justify-content: center;
-  padding: 6px 0;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  background: none;
-  color: var(--fg);
-  font: inherit;
-  font-size: var(--text-sm);
-  text-align: left;
-  text-decoration: none;
-  cursor: pointer;
-}
-.rail-item:hover { color: var(--accent); }
-.rail-item small { color: var(--fg3); font-size: var(--text-xs); }
-.rail-item .rail-attention { color: var(--warning); }
 
 .touch-hit {
   box-sizing: content-box;
@@ -537,17 +517,6 @@ input:focus, textarea:focus, select:focus {
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
-}
-
-.page-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.page-header h2 {
-  font-size: calc(16px * var(--font-scale));
-  font-weight: 700;
 }
 
 .card {

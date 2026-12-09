@@ -688,16 +688,6 @@ def test_create_app_registers_limit_middleware_and_matches_real_routes(tmp_path:
     assert "/api/chats/{chat_id}/attachments" in paths
 
 
-def test_documented_numeric_body_limits_are_pinned() -> None:
-    from ciao.web.request_limits import IMAGE_BODY_LIMIT, UPLOAD_BODY_LIMIT, WORKSPACE_WRITE_BODY_LIMIT
-
-    assert DEFAULT_BODY_LIMIT == 1 * 1024 * 1024
-    assert UPLOAD_BODY_LIMIT == 513 * 1024 * 1024
-    assert IMAGE_BODY_LIMIT == 1001 * 1024 * 1024
-    assert SKILL_IMPORT_BODY_LIMIT == 10 * 1024 * 1024
-    assert WORKSPACE_WRITE_BODY_LIMIT == 13 * 1024 * 1024
-
-
 def test_exact_route_limits_are_admitted_without_allocating_the_body(tmp_path: Path) -> None:
     app = create_app(_config(tmp_path))
     middleware = ApiRequestBodyLimitMiddleware(app)

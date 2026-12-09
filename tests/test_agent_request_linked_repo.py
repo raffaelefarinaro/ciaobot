@@ -12,6 +12,7 @@ from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import ProjectChatManager
 
 from tests.conftest import attach_stub_mcp
+from tests.legacy_memory import legacy_memory_project
 
 
 def _make_manager(tmp_path: Path) -> ProjectChatManager:
@@ -73,7 +74,7 @@ def test_a_memory_pass_chat_is_not_granted_the_linked_repo(tmp_path: Path) -> No
     repo = tmp_path / "repo"
     repo.mkdir()
     manager, _chat = _linked_repo_manager(tmp_path, repo=repo)
-    project = manager._memory_pass.ensure_project("personal")
+    project = legacy_memory_project(manager, "personal")
     project.repo_path = str(repo)
     chat = manager.create_chat(
         project.project_id,

@@ -8,11 +8,12 @@ vi.mock('../../lib/codeCopy', () => ({ writeClipboard }))
 
 const terminal = reactive({
   phase: 'closed' as string,
+  visible: true, unlocked: true, error: '', target: null as { workspace: string } | null,
   activeSession: null as { session_id: string; exited?: boolean } | null,
   sessions: [] as { session_id: string; exited: boolean }[],
   selectSession: vi.fn(),
   open: vi.fn(),
-  createSession: vi.fn(),
+  createSessionId: vi.fn(),
   sendInput: vi.fn(),
   bracketedPasteMode: vi.fn(() => false),
   liveOutputSeq: 0,
@@ -43,14 +44,14 @@ describe('useRunInTerminal', () => {
     projects.activeProject = null
     projects.workspaceProjects = [{ project_id: 'p1' }]
     projects.projects = []
-    terminal.open.mockReset().mockImplementation(async () => { terminal.phase = 'ready' })
-    terminal.createSession.mockReset().mockImplementation(async () => {
+    terminal.open.mockReset().mockImplementation(async target => { terminal.phase = 'ready'; terminal.target = target })
+    terminal.createSessionId.mockReset().mockImplementation(async () => {
       const created = { session_id: `s${terminal.sessions.length + 1}`, exited: false }
       terminal.sessions = [...terminal.sessions, created]
       terminal.activeSession = created
       terminal.phase = 'ready'
       setTimeout(() => { terminal.phase = 'live' }, 0)
-      return true
+      return created.session_id
     })
     terminal.sendInput.mockReset().mockReturnValue(true)
     terminal.bracketedPasteMode.mockReset().mockReturnValue(false)
@@ -76,7 +77,7 @@ describe('useRunInTerminal', () => {
     const { run } = useRunInTerminal(500)
     expect(await run('claude', { workspace: 'work', isCurrent: () => true })).toBe('typed')
     expect(terminal.open).toHaveBeenCalledWith({ workspace: 'work' })
-    expect(terminal.createSession).toHaveBeenCalledTimes(1)
+    expect(terminal.createSessionId).toHaveBeenCalledTimes(1)
     expect(terminal.activeSession?.session_id).not.toBe('foreign')
   })
 
@@ -95,15 +96,37 @@ describe('useRunInTerminal', () => {
     expect(decode(terminal.sendInput.mock.calls[0]![0])).toBe('claude mcp remove notion')
   })
 
+  it('does not silently copy a direct terminal action when the grant is refused', async () => {
+    terminal.open.mockImplementation(async () => { terminal.phase = 'locked' })
+    const { run } = useRunInTerminal()
+    expect(await run('claude update', { workspace: 'work', copyFallback: false })).toBe('failed')
+    expect(writeClipboard).not.toHaveBeenCalled()
+    expect(terminal.sendInput).not.toHaveBeenCalled()
+  })
+
   it('never types into a session it did not create', async () => {
     const foreign = { session_id: 'foreign', exited: false }
     terminal.sessions = [foreign]
     terminal.open.mockImplementation(async () => { terminal.phase = 'live'; terminal.activeSession = foreign })
     const { run } = useRunInTerminal(500)
     expect(await run('x')).toBe('typed')
-    expect(terminal.createSession).toHaveBeenCalledTimes(1)
+    expect(terminal.createSessionId).toHaveBeenCalledTimes(1)
     expect(terminal.activeSession?.session_id).not.toBe('foreign')
     expect(terminal.selectSession).not.toHaveBeenCalledWith('foreign')
+  })
+
+  it('does not mistake a concurrently listed session for the one its create returned', async () => {
+    const other = { session_id: 'other', exited: false }
+    terminal.createSessionId.mockImplementation(async () => {
+      terminal.sessions = [other, { session_id: 'ours', exited: false }]
+      terminal.activeSession = other
+      terminal.phase = 'live'
+      return 'ours'
+    })
+    const { run } = useRunInTerminal()
+    expect(await run('claude update', { workspace: 'work', copyFallback: false })).toBe('failed')
+    expect(terminal.sendInput).not.toHaveBeenCalled()
+    expect(writeClipboard).not.toHaveBeenCalled()
   })
 
   it('reuses its own session for a second run', async () => {
@@ -111,7 +134,7 @@ describe('useRunInTerminal', () => {
     expect(await run('one')).toBe('typed')
     terminal.open.mockImplementation(async () => { terminal.phase = 'live'; terminal.activeSession = { session_id: 'foreign' } })
     expect(await run('two')).toBe('typed')
-    expect(terminal.createSession).toHaveBeenCalledTimes(1)
+    expect(terminal.createSessionId).toHaveBeenCalledTimes(1)
     expect(terminal.selectSession).toHaveBeenCalledWith('s1')
     expect(terminal.activeSession?.session_id).toBe('s1')
     expect(terminal.sendInput).toHaveBeenCalledTimes(2)
@@ -123,18 +146,18 @@ describe('useRunInTerminal', () => {
     terminal.sessions = terminal.sessions.map(e => ({ ...e, exited: true }))
     terminal.phase = 'ready'
     expect(await run('two')).toBe('typed')
-    expect(terminal.createSession).toHaveBeenCalledTimes(2)
+    expect(terminal.createSessionId).toHaveBeenCalledTimes(2)
     expect(terminal.activeSession?.session_id).toBe('s2')
   })
 
   it('copies when the user switches to another session before the shell is live', async () => {
-    terminal.createSession.mockImplementation(async () => {
+    terminal.createSessionId.mockImplementation(async () => {
       const created = { session_id: 's1', exited: false }
       terminal.sessions = [created, { session_id: 'users', exited: false }]
       terminal.activeSession = created
       terminal.phase = 'connecting'
       setTimeout(() => { terminal.activeSession = { session_id: 'users' }; terminal.phase = 'live' }, 0)
-      return true
+      return created.session_id
     })
     const { run } = useRunInTerminal(500)
     expect(await run('cmd')).toBe('copied')
@@ -147,29 +170,29 @@ describe('useRunInTerminal', () => {
     await run('one')
     projects.workspaceProjects = [{ project_id: 'p2' }]
     await run('two')
-    expect(terminal.createSession).toHaveBeenCalledTimes(2)
+    expect(terminal.createSessionId).toHaveBeenCalledTimes(2)
     projects.workspaceProjects = [{ project_id: 'p1' }]
     terminal.sessions = terminal.sessions.filter(e => e.session_id === 's1')
     await run('three')
-    expect(terminal.createSession).toHaveBeenCalledTimes(2)
+    expect(terminal.createSessionId).toHaveBeenCalledTimes(2)
     expect(terminal.selectSession).toHaveBeenCalledWith('s1')
   })
 
   it('copies when a new session cannot be created', async () => {
-    terminal.createSession.mockResolvedValue(false)
+    terminal.createSessionId.mockResolvedValue(null)
     const { run } = useRunInTerminal(500)
     expect(await run('cmd')).toBe('copied')
     expect(terminal.sendInput).not.toHaveBeenCalled()
   })
 
   it.each(['error', 'locked', 'ended', 'takeover'])('copies at once when the shell goes %s while waiting', async (phase) => {
-    terminal.createSession.mockImplementation(async () => {
+    terminal.createSessionId.mockImplementation(async () => {
       const created = { session_id: 's1', exited: false }
       terminal.sessions = [created]
       terminal.activeSession = created
       terminal.phase = 'connecting'
       setTimeout(() => { terminal.phase = phase }, 0)
-      return true
+      return created.session_id
     })
     const started = Date.now()
     const { run } = useRunInTerminal(5000)
@@ -194,7 +217,7 @@ describe('useRunInTerminal', () => {
   })
 
   it('copies when the shell never goes live', async () => {
-    terminal.createSession.mockImplementation(async () => { const c = { session_id: 's1', exited: false }; terminal.sessions = [c]; terminal.activeSession = c; return true })
+    terminal.createSessionId.mockImplementation(async () => { const c = { session_id: 's1', exited: false }; terminal.sessions = [c]; terminal.activeSession = c; return c.session_id })
     const { run } = useRunInTerminal(10)
     expect(await run('cmd')).toBe('copied')
     expect(writeClipboard).toHaveBeenCalledWith('cmd')
@@ -254,9 +277,9 @@ describe('useRunInTerminal', () => {
     const { run } = useRunInTerminal(500, 50)
     await run('x', { chatId: 'c1', paste: true })
     await run('y')
-    expect(terminal.createSession).toHaveBeenCalledTimes(2)
+    expect(terminal.createSessionId).toHaveBeenCalledTimes(2)
     await run('z', { chatId: 'c1', paste: true })
-    expect(terminal.createSession).toHaveBeenCalledTimes(2)
+    expect(terminal.createSessionId).toHaveBeenCalledTimes(2)
     expect(terminal.selectSession).toHaveBeenCalledWith('s1')
   })
 })
@@ -272,13 +295,13 @@ describe('useRunInTerminal follow-up input', () => {
     projects.activeProject = null
     projects.workspaceProjects = [{ project_id: 'p1' }]
     projects.projects = []
-    terminal.open.mockReset().mockImplementation(async () => { terminal.phase = 'ready' })
-    terminal.createSession.mockReset().mockImplementation(async () => {
+    terminal.open.mockReset().mockImplementation(async target => { terminal.phase = 'ready'; terminal.target = target })
+    terminal.createSessionId.mockReset().mockImplementation(async () => {
       const created = { session_id: 's1', exited: false }
       terminal.sessions = [created]
       terminal.activeSession = created
       terminal.phase = 'live'
-      return true
+      return created.session_id
     })
     terminal.sendInput.mockReset().mockReturnValue(true)
     terminal.bracketedPasteMode.mockReset().mockReturnValue(false)

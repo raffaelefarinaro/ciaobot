@@ -738,3 +738,25 @@ def test_delete_removes_the_record_under_a_revision_check(
         ).code
         == webhooks.NOT_FOUND
     )
+
+
+def test_a_trigger_stored_before_agent_hops_loads_at_hop_zero(path: Path, clock: _Clock) -> None:
+    """N2: a record without ``agent_hops`` reads as a person-configured trigger."""
+    trigger, _secret = _store(path, clock).create(
+        name="CI push", workspace="personal", instructions="Run the intake", agent_hops=2,
+    )
+    document = _document(path)
+    assert document["triggers"][trigger.trigger_id]["trigger"].pop("agent_hops") == 2
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert _store(path, clock).get(trigger.trigger_id).agent_hops == 0
+
+
+def test_a_persons_trigger_is_stored_in_its_old_shape(path: Path, clock: _Clock) -> None:
+    """agent_hops 0 is not written, so the record and its revision are as before the field."""
+    store = _store(path, clock)
+    person, _ = store.create(name="CI push", workspace="personal", instructions="Run the intake")
+    agent, _ = store.create(name="Deploys", workspace="personal", instructions="Report", agent_hops=2)
+    triggers = _document(path)["triggers"]
+    assert not {"agent_hops", "agent_runs"} & set(triggers[person.trigger_id]["trigger"])
+    assert triggers[agent.trigger_id]["trigger"]["agent_hops"] == 2
+    assert person.revision == 1 and _store(path, clock).get(person.trigger_id).revision == 1

@@ -78,7 +78,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { parseCsv, serializeCsv, type CsvTable } from '../lib/csv'
+import { parseCsv, serializeCsv, type CsvTable } from '../lib/csvTable'
 
 export type CsvCellRef = {
   /** 1-indexed data row (matches the # column). */

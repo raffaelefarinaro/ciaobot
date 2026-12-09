@@ -13,7 +13,6 @@ disk under the old session_id — unless `/messages` walks the full
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -434,10 +433,6 @@ async def test_messages_number_post_handover_turns_after_earlier_ones(
         chat.chat_id,
         provider="claude",
         model="haiku",
-        messages=[
-            {"role": "user", "content": "earlier question"},
-            {"role": "assistant", "content": "earlier answer"},
-        ],
     )
     assert chat.turn_index_base == 3
     # What the send path records for the next turn.

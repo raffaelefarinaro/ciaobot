@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import dataclasses
 import inspect
 import json
 from pathlib import Path
@@ -15,7 +14,6 @@ from ciao.context.capsule import (
     LINKED_REPO_RULES,
     SHARED_BRAIN_BLOCK_MAX_CHARS,
     SHARED_BRAIN_RULES,
-    TASK_BOARD_HINT,
     brain_path_field,
     build_context_capsule,
     context_digest,
@@ -23,7 +21,6 @@ from ciao.context.capsule import (
     render_linked_repo_block,
     render_shared_brain_block,
     shared_brain_line,
-    shared_brain_pass_line,
 )
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
@@ -31,7 +28,7 @@ from ciao.web.project_chats import ProjectChatManager
 
 
 def test_capsule_contains_routing_facts_and_no_retrieval() -> None:
-    """Recall is the agent's job (`ciao vault search`), not a per-turn push.
+    """Recall is the agent's job (`vault_search`), not a per-turn push.
 
     The capsule used to prepend `mentioned_entities:` links for every INDEX.md
     name the prompt mentioned. #723 measured it end to end on a synthetic and a
@@ -130,71 +127,32 @@ def test_the_vault_fact_is_omitted_for_an_unknown_workspace(tmp_path: Path) -> N
     assert "vault=" not in capsule
 
 
-# #1040 (B6): the capsule gains exactly one line about the task board. These pin
-# the two halves of that promise, because either failure is silent and expensive:
-# a capsule that grew into a board dump would spend every turn's context on work
-# nobody asked for, and one that named no recipe would leave the agent unable to
-# find the board it was told about.
+# #1040 (B6): without the managed core the capsule carries exactly one line about
+# the task board; with the core, which states the rules itself, it carries none.
 
 
 def hint_line(capsule: str) -> str:
     """The capsule's one board line, or `''` when it carries none."""
-    return next((line for line in capsule.splitlines() if line.startswith("task_board=")), "")
+    return next((line for line in capsule.splitlines() if line.startswith("task_board:")), "")
 
 
-def test_the_capsule_names_the_task_board_and_its_reading_recipe() -> None:
-    capsule = build_context_capsule(workspace="personal")
+def test_without_the_core_the_capsule_names_the_task_board_rules() -> None:
+    line = hint_line(build_context_capsule(workspace="personal"))
 
-    assert "task_board=" in capsule
-    # The verbs an agent actually has, not a prose description of them.
-    for verb in ("ciao task list", "ciao task get", "ciao task delegate"):
-        assert verb in capsule
-    # And the two rules that make the board safe to use at all: fetch what this
-    # turn needs rather than the whole board, and the user owns completion.
-    assert "never the whole board" in capsule
-    assert "only they mark a task" in capsule
-
-
-def test_the_board_hint_is_bounded_and_carries_no_task_bodies() -> None:
-    """A hint, never the board.
-
-    Two independent guards on the same promise. Size: the capsule is prepended to
-    every provider turn, so an unbounded line here is paid on every turn of every
-    chat — #723 is the precedent for measuring what a per-turn push actually
-    costs. Content: a task record is the user's own Markdown, and #1002 keeps
-    `Workspace/Tasks/` out of recall, review and curation precisely because it is
-    bookkeeping rather than a note; a capsule that quoted titles or bodies would
-    leak it into every model context with none of those filters around it.
-    """
-    assert "\n" not in TASK_BOARD_HINT
-    # One line of prose with room to spare, not a second surface.
-    assert len(TASK_BOARD_HINT) <= 400
-
-    capsule = build_context_capsule(
-        workspace="personal",
-        project_name="Ciaobot",
-        project_context="Improve provider context",
-        canonical_doc="Projects/Ciaobot/README.md",
-    )
-    line = hint_line(capsule)
-    assert line
-    # The `_field` bound the builder applies, plus the key it is written under.
-    assert len(line) <= len("task_board=") + 400
-    # No frontmatter, no vault path, no prose field: the recipe names verbs and
-    # nothing a task record would carry.
+    assert "ciaobot MCP tools" in line
+    assert "never the whole board" in line
+    assert "Only the user marks a task done" in line
+    assert len(line) <= 400
     for leaked in ("Tasks/", ".md", "title:", "description:", "status:", "due:"):
         assert leaked not in line, leaked
 
 
-def test_the_board_hint_is_a_constant_and_not_a_routing_fact() -> None:
-    """It must not make every capsule look like its routing changed.
+def test_the_core_replaces_the_board_line() -> None:
+    assert hint_line(build_context_capsule(workspace="personal", core="<ciaobot_core>x</ciaobot_core>")) == ""
 
-    `context_digest` decides whether the stable block is re-sent to a provider
-    session. It reads exactly the four routing facts, the linked-repo
-    fingerprint (#1436) and the core (A4; hashed only when set, ACP chats only),
-    so the hint — which never varies — cannot reach it: a board hint that fed the
-    digest would re-send the whole stable block on every turn of every session forever.
-    """
+
+def test_the_board_line_is_a_constant_and_not_a_routing_fact() -> None:
+    """`context_digest` reads the routing facts only, so the line cannot reach it."""
     assert tuple(inspect.signature(context_digest).parameters) == (
         "workspace",
         "project_name",
@@ -205,26 +163,17 @@ def test_the_board_hint_is_a_constant_and_not_a_routing_fact() -> None:
         "core",
         "engine_path",
     )
-    # And the hint is byte-identical in both capsules: it is a constant wearing a
-    # workspace's name, not a fact about one.
     personal = hint_line(build_context_capsule(workspace="personal"))
-    work = hint_line(build_context_capsule(workspace="work"))
     assert personal
-    assert personal == work
+    assert personal == hint_line(build_context_capsule(workspace="work"))
 
 
-def test_the_board_hint_travels_with_the_stable_block_only() -> None:
-    """After a provider session's first turn it goes, with the rest of the stable facts.
-
-    A hint repeated on every turn of a long session is the per-turn push #723
-    removed, and the agent that read it on turn one still has it in context.
-    """
+def test_the_board_line_travels_with_the_stable_block_only() -> None:
     with_stable = build_context_capsule(workspace="personal", include_stable=True)
     without_stable = build_context_capsule(workspace="personal", include_stable=False)
 
-    assert "task_board=" in with_stable
-    assert "task_board=" not in without_stable
-    # The parts that must never be dropped are untouched by that choice.
+    assert hint_line(with_stable)
+    assert not hint_line(without_stable)
     assert "today=" in without_stable
 
 
@@ -326,7 +275,7 @@ def _linked_manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # type: i
     project.repo_path = str(repo)
     monkeypatch.setattr(
         "ciao.web.project_chats.repo_state",
-        lambda path: {"path": path, "branch": "main", "dirty": False, "missing": False},
+        lambda path, **_: {"path": path, "branch": "main", "dirty": False, "missing": False},
     )
     chat = manager.create_chat(project.project_id)
     return manager, chat, repo
@@ -377,7 +326,8 @@ def test_an_unlinked_project_prefix_has_no_repo_block(tmp_path: Path) -> None:
 
 
 def test_the_linked_repo_rules_keep_notes_out_of_the_repo() -> None:
-    assert "Notes, plans, reports, drafts and artifacts" in LINKED_REPO_RULES
+    assert "notes, plans, reports, drafts and artifacts go in its folder" in LINKED_REPO_RULES
+    assert "no code details go in the vault" in LINKED_REPO_RULES
 
 
 def _prime(manager, chat, session_id: str = "ses_1") -> None:  # type: ignore[no-untyped-def]
@@ -451,7 +401,7 @@ def test_a_repo_missing_on_turn_one_inlines_its_instructions_once_restored(
     state = {"missing": True}
     monkeypatch.setattr(
         "ciao.web.project_chats.repo_state",
-        lambda path: {"path": path, "branch": "main", "dirty": False, "missing": state["missing"]},
+        lambda path, **_: {"path": path, "branch": "main", "dirty": False, "missing": state["missing"]},
     )
     _prime(manager, chat)
     assert chat.instructions_session_id == ""
@@ -493,14 +443,6 @@ def test_relinking_mid_session_inlines_the_new_repos_instructions(
     assert chat.instructions_repo == str(other)
     (other / "AGENTS.md").write_text("Run cargo nextest", encoding="utf-8")
     assert f"read {other}/AGENTS.md" in manager._build_prompt_prefix(chat)
-
-
-def test_repo_instructions_are_capped_at_8000_characters() -> None:
-    from ciao import repo_link
-
-    assert repo_link.REPO_INSTRUCTIONS_MAX_CHARS == 8_000
-
-
 
 
 # #3006: the shared-brain block lists each brain and carries the lower-trust rules.
@@ -618,7 +560,6 @@ def test_a_path_too_long_to_encode_is_unavailable_not_truncated() -> None:
     path = "/brains/" + "x" * 5000
     assert brain_path_field(path) is None
     assert shared_brain_line("acme", path) == "name=acme unavailable"
-    assert shared_brain_pass_line("acme", path) is None
 
 
 def test_a_path_cannot_imitate_the_markers() -> None:

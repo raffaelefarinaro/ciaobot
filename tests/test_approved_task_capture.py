@@ -10,6 +10,7 @@ from ciao.memory_queue_intake import registered_queue
 from ciao.models import AgentRequest, ChatContext
 from ciao.web.project_chats import ChatInfo
 from tests.test_workspace_archive import _app
+from tests.legacy_memory import legacy_memory_project
 
 
 @pytest.mark.asyncio
@@ -28,10 +29,6 @@ async def test_approved_task_chat_only_admits_a_new_archive(tmp_path: Path, monk
     if already_archived:
         assert await manager.archive_chat(chat.chat_id) is not None
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("Approval must never launch a writing pass")
-
-    monkeypatch.setattr(manager, "enqueue_memory_pass", unexpected)
     plane = CiaoControlPlane(config, project_chat_manager=manager, schedule_manager=None)
     plane._archive_approved_task_chat(SimpleNamespace(attempt_id="fixture", chat_id=chat.chat_id))
     for work in tuple(plane._watchers):
@@ -45,9 +42,9 @@ async def test_approved_task_chat_only_admits_a_new_archive(tmp_path: Path, monk
 
 
 @pytest.mark.asyncio
-async def test_legacy_memory_pass_cannot_resume_or_accept_a_turn(tmp_path: Path, monkeypatch) -> None:
+async def test_a_saved_legacy_memory_pass_cannot_accept_a_turn(tmp_path: Path) -> None:
     _, _, manager, _ = _app(tmp_path)
-    project = manager._memory_pass.ensure_project("work")
+    project = legacy_memory_project(manager, "work")
     chat = ChatInfo(
         chat_id="chat-retired", project_id=project.project_id, title="Old pass",
         helper={"kind": "memory_pass", "state": "queued", "source_chat_id": "chat-source",
@@ -55,14 +52,6 @@ async def test_legacy_memory_pass_cannot_resume_or_accept_a_turn(tmp_path: Path,
     )
     manager._chats[chat.chat_id] = chat
     original = dict(chat.helper)
-    start = manager.start_stream
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("The retired pass reached chat dispatch")
-
-    monkeypatch.setattr(manager, "start_stream", unexpected)
-    await manager.resume_memory_passes()
-    manager._memory_pass.pump("work")
     with pytest.raises(ValueError, match="retired memory session is read-only"):
-        start(chat.chat_id, "Continue")
+        manager.start_stream(chat.chat_id, "Continue")
     assert chat.helper == original

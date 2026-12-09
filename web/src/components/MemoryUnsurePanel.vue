@@ -79,7 +79,7 @@
             :title-id="detailTitleId"
             :behind="Math.min(2, waiting.length - 1)"
             :disabled="locked(selected) || !!selectedQuestion"
-            :approve-stamp="isDiscussionOnly(selected) ? 'DISCUSS' : 'APPROVE'"
+            :approve-stamp="isDiscussionOnly(selected) ? primaryAction(selected).toUpperCase() : 'APPROVE'"
             @decide="op => decide(op, selected!)"
           >
             <MemoryQueueQuestion
@@ -96,7 +96,7 @@
             />
           </ReviewDeck>
           <p v-if="!selectedQuestion" class="rq-swipe-hint" aria-hidden="true">
-            <span>← swipe left to dismiss</span><span>swipe right to {{ isDiscussionOnly(selected) ? 'discuss' : 'approve' }} →</span>
+            <span>← swipe left to dismiss</span><span>swipe right to {{ isDiscussionOnly(selected) ? primaryAction(selected).toLowerCase() : 'approve' }} →</span>
           </p>
           <div v-if="!selectedQuestion" class="rq-deck-actions">
             <button
@@ -508,10 +508,10 @@ function locked(item: UnsureItem): boolean {
 }
 /** Approve opens a chat for what care cannot apply, so only a tick waits on care. */
 function approveLocked(item: UnsureItem): boolean {
-  return appliesUnattended(item) && locked(item)
+  return openingDiscussion.value || (appliesUnattended(item) && locked(item))
 }
 function primaryAction(item: UnsureItem): string {
-  if (isDiscussionOnly(item)) return 'Discuss'
+  if (isDiscussionOnly(item)) return item.discussion_chat_id ? 'Open discussion' : 'Discuss'
   return appliesUnattended(item) ? 'Approve' : 'Approve in a chat'
 }
 function approveLabel(item: UnsureItem): string {
@@ -730,14 +730,42 @@ function onWindowKeydown(event: KeyboardEvent): void {
 }
 
 // ── Chats and the file ──────────────────────────────────────────────────────
+const openingDiscussion = ref(false)
 async function discussItem(item: UnsureItem): Promise<void> {
   const path = list.value?.path
-  if (!path) return
+  if (!path || openingDiscussion.value) return
+  const token = list.value?.discussion_token
   const title = unsureHeading(item.title, path).title
   const short = title.length > 60 ? `${title.slice(0, 57)}…` : title
   const comment = commentDrafts.value[item.id]?.trim()
   const seed = discussSeed(item, path) + (comment ? `\n\nMy context:\n${comment}` : '')
-  await startFileDiscussion(store, { path, seed, title: `Settle: ${short}` })
+  openingDiscussion.value = true
+  try {
+    const workspace = store.activeWorkspace
+    const stillCurrent = () => props.active && root.value?.isConnected === true && store.activeWorkspace === workspace
+      && list.value?.discussion_token === token && selected.value?.id === item.id && selected.value?.section === item.section
+    if (item.discussion_chat_id) {
+      const expected = item.discussion_chat_id
+      const stillLinked = () => !!token && stillCurrent() && list.value?.workspace === workspace
+        && selected.value?.discussion_chat_id === expected
+      if (!await unsure.refresh() || !stillLinked()) return
+      await store.recoverDiscussionDraft(expected, `Settle: ${short}`, seed, workspace)
+      if (stillLinked()) await store.switchChat(expected, { shouldOpen: stillLinked })
+      return
+    }
+    const linked = !item.checked && isDiscussionOnly(item)
+    const chat = await startFileDiscussion(store, { path, seed, title: `Settle: ${short}`,
+      ...(linked ? { workspace, unsureItemId: item.id, unsureSection: item.section, unsureToken: token, stillCurrent } : {}),
+    })
+    if (chat && linked && list.value?.workspace === workspace && list.value.path === path && list.value.discussion_token === token) {
+      const current = list.value.items.find(row => row.id === item.id && row.section === item.section)
+      if (current) current.discussion_chat_id = chat.chat_id
+    }
+  } catch (error) {
+    store.pushErrorToast('Could not open discussion', error instanceof Error ? error.message : String(error))
+  } finally {
+    openingDiscussion.value = false
+  }
 }
 
 async function applyNow(): Promise<void> {
@@ -783,7 +811,12 @@ onBeforeUnmount(() => {
 function refreshVisibleQuestions() {
   if (props.active && document.visibilityState === 'visible') void refreshQuestions()
 }
-watch(() => props.active, active => { if (active) void refreshQuestions() })
+watch(() => props.active, active => {
+  if (active) {
+    void refreshQuestions()
+    void unsure.refresh()
+  }
+})
 // A new workspace is a new queue: start from its first item, with nothing to undo.
 watch(() => store.activeWorkspace, () => {
   commentDrafts.value = {}

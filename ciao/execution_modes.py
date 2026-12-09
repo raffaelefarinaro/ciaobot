@@ -13,13 +13,11 @@ MODE_RANK: dict[str, int] = {"plan": 0, "normal": 1, "auto": 2, "bypass": 3}
 
 
 # ── Ciaobot control-plane approval policy ────────────────────────────────
-# Since S6 every Ciaobot operation runs as `ciao <noun> <verb>` through the
-# harness's own shell tool. The per-tool MCP annotations that used to feed a
-# static allow-list are gone. No `ciao …` argv prefix is pre-approved: an
-# allow rule is a prefix that a shell suffix (``ciao help >/dev/null; <cmd>``)
-# could ride past, so auto mode keeps a card on every shell command and users
-# who want no cards switch to `bypass`. The control plane keeps its own mode
-# gates and ``unattended_forbidden``.
+# Ciaobot operations reach the engine as managed MCP tools, not shell
+# commands. No shell argv prefix is pre-approved: an allow rule is a prefix
+# that a shell suffix could ride past, so auto mode keeps a card on every
+# shell command and users who want no cards switch to `bypass`. The control
+# plane keeps its own mode and workspace checks.
 
 
 _CREDENTIAL_DIR_NAMES = frozenset({".runtime", "secrets"})

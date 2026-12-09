@@ -91,6 +91,43 @@ test('direct links guard edits and foreign proposals remain private', async ({ p
   await expect(page.getByRole('button', { name: 'Create automation' })).toHaveCount(0)
 })
 
+test('reviews the entire approved host command on a narrow screen', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await isolate(page, `schedule-command-draft-${testInfo.testId}`)
+  await seedInbox(page, { schedules: { 'alpha-daily-brief': { revision: 'r1' } } })
+  const command = 'gh pr checks 17 --required --repo example/repo && gh pr merge 17 --merge --repo example/repo --match-head-commit 1234567890123456789012345678901234567890'
+  const writes: unknown[] = []
+  await page.route(`**/api/schedule-drafts/${id}**`, async route => {
+    if (route.request().method() === 'POST') {
+      writes.push(route.request().postDataJSON())
+      await route.fulfill({ json: {
+        schedule: { schedule_id: 'alpha-daily-brief' }, href: '/schedules/alpha-daily-brief',
+      } })
+    } else {
+      await route.fulfill({ json: {
+        state: 'draft', draft_id: id, workspace: 'alpha', fields: {
+          title: 'Merge PR 17 after CI', prompt: 'Archive this chat once the merge is confirmed.',
+          frequency: 'interval', interval_minutes: 5, command, chat_id: 'alpha-chat-1',
+        },
+      } })
+    }
+  })
+  await boot(page, href, 'text=Proposed command')
+  const preview = page.locator('pre.nsf-command-preview')
+  await expect(preview).toHaveText(command)
+  expect(await preview.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await expect(page.getByLabel('Deliver to')).toBeDisabled()
+  const create = page.getByRole('button', { name: 'Create automation' })
+  await expect(create).toBeDisabled()
+  await page.screenshot({ path: testInfo.outputPath('approved-command-review.png') })
+  await page.getByRole('checkbox', { name: 'Approve this command' }).check()
+  await create.click()
+  await expect(page).toHaveURL(/\/schedules\/alpha-daily-brief$/)
+  expect(writes).toEqual([expect.objectContaining({
+    command, approve_command: true, workspace: 'alpha', web_chat_id: 'alpha-chat-1',
+  })])
+})
+
 test('reviews a saved prompt change without copying text or running the automation', async ({ page }, testInfo) => {
   await isolate(page, `schedule-prompt-proposal-${testInfo.testId}`)
   await seedInbox(page, { schedules: { 'alpha-daily-brief': { revision: 'r1' } } })

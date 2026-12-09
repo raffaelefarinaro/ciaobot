@@ -178,22 +178,6 @@ def _supervise_command(args: argparse.Namespace) -> int:
     return supervise(extra)
 
 
-def _copy_tree(src, dest: Path) -> None:
-    dest.mkdir(parents=True, exist_ok=True)
-    for item in src.iterdir():
-        if item.is_dir():
-            _copy_tree(item, dest / item.name)
-        else:
-            target = dest / item.name
-            # sync-skills mirrors canonical commands/ and subagents/ into
-            # .claude/. write_bytes() follows symlinks, so without this a
-            # setup re-run would silently overwrite the user's custom file
-            # through the link instead of the stock copy.
-            if target.is_symlink():
-                target.unlink()
-            target.write_bytes(item.read_bytes())
-
-
 def _copy_tree_if_missing(src, dest: Path) -> list[Path]:
     dest.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
@@ -1611,7 +1595,7 @@ def _setup_selected_workspace(
         from ciao.setup_marker import write_setup_marker
 
         written.append(
-            write_setup_marker(root / RUNTIME_DIR_NAME, vault_mode=vault_mode)
+            write_setup_marker(root / RUNTIME_DIR_NAME)
         )
     if generated_password:
         # Home shows the generated password once, on this computer.
@@ -3170,8 +3154,7 @@ def _read_persisted_text_file(path: str, flag: str) -> str | None:
 
     ``None`` after printing why not. A reason file is written to the
     vault-tracked proposal queue or decision sidecar, so a path that names a
-    credential store (``.env``, the runtime directory) is refused, the same
-    check ``agent_cli._task_body`` applies. At most ``MAX_REASON * 4 + 1``
+    credential store (``.env``, the runtime directory) is refused. At most ``MAX_REASON * 4 + 1``
     characters are read so a huge file is never loaded whole; the caller's own
     length check then refuses an over-long reason.
     """
@@ -4558,14 +4541,6 @@ def _dispatch(argv_list: list[str]) -> int:
 
         print(f"ciao {__version__}")
         return 0
-    # The agent surface (`ciao memory …`, `ciao vault search …`): dispatch
-    # before building the operator parser so a call from a chat costs
-    # interpreter start-up, not this module's import graph. ``ciao.agent_cli``
-    # owns which words route there (``ciao run`` alone stays the server).
-    from ciao.agent_cli import is_agent_invocation, main as agent_main
-
-    if is_agent_invocation(argv_list):
-        return agent_main(argv_list)
     if argv_list[:1] == ["update"]:
         from ciao.engine_update import main as update_main
 

@@ -116,6 +116,21 @@ describe('ItemHeaderMenu', () => {
     expect(items().map(el => el.textContent?.trim())).toEqual(['Run now', 'Notifications', 'Back to Home'])
   })
 
+  it('gives a long Back label a truncating label box and its full text as the title', async () => {
+    const long = 'Back to Ciaobot codebase improvements from development review and follow-up fixes'
+    nav.canBack.value = true
+    nav.backLabel.value = long
+    try {
+      await mountMenu()
+      await openMenu()
+      const back = items().find(el => el.textContent?.trim().startsWith('Back to'))!
+      expect(back.getAttribute('title')).toBe(long)
+      expect(back.querySelector('.item-menu-label')?.textContent).toBe(long)
+    } finally {
+      nav.backLabel.value = 'Back to Home'
+    }
+  })
+
   it('names the unread count on the trigger and shows the dot while unread', async () => {
     await mountMenu({ unread: 3 })
     expect(useNotificationInboxStore().count).toBe(3)

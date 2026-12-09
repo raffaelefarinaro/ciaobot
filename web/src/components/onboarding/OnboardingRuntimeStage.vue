@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { api } from '../../lib/api'
-import type { HostTerminalAction, ModelsResponse, RuntimeProvider, WorkspaceInfo } from '../../lib/types'
+import type { HostTerminalAction, ModelsResponse, ProviderState, RuntimeProvider, WorkspaceInfo } from '../../lib/types'
+import { providerStateView } from '../../lib/providerState'
 import { apiErrorMessage } from '../../lib/errorMessage'
 import { normalizeOverrides, setOverride } from '../../lib/workspaceOverrides'
 import type { OnboardingStageProps, StageState } from '../../lib/onboarding'
@@ -12,7 +13,8 @@ import OnboardingChoiceGroup from './OnboardingChoiceGroup.vue'
 import OnboardingChoice from './OnboardingChoice.vue'
 
 interface ProviderStatus {
-  state?: string
+  state?: ProviderState
+  installing?: boolean
   ok?: boolean
   auth?: string
   command?: string
@@ -56,8 +58,14 @@ const signedIn = computed(() => !!connection.value?.ok && !/not|missing|no accou
 const ready = computed(() => !!connection.value && !error.value)
 const terminalAction = computed<HostTerminalAction | undefined>(() => connection.value?.terminal_action)
 const providerLabel = computed(() => providerName(provider.value))
-// The runtimes this computer reports, one per registry provider, in the order the status payload lists them.
-const providers = computed(() => Object.entries(connections.value ?? {}).map(([id, row]) => ({ id, label: row.label ?? id })))
+// The runtimes this computer reports, one per registry provider, in the order
+// the status payload lists them, each with its own install and sign-in state
+// in the words Settings → Providers uses.
+const providers = computed(() => Object.entries(connections.value ?? {}).map(([id, row]) => ({
+  id,
+  label: row.label ?? id,
+  availability: row.installing ? 'Setting up' : providerStateView(id, row.state ?? 'failed').label,
+})))
 function providerName(id: string): string {
   return connections.value?.[id]?.label ?? id
 }
@@ -105,7 +113,7 @@ async function loadStatus(): Promise<boolean> {
     }
     return true
   } catch {
-    statusError.value = 'Could not read the provider status. Retry, or continue later with a deferred choice.'
+    statusError.value = 'Couldn\'t check the AI tools on this computer. Try again, or choose later.'
     return false
   } finally {
     loadingStatus.value = false
@@ -118,7 +126,7 @@ async function loadModels(): Promise<void> {
   try {
     models.value = await api.get<ModelsResponse>(`/api/models?workspace=${encodeURIComponent(props.context.workspace)}`)
   } catch {
-    modelsError.value = 'Could not load model information. Retry, or continue later with a deferred choice.'
+    modelsError.value = 'Couldn\'t load the models. Try again, or choose later.'
   } finally {
     loadingModels.value = false
   }
@@ -200,18 +208,29 @@ async function save(): Promise<boolean> {
     current.value = { provider: chosenProvider, model: chosenModel }
     return true
   } catch (reason) {
-    saveError.value = apiErrorMessage(reason, 'The runtime and model could not be saved.')
+    saveError.value = apiErrorMessage(reason, 'Couldn\'t save your choice.')
     return false
   } finally {
     saving.value = false
   }
 }
 
+// With no saved choice, start on a runtime that is ready here rather than on
+// one that is not installed. Nothing is written until a model is chosen.
+function preferReadyRuntime(): void {
+  if (current.value || connections.value?.[provider.value]?.state === 'ready') return
+  const ready = providers.value.find(item => connections.value?.[item.id]?.state === 'ready')
+  if (ready) provider.value = ready.id
+}
+
 onMounted(async () => {
   // The status first: a saved choice is only restored when its runtime is in the registry.
   const statusLoaded = await loadStatus()
   await loadCurrent()
-  if (statusLoaded) await showModels()
+  if (statusLoaded) {
+    preferReadyRuntime()
+    await showModels()
+  }
 })
 
 defineExpose({ refresh: checkAgain, save })
@@ -220,31 +239,34 @@ defineExpose({ refresh: checkAgain, save })
 <template>
   <OnboardingStack as="section" gap="xl" class="runtime-stage" aria-labelledby="runtime-title">
     <OnboardingStack>
-      <h2 id="runtime-title">Choose a runtime and model</h2>
-      <p class="quiet">Nothing connects or sends a model request here.</p>
+      <h2 id="runtime-title">Choose your AI and model</h2>
+      <p class="quiet">Ciaobot runs chats through one of these tools. You can switch later in Settings → Providers.</p>
     </OnboardingStack>
 
     <div v-if="!editing && current" class="set-row">
       <div class="set-text">
-        <span class="set-label">Runtime and model</span>
+        <span class="set-label">AI and model</span>
         <span class="set-value">{{ providerName(current.provider) }} · <code>{{ current.model }}</code></span>
       </div>
       <OnboardingButton variant="link" class="change" @click="change">Change</OnboardingButton>
     </div>
 
     <template v-else>
-      <OnboardingChoiceGroup label="Runtime" name="runtime" layout="segmented" :model-value="provider" @update:model-value="selectProvider">
-        <OnboardingChoice v-for="item in providers" :key="item.id" :value="item.id">{{ item.label }}</OnboardingChoice>
+      <OnboardingChoiceGroup label="AI tool" name="runtime" layout="cards" class="runtimes" :model-value="provider" @update:model-value="selectProvider">
+        <OnboardingChoice v-for="item in providers" :key="item.id" :value="item.id">
+          {{ item.label }}
+          <template #description>{{ item.availability }}</template>
+        </OnboardingChoice>
       </OnboardingChoiceGroup>
     </template>
 
     <OnboardingStack v-if="loadingStatus || error || connection" gap="sm" class="status">
-      <p v-if="loadingStatus" role="status" class="quiet">Checking the runtime on this computer…</p>
+      <p v-if="loadingStatus" role="status" class="quiet">Checking which AI tools are on this computer…</p>
       <p v-else-if="connection && signedIn" class="quiet">{{ providerLabel }} is ready on this computer.</p>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <div v-if="error && !loadingStatus"><OnboardingButton class="retry" @click="retry">Retry</OnboardingButton></div>
     </OnboardingStack>
-    <p v-else-if="connections" class="error" role="alert">No status was reported for this runtime, so it cannot be confirmed ready.</p>
+    <p v-else-if="connections" class="error" role="alert">Ciaobot couldn't check this tool. Check again.</p>
 
     <template v-if="connections && !connection && !loadingStatus">
       <div><OnboardingButton :disabled="loadingStatus" @click="checkAgain">Check again</OnboardingButton></div>
@@ -261,30 +283,29 @@ defineExpose({ refresh: checkAgain, save })
       </OnboardingStack>
 
       <template v-if="editing">
-        <OnboardingChoiceGroup v-if="signedIn && models !== null && reported.length" label="Models reported by this runtime" name="model" :model-value="selection" @update:model-value="choose">
+        <OnboardingChoiceGroup v-if="signedIn && models !== null && reported.length" label="Model" name="model" :model-value="selection" @update:model-value="choose">
           <OnboardingChoice v-for="model in reported" :key="model.id" :value="model.id">
             {{ model.label }}
-            <template #description><code :title="model.id">{{ model.id }}</code> · reported by this runtime</template>
+            <template #description><code :title="model.id">{{ model.id }}</code></template>
           </OnboardingChoice>
-          <template #after><p class="quiet">A successful reply has not been verified.</p></template>
         </OnboardingChoiceGroup>
-        <OnboardingChoiceGroup v-else-if="signedIn && models !== null && configured.length" label="Configured choices; availability not checked" name="model" :model-value="selection" @update:model-value="choose">
+        <OnboardingChoiceGroup v-else-if="signedIn && models !== null && configured.length" label="Model" name="model" :model-value="selection" @update:model-value="choose">
           <OnboardingChoice v-for="model in configured" :key="model" :value="model"><code>{{ model }}</code></OnboardingChoice>
-          <template #after><p class="quiet">These configured aliases are not evidence that the account can use them.</p></template>
+          <template #after><p class="quiet">Couldn't list models from this tool; these are common choices.</p></template>
         </OnboardingChoiceGroup>
-        <p v-else-if="signedIn && models !== null">There are no model choices reported or configured for this runtime.</p>
+        <p v-else-if="signedIn && models !== null">This tool didn't list any models. You can choose one later in Settings → Providers.</p>
         <p v-else-if="signedIn && loadingModels" role="status" class="quiet">Loading models…</p>
 
         <p v-if="signedIn && models !== null" class="quiet">
-          <a href="https://artificialanalysis.ai/" target="_blank" rel="noopener noreferrer">Artificial Analysis</a> ·
-          <a href="https://arena.ai/leaderboard" target="_blank" rel="noopener noreferrer">Arena leaderboard</a> compare
-          models, not account access or suitability.
+          Not sure which model? Compare them on
+          <a href="https://artificialanalysis.ai/" target="_blank" rel="noopener noreferrer">Artificial Analysis</a> or
+          <a href="https://arena.ai/leaderboard" target="_blank" rel="noopener noreferrer">Arena</a>.
         </p>
 
         <div class="row">
           <OnboardingButton class="defer" :disabled="saving" :aria-pressed="deferred" @click="defer">Decide later</OnboardingButton>
         </div>
-        <p v-if="deferred" role="status" class="quiet">Deferred: this choice is recorded as not ready, not as connected.</p>
+        <p v-if="deferred" role="status" class="quiet">No AI chosen yet. You can pick one later in Settings → Providers.</p>
       </template>
     </template>
   </OnboardingStack>
@@ -294,6 +315,7 @@ defineExpose({ refresh: checkAgain, save })
 .set-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3, 12px); padding: var(--space-3, 12px) var(--space-4, 16px); border: 1px solid var(--border); border-radius: var(--radius-sm, 6px); background: var(--bg); }
 .set-text { display: grid; gap: var(--space-1, 4px); min-width: 0; }
 .set-label, .quiet { color: var(--fg2); }
+.runtimes :deep(.ob-choices[data-layout="cards"]) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); }
 .row { display: flex; flex-wrap: wrap; gap: var(--space-3, 12px); }
 code { font: 12px var(--font-mono); color: var(--fg2); overflow-wrap: anywhere; }
 .error { color: var(--warning); }

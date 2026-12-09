@@ -405,7 +405,6 @@ function onRowDragEnd(): void {
 }
 </script>
 
-<style scoped src="./settingsPanels.css"></style>
 
 <style scoped>
 .workspace-list {

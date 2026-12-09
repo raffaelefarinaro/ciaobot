@@ -794,19 +794,6 @@ defineExpose({ onArrow })
   white-space: nowrap;
 }
 
-/* The workspace line's own in-flight dot. Muted, never accent: the count is
-   information, not a call to act. */
-.home-lane-tidy-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: 4px;
-  border-radius: 50%;
-  background: var(--fg3);
-  vertical-align: middle;
-  animation: home-lane-tidy-breathe 2.6s ease-in-out infinite;
-}
-
 @keyframes home-lane-archiving-spin {
   to { transform: rotate(360deg); }
 }
@@ -870,107 +857,6 @@ defineExpose({ onArrow })
 
 @keyframes home-lane-new-spin {
   to { transform: rotate(360deg); }
-}
-
-/* Split control: "+ new" keeps its one-click meaning (a chat in General) and
-   the caret opens the project picker beside it. They read as one control, so
-   the shared edge is flattened and only the outer corners stay rounded. */
-.home-lane-new-split {
-  position: relative;
-  display: flex;
-  flex: 0 0 auto;
-  align-items: stretch;
-  /* Explicitly not the topline's space-between: both buttons hug one end. */
-  justify-content: flex-start;
-}
-
-.home-lane-new--split {
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
-  border-right-width: 0;
-}
-
-.home-lane-new-caret {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: var(--touch, 44px);
-  min-height: var(--touch, 44px);
-  padding-inline: 7px;
-  border: 1px dashed var(--accent);
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
-  border-top-right-radius: var(--radius-sm, 6px);
-  border-bottom-right-radius: var(--radius-sm, 6px);
-  background: transparent;
-  color: var(--accent);
-  cursor: pointer;
-  /* Quiet at rest so the lane header stays calm, but never hidden: hover does
-     not exist on a phone, and an affordance that only appears on hover is one
-     that half the users never get. */
-  opacity: 0.55;
-  transition: opacity 120ms var(--ease), background 120ms var(--ease);
-}
-
-.home-lane-new-caret:hover,
-.home-lane-new-caret:focus-visible {
-  opacity: 1;
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-}
-
-.home-lane-new-caret[aria-expanded='true'] {
-  opacity: 1;
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-}
-
-.home-lane-new-caret:disabled {
-  cursor: wait;
-  opacity: 0.4;
-}
-
-.home-lane-project-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  z-index: 20;
-  display: flex;
-  min-width: 160px;
-  max-width: min(260px, 70vw);
-  flex-direction: column;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm, 6px);
-  background: var(--bg2);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 35%);
-}
-
-.home-lane-project-option {
-  min-height: var(--touch, 44px);
-  padding: 8px 12px;
-  border: none;
-  background: transparent;
-  color: var(--fg);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--text-sm);
-  text-align: left;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.home-lane-project-option:hover,
-.home-lane-project-option:focus-visible {
-  background: var(--bg3);
-}
-
-.home-lane-project-option:disabled {
-  cursor: wait;
-  opacity: 0.6;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .home-lane-new-caret { transition: none; }
 }
 
 .home-lane-body {

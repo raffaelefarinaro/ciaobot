@@ -108,7 +108,6 @@ onBeforeUnmount(() => {
 })
 </script>
 
-<style scoped src="./settingsPanels.css"></style>
 <style scoped>
 .device-row {
   display: flex;

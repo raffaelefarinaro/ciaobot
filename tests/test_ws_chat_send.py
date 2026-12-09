@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -38,6 +37,7 @@ from ciao.transcripts import TranscriptStore
 from ciao.web import routes_chat
 from ciao.web.chat_broker import ChatStream
 from ciao.web.project_chats import SEND_ID_HISTORY_TURNS, ProjectChatManager
+from ciao.web.routes_api import chat_prompt
 from ciao.web.routes_chat import ws_chat
 from tests.session import signed_in
 from tests.test_start_stream_enospc_repro import admission_case, storage_fault
@@ -88,6 +88,79 @@ def _finish_socket_probe(ws, manager, probe):
         if tasks:
             await asyncio.wait_for(asyncio.gather(*tasks), 5)
     ws.portal.call(finish)
+
+
+@pytest.mark.parametrize("transport", ["http", "ws"])
+@pytest.mark.parametrize("terminal", ["stop", "error"])
+def test_send_while_closed_turn_owns_broker_can_retry(admission_case, monkeypatch, transport, terminal):
+    manager, chat, _ = admission_case
+    entered, finish_turn = asyncio.Event(), asyncio.Event()
+    refreshing, finish_refresh = asyncio.Event(), asyncio.Event()
+    retry_entered = asyncio.Event()
+    calls = []
+
+    async def run(chat_id, prompt, **kwargs):
+        calls.append(prompt)
+        if prompt == "initial":
+            entered.set()
+            await finish_turn.wait()
+        else:
+            retry_entered.set()
+        failed = prompt == "initial" and terminal == "error"
+        yield ResultEvent(type="result", result="invalid command" if failed else "ok", is_error=failed)
+
+    async def refresh(*args):
+        refreshing.set()
+        await finish_refresh.wait()
+
+    monkeypatch.setattr(manager, "stream_chat", run)
+    monkeypatch.setattr(manager, "refresh_repo_location", refresh)
+    manager._providers[chat.chat_id] = SimpleNamespace(active_handle=lambda: None, can_drain=False,
+                                                       background_work_outstanding=False)
+    app = _storage_app(manager)
+    app.add_route("/api/chats/{chat_id}/prompt", chat_prompt, methods=["POST"])
+    message = {"type": "message", "text": "retry me", "send_id": "same-id"}
+
+    async def reach_teardown():
+        stream = manager.start_stream(chat.chat_id, "initial")
+        drive = manager._streaming.drive_task(chat.chat_id)
+        await asyncio.wait_for(entered.wait(), 2)
+        if terminal == "stop":
+            asyncio.create_task(manager.stop_chat(chat.chat_id))
+            await asyncio.sleep(0)
+            assert stream.user_stopped
+        finish_turn.set()
+        await asyncio.wait_for(refreshing.wait(), 2)
+        assert not stream.accepting_queue
+        return drive
+
+    with signed_in(TestClient(app)) as client, client.websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
+        drive = ws.portal.call(reach_teardown)
+        try:
+            if transport == "http":
+                response = client.post(f"/api/chats/{chat.chat_id}/prompt", json={"prompt": "retry me"})
+                assert response.status_code == 409 and response.json()["retryable"] is True
+            else:
+                ws.send_json(message)
+                frames = _frames_until(ws, lambda frames: frames[-1].get("retryable")
+                                       or frames[-1].get("message") == "thinking")
+                assert frames[-1]["type"] == "error" and frames[-1]["send_id"] == "same-id"
+            assert not manager.has_pending_send(chat.chat_id, "same-id")
+            assert manager.find_turn_by_send_id(chat.chat_id, "same-id") is None
+        finally:
+            ws.portal.call(finish_refresh.set)
+            ws.portal.call(asyncio.wait_for, drive, 2)
+
+        if transport == "http":
+            response = client.post(f"/api/chats/{chat.chat_id}/prompt", json={"prompt": "retry me"})
+            assert response.status_code == 200
+        else:
+            ws.send_json(message)
+            _frames_until(ws, lambda frames: frames[-1].get("message") == "thinking")
+            ws.send_json(message)
+            _frames_until(ws, lambda frames: frames[-1].get("duplicate") is True)
+        ws.portal.call(asyncio.wait_for, retry_entered.wait(), 2)
+        assert calls == ["initial", "retry me"]
 
 
 @pytest.mark.parametrize("draft", [False, True])
@@ -144,6 +217,7 @@ def test_storage_failure_reports_error_without_active_turn(admission_case, stora
     with client.websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
         ws.send_json({"type": "message", "text": "synthetic", "send_id": "storage-send"})
         frames = _frames_until(ws, lambda frames: frames[-1]["type"] == "error")
+        assert frames[-1]["send_id"] == "storage-send"
         assert not any(frame["type"] == "user_echo" or frame.get("message") == "thinking" for frame in frames)
     assert not probe.calls and manager.get_active_stream(chat.chat_id) is None
     assert CiaoControlPlane._chat_state_fields(SimpleNamespace(pcm=manager), chat)["active_turn"] is False
@@ -293,6 +367,69 @@ def test_empty_message_is_ignored_without_starting_a_stream() -> None:
     assert started == []
 
 
+@pytest.mark.parametrize("failure", ["restart", "missing-image", "invalid-images", "deleted"])
+def test_rejected_message_identifies_its_send(failure):
+    from ciao.web.project_chats import RestartDrainingError
+
+    started = []
+    app = _app(started)
+    pcm = app.state.project_chat_manager
+    pcm.resolve_image_ref = lambda ref: None
+
+    def draining(*args, **kwargs):
+        raise RestartDrainingError()
+
+    pcm.start_stream = draining
+    frame = {"type": "message", "text": "go", "send_id": "rejected"}
+    if failure in {"missing-image", "invalid-images"}:
+        frame.update(text="", images=["missing.jpg"] if failure == "missing-image" else None)
+    if failure == "deleted":
+        states = iter([pcm.get_chat("chat-1"), None])
+        pcm.get_chat = lambda _: next(states)
+    with signed_in(TestClient(app)).websocket_connect("/ws/chat/chat-1") as ws:
+        ws.send_json(frame)
+        response = _bounded_frame(ws)
+    assert response["send_id"] == "rejected"
+    assert response["type"] == ("server_restarting" if failure == "restart" else "error")
+    assert not started
+
+
+@pytest.mark.parametrize("refs", [["missing.jpg"], ["ready.jpg", "missing.jpg"]])
+def test_unavailable_image_rejects_the_entire_send(refs):
+    started = []
+    app = _duplicate_app(started)
+    available = {"ready.jpg"}
+    app.state.project_chat_manager.resolve_image_ref = lambda ref: (
+        SimpleNamespace(original_filename=ref) if ref in available else None
+    )
+    frame = {"type": "message", "text": "compare these", "images": refs, "send_id": "with-images"}
+    with signed_in(TestClient(app)).websocket_connect("/ws/chat/chat-1") as ws:
+        ws.send_json(frame)
+        response = _bounded_frame(ws)
+        assert response["type"] == "error" and response["send_id"] == frame["send_id"]
+        assert not started
+        available.add("missing.jpg")
+        ws.send_json(frame)
+        assert _bounded_frame(ws)["message"] == "thinking"
+    assert len(started) == 1
+
+
+@pytest.mark.parametrize("queued", [False, True], ids=["admitted", "pending"])
+def test_duplicate_send_with_expired_image_needs_no_image_lookup(queued):
+    started = []
+    app = _duplicate_app(started)
+    pcm = app.state.project_chat_manager
+    pcm.has_pending_send = lambda chat_id, send_id: queued
+    pcm.find_turn_by_send_id = lambda chat_id, send_id: None if queued else {"turn_index": 4}
+    pcm.resolve_image_ref = lambda ref: pytest.fail("a duplicate must not reopen an attachment")
+    with signed_in(TestClient(app)).websocket_connect("/ws/chat/chat-1") as ws:
+        ws.send_json({"type": "message", "images": ["expired.jpg"], "send_id": "already-owned"})
+        echo = _bounded_frame(ws)
+    assert echo["type"] == "user_echo" and echo["duplicate"] is True
+    assert echo["send_id"] == "already-owned" and echo["images"] == ["expired.jpg"]
+    assert not started
+
+
 def test_ws_message_queues_image_only_follow_up() -> None:
     """Blank text with images is a sendable message, not a silent drop.
 
@@ -355,8 +492,9 @@ def test_archived_chat_is_rejected_without_starting_a_stream() ->  None:
 
     client = signed_in(TestClient(app))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_text('{"type":"message","text":"hello"}')
-        assert ws.receive_json()["archived"] is True
+        ws.send_json({"type": "message", "text": "hello", "send_id": "archived-id"})
+        frame = ws.receive_json()
+        assert frame["archived"] is True and frame["send_id"] == "archived-id"
     assert started == []
 
 
@@ -1182,3 +1320,55 @@ def test_a_pending_duplicate_is_not_tagged_as_a_retry() -> None:
     assert echo["duplicate"] is True
     assert "origin" not in echo
     assert calls == [], calls
+
+
+def test_queue_frames_reorder_edit_take_and_remove_the_live_queue(tmp_path: Path) -> None:
+    """The composer's queue controls, end to end through the chat socket.
+
+    Every frame is client input: a take with a malformed or oversized id, or
+    without a request id, is dropped without an answer, while a valid take
+    answers on the same socket with the entry it removed from the queue.
+    """
+    from tests.test_project_chats_queue import _make_manager
+
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("queue-frames", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="queue-frames")
+    stream = ChatStream("running")
+    pcm._broker.register(chat.chat_id, stream)
+    app = Starlette(routes=[WebSocketRoute("/ws/chat/{chat_id}", ws_chat)])
+    app.state.project_chat_manager = pcm
+    app.state.focused_chats = {}
+    app.state.serializer = URLSafeTimedSerializer("test-secret")
+    client = signed_in(TestClient(app))
+    with client.websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
+        for entry_id, text in (("e1", "first"), ("e2", "second"), ("e3", "third")):
+            ws.send_json({"type": "message", "text": text, "entry_id": entry_id})
+        ws.send_json({"type": "queue_reorder", "entry_id": "e3", "before_id": "e1"})
+        ws.send_json({"type": "queue_edit", "entry_id": "e1", "text": "first, edited"})
+        ws.send_json({"type": "queue_remove", "entry_id": "e2"})
+        for bad in (
+            {"type": "queue_take", "entry_id": 3, "request_id": "r0"},
+            {"type": "queue_take", "entry_id": "x" * 500, "request_id": "r0"},
+            {"type": "queue_take", "entry_id": "e1"},
+            {"type": "queue_take", "entry_id": "e1", "request_id": "r" * 500},
+        ):
+            ws.send_json(bad)
+        ws.send_json({"type": "queue_take", "entry_id": "e3", "request_id": "r1"})
+        ws.send_json({"type": "queue_take", "entry_id": "gone", "request_id": "r2"})
+        # The socket also relays the stream's own queue events; keep the answers.
+        answers = []
+        for _ in range(50):
+            frame = ws.receive_json()
+            if frame["type"] == "queue_take_result":
+                answers.append(frame)
+                if len(answers) == 2:
+                    break
+
+    assert answers == [
+        {"type": "queue_take_result", "request_id": "r1", "entry_id": "e3", "ok": True,
+         "text": "third", "images": []},
+        {"type": "queue_take_result", "request_id": "r2", "entry_id": "gone", "ok": False,
+         "text": "", "images": []},
+    ]
+    assert [(entry["id"], entry["text"]) for entry in stream.pending] == [("e1", "first, edited")]

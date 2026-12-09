@@ -23,9 +23,6 @@ class _ProjectChats:
     def __init__(self, workspaces: tuple[str, ...] = ("personal", "work")) -> None:
         self._config = _Config(workspaces)
 
-    def schedule_default_model(self, project_id: str) -> str:
-        return "sonnet"
-
     def get_project(self, project_id: str):
         return None
 
@@ -241,6 +238,23 @@ def test_patch_schedule_preserves_configured_workspace(tmp_path: Path) -> None:
 
     assert updated.status_code == 200, updated.text
     assert updated.json()["workspace"] == "client"
+
+
+def test_a_mixed_case_workspace_name_is_kept_on_create_and_patch(tmp_path: Path) -> None:
+    """Workspace names keep their case; lowercasing ``Personal`` dropped the field."""
+    client = _make_client(tmp_path, workspaces=("work", "Personal"))
+    created = client.post(
+        "/api/schedules",
+        json={"time": "01:00", "prompt": "review", "frequency": "daily", "workspace": "Personal"},
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["workspace"] == "Personal"
+
+    moved = client.patch(f"/api/schedules/{created.json()['schedule_id']}", json={"workspace": "work"})
+    assert moved.json()["workspace"] == "work"
+    back = client.patch(f"/api/schedules/{created.json()['schedule_id']}", json={"workspace": "personal"})
+    assert back.status_code == 200, back.text
+    assert back.json()["workspace"] == "Personal"
 
 
 def test_create_schedule_refuses_a_mode(tmp_path: Path) -> None:

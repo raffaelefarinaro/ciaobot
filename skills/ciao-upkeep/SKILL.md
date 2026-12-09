@@ -1,6 +1,6 @@
 ---
 name: ciao-upkeep
-description: Keep Ciaobot current between releases — check every dependency and pin we install and whether its upstream is still alive (Python, npm, GitHub Actions, the Node floor, Playwright), keep the stock skill catalog, ciao-capabilities and the marketing site in sync with the code, sweep doc rot (README, docs/CREDITS.md, docs/), and maintain the watchlist in docs/UPKEEP.md. Trigger on "keep ciao up to date", "check dependencies", "any updates", "check the site", "watchlist", "upkeep", or after a feature ships that adds a user-facing capability.
+description: Keep Ciaobot current between releases — check every dependency and pin we install and whether its upstream is still alive (Python, npm, GitHub Actions, the Node floor, Playwright), keep the stock skill catalog, ciao-capabilities and the marketing site in sync with the code, sweep doc rot (README, docs/CREDITS.md, docs/), scan OpenClaw and Hermes releases for features worth copying, and maintain the watchlist in docs/UPKEEP.md. Trigger on "keep ciao up to date", "check dependencies", "any updates", "check the site", "watchlist", "upkeep", "what did OpenClaw or Hermes ship", or after a feature ships that adds a user-facing capability.
 ---
 
 # Ciaobot upkeep
@@ -55,9 +55,8 @@ The full inventory — what is pinned where, and what the checker misses:
 
 | Thing | Pinned in | Covered? |
 |---|---|---|
-| Python deps (incl. `firecrawl-anydoc>=0.2.4,<0.3.0`) | `pyproject.toml` | yes — reported only |
+| Python deps | `pyproject.toml` | yes — reported only |
 | Frontend deps | `web/package.json` | yes — reported only |
-| AnyDoc | rides the `pyproject.toml` pin | yes |
 | GitHub Actions | `.github/workflows/*.yml` | **no** |
 | Node floor | `.nvmrc` **and** `web/scripts/check-node.mjs` | **no** |
 | Playwright | `web/` | **no** |
@@ -226,11 +225,9 @@ For each one, check it appears in:
   ```
   And the reverse: a stock skill nobody links from the site.
 - Managed MCP discovery uses `OPERATIONS` in `ciao/mcp_server.py`.
-  For changes to the retained operator CLI, run
-  `test_every_cli_command_resolves_to_a_registered_cli_operation` in
-  `tests/test_agent_surface.py` for parser/registry parity and
-  `tests/test_cli_docs_drift.py` for help syntax. Operator entry points
-  and the transport boundaries are documented in `docs/AGENT_CLI.md`.
+  `tests/test_cli_docs_drift.py` checks the care prompt and step files
+  against the operator parser. The control plane and its trust boundaries
+  are documented in `docs/AGENT_CONTROL_PLANE.md`.
 
 **Capabilities** — for a user-facing feature, `ciao-capabilities` is the answer
 to "can you…?". After any feature that adds one: add the entry to the right
@@ -307,6 +304,45 @@ Triage, on the same pass: `gh issue list --state open` and
 `ciao-capabilities`), and surface
 the rest. A stale open-issue list is how a two-year-old report gets rediscovered
 as new.
+
+## 6. Peer releases: OpenClaw and Hermes
+
+OpenClaw (`openclaw/openclaw`) and Hermes Agent (`NousResearch/hermes-agent`)
+are open-source personal agents that ship weekly. Read what they shipped since
+the `Last checked` date on the "Peer releases" row of `docs/UPKEEP.md`, and
+look for features, skills or fixes worth copying. **Check only: report a
+shortlist and let the maintainer decide.** Nothing gets built from this pass.
+
+```bash
+gh release list -R openclaw/openclaw -L 20 --exclude-pre-releases
+gh release list -R NousResearch/hermes-agent -L 20 --exclude-pre-releases
+# OpenClaw release bodies only link out; the notes are in the repo:
+gh api repos/openclaw/openclaw/contents/CHANGELOG/<version>.md -H "Accept: application/vnd.github.raw"
+# Hermes notes are the release body:
+gh release view <tag> -R NousResearch/hermes-agent --json body -q .body
+```
+
+The notes are large (an OpenClaw minor can be over 600 KB). Read the
+Highlights, then the Memory, Skills, Automations, Web UI and Security sections.
+Hermes patch releases list their undocumented features in one "Also in the
+window" line. Read it, because the curated notes only arrive with the next minor.
+
+Before shortlisting a feature, check two things:
+
+1. **Do we already have it?** `git grep` for it. Many headline items (quota-reset
+   retry, unread title badge, forking from a turn, bidi guards, schedule
+   catch-up) already exist here.
+2. **Does it fit?** It fits if it improves memory, the vault, schedules, the PWA or
+   approvals while keeping the Standing rules in `docs/UPKEEP.md`. It does not fit
+   if it rebuilds what the provider CLI owns (the model loop, prompt caching,
+   compaction, tool search, model catalogs), adds messaging gateways, plugin
+   marketplaces or paid-tool billing, or needs a second engine or origin.
+
+Report each candidate in one line: what it is, the release and PR link, fit
+(`fits`, `partial` or `no`) with a reason, and whether we already have
+something close. Rejected ideas go in "Considered and rejected" so they are not
+proposed again. Both projects are MIT. If the maintainer approves copying
+code, keep the notice and add the credit to `docs/CREDITS.md`.
 
 ## Reporting
 

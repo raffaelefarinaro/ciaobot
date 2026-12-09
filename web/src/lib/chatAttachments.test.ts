@@ -4,7 +4,6 @@ import {
   composeAttachmentBlock,
   formatAttachedFilePath,
   isImageUpload,
-  nativeAbsoluteFilePath,
   parseImageUploadResults,
   postFormWithProgress,
   splitAttachmentBlock,
@@ -43,23 +42,6 @@ class FakeXhr {
 }
 
 const REF = `drop_${'a'.repeat(32)}`
-
-describe('nativeAbsoluteFilePath', () => {
-  it('uses an absolute path exposed by a desktop webview', () => {
-    const file = {
-      name: 'notes.md',
-      path: '/Users/ada/Project notes/notes.md',
-    } as unknown as File
-    expect(nativeAbsoluteFilePath(file)).toBe('/Users/ada/Project notes/notes.md')
-  })
-
-  it('rejects browser-relative paths and plain filenames', () => {
-    expect(nativeAbsoluteFilePath(
-      { name: 'notes.md', path: 'folder/notes.md' } as unknown as File,
-    )).toBeNull()
-    expect(nativeAbsoluteFilePath({ name: 'notes.md' } as unknown as File)).toBeNull()
-  })
-})
 
 describe('formatAttachedFilePath', () => {
   it('keeps a path with spaces together as one prompt token', () => {
@@ -146,10 +128,35 @@ describe('parseImageUploadResults', () => {
     expect(result.refs).toEqual(['web_1.jpg'])
     expect(result.files).toEqual([{ ref: REF, name: 'IMG_2.HEIC' }])
     expect(result.notices).toEqual([{ filename: 'IMG_2.HEIC', message: 'kept as a file' }])
+    expect(result.failures).toEqual([{ filename: 'bad.tiff', error: 'Unsupported image format: .tiff' }])
+  })
+
+  it('reports an image the engine refused with HTTP 200, by name and reason', () => {
+    const result = parseImageUploadResults([
+      { ref: 'web_1.png', mime_type: 'image/png', filename: 'ok.png' },
+      { filename: 'huge.png', error: 'file too large' },
+    ])
+    expect(result.refs).toEqual(['web_1.png'])
+    expect(result.failures).toEqual([{ filename: 'huge.png', error: 'file too large' }])
+  })
+
+  it('keeps a refused image reported when the engine sends no usable name or reason', () => {
+    expect(parseImageUploadResults([{ error: '' }, { filename: 'a`b\n.png', error: 7 }]).failures).toEqual([
+      { filename: 'file', error: 'The engine could not store this image.' },
+      { filename: 'a b .png', error: 'The engine could not store this image.' },
+    ])
+  })
+
+  it('does not count a HEIC photo kept as a file as a failure', () => {
+    const result = parseImageUploadResults([
+      { filename: 'IMG_2.HEIC', file_ref: { ref: REF, name: 'IMG_2.HEIC' }, notice: 'kept as a file' },
+    ])
+    expect(result.failures).toEqual([])
+    expect(result.files).toHaveLength(1)
   })
 
   it('reads a non-array body as empty', () => {
-    expect(parseImageUploadResults({ error: 'x' })).toEqual({ refs: [], files: [], notices: [] })
+    expect(parseImageUploadResults({ error: 'x' })).toEqual({ refs: [], files: [], notices: [], failures: [] })
   })
 })
 

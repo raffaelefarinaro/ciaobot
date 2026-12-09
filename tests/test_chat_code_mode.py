@@ -19,6 +19,7 @@ from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import ProjectChatManager
 from ciao.web.routes_api import chat_detail
 from tests.conftest import attach_stub_mcp
+from tests.legacy_memory import legacy_memory_project
 
 
 def _build(tmp_path: Path) -> ProjectChatManager:
@@ -87,7 +88,7 @@ def test_a_missing_repository_folder_turns_code_mode_off(tmp_path: Path) -> None
 def test_a_memory_pass_chat_is_never_in_code_mode(tmp_path: Path) -> None:
     manager = _build(tmp_path)
     repo = _git_repo(tmp_path / "repo")
-    project = manager._memory_pass.ensure_project("work")
+    project = legacy_memory_project(manager, "work")
     project.repo_path = str(repo)
     chat = manager.create_chat(
         project.project_id,

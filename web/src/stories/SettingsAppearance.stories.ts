@@ -5,6 +5,7 @@ import SettingsAppearance from '../components/settings/SettingsAppearance.vue'
 import { DEFAULT_PAIRS, type AppearancePayload } from '../lib/appearance'
 import { activeFixtureBoundary, type FixtureRoute } from './fixtureBoundary'
 import { appearanceFixturePayload, seedAppearance } from './appearanceFixture'
+import { settingsScope } from './settingsScope'
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -72,6 +73,7 @@ function renderAppearance(fixture: AppearanceFixture, narrow = false) {
 }
 
 const meta = {
+  decorators: [settingsScope],
   id: 'settings-appearance',
   title: 'Settings appearance/SettingsAppearance',
   component: SettingsAppearance,

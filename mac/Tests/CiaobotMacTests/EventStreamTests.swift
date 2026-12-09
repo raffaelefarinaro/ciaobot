@@ -378,6 +378,11 @@ final class EventStreamTests: XCTestCase {
             .chatRead(chatID: "chat-1")
         )
         XCTAssertNil(ChatEventDecoder.decode(Data(#"{"type":"chat_read"}"#.utf8)))
+        XCTAssertEqual(
+            ChatEventDecoder.decode(Data(#"{"type":"tasks_changed","workspace":"Work"}"#.utf8)),
+            .tasksChanged(workspace: "Work")
+        )
+        XCTAssertEqual(ChatEventDecoder.decode(Data(#"{"type":"tasks_changed"}"#.utf8)), .ignored)
         XCTAssertNil(ChatEventDecoder.decode(Data(#"{"type":"snapshot"}"#.utf8)))
         XCTAssertNil(ChatEventDecoder.decode(Data(#"{"type":"chat_result_ready"}"#.utf8)))
         XCTAssertNil(ChatEventDecoder.decode(Data("not json".utf8)))
@@ -426,10 +431,10 @@ final class EventStreamTests: XCTestCase {
         )
 
         // Only a JSON boolean counts; a number is not the marker.
-        let numeric = Data(#"{"type":"chat_result_ready","chat_id":"chat-1","title":"Answer","snippet":"Done","memory_pass":1}"#.utf8)
+        let numeric = Data(#"{"type":"chat_result_ready","chat_id":"chat-1","title":"Answer","snippet":"Done","event_id":"id-1","memory_pass":1}"#.utf8)
         XCTAssertEqual(
             ChatEventDecoder.decode(numeric),
-            .resultReady(chatID: "chat-1", title: "Answer", snippet: "Done", workspace: "", memoryPass: false)
+            .resultReady(chatID: "chat-1", title: "Answer", snippet: "Done", workspace: "", memoryPass: false, eventID: "id-1")
         )
     }
 
@@ -440,7 +445,7 @@ final class EventStreamTests: XCTestCase {
         let payload = """
         {"type":"chat_result_ready","chat_id":"chat-1","title":"\(longTitle)","snippet":"\(longSnippet)","workspace":"\(longWorkspace)"}
         """
-        guard case .resultReady(_, let title, let snippet, let workspace, _, _)? = ChatEventDecoder.decode(Data(payload.utf8)) else {
+        guard case .resultReady(_, let title, let snippet, let workspace, _, _, _)? = ChatEventDecoder.decode(Data(payload.utf8)) else {
             return XCTFail("expected a result event")
         }
         XCTAssertEqual(title.count, ChatEventDecoder.maximumTitleCharacters)
@@ -452,7 +457,7 @@ final class EventStreamTests: XCTestCase {
         // A single-workspace server omits the field on purpose and an older one
         // never sent it; both must decode as "no workspace", not fail.
         let payload = #"{"type":"chat_result_ready","chat_id":"chat-1","title":"Answer","snippet":"Done"}"#
-        guard case .resultReady(_, _, _, let workspace, _, _)? = ChatEventDecoder.decode(Data(payload.utf8)) else {
+        guard case .resultReady(_, _, _, let workspace, _, _, _)? = ChatEventDecoder.decode(Data(payload.utf8)) else {
             return XCTFail("a result without a workspace is still a result")
         }
         XCTAssertEqual(workspace, "")

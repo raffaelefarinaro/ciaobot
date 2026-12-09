@@ -80,7 +80,7 @@ function reasonBody(reason?: string): { reason?: string } {
  * owns, and merging the two would put two different load contracts in one store.
  *
  * `reload` always reads. There is no "skip if already held" path: a board drawn
- * before someone ran `ciao task` or an agent edited a file is stale the moment
+ * before an agent filed a task or edited a file is stale the moment
  * it is drawn, and the pane re-reads on mount and after a refused write.
  *
  * **Every write presents the revision it read.** The store refuses to guess one:
@@ -106,7 +106,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
   const orderError = ref('')
   /**
    * Bumped when a read finds the board changed by something other than this
-   * store's own write (an agent, `ciao task`, another tab), so a view mid-drag
+   * store's own write (an agent, another tab), so a view mid-drag
    * can tell its preview is stale. Not bumped on a first load or a switch.
    */
   const remoteChangeEpoch = ref(0)
@@ -876,7 +876,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
           expected_revision: expectedRevision,
           ...(projectId ? { project_id: projectId } : {}),
           ...(instructions?.trim() ? { instructions: instructions.trim() } : {}),
-          ...(runtime?.model ? { provider: runtime.provider, model: runtime.model } : {}),
+          ...(runtime ? { provider: runtime.provider, model: runtime.model } : {}),
         },
       )
       // The board moved to another workspace while this delegated. The attempt

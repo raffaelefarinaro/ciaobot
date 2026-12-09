@@ -12,6 +12,7 @@ export type UnsureKind = '' | 'observation' | 'drop' | 'restore' | 'category' | 
 export interface UnsureItem {
   /** A hash of the exact line: the page names the line by it when it acts. */
   id: string
+  discussion_chat_id?: string
   checked: boolean
   kind: UnsureKind
   /** The region, repository path or rule key the kind names. */
@@ -37,6 +38,7 @@ export interface UnsureItem {
 }
 
 export interface UnsureList {
+  discussion_token?: string
   workspace: string
   /** Workspace-relative path of the file, for the viewer and a pinned chat. */
   path: string
@@ -73,17 +75,6 @@ export function appliesUnattended(item: UnsureItem): boolean {
 
 export function isDiscussionOnly(item: UnsureItem): boolean {
   return !appliesUnattended(item)
-}
-
-/** Why an item that cannot be applied unattended needs a chat, in plain words. */
-export function needsChatReason(item: Pick<UnsureItem, 'kind' | 'malformed'>): string {
-  if (item.malformed) return 'This line is not in the list\'s format, so care will not act on it.'
-  switch (item.kind) {
-    case 'category': return 'A new category is added in Settings, so this one is settled in a chat.'
-    case 'repo': return 'This changes a code repository\'s instructions, so it is applied in a chat.'
-    case 'rule': return 'This changes a decision rule, so it is applied in a chat.'
-    default: return ''
-  }
 }
 
 /** The opening draft of a chat about one item: its full line and where it came from. */

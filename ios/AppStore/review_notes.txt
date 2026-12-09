@@ -8,6 +8,6 @@ We run a demo server for review:
 
 Password: {{REVIEW_PASSWORD}}
 
-The demo server answers with a free AI model, so a reply can take up to a minute. You can open the existing chats, start a new chat from Home and browse Memory. To switch servers, open the sidebar, tap the orange server icon next to the Ciaobot logo and choose Switch server.
+The demo server answers with a free AI model, so a reply can take up to a minute. You can open the existing chats, start a new chat from Home and browse Memory. To open the server switcher, open the sidebar and tap the orange server icon next to the Ciaobot logo.
 
 The camera is used only to scan the pairing QR code that a Ciaobot server shows in Settings > Devices. The app collects no data.

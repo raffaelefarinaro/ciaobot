@@ -13,6 +13,8 @@ beforeEach(() => {
   setActivePinia(createPinia())
 })
 
+const flushMicrotasks = () => new Promise<void>(resolve => setTimeout(resolve, 0))
+
 function node(id: string, degree: number, extra: Partial<MemoryGraphNode> = {}): MemoryGraphNode {
   return {
     id,
@@ -260,6 +262,27 @@ describe('graph snapshots', () => {
 
   beforeEach(() => {
     vi.mocked(api.get).mockReset()
+  })
+
+  test('a workspace switch reads the graph only while something retains it', async () => {
+    vi.mocked(api.get).mockResolvedValue(payload(['a']))
+    const { useProjectStore } = await import('./projects')
+    const projects = useProjectStore()
+    useMemoryMapStore()
+    projects.activeWorkspace = 'work'
+    await flushMicrotasks()
+    expect(api.get).not.toHaveBeenCalled()
+
+    const release = useMemoryMapStore().retainGraph()
+    projects.activeWorkspace = 'other'
+    await flushMicrotasks()
+    expect(vi.mocked(api.get).mock.calls.map(c => c[0])).toEqual(['/api/vault/graph?workspace=other'])
+
+    release()
+    release()
+    projects.activeWorkspace = 'work'
+    await flushMicrotasks()
+    expect(api.get).toHaveBeenCalledTimes(1)
   })
 
   test('a second visit to the same workspace paints from cache and revalidates once', async () => {

@@ -5,8 +5,10 @@ enum ChatEvent: Equatable {
     case snapshot(Set<String>)
     case streamingStarted(String)
     case streamingDone(String)
-    case resultReady(chatID: String, title: String, snippet: String, workspace: String, memoryPass: Bool, quietLoopRun: Bool)
+    case resultReady(chatID: String, title: String, snippet: String, workspace: String, memoryPass: Bool, quietLoopRun: Bool, eventID: String? = nil)
     case chatRead(String)
+    /// A task board changed (`tasks_changed`); the workspace's display name.
+    case tasksChanged(workspace: String)
     case ignored
 
     static func decode(_ data: Data) -> ChatEvent? {
@@ -28,10 +30,13 @@ enum ChatEvent: Equatable {
         case "chat_streaming_started": return chatID().map(ChatEvent.streamingStarted)
         case "chat_streaming_done": return chatID().map(ChatEvent.streamingDone)
         case "chat_read": return chatID().map(ChatEvent.chatRead)
+        case "tasks_changed":
+            guard let workspace = object["workspace"] as? String, !workspace.isEmpty, workspace.count <= 200 else { return .ignored }
+            return .tasksChanged(workspace: workspace)
         case "chat_result_ready":
             guard let id = chatID() else { return nil }
             return .resultReady(chatID: id, title: text("title", 512), snippet: text("snippet", 2048),
-                                workspace: text("workspace", 256), memoryPass: flag("memory_pass"), quietLoopRun: flag("quiet_loop_run"))
+                                workspace: text("workspace", 256), memoryPass: flag("memory_pass"), quietLoopRun: flag("quiet_loop_run"), eventID: object["event_id"] as? String)
         default: return .ignored
         }
     }

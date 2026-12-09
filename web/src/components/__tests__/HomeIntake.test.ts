@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
@@ -11,9 +11,21 @@ import { useTaskStore } from '../../stores/tasks'
 import type { ChatInfo } from '../../lib/types'
 import { api } from '../../lib/api'
 import { readChatDraft } from '../../lib/chatDrafts'
+import type { ImageUploadResult } from '../../lib/chatAttachments'
+import ComposerAttachButton from '../ComposerAttachButton.vue'
+
+function imageResult(over: Partial<ImageUploadResult> = {}): ImageUploadResult {
+  return { refs: [], files: [], notices: [], failures: [], ...over }
+}
 
 const openPicker = vi.hoisted(() => vi.fn())
 const shared = vi.hoisted(() => ({ read: vi.fn(), remove: vi.fn() }))
+const readPaths = vi.hoisted(() => vi.fn())
+
+vi.mock('../../lib/chatAttachments', async importOriginal => ({
+  ...await importOriginal<typeof import('../../lib/chatAttachments')>(),
+  readDesktopPaths: readPaths,
+}))
 
 vi.mock('../../lib/newChat', async () => ({
   homeNewChatProjectId: (await import('vue')).ref(''),
@@ -26,16 +38,92 @@ vi.mock('../../lib/sharedContent', async (importOriginal) => ({
 }))
 
 describe('HomeIntake', () => {
+  afterEach(() => { delete (window as unknown as { webkit?: unknown }).webkit })
   beforeEach(() => {
     applyKeyboardSettings({ keyboard_shortcuts: {}, keyboard_send_mode: 'modifier' })
     setActivePinia(createPinia())
     openPicker.mockReset()
     shared.read.mockReset()
     shared.remove.mockReset().mockResolvedValue(undefined)
+    readPaths.mockReset()
     vi.restoreAllMocks()
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:home-preview')
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
     window.history.replaceState({}, '', '/')
+  })
+
+  it('restores each workspace’s unsent prompt and staged files after navigating away from Home', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    const mountHome = () => mount(HomeIntake, { global: { stubs: { ComposerAttachButton: true } } })
+    const home = mountHome()
+    await home.get('#home-intake-prompt').setValue('Keep this draft')
+    const attachment = home.get<HTMLInputElement>('input[type=file]')
+    Object.defineProperty(attachment.element, 'files', { value: [new File(['notes'], 'notes.txt')] })
+    await attachment.trigger('change')
+    await vi.waitFor(() => expect(home.text()).toContain('notes.txt'))
+    home.unmount()
+
+    const reopened = mountHome()
+    expect(reopened.get<HTMLTextAreaElement>('#home-intake-prompt').element.value).toBe('Keep this draft')
+    await flushPromises()
+    expect(reopened.text()).toContain('notes.txt')
+    store.activeWorkspace = 'work'
+    await nextTick()
+    expect(reopened.get<HTMLTextAreaElement>('#home-intake-prompt').element.value).toBe('')
+    expect(reopened.text()).not.toContain('notes.txt')
+    reopened.unmount()
+  })
+
+  it('inserts in-place paths at the caret before sending and protects a pending grant', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    store.projects = [{ project_id: 'general', name: 'General', workspace: 'personal', order: 0 }] as typeof store.projects
+    let resolveGrant!: (value: unknown) => void
+    Object.assign(window, { webkit: { messageHandlers: { ciaobotNativeDrop: {
+      postMessage: () => new Promise(resolve => { resolveGrant = resolve }),
+    } } } })
+    readPaths.mockResolvedValue({ token: '"/tmp/a.txt"', failures: [], notice: undefined })
+    const create = vi.spyOn(store, 'newChatInProject').mockResolvedValue({ chat_id: 'home' } as ChatInfo)
+    const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+    const wrapper = mount(HomeIntake, { global: { stubs: { ComposerAttachButton: true } } })
+    const input = wrapper.get<HTMLTextAreaElement>('#home-intake-prompt')
+    await input.setValue('Read now')
+    input.element.setSelectionRange(5, 5)
+    wrapper.getComponent(ComposerAttachButton).vm.$emit('in-place')
+    await nextTick()
+    expect(store.hasHomeDraft()).toBe(true)
+    await wrapper.get('form').trigger('submit')
+    expect(create).not.toHaveBeenCalled()
+    resolveGrant({ grantId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', names: ['a.txt'] })
+    await flushPromises()
+    expect(input.element.value).toContain('"/tmp/a.txt"')
+    expect(input.element.value.indexOf('"/tmp/a.txt"')).toBeLessThan(input.element.value.indexOf('now'))
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(send).toHaveBeenCalledWith('home', expect.stringContaining('"/tmp/a.txt"'))
+    wrapper.unmount()
+  })
+
+  it('keeps edits made while the paths are being resolved', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    store.projects = [{ project_id: 'general', name: 'General', workspace: 'personal', order: 0 }] as typeof store.projects
+    let resolvePaths!: (value: unknown) => void
+    Object.assign(window, { webkit: { messageHandlers: { ciaobotNativeDrop: {
+      postMessage: async () => ({ grantId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', names: ['a.txt'] }),
+    } } } })
+    readPaths.mockImplementation(() => new Promise(resolve => { resolvePaths = resolve }))
+    const wrapper = mount(HomeIntake, { global: { stubs: { ComposerAttachButton: true } } })
+    const input = wrapper.get<HTMLTextAreaElement>('#home-intake-prompt')
+    await input.setValue('Before')
+    wrapper.getComponent(ComposerAttachButton).vm.$emit('in-place')
+    await flushPromises()
+    await input.setValue('Changed')
+    resolvePaths({ token: '"/tmp/a.txt"', failures: [], notice: undefined })
+    await flushPromises()
+    expect(input.element.value).toBe('Changed "/tmp/a.txt" ')
+    wrapper.unmount()
   })
 
   it('protects the mounted Home prompt and staged files from search-draft navigation', async () => {
@@ -459,7 +547,7 @@ describe('HomeIntake', () => {
     ] as unknown as typeof store.projects
     store.activeWorkspace = 'personal'
     vi.spyOn(api, 'post').mockResolvedValue({ chat_id: 'fresh', project_id: 'general' })
-    const uploadImages = vi.spyOn(store, 'uploadImages').mockResolvedValue(['img_1'])
+    const uploadImages = vi.spyOn(store, 'uploadImages').mockResolvedValue(imageResult({ refs: ['img_1'] }))
     const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
     const xhrUrls: string[] = []
     class FakeXhr {
@@ -515,7 +603,7 @@ describe('HomeIntake', () => {
       return Promise.resolve({}) as never
     })
     store.registerWorkspaceSwitchGuard(async () => false)
-    const upload = vi.spyOn(store, 'uploadImages').mockResolvedValue(['image'])
+    const upload = vi.spyOn(store, 'uploadImages').mockResolvedValue(imageResult({ refs: ['image'] }))
     const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
     const search = store.createChat('general', 'Find saved chats', 'search draft', undefined, { requireNew: true, shouldOpen: () => false })
     const wrapper = mount(HomeIntake)
@@ -538,7 +626,7 @@ describe('HomeIntake', () => {
     store.activeWorkspace = 'personal'
     store.projects = [{ project_id: 'general', workspace: 'personal', order: 0 }] as typeof store.projects
     vi.spyOn(api, 'post').mockResolvedValue({ chat_id: 'attachment-recovery', project_id: 'general' })
-    vi.spyOn(store, 'uploadImages').mockResolvedValue([])
+    vi.spyOn(store, 'uploadImages').mockResolvedValue(imageResult())
     const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
     const switchChat = vi.spyOn(store, 'switchChat').mockImplementation(async chatId => {
       expect(readChatDraft(chatId)).toBe('Read this screenshot')
@@ -553,6 +641,78 @@ describe('HomeIntake', () => {
     expect(send).not.toHaveBeenCalled()
     expect(switchChat).toHaveBeenCalledWith('attachment-recovery', expect.objectContaining({ skipHistory: true }))
     expect(readChatDraft('attachment-recovery')).toBe('Read this screenshot')
+    wrapper.unmount()
+  })
+
+  it('names an image the engine refused and keeps the first message unsent', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    store.projects = [{ project_id: 'general', workspace: 'personal', order: 0 }] as typeof store.projects
+    vi.spyOn(api, 'post').mockResolvedValue({ chat_id: 'refused-image', project_id: 'general' })
+    vi.spyOn(store, 'uploadImages').mockResolvedValue(imageResult({
+      refs: ['web_ok.png'],
+      failures: [{ filename: 'huge.png', error: 'file too large' }],
+    }))
+    const toast = vi.spyOn(store, 'pushErrorToast')
+    const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+    vi.spyOn(store, 'switchChat').mockResolvedValue(undefined as never)
+    const wrapper = mount(HomeIntake)
+    const ok = new File(['a'], 'ok.png', { type: 'image/png' })
+    const huge = new File(['b'], 'huge.png', { type: 'image/png' })
+    await wrapper.get('form').trigger('drop', { dataTransfer: { items: [], files: [ok, huge] } })
+    await wrapper.get('#home-intake-prompt').setValue('Compare these')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(send).not.toHaveBeenCalled()
+    expect(readChatDraft('refused-image')).toBe('Compare these')
+    // The store names the refused file itself; Home adds no vaguer duplicate.
+    expect(toast.mock.calls.map(([title]) => title)).toEqual(['First message not sent'])
+    // The unsent first message reports an input the engine refused, so it does
+    // not offer the "Fix this error" chat either.
+    expect(toast.mock.calls.every(([, , options]) => options?.noFix === true)).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('drops the fix action from a refused document and the unsent first message', async () => {
+    const store = useProjectStore()
+    store.activeWorkspace = 'personal'
+    store.projects = [{ project_id: 'general', workspace: 'personal', order: 0 }] as typeof store.projects
+    vi.spyOn(api, 'post').mockResolvedValue({ chat_id: 'refused-document', project_id: 'general' })
+    class FakeXhr {
+      status = 0
+      responseText = ''
+      upload = { onprogress: null as null | ((event: unknown) => void) }
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      onabort: (() => void) | null = null
+      open(): void {}
+      send(): void {
+        this.status = 200
+        this.responseText = JSON.stringify({ file_refs: [], errors: [{ filename: 'brief.pdf', error: 'File too large.' }] })
+        queueMicrotask(() => this.onload?.())
+      }
+    }
+    vi.stubGlobal('XMLHttpRequest', FakeXhr)
+    const toast = vi.spyOn(store, 'pushErrorToast')
+    const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+    vi.spyOn(store, 'switchChat').mockResolvedValue(undefined as never)
+    const wrapper = mount(HomeIntake)
+    const doc = new File(['x'], 'brief.pdf', { type: 'application/pdf' })
+    await wrapper.get('form').trigger('drop', { dataTransfer: { items: [], files: [doc] } })
+    await wrapper.get('#home-intake-prompt').setValue('Summarise this')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(send).not.toHaveBeenCalled()
+    expect(readChatDraft('refused-document')).toBe('Summarise this')
+    // A named file the engine refused, and the first message it left unsent,
+    // are input limits: neither toast opens a fix chat.
+    expect(toast.mock.calls.map(([title, , options]) => [title, options?.noFix ?? false])).toEqual([
+      ['Could not attach brief.pdf', true],
+      ['First message not sent', true],
+    ])
+    vi.unstubAllGlobals()
     wrapper.unmount()
   })
 

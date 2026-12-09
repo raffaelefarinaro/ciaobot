@@ -38,6 +38,7 @@ from urllib.parse import parse_qsl, urlsplit
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from starlette.datastructures import QueryParams
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 
@@ -55,8 +56,8 @@ from ciao.repo_location import resolve_chat_location
 from ciao.git_mutation import RepositoryBusyError, ensure_mutable, repository_mutation
 from ciao.jsonio import loads_untrusted, write_private_text
 from ciao.file_kernel import QueueLockError
-from ciao.skill_proposals import ProposalConflict, decide_proposal, read_exact_proposal, read_legacy_review, read_proposals, read_skill_proposals
-from ciao.unsure_list import UnsureError, change_line, read_list, restore_line, is_line_id as is_unsure_line_id
+from ciao.skill_proposals import ProposalConflict, decide_proposal, read_exact_proposal, read_legacy_review, read_proposals
+from ciao.unsure_list import UnsureError, discussion_findings, discussion_scope, discussion_token, change_line, read_list, restore_line, is_line_id as is_unsure_line_id
 from ciao.os_support.child_env import child_env
 from ciao.port_in_use import BIND_PHASE
 from ciao.web.auth import (
@@ -68,9 +69,8 @@ from ciao.web.auth import (
     _setup_finish_refusal,
     is_loopback_client,
 )
-from ciao.web.document_conversion import ANYDOC_EXTENSIONS, is_anydoc_document
 from ciao.web.heif_images import HEIF_EXTENSIONS, HEIF_TOO_LARGE, HeifNotConverted
-from ciao.config import CLAUDE_MODELS, MAX_IMAGE_SIZE_BYTES, CiaoConfig, RESTART_EXIT_CODE, WorkspaceConfig, shared_brain_row
+from ciao.config import CLAUDE_MODELS, MAX_IMAGE_SIZE_BYTES, CiaoConfig, image_too_large_message, RESTART_EXIT_CODE, WorkspaceConfig, registered_workspace_name, shared_brain_row
 from ciao.model_tiers import MAX_MODEL_ID_CHARS
 from ciao.models import THINKING_LEVELS, ChatContext
 from ciao.workspaces import (
@@ -81,7 +81,6 @@ from ciao.workspaces import (
     run_while_claimed,
     workspace_from_request,
     workspace_provider_options,
-    workspace_provider_values,
     workspace_to_dict,
 )
 # Kept as an alias: several call sites predate the shared module.
@@ -97,6 +96,7 @@ from ciao.care_report import (
 )
 from ciao.changes_feed import UNDO_LOG_RELATIVE, read_changes
 from ciao.memory_queue_apply import managed_note_receipts
+from ciao.memory_queue_capture import CaptureStore
 from ciao.memory_queue_intake import registered_queue_or_none
 from ciao.provider_service import capabilities_for, supported_providers
 from ciao.subprocess_step import run_step
@@ -149,8 +149,10 @@ from ciao.web.memory_pass import (
     is_memory_pass_project,
 )
 from ciao.web.project_chats import (
+    MAX_SEND_IDS_PER_TURN,
     _ALLOWED_IMAGE_EXTENSIONS,
     ChatPinConflictError,
+    ChatTurnClosingError,
     ChatInfo,
     ProjectChatManager,
     ProjectOrderError,
@@ -184,7 +186,7 @@ logger = logging.getLogger(__name__)
 _UPLOAD_READ_CHUNK_BYTES = 1024 * 1024
 
 
-async def _read_upload_limited(upload, max_bytes: int) -> bytes:
+async def _read_upload_limited(upload, max_bytes: int, too_large: str = "file too large") -> bytes:
     """Read an UploadFile while buffering at most its size cap plus one byte.
 
     Starlette spools multipart files, but ``UploadFile.read()`` without a size
@@ -201,7 +203,7 @@ async def _read_upload_limited(upload, max_bytes: int) -> bytes:
             return bytes(data)
         data.extend(chunk)
         if len(data) > max_bytes:
-            raise ValueError("file too large")
+            raise ValueError(too_large)
 
 
 def _known_workspace_names(pcm: object) -> set[str]:
@@ -216,10 +218,6 @@ def _known_workspace_names(pcm: object) -> set[str]:
 
 def _workspace_provider_options(config) -> list[dict[str, str]]:
     return workspace_provider_options(config)
-
-
-def _workspace_provider_values(config) -> set[str]:
-    return workspace_provider_values(config)
 
 
 # ── Auth ────────────────────────────────────────────────────────────────
@@ -955,6 +953,7 @@ async def archive_workspace_setting(request: Request) -> JSONResponse:
         except (OSError, WorkspaceRegistryConflict, ValueError, RecursionError) as exc:
             logger.exception("Could not save the registry after archiving %s", name)
             return _roll_back(f"the workspace registry could not be saved ({exc})")
+        _invalidate_all_acp_catalogs()
         _refresh_project_manager_workspaces(request)
         _publish_workspaces_changed(request)
         if schedules:
@@ -1587,7 +1586,6 @@ async def chat_attachments_upload(request: Request) -> JSONResponse:
         upload = form[key]
         if not hasattr(upload, "read"):
             continue
-        # Counted per uploaded file: a PDF yields two refs (original + Markdown).
         if upload_count >= _DESKTOP_DROP_MAX_FILES:
             errors.append({"filename": "file", "error": "too many files"})
             break
@@ -1603,8 +1601,7 @@ async def chat_attachments_upload(request: Request) -> JSONResponse:
             entry = await asyncio.to_thread(
                 pcm.save_chat_attachment_upload, chat.project_id, data, filename
             )
-            for attach_path in entry["attach_paths"]:
-                saved.append(_desktop_drop_ref(pcm, chat.chat_id, Path(attach_path)))
+            saved.append(_desktop_drop_ref(pcm, chat.chat_id, Path(entry["absolute_path"])))
         except LookupError as exc:
             return JSONResponse({"error": str(exc)}, status_code=409)
         except (ValueError, RuntimeError, OSError) as exc:
@@ -1798,12 +1795,12 @@ def _tidy_desktop_drop_grants(grant_dir: Path) -> None:
 
 
 def _consume_desktop_drop_grant(
-    request: Request, grant_id: str, *, cap_total_bytes: bool = True
+    request: Request, grant_id: str, *, in_place: bool
 ) -> list[Path]:
     """Consume a native-app grant and return only its explicitly dropped paths.
 
-    ``cap_total_bytes`` bounds what an import will copy; a drop used in place
-    copies nothing, so it skips the byte cap (the path count still applies).
+    Imports validate the total bytes before copying; in-place grants validate
+    each path separately after consumption (the path count applies to both).
     """
     try:
         canonical_id = str(UUID(grant_id))
@@ -1879,6 +1876,10 @@ def _consume_desktop_drop_grant(
         raise ValueError("invalid desktop drop grant")
 
     paths = [Path(path) for path in raw_paths]
+    if in_place:
+        # In-place validation reports failures per item; a vanished file must
+        # not prevent the remaining paths from reaching the draft.
+        return paths
     total_bytes = 0
     for path in paths:
         if not path.is_absolute() or not path.exists():
@@ -1888,7 +1889,7 @@ def _consume_desktop_drop_grant(
         except OSError as exc:
             raise ValueError("a dropped file is no longer available") from exc
         total_bytes += size
-        if cap_total_bytes and total_bytes > _DESKTOP_DROP_MAX_TOTAL_BYTES:
+        if total_bytes > _DESKTOP_DROP_MAX_TOTAL_BYTES:
             raise ValueError("desktop drop is too large")
     return paths
 
@@ -1975,9 +1976,8 @@ def _inside_chat_roots(config, pcm, chat, path: Path) -> bool:
 def _desktop_drop_in_place(request: Request, pcm, chat, paths: list[Path]) -> JSONResponse:
     """Reference each dropped path where it is: no bytes are read or copied.
 
-    Folders are allowed. The response carries opaque references and display
-    names only; the absolute path is expanded server-side into the provider
-    prompt, as for any other drop.
+    Folders are allowed. A chat receives opaque references as well as paths;
+    Home has no chat to register against and receives paths only.
     """
     config = request.app.state.config
     runtime_root = Path(os.path.realpath(config.state_path.parent))
@@ -1995,17 +1995,18 @@ def _desktop_drop_in_place(request: Request, pcm, chat, paths: list[Path]) -> JS
             continue
         name = _drop_display_name(raw)
         sensitive = _secret_folder_path(real)
-        file_refs.append({
-            "ref": pcm.register_file_ref(chat.chat_id, real, allow_dir=is_dir),
+        entry: dict[str, Any] = {
             "name": f"{name}/" if is_dir else name,
             "kind": "folder" if is_dir else "file",
-            # The validated real path, for the chip to send as it is: an opaque
-            # ref expires (10 min, or an engine restart) while a chip waits.
+            # The editable draft uses the path independently of the ref's lifetime.
             # Only a loopback peer reaches this branch.
             "path": str(real),
-            "outside": sensitive or not _inside_chat_roots(config, pcm, chat, real),
             "sensitive": sensitive,
-        })
+        }
+        if chat is not None:
+            entry["ref"] = pcm.register_file_ref(chat.chat_id, real, allow_dir=is_dir)
+            entry["outside"] = sensitive or not _inside_chat_roots(config, pcm, chat, real)
+        file_refs.append(entry)
     return JSONResponse({"file_refs": file_refs, "image_refs": [], "errors": errors, "notices": []})
 
 
@@ -2040,7 +2041,7 @@ async def desktop_drop_import(request: Request) -> JSONResponse:
             )
         try:
             paths = _consume_desktop_drop_grant(
-                request, grant_id, cap_total_bytes=mode == "import"
+                request, grant_id, in_place=mode == "in_place"
             )
         except LookupError as exc:
             return JSONResponse({"error": str(exc)}, status_code=404)
@@ -2051,8 +2052,8 @@ async def desktop_drop_import(request: Request) -> JSONResponse:
             pcm = getattr(request.app.state, "project_chat_manager", None)
             if pcm is None:
                 return JSONResponse({"error": "project chat manager unavailable"}, status_code=503)
-            chat = pcm.get_chat(chat_id)
-            if chat is None:
+            chat = pcm.get_chat(chat_id) if chat_id else None
+            if chat_id and chat is None:
                 return JSONResponse({"error": "chat not found"}, status_code=404)
             return _desktop_drop_in_place(request, pcm, chat, paths)
 
@@ -2080,7 +2081,7 @@ async def desktop_drop_import(request: Request) -> JSONResponse:
                 if path.stat().st_size > MAX_IMAGE_SIZE_BYTES:
                     if heif:
                         raise HeifNotConverted(None, HEIF_TOO_LARGE)
-                    raise ValueError("image too large")
+                    raise ValueError(image_too_large_message(MAX_IMAGE_SIZE_BYTES))
                 try:
                     image_data = await asyncio.to_thread(
                         _read_native_file_limited, path, MAX_IMAGE_SIZE_BYTES
@@ -2120,15 +2121,14 @@ async def desktop_drop_import(request: Request) -> JSONResponse:
                 )
                 continue
             try:
-                if is_anydoc_document(path.name):
+                if path.suffix.lower() in chat_service.PROJECT_DOCUMENT_EXTENSIONS:
                     data = await asyncio.to_thread(
                         _read_native_file_limited, path, chat_service._PROJECT_UPLOAD_MAX_BYTES
                     )
                     entry = await asyncio.to_thread(
                         pcm.save_chat_attachment_upload, project_id, data, path.name
                     )
-                    for attach_path in entry["attach_paths"]:
-                        file_refs.append(_desktop_drop_ref(pcm, chat_id, Path(attach_path)))
+                    file_refs.append(_desktop_drop_ref(pcm, chat_id, Path(entry["absolute_path"])))
                 else:
                     file_refs.append(_desktop_drop_ref(pcm, chat_id, path))
                     keep_paths.add(path)
@@ -2166,10 +2166,48 @@ async def create_project_chat(request: Request) -> JSONResponse:
     pcm = request.app.state.project_chat_manager
     project_id = request.path_params["project_id"]
     body = await request.json()
+    if "unsure_item_id" in body:
+        item_id = body["unsure_item_id"]
+        project = pcm.get_project(project_id)
+        config = request.app.state.config
+        workspace = config.workspace(project.workspace) if project else None
+        if (workspace is None or not project.is_auto or project.name != "General"
+                or not isinstance(item_id, str) or not is_unsure_line_id(item_id)
+                or not isinstance(body.get("unsure_section"), str)
+                or not isinstance(body.get("unsure_token"), str)
+                or set(body) - {"title", "unsure_item_id", "unsure_section", "unsure_token"}):
+            return JSONResponse({"error": "Invalid Unsure discussion."}, status_code=400)
+        try:
+            with registered_queue_or_none(config, workspace) as queue:
+                vault = config.workspace_vault_root(workspace.name)
+                scope = discussion_scope(workspace, vault)
+                snapshot = read_list(vault)
+                revision = snapshot.get("revision", "")
+                if body["unsure_token"] != discussion_token(scope, revision):
+                    return _unsure_error("The finding changed; reload the list.", 409, "line_changed")
+                items = snapshot["items"]
+                finding_key = next((key for key, current_id in discussion_findings(items, revision).items() if current_id == item_id), "")
+                if (not finding_key or not any(i["id"] == item_id and i["section"] == body["unsure_section"] for i in items)
+                        or (queue is not None and queue.question_for_item(item_id) is not None)):
+                    return JSONResponse({"error": "This finding is no longer available for discussion."}, status_code=409)
+                existing = pcm.unsure_discussions(workspace.name, scope).get(finding_key)
+                if existing:
+                    return JSONResponse({**pcm.get_chat(existing).to_dict(local=True), "discussion_reused": True})
+                chat = pcm.create_chat(project_id, title=body.get("title", "Unsure discussion"),
+                                       _unsure_scope=scope, _unsure_finding_key=finding_key,
+                                       _initial_pin=(vault.resolve() / CARE_UNSURE_PATH).as_posix())
+                return JSONResponse(chat.to_dict(local=True), status_code=201)
+        except UnsureError as exc:
+            return _unsure_error(str(exc), exc.status, exc.code)
+        except MemoryProjectRefused as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        except (WorkspaceRegistryConflict, QueueLockError, OSError):
+            return JSONResponse({"error": "The discussion could not be opened. Try again."}, status_code=503)
     draft = {}
     if "memory_capture_id" in body:
         from ciao.memory_queue_intake import read_draft_evidence
-        from ciao.workspaces import WorkspaceRegistryConflict
 
         capture_id = body["memory_capture_id"]
         project = pcm.get_project(project_id)
@@ -2567,15 +2605,8 @@ async def chat_handover(request: Request) -> JSONResponse:
             {"error": f"model must be text of at most {MAX_MODEL_ID_CHARS} characters"},
             status_code=400,
         )
-    raw_messages = body.get("messages", [])
-    messages = raw_messages if isinstance(raw_messages, list) else []
     try:
-        chat = pcm.handover_chat(
-            chat_id,
-            provider=provider,
-            model=model,
-            messages=[m for m in messages if isinstance(m, dict)],
-        )
+        chat = pcm.handover_chat(chat_id, provider=provider, model=model)
     except RecoveryLifecycleConflict as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
     except ValueError as exc:
@@ -2802,6 +2833,13 @@ async def _chat_retry_action(request: Request, body: dict[str, Any]) -> JSONResp
             return JSONResponse({"error": "Use an attended send or Retry now for this Queue draft."}, status_code=409)
         if chat.failure_id != failure_id or not chat.session_id or not chat.last_error or chat.last_response_status != "error":
             return JSONResponse({"error": "failure or session changed, chat is busy, or a retry is pending"}, status_code=409)
+        if chat.failure_resend:
+            # The failed request never reached the agent: "continue" would answer
+            # a turn it never saw. The request is re-sent with `resend_failed`.
+            return JSONResponse(
+                {"error": "the failed request never reached the agent; use resend_failed", "code": "resend_required"},
+                status_code=409,
+            )
         if chat.retry_status == "pending":
             if action != "continue_recovery_now" or not pcm._valid_recovery_retry(chat) or chat.retry_recovery == "":
                 return JSONResponse({"error": "retry already pending"}, status_code=409)
@@ -2814,6 +2852,20 @@ async def _chat_retry_action(request: Request, body: dict[str, Any]) -> JSONResp
                 return JSONResponse({"error": "failure or session changed, chat is busy, or a retry is pending"}, status_code=409)
         if action == "continue_recovery_now" and pcm.try_chat_retry_now(chat_id) is None:
             return JSONResponse({"error": "recovery not started"}, status_code=409)
+    elif action == "resend_failed":
+        # A failed turn whose prompt never reached the agent: send the original
+        # request again (there is nothing to "continue").
+        failure_id = body.get("failure_id")
+        if set(body) != {"action", "failure_id"} or not isinstance(failure_id, str) or not failure_id:
+            return JSONResponse({"error": "only action and failure_id are accepted"}, status_code=400)
+        chat = pcm.get_chat(chat_id)
+        if chat is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        if pcm.resend_unsent_failure(chat_id, failure_id) is None:
+            return JSONResponse(
+                {"error": "failure changed, chat is busy, or a retry is pending"}, status_code=409,
+            )
+        chat = pcm.get_chat(chat_id)
     elif action == "try_now":
         chat = pcm.get_chat(chat_id)
         draft_intent = {"_confirmed_draft": True} if (
@@ -2873,16 +2925,27 @@ async def chat_prompt(request: Request) -> JSONResponse:
             {"error": "chat is archived", "archived": True}, status_code=409
         )
 
+    refs = body.get("images") or []
+    if not isinstance(refs, list) or not all(isinstance(ref, str) and ref for ref in refs):
+        return JSONResponse({"error": "images must be a list of image refs"}, status_code=400)
     images: list[ImageAttachment] = []
-    for ref in body.get("images", []):
+    for ref in refs:
         attachment = pcm.resolve_image_ref(ref)
-        if attachment:
-            images.append(attachment)
+        if attachment is None:
+            # Refuse rather than send without it: the sender believes the
+            # image is attached (an expired or mistyped ref from /images).
+            return JSONResponse({"error": f"image not found: {ref[:80]}"}, status_code=400)
+        images.append(attachment)
 
     try:
         draft_intent = {"_memory_draft_intent": "foreground"} if getattr(chat, "memory_draft", None) else {}
-        if not pcm.queue_background_followup(chat_id, prompt, images or None):
+        if not (
+            pcm.queue_background_followup(chat_id, prompt, images or None)
+            or pcm.queue_message(chat_id, prompt, images or None)
+        ):
             pcm.start_stream(chat_id, prompt, images=images or None, **draft_intent)
+    except ChatTurnClosingError as exc:
+        return JSONResponse({"error": str(exc), "retryable": True}, status_code=409)
     except Exception as exc:
         logger.exception("Failed to start stream for %s", chat_id)
         return JSONResponse({"error": str(exc)}, status_code=500)
@@ -2996,17 +3059,19 @@ _PART_CACHE_MAX_ENTRIES = 256
 _PART_CACHE: dict[str, tuple[float, list[dict]]] = {}
 
 
-def _request_params(request: Request) -> dict[str, str]:
+def _request_params(request: Request) -> QueryParams:
     """Query params tolerant of hand-built request scopes.
 
     Real HTTP requests always carry ``scope["query_string"]``, but unit tests
     construct bare scopes; Starlette's ``query_params`` raises KeyError there.
     """
     raw = request.scope.get("query_string", b"")
-    return {k: v for k, v in parse_qsl(raw.decode("latin-1"))}
+    return QueryParams(parse_qsl(raw.decode("latin-1")))
 
 
-def _messages_json_response(request: Request, rows: list[dict]) -> JSONResponse:
+def _messages_json_response(
+    params: QueryParams, rows: list[dict], send_receipts: dict | None = None,
+) -> JSONResponse:
     """Serve history rows, paginated from the newest end when asked.
 
     Without ``offset``/``limit`` params this returns the legacy flat array so
@@ -3015,7 +3080,6 @@ def _messages_json_response(request: Request, rows: list[dict]) -> JSONResponse:
     counts rows back from the newest end (offset 0 is the live tail), and
     pruning + lazy markers are applied.
     """
-    params = _request_params(request)
     if "offset" not in params and "limit" not in params:
         return JSONResponse(rows)
 
@@ -3043,7 +3107,8 @@ def _messages_json_response(request: Request, rows: list[dict]) -> JSONResponse:
         "limit": limit,
         "hasMore": has_more,
         "nextOffset": offset + limit if has_more else None,
-    })
+        **({"send_receipts": send_receipts} if send_receipts is not None else {}),
+    }, headers={"Cache-Control": "no-store"} if send_receipts is not None else None)
 
 
 async def chat_messages(request: Request) -> JSONResponse:
@@ -3070,12 +3135,27 @@ async def chat_messages(request: Request) -> JSONResponse:
     chat = pcm.get_chat(chat_id)
     if chat is None:
         return JSONResponse({"error": "not found"}, status_code=404)
-    if _request_params(request).get("offset") in (None, "", "0"):
+    params = _request_params(request)
+    requested_ids = params.getlist("send_id")
+    if len(requested_ids) > MAX_SEND_IDS_PER_TURN:
+        return JSONResponse({"error": f"Request at most {MAX_SEND_IDS_PER_TURN} send IDs."}, status_code=400)
+    if params.get("offset") in (None, "", "0"):
         pcm.schedule_repo_location_refresh(chat_id)
     rows = await transcript_service._assemble_chat_messages(
         pcm, request.app.state.config, chat
     )
-    return _messages_json_response(request, rows)
+    receipts = None
+    if requested_ids and ("limit" in params or "offset" in params):
+        # Use the same ownership checks as a duplicate WebSocket send, after
+        # the asynchronous history read. An absent ID may have aged out.
+        receipts = {}
+        for send_id in dict.fromkeys(requested_ids):
+            turn = pcm.find_turn_by_send_id(chat_id, send_id)
+            if turn is not None:
+                receipts[send_id] = {"turn_index": turn["turn_index"]}
+            elif pcm.has_pending_send(chat_id, send_id):
+                receipts[send_id] = {"pending": True}
+    return _messages_json_response(params, rows, receipts)
 
 
 async def _cached_assembled_messages(pcm: Any, config: Any, chat: Any) -> list[dict]:
@@ -3173,13 +3253,12 @@ async def chat_images(request: Request) -> JSONResponse:
         filename = getattr(upload, "filename", "image.jpg") or "image.jpg"
         # A HEIC over the image limit is still kept, as a file, up to the
         # chat attachment limit it had when it went up as a plain file.
-        limit = (
-            chat_service._PROJECT_UPLOAD_MAX_BYTES
-            if Path(filename).suffix.lower() in HEIF_EXTENSIONS
-            else MAX_IMAGE_SIZE_BYTES
-        )
+        heif = Path(filename).suffix.lower() in HEIF_EXTENSIONS
+        limit = chat_service._PROJECT_UPLOAD_MAX_BYTES if heif else MAX_IMAGE_SIZE_BYTES
         try:
-            data = await _read_upload_limited(upload, limit)
+            data = await _read_upload_limited(
+                upload, limit, "file too large" if heif else image_too_large_message(limit)
+            )
             attachment = await asyncio.to_thread(pcm.save_image_upload, data, filename)
             results.append({
                 "ref": attachment.path.name,
@@ -4418,7 +4497,7 @@ def _vault_graph_payload(config: Any, workspace: str | None) -> dict[str, Any]:
             mtimes[rel] = 0.0
         return mtimes[rel]
 
-    # Aging uses the one predicate the audit and ``note related`` also use. Notes
+    # Aging uses the one predicate the audit and ``note_related`` also use. Notes
     # that are bookkeeping (Workspace/ files, templates, completed projects) and
     # exempt types (logs, journals) keep their age but are never flagged.
     from ciao.memory_audit import never_aged, note_verification
@@ -4785,28 +4864,21 @@ def _care_running(request: Request, workspace: str) -> bool:
 
 
 def _change_unsure_decision(
-    config: CiaoConfig, workspace: WorkspaceConfig, vault: Path, op: str, target: str,
+    store: CaptureStore | None, vault: Path, op: str, target: str, transfers: dict[str, str] | None,
 ) -> dict[str, Any]:
-    with registered_queue_or_none(config, workspace) as store:
-        if config.workspace_vault_root(workspace.name).resolve() != vault:
-            raise WorkspaceRegistryConflict("Unsure workspace vault changed.")
-        if store is None:
-            return change_line(vault, op, target)
-        try:
-            question = store.question_for_item(target)
-        except OSError:
-            raise UnsureError("the linked question could not be checked", 503, "question_unavailable") from None
-        if question is None:
-            return change_line(vault, op, target)
+    try:
+        question = store.question_for_item(target) if store is not None and op in ("tick", "remove") else None
+    except OSError:
+        raise UnsureError("the linked question could not be checked", 503, "question_unavailable") from None
+    if question is None:
+        return change_line(vault, op, target, transfers=transfers)
 
-        def check_question() -> None:
-            if question.answer is None:
-                raise UnsureError("answer the linked question first", 409, "question_pending")
-            raise UnsureError("review the decision from the linked question", 409, "question_answered")
+    def check_question() -> None:
+        if question.answer is None:
+            raise UnsureError("answer the linked question first", 409, "question_pending")
+        raise UnsureError("review the decision from the linked question", 409, "question_answered")
 
-        # The registry stays held after the partition read. The guard runs
-        # under the Unsure lock after finding the exact line.
-        return change_line(vault, op, target, before_change=check_question)
+    return change_line(vault, op, target, before_change=check_question, transfers=transfers)
 
 
 async def unsure_list(request: Request) -> JSONResponse:
@@ -4861,13 +4933,24 @@ async def unsure_list(request: Request) -> JSONResponse:
         return _unsure_error("the workspace's vault is not available", 503, "vault_unavailable")
     if request.method == "POST" and _care_running(request, workspace):
         return _unsure_error("Workspace care is running and may be editing the list; try again when it finishes", 423, "care_running")
+    pcm = getattr(request.app.state, "project_chat_manager", None)
+    scope = discussion_scope(registration, vault)
     try:
-        if request.method == "POST" and op == "restore":
-            payload = await asyncio.to_thread(restore_line, vault, str(line), str(before), str(after), str(section))
-        elif request.method == "POST" and op in ("tick", "remove"):
-            payload = await asyncio.to_thread(_change_unsure_decision, config, registration, vault, op, target)
-        elif request.method == "POST":
-            payload = await asyncio.to_thread(change_line, vault, op, target)
+        if request.method == "POST":
+            with registered_queue_or_none(config, registration) as store:
+                if config.workspace_vault_root(workspace).resolve() != vault:
+                    raise WorkspaceRegistryConflict("Unsure workspace vault changed.")
+                transfers: dict[str, str] | None = {} if pcm and pcm.unsure_discussions(workspace, scope) else None
+                try:
+                    if op == "restore":
+                        payload = await run_while_claimed(restore_line, vault, str(line), str(before), str(after), str(section), transfers=transfers)
+                    else:
+                        payload = await run_while_claimed(_change_unsure_decision, store, vault, op, target, transfers)
+                finally:
+                    # The worker is finished even on cancellation. Transfer its
+                    # proven links on the event loop before releasing ownership.
+                    if pcm and transfers:
+                        pcm.transfer_unsure_discussions(workspace, scope, transfers)
         else:
             payload = await asyncio.to_thread(read_list, vault)
     except UnsureError as exc:
@@ -4879,25 +4962,28 @@ async def unsure_list(request: Request) -> JSONResponse:
     except OSError as exc:
         logger.warning("unsure list: %s for %s failed: %s", request.method, workspace, type(exc).__name__)
         return _unsure_error("the list could not be read or written", 500, "io_error")
+    revision = payload.pop("revision", "")
+    payload["discussion_token"] = discussion_token(scope, revision)
+    if pcm is not None:
+        discussions = pcm.unsure_discussions(workspace, scope)
+        linked = {item_id: discussions[key] for key, item_id in discussion_findings(payload["items"], revision).items() if key in discussions}
+        for item in payload["items"]:
+            if item["id"] in linked:
+                item["discussion_chat_id"] = linked[item["id"]]
     payload["workspace"] = workspace
     payload["path"] = _care_display_path(config, vault / CARE_UNSURE_PATH)
     return JSONResponse(payload)
 
 
-async def skill_proposals(request: Request) -> JSONResponse:
-    """GET one workspace's open skill-edit proposals, for Memory · Skills (read-only).
-
-    `?workspace=<name>` answers :func:`ciao.skill_proposals.read_skill_proposals`
-    plus each item's `open_path` (the file as the file viewer opens it). The
-    client names a workspace, never a path. Decisions are separate: an attended
-    chat for approval, or the workspace-confined proposal-decision route.
-    """
-    return await _proposal_list(request, skills_only=True)
-
-
 async def memory_proposals(request: Request) -> JSONResponse:
-    """GET all supported open proposal files in the selected workspace."""
-    return await _proposal_list(request, skills_only=False)
+    """GET all supported open proposal files in the selected workspace.
+
+    `?workspace=<name>` answers :func:`ciao.skill_proposals.read_proposals` plus
+    each item's `open_path` (the file as the file viewer opens it); `path=` or
+    `legacy_key=` reads one proposal instead. The client names a workspace,
+    never a vault root.
+    """
+    return await _proposal_list(request)
 
 
 _PROPOSAL_UNDO: OrderedDict[str, tuple[tuple[str, str, str, str, str, str], str]] = OrderedDict()
@@ -4958,7 +5044,7 @@ async def proposal_decision(request: Request) -> JSONResponse:
     return JSONResponse(result)
 
 
-async def _proposal_list(request: Request, *, skills_only: bool) -> JSONResponse:
+async def _proposal_list(request: Request) -> JSONResponse:
     config = request.app.state.config
     workspace = request.query_params.get("workspace", "").strip()
     if not workspace or config.workspace(workspace) is None:
@@ -4968,16 +5054,15 @@ async def _proposal_list(request: Request, *, skills_only: bool) -> JSONResponse
     except (AttributeError, ValueError, OSError) as exc:
         logger.warning("skill proposals: vault for %s unavailable: %s", workspace, type(exc).__name__)
         return JSONResponse({"error": "the workspace's vault is not available"}, status_code=503)
-    if not skills_only and "legacy_key" in request.query_params:
+    if "legacy_key" in request.query_params:
         item = await asyncio.to_thread(read_legacy_review, vault, workspace, request.query_params["legacy_key"])
         return JSONResponse({"workspace": workspace, "item": item})
-    if not skills_only and "path" in request.query_params:
+    if "path" in request.query_params:
         item = await asyncio.to_thread(read_exact_proposal, vault, request.query_params["path"])
         if item is not None:
             item["open_path"] = _care_display_path(config, vault / item["path"])
         return JSONResponse({"workspace": workspace, "item": item})
-    reader = read_skill_proposals if skills_only else read_proposals
-    payload: dict[str, Any] = await asyncio.to_thread(reader, vault)
+    payload: dict[str, Any] = await asyncio.to_thread(read_proposals, vault)
     for item in payload["items"]:
         item["open_path"] = _care_display_path(config, vault / item["path"])
     payload["workspace"] = workspace
@@ -5352,15 +5437,15 @@ def _entity_types_body(
 # file on disk is served, relative paths anchoring to the workspace. The browser
 # decides whether to render inline or save based on the inferred MIME type.
 # Saved-page archives are forced to download so their
-# packaged HTML cannot execute under the PWA origin, and so is every document
-# format kept only as the original of a chat attachment's Markdown copy.
+# packaged HTML cannot execute under the PWA origin. Other documents outside
+# the inline allowlist are served as downloads as well.
 _WORKSPACE_VIDEO_EXTS = frozenset({".mp4"})
 _WORKSPACE_PINNABLE_EXTS = _WORKSPACE_FILE_EXTS | _WORKSPACE_VIDEO_EXTS
 _WORKSPACE_INLINE_BINARY_EXTS = (
     frozenset({".pdf", ".zip", ".docx", ".xlsx", ".pptx"}) | _WORKSPACE_VIDEO_EXTS
 )
 _WORKSPACE_BINARY_EXTS = (
-    _WORKSPACE_INLINE_BINARY_EXTS | {".mht", ".mhtml"} | (ANYDOC_EXTENSIONS - {".csv"})
+    _WORKSPACE_INLINE_BINARY_EXTS | {".mht", ".mhtml"} | (chat_service.PROJECT_DOCUMENT_EXTENSIONS - {".csv"})
 )
 _WORKSPACE_BINARY_MAX_BYTES = 50 * 1024 * 1024  # 50 MB
 
@@ -5379,21 +5464,33 @@ async def libreoffice_status_endpoint(request: Request) -> JSONResponse:
 
 
 async def workspace_binary(request: Request) -> Response:
-    """Serve an allowlisted binary file from the workspace."""
+    """Preview an allowlisted binary, or download an allowlisted original."""
     config = request.app.state.config
     raw = request.query_params.get("path", "").strip()
     roots = _allowed_roots(config)
-    result = _resolve_workspace_path(roots, raw, allow_fuzzy=True)
+    download = request.query_params.get("download") == "1"
+    result = _resolve_workspace_path(roots, raw, allow_fuzzy=not download)
     if isinstance(result, Response):
         return result
     resolved = result
 
-    if resolved.suffix.lower() not in _WORKSPACE_BINARY_EXTS:
+    source_ext = resolved.suffix.lower()
+    extensions = _WORKSPACE_BINARY_EXTS
+    if download:
+        extensions = extensions | _WORKSPACE_FILE_EXTS | _WORKSPACE_IMAGE_EXTS
+    if source_ext not in extensions:
         return JSONResponse({"error": "unsupported type"}, status_code=415)
     if resolved.stat().st_size > _WORKSPACE_BINARY_MAX_BYTES:
         return JSONResponse({"error": "file too large"}, status_code=413)
 
-    source_ext = resolved.suffix.lower()
+    if download:
+        return FileResponse(
+            resolved,
+            media_type="application/octet-stream",
+            filename=resolved.name,
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
+
     is_raw = request.query_params.get("raw") == "1"
     filename = resolved.name
     media_type: str | None = None
@@ -5592,149 +5689,16 @@ async def workspace_open(request: Request) -> Response:
     return JSONResponse({"ok": True, "path": str(resolved)})
 
 
-# ── File snapshots / history ─────────────────────────────────────────────
-#
-# The PWA renders a History and Diff tab on every file card. These routes
-# back those tabs. The capture path lives in ``project_chats.py`` (broker
-# event loop hooks ``SnapshotStore.schedule_capture`` on file-touch tool
-# calls); these routes are read-only views over the same store.
-#
-# Path sandboxing: snapshots are keyed by ``chat_id`` and ``file_path`` as
-# supplied by the agent — we don't re-validate the path here because the
-# store URL-encodes it into a single directory component and lookups are
-# purely string-keyed. There's no filesystem traversal possible from the
-# store side. Reading a snapshot's blob also stays inside the store, never
-# the original path.
-
-def _resolve_chat_for_snapshots(request: Request):
-    """Shared lookup: return (pcm, chat, chat_id, file_path) or a Response."""
-    pcm = request.app.state.project_chat_manager
-    chat_id = request.query_params.get("chat_id", "").strip()
-    file_path = request.query_params.get("file_path", "").strip()
-    if not chat_id or not file_path:
-        return JSONResponse({"error": "missing chat_id or file_path"}, status_code=400)
-    chat = pcm.get_chat(chat_id)
-    if chat is None:
-        return JSONResponse({"error": "chat not found"}, status_code=404)
-    return pcm, chat, chat_id, file_path
-
-
-async def file_history(request: Request) -> Response:
-    """List snapshots for ``(chat_id, file_path)``. Newest last."""
-    resolved = _resolve_chat_for_snapshots(request)
-    if isinstance(resolved, Response):
-        return resolved
-    pcm, _chat, chat_id, file_path = resolved
-    snapshots = pcm.snapshots.list_snapshots(chat_id=chat_id, file_path=file_path)
-    return JSONResponse({"snapshots": snapshots})
-
-
-async def file_content(request: Request) -> Response:
-    """Return the content of one snapshot.
-
-    Query: ``chat_id``, ``file_path``, ``seq`` (int). 404 if the snapshot
-    doesn't exist. 413 if the snapshot was recorded as truncated (file was
-    bigger than ``MAX_SNAPSHOT_BYTES`` at capture time).
-    """
-    resolved = _resolve_chat_for_snapshots(request)
-    if isinstance(resolved, Response):
-        return resolved
-    pcm, _chat, chat_id, file_path = resolved
-    try:
-        seq = int(request.query_params.get("seq", "0"))
-    except ValueError:
-        return JSONResponse({"error": "bad seq"}, status_code=400)
-    if seq <= 0:
-        return JSONResponse({"error": "bad seq"}, status_code=400)
-
-    result = pcm.snapshots.read_snapshot(
-        chat_id=chat_id, file_path=file_path, seq=seq,
-    )
-    if result is None:
-        return JSONResponse({"error": "not found"}, status_code=404)
-    content, meta = result
-    if meta.get("truncated"):
-        return JSONResponse(
-            {"error": "snapshot was too large to capture", "meta": meta},
-            status_code=413,
-        )
-    try:
-        text = content.decode("utf-8")
-    except UnicodeDecodeError:
-        return JSONResponse({"error": "binary snapshot, use workspace-binary"}, status_code=415)
-    return JSONResponse({"content": text, "meta": meta})
-
-
-async def file_restore(request: Request) -> Response:
-    """Restore a snapshot's content to disk. Writes a new snapshot to mark
-    the restore so the history stays append-only and the user can undo by
-    restoring the previous version again.
-
-    Body: ``{"chat_id": str, "file_path": str, "seq": int}``.
-    Returns: ``{"ok": true, "restored_seq": int, "new_seq": int}``.
-    """
-    pcm = request.app.state.project_chat_manager
-    try:
-        body = await request.json()
-    except ValueError:
-        return JSONResponse({"error": "bad json"}, status_code=400)
-    chat_id = str(body.get("chat_id", "")).strip()
-    file_path = str(body.get("file_path", "")).strip()
-    try:
-        seq = int(body.get("seq", 0))
-    except (TypeError, ValueError):
-        return JSONResponse({"error": "bad seq"}, status_code=400)
-    if not chat_id or not file_path or seq <= 0:
-        return JSONResponse({"error": "missing chat_id, file_path, or seq"}, status_code=400)
-    if pcm.get_chat(chat_id) is None:
-        return JSONResponse({"error": "chat not found"}, status_code=404)
-
-    # Resolve the write target. There is no workspace sandbox: restoration
-    # writes wherever the snapshot's recorded path points. Relative paths
-    # anchor to the primary workspace root.
-    config = request.app.state.config
-    roots = _allowed_roots(config)
-    try:
-        candidate = Path(file_path).expanduser()
-        resolved = candidate.resolve() if candidate.is_absolute() else (roots[0] / candidate).resolve()
-    except (OSError, ValueError):
-        return JSONResponse({"error": "bad path"}, status_code=400)
-
-    snap = pcm.snapshots.read_snapshot(chat_id=chat_id, file_path=file_path, seq=seq)
-    if snap is None:
-        return JSONResponse({"error": "snapshot not found"}, status_code=404)
-    content, meta = snap
-    if meta.get("truncated"):
-        return JSONResponse({"error": "snapshot was truncated, cannot restore"}, status_code=409)
-
-    try:
-        resolved.parent.mkdir(parents=True, exist_ok=True)
-        resolved.write_bytes(content)
-    except OSError as exc:
-        return JSONResponse({"error": f"write failed: {exc}"}, status_code=500)
-
-    # Capture the restored state as a new snapshot so history stays linear.
-    new_meta = await pcm.snapshots.capture(
-        chat_id=chat_id, file_path=file_path, action="restored", tool="Restore",
-    )
-    new_seq = new_meta.seq if new_meta else 0
-    return JSONResponse({"ok": True, "restored_seq": seq, "new_seq": new_seq})
-
-
 async def workspace_file_write(request: Request) -> Response:
     """Write user-edited content back to a workspace file from the in-PWA
-    editor (FileViewerModal edit mode). Snapshots the result so the edit is
-    auditable alongside agent edits.
+    editor (FileViewerModal edit mode).
 
-    Body: ``{"chat_id": str, "path": str, "content": str, "expected_content": str}``.
-    ``chat_id`` determines which chat's history the snapshot lands in; if
-    omitted the write still goes through but no snapshot is recorded.
+    Body: ``{"path": str, "content": str, "expected_content": str}``.
     ``expected_content`` (optional) makes the save conditional: the file must
     exist and hold exactly that text, else 409 ``file_changed`` and nothing is
     written. A proposal's Reject and its Undo send the text they read, so an
     edit made in between is never overwritten.
     """
-    pcm = request.app.state.project_chat_manager
     config = request.app.state.config
     try:
         body = await request.json()
@@ -5742,7 +5706,6 @@ async def workspace_file_write(request: Request) -> Response:
         return JSONResponse({"error": "bad json"}, status_code=400)
     raw_path = str(body.get("path", "")).strip()
     content = body.get("content", "")
-    chat_id = str(body.get("chat_id", "")).strip()
     expected = body.get("expected_content")
     if not raw_path or not isinstance(content, str):
         return JSONResponse({"error": "missing path or content"}, status_code=400)
@@ -5783,19 +5746,7 @@ async def workspace_file_write(request: Request) -> Response:
         resolved.write_text(content, encoding="utf-8", newline="")
     except OSError as exc:
         return JSONResponse({"error": f"write failed: {exc}"}, status_code=500)
-
-    snap_meta = None
-    if chat_id and pcm.get_chat(chat_id) is not None:
-        snap_meta = await pcm.snapshots.capture(
-            chat_id=chat_id,
-            file_path=str(resolved),
-            action="edited",
-            tool="PWAEdit",
-        )
-    return JSONResponse({
-        "ok": True,
-        "snapshot": snap_meta.to_dict() if snap_meta else None,
-    })
+    return JSONResponse({"ok": True})
 
 
 # ── Schedules ───────────────────────────────────────────────────────────
@@ -5868,6 +5819,7 @@ def _enrich_schedule(
     # Interval entries never report a missed run: compute_last_expected_run
     # returns None for them, so this stays False by construction.
     missed = False
+    missed_reason = None
     if last_expected is not None:
         expected_day = last_expected.date().isoformat()
         # A schedule is "missed" only if the cron path skipped this slot. A
@@ -5892,7 +5844,13 @@ def _enrich_schedule(
         )
         overdue = ((now or datetime.now(UTC)) - last_expected) > timedelta(minutes=5)
         missed = not_triggered and overdue
+        if missed:
+            # Say which: a slot whose run started and failed is not one that
+            # never ran, and the row, the Missed banner and Home must not tell
+            # the operator it "did not run" when its chat shows it did.
+            missed_reason = "failed" if failed_since_expected else "not_run"
     entry_dict["missed"] = missed
+    entry_dict["missed_reason"] = missed_reason
     entry_dict["last_dispatched_at"] = entry.last_dispatched_at or None
     return entry_dict
 
@@ -6009,8 +5967,8 @@ def _schedule_create_values(body, pcm):
     # Stamp the workspace from the target project so the schedule still routes
     # correctly after a fresh init regenerates project IDs (web_project_id goes
     # stale; workspace survives). Explicit body override wins.
-    workspace = (body.get("workspace") or "").strip().lower()
     known_workspaces = _known_workspace_names(pcm)
+    workspace = registered_workspace_name(body.get("workspace"), known_workspaces)
     target_project = pcm.get_project(web_project_id) if web_project_id else None
     if workspace not in known_workspaces and web_project_id:
         workspace = target_project.workspace if target_project else ""
@@ -6052,6 +6010,57 @@ def _schedule_create_values(body, pcm):
         )
 
 
+# The web form's untitled schedule gets a model title, or keeps its prompt's first line.
+_SCHEDULE_TITLE_TIMEOUT_S = 15.0
+_SCHEDULE_TITLE_TASKS: set[asyncio.Task[None]] = set()
+
+
+async def _title_schedule(app: Any, schedule_id: str, prompt: str, fallback: str, revision: str) -> None:
+    """Replace a web-form schedule's first-line title with the chat titler's, if still unchanged.
+
+    The fallback is saved first, so a slow or failed model call leaves a usable name. A late
+    answer is written only while the row still has the revision it was created with: any edit
+    made meanwhile (title, prompt or anything else editable) keeps the person's version. The
+    write itself bumps the revision.
+    """
+    sm = app.state.schedule_manager
+    pcm = app.state.project_chat_manager
+    config = app.state.config
+    try:
+        current = sm.get_with_revision(schedule_id)
+        if current is None or current[1] != revision:
+            return
+        provider, model, workspace = pcm.schedule_effective_routing(current[0])
+        title = await pcm.llm_title(
+            prompt,
+            provider=provider,
+            workspace=workspace or None,
+            source_model=model,
+            cwd=config.agent_root(workspace or config.primary_workspace()),
+            timeout_s=_SCHEDULE_TITLE_TIMEOUT_S,
+            label=f"schedule {schedule_id}",
+        )
+        current = sm.get_with_revision(schedule_id)
+        if not title or title == fallback or current is None or current[1] != revision:
+            return
+        entry = current[0]
+        sm.replace(dataclasses.replace(entry, title=title), base=entry, expected_revision=revision)
+    except (ScheduleConflict, ScheduleNotFound, ScheduleStoreCorrupt):
+        return
+    except Exception:  # noqa: BLE001 - the saved fallback title stands
+        logger.info("Schedule auto-title failed for %s", schedule_id, exc_info=True)
+        return
+    publish_automations_changed(pcm)
+
+
+async def _cancel_schedule_titles() -> None:
+    """Engine shutdown: drop pending auto-title calls; the saved fallback titles stand."""
+    tasks = list(_SCHEDULE_TITLE_TASKS)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def create_schedule(request: Request) -> JSONResponse:
     sm = request.app.state.schedule_manager
     pcm = request.app.state.project_chat_manager
@@ -6059,6 +6068,10 @@ async def create_schedule(request: Request) -> JSONResponse:
     values = _schedule_create_values(body, pcm)
     if isinstance(values, JSONResponse):
         return values
+    # Only the web form asks (`auto_title`); an agent or script names its own schedule.
+    auto_title = body.get("auto_title") is True and not values["title"]
+    if auto_title:
+        values["title"] = chat_service._fallback_title(values["prompt"]) or ""
     try:
         entry = sm.create(**values)
     except ScheduleStoreCorrupt:
@@ -6072,6 +6085,16 @@ async def create_schedule(request: Request) -> JSONResponse:
     publish_automations_changed(pcm)
     current = sm.get_with_revision(entry.schedule_id)
     created, revision = current if current is not None else (entry, None)
+    if auto_title and values["title"] and revision:
+        task = asyncio.create_task(
+            _title_schedule(request.app, entry.schedule_id, values["prompt"], values["title"], revision)
+        )
+        _SCHEDULE_TITLE_TASKS.add(task)
+        task.add_done_callback(_SCHEDULE_TITLE_TASKS.discard)
+        # The engine's shutdown hooks (`app.state.shutdown_callbacks`) cancel what is still pending.
+        callbacks = getattr(request.app.state, "shutdown_callbacks", None)
+        if isinstance(callbacks, list) and _cancel_schedule_titles not in callbacks:
+            callbacks.append(_cancel_schedule_titles)
     return JSONResponse(
         {**_enrich_schedule(created, pcm), "revision": revision}, status_code=201
     )
@@ -6162,6 +6185,12 @@ async def create_schedule_draft(request: Request) -> JSONResponse:
         project_id, chat_id = body.get("web_project_id"), body.get("web_chat_id")
         if bool(project_id) == bool(chat_id):
             raise _DraftCreateRefused(_draft_response({"error": "choose one target"}, 400))
+        proposed_command = record["fields"].get("command")
+        if proposed_command and (
+            body.get("approve_command") is not True or body.get("command") != proposed_command
+            or workspace != record["workspace"] or chat_id != record["source_chat_id"]
+        ):
+            raise _DraftCreateRefused(_draft_response({"error": "Approve the proposed command and its original target."}, 400))
         target_chat = pcm.get_chat(chat_id) if chat_id else None
         target_project = pcm.get_project(project_id) if project_id else (
             pcm.get_project(target_chat.project_id) if target_chat else None
@@ -6183,7 +6212,13 @@ async def create_schedule_draft(request: Request) -> JSONResponse:
         if isinstance(values, JSONResponse):
             raise _DraftCreateRefused(values)
         entry = sm._store.prepare_create(**values)
-        stamp_fallback_project(entry, pcm)
+        if proposed_command:
+            registration = pcm._config.workspace(workspace)
+            if registration is None or not registration._lifetime_persisted:
+                raise _DraftCreateRefused(_draft_response({"error": "The original workspace is unavailable."}, 409))
+            entry.command_approval = entry.command_scope_key(record["source_project_id"], registration.lifetime_id)
+        else:
+            stamp_fallback_project(entry, pcm)
         return entry
 
     try:
@@ -6254,24 +6289,6 @@ async def run_schedule_now(request: Request) -> JSONResponse:
     return JSONResponse(result, status_code=201)
 
 
-async def onboarding_interview(request: Request) -> JSONResponse:
-    """Open the guided first-run interview on request (never on install)."""
-    workspace = str(request.query_params.get("workspace") or "").strip()
-    if not workspace:
-        return JSONResponse({"error": "workspace is required"}, status_code=400)
-    pcm = request.app.state.project_chat_manager
-    general = next(
-        (item for item in pcm.list_projects(workspace) if item.name == "General"),
-        None,
-    )
-    if general is None:
-        return JSONResponse({"error": "workspace not found"}, status_code=404)
-    chat_id = pcm.start_onboarding_interview(general.project_id)
-    if not chat_id:
-        return JSONResponse({"error": "could not open the interview"}, status_code=500)
-    return JSONResponse({"chat_id": chat_id})
-
-
 def _one_off_timing_error(run_at_date: object, time: object, timezone: object) -> str:
     if not run_at_date or not time:
         return "once schedules require run_at_date and time"
@@ -6285,6 +6302,38 @@ def _one_off_timing_error(run_at_date: object, time: object, timezone: object) -
     except (ValueError, KeyError):
         return "invalid run_at_date or time"
     return "run_at_date must be in the future" if target_dt <= datetime.now(tz) else ""
+
+
+def _restamp_command_approval(entry: ScheduleEntry, base: ScheduleEntry, pcm: Any) -> str:
+    """Re-stamp an approved command schedule a person edited; '' or why it cannot be.
+
+    The approval records which command, prompt, timing and chat an operator
+    agreed to run, so an agent cannot change any of them on its own (the MCP
+    update path refuses those edits). This route is the operator's own signed
+    edit in Automations: the person making it is the approver, so the edited
+    row is approved as it now stands. The approval can only cover a live chat
+    in the row's workspace, though; a target it cannot cover is refused.
+    """
+    if (
+        entry.command_scope_key("", "") == base.command_scope_key("", "")
+        and entry.web_project_id == base.web_project_id
+    ):
+        return ""
+    error = (
+        "An approved command routine runs in one chat of its workspace; "
+        "choose a chat there, or create a new routine for this target."
+    )
+    chat = pcm.get_chat(entry.web_chat_id) if entry.web_chat_id else None
+    project = pcm.get_project(chat.project_id) if chat is not None else None
+    registration = pcm._config.workspace(entry.workspace)
+    if (
+        entry.web_project_id or chat is None or getattr(chat, "archived", False)
+        or project is None or project.workspace != entry.workspace
+        or registration is None or not registration._lifetime_persisted
+    ):
+        return error
+    entry.command_approval = entry.command_scope_key(project.project_id, registration.lifetime_id)
+    return ""
 
 
 async def schedule_detail(request: Request) -> JSONResponse:
@@ -6403,9 +6452,8 @@ async def schedule_detail(request: Request) -> JSONResponse:
         entry.workspace = project.workspace if project else ""
         entry.web_project_name = project.name if project else ""
     if "workspace" in body:
-        ws = (body["workspace"] or "").strip().lower()
         pcm = request.app.state.project_chat_manager
-        entry.workspace = ws if ws in _known_workspace_names(pcm) else ""
+        entry.workspace = registered_workspace_name(body["workspace"], _known_workspace_names(pcm))
     if "model" in body:
         # Empty means "inherit workspace default" and must stay empty so the
         # next dispatch observes any workspace configuration change.
@@ -6426,6 +6474,14 @@ async def schedule_detail(request: Request) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=400)
     if "enabled" in body:
         entry.enabled = bool(body["enabled"])
+    if entry.agent_hops and (
+        (entry.enabled and not base.enabled)
+        or any(getattr(entry, name) != getattr(base, name) for name in ("prompt", "command", "provider"))
+    ):
+        # The person resumed it or changed what it runs: it is theirs now, at
+        # depth 0, with no agent run cap.
+        entry.agent_hops = 0
+        entry.run_count = 0
     # Never store an automation that cannot run. Shared with the MCP write path
     # (CiaoControlPlane.schedule_update) so the two cannot drift.
     time_error = wall_clock_time_error(entry)
@@ -6445,6 +6501,10 @@ async def schedule_detail(request: Request) -> JSONResponse:
     # project. Also clears it when the entry becomes project-bound.
     if retargeting:
         stamp_fallback_project(entry, request.app.state.project_chat_manager)
+    if base.command_approval:
+        approval_error = _restamp_command_approval(entry, base, request.app.state.project_chat_manager)
+        if approval_error:
+            return JSONResponse({"error": approval_error}, status_code=400)
     try:
         request.app.state.schedule_manager.replace(
             entry,
@@ -6476,6 +6536,19 @@ async def schedule_detail(request: Request) -> JSONResponse:
 
 
 # ── Models ───────────────────────────────────────────────────────────────
+
+def _invalidate_all_acp_catalogs() -> None:
+    """Drop provider catalogs whose workspace roots may have just disappeared."""
+    for descriptor in provider_registry.descriptors():
+        if not descriptor.acp_spec_path:
+            continue
+        try:
+            descriptor.factory().invalidate_model_catalog()
+        except Exception as exc:  # noqa: BLE001 — archiving must not fail on a cache drop
+            logger.warning(
+                "Could not invalidate the %s model catalog (%s).", descriptor.id, type(exc).__name__
+            )
+
 
 async def _acp_catalog(
     descriptor: provider_registry.ProviderDescriptor, workspace_root: Path, refresh: bool
@@ -7057,17 +7130,9 @@ async def setup_finish_endpoint(request: Request) -> JSONResponse:
     workspace = str(body.get("workspace", "")).strip()
     if not workspace:
         return JSONResponse({"error": "workspace is required"}, status_code=400)
-    try:
-        port = int(body.get("port") or config.pwa_port)
-    except (TypeError, ValueError):
-        return JSONResponse({"error": "port must be an integer"}, status_code=400)
-    if port < 1 or port > 65535:
-        return JSONResponse({"error": "port must be between 1 and 65535"}, status_code=400)
-    default_provider = str(body.get("provider") or "claude").strip().lower()
-    if default_provider not in _workspace_provider_values(config):
-        return JSONResponse(
-            {"error": f"unknown provider '{default_provider}'"}, status_code=400
-        )
+    # The engine keeps the port it serves on, and the guided onboarding that
+    # opens after setup owns the runtime and model, so the wizard sends neither.
+    port = config.pwa_port
 
     from ciao.cli import detect_vault_mode, select_setup_vault, setup_workspace, validate_external_setup_vault
 
@@ -7144,14 +7209,12 @@ async def setup_finish_endpoint(request: Request) -> JSONResponse:
         "vault_root": vault_root_arg,
         "vault_mode": vault_mode,
         "workspace_name": workspace_name,
-        "default_provider": default_provider,
         "port": port,
         "_vault_selection": selection,
         "_adopt_exact_vault": bool(notes_folder),
         "_external_identity": notes_identity,
         "_complete_external_setup": not bool(notes_folder),
     }
-    setup_kwargs["python_path"] = str(body.get("python", "")).strip() or None
     setup_kwargs["launch_agents_dir"] = str(body.get("launch_agents_dir", "")).strip() or None
     setup_kwargs["app_dir"] = str(body.get("app_dir", "")).strip() or None
     transaction = None
@@ -7178,6 +7241,15 @@ async def setup_finish_endpoint(request: Request) -> JSONResponse:
     finally:
         if transaction is not None:
             transaction.close()
+    # A folder that already held Ciaobot data is exempt from the full journey;
+    # adopting it through this form still asks for the AI and approvals. Best
+    # effort: setup is already written, and an exempt receipt is a safe outcome.
+    from ciao.onboarding import OnboardingStateError, open_adopted_journey
+
+    try:
+        open_adopted_journey(resolved_workspace / ".runtime")
+    except (OSError, OnboardingStateError):
+        logger.warning("could not open the adopted-folder onboarding journey", exc_info=True)
     # Only the real per-user LaunchAgents dir may be registered with launchd —
     # scripted/test setups pass a custom dir and must not touch it. App mode is
     # the third exclusion: the Mac app owns the bundled engine, so setup must
@@ -7453,6 +7525,20 @@ async def runtime_issues_endpoint(request: Request) -> JSONResponse:
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
+async def runtime_issues_dismiss_endpoint(request: Request) -> JSONResponse:
+    """Home's Dismiss: stop counting the engine errors logged so far; the log is kept."""
+    if not host_browser_request(request):
+        return JSONResponse({"error": "Open Home on the computer running Ciaobot."}, status_code=403)
+
+    from ciao.debug_report import dismiss_runtime_issues, home_error_records
+
+    config = request.app.state.config
+    workspace = config.primary_workspace()
+    await asyncio.to_thread(dismiss_runtime_issues, config.workspace_root)
+    records = await asyncio.to_thread(home_error_records, config.workspace_root) if workspace else []
+    return JSONResponse({"workspace": workspace, "count": len(records)}, headers={"Cache-Control": "no-store"})
+
+
 def _workspace_move_guard(request: Request) -> JSONResponse | None:
     if _workspace_move_local(request):
         return None
@@ -7599,8 +7685,8 @@ async def _snapshot_git(
     ``asyncio.to_thread`` cannot be recalled once its worker thread is running:
     the ``await`` raises ``CancelledError``, the thread keeps going, and the git
     child goes on writing the index. The route would unwind at once,
-    ``repository_mutation`` would release, and the backup, a manual sync or the
-    conflict resync could start its own git in the same checkout while the
+    ``repository_mutation`` would release, and the backup or a manual sync
+    could start its own git in the same checkout while the
     abandoned step was still in flight — the exact overlap the lock exists to
     prevent, reachable by a client that simply disconnects mid-snapshot.
 
@@ -7645,8 +7731,8 @@ async def admin_snapshot(request: Request) -> JSONResponse:
 
     The whole add/status/commit/push transaction runs inside
     ``git_mutation.repository_mutation`` for ``config.workspace_root``. This
-    route is a fourth writer in one checkout — manual sync, the post-conflict
-    resync and the background backup are the other three — and a snapshot that
+    route is a third writer in one checkout — manual sync and the background
+    backup are the other two — and a snapshot that
     interleaves its git commands with one of theirs races the same index, so
     the lock is taken before the preflight gate (what was checked is what gets
     committed) and held through the response.
@@ -8196,17 +8282,6 @@ async def admin_skills(request: Request) -> JSONResponse:
     )
 
 
-async def admin_add_skill(request: Request) -> JSONResponse:
-    """Deprecated: GitHub skill install removed.
-
-    Kept as a 410 for old clients that still POST to this route.
-    """
-    return JSONResponse(
-        {"ok": False, "error": "GitHub skill install removed. Add a local folder under skills/<name>/ or upload a zip via POST /api/skills/import."},
-        status_code=410,
-    )
-
-
 def _with_warnings(message: str, warnings: list[str]) -> str:
     """Append non-blocking import notes to a success message."""
     return " ".join([message, *warnings]) if warnings else message
@@ -8343,32 +8418,6 @@ async def skill_import(request: Request) -> JSONResponse:
 
 
 
-async def admin_status(request: Request) -> JSONResponse:
-    """Extended status for the settings page."""
-    config = request.app.state.config
-    state = request.app.state.state_store
-
-    branch = ""
-    try:
-        result = await asyncio.to_thread(
-            subprocess.run,
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            cwd=str(config.workspace_root),
-            capture_output=True, text=True, timeout=5,
-        )
-        branch = result.stdout.strip()
-    except Exception:
-        pass
-
-    return JSONResponse({
-        "cost": state.bot_state.cost,
-        "branch": branch,
-        "models": list(CLAUDE_MODELS),
-        "default_model": config.claude_default_model,
-        "default_mode": config.claude_mode,
-    })
-
-
 # ── Local session flow (current-branch sync + conflict-resolution chat) ──
 
 
@@ -8421,16 +8470,6 @@ def _open_merge_chat(request: Request, branch: str) -> dict:
     )
     pcm.start_stream(chat.chat_id, prompt, _evidence_excluded=True)
     return {"ok": True, "chat_id": chat.chat_id, "project_id": project.project_id}
-
-
-async def local_preflight(request: Request) -> JSONResponse:
-    """Git preflight check for dirty changes, file categories, and secrets."""
-    mgr = _local_manager(request)
-    if mgr is None:
-        return JSONResponse(
-            {"error": "local session manager not initialised"}, status_code=500
-        )
-    return JSONResponse(await mgr.preflight())
 
 
 async def local_status(request: Request) -> JSONResponse:
@@ -8491,17 +8530,6 @@ async def local_handback(request: Request) -> JSONResponse:
     # Conflict: hand off to an interactive resolution chat.
     merge = _open_merge_chat(request, result.get("branch") or branch)
     return JSONResponse({**result, "merge": merge})
-
-
-async def local_resync(request: Request) -> JSONResponse:
-    """After the conflict chat pushed the branch, merge origin/<branch> in."""
-    mgr = _local_manager(request)
-    if mgr is None:
-        return JSONResponse(
-            {"error": "local session manager not initialised"}, status_code=500
-        )
-    result = await mgr.resync()
-    return JSONResponse(result, status_code=200 if result.get("ok") else 400)
 
 
 # ── Unattended memory backup (ciao/backup_service) ──
@@ -8694,26 +8722,6 @@ async def local_backup_setup_chat(request: Request) -> JSONResponse:
             "reused": False,
         }
     )
-
-
-async def handover_merge(request: Request) -> JSONResponse:
-    """Open an interactive chat that resolves sync conflicts on a branch. Also
-    used by ``local_handback`` when the automatic pull conflicts."""
-    try:
-        body = await request.json()
-    except (json.JSONDecodeError, ValueError):
-        body = {}
-    branch = (body.get("branch") if isinstance(body, dict) else None) or ""
-    if not branch:
-        mgr = _local_manager(request)
-        branch = (mgr.branch if mgr else None) or ""
-    if not branch:
-        return JSONResponse(
-            {"error": "workspace is not a git repository (or is on a detached HEAD)"},
-            status_code=400,
-        )
-    merge = _open_merge_chat(request, branch)
-    return JSONResponse(merge, status_code=200 if merge.get("ok") else 500)
 
 
 async def usage_stats_endpoint(request: Request) -> JSONResponse:

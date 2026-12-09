@@ -220,6 +220,7 @@ class _ScheduleHost:
         is_retry: bool = False,
         unattended: bool = False,
         origin: str = "",
+        hops: int = 0,
         _care_dispatch_token: object | None = None,
         _loop_dispatch: tuple[str, str] | None = None,
     ) -> ChatStream:
@@ -571,7 +572,6 @@ async def test_care_memory_write_uses_real_dispatch_and_admission(
     from ciao.agent_surface import AgentDispatcher
     from ciao.control_plane import CiaoControlPlane
     from ciao.mcp_server import CiaoMcpService
-    from ciao.models import ManagedMcpAttachment
     from tests.test_memory_per_root import _write_guide
 
     config = workspace_config(tmp_path)
@@ -602,13 +602,10 @@ async def test_care_memory_write_uses_real_dispatch_and_admission(
         chat = manager.get_chat(chat_id)
         stream = manager._broker.get(chat_id)
         assert chat is not None and stream is not None
-        token, principal = service.registry.issue(
-            chat_id=chat_id, project_id=chat.project_id, workspace="personal",
-            provider=chat.provider, audience="mcp", fresh=True,
-        )
+        stream.managed_mcp = service.attachment_for_chat(chat, manager.get_project(chat.project_id))
+        token = stream.managed_mcp.bearer
         assert service.registry.mark_discovered(token)
         assert service.registry.begin_execution(token, unattended=True)
-        stream.managed_mcp = ManagedMcpAttachment(service.mcp_url, principal.token_id, token, service.registry)
         if case == "replacement":
             old = config.workspace("personal")
             assert old is not None
@@ -621,7 +618,7 @@ async def test_care_memory_write_uses_real_dispatch_and_admission(
         async def update():
             return await dispatcher.dispatch(token, "memory_update", {
                 "region": "memory", "action": "add", "entry": "scheduler integration",
-            }, surface="mcp")
+            })
         if case == "busy-registry":
             with acquire_workspace_registry(config):
                 _, result = await update()
@@ -644,11 +641,10 @@ async def test_care_memory_write_uses_real_dispatch_and_admission(
         child = manager.start_stream("chat-1", "child follow-up", unattended=True, origin="background_run")
         async for _ in child.subscribe():
             pass
-    assert [item["ok"] for item in results] == (
-        [True, False] if case == "child" else [case == "canonical"]
-    )
+    writable = case not in {"replacement", "stale-registry", "busy-registry"}
+    assert [item["ok"] for item in results] == ([True, True] if case == "child" else [writable])
     guide = (config.agent_root("personal") / "CLAUDE.md").read_text()
-    assert ("scheduler integration" in guide) == (case in {"canonical", "child"})
+    assert ("scheduler integration" in guide) == writable
 
 
 def _system_entry(*, scope: str = "system") -> ScheduleEntry:
@@ -747,7 +743,7 @@ async def test_schedule_dispatch_workspace_does_not_change_during_run(
     )
     rows = _capture_run_records(monkeypatch)
     host.start_stream = (  # type: ignore[method-assign]
-        lambda chat_id, prompt, images=None, *, is_retry=False, unattended=False, origin="": cast(
+        lambda chat_id, prompt, images=None, *, is_retry=False, unattended=False, origin="", hops=0: cast(
             ChatStream, _MutatingStream(host, host._stream_events)
         )
     )
@@ -1691,7 +1687,7 @@ async def test_managed_care_reads_a_real_drain_that_finished_before_subscription
             async for frame in super().subscribe():
                 yield frame
 
-    def start(chat_id, prompt, *, unattended, origin, _care_dispatch_token):
+    def start(chat_id, prompt, *, unattended, origin, hops, _care_dispatch_token):
         assert chat_id == chat.chat_id and unattended and origin == "schedule"
         started.append(chat_id)
         chat.user_turn_ids["0"] = "care-admission"
@@ -2020,6 +2016,27 @@ async def test_a_follow_up_asking_for_approval_ends_the_wait_before_the_cap(
 
 
 @pytest.mark.asyncio
+async def test_scheduled_turn_leaves_its_approval_pending(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    host = _archiving_host(tmp_path, [])
+    rows = _capture_run_records(monkeypatch)
+    stream = ChatStream()
+
+    def start(chat_id: str, _prompt: str, **kwargs: Any) -> ChatStream:
+        assert kwargs["unattended"] is True
+        host._chats[chat_id].pending_permission = {"request_id": "approval"}
+        stream.publish({"type": "permission_request", "request_id": "approval"})
+        return stream
+
+    monkeypatch.setattr(host, "start_stream", start)
+    result = await _dispatch(host)
+    assert result["status"] == rows[0].status == "skipped"
+    assert not stream.done
+    assert host.archives == []
+    assert (await _dispatch(host))["status"] == "skipped"
+    assert host._chats["chat-1"].pending_permission == {"request_id": "approval"}
+
+
+@pytest.mark.asyncio
 @pytest.mark.usefixtures("fast_poll")
 async def test_background_work_past_the_cap_marks_the_run_cut_off_and_keeps_the_chat(
     tmp_path: Path,
@@ -2193,7 +2210,7 @@ async def test_a_loop_owned_run_does_not_wait(
     host = _archiving_host(tmp_path, _LAUNCH_TURN)
     host.follow_up_pending = True
     _capture_run_records(monkeypatch)
-    monkeypatch.setattr("ciao.web.schedule_dispatch.loop_wake.loop_wake_prompt", lambda entry, now, managed_mcp: "wake")
+    monkeypatch.setattr("ciao.web.schedule_dispatch.loop_wake.loop_wake_prompt", lambda entry, now: "wake")
     entry = dataclasses.replace(_entry(), owner_chat_id="chat-1")
     dispatcher = ScheduleDispatcher(cast(ScheduleDispatchHost, host))
     await asyncio.wait_for(

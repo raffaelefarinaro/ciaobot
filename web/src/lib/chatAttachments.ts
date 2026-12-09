@@ -1,14 +1,3 @@
-type FileWithDesktopPath = File & { path?: string }
-
-/** Return a desktop-provided absolute path, ignoring browser-relative paths. */
-export function nativeAbsoluteFilePath(file: File): string | null {
-  const path = (file as FileWithDesktopPath).path
-  if (!path) return null
-  if (path.startsWith('/')) return path
-  if (/^[A-Za-z]:[\\/]/.test(path)) return path
-  if (/^\\\\[^\\]/.test(path)) return path
-  return null
-}
 
 /** Keep paths containing spaces or punctuation intact in the chat prompt. */
 export function formatAttachedFilePath(path: string): string {
@@ -23,7 +12,7 @@ const BLOCK_RE = /(?:^|\n\n)Attached files:\n((?:- .+(?:\n|$))+)$/
 const LINE_RE = /^- (.+?): `(.+)`$/
 
 type FileRef = { ref: string; name?: string; outside?: boolean; sensitive?: boolean; path?: string }
-type UploadFailure = { filename: string; error: string }
+export type UploadFailure = { filename: string; error: string }
 /** A file the engine kept, but not the way it was sent (a HEIC photo it could not convert). */
 export type UploadNotice = { filename: string; message: string }
 
@@ -53,13 +42,13 @@ export interface AttachedFile {
   sensitive?: boolean
 }
 
-export function sensitiveAttachmentNotice(files: AttachedFile[]): { chat_id: string; title: string; body: string } | undefined {
+export function sensitiveAttachmentNotice(files: Pick<AttachedFile, 'name' | 'sensitive'>[]): { chat_id: string; title: string; body: string } | undefined {
   const sensitive = files.filter(file => file.sensitive)
   if (!sensitive.length) return
   return {
     chat_id: '',
     title: sensitive.length === 1 ? `${sensitive[0].name} is in a folder that holds secrets` : `${sensitive.length} items are in folders that hold secrets`,
-    body: 'Keys and credentials live there. Remove the chip unless the agent should read it: the permission mode decides, and bypass reads it without asking.',
+    body: 'Keys and credentials live there. Remove the path unless the agent should read it: the permission mode decides, and bypass reads it without asking.',
   }
 }
 
@@ -89,13 +78,16 @@ export interface ImageUploadResult {
   /** Photos the engine kept as plain files because it could not convert them. */
   files: AttachedFile[]
   notices: UploadNotice[]
+  /** Images the engine refused, e.g. over its size limit. The request still
+   *  succeeds (HTTP 200), so these must be shown or the image goes missing. */
+  failures: UploadFailure[]
 }
 
 /** Read `POST /api/chats/{id}/images`: one entry per file, with a `ref`, or a
  *  `file_ref` and a `notice` for a HEIC photo kept as a file, or an `error`. */
 export function parseImageUploadResults(body: unknown): ImageUploadResult {
   const entries = Array.isArray(body)
-    ? (body as { ref?: string; file_ref?: FileRef; notice?: string; filename?: string }[])
+    ? (body as { ref?: string; file_ref?: FileRef; notice?: string; filename?: string; error?: unknown }[])
     : []
   return {
     refs: entries.filter(e => typeof e.ref === 'string' && e.ref).map(e => e.ref as string),
@@ -103,6 +95,12 @@ export function parseImageUploadResults(body: unknown): ImageUploadResult {
     notices: entries
       .filter(e => e.file_ref && typeof e.notice === 'string')
       .map(e => ({ filename: cleanName(e.filename), message: e.notice as string })),
+    failures: entries
+      .filter(e => e.error !== undefined && e.error !== null && !e.ref && !e.file_ref)
+      .map(e => ({
+        filename: cleanName(e.filename),
+        error: typeof e.error === 'string' && e.error.trim() ? e.error.trim() : 'The engine could not store this image.',
+      })),
   }
 }
 
@@ -180,14 +178,14 @@ export async function uploadChatAttachments(
   return { files: attachedFiles(result.file_refs), imageRefs: [], failures: result.errors || [], notices: [] }
 }
 
-/** Import a desktop (Finder) drop grant into a chat. `in_place` copies
- *  nothing: the engine references each file or folder where it is. */
-export async function importDesktopDrop(
+type DropTarget = { chatId: string; projectId: string }
+
+async function consumeDesktopDrop(
   grantId: string,
-  target: { chatId: string; projectId: string },
-  fetchImpl: typeof fetch = (...args) => fetch(...args),
-  mode: 'import' | 'in_place' = 'import',
-): Promise<AttachmentUploadResult> {
+  target: DropTarget,
+  fetchImpl: typeof fetch,
+  mode: 'import' | 'in_place',
+) {
   const response = await fetchImpl('/api/desktop-drop', {
     method: 'POST',
     credentials: 'same-origin',
@@ -204,21 +202,33 @@ export async function importDesktopDrop(
     file_refs?: FileRef[]; image_refs?: string[]; errors?: UploadFailure[]; notices?: UploadNotice[]; error?: string
   }
   if (!response.ok) throw new Error(result.error || `Native file import failed (HTTP ${response.status})`)
-  const files = attachedFiles(result.file_refs)
+  return result
+}
+
+export async function readDesktopPaths(grantId: string, target: DropTarget, fetchImpl: typeof fetch = fetch) {
+  const result = await consumeDesktopDrop(grantId, target, fetchImpl, 'in_place')
+  const failures = result.errors || []
+  const paths: string[] = []
+  const sensitive: { name: string; sensitive: true }[] = []
+  for (const entry of result.file_refs || []) {
+    const path = inPlacePath(entry.path)
+    const name = cleanName(entry.name)
+    if (path) {
+      paths.push(formatAttachedFilePath(path))
+      if (entry.sensitive) sensitive.push({ name, sensitive: true })
+    } else {
+      failures.push({ filename: name, error: 'The engine did not return a usable absolute path.' })
+    }
+  }
+  return { token: paths.join(' '), failures, notice: sensitiveAttachmentNotice(sensitive) }
+}
+
+export async function importDesktopDrop(
+  grantId: string, target: DropTarget, fetchImpl: typeof fetch = fetch,
+): Promise<AttachmentUploadResult> {
+  const result = await consumeDesktopDrop(grantId, target, fetchImpl, 'import')
   return {
-    files: mode === 'in_place'
-      ? files.map(file => {
-        const entry = result.file_refs?.find(e => e.ref === file.ref)
-        const path = inPlacePath(entry?.path)
-        return {
-          ...file,
-          inPlace: true,
-          ...(path ? { path } : {}),
-          outside: entry?.outside !== false,
-          sensitive: entry?.sensitive === true,
-        }
-      })
-      : files,
+    files: attachedFiles(result.file_refs),
     imageRefs: result.image_refs || [],
     failures: result.errors || [],
     notices: result.notices || [],

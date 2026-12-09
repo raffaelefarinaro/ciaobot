@@ -251,66 +251,6 @@ def _rebuild_custom_skill_links(workspace: Path) -> tuple[int, int]:
     return installed, pruned
 
 
-def mirror_shared_skill_sources(workspace: Path, shared_root: Path) -> tuple[int, int]:
-    """Link every skill in a shared source directory into one root's catalog.
-
-    ``<install>/skills-src/`` is a mirror source, not a workspace: it has no
-    vault, no guide and no sessions of its own. A skill placed there applies in
-    every agent root, so each root gets a symlink rather than a copy — one edit,
-    N roots, and no divergence to reconcile later.
-
-    A root's own ``skills/<name>`` WINS. A workspace holding a local copy of a
-    shared skill has said something by doing that, and replacing it with the
-    shared one would discard the statement. Same precedence rule packaged stock
-    skills already follow.
-
-    Returns ``(linked, pruned)``. Pruning is limited to broken links that point
-    into the shared directory, so a link the user made by hand is left alone —
-    the same conservative rule as ``_rebuild_custom_skill_links``.
-    """
-    root = Path(workspace)
-    shared = Path(shared_root)
-    claude_skills = root / ".claude" / "skills"
-    claude_skills.mkdir(parents=True, exist_ok=True)
-    own = root / "skills"
-    marker = f"/{shared.name}/"
-
-    linked = 0
-    live: set[str] = set()
-    if shared.is_dir():
-        for entry in sorted(shared.iterdir(), key=lambda item: item.name):
-            if not entry.is_dir() or entry.name.startswith("."):
-                continue
-            skill_md = entry / "SKILL.md"
-            if not skill_md.is_file() or skill_md.stat().st_size == 0:
-                continue
-            if (own / entry.name / "SKILL.md").is_file():
-                continue  # the root's own copy wins
-            if entry.name == RETIRED_CIAO_CLI:
-                if not _link_retired_skill_if_absent(entry, claude_skills / entry.name, claude_skills):
-                    continue
-            else:
-                _ensure_symlink(entry, claude_skills / entry.name, relative_to=claude_skills)
-            live.add(entry.name)
-            linked += 1
-
-    pruned = 0
-    for target in _iter_entries(claude_skills):
-        if target.name == RETIRED_CIAO_CLI:
-            continue
-        if target.name in live or not is_link(target) or target.exists():
-            continue
-        try:
-            current = link_target(target)
-        except OSError:
-            continue
-        if marker not in current:
-            continue
-        remove_link(target)
-        pruned += 1
-    return linked, pruned
-
-
 def _stock_agent_marker(agent_path: Path) -> Path:
     return agent_path.with_name(agent_path.name + STOCK_AGENT_MARKER_SUFFIX)
 
@@ -441,6 +381,85 @@ def _retire_stock_commands(workspace: Path) -> int:
         _stock_command_marker(canonical).unlink(missing_ok=True)
         retired += 1
     return retired
+
+
+def prune_install_root_projections(
+    install_root: Path | str, agent_roots: Sequence[Path | str]
+) -> int:
+    """Remove the Ciaobot-owned agent assets an install root still carries.
+
+    Once an install has per-workspace agent roots, the install root is not an
+    agent root, and nothing syncs it any more. Copies an older version seeded
+    there would otherwise be frozen at that version, and every provider started
+    inside a workspace still discovers them from the parent directory (a skill
+    for a command the engine has since removed, for example). Only what carries
+    a Ciaobot marker goes: marked stock skill copies, marked stock agents,
+    the links and opencode projections of those, and dangling command links.
+    An unmodified marked stock command goes only once every agent root in
+    ``agent_roots`` has its own command of that name, so no workspace loses
+    one (``/remember`` stays with each workspace's owner). Anything the
+    operator wrote stays.
+    """
+    root = Path(install_root).expanduser().resolve()
+    removed = _cleanup_legacy_codex_projections(root)
+
+    for entry in _iter_entries(root / ".claude" / "skills"):
+        if entry.name == RETIRED_CIAO_CLI or is_link(entry) or not entry.is_dir():
+            continue
+        if (entry / STOCK_SKILL_MARKER).is_file():
+            shutil.rmtree(entry)
+            removed += 1
+
+    for entry in _iter_entries(root / ".claude" / "agents"):
+        if is_link(entry) or not entry.is_file() or entry.suffix != ".md":
+            continue
+        if _is_managed_stock_agent(entry):
+            entry.unlink()
+            _unmark_stock_agent(entry)
+            removed += 1
+    for marker in _iter_entries(root / ".claude" / "agents"):
+        if not marker.name.endswith(STOCK_AGENT_MARKER_SUFFIX) or is_link(marker):
+            continue
+        agent_path = marker.with_name(marker.name[: -len(STOCK_AGENT_MARKER_SUFFIX)])
+        if not agent_path.exists() and not is_link(agent_path):
+            marker.unlink(missing_ok=True)
+
+    commands_dir = root / "commands"
+    for entry in _iter_entries(commands_dir):
+        if is_link(entry) or not entry.is_file() or entry.suffix != ".md":
+            continue
+        if not _stock_command_marker_is_safe(entry):
+            continue
+        marker_digest = _read_stock_command_marker(entry)
+        if marker_digest is None or _digest(entry.read_bytes()) != marker_digest:
+            continue  # unmarked or edited: the operator's copy
+        if not agent_roots or not all(
+            (Path(agent) / "commands" / entry.name).exists() for agent in agent_roots
+        ):
+            continue  # some workspace still relies on this copy
+        entry.unlink()
+        _stock_command_marker(entry).unlink(missing_ok=True)
+        removed += 1
+    removed += _retire_stock_commands(root)
+
+    claude_commands = root / ".claude" / "commands"
+    for entry in _iter_entries(claude_commands):
+        if is_link(entry) and not entry.exists():
+            remove_link(entry)
+            removed += 1
+    live_commands = {entry.name for entry in _iter_entries(claude_commands)}
+    removed += _prune_opencode_dir(root / ".opencode" / "commands", live_commands)
+    live_agents = {entry.name for entry in _canonical_agent_sources(root)}
+    removed += _prune_opencode_dir(root / ".opencode" / "agents", live_agents)
+    return removed
+
+
+def stale_install_root(install_root: Path | str, agent_roots: Sequence[Path]) -> Path | None:
+    """The install root when it is not itself one of ``agent_roots``, else None."""
+    root = Path(install_root).expanduser().resolve()
+    if any(Path(agent).expanduser().resolve() == root for agent in agent_roots):
+        return None
+    return root
 
 
 def _mirror_dir_symlinks(
@@ -727,24 +746,6 @@ def _ensure_workspace_guide(workspace: Path) -> None:
         return
 
 
-def _resolve_vault_root(workspace: Path) -> Path:
-    """Vault root for a workspace checkout, honouring the env override.
-
-    Mirrors ``ciao.cli``'s resolution rather than building a ``CiaoConfig``: this
-    runs inside skill sync, which must not fail because the wider config is
-    mid-setup.
-    """
-    raw = os.environ.get("CIAO_VAULT_ROOT", "").strip() or "memory-vault"
-    root = Path(raw).expanduser()
-    return root if root.is_absolute() else workspace / root
-
-
-def _resolve_runtime_root(workspace: Path) -> Path:
-    raw = os.environ.get("CIAO_RUNTIME_ROOT", "").strip() or ".runtime"
-    root = Path(raw).expanduser()
-    return root if root.is_absolute() else workspace / root
-
-
 def sync_workspace_skills(
     workspace: Path | str,
     *,
@@ -884,16 +885,37 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--verbose", action="store_true", help="Accepted for script compatibility.")
     args = parser.parse_args(list(argv) if argv is not None else None)
-    result = sync_workspace_skills(args.workspace)
-    if result.memory_error:
+    from ciao.config import agent_roots_for, resolve_engine_runtime_root
+
+    target = Path(args.workspace).expanduser().resolve()
+    # Run from an install root that has per-workspace agent roots, sync those
+    # roots and clean the install root rather than seeding it as an agent root.
+    # The registry lives in the engine runtime root, which CIAO_RUNTIME_ROOT
+    # may move away from ``<install>/.runtime``.
+    runtime_root = resolve_engine_runtime_root(target, os.environ.get("CIAO_RUNTIME_ROOT", ""))
+    roots = [root for root, _name in agent_roots_for(target, runtime_root)]
+    install_root = stale_install_root(target, roots)
+    if install_root is None:
+        roots = [target]
+    rc = 0
+    for root in roots:
+        result = sync_workspace_skills(root)
+        if result.memory_error:
+            print(
+                f"Warning: memory regions not set up for {root}: {result.memory_error}. "
+                "Skills were synced; fix the error and re-run `ciao sync-skills`.",
+                file=sys.stderr,
+            )
+            rc = SETUP_MEMORY_FAILED_RC
+    if install_root is not None:
+        # After the workspaces are synced, so a stock command each of them
+        # now carries is seen as covered and can leave the install root.
+        removed = prune_install_root_projections(install_root, roots)
         print(
-            f"Warning: memory regions not set up for "
-            f"{Path(args.workspace).expanduser().resolve()}: {result.memory_error}. "
-            "Skills were synced; fix the error and re-run `ciao sync-skills`.",
-            file=sys.stderr,
+            f"{target} is the install root, not a workspace: synced each workspace "
+            f"instead ({removed} stale install-root asset(s) removed)."
         )
-        return SETUP_MEMORY_FAILED_RC
-    return 0
+    return rc
 
 
 if __name__ == "__main__":

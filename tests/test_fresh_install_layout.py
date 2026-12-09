@@ -729,86 +729,6 @@ os.close(fd)
     assert personal["shared_brains"][0]["path"] == str(other)
 
 
-def test_rollback_restore_preserves_concurrent_link_written_by_other_process(
-    tmp_path: Path,
-) -> None:
-    import subprocess
-    import sys
-    import threading
-    import time
-
-    from ciao.workspaces import restore_registry_entries
-
-    runtime = tmp_path / ".runtime"
-    runtime.mkdir()
-    registry = runtime / "workspaces.json"
-    prior = [{"name": "personal", "vault_root": "old-personal"}]
-    expected = [{"name": "personal", "vault_root": "personal/memory-vault"}]
-    (runtime / "locks").mkdir(parents=True, exist_ok=True)
-    registry.write_text(
-        json.dumps([
-            expected[0],
-            {"name": "work", "vault_root": "work/memory-vault"},
-        ]),
-        encoding="utf-8",
-    )
-    ready = tmp_path / "rollback-registrar-ready"
-    release = tmp_path / "rollback-registrar-release"
-    script = """
-import fcntl, json, os, sys, time
-runtime, ready, release = sys.argv[1:4]
-lock = os.path.join(runtime, "locks", "workspaces-registry.lock")
-fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
-fcntl.flock(fd, fcntl.LOCK_EX)
-open(ready, "w").write("ready")
-deadline = time.monotonic() + 30
-while not os.path.exists(release):
-    if time.monotonic() > deadline:
-        sys.exit(2)
-    time.sleep(0.02)
-path = os.path.join(runtime, "workspaces.json")
-rows = json.load(open(path))
-for row in rows:
-    if row.get("name") == "work":
-        row["shared_brains"] = [{
-            "name": "team", "path": "/tmp/team", "identity": "github.com/example/team",
-        }]
-tmp = path + ".tmp"
-with open(tmp, "w") as stream:
-    stream.write(json.dumps(rows))
-os.replace(tmp, path)
-fcntl.flock(fd, fcntl.LOCK_UN)
-os.close(fd)
-"""
-    registrar = subprocess.Popen(
-        [sys.executable, "-c", script, str(runtime), str(ready), str(release)]
-    )
-    deadline = time.monotonic() + 5
-    while not ready.exists() and time.monotonic() < deadline:
-        time.sleep(0.02)
-    assert ready.exists()
-    results: list[bool] = []
-    rollback = threading.Thread(
-        target=lambda: results.append(
-            restore_registry_entries(runtime, prior, expected)
-        )
-    )
-    rollback.start()
-    time.sleep(0.2)
-    assert rollback.is_alive()
-    release.write_text("go", encoding="utf-8")
-    assert registrar.wait(timeout=5) == 0
-    rollback.join(timeout=5)
-    assert not rollback.is_alive()
-    # Only the transaction-owned personal row is restored; the unrelated
-    # work-space link is outside the target set and survives.
-    assert results == [True]
-    rows = json.loads(registry.read_text(encoding="utf-8"))
-    by_name = {row["name"]: row for row in rows}
-    assert by_name["personal"]["vault_root"] == "old-personal"
-    assert by_name["work"]["shared_brains"][0]["path"] == "/tmp/team"
-
-
 def test_publication_reuses_the_existing_registry_owner(tmp_path: Path) -> None:
     from ciao.vault_index import write_index_file
     from ciao.workspaces import acquire_registry_at, active_registry_owner
@@ -839,39 +759,6 @@ def test_publication_reuses_the_existing_registry_owner(tmp_path: Path) -> None:
 
     assert seen == [True]
     assert (vault / "INDEX.md").is_file()
-
-
-def test_multi_row_target_mismatch_leaves_registry_bytes_unchanged(
-    tmp_path: Path,
-) -> None:
-    from ciao.workspaces import restore_registry_entries
-
-    runtime = tmp_path / ".runtime"
-    runtime.mkdir()
-    registry = runtime / "workspaces.json"
-    registry.write_text(
-        json.dumps([
-            {"name": "personal", "vault_root": "personal/memory-vault"},
-            {"name": "work", "vault_root": "work/changed"},
-        ]),
-        encoding="utf-8",
-    )
-    before = registry.read_bytes()
-    prior = [
-        {"name": "personal", "vault_root": "memory-vault/personal"},
-        {"name": "work", "vault_root": "memory-vault/work"},
-    ]
-    expected = [
-        {"name": "personal", "vault_root": "personal/memory-vault"},
-        {"name": "work", "vault_root": "work/memory-vault"},
-    ]
-
-    restored = restore_registry_entries(
-        runtime, prior, expected, fields=("vault_root",)
-    )
-
-    assert restored is False
-    assert registry.read_bytes() == before
 
 
 def test_ownership_updates_are_serialized_with_readers(tmp_path: Path) -> None:

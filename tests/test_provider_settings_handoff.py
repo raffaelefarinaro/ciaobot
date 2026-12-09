@@ -31,11 +31,11 @@ from ciao.web.app import create_app
 @pytest.mark.asyncio
 @pytest.mark.parametrize("phase", ["before", "after", "unattended", "attended"])
 @pytest.mark.parametrize("destination", ["cli_mcp", "claude_hosted_connectors"])
-async def test_mcp_provider_settings_requires_active_attended_execution(tmp_path, monkeypatch, phase, destination):
+async def test_mcp_provider_settings_requires_active_execution(tmp_path, monkeypatch, phase, destination):
     service, manager, _ = _offer_service(tmp_path)
     project, chat = _offer_chat(manager)
     token, _ = service.registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
-                                      workspace="personal", provider="claude", audience="mcp")
+                                      workspace="personal", provider="claude")
     manager._mcp_service = service
     chat.user_turn_count = 1
     chat.user_turn_ids["0"] = "turn"
@@ -60,7 +60,7 @@ async def test_mcp_provider_settings_requires_active_attended_execution(tmp_path
                     if phase == "after":
                         service.registry.end_execution(token)
                     result = (await session.call_tool("request_provider_settings", {"destination": destination})).structuredContent
-    if phase == "attended":
+    if phase in {"attended", "unattended"}:
         assert result["ok"] is True
         assert result["data"]["status"] == "pending"
         assert len(manager.chat_action_payloads(chat.chat_id)) == 1
@@ -113,7 +113,7 @@ def pending_with_real_grant(tmp_path, destination):
     chat.user_turn_ids["0"] = "turn"
     registry = AgentSessionRegistry()
     token, principal = registry.issue(chat_id=chat.chat_id, project_id=project.project_id,
-                                      workspace="work", provider="claude", audience="mcp")
+                                      workspace="work", provider="claude")
     manager._mcp_service = SimpleNamespace(registry=registry)
     manager._providers[chat.chat_id] = SimpleNamespace(provider=SimpleNamespace(current_session_id="session"))
     stream = ChatStream(prompt_text="question")
@@ -129,7 +129,7 @@ def test_retired_successful_grant_keeps_provider_card_for_browser(tmp_path, monk
     # ACP calls this callback before revoking the short-lived managed bearer.
     manager.actions_runtime.finish_input_turn(chat.chat_id, principal.token_id, success=True)
     assert registry.revoke(token)
-    assert registry.principal_for_token(token, audience="mcp") is None
+    assert registry.principal_for_token(token) is None
     stream.finish()
     sent = []
     monkeypatch.setattr(manager, "start_stream", lambda cid, prompt, **kw: sent.append(prompt))

@@ -170,10 +170,6 @@ class AgentRequest:
     # Provider-native thinking/reasoning level (see THINKING_LEVELS).
     # Empty = provider default, nothing is forwarded.
     thinking_level: str = ""
-    # The bearer capability the turn hands the agent is carried in ``extra_env``
-    # as ``CIAO_AGENT_TOKEN`` (with ``CIAO_AGENT_URL`` as the loopback base);
-    # ``build_agent_request`` always injects both, because every chat is on the
-    # CLI surface since S6. See ``agent_control_token`` / ``provider_reuse_key``.
     # Stable routing context is committed to the chat registry only after the
     # provider reports a native session. Keeping these values on the request
     # lets a pre-session failure retry with the full capsule.
@@ -208,26 +204,13 @@ class AgentRequest:
     exact_display_prompt: bool = False
     # The unchanged engine-authored starter stays visible but is not evidence.
     exclude_queue_evidence: bool = False
+    # An explicit delegation model must be confirmed before sending the prompt.
+    require_selected_model: bool = False
 
     @property
     def visible_prompt(self) -> str:
         return self.display_prompt if self.exact_display_prompt else self.display_prompt or self.prompt
 
-    @property
-    def control_token(self) -> str:
-        """See :func:`agent_control_token`."""
-        return agent_control_token(self)
-
-
-def agent_control_token(request: object) -> str:
-    """The bearer capability a turn hands the agent.
-
-    Since S6 every chat runs on the CLI surface, so the capability travels as
-    ``CIAO_AGENT_TOKEN`` in ``extra_env`` (the foreground shell's environment).
-    A plain function so provider tests' duck-typed request stubs keep working.
-    """
-    extra_env = getattr(request, "extra_env", None) or {}
-    return str(extra_env.get("CIAO_AGENT_TOKEN", "") or "")
 
 
 def linked_repo_of(request: object) -> str:
@@ -238,13 +221,13 @@ def linked_repo_of(request: object) -> str:
 def provider_reuse_key(request: object) -> str:
     """What must be unchanged for a managed provider process to be reused.
 
-    The control token is fixed when the managed provider process starts, so
-    providers key process reuse on this value: a rotated token (expiry,
+    The managed MCP attachment is fixed when the provider process starts, so
+    providers key process reuse on its generation: a new attachment (expiry,
     ``new_session``, handover) must respawn the process. Empty when the turn
-    carries no capability at all.
+    carries no attachment.
     """
     attachment = getattr(request, "managed_mcp", None)
-    return attachment.generation if attachment is not None else agent_control_token(request)
+    return attachment.generation if attachment is not None else ""
 
 
 @dataclass(slots=True)
@@ -334,6 +317,9 @@ class ToolUseEvent(StreamEvent):
     output_path: str = ""
     exit_code: int | None = None
     output_tail: str = ""
+    # On a ``tool_result`` for a managed ``schedule`` create or update that saved a schedule:
+    # ``{"id", "action", "title"}`` read from the result. None for every other call.
+    schedule: dict[str, str] | None = None
 
 
 _SHELL_TOOL_NAMES = frozenset({"Bash", "bash", "shell"})
@@ -506,6 +492,8 @@ class ShellFinishedEvent(StreamEvent):
     output_tail: list[str] | None = None
     # A background subagent ended, not a shell: ``command`` is then its description.
     subagent: bool = False
+    # The provider reported that the shell was killed (Claude's ``[killed]`` output trailer).
+    killed: bool = False
 
 
 @dataclass(slots=True)
@@ -522,6 +510,13 @@ class ResultEvent(StreamEvent):
     # from chat stream and journal serialization.
     quota_limited: bool = False
     quota_reset_at: datetime | None = None
+    # The turn failed before its prompt reached the agent (no session, or the
+    # session could not be opened or configured): nothing ran, so a retry
+    # re-sends the original request rather than "continue".
+    prompt_not_sent: bool = False
+    # Of those, a failure caused by the network: the provider's endpoint was
+    # unreachable. The engine arms the network retry for it.
+    network_unavailable: bool = False
     cost_usd: float | None = None
     # True when the turn ended because the user pressed Stop and the provider's
     # terminal frame carried no answer. It is a cancellation, not a failure:

@@ -2014,22 +2014,41 @@ def test_connection_drop_banner_classified_as_connection_error() -> None:
     ) is True
 
 
-async def test_midresponse_drop_resumes_with_continue_not_replay(tmp_path: Path) -> None:
-    """A drop AFTER streaming output resumes with "continue", not the prompt.
+@pytest.mark.parametrize(
+    ("error", "interval"),
+    [
+        pytest.param(
+            "API Error: Connection closed mid-response. The response above may be incomplete.",
+            30, id="connection-drop",
+        ),
+        pytest.param(
+            "API Error: Request rejected (429): reached your session usage limit",
+            3600, id="usage-limit",
+        ),
+        pytest.param(
+            "API Error: Request rejected (429) · rate limit exceeded, try again later",
+            3600, id="non-billing-rate-limit",
+        ),
+    ],
+)
+async def test_an_error_after_progress_resumes_with_continue_not_replay(
+    tmp_path: Path, error: str, interval: int
+) -> None:
+    """An error AFTER streaming output resumes the live session with "continue".
 
     Replaying the original prompt could re-run tool calls the partial turn
-    already executed, so with provider progress the retry must ask the
-    resumed session to continue instead. It must also fire on the fast (30s)
-    interval and preserve any queued follow-ups.
+    already executed (re-send an email, re-edit files), so with provider
+    progress the retry asks the resumed session to continue instead, on the
+    interval its error class gets, and keeps any queued follow-up.
     """
     from ciao.models import AssistantTextDelta
 
     pcm = _make_manager(tmp_path)
     project = pcm.create_project("retry", workspace="personal")
     chat = pcm.create_chat(project.project_id, title="retry-test")
-    # A mid-response drop implies a live session to resume. In production
+    # A mid-turn error implies a live session to resume. In production
     # _drive_stream persists this from the event; the fake here bypasses it.
-    chat.session_id = "sess-drop"
+    chat.session_id = "sess-live"
     pcm._save()
 
     async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
@@ -2037,11 +2056,8 @@ async def test_midresponse_drop_resumes_with_continue_not_replay(tmp_path: Path)
         yield AssistantTextDelta(type="assistant", text="Working on it… ")
         yield ResultEvent(
             type="result",
-            result=(
-                "API Error: Connection closed mid-response. The response "
-                "above may be incomplete."
-            ),
-            session_id="sess-drop",
+            result=error,
+            session_id="sess-live",
             is_error=True,
             effective_model=chat.model,
             usage={},
@@ -2059,91 +2075,10 @@ async def test_midresponse_drop_resumes_with_continue_not_replay(tmp_path: Path)
     updated = pcm.get_chat(chat.chat_id)
     assert updated is not None
     assert updated.retry_status == "pending"
-    # Resume-continue, NOT a replay of the original prompt.
     assert updated.retry_prompt == "continue"
-    assert updated.retry_interval_seconds == 30
+    assert updated.retry_interval_seconds == interval
     # The queued follow-up survived the errored turn (parked for the retry).
     assert [e.get("text") for e in updated.pending_queue] == ["and then summarise it"]
-    pcm.stop_chat_retry(chat.chat_id)
-
-
-async def test_quota_error_with_progress_resumes_continue(tmp_path: Path) -> None:
-    """A usage-limit error that lands mid-turn (after output streamed) must
-    resume the live session with "continue" rather than replaying the prompt,
-    which would re-run any tool calls the partial turn already executed."""
-    from ciao.models import AssistantTextDelta
-
-    pcm = _make_manager(tmp_path)
-    project = pcm.create_project("retry", workspace="personal")
-    chat = pcm.create_chat(project.project_id, title="retry-test")
-    # A mid-turn limit implies a live session to resume (see the drop test).
-    chat.session_id = "sess-live"
-    pcm._save()
-
-    async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
-        # A tool ran / text streamed before the limit hit → had progress.
-        yield AssistantTextDelta(type="assistant", text="sending the email… ")
-        yield ResultEvent(
-            type="result",
-            result="API Error: Request rejected (429): reached your session usage limit",
-            session_id="sess-live",
-            is_error=True,
-            effective_model=chat.model,
-            usage={},
-            quota={},
-            cost_usd=0.0,
-        )
-
-    pcm.stream_chat = fake_stream_chat  # type: ignore[assignment]
-
-    stream = pcm.start_stream(chat.chat_id, "send the email then reply")
-    await asyncio.wait_for(_consume(stream), timeout=10.0)
-
-    updated = pcm.get_chat(chat.chat_id)
-    assert updated is not None
-    assert updated.retry_status == "pending"
-    # Resume-continue, NOT a replay that would re-send the email.
-    assert updated.retry_prompt == "continue"
-    # Still gated by the hourly quota interval, not the fast connection one.
-    assert updated.retry_interval_seconds == 3600
-    pcm.stop_chat_retry(chat.chat_id)
-
-
-async def test_non_billing_rate_limit_with_progress_resumes_continue(tmp_path: Path) -> None:
-    """A plain (non-billing) rate-limit 429, e.g. a provider's weekly usage
-    limit, landing mid-turn with a live session must also resume with
-    "continue" rather than being dropped without any retry armed."""
-    from ciao.models import AssistantTextDelta
-
-    pcm = _make_manager(tmp_path)
-    project = pcm.create_project("retry", workspace="personal")
-    chat = pcm.create_chat(project.project_id, title="retry-test")
-    chat.session_id = "sess-live"
-    pcm._save()
-
-    async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
-        yield AssistantTextDelta(type="assistant", text="editing files… ")
-        yield ResultEvent(
-            type="result",
-            result="API Error: Request rejected (429) · rate limit exceeded, try again later",
-            session_id="sess-live",
-            is_error=True,
-            effective_model=chat.model,
-            usage={},
-            quota={},
-            cost_usd=0.0,
-        )
-
-    pcm.stream_chat = fake_stream_chat  # type: ignore[assignment]
-
-    stream = pcm.start_stream(chat.chat_id, "fix the bug and run the tests")
-    await asyncio.wait_for(_consume(stream), timeout=10.0)
-
-    updated = pcm.get_chat(chat.chat_id)
-    assert updated is not None
-    assert updated.retry_status == "pending"
-    assert updated.retry_prompt == "continue"
-    assert updated.retry_interval_seconds == 3600
     pcm.stop_chat_retry(chat.chat_id)
 
 
@@ -2713,6 +2648,82 @@ async def test_attended_quota_turn_is_replayed_attended(tmp_path: Path) -> None:
     assert retried is not None
     await asyncio.wait_for(_consume(retried), timeout=10.0)
     assert seen == [False, False]
+    pcm.stop_chat_retry(chat.chat_id)
+
+
+def _quota_then(chat, *later: ResultEvent):
+    outcomes = iter([
+        ResultEvent(
+            type="result", result="usage limit reached", session_id="", is_error=True,
+            effective_model=chat.model, usage={}, quota={}, cost_usd=0.0,
+        ),
+        *later,
+    ])
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
+        yield next(outcomes)
+
+    return fake_stream_chat
+
+
+async def test_a_persons_successful_turn_supersedes_a_pending_quota_retry(tmp_path: Path) -> None:
+    """A schedule turn hit a usage limit; the person then switched model and got an answer.
+
+    The hourly replay of the old prompt, and its "usage limit reached" card, no
+    longer apply: the provider failure no longer blocks the chat and the person
+    has taken the conversation on.
+    """
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("retry", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="retry-test")
+    pcm.stream_chat = _quota_then(chat, _ok_result(chat))  # type: ignore[assignment]
+
+    stream = pcm.start_stream(chat.chat_id, "scheduled prompt", unattended=True)
+    await asyncio.wait_for(_consume(stream), timeout=10.0)
+    assert pcm.get_chat(chat.chat_id).retry_status == "pending"  # type: ignore[union-attr]
+    assert pcm.get_chat(chat.chat_id).retry_kind == "quota"  # type: ignore[union-attr]
+
+    stream = pcm.start_stream(chat.chat_id, "Go")
+    await asyncio.wait_for(_consume(stream), timeout=10.0)
+
+    updated = pcm.get_chat(chat.chat_id)
+    assert updated is not None
+    assert updated.retry_status == ""
+    assert updated.retry_last_error == ""
+    assert updated.retry_prompt == ""
+
+
+async def test_a_persons_failed_turn_keeps_the_pending_quota_retry(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("retry", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="retry-test")
+    pcm.stream_chat = _quota_then(chat, ResultEvent(  # type: ignore[assignment]
+        type="result", result="API Error: Request rejected (400): bad request body", session_id="",
+        is_error=True, effective_model=chat.model, usage={}, quota={}, cost_usd=0.0,
+    ))
+
+    stream = pcm.start_stream(chat.chat_id, "scheduled prompt", unattended=True)
+    await asyncio.wait_for(_consume(stream), timeout=10.0)
+    stream = pcm.start_stream(chat.chat_id, "Go")
+    await asyncio.wait_for(_consume(stream), timeout=10.0)
+
+    assert pcm.get_chat(chat.chat_id).retry_status == "pending"  # type: ignore[union-attr]
+    pcm.stop_chat_retry(chat.chat_id)
+
+
+async def test_an_unattended_successful_turn_keeps_the_pending_quota_retry(tmp_path: Path) -> None:
+    """Only a person taking the chat on supersedes the replay; another automation does not."""
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("retry", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="retry-test")
+    pcm.stream_chat = _quota_then(chat, _ok_result(chat))  # type: ignore[assignment]
+
+    stream = pcm.start_stream(chat.chat_id, "scheduled prompt", unattended=True)
+    await asyncio.wait_for(_consume(stream), timeout=10.0)
+    stream = pcm.start_stream(chat.chat_id, "webhook prompt", unattended=True)
+    await asyncio.wait_for(_consume(stream), timeout=10.0)
+
+    assert pcm.get_chat(chat.chat_id).retry_status == "pending"  # type: ignore[union-attr]
     pcm.stop_chat_retry(chat.chat_id)
 
 
@@ -3371,7 +3382,7 @@ async def test_network_retry_holds_the_result_push(tmp_path: Path) -> None:
     project = pcm.create_project("retry", workspace="personal")
     chat = pcm.create_chat(project.project_id, title="net")
     pushed: list[tuple] = []
-    pcm.notify_result_cb = lambda cid, title, snippet: pushed.append((cid, title, snippet))
+    pcm.notify_result_cb = lambda cid, title, snippet, event_id: pushed.append((cid, title, snippet))
 
     async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
         pcm.arm_network_retry(chat.chat_id)
@@ -3433,9 +3444,10 @@ async def test_control_plane_set_retry_from_unattended_turn_stays_unattended(tmp
     cp.chat_retry_update(principal, chat.chat_id, "set", prompt="job")
     assert pcm.get_chat(chat.chat_id).retry_unattended is True
 
-    # Arming another chat's retry does not lend it this turn's unattended flag.
+    # Nobody typed the arming turn in the other chat, so its replay (tagged
+    # `retry`, which reads as a person's request) must run unattended too.
     cp.chat_retry_update(principal, other.chat_id, "set", prompt="job")
-    assert pcm.get_chat(other.chat_id).retry_unattended is False
+    assert pcm.get_chat(other.chat_id).retry_unattended is True
 
     chat.user_turn_unattended.clear()
     cp.chat_retry_update(principal, chat.chat_id, "set", prompt="job")

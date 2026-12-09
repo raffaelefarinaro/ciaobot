@@ -172,6 +172,46 @@ def test_same_workspace_source_move_and_legacy_draft_fail_closed(tmp_path):
     assert client.post(url + "/create", json=body).status_code == 404
 
 
+def test_command_draft_requires_signed_approval_for_exact_command_and_chat(tmp_path):
+    command = "gh pr checks 17 --repo example/repo"
+    store = ScheduleStore(tmp_path)
+    draft = store.create_draft(
+        source_chat_id="source", source_project_id="project", workspace="work",
+        fields={"command": command, "chat_id": "source"},
+    )
+    serializer = URLSafeTimedSerializer("test-secret")
+    app = Starlette(routes=[
+        Route("/api/schedule-drafts/{draft_id}/create", create_schedule_draft, methods=["POST"]),
+    ], middleware=[Middleware(AuthMiddleware, serializer=serializer)])
+    project = SimpleNamespace(project_id="project", workspace="work", name="Work", kind="user")
+    chat = SimpleNamespace(project_id="project", archived=False, title="Watcher", helper={})
+    app.state.schedule_manager = ScheduleManager(store=store)
+    app.state.project_chat_manager = SimpleNamespace(
+        _config=SimpleNamespace(
+            workspace_names=lambda: ["work"],
+            workspace=lambda _: SimpleNamespace(_lifetime_persisted=True, lifetime_id="work-lifetime"),
+        ),
+        get_chat=lambda key: chat if key in {"source", "other"} else None,
+        get_project=lambda key: project if key == "project" else None,
+    )
+    client = TestClient(app)
+    url = f"/api/schedule-drafts/{draft['draft_id']}/create"
+    body = {"workspace": "work", "web_chat_id": "source", "frequency": "interval",
+            "interval_minutes": 5, "prompt": "Report when merged.", "command": command}
+    assert client.post(url, json={**body, "approve_command": True}).status_code == 401
+    client.cookies.set(SESSION_COOKIE, serializer.dumps({"user": "owner"}))
+    assert client.post(url, json=body).status_code == 400
+    body["approve_command"] = True
+    assert client.post(url, json={**body, "web_chat_id": "other"}).status_code == 400
+    assert client.post(url, json={**body, "command": command.replace("17", "18")}).status_code == 400
+    assert not store.list_entries()
+    created = client.post(url, json=body)
+    assert created.status_code == 201, created.text
+    entry, = store.list_entries()
+    assert entry.command == command and entry.web_chat_id == "source"
+    assert entry.command_approval == entry.command_scope_key("project", "work-lifetime")
+
+
 def test_source_move_queued_during_commit_happens_after_commit(tmp_path):
     projects = {key: SimpleNamespace(project_id=key, workspace="work", name=key, kind="user")
                 for key in ("one", "two")}
@@ -198,3 +238,74 @@ def test_source_move_queued_during_commit_happens_after_commit(tmp_path):
     assert chat.project_id == "two"
     assert client.post(url, json={}).status_code == 200
     assert len(store.list_entries()) == 1
+
+
+
+def test_a_persons_edit_of_an_approved_command_schedule_re_stamps_its_approval(tmp_path):
+    """The person editing in Automations is the approver: their edit is the consent.
+
+    Before, a timing or prompt edit left the old approval in place, so every
+    later run was refused ("the approved command or its original chat
+    changed") and an interval row was disabled. A target the approval cannot
+    cover (a project instead of a chat) is refused with a 400 the PWA shows.
+    """
+    from ciao.web.routes_api import schedule_detail
+
+    command = "gh pr checks 17 --repo example/repo"
+    store = ScheduleStore(tmp_path)
+    draft = store.create_draft(
+        source_chat_id="source", source_project_id="project", workspace="work",
+        fields={"command": command, "chat_id": "source"},
+    )
+    serializer = URLSafeTimedSerializer("test-secret")
+    app = Starlette(routes=[
+        Route("/api/schedule-drafts/{draft_id}/create", create_schedule_draft, methods=["POST"]),
+        Route("/api/schedules/{schedule_id}", schedule_detail, methods=["PATCH", "DELETE"]),
+    ], middleware=[Middleware(AuthMiddleware, serializer=serializer)])
+    projects = {
+        "project": SimpleNamespace(project_id="project", workspace="work", name="Work", kind="user"),
+        "elsewhere": SimpleNamespace(project_id="elsewhere", workspace="work", name="Else", kind="user"),
+    }
+    chats = {
+        "source": SimpleNamespace(chat_id="source", project_id="project", archived=False, title="Watcher", helper={}),
+        "other": SimpleNamespace(chat_id="other", project_id="elsewhere", archived=False, title="Other", helper={}),
+    }
+    app.state.schedule_manager = ScheduleManager(store=store)
+    app.state.project_chat_manager = SimpleNamespace(
+        _config=SimpleNamespace(
+            workspace_names=lambda: ["work"],
+            workspace=lambda _: SimpleNamespace(_lifetime_persisted=True, lifetime_id="work-lifetime"),
+        ),
+        get_chat=chats.get,
+        get_project=projects.get,
+        schedule_target_refusal=lambda entry: "",
+    )
+    client = TestClient(app)
+    client.cookies.set(SESSION_COOKIE, serializer.dumps({"user": "owner"}))
+    created = client.post(
+        f"/api/schedule-drafts/{draft['draft_id']}/create",
+        json={"workspace": "work", "web_chat_id": "source", "frequency": "interval",
+              "interval_minutes": 5, "prompt": "Report when merged.", "command": command,
+              "approve_command": True},
+    )
+    assert created.status_code == 201, created.text
+    entry, = store.list_entries()
+    url = f"/api/schedules/{entry.schedule_id}"
+
+    def approved_for(project_id: str) -> bool:
+        row = store.get(entry.schedule_id)
+        assert row is not None
+        return row.command_approval == row.command_scope_key(project_id, "work-lifetime")
+
+    edited = client.patch(url, json={"interval_minutes": 15, "prompt": "Report merges."})
+    assert edited.status_code == 200, edited.text
+    assert approved_for("project")
+    moved = client.patch(url, json={"web_chat_id": "other"})
+    assert moved.status_code == 200, moved.text
+    assert approved_for("elsewhere")
+
+    before = store.get(entry.schedule_id)
+    refused = client.patch(url, json={"web_project_id": "project", "web_chat_id": None})
+    assert refused.status_code == 400
+    assert "approved command" in refused.json()["error"]
+    assert store.get(entry.schedule_id) == before

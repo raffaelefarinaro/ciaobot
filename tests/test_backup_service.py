@@ -26,8 +26,11 @@ than about wall-clock time.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import json
+import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from logging import LogRecord
@@ -96,6 +99,36 @@ class _World:
         return out.stdout.strip() if out.returncode == 0 else ""
 
 
+_TEMPLATES: dict[bool, Path] = {}
+
+
+def _template(with_remote: bool) -> Path:
+    """The seeded install (and its bare origin), built once per worker process.
+
+    Every world starts from the same seed commit, so building it with nine git
+    spawns per test was a third of this file's run time; a copy is equivalent
+    once the origin URL is pointed at the copy.
+    """
+    if with_remote not in _TEMPLATES:
+        root = Path(tempfile.mkdtemp(prefix="ciao-backup-template-"))
+        atexit.register(shutil.rmtree, root, ignore_errors=True)
+        workspace = root / "install"
+        _write(workspace / "memory-vault" / "Notes" / "day-1.md", "day one\n")
+        (workspace / ".runtime").mkdir()
+        _git(workspace, "init", "-q", "-b", "main")
+        _git(workspace, "config", "user.name", "T")
+        _git(workspace, "config", "user.email", "t@e.com")
+        _git(workspace, "add", "-A")
+        _git(workspace, "commit", "-q", "-m", "seed")
+        if with_remote:
+            remote = root / "origin.git"
+            _git(root, "init", "-q", "--bare", "-b", "main", str(remote))
+            _git(workspace, "remote", "add", "origin", str(remote))
+            _git(workspace, "push", "-q", "-u", "origin", "main")
+        _TEMPLATES[with_remote] = root
+    return _TEMPLATES[with_remote]
+
+
 def _world(tmp_path: Path, *, with_remote: bool = True) -> _World:
     """An install whose durable data lives in its own git repository.
 
@@ -103,21 +136,17 @@ def _world(tmp_path: Path, *, with_remote: bool = True) -> _World:
     cares about what the *service* does starts from an already-backed-up
     repository rather than from the first push of the initial commit.
     """
+    template = _template(with_remote)
     workspace = tmp_path / "install"
-    _write(workspace / "memory-vault" / "Notes" / "day-1.md", "day one\n")
-    (workspace / ".runtime").mkdir()
-    _git(workspace, "init", "-q", "-b", "main")
-    _git(workspace, "config", "user.name", "T")
-    _git(workspace, "config", "user.email", "t@e.com")
-    _git(workspace, "add", "-A")
-    _git(workspace, "commit", "-q", "-m", "seed")
-
+    shutil.copytree(template / "install", workspace, symlinks=True)
     remote: Path | None = None
     if with_remote:
         remote = tmp_path / "origin.git"
-        _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
-        _git(workspace, "remote", "add", "origin", str(remote))
-        _git(workspace, "push", "-q", "-u", "origin", "main")
+        shutil.copytree(template / "origin.git", remote, symlinks=True)
+        git_config = workspace / ".git" / "config"
+        text = git_config.read_text(encoding="utf-8")
+        assert str(template / "origin.git") in text
+        git_config.write_text(text.replace(str(template / "origin.git"), str(remote)), encoding="utf-8")
 
     config = CiaoConfig(
         pwa_auth_token="t",

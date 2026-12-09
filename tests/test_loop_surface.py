@@ -1,4 +1,4 @@
-"""The model-facing `ciao loop` surface (self-loop slice L3).
+"""The model-facing `loop_*` surface (self-loop slice L3).
 
 A loop is an interval schedule owned by one chat. The chat comes from the
 bearer token's principal, never from an argument, so these tests drive the
@@ -14,7 +14,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from ciao import agent_cli
 from ciao.agent_surface import AgentDispatcher
 from ciao.control_plane import AgentPrincipal, CiaoControlPlane, ControlPlaneError
 from ciao.mcp_server import CiaoMcpService
@@ -43,7 +42,7 @@ def _chat(**overrides: object) -> SimpleNamespace:
         archived=False,
         mode="auto",
         user_turn_count=1,
-        user_turn_origin={"0": ""},
+        user_turn_origin={"0": ""}, user_turn_hops={},
         user_turn_unattended={},
         helper={},
     )
@@ -66,6 +65,9 @@ class _Pcm:
 
     def get_active_stream(self, chat_id: str) -> None:
         return None
+
+    def claim_agent_run_budget(self, _chat_id: str, _budget: str, _cap: int) -> bool:
+        return True
 
     def list_projects(self, workspace: str | None = None) -> list[SimpleNamespace]:
         return [p for p in self.projects.values() if workspace is None or p.workspace == workspace]
@@ -101,13 +103,13 @@ async def test_managed_loop_start_and_stop_require_active_execution(tmp_path: Pa
     service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state.json"))
     service.bind(plane)
     dispatcher = AgentDispatcher(service)
-    scope = dict(chat_id=CHAT, project_id="project-work", workspace=WORK, provider="claude", audience="mcp")
+    scope = dict(chat_id=CHAT, project_id="project-work", workspace=WORK, provider="claude")
     token, _ = service.registry.issue(**scope)
     assert service.registry.mark_discovered(token)
     args = {"every": "5m", "prompt": "check the build", "max_runs": 3}
 
     async def call(op: str, arguments: dict) -> dict:
-        return (await dispatcher.dispatch(token, op, arguments, surface="mcp"))[1]
+        return (await dispatcher.dispatch(token, op, arguments))[1]
 
     assert (await call("loop_start", args))["error"]["code"] == "execution_unverified"
     assert service.registry.begin_execution(token, unattended=unattended)
@@ -140,12 +142,12 @@ async def test_managed_loop_start_rejects_missing_source_chat(tmp_path: Path) ->
     service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state.json"))
     service.bind(plane)
     token, _ = service.registry.issue(
-        chat_id=CHAT, project_id="project-work", workspace=WORK, provider="claude", audience="mcp"
+        chat_id=CHAT, project_id="project-work", workspace=WORK, provider="claude"
     )
     assert service.registry.mark_discovered(token)
     assert service.registry.begin_execution(token, unattended=False)
     _, result = await AgentDispatcher(service).dispatch(
-        token, "loop_start", {"every": "5m", "prompt": "check", "max_runs": 3}, surface="mcp"
+        token, "loop_start", {"every": "5m", "prompt": "check", "max_runs": 3}
     )
     assert result["ok"] is False
     assert result["error"]["code"] == "chat_not_found"
@@ -168,12 +170,12 @@ async def test_managed_loop_start_rejects_stale_source_scope(tmp_path: Path, sta
     service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state.json"))
     service.bind(plane)
     token, _ = service.registry.issue(
-        chat_id=CHAT, project_id="project-work", workspace=WORK, provider="claude", audience="mcp"
+        chat_id=CHAT, project_id="project-work", workspace=WORK, provider="claude"
     )
     assert service.registry.mark_discovered(token)
     assert service.registry.begin_execution(token, unattended=False)
     _, result = await AgentDispatcher(service).dispatch(
-        token, "loop_start", {"every": "5m", "prompt": "check", "max_runs": 3}, surface="mcp"
+        token, "loop_start", {"every": "5m", "prompt": "check", "max_runs": 3}
     )
     assert result["ok"] is False
     assert not store.list_entries()
@@ -218,10 +220,6 @@ def test_max_runs_only_stores_an_expiry_from_the_run_count(tmp_path: Path) -> No
 def test_loop_start_takes_no_chat_argument(tmp_path: Path) -> None:
     params = inspect.signature(CiaoControlPlane.loop_start).parameters
     assert not {"chat_id", "owner_chat_id", "chat"} & set(params)
-    with pytest.raises(SystemExit):
-        agent_cli.build_parser().parse_args(
-            ["loop", "start", "--every", "5m", "--until", "90m", "--prompt", "x", "--chat", "chat-other"]
-        )
 
 
 def test_neither_bound_is_refused(tmp_path: Path) -> None:
@@ -287,7 +285,7 @@ def test_a_chat_is_capped_and_the_refusal_names_the_loops_to_stop(tmp_path: Path
     with pytest.raises(ControlPlaneError) as excinfo:
         _start(plane, prompt="one more")
     assert excinfo.value.code == "loop_limit_chat"
-    assert "ciao loop stop" in str(excinfo.value)
+    assert "`loop_stop`" in str(excinfo.value)
     assert all(loop_id in str(excinfo.value) for loop_id in ids)
 
 
@@ -315,7 +313,7 @@ def test_a_plan_chat_cannot_start_a_loop(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("origin", ["", "retry", "schedule", "loop", "webhook", "background_run"])
 def test_turn_origin_does_not_change_loop_permissions(tmp_path: Path, origin: str) -> None:
-    plane, _store = _plane(tmp_path, {CHAT: _chat(user_turn_origin={"0": origin})})
+    plane, _store = _plane(tmp_path, {CHAT: _chat(user_turn_origin={"0": origin}, user_turn_hops={})})
     assert _start(plane)["ok"] is True
 
 
@@ -409,7 +407,7 @@ async def test_managed_mcp_loop_stop_uses_only_the_admitted_dispatch(
         assert registry.begin_execution(token, unattended=True)
 
         async def call(name, args, bearer=token):
-            return (await dispatcher.dispatch(bearer, name, args, surface="mcp"))[1]
+            return (await dispatcher.dispatch(bearer, name, args))[1]
 
         try:
             observed["foreign"] = await call("loop_stop", {"loop_id": foreign.schedule_id})
@@ -419,7 +417,7 @@ async def test_managed_mcp_loop_stop_uses_only_the_admitted_dispatch(
             })
             wrong, _ = registry.issue(
                 chat_id=chat.chat_id, project_id=project.project_id, workspace=WORK,
-                provider="opencode", audience="mcp",
+                provider="opencode",
             )
             assert registry.mark_discovered(wrong)
             assert registry.begin_execution(wrong, unattended=True)
@@ -531,74 +529,19 @@ def test_schedule_update_refuses_the_loop_lifetime_fields(tmp_path: Path) -> Non
         assert excinfo.value.code == "invalid_fields", field
 
 
-# ---- the CLI verbs ----------------------------------------------------------
-
-
-def _resolve(*argv: str):
-    return agent_cli.resolve(agent_cli.build_parser().parse_args(list(argv)))
-
-
-def test_loop_is_an_agent_noun() -> None:
-    assert agent_cli.is_agent_invocation(["loop", "list"])
-
-
-def test_loop_start_resolves_to_the_loop_start_operation() -> None:
-    assert _resolve("loop", "start", "--every", "5m", "--until", "90m", "--prompt", "hi") == (
-        "loop_start",
-        {"every": "5m", "prompt": "hi", "until": "90m"},
-    )
-    assert _resolve("loop", "start", "--every", "1h", "--max-runs", "4", "--prompt", "hi") == (
-        "loop_start",
-        {"every": "1h", "prompt": "hi", "max_runs": 4},
-    )
-
-
-def test_loop_start_reads_a_prompt_file(tmp_path: Path) -> None:
-    prompt = tmp_path / "prompt.md"
-    prompt.write_text("Check the build and say what changed.\n", encoding="utf-8")
-    op, arguments = _resolve("loop", "start", "--every", "5m", "--until", "14:30", "--prompt-file", str(prompt))
-    assert op == "loop_start"
-    assert arguments["prompt"] == "Check the build and say what changed.\n"
-    assert arguments["until"] == "14:30"
-
-
-def test_loop_start_refuses_both_prompt_sources_and_both_bounds(tmp_path: Path) -> None:
-    prompt = tmp_path / "prompt.md"
-    prompt.write_text("x", encoding="utf-8")
-    parser = agent_cli.build_parser()
-    with pytest.raises(SystemExit):
-        parser.parse_args(["loop", "start", "--every", "5m", "--until", "9m", "--max-runs", "2", "--prompt", "x"])
-    with pytest.raises(SystemExit):
-        parser.parse_args(["loop", "start", "--every", "5m", "--until", "9m", "--prompt", "x", "--prompt-file", str(prompt)])
-
-
-def test_loop_list_and_stop_resolve() -> None:
-    assert _resolve("loop", "list") == ("loop_list", {})
-    assert _resolve("loop", "stop") == ("loop_stop", {"loop_id": ""})
-    assert _resolve("loop", "stop", "sched-1234") == ("loop_stop", {"loop_id": "sched-1234"})
-
-
-def test_loop_operations_are_in_the_operation_table() -> None:
-    from ciao import mcp_server
-
-    for name in ("loop_start", "loop_list", "loop_stop"):
-        assert name in mcp_server.OPERATIONS_BY_NAME, name
-
-
 def test_the_schedule_tool_docstring_no_longer_claims_user_routines_run_in_bypass() -> None:
     from ciao import mcp_server
 
     doc = mcp_server._op_schedule.__doc__ or ""
     assert "execute in bypass" not in doc
-    assert "ciao loop start" in doc
+    assert "loop_start" in doc
 
 
-def test_the_core_prompt_routes_in_chat_loops_to_ciao_loop() -> None:
-    from ciao.core_prompt import system_prompt_payload
+def test_the_core_prompt_routes_in_chat_loops_to_loop_start() -> None:
+    from ciao.core_prompt import managed_mcp_core
 
-    append = system_prompt_payload("")["append"]
-    assert "ciao loop start" in append
-    assert "loop start|list|stop" in append
+    append = managed_mcp_core()
+    assert "bounded checks in this chat through `loop_start`" in append
     for native in ("CronCreate", "ScheduleWakeup", "/loop"):
         assert native in append, native
 

@@ -22,7 +22,6 @@ the next agent as instructions.
 from __future__ import annotations
 
 import re
-import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -72,11 +71,6 @@ class Completion:
             object.__setattr__(
                 self, "edited_at", self.edited_at.replace(tzinfo=UTC)
             )
-
-
-def mint_id() -> str:
-    """A fresh completion id."""
-    return uuid.uuid4().hex
 
 
 #: Rendered forms of metadata-like prose inside resolution text. A resolution

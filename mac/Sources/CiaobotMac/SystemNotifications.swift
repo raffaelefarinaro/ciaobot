@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import UserNotifications
 
@@ -8,7 +9,7 @@ enum NotificationResponsePolicy {
         guard actionIdentifier == UNNotificationDefaultActionIdentifier,
               let chatID = userInfo["chat_id"] as? String,
               let origin = userInfo["origin"] as? String else { return nil }
-        return ChatNotificationTarget(chatID: chatID, origin: origin)
+        return ChatNotificationTarget(eventID: userInfo["event_id"] as? String, chatID: chatID, origin: origin)
     }
 }
 
@@ -45,6 +46,63 @@ enum NotificationAuthorizationAssessment {
     }
 }
 
+/// What the presentation decision needs to know about the app at the moment a
+/// notification is about to be shown. A value, so the rule is testable without
+/// an application or a window.
+struct ForegroundSnapshot: Equatable {
+    /// Ciaobot is the frontmost application.
+    var appIsActive: Bool
+    /// The main window exists and is ordered in (not closed, not hidden).
+    var windowIsVisible: Bool
+    var windowIsMiniaturized: Bool
+    /// Some part of the window is actually on screen: not on another Space
+    /// and not fully covered.
+    var windowIsOnScreen: Bool
+
+    static let notShowing = ForegroundSnapshot(
+        appIsActive: false,
+        windowIsVisible: false,
+        windowIsMiniaturized: false,
+        windowIsOnScreen: false
+    )
+
+    @MainActor
+    static func live(appIsActive: Bool, mainWindow: NSWindow?) -> ForegroundSnapshot {
+        guard let mainWindow else {
+            return ForegroundSnapshot(
+                appIsActive: appIsActive,
+                windowIsVisible: false,
+                windowIsMiniaturized: false,
+                windowIsOnScreen: false
+            )
+        }
+        return ForegroundSnapshot(
+            appIsActive: appIsActive,
+            windowIsVisible: mainWindow.isVisible,
+            windowIsMiniaturized: mainWindow.isMiniaturized,
+            windowIsOnScreen: mainWindow.occlusionState.contains(.visible)
+        )
+    }
+}
+
+/// A visible foreground main window is eligible to answer the page query.
+/// The delegate also requires an affirmative receipt for the notification.
+enum ForegroundPresentationPolicy {
+    /// A banner and a Notification Center entry; no sound, as authorized.
+    static let shown: UNNotificationPresentationOptions = [.banner, .list]
+
+    static func isShowingInApp(_ snapshot: ForegroundSnapshot) -> Bool {
+        snapshot.appIsActive
+            && snapshot.windowIsVisible
+            && !snapshot.windowIsMiniaturized
+            && snapshot.windowIsOnScreen
+    }
+
+    static func options(_ snapshot: ForegroundSnapshot) -> UNNotificationPresentationOptions {
+        isShowingInApp(snapshot) ? [] : shown
+    }
+}
+
 /// The real UserNotifications surface. `isAvailable` means only that this
 /// process has a bundle identifier and a `.app` wrapper: the one condition
 /// this client can establish before touching UserNotifications. It is not a
@@ -71,12 +129,31 @@ final class SystemNotificationPermissionClient: NSObject, NotificationPermission
 
     private var notificationCenter: UNUserNotificationCenter?
     private var pendingActivation: ChatNotificationTarget?
+    private let foreground: @MainActor () -> ForegroundSnapshot
+    private let confirmPage: @MainActor (ChatNotificationTarget, String, String) async -> Bool
 
-    init(bundle: Bundle = .main) {
+    init(
+        bundle: Bundle = .main,
+        foreground: @escaping @MainActor () -> ForegroundSnapshot = {
+            ForegroundSnapshot.live(
+                appIsActive: NSApp.isActive,
+                mainWindow: MainWindowPresenter.mainWindow(in: NSApp.windows)
+            )
+        }, confirmPage: @escaping @MainActor (ChatNotificationTarget, String, String) async -> Bool = { _, _, _ in false }
+    ) {
         // A debug executable run from `.build/debug` has no usable app bundle.
         // Treat it as unavailable rather than crashing in UserNotifications.
         self.isAvailable = bundle.bundleIdentifier != nil && bundle.bundleURL.pathExtension == "app"
+        self.foreground = foreground
+        self.confirmPage = confirmPage
         super.init()
+    }
+
+    /// How a notification arriving now would be presented.
+    func presentationOptions(target: ChatNotificationTarget?, title: String, body: String) async -> UNNotificationPresentationOptions {
+        guard let target, ForegroundPresentationPolicy.isShowingInApp(foreground()),
+              await confirmPage(target, title, body) else { return ForegroundPresentationPolicy.shown }
+        return ForegroundPresentationPolicy.options(foreground())
     }
 
     func prepare() {
@@ -138,6 +215,7 @@ final class SystemNotificationPermissionClient: NSObject, NotificationPermission
             "chat_id": message.target.chatID,
             "origin": message.target.origin,
         ]
+        if let eventID = message.target.eventID { content.userInfo["event_id"] = eventID }
         if #available(macOS 12.0, *) {
             content.interruptionLevel = .active
         }
@@ -175,10 +253,14 @@ final class SystemNotificationPermissionClient: NSObject, NotificationPermission
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        if #available(macOS 11.0, *) {
-            completionHandler([.banner, .list])
-        } else {
-            completionHandler([.alert])
+        // The window's state is read at delivery time, on the main actor. A
+        // client that is already gone presents: a notification is never
+        // dropped because the decision could not be made.
+        Task { @MainActor [weak self] in
+            let content = notification.request.content
+            let target = NotificationResponsePolicy.target(actionIdentifier: UNNotificationDefaultActionIdentifier, userInfo: content.userInfo)
+            let options = await self?.presentationOptions(target: target, title: content.title, body: content.body)
+            completionHandler(options ?? ForegroundPresentationPolicy.shown)
         }
     }
 

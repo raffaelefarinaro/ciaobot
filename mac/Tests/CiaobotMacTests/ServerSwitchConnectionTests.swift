@@ -57,8 +57,7 @@ final class ServerSwitchConnectionTests: XCTestCase {
         probe: ProbeChecking,
         session: AppSessionStatus,
         engineMode: EngineMode = .external,
-        modeStore: EngineModeStoring? = nil,
-        modeSwitchDialog: (@MainActor (EngineLifecycle.ModeSwitchDialog) -> Bool)? = nil
+        modeStore: EngineModeStoring? = nil
     ) -> ConnectionView {
         ConnectionView(
             probe: probe,
@@ -72,7 +71,6 @@ final class ServerSwitchConnectionTests: XCTestCase {
             hostStore: hostStore,
             engineMode: engineMode,
             modeStore: modeStore,
-            modeSwitchDialog: modeSwitchDialog,
             hostIsArm64: false
         )
     }
@@ -125,48 +123,34 @@ final class ServerSwitchConnectionTests: XCTestCase {
         XCTAssertEqual(session.currentOrigin?.canonicalKey, remote)
     }
 
-    func testLocalToHostAsksOnceAndCancelChangesNothing() throws {
+    func testLocalToHostAsksNothingSavesExternalAndConnectsToTheChosenHost() throws {
         let probe = SwitchProbe { _ in true }
         let session = AppSessionStatus()
         let modeStore = TransientEngineModeStore()
         modeStore.mode = .local
-        var asked = 0
-        let view = makeView(
-            probe: probe,
-            session: session,
-            engineMode: .local,
-            modeStore: modeStore,
-            modeSwitchDialog: { _ in asked += 1; return false }
-        )
+        let view = makeView(probe: probe, session: session, engineMode: .local, modeStore: modeStore)
 
         view.switchServer(to: .host(try XCTUnwrap(Origin(remote))))
 
-        XCTAssertEqual(asked, 1)
-        XCTAssertEqual(probe.checked, [], "Cancel never contacts the server")
-        XCTAssertEqual(modeStore.mode, .local, "Cancel keeps the local choice")
-        XCTAssertNil(session.currentOrigin)
+        XCTAssertEqual(modeStore.mode, .external)
+        XCTAssertEqual(modeStore.thisMacEnabled, true, "This Mac keeps running in the background")
+        XCTAssertEqual(probe.checked, [remote], "The host is probed once")
+        XCTAssertEqual(session.currentOrigin?.canonicalKey, remote)
     }
 
-    func testLocalToHostConfirmedSavesExternalAndConnectsToTheChosenHost() throws {
-        let probe = SwitchProbe { _ in true }
+    func testLocalToAHostThatDoesNotAnswerKeepsLocal() throws {
+        let probe = SwitchProbe { _ in false }
         let session = AppSessionStatus()
         let modeStore = TransientEngineModeStore()
         modeStore.mode = .local
-        var asked = 0
-        let view = makeView(
-            probe: probe,
-            session: session,
-            engineMode: .local,
-            modeStore: modeStore,
-            modeSwitchDialog: { _ in asked += 1; return true }
-        )
+        let view = makeView(probe: probe, session: session, engineMode: .local, modeStore: modeStore)
 
         view.switchServer(to: .host(try XCTUnwrap(Origin(remote))))
 
-        XCTAssertEqual(asked, 1, "The confirmation is asked once, not once per probe")
-        XCTAssertEqual(modeStore.mode, .external)
         XCTAssertEqual(probe.checked, [remote])
-        XCTAssertEqual(session.currentOrigin?.canonicalKey, remote)
+        XCTAssertEqual(modeStore.mode, .local, "A host that does not answer keeps This Mac in the window")
+        XCTAssertNil(modeStore.thisMacEnabled)
+        XCTAssertNil(session.currentOrigin)
     }
 
     func testThisMacInExternalModeWithoutAnEngineDoesNothing() {

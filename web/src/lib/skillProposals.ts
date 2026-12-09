@@ -1,6 +1,6 @@
 /**
  * Memory · Skills: the open skill-edit proposals as
- * `GET /api/memory/skill-proposals` answers them (`ciao/skill_proposals.py`).
+ * `GET /api/memory/proposals` answers them (`ciao/skill_proposals.py`).
  * Pure helpers, no Vue.
  */
 import { proposalSources, type Proposal, type ProposalKind } from './proposalReview'

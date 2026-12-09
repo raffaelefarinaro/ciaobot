@@ -9,22 +9,26 @@ import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
-from ciao.control_plane import AgentPrincipal, CiaoControlPlane, ControlPlaneError
+from ciao.control_plane import AgentPrincipal
 from ciao.chat_actions import ChatActionError
 from ciao.web.app import create_app
 from ciao.web.chat_broker import ChatStream
 from ciao.web.project_chats import ChatActionConflictError
 from tests.test_chat_actions_runtime import make_manager
-from tests.test_agent_surface import _offer_service, _offer_chat, _offer_token, _client, _post
+from tests.test_agent_surface import _offer_service, _offer_chat
 
 
 @pytest.mark.asyncio
-async def test_request_answer_is_scoped_and_delivered_only_once(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize("origin", ["", "schedule", "webhook", "loop"])
+async def test_request_answer_is_scoped_and_delivered_only_once(tmp_path: Path, monkeypatch, origin):
     manager = make_manager(tmp_path)
     project = manager.create_project("P", workspace="work")
     chat = manager.create_chat(project.project_id)
     chat.user_turn_count = 1
     chat.user_turn_ids["0"] = "turn"
+    if origin:
+        chat.user_turn_origin["0"] = origin
+        chat.user_turn_unattended["0"] = True
     principal = AgentPrincipal("token", chat.chat_id, project.project_id, "work", "claude")
     manager._mcp_service = SimpleNamespace(registry=SimpleNamespace(principal_for_chat=lambda *_, **__: principal))
     provider = SimpleNamespace(provider=SimpleNamespace(current_session_id="session"))
@@ -84,7 +88,7 @@ async def test_busy_dismiss_and_replaced_provider_do_not_deliver(tmp_path: Path,
 
 
 @pytest.mark.asyncio
-async def test_followup_is_only_authorized_for_the_input_operation(tmp_path: Path, monkeypatch):
+async def test_followup_can_request_input_with_its_current_grant(tmp_path: Path, monkeypatch):
     manager = make_manager(tmp_path)
     project = manager.create_project("P", workspace="work")
     chat = manager.create_chat(project.project_id)
@@ -111,21 +115,14 @@ async def test_followup_is_only_authorized_for_the_input_operation(tmp_path: Pat
 
     monkeypatch.setattr(manager, "start_stream", start)
     await manager.actions_runtime.answer_input(chat.chat_id, receipt["action_id"], receipt["revision"], {"a": "x"})
-    assert not manager.actions_runtime.is_input_answer_turn(principal)
     followup_principal = AgentPrincipal("new-token", chat.chat_id, project.project_id, "work", "claude")
     manager._mcp_service.registry.principal_for_chat = lambda *_, **__: followup_principal
-    assert not manager.actions_runtime.is_input_answer_turn(followup_principal)
-    manager.actions_runtime.bind_input_answer_grant(chat.chat_id, followup_principal.token_id)
-    assert manager.actions_runtime.is_input_answer_turn(followup_principal)
+    with pytest.raises(ChatActionError):
+        manager.actions_runtime.request_input(principal, "Second", fields)
     unrelated = AgentPrincipal("other-token", chat.chat_id, project.project_id, "work", "claude")
-    manager._mcp_service.registry.principal_for_chat = lambda *_, **__: unrelated
-    assert not manager.actions_runtime.is_input_answer_turn(unrelated)
-    manager._mcp_service.registry.principal_for_chat = lambda *_, **__: followup_principal
+    with pytest.raises(ChatActionError):
+        manager.actions_runtime.request_input(unrelated, "Second", fields)
     assert manager.actions_runtime.request_input(followup_principal, "Second", fields)["action_id"] != receipt["action_id"]
-    cp = CiaoControlPlane(manager._config, project_chat_manager=manager, schedule_manager=SimpleNamespace())
-    with pytest.raises(ControlPlaneError) as error:
-        cp.task_delete(principal, "task", expected_revision="revision", reason="delete it")
-    assert error.value.code == "unattended_forbidden"
 
 
 @pytest.mark.asyncio
@@ -152,10 +149,9 @@ async def test_control_plane_registration_requires_real_live_turn(tmp_path: Path
 
     service, manager, _ = _offer_service(tmp_path)
     project, chat = _offer_chat(manager)
-    cli_token = _offer_token(service, chat, project)
     token, principal = service.registry.issue(
         chat_id=chat.chat_id, project_id=project.project_id, workspace="personal",
-        provider="claude", audience="mcp",
+        provider="claude",
     )
     manager._mcp_service = service
     chat.user_turn_count = 1
@@ -168,8 +164,6 @@ async def test_control_plane_registration_requires_real_live_turn(tmp_path: Path
     description = OPERATIONS_BY_NAME["request_input"].description
     assert all(word in description for word in ("single", "multi", "text", "choices", "required", "min", "max"))
     args = {"question": "Choose", "fields": [{"id": "a", "label": "Name", "kind": "text", "required": True}]}
-    with _client(service) as client:
-        assert _post(client, cli_token, "request_input", args).status_code == 404
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     app = create_app(SimpleNamespace(pwa_auth_token="test"), mcp_service=service)
@@ -184,7 +178,7 @@ async def test_control_plane_registration_requires_real_live_turn(tmp_path: Path
                     assert denied["error"]["code"] == "execution_unverified"
                     assert service.registry.begin_execution(token, unattended=False)
                     result = (await session.call_tool("request_input", args)).structuredContent
-    assert service.registry.principal_for_chat(chat.chat_id, "claude", audience="mcp") == principal
+    assert service.registry.principal_for_chat(chat.chat_id, "claude") == principal
     assert result["ok"] is True
     assert result["data"]["status"] == "pending"
     assert result["data"]["action_id"] == manager.chat_action_payloads(chat.chat_id)[0]["id"]

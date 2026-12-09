@@ -1,7 +1,6 @@
 import Combine
 import SwiftUI
 import WebKit
-import WidgetKit
 
 /// The app's state: saved servers, which one is on screen, and one event
 /// stream per server while the app is active.
@@ -29,6 +28,10 @@ final class AppModel: ObservableObject {
     private var streams: [UUID: EventStream] = [:]
     @Published private(set) var working: [UUID: Set<String>] = [:]
     private var isActive = false
+    /// The scene is `active` right now. Unlike `isActive`, which keeps the
+    /// event streams through `inactive`, this is whether the person can see
+    /// the page.
+    private var sceneIsActive = false
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     let webViews = WebViewPool()
 
@@ -148,7 +151,6 @@ final class AppModel: ObservableObject {
 
     func rename(_ id: UUID, to label: String) {
         store.rename(id, to: label)
-        if let updated = store.server(id: id) { webViews.updateLabel(updated) }
         reload()
     }
 
@@ -161,7 +163,7 @@ final class AppModel: ObservableObject {
         sidebarServers.remove(id)
         pageState[id] = nil
         reload()
-        WidgetCenter.shared.reloadAllTimelines()
+        WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind)
     }
 
     func move(from source: IndexSet, to destination: Int) {
@@ -221,13 +223,24 @@ final class AppModel: ObservableObject {
             SessionVault.remove(serverID: serverID)
             streams[serverID]?.stop()
             streams[serverID] = nil
-            WidgetCenter.shared.reloadAllTimelines()
+            WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind)
         }
     }
 
     // MARK: - Lifecycle
 
+    /// What is on screen, for the notification presentation decision.
+    var foregroundSnapshot: ForegroundSnapshot {
+        ForegroundSnapshot(
+            sceneIsActive: sceneIsActive,
+            selectedServer: selected?.id,
+            pageIsReady: selected.map { pageState[$0.id] == .ready } ?? false,
+            pageIsCovered: showingServers || showingAddServer
+        )
+    }
+
     func scenePhaseChanged(_ phase: ScenePhase) {
+        sceneIsActive = phase == .active
         switch phase {
         case .active:
             isActive = true
@@ -289,33 +302,40 @@ final class AppModel: ObservableObject {
         case .snapshot(let active):
             working[server.id] = active
             WidgetSnapshot.updateWorking(active, serverID: server.id)
-            WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.kind)
+            WidgetReloads.request(WidgetSnapshot.kind)
         case .streamingStarted(let chatID):
             ciaoLog.notice("Turn started in \(chatID, privacy: .public); visible \(self.visibleChatID ?? "none", privacy: .public)")
             working[server.id, default: []].insert(chatID)
             WidgetSnapshot.updateWorking(working[server.id] ?? [], serverID: server.id)
-            WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.kind)
+            WidgetReloads.request(WidgetSnapshot.kind)
         case .streamingDone(let chatID):
             working[server.id]?.remove(chatID)
             WidgetSnapshot.updateWorking(working[server.id] ?? [], serverID: server.id)
             Task { await refreshFeed(server.id) }
-        case .resultReady(let chatID, let title, let snippet, let workspace, let memoryPass, let quietLoopRun):
+        case .resultReady(let chatID, let title, let snippet, let workspace, let memoryPass, let quietLoopRun, let eventID):
             working[server.id]?.remove(chatID)
             Task {
                 let feed = await refreshFeed(server.id)
                 let needsYou = feed?.chats.first { $0.chatID == chatID }?.needsInput ?? false
                 guard !memoryPass, !quietLoopRun else { return }
-                let watching = isActive && server.id == selected?.id && chatID == visibleChatID
+                // The chat on screen also answers with a haptic. Every result
+                // is posted; whether it is shown is decided when iOS presents
+                // it (`ForegroundPresentationPolicy`), from the screen then.
+                let watching = server.id == selected?.id && chatID == visibleChatID
+                    && ForegroundPresentationPolicy.isShowingInApp(notificationServer: server.id, foregroundSnapshot)
                 if watching {
                     (needsYou ? Haptic.warning : Haptic.success).play()
-                } else {
-                    Notifications.postResult(server: server, chatID: chatID, title: title, snippet: snippet,
-                                             workspace: workspace, needsYou: needsYou)
                 }
+                Notifications.postResult(server: server, chatID: chatID, title: title, snippet: snippet,
+                                         workspace: workspace, needsYou: needsYou, eventID: eventID)
             }
         case .chatRead(let chatID):
             Notifications.clear(server: server.id, chatID: chatID)
             Task { await refreshFeed(server.id) }
+        case .tasksChanged:
+            // The engine says which board changed; every Tasks widget reloads
+            // and re-reads its own workspace, as the tray does on the Mac.
+            WidgetReloads.request(TaskGlance.kind)
         case .ignored: break
         }
     }
@@ -327,11 +347,11 @@ final class AppModel: ObservableObject {
             let feed = try await CiaoClient(server: server).chatFeed()
             feeds[id] = feed
             WidgetSnapshot.store(.init(feed: feed, working: working[id] ?? [], updatedAt: Date()), serverID: id)
-            WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.kind)
+            WidgetReloads.request(WidgetSnapshot.kind)
             if id == selected?.id { Notifications.setBadge(feed.attentionCount) }
             return feed
         } catch {
-            if case CiaoClientError.signedOut = error { WidgetCenter.shared.reloadTimelines(ofKind: WidgetSnapshot.kind) }
+            if case CiaoClientError.signedOut = error { WidgetReloads.request(WidgetSnapshot.kind) }
             return nil
         }
     }

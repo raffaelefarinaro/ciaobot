@@ -16,13 +16,14 @@ import pytest
 from ciao import provider_registry
 from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.provider_registry import ProviderDescriptor
-from ciao.config import CLAUDE_MODELS
 from ciao.providers.acp import provider as provider_module
 from ciao.providers.acp.provider import AcpProvider
 from ciao.providers.acp.session import AcpSession
 from ciao.providers.acp.spec import AgentSpec
 from ciao.providers.acp.agents import OpencodeAcpProvider
-from ciao.web.routes_api import list_models
+from ciao.terminal_sessions import TerminalSessionManager
+from ciao.web.app import create_app
+from ciao.web.routes_api import _invalidate_all_acp_catalogs, list_models
 from tests.acp_helpers import read_calls, write_scenario
 
 _OPTIONS = [
@@ -79,6 +80,19 @@ def _workspace(tmp_path: Path) -> Path:
     return workspace
 
 
+def _only_fake_descriptor(monkeypatch: pytest.MonkeyPatch) -> None:
+    registered = provider_registry.descriptors()
+    fake_descriptor = next(item for item in registered if item.id == "fake")
+    monkeypatch.setattr(provider_registry, "descriptors", lambda: (fake_descriptor,))
+
+
+def _seed_stale_catalog(key: tuple[str, str], rows: list[dict[str, Any]]) -> None:
+    provider_module._catalog_cache[key] = (
+        provider_module.time.monotonic() - provider_module._CATALOG_TTL_S,
+        rows,
+    )
+
+
 def _session_news(calls: Path) -> int:
     return sum(1 for call in read_calls(calls) if call["method"] == "session/new")
 
@@ -106,6 +120,236 @@ async def test_catalog_cached_until_force(monkeypatch, tmp_path: Path) -> None:
 
     await FakeCatalogProvider.model_catalog(workspace, force=True)
     assert _session_news(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_force_refresh_serves_the_last_good_catalog(
+    monkeypatch, tmp_path: Path
+) -> None:
+    calls = _install(monkeypatch, tmp_path, config_options=_OPTIONS)
+    workspace = _workspace(tmp_path)
+    assert await FakeCatalogProvider.model_catalog(workspace) == _ROWS
+
+    (tmp_path / "scenario.json").write_text(
+        json.dumps({"config_options": _OPTIONS, "new_error": "boom"}), encoding="utf-8"
+    )
+    assert await FakeCatalogProvider.model_catalog(workspace, force=True) == _ROWS
+    assert _session_news(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_refresh_cached_catalogs_refreshes_cached_agent_workspace_pairs(
+    monkeypatch, tmp_path: Path
+) -> None:
+    _install(monkeypatch, tmp_path, config_options=_OPTIONS)
+    workspace = _workspace(tmp_path)
+    key = ("fake", str(workspace))
+    provider_module._catalog_cache.pop(key, None)
+    _seed_stale_catalog(key, [{"model": "stale"}])
+    called: list[tuple[Path, bool]] = []
+
+    async def refresh(cls, workspace_root: Path, *, force: bool = False):
+        called.append((workspace_root, force))
+        return []
+
+    monkeypatch.setattr(FakeCatalogProvider, "model_catalog", classmethod(refresh))
+    _only_fake_descriptor(monkeypatch)
+    try:
+        await provider_module.refresh_cached_catalogs(SimpleNamespace(disabled_providers=[]))
+    finally:
+        provider_module._catalog_cache.pop(key, None)
+
+    assert (workspace, True) in called
+
+
+@pytest.mark.asyncio
+async def test_refresh_cached_catalogs_skips_recent_entries(monkeypatch, tmp_path: Path) -> None:
+    _install(monkeypatch, tmp_path, config_options=_OPTIONS)
+    workspace = _workspace(tmp_path)
+    key = ("fake", str(workspace))
+    provider_module._catalog_cache.pop(key, None)
+    provider_module._catalog_cache[key] = (provider_module.time.monotonic(), [{"model": "fresh"}])
+    called = False
+
+    async def refresh(cls, workspace_root: Path, *, force: bool = False):
+        nonlocal called
+        called = True
+        return []
+
+    monkeypatch.setattr(FakeCatalogProvider, "model_catalog", classmethod(refresh))
+    _only_fake_descriptor(monkeypatch)
+    try:
+        await provider_module.refresh_cached_catalogs(SimpleNamespace(disabled_providers=[]))
+    finally:
+        provider_module._catalog_cache.pop(key, None)
+
+    assert called is False
+
+
+@pytest.mark.asyncio
+async def test_refresh_cached_catalogs_drops_a_missing_workspace(monkeypatch, tmp_path: Path) -> None:
+    _install(monkeypatch, tmp_path, config_options=_OPTIONS)
+    key = ("fake", str(tmp_path / "archived-workspace"))
+    provider_module._catalog_cache.pop(key, None)
+    _seed_stale_catalog(key, [{"model": "stale"}])
+    called = False
+
+    async def refresh(cls, workspace_root: Path, *, force: bool = False):
+        nonlocal called
+        called = True
+        return []
+
+    monkeypatch.setattr(FakeCatalogProvider, "model_catalog", classmethod(refresh))
+    _only_fake_descriptor(monkeypatch)
+    try:
+        await provider_module.refresh_cached_catalogs(SimpleNamespace(disabled_providers=[]))
+    finally:
+        provider_module._catalog_cache.pop(key, None)
+
+    assert called is False
+    assert key not in provider_module._catalog_cache
+
+
+@pytest.mark.asyncio
+async def test_refresh_cached_catalogs_skips_disabled_providers(monkeypatch, tmp_path: Path) -> None:
+    _install(monkeypatch, tmp_path, config_options=_OPTIONS)
+    workspace = _workspace(tmp_path)
+    key = ("fake", str(workspace))
+    provider_module._catalog_cache.pop(key, None)
+    _seed_stale_catalog(key, [{"model": "stale"}])
+    called_roots: list[Path] = []
+
+    async def refresh(cls, workspace_root: Path, *, force: bool = False):
+        called_roots.append(workspace_root)
+        return []
+
+    monkeypatch.setattr(FakeCatalogProvider, "model_catalog", classmethod(refresh))
+    _only_fake_descriptor(monkeypatch)
+    try:
+        await provider_module.refresh_cached_catalogs(SimpleNamespace(disabled_providers=["fake"]))
+    finally:
+        provider_module._catalog_cache.pop(key, None)
+
+    assert workspace not in called_roots
+
+
+@pytest.mark.asyncio
+async def test_refresh_cached_catalogs_bounds_concurrent_probes(
+    monkeypatch, tmp_path: Path
+) -> None:
+    _install(monkeypatch, tmp_path, config_options=_OPTIONS)
+    keys = []
+    for index in range(6):
+        workspace = tmp_path / f"ws-{index}"
+        workspace.mkdir()
+        key = ("fake", str(workspace))
+        keys.append(key)
+        provider_module._catalog_cache.pop(key, None)
+        _seed_stale_catalog(key, [{"model": "stale"}])
+    active = 0
+    peak = 0
+
+    async def refresh(cls, workspace_root: Path, *, force: bool = False):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0)
+        active -= 1
+        return []
+
+    monkeypatch.setattr(FakeCatalogProvider, "model_catalog", classmethod(refresh))
+    _only_fake_descriptor(monkeypatch)
+    try:
+        await provider_module.refresh_cached_catalogs(SimpleNamespace(disabled_providers=[]))
+    finally:
+        for key in keys:
+            provider_module._catalog_cache.pop(key, None)
+
+    assert 1 < peak <= 4
+
+
+@pytest.mark.asyncio
+async def test_catalog_refresh_loop_runs_every_catalog_ttl(monkeypatch) -> None:
+    config = SimpleNamespace(disabled_providers=[])
+    sleeps: list[float] = []
+    refreshed: list[object] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+        if len(sleeps) == 2:
+            raise asyncio.CancelledError
+
+    async def fake_refresh(received_config: object) -> None:
+        refreshed.append(received_config)
+
+    monkeypatch.setattr(provider_module, "refresh_cached_catalogs", fake_refresh)
+
+    with pytest.raises(asyncio.CancelledError):
+        await provider_module.run_catalog_refresh_loop(config, sleep=fake_sleep)
+
+    assert sleeps == [3600.0, 3600.0]
+    assert refreshed == [config]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_cancels_in_flight_catalog_probes(monkeypatch, tmp_path: Path) -> None:
+    _install(monkeypatch, tmp_path, config_options=_OPTIONS)
+    workspace = _workspace(tmp_path)
+    entered = asyncio.Event()
+
+    async def held_probe(cls, root):
+        entered.set()
+        await asyncio.Event().wait()
+        return _ROWS
+
+    monkeypatch.setattr(FakeCatalogProvider, "_probe_catalog", classmethod(held_probe))
+    pending = asyncio.create_task(FakeCatalogProvider.model_catalog(workspace, force=True))
+    await entered.wait()
+    assert ("fake", str(workspace)) in provider_module._catalog_probes
+
+    await provider_module.shutdown_catalog_probes()
+
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    assert provider_module._catalog_probes == {}
+
+
+@pytest.mark.asyncio
+async def test_app_lifespan_starts_and_stops_catalog_refresh(monkeypatch, tmp_path: Path) -> None:
+    config = _route_config(tmp_path)
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+    shutdown_called = asyncio.Event()
+    received_config: list[object] = []
+
+    async def fake_refresh_loop(received: object) -> None:
+        received_config.append(received)
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    async def fake_shutdown() -> None:
+        shutdown_called.set()
+
+    async def no_op(*_args: object) -> None:
+        return None
+
+    monkeypatch.setattr("ciao.provider_service.run_catalog_refresh_loop", fake_refresh_loop)
+    monkeypatch.setattr("ciao.provider_service.shutdown_catalog_probes", fake_shutdown)
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    monkeypatch.setattr(TerminalSessionManager, "start", no_op)
+    monkeypatch.setattr(TerminalSessionManager, "shutdown", no_op)
+
+    app = create_app(config)
+    async with app.router.lifespan_context(app):
+        await asyncio.wait_for(started.wait(), timeout=1)
+
+    assert received_config == [config]
+    assert stopped.is_set()
+    assert shutdown_called.is_set()
 
 
 @pytest.mark.asyncio
@@ -224,9 +468,11 @@ async def test_catalog_probe_that_never_answers_session_new_is_bounded(
     first = await asyncio.wait_for(FakeCatalogProvider.model_catalog(workspace), 30)
     assert first == []
     assert "timed out" in caplog.text
-    # A completed timed-out probe is not cached: a later call probes again.
+    # A completed timed-out probe is not cached: a later call probes again, and
+    # an adapter that now answers fills the catalog.
+    (tmp_path / "scenario.json").write_text(json.dumps({"config_options": _OPTIONS}), encoding="utf-8")
     second = await asyncio.wait_for(FakeCatalogProvider.model_catalog(workspace), 30)
-    assert second == []
+    assert second == _ROWS
     assert _session_news(calls) == 2
 
 
@@ -247,8 +493,8 @@ async def test_catalog_keeps_rows_when_closing_the_probe_session_fails(
 @pytest.mark.asyncio
 async def test_catalog_keeps_rows_when_the_probe_session_never_closes(monkeypatch, tmp_path: Path) -> None:
     _install(monkeypatch, tmp_path, config_options=_OPTIONS)
-    monkeypatch.setattr(provider_module, "_CATALOG_PROBE_TIMEOUT_S", 5.0)
-    monkeypatch.setattr(provider_module, "_CATALOG_DISCARD_TIMEOUT_S", 6.0)
+    # Only the discard hangs, so only its bound needs to be short.
+    monkeypatch.setattr(provider_module, "_CATALOG_DISCARD_TIMEOUT_S", 0.2)
 
     async def hanging_discard(self) -> None:
         await asyncio.Event().wait()
@@ -294,11 +540,11 @@ async def test_catalog_probes_again_once_the_ttl_has_passed(monkeypatch, tmp_pat
     monkeypatch.setattr(provider_module, "time", SimpleNamespace(monotonic=lambda: clock["now"]))
 
     await FakeCatalogProvider.model_catalog(workspace)
-    clock["now"] += provider_module._CATALOG_TTL_S - 1
+    clock["now"] += 3599.0
     await FakeCatalogProvider.model_catalog(workspace)
-    assert _session_news(calls) == 1  # still inside the TTL: served from the cache
+    assert _session_news(calls) == 1  # still inside the hour: served from the cache
 
-    clock["now"] += 2  # now past the TTL since the first probe
+    clock["now"] += 2  # now past the hour since the first probe
     assert await FakeCatalogProvider.model_catalog(workspace) == _ROWS
     assert _session_news(calls) == 2
 
@@ -409,6 +655,42 @@ def test_disabled_providers_are_not_probed_or_advertised(monkeypatch, tmp_path: 
     request.scope["path_params"] = {"provider": "codex", "action": "enable"}
     assert json.loads(asyncio.run(provider_connection_action(request)).body)["state"] == "not_installed"
     assert probes == ["codex"]
+
+
+def test_archiving_invalidates_every_acp_catalog(monkeypatch, tmp_path: Path) -> None:
+    _install(monkeypatch, tmp_path, config_options=_OPTIONS)
+    invalidated: list[str] = []
+
+    def invalidate(cls) -> None:
+        invalidated.append(cls.spec.id)
+
+    monkeypatch.setattr(FakeCatalogProvider, "invalidate_model_catalog", classmethod(invalidate))
+    _only_fake_descriptor(monkeypatch)
+
+    _invalidate_all_acp_catalogs()
+
+    assert invalidated == ["fake"]
+
+
+@pytest.mark.asyncio
+async def test_list_models_refresh_query_forces_acp_refresh(monkeypatch, tmp_path: Path) -> None:
+    _install(monkeypatch, tmp_path, config_options=_OPTIONS)
+    force_values: list[bool] = []
+
+    async def refresh(cls, workspace_root: Path, *, force: bool = False):
+        force_values.append(force)
+        return []
+
+    monkeypatch.setattr(FakeCatalogProvider, "model_catalog", classmethod(refresh))
+    registered = provider_registry.descriptors()
+    fake_descriptor = next(item for item in registered if item.id == "fake")
+    monkeypatch.setattr(provider_registry, "descriptors", lambda: (fake_descriptor,))
+    request = _models_request(_route_config(tmp_path))
+    request.scope["query_string"] = b"refresh=1"
+
+    await list_models(request)
+
+    assert force_values == [True]
 
 
 def test_list_models_includes_acp_provider_catalog(monkeypatch, tmp_path: Path) -> None:

@@ -41,9 +41,8 @@ ActionState = Literal["open", "working", "waiting", "done", "failed"]
 ActionOrigin = Literal["engine", "agent"]
 
 ACTION_KINDS: tuple[str, ...] = get_args(ActionKind)
-ACTION_STATES: tuple[str, ...] = get_args(ActionState)
 
-#: The kinds an agent may raise with `ciao chat needs-action`. `limit` is the
+#: The kinds an agent may raise with `chat_needs_action`. `limit` is the
 #: engine's own and is never agent-raisable.
 AGENT_ACTION_KINDS: frozenset[str] = frozenset(
     {"command", "permission_mode", "device_code", "system_setting", "restart"}
@@ -403,7 +402,7 @@ def _validate_command(raw: Mapping[str, object]) -> dict[str, str]:
 
 
 #: The restart reasons: a changed setting, or a staged update. Ciaobot has no
-#: MCP restart: an MCP change is picked up by `ciao chat reload`.
+#: MCP restart: an MCP change is picked up by the `chat_reload` tool.
 RESTART_REASONS: tuple[str, ...] = ("config", "update")
 
 

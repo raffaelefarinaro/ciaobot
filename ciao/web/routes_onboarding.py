@@ -15,13 +15,16 @@ from ciao.onboarding_progress import (
     OnboardingTargetNotFound,
     change_step,
     complete_progress,
+    get_journey,
     get_progress,
 )
 
 
-def _body(receipt: Any) -> dict[str, Any]:
+def _body(receipt: Any, journey: str) -> dict[str, Any]:
+    # `journey` is read from a sidecar, not the strict receipt file: "short" is
+    # the adopted-folder journey (runtime, access, finish).
     return {"schema": receipt.schema, "revision": receipt.revision,
-            "installation": {"status": receipt.installation.status, "step": receipt.installation.step},
+            "installation": {"status": receipt.installation.status, "step": receipt.installation.step, "journey": journey},
             "workspaces": {k: {"status": v.status, "step": v.step} for k, v in receipt.workspaces.items()}}
 
 
@@ -41,7 +44,7 @@ async def _run(request: Request, *, complete: bool = False) -> JSONResponse:
         from ciao.web.routes_api import _workspace_archive_lock
         async with _workspace_archive_lock(request):
             receipt = complete_progress(config, target=target, expected_revision=expected) if complete else change_step(config, target=target, expected_revision=expected, step=data["step"])
-        return JSONResponse(_body(receipt), headers={"Cache-Control": "no-store"})
+        return JSONResponse(_body(receipt, get_journey(config)), headers={"Cache-Control": "no-store"})
     # Order matters: OnboardingConflictError subclasses OnboardingStateError,
     # which subclasses ValueError. Catching ValueError first would report a
     # stale revision or corrupt state as a malformed request.
@@ -63,7 +66,8 @@ async def _run(request: Request, *, complete: bool = False) -> JSONResponse:
 
 async def get_onboarding(request: Request) -> JSONResponse:
     try:
-        return JSONResponse(_body(get_progress(request.app.state.config)), headers={"Cache-Control": "no-store"})
+        config = request.app.state.config
+        return JSONResponse(_body(get_progress(config), get_journey(config)), headers={"Cache-Control": "no-store"})
     except FileNotFoundError:
         return JSONResponse({"error": "Onboarding is not initialized.", "code": "onboarding_not_initialized"}, status_code=503)
     except OnboardingStateError:

@@ -24,6 +24,12 @@ protocol EngineModeStoring: AnyObject {
     /// (see `EngineTakeover.rolledBackStreak`). Reset by a completed takeover and
     /// by a mode pick.
     var rolledBackTakeovers: Int { get set }
+    /// Whether the bundled engine on This Mac should run, independent of the
+    /// server the window shows (`mode`). True once the user uses This Mac (Use
+    /// Ciaobot on This Mac, the This Mac Servers row, Start) and false only after
+    /// an explicit Stop. nil on an install that predates the choice: it then
+    /// follows the mode (`EngineLifecycle.thisMacEnabled`).
+    var thisMacEnabled: Bool? { get set }
 }
 
 /// A mode store that touches nothing on disk. The AppDelegate test
@@ -31,23 +37,28 @@ protocol EngineModeStoring: AnyObject {
 final class TransientEngineModeStore: EngineModeStoring {
     var mode: EngineMode?
     var rolledBackTakeovers = 0
+    var thisMacEnabled: Bool?
 }
 
 final class UserDefaultsEngineModeStore: EngineModeStoring {
     static let defaultKey = "CiaobotEngineMode"
     static let rolledBackKey = "CiaobotEngineRolledBackTakeovers"
+    static let thisMacEnabledKey = "CiaobotThisMacEngineEnabled"
     private let defaults: UserDefaults
     private let key: String
     private let rolledBackKey: String
+    private let thisMacEnabledKey: String
 
     init(
         defaults: UserDefaults = .standard,
         key: String = UserDefaultsEngineModeStore.defaultKey,
-        rolledBackKey: String = UserDefaultsEngineModeStore.rolledBackKey
+        rolledBackKey: String = UserDefaultsEngineModeStore.rolledBackKey,
+        thisMacEnabledKey: String = UserDefaultsEngineModeStore.thisMacEnabledKey
     ) {
         self.defaults = defaults
         self.key = key
         self.rolledBackKey = rolledBackKey
+        self.thisMacEnabledKey = thisMacEnabledKey
     }
 
     var mode: EngineMode? {
@@ -60,6 +71,13 @@ final class UserDefaultsEngineModeStore: EngineModeStoring {
     var rolledBackTakeovers: Int {
         get { defaults.integer(forKey: rolledBackKey) }
         set { defaults.set(newValue, forKey: rolledBackKey) }
+    }
+
+    var thisMacEnabled: Bool? {
+        get { defaults.object(forKey: thisMacEnabledKey) as? Bool }
+        set {
+            if let newValue { defaults.set(newValue, forKey: thisMacEnabledKey) } else { defaults.removeObject(forKey: thisMacEnabledKey) }
+        }
     }
 }
 

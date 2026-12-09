@@ -90,50 +90,6 @@ def test_stock_skills_do_not_advise_background_shells() -> None:
             assert advice not in text, f"{path.relative_to(STOCK)} still says {advice!r}"
 
 
-def test_stock_background_rule_keeps_the_subagent_exception() -> None:
-    """Packaged guidance keeps the subagent exception."""
-    subagent_ok = "Dispatching a background subagent (the Agent tool with `run_in_background`) is allowed."
-    for rel in ("operator_help/reference.md", "skills/ciao-capabilities/references/workspaces-and-chats.md"):
-        text = (STOCK / rel).read_text(encoding="utf-8")
-        assert "Do not start background shells" not in text, rel
-        assert "Ciaobot cannot track them" not in text, rel
-        assert text.count(subagent_ok) == 1, rel
-
-
-def _capabilities_reference(name: str) -> str:
-    return (STOCK_SKILLS / "ciao-capabilities" / "references" / name).read_text(encoding="utf-8")
-
-
-def _subagent_bullet() -> str:
-    return next(
-        line
-        for line in _capabilities_reference("workspaces-and-chats.md").splitlines()
-        if line.startswith("- **Subagents**")
-    )
-
-
-def test_subagent_reference_describes_the_dispatch_row_with_nested_calls() -> None:
-    bullet = _subagent_bullet()
-    assert "Activity" in bullet
-    assert "dispatch row" in bullet.lower()
-    assert "nested" in bullet.lower()
-    for retired in ("**Running**", "**1 agent**", "read-only"):
-        assert retired not in bullet, retired
-
-
-def test_subagent_reference_scopes_activity_counts_to_the_live_provider_session() -> None:
-    bullet = _subagent_bullet().lower()
-    assert "composer and chat activity marks count children" in bullet
-    assert "tracked by the live provider session" in bullet
-    assert "not an independent process check" in bullet
-
-
-def test_subagent_reference_keeps_the_stop_caution() -> None:
-    bullet = _subagent_bullet().lower()
-    assert "a quiet trace or clean worktree is not proof a worker stopped" in bullet
-    assert "do not dispatch a second worker into the same worktree until the first is known stopped" in bullet
-
-
 def test_capabilities_index_is_small_and_every_named_reference_ships() -> None:
     root = STOCK_SKILLS / "ciao-capabilities"
     index = (root / "SKILL.md").read_text(encoding="utf-8")

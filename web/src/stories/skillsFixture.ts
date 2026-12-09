@@ -1,8 +1,8 @@
 import type { SkillProposalItem, SkillProposalList } from '../lib/skillProposals'
 
 /**
- * Three open skill-edit proposals shaped as `GET /api/memory/skill-proposals`
- * answers them (`ciao.skill_proposals.read_skill_proposals`); names, chats and
+ * Three open skill-edit proposals shaped as `GET /api/memory/proposals`
+ * answers them (`ciao.skill_proposals.read_proposals`); names, chats and
  * skills are invented. The first carries its change as a diff, the second as
  * plain proposed text, the third has a field the checker asks for missing.
  * Shared by the stories and the Playwright spec.

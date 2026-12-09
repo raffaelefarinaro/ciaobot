@@ -9,7 +9,7 @@ import dataclasses
 import os
 import subprocess
 from pathlib import Path
-from urllib.parse import quote, unquote
+from urllib.parse import quote
 
 import pytest
 
@@ -19,6 +19,7 @@ from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import ProjectChatManager
 from tests.conftest import attach_stub_mcp
+from tests.legacy_memory import legacy_memory_project
 
 
 def _build(tmp_path: Path) -> ProjectChatManager:
@@ -156,7 +157,7 @@ def test_memory_pass_chat_gets_no_block(tmp_path: Path) -> None:
     manager = _build(tmp_path)
     brain = _brain(tmp_path, "acme-notes")
     _link(manager, "work", SharedBrainLink(name="acme-notes", path=str(brain), identity="github.com/acme/notes"))
-    project = manager._memory_pass.ensure_project("work")
+    project = legacy_memory_project(manager, "work")
     chat = manager.create_chat(
         project.project_id,
         helper={"kind": "memory_pass", "source_chat_id": "chat-1", "archive_policy": "when_clean"},
@@ -245,18 +246,17 @@ def test_agent_request_carries_no_extra_directory(tmp_path: Path) -> None:
         assert getattr(request, field.name) != str(brain), field.name
 
 
-def test_six_brains_with_a_hostile_path_reach_the_capsule_and_the_pass_exactly(
+def test_six_brains_with_a_hostile_path_reach_the_capsule_exactly(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The seam: the exact block handed to the capsule builder and the exact pass section.
+    """The seam: the exact block handed to the capsule builder.
 
     Six brains are handed in (the stub config is not capped at five). The hostile path
     carries U+2028, U+0085, repeated spaces and a bracket fence, so it travels
-    percent-encoded and can be decoded to the same path; the pass section does the
-    same. The braces and backtick path is not altered, so it stays exact.
+    percent-encoded. The braces and backtick path is not altered, so it stays exact.
     """
     from ciao.context.capsule import SHARED_BRAIN_RULES
-    from ciao.web import memory_pass, project_chats
+    from ciao.web import project_chats
 
     manager = _build(tmp_path)
     links = []
@@ -293,27 +293,7 @@ def test_six_brains_with_a_hostile_path_reach_the_capsule_and_the_pass_exactly(
     ])
     assert seen == [expected_block]
 
-    source = manager.create_chat(project.project_id, title="Pricing rework")
-    source.archived = True
-    source.archive_path = "logs/Chats/abc/transcript.md"
-    pass_project = manager._memory_pass.ensure_project("work")
-    pass_chat = manager.create_chat(
-        pass_project.project_id,
-        title="Memory pass · Pricing rework",
-        helper={"kind": "memory_pass", "source_chat_id": source.chat_id, "archive_policy": "when_clean"},
-    )
-    prompt = manager._memory_pass._prompt_for(pass_chat)
-
-    expected_lines = [f"- b{i}: {tmp_path / 'brains' / f'b{i}'}" for i in range(4)]
-    expected_lines.append(f"- braces: {braces}")
-    expected_lines.append(f"- hostile: path_escaped={quote(hostile, safe='/')}")
-    assert unquote(quote(hostile, safe='/')) == hostile
-    assert memory_pass.SHARED_BRAIN_SECTION_PROMPT.format(brains="\n".join(expected_lines)) in prompt
-    assert "- hostile:" in prompt
-    assert "[End shared brains]" not in prompt
-    assert "<|im_end|>" not in prompt and "</system>" not in prompt
     assert "</system>" not in expected_block and "<|im_end|>" not in expected_block
-    assert " " not in prompt and "\u0085" not in prompt
 
 
 def test_write_instruction_rides_the_block_only_while_a_brain_is_enabled(tmp_path: Path) -> None:

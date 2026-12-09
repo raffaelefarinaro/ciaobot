@@ -82,8 +82,8 @@
                 <DropdownMenuItem v-if="canShowInFolder" as-child @select="showInFolder">
                   <button type="button">Show in folder</button>
                 </DropdownMenuItem>
-                <DropdownMenuItem v-if="store.kind !== 'folder'" as-child :disabled="store.loading || !!store.error" @select="downloadFile">
-                  <button type="button">Download</button>
+                <DropdownMenuItem v-if="downloadHref" as-child>
+                  <a :href="downloadHref" :download="store.imageUrl ? basename : ''">Download</a>
                 </DropdownMenuItem>
                 <DropdownMenuItem v-if="canShareFile && store.kind !== 'folder'" as-child :disabled="store.loading || !!store.error" @select="shareFile">
                   <button type="button">Share file…</button>
@@ -106,7 +106,10 @@
       <div class="fv-main" ref="mainEl">
         <div class="fv-body" :class="{ 'fv-body-image': store.kind === 'image', 'fv-body-csv': isCsv, 'fv-body-html': store.kind === 'html', 'fv-body-folder': store.kind === 'folder' }" ref="bodyEl">
           <div v-if="store.loading" class="fv-loading">Loading…</div>
-          <div v-else-if="store.error" class="fv-error">{{ store.error }}</div>
+          <div v-else-if="store.error" class="fv-error">
+            {{ downloadHref && store.error === 'Unsupported file type.' ? 'No preview available for this file.' : store.error }}
+            <a v-if="downloadHref" class="fv-text-btn file-download-recovery" :href="downloadHref" download>Download original</a>
+          </div>
           <div v-else-if="store.kind === 'image' && imageError" class="fv-error" role="alert">{{ imageError }}</div>
           <img
             v-else-if="store.kind === 'image'"
@@ -156,6 +159,7 @@
             <div v-if="store.kind === 'pdf' && store.pptxNeedsLibreoffice" class="fv-libreoffice-notice hint hint--warn">
               <strong>LibreOffice is required to preview PowerPoint files.</strong>
               <span v-if="store.libreofficeInstallError"> {{ store.libreofficeInstallError }}</span>
+              <a v-if="downloadHref" class="fv-text-btn" :href="downloadHref" download>Download original</a>
               <button
                 class="btn-primary btn-small"
                 @click="store.installLibreofficeInChat"
@@ -383,6 +387,7 @@ import type { ArtifactHighlight } from '../lib/artifactBridge'
 import { writeClipboard } from '../lib/codeCopy'
 import { handleAppLinkClick } from '../lib/appLinks'
 import { handleOpenLocalFileClick } from '../lib/openWorkspaceFile'
+import { workspaceDownloadHref } from '../lib/filePaths'
 import { useOverlayBackEntry } from '../composables/useOverlayBackEntry'
 import CommentComposePopover from './CommentComposePopover.vue'
 import FileVideoPreview from './FileVideoPreview.vue'
@@ -391,6 +396,10 @@ const FolderBrowser = defineAsyncComponent(() => import('./FolderBrowser.vue'))
 const HtmlArtifactViewer = defineAsyncComponent(() => import('./HtmlArtifactViewer.vue'))
 
 const store = useFileViewerStore()
+const downloadHref = computed(() => {
+  if (store.loading || store.kind === 'folder') return ''
+  return store.imageUrl || (store.downloadPath ? workspaceDownloadHref(store.downloadPath) : '')
+})
 useOverlayBackEntry(() => store.isOpen, () => store.backOrClose())
 const props = withDefaults(defineProps<{ opener?: HTMLElement | null }>(), { opener: null })
 const opener = ref<HTMLElement | null>(props.opener)
@@ -1355,36 +1364,6 @@ async function discussInChat(): Promise<void> {
   if (chat) await store.close(true)
 }
 
-// Download the currently-open file. For images we hand the browser the
-// workspace-image URL and let it stream the bytes directly; for text we
-// already have the content in memory so a Blob is the simplest path.
-function downloadFile(): void {
-  if (store.loading || store.error) return
-  const cleaned = store.path.replace(/:\d+$/, '')
-  const name = (() => {
-    const idx = cleaned.lastIndexOf('/')
-    return idx === -1 ? cleaned : cleaned.slice(idx + 1)
-  })()
-  const a = document.createElement('a')
-  a.download = name || 'download'
-  if (store.kind === 'image') {
-    a.href = store.imageUrl || `/api/workspace-image?path=${encodeURIComponent(cleaned)}`
-  } else if (store.kind === 'pdf' || store.kind === 'video') {
-    a.href = `/api/workspace-binary?path=${encodeURIComponent(cleaned)}&raw=1`
-  } else if (store.kind === 'html') {
-    // Straight from the endpoint: an artifact in Preview view has never
-    // fetched its source, so an in-memory Blob would be empty.
-    a.href = `/api/workspace-file?path=${encodeURIComponent(cleaned)}`
-  } else {
-    const blob = new Blob([store.content], { type: 'text/plain;charset=utf-8' })
-    a.href = URL.createObjectURL(blob)
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000)
-  }
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-}
-
 const canShareFile = computed(() => typeof navigator !== 'undefined' && typeof navigator.share === 'function')
 
 async function shareFile(): Promise<void> {
@@ -1535,6 +1514,8 @@ watch(
   white-space: nowrap;
 }
 .fv-text-btn:hover { border-color: var(--border-strong); }
+a.fv-text-btn { text-decoration: none; }
+.file-download-recovery { display: flex; width: fit-content; margin: var(--space-2) auto 0; }
 .fv-actions-menu .fv-menu-discuss { display: none; }
 @media (max-width: 640px) {
   .fv-discuss-btn { display: none; }
@@ -1552,7 +1533,7 @@ watch(
   background: var(--bg-elev);
   box-shadow: 0 12px 32px rgb(0 0 0 / 35%);
 }
-.fv-actions-menu button {
+.fv-actions-menu :is(button, a) {
   display: flex;
   align-items: center;
   width: 100%;
@@ -1567,11 +1548,12 @@ watch(
   text-align: left;
   cursor: pointer;
 }
-.fv-actions-menu button:hover,
-.fv-actions-menu button[data-highlighted] { background: var(--bg3); outline: none; }
+.fv-actions-menu :is(button, a):hover,
+.fv-actions-menu :is(button, a)[data-highlighted] { background: var(--bg3); outline: none; }
 .fv-actions-menu button[data-disabled] { opacity: 0.45; cursor: default; }
+.fv-actions-menu a { text-decoration: none; }
 @media (pointer: coarse) {
-  .fv-actions-menu button { min-height: var(--touch); }
+  .fv-actions-menu :is(button, a) { min-height: var(--touch); }
 }
 .fv-actions .btn-icon.ok {
   color: var(--success);
@@ -1742,7 +1724,6 @@ watch(
   .fv-meta-fields dd { margin-bottom: 6px; }
 }
 
-
 .fv-md {
   font-size: var(--text-base);
   line-height: 1.65;
@@ -1868,123 +1849,6 @@ watch(
 }
 .fv-comment-trigger:hover { filter: none; opacity: 0.9; }
 .fv-comment-trigger-icon { flex: none; }
-/* History list */
-.fv-empty {
-  padding: 24px;
-  color: var(--fg2);
-  text-align: center;
-}
-.fv-history-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.fv-history-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border);
-}
-.fv-history-line {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-.fv-history-seq {
-  font-weight: 600;
-  color: var(--fg);
-  font-family: var(--font);
-}
-.fv-history-action {
-  color: var(--accent);
-  font-size: 12px;
-}
-.fv-history-tool {
-  color: var(--fg2);
-  font-size: 11px;
-}
-.fv-history-ts {
-  color: var(--fg2);
-  font-size: 11px;
-  margin-left: auto;
-  white-space: nowrap;
-}
-.fv-history-actions {
-  display: flex;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-/* Diff view */
-.fv-diff-shell {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-}
-.fv-diff-picker {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-}
-.fv-diff-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--fg2);
-}
-.fv-diff-label select {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  color: var(--fg);
-  padding: 3px 6px;
-  border-radius: 4px;
-  font-size: 12px;
-}
-.fv-diff-arrow {
-  color: var(--fg2);
-}
-.fv-diff-pre {
-  flex: 1;
-  margin: 0;
-  padding: 12px 18px;
-  overflow: auto;
-  font-family: var(--font, monospace);
-  font-size: 12px;
-  line-height: 1.5;
-  background: var(--bg);
-}
-.fv-diff-line {
-  display: block;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.fv-diff-skip,
-.fv-diff-empty {
-  color: var(--fg2);
-}
-.fv-diff-ins {
-  background: rgba(34, 197, 94, 0.16);
-  color: #86efac;
-}
-.fv-diff-del {
-  background: rgba(248, 113, 113, 0.16);
-  color: #fca5a5;
-}
-:root.theme-light .fv-diff-ins {
-  background: rgba(34, 197, 94, 0.15);
-  color: #15803d;
-}
-:root.theme-light .fv-diff-del {
-  background: rgba(248, 113, 113, 0.15);
-  color: #b91c1c;
-}
 
 /* Edit mode */
 .fv-edit-shell {

@@ -536,7 +536,8 @@ def test_agent_raise_device_code(tmp_path: Path) -> None:
     assert len(manager.get_chat(chat.chat_id).actions) == 1
     assert aws.status_code == 422
     assert aws.json()["error"]["code"] == "invalid_action"
-    assert aws.json()["error"]["message"] == "The request was refused (invalid_param)."
+    # Managed MCP keeps the code and sanitizes the reason text.
+    assert aws.json()["error"]["message"] == "Ciaobot could not complete the operation."
     assert smuggled.status_code == 422
-    assert "(unknown_param)" in smuggled.json()["error"]["message"]
+    assert smuggled.json()["error"]["code"] == "invalid_action"
     assert len(manager.get_chat(chat.chat_id).actions) == 1

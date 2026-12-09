@@ -12,6 +12,7 @@ import type { ChatInfo, ChatMessage, ModelsResponse, ProjectInfo } from '../../l
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
 import ChatPanel from '../ChatPanel.vue'
+import ModelSelector from '../ModelSelector.vue'
 
 const PaneHeaderStub = defineComponent({
   name: 'PaneHeaderStub',
@@ -25,6 +26,14 @@ const PaneHeaderStub = defineComponent({
 
 const ChildStub = defineComponent({
   name: 'ChildStub',
+  setup() {
+    return () => h('div', { class: 'child-stub' })
+  },
+})
+
+const ModelSelectorStub = defineComponent({
+  name: 'ModelSelector',
+  props: { refreshable: Boolean, refreshing: Boolean },
   setup() {
     return () => h('div', { class: 'child-stub' })
   },
@@ -121,7 +130,7 @@ async function mountPanel(messages: ChatMessage[] = [], chatOverrides: Partial<C
       stubs: {
         ComposerSurface: false,
         PaneHeader: PaneHeaderStub,
-        ModelSelector: ChildStub,
+        ModelSelector: ModelSelectorStub,
         ChatCommentPopover: ChatCommentPopoverStub,
         CommentComposePopover: ChildStub,
         RouterLink: ChildStub,
@@ -180,6 +189,22 @@ describe('ChatPanel aligned layout', () => {
     await wrapper.get('.composer-bar .model-picker-summary').trigger('click')
     await flushPromises()
     expect(modelFetches()).toBe(2)
+    wrapper.unmount()
+  })
+
+  it('forces a model catalog refresh from inside the picker', async () => {
+    const wrapper = await mountPanel()
+    const get = vi.mocked(api.get)
+    await wrapper.get('.composer-bar .model-picker-summary').trigger('click')
+    await flushPromises()
+
+    const picker = wrapper.findComponent(ModelSelector)
+    expect(picker.exists()).toBe(true)
+    expect(picker.props('refreshable')).toBe(true)
+    picker.vm.$emit('refresh')
+    await flushPromises()
+
+    expect(get).toHaveBeenCalledWith('/api/models?refresh=1')
     wrapper.unmount()
   })
 

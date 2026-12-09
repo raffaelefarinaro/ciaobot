@@ -38,9 +38,9 @@ for current commands; do not invent version-sensitive install or login syntax.
 For provider login or installation prefer the existing Settings flow. For MCP
 sign-in use [MCP servers](/settings/extensions#mcp) (Settings → Extensions → MCP servers), whose button runs the
 agent's own MCP command. Read `references/install-and-settings.md` for setup,
-manual setup details. For an operator-run command,
-provide the command for review and point to **Chat details → Open → Terminal**;
-the user runs it. See
+manual setup details. For an operator-run command, raise it with
+`chat_needs_action` (kind `command`): the user reviews it and runs it from the
+chat's terminal (**Chat details → Open → Terminal** also works without one). See
 `references/terminal.md` for the shell's boundaries.
 
 ## Capability areas
@@ -52,7 +52,7 @@ Each area has a reference file next to this one. Open only the file the question
 | Workspaces, projects, chats | hierarchy, permission mode and file access, archiving a workspace, usage statistics and the Usage page, projects, linked repos, code mode, forks, subagents, long scripts (a subagent, or a background shell: the chat is told when it finishes), plan mode, turn resilience | `references/workspaces-and-chats.md` |
 | Memory and the vault | captured activity and proposals, the Unsure list, Memory Map, importing past conversations (the `import-conversations` skill), memory backup, shared brains | `references/memory.md` |
 | Automations | schedules, interval runs, project vs chat targets, catch-up, webhook triggers | `references/automations.md` |
-| Files | viewer and pinned panel, folder browser and folder pins, annotations, drafts, previews, document conversion, HTML artifacts, CSV tables, backlinks, keyboard shortcuts | `references/files.md` |
+| Files | viewer and pinned panel, folder browser and folder pins, annotations, drafts, previews, attachments, HTML artifacts, CSV tables, backlinks, keyboard shortcuts | `references/files.md` |
 | Skills, models | skills, subagents, slash commands, skill proposals, providers, permission modes, message queue | `references/models-and-extensions.md` |
 | Task board | the Tasks page, Delegate to agent, Approve Done | `references/tasks.md` |
 | Terminal | the browser terminal panel: where it runs, the grant and the session it rides on, sessions, the socket protocol, how to offer a suggested command, and what an agent can and cannot do | `references/terminal.md` |

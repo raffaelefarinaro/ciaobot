@@ -241,7 +241,7 @@ defineExpose({ refresh: load, save })
             <input id="care-time" v-model="time" type="time" required :aria-invalid="!!error" :aria-describedby="describedby" @input="touchedTime = true; error = ''">
           </template>
         </OnboardingField>
-        <OnboardingField id="care-timezone" label="Timezone" help="An IANA name such as Europe/Zurich.">
+        <OnboardingField id="care-timezone" label="Timezone" help="For example Europe/Zurich.">
           <template #default="{ describedby }">
             <input id="care-timezone" v-model="timezone" name="timezone" autocomplete="off" required :aria-describedby="describedby" @input="touchedZone = true; error = ''">
           </template>

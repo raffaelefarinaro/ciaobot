@@ -161,6 +161,9 @@ because it is the hand-off the next attempt reads, and bounded because the task
 file's log quotes it.
 """
 
+_MAX_RUNTIME_CHARS = 200
+"""Characters of a recorded provider or model id; longer is not an id."""
+
 MAX_HISTORY = 500
 """Records one workspace's document keeps in total.
 
@@ -251,6 +254,18 @@ class TaskAttempt:
     #: sends only notes recorded after it, so the prompt does not grow by
     #: repeating the history the chat already has.
     seen_update_id: str = ""
+    #: An agent stopped or released this task's run without the user's review.
+    #: Set by an agent stop or detach and carried onto any attempt an agent
+    #: starts for the same task afterwards; only a person's gesture (their own
+    #: stop, detach or delegation) drops it. While the task's newest attempt
+    #: carries it, an agent cannot complete the task.
+    agent_released: bool = False
+    #: The provider and model the attempt's chat was created on: the explicit
+    #: choice, else the defaults that chat resolved. A retry re-delegates on
+    #: these, so it never lands on a different, unconfirmed runtime. Empty on
+    #: rows written before they were recorded.
+    provider: str = ""
+    model: str = ""
 
     @property
     def is_live(self) -> bool:
@@ -286,6 +301,7 @@ class TaskAttempt:
             "live": self.is_live,
             "outcome": self.outcome,
             "summary": self.summary,
+            "agent_released": self.agent_released,
         }
 
 
@@ -820,6 +836,9 @@ class TaskAttemptStore:
         chat_id: str,
         attempt_id: str = "",
         state: str = "running",
+        agent_released: bool = False,
+        provider: str = "",
+        model: str = "",
     ) -> AttemptStart:
         """Begin one attempt, or hand back the live one this task already has.
 
@@ -872,6 +891,9 @@ class TaskAttemptStore:
                 created_at=now,
                 updated_at=now,
                 owner=_PROCESS_TOKEN,
+                agent_released=agent_released,
+                provider=_runtime_value(provider),
+                model=_runtime_value(model),
             )
             records[attempt.attempt_id] = attempt
             minted.append(attempt.attempt_id)
@@ -1090,6 +1112,21 @@ class TaskAttemptStore:
         self._mutate(change)
         return freed[0]
 
+    def mark_agent_released(self, attempt_id: str, released: bool) -> TaskAttempt:
+        """Set or clear :attr:`TaskAttempt.agent_released` on one attempt."""
+        now = self._now()
+        marked: list[TaskAttempt] = []
+
+        def change(records: dict[str, TaskAttempt]) -> dict[str, TaskAttempt]:
+            record = _require(records, attempt_id)
+            updated = replace(record, updated_at=now, agent_released=released)
+            records[record.attempt_id] = updated
+            marked.append(updated)
+            return records
+
+        self._mutate(change)
+        return marked[0]
+
     def report(self, attempt_id: str, outcome: str, summary: str) -> TaskAttempt:
         """Record the agent's own outcome and summary on one live attempt (#1064).
 
@@ -1169,7 +1206,16 @@ def _encode(record: TaskAttempt) -> dict[str, Any]:
         "outcome": record.outcome,
         "summary": record.summary,
         "seen_update_id": record.seen_update_id,
+        "agent_released": record.agent_released,
+        "provider": record.provider,
+        "model": record.model,
     }
+
+
+def _runtime_value(value: object) -> str:
+    """A recorded provider or model id, or ``""`` for anything that is not one."""
+    text = value.strip() if isinstance(value, str) else ""
+    return text if 0 < len(text) <= _MAX_RUNTIME_CHARS and text.isprintable() else ""
 
 
 def _decode_entry(attempt_id: Any, entry: Any, *, path_name: str) -> TaskAttempt:
@@ -1237,6 +1283,11 @@ def _decode_entry(attempt_id: Any, entry: Any, *, path_name: str) -> TaskAttempt
         outcome=outcome if outcome in OUTCOMES else "",
         summary=_summary(summary) if isinstance(summary, str) else "",
         seen_update_id=_seen_update_id(entry.get("seen_update_id")),
+        # Absent on older rows: nothing an agent released was recorded then.
+        agent_released=entry.get("agent_released") is True,
+        # Absent on older rows: a retry of one reads its chat instead.
+        provider=_runtime_value(entry.get("provider")),
+        model=_runtime_value(entry.get("model")),
     )
 
 
@@ -1359,19 +1410,11 @@ MAX_INSTRUCTIONS_CHARS = 4000
 #: a prompt. The newest notes are kept and the rest are named as left out.
 MAX_PROGRESS_PROMPT_CHARS = 20000
 
-#: How the agent says how far it got (#1064). One command, named in full in
-#: every prompt, because a turn that ends without it is read as unfinished.
-REPORT_COMMAND = (
-    "ciao task report {task_id} --outcome done|blocked|needs_input --summary-file <file.md>"
-)
+#: How the agent says how far it got (#1064), named in full in every prompt,
+#: because a turn that ends without it is read as unfinished.
 MCP_REPORT_COMMAND = (
     "the ciaobot MCP task_report tool with task_id `{task_id}`, outcome "
     "`done`, `blocked`, or `needs_input`, and a Markdown summary"
-)
-PROGRESS_COMMAND = (
-    "ciao task get {task_id}\n"
-    "  ciao task add-update {task_id} --revision <the revision that get returned> "
-    "--text-file <file.md>"
 )
 MCP_PROGRESS_COMMAND = (
     "call the ciaobot MCP task_get tool with task_id `{task_id}`, then call "
@@ -1381,7 +1424,7 @@ MCP_PROGRESS_COMMAND = (
 
 #: The instruction, in full. Explicit about the two things a finishing agent gets
 #: wrong: the turn's end is not the report, and closing the task is the user's
-#: gesture. ``{report}`` is :data:`REPORT_COMMAND` for this task.
+#: gesture. ``{report}`` is :data:`MCP_REPORT_COMMAND` for this task.
 DELEGATION_INSTRUCTION = (
     "You have been handed one task from this workspace's task board. Do the work "
     "the task describes.\n"
@@ -1392,7 +1435,7 @@ DELEGATION_INSTRUCTION = (
     "- `blocked`: you cannot go on (missing access, a failing dependency, a "
     "decision that is not yours).\n"
     "- `needs_input`: you need an answer from the user before you can go on.\n"
-    "The summary file is Markdown: what you did, where the results are, and what "
+    "The summary is Markdown: what you did, where the results are, and what "
     "is left. It is saved on the task and is what the next attempt starts from. "
     "A turn that ends without a report is shown to the user as unfinished.\n"
     "\n"
@@ -1467,7 +1510,6 @@ def build_prompt(
     instructions: str = "",
     updates: tuple[TaskUpdate, ...] = (),
     task_rules: str = "",
-    managed_mcp: bool = False,
 ) -> str:
     """The user prompt for one delegated task.
 
@@ -1494,13 +1536,10 @@ def build_prompt(
     *task_rules* is the pre-fenced standing guidance from ``Task-Rules.md``. It is
     not part of the work, and the description and instructions outrank it.
     """
-    instruction = DELEGATION_INSTRUCTION
-    if managed_mcp:
-        instruction = instruction.replace("The summary file is Markdown:", "The summary is Markdown:")
     header = [
-        instruction.format(
-            report=(MCP_REPORT_COMMAND if managed_mcp else REPORT_COMMAND).format(task_id=task_id),
-            progress=(MCP_PROGRESS_COMMAND if managed_mcp else PROGRESS_COMMAND).format(task_id=task_id),
+        DELEGATION_INSTRUCTION.format(
+            report=MCP_REPORT_COMMAND.format(task_id=task_id),
+            progress=MCP_PROGRESS_COMMAND.format(task_id=task_id),
         ),
         "",
         f"Title: {title}",
@@ -1612,7 +1651,6 @@ def build_resume_prompt(
     task_id: str,
     detail: str = "",
     updates: tuple[TaskUpdate, ...] = (),
-    managed_mcp: bool = False,
 ) -> str:
     """The continuation prompt for resuming one attempt in its own chat.
 
@@ -1634,24 +1672,21 @@ def build_resume_prompt(
         "the task done — the user reviews the result and closes it themselves.",
         "",
         "Before you end your turn, report how far you got with "
-        + (MCP_REPORT_COMMAND if managed_mcp else REPORT_COMMAND).format(task_id=task_id)
+        + MCP_REPORT_COMMAND.format(task_id=task_id)
         + ". A turn that ends without a report is shown as unfinished.",
+        "",
+        "When you reach a milestone, hit a blocker, or finish a distinct step, "
+        "record one short progress note: " + MCP_PROGRESS_COMMAND.format(task_id=task_id)
+        + ". A progress note does not complete the task.",
     ]
-    if managed_mcp:
-        lines += [
-            "",
-            "When you reach a milestone, hit a blocker, or finish a distinct step, "
-            "record one short progress note: " + MCP_PROGRESS_COMMAND.format(task_id=task_id)
-            + ". A progress note does not complete the task.",
-        ]
     if updates:
         lines += ["", *_progress_lines(updates)]
     return "\n".join(lines)
 
 
 def task_delegation_helper(
-    *, task_id: str, task_revision: str, attempt_id: str
-) -> dict[str, str]:
+    *, task_id: str, task_revision: str, attempt_id: str, require_selected_model: bool = False,
+) -> dict[str, str | bool]:
     """The provenance a delegated chat carries, in the shape the store validates.
 
     This kind is what makes a delegated task's chat findable again after a
@@ -1666,6 +1701,7 @@ def task_delegation_helper(
         "task_id": task_id,
         "task_revision": task_revision,
         "attempt_id": attempt_id,
+        **({"require_selected_model": True} if require_selected_model else {}),
     }
 
 

@@ -127,6 +127,21 @@ describe('error toast Fix action', () => {
   })
 })
 
+describe('error toast without a fix', () => {
+  it('shows a user-input error as an alert with no Fix action', async () => {
+    const { wrapper, store } = mountToast()
+    store.pushErrorToast('Could not attach huge.png', 'Larger than the 10 MB image limit.', { noFix: true })
+    await wrapper.vm.$nextTick()
+
+    const toast = wrapper.get('.toast')
+    expect(toast.classes()).toContain('toast-error')
+    expect(toast.attributes('role')).toBe('alert')
+    expect(toast.find('.toast-fix').exists()).toBe(false)
+    expect(toast.find('.toast-close').exists()).toBe(true)
+    wrapper.unmount()
+  })
+})
+
 describe('modal layering', () => {
   it('toasts drop under an open modal dialog', async () => {
     const { wrapper, store } = mountToast()

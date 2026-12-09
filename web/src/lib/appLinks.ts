@@ -12,7 +12,7 @@ import { EXTENSION_SECTIONS, SETTINGS_NAV } from './settingsNav'
  * handlers that already own rendered markdown.
  *
  * Only addresses with a stable, shareable meaning are listed. A task id is the
- * 32-hex record id `ciao task list` returns; a short prefix is not an id. A
+ * 32-hex record id `task_list` returns; a short prefix is not an id. A
  * conversation is named by its own id, `chat-` plus eight lowercase hex
  * characters. A page is an exact path — no query strings, no arbitrary
  * fragments, and no `/api`, `/ws` or protocol-relative addresses. Adding one is a

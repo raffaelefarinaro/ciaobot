@@ -55,6 +55,22 @@ def test_a_re_announced_call_is_one_activity_line() -> None:
     assert activity["content"].splitlines() == ["⚙️ bash ls -la", "⚙️ read /x"]
 
 
+def test_skill_names_survive_live_updates_and_journal_replay() -> None:
+    from ciao.providers.acp.normalize import UpdateNormalizer
+    from ciao.web.chat_broker import event_to_json
+
+    normalizer = UpdateNormalizer(SimpleNamespace(model_config_id="model"), "session")
+    frames = [
+        {"sessionUpdate": "tool_call", "toolCallId": "a", "name": "skill"},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "a", "rawInput": {"id": "docs"}},
+        {"sessionUpdate": "tool_call", "toolCallId": "b", "name": "skill", "rawInput": {"id": "pdf"}},
+    ]
+    records = [event_to_json(event) for frame in frames for event in normalizer.feed(frame)]
+    assert [record.get("tool_input", "") for record in records] == ["", "docs", "pdf"]
+    rows = _render([*records, {"type": "tool_use", "tool_name": "Skill", "tool_use_id": "legacy"}])
+    assert rows[-1]["content"].splitlines() == ["⚡ Skill docs", "⚡ Skill pdf", "⚡ Skill"]
+
+
 def test_launch_ack_is_running_and_the_terminal_status_is_done() -> None:
     rows = _render([
         _call("c1", "[general] Sleep 5 then reply done"),

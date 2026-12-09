@@ -277,8 +277,7 @@ describe('ProjectView chat rows', () => {
 
 // The Overview / Automations tabs became plain sections on one page (the
 // aligned-pages redesign): every capability stays reachable without a tab
-// switch, so the tablist contract no longer applies here. TabBar keeps its own
-// suite for the views that still use it.
+// switch, so the tablist contract no longer applies here.
 describe('ProjectView layout', () => {
   beforeEach(() => {
     setActivePinia(createPinia())

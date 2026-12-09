@@ -15,6 +15,10 @@ struct WidgetPreviewView: View {
                     tile(.accessoryRectangular, width: 172, height: 76, accessory: true)
                 }
                 tile(.systemMedium, width: 364, height: 170)
+                // A compact large family in the system's accented rendering:
+                // the same glyphs, in the tinted mode that hid the old PNG mark.
+                tile(.systemLarge, width: 292, height: 311)
+                    .environment(\.widgetRenderingMode, .accented)
                 tile(.systemLarge, width: 364, height: 382)
             }
             .padding(.vertical, 24)
@@ -23,8 +27,8 @@ struct WidgetPreviewView: View {
         .background(LinearGradient(colors: [Color(hex: "#3B3524"), Color(hex: "#1D2433")], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
     }
 
-    private func tile(_ family: WidgetFamily, width: CGFloat, height: CGFloat, accessory: Bool = false) -> some View {
-        ChatsWidgetView(entry: entry, familyOverride: family)
+    private func tile(_ family: WidgetFamily, width: CGFloat, height: CGFloat, accessory: Bool = false, entry: ChatsEntry? = nil) -> some View {
+        ChatsWidgetView(entry: entry ?? self.entry, familyOverride: family)
             .padding(accessory ? 6 : 16)
             .frame(width: width, height: height, alignment: .topLeading)
             .background(accessory ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color("CanvasColor")),

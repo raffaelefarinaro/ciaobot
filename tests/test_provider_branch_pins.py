@@ -186,7 +186,7 @@ def _half_archived_manager(tmp_path: Path, provider: str, *, blob: bool):
     archive.mkdir(parents=True)
     (archive / "2026-01-01.md").write_text("# archived", encoding="utf-8")
     manager._transcripts = SimpleNamespace(
-        current_path=lambda ctx, p="claude": tmp_path / "missing.md",
+        has_current=lambda ctx, p="claude": False,
         archive_dir=lambda ctx, p="claude": archive,
     )
     manager._config = SimpleNamespace(
@@ -235,7 +235,7 @@ async def test_history_source_is_local_transcript_only_for_non_claude(
     monkeypatch.setattr(transcript_service, "_acp_history_rows", no_acp_rows)
     current = [{"role": "assistant", "text": "LOCAL"}]
     pcm = SimpleNamespace(
-        _transcripts=SimpleNamespace(current_messages=lambda ctx, p: current),
+        _transcripts=SimpleNamespace(current_messages=lambda ctx, p, **_kw: current),
         _agent_root_for_chat=lambda chat_id: tmp_path,
     )
     config = SimpleNamespace(workspace_root=tmp_path)
@@ -410,7 +410,7 @@ async def test_history_edge_ids_serve_the_local_transcript(tmp_path: Path, monke
     monkeypatch.setattr(transcript_service, "_acp_history_rows", no_acp_rows)
     current = [{"role": "assistant", "text": "LOCAL"}]
     pcm = SimpleNamespace(
-        _transcripts=SimpleNamespace(current_messages=lambda ctx, p: current),
+        _transcripts=SimpleNamespace(current_messages=lambda ctx, p, **_kw: current),
         _agent_root_for_chat=lambda chat_id: tmp_path,
     )
     chat = SimpleNamespace(

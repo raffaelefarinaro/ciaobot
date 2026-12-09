@@ -216,20 +216,3 @@ def test_chat_get_without_messages_is_the_metadata_only_shape(tmp_path: Path) ->
     assert data["chat_id"] == "chat-00"
 
 
-def _proposal_queue(vault: Path, count: int) -> None:
-    queue = vault / "Workspace" / "Memory-Proposals.md"
-    queue.parent.mkdir(parents=True)
-    queue.write_text(
-        "\n".join(f"- [memory] Proposal number {i:03d} about the workspace" for i in range(count)) + "\n",
-        encoding="utf-8",
-    )
-
-
-def _proposal_args(tmp_path: Path, count: int) -> list[str]:
-    """An explicit vault root and workspace, so the queue is the one written here."""
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    vault = tmp_path / "vault"
-    _proposal_queue(vault, count)
-    return ["--workspace", str(workspace), "--vault-root", str(vault)]
-

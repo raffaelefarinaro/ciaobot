@@ -1053,7 +1053,9 @@ onMounted(async () => {
   }
   notificationInbox.init()
   startLatestStatusSync()
-  taskStore.fetchSchedules().catch(() => {})
+  // A mounted chat or Automations page may already be reading; a second
+  // identical GET adds nothing, and schedules_changed keeps the list fresh.
+  if (!taskStore.scheduleLoading) taskStore.fetchSchedules().catch(() => {})
   // The route is re-read here, after the awaits, never captured before them.
   // A slow `fetchAll()` is long enough for the user to have navigated, and a
   // stale pre-fetch route would clear a chat they opened in the meantime —

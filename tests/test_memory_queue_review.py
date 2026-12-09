@@ -68,7 +68,7 @@ async def proposals(
                   explicit=explicit, conflicting=conflicting)
 
     async def fake(_model: str, _evidence: str, *, instructions: str, request_id: str) -> str:
-        return '{"proposals":[{"statement":"First statement."},{"statement":"Second statement."}]}'
+        return '{"proposals":[{"statement":"First statement.","basis":"user_said"},{"statement":"Second statement.","basis":"inferred"}]}'
 
     assert await run_extraction(store, source.capture_id, {ROUTE: fake}) == "proposed"
     return source

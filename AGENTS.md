@@ -29,6 +29,9 @@
   workspace data and operator credentials out of commits.
 - Standalone harnesses do not get pytest isolation. Use a disposable home and
   workspace; set `CIAO_MEMORY_DIR` and `CIAO_LAUNCH_AGENTS_DIR` to scratch paths.
+  A shell started from a Ciaobot chat inherits that chat's `CIAO_WORKSPACE` and
+  other `CIAO_*` variables: unset or override them to the disposable workspace
+  before starting any engine.
   Live `python -m evals` requires a detached worktree and its own venv.
 - Use a branch off `develop`, preferably in a worktree. If reusing the main
   checkout's editable venv, set `PYTHONPATH=$PWD` from the worktree root.

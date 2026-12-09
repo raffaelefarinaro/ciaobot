@@ -46,6 +46,13 @@ _PROJECT_IMAGE_EXTS = frozenset({
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".avif", ".bmp", ".ico",
 })
 
+# Desktop import copies these document types into the project; other regular
+# files are referenced in place. CSV uses the text viewer.
+PROJECT_DOCUMENT_EXTENSIONS = frozenset({
+    ".doc", ".docx", ".docm", ".ppt", ".pps", ".pot", ".pptx", ".pptm", ".ppsx", ".ppsm",
+    ".xls", ".xlsx", ".xlsm", ".xlsb", ".odt", ".ods", ".odp", ".rtf", ".epub", ".csv", ".pdf",
+})
+
 _PROJECT_UPLOAD_MAX_BYTES = 50 * 1024 * 1024  # 50 MB
 
 _HANDOVER_ROLES = {"user", "assistant", "system"}
@@ -87,15 +94,8 @@ def _classify_file(path: Path) -> str:
 # convention".
 _VAULT_FOLDER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
-# A memory pass whose source is a saved task resolution (#1154): the completion
-# id is the 32-hex mint from ``ciao.task_resolution``, the digest is the SHA-256
-# of the resolution text. ``MEMORY_PASS_RESOLUTION_MAX`` bounds that text, so a
-# resolution too long to fit a helper is refused at enqueue, not truncated.
-TASK_COMPLETION_SOURCE = "task_completion"
-PROJECT_CLOSURE_SOURCE = "project_closure"
+# Bounds a project's closure note: one too long is refused, not truncated.
 MEMORY_PASS_RESOLUTION_MAX = 8000
-_COMPLETION_ID_RE = re.compile(r"^[0-9a-f]{32}$")
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 # A board task id / attempt id in a `task_delegation` helper, and the SHA-256 hex
 # of the task file's bytes. Deliberately re-declared rather than imported from
@@ -132,6 +132,33 @@ def _project_reference_key(value: str) -> str:
     """Normalize a display name or vault-folder slug for context matching."""
 
     return re.sub(r"[\W_]+", "-", str(value).casefold()).strip("-")
+
+
+PROJECT_NAME_MAX_CHARS = 120
+_REFUSED_NAME_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
+
+
+def check_project_name(name: str) -> str:
+    """Return the trimmed name, or raise ValueError when it names no vault folder.
+
+    Refused: empty, over ``PROJECT_NAME_MAX_CHARS``, a path separator, a control
+    or invisible format character or a line/paragraph separator (``Cc``, ``Cf``,
+    ``Zl``, ``Zp``: U+202E and U+200B spoof how a name reads), only dots, or
+    nothing left once slugified. Checked on create and rename only, so a row
+    stored before a rule existed still loads.
+    """
+    clean = name.strip() if isinstance(name, str) else ""
+    if not clean:
+        raise ValueError("Project name is required.")
+    if len(clean) > PROJECT_NAME_MAX_CHARS:
+        raise ValueError(f"A project name is at most {PROJECT_NAME_MAX_CHARS} characters.")
+    if any(ch in "/\\" or unicodedata.category(ch) in _REFUSED_NAME_CATEGORIES for ch in clean) or not clean.strip("."):
+        raise ValueError(
+            "A project name cannot contain path separators, control, invisible or line-break characters, or only dots."
+        )
+    if not _project_reference_key(clean):
+        raise ValueError("A project name needs at least one letter or digit.")
+    return clean
 
 
 def _stable_vault_project_id(workspace: str, vault_folder: str) -> str:
@@ -172,12 +199,31 @@ def _runtime_label(provider: str, model: str) -> str:
     return f"{label} / {model}"
 
 
+# Fields only the engine writes onto a handover marker: a caller-supplied row
+# (a fork's copied history) must not carry them.
+_ENGINE_ROW_FIELDS = frozenset({"sent_context", "transcript_start"})
+
+
 def strip_engine_fields(messages: list[Any] | None) -> list[Any]:
-    """Drop the engine-written ``sent_context`` a caller-supplied row must not carry."""
+    """Drop the engine-written marker fields a caller-supplied row must not carry."""
     return [
-        {k: v for k, v in m.items() if k != "sent_context"} if isinstance(m, dict) else m
+        {k: v for k, v in m.items() if k not in _ENGINE_ROW_FIELDS} if isinstance(m, dict) else m
         for m in (messages or [])
     ]
+
+
+def handover_transcript_start(rows: list[dict]) -> int:
+    """Durable turns of the current provider's transcript that predate its stint.
+
+    The newest handover marker records how many turns the new provider's
+    transcript already held (an earlier stint on that provider, already carried
+    in the handover rows), so those turns are neither shown nor carried twice.
+    """
+    for row in reversed(rows):
+        if row.get("role") == "system" and row.get("origin") == "handover":
+            start = row.get("transcript_start")
+            return start if type(start) is int and start > 0 else 0
+    return 0
 
 
 def _clean_handover_messages(messages: list[dict] | None) -> list[dict]:
@@ -224,6 +270,9 @@ def _clean_handover_messages(messages: list[dict] | None) -> list[dict]:
         sent_context = raw.get("sent_context")
         if isinstance(sent_context, str) and sent_context:
             entry["sent_context"] = sent_context
+        transcript_start = raw.get("transcript_start")
+        if type(transcript_start) is int and transcript_start > 0 and origin == "handover":
+            entry["transcript_start"] = transcript_start
         rows.append(entry)
     return rows
 
@@ -689,10 +738,9 @@ def _normalize_memory_pass_helper(value: dict[str, Any]) -> dict[str, Any]:
         return {}
     if str(value.get("archive_policy") or "") != "when_clean":
         return {}
-    if str(value.get("source_kind") or "") == TASK_COMPLETION_SOURCE:
-        return _normalize_task_completion_pass(value, state)
-    if str(value.get("source_kind") or "") == PROJECT_CLOSURE_SOURCE:
-        return _normalize_project_closure_pass(value, state)
+    # A retired task-completion or project-closure pass has no source chat, so
+    # it fails closed below: the chat loads as an ordinary Memory-project chat
+    # and is never dispatched.
     source_chat_id = str(value.get("source_chat_id") or "")
     if not source_chat_id or len(source_chat_id) > 128:
         return {}
@@ -706,101 +754,7 @@ def _normalize_memory_pass_helper(value: dict[str, Any]) -> dict[str, Any]:
         "state": state,
         "archive_policy": "when_clean",
     }
-    # A pass may carry a focus (#1069): "approved_task" is a delegated task the
-    # user approved as done correctly, and the pass extracts how it was done. An
-    # unknown focus is dropped, not refused — the pass is still a pass.
-    if value.get("focus") == "approved_task":
-        normalized["focus"] = "approved_task"
-        normalized["task_title"] = str(value.get("task_title") or "")[:200]
-        normalized["task_summary"] = str(value.get("task_summary") or "")[:4000]
-        normalized["completion_id"] = str(value.get("completion_id") or "")[:64]
-        normalized["completed_at"] = str(value.get("completed_at") or "")[:64]
-        # Over-length is dropped, not sliced: a cut resolution reads as the user's words.
-        resolution = str(value.get("user_resolution") or "")
-        normalized["user_resolution"] = (
-            resolution if len(resolution) <= MEMORY_PASS_RESOLUTION_MAX else ""
-        )
-        normalized["task_path"] = str(value.get("task_path") or "")[:512]
     return normalized
-
-
-def _normalize_task_completion_pass(value: dict[str, Any], state: str) -> dict[str, Any]:
-    """A task-completion pass (#1154): the pass reads a saved resolution, not a chat.
-
-    It has no source chat, so the task file and the completion id name what it
-    is about instead. Fail closed on every field the pass cites or hashes: a
-    resolution whose SHA-256 does not match the stored digest is a value this
-    code did not write, and a helper without it would be a pass with nothing to
-    read.
-    """
-    task_path = str(value.get("task_path") or "")
-    completion_id = str(value.get("completion_id") or "")
-    resolution = value.get("resolution")
-    digest = str(value.get("resolution_sha256") or "")
-    if not task_path or len(task_path) > 512:
-        return {}
-    if not _COMPLETION_ID_RE.fullmatch(completion_id):
-        return {}
-    if not isinstance(resolution, str) or not resolution.strip():
-        return {}
-    if len(resolution) > MEMORY_PASS_RESOLUTION_MAX:
-        return {}
-    if not _SHA256_RE.fullmatch(digest):
-        return {}
-    if hashlib.sha256(resolution.encode("utf-8")).hexdigest() != digest:
-        return {}
-    return {
-        "kind": "memory_pass",
-        "source_kind": TASK_COMPLETION_SOURCE,
-        "source_chat_id": "",
-        "task_path": task_path,
-        "completion_id": completion_id,
-        "completed_at": str(value.get("completed_at") or "")[:64],
-        "resolution": resolution,
-        "resolution_sha256": digest,
-        "relayed_by_agent": value.get("relayed_by_agent") is True,
-        "archive_path": "",
-        "doc_path": "",
-        "source_title": "",
-        "source_project": "",
-        "state": state,
-        "archive_policy": "when_clean",
-    }
-
-
-def _normalize_project_closure_pass(value: dict[str, Any], state: str) -> dict[str, Any]:
-    """A project-closure pass: the note and outcome, not a chat transcript."""
-    folder = str(value.get("vault_folder") or "")
-    outcome = str(value.get("outcome") or "")
-    note = value.get("note")
-    digest = str(value.get("note_sha256") or "")
-    if not folder or len(folder) > 200 or "/" in folder or "\\" in folder:
-        return {}
-    if outcome not in {"completed", "stopped"}:
-        return {}
-    if not isinstance(note, str) or len(note) > MEMORY_PASS_RESOLUTION_MAX:
-        return {}
-    if not _SHA256_RE.fullmatch(digest):
-        return {}
-    if hashlib.sha256(note.encode("utf-8")).hexdigest() != digest:
-        return {}
-    return {
-        "kind": "memory_pass",
-        "source_kind": PROJECT_CLOSURE_SOURCE,
-        "source_chat_id": "",
-        "vault_folder": folder,
-        "project_name": str(value.get("project_name") or "")[:200],
-        "outcome": outcome,
-        "note": note,
-        "note_sha256": digest,
-        "recorded_at": str(value.get("recorded_at") or "")[:64],
-        "archive_path": "",
-        "doc_path": "",
-        "source_title": str(value.get("project_name") or "")[:200],
-        "source_project": str(value.get("project_name") or "")[:200],
-        "state": state,
-        "archive_policy": "when_clean",
-    }
 
 
 def _normalize_task_delegation_helper(value: dict[str, Any]) -> dict[str, Any]:
@@ -808,10 +762,12 @@ def _normalize_task_delegation_helper(value: dict[str, Any]) -> dict[str, Any]:
 
     This kind is what makes a delegated board task's chat findable again after a
     reload, a second device or a restart: it is the only record of which task
-    and which attempt a chat belongs to. Every field is therefore required and
+    and which attempt a chat belongs to. The identity fields are required and
     typed — both ids are the 32 lowercase hex this codebase mints, and the
     revision is the 64-hex SHA-256 of the task file's exact bytes, because a
-    value that is not one is a value this code did not write.
+    value that is not one is a value this code did not write. The optional model
+    confirmation flag is present only while an explicit selection still needs
+    its first successful turn and has not been explicitly cleared.
     """
     task_id = str(value.get("task_id") or "")
     if not _BOARD_TASK_ID_RE.fullmatch(task_id):
@@ -827,6 +783,7 @@ def _normalize_task_delegation_helper(value: dict[str, Any]) -> dict[str, Any]:
         "task_id": task_id,
         "task_revision": task_revision,
         "attempt_id": attempt_id,
+        **({"require_selected_model": True} if value.get("require_selected_model") is True else {}),
     }
 
 

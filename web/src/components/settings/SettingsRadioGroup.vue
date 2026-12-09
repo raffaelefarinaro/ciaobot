@@ -57,4 +57,3 @@ function onKeydown(event: KeyboardEvent) {
 }
 </script>
 
-<style scoped src="./settingsPanels.css"></style>

@@ -88,7 +88,7 @@ def test_workspace_local_source_and_revision(tmp_path: Path) -> None:
 
 def test_custom_shadow_is_eligible(tmp_path: Path) -> None:
     packaged = resources.files("ciao.stock").joinpath("skills")
-    shadow = "convert-documents-to-markdown"
+    shadow = "html-artifact"
     assert shadow in {e.name for e in packaged.iterdir() if e.is_dir()}, (
         "the shadow has to shadow a name that actually ships"
     )
@@ -214,20 +214,17 @@ def test_symlink_components_are_rejected(
 
 
 def test_shared_sources_are_ineligible(tmp_path: Path) -> None:
-    from ciao.sync_skills import mirror_shared_skill_sources
-
     config = _config(tmp_path, "personal")
     root = config.agent_root("personal")
     (root / "skills").mkdir(parents=True)
     shared = tmp_path / "skills-src"
     _write_skill_file(shared / "shared-demo", "shared-demo", "Applies everywhere")
 
-    # The real mirror: one edit in skills-src, N roots, a link in each catalog.
-    linked, pruned = mirror_shared_skill_sources(root, shared)
-
-    assert (linked, pruned) == (1, 0)
-    # A symlink on POSIX, a junction on Windows: the link module answers for both.
-    assert is_link(root / ".claude" / "skills" / "shared-demo")
+    # A shared source linked into the root's catalog, not owned by the root.
+    catalog = root / ".claude" / "skills"
+    catalog.mkdir(parents=True)
+    (catalog / "shared-demo").symlink_to(shared / "shared-demo", target_is_directory=True)
+    assert is_link(catalog / "shared-demo")
     assert eligible_owned_skills(config, "personal") == []
     with pytest.raises(ValueError, match="owns no canonical source"):
         resolve_owned_skill(config, "personal", "shared-demo")

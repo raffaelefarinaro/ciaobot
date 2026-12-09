@@ -18,6 +18,7 @@ import { routeLocationKey, routerKey } from 'vue-router'
 import TaskWorkspaceSurface from '../TaskWorkspaceSurface.vue'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskSignalsStore } from '../../stores/taskSignals'
+import { useTaskStore } from '../../stores/tasks'
 import type { Task, TaskRow } from '../../lib/types'
 
 const apiGet = vi.hoisted(() => vi.fn())
@@ -475,7 +476,7 @@ describe('TaskWorkspaceSurface overlay mode', () => {
     wrapper.unmount()
   })
 
-  it('lands on the delegated chat and ends the overlay instead of reopening the editor', async () => {
+  it('lands on the delegated chat using the model picked in the overlay editor', async () => {
     answerWith(BOARD, 'Write the runbook.')
     apiPost.mockResolvedValue({
       workspace: 'personal',
@@ -488,6 +489,13 @@ describe('TaskWorkspaceSurface overlay mode', () => {
       task: { ...task({ chat_id: 'chat-9', assignee: 'agent' }), revision: THIRD_REVISION, body: '' },
     })
     const store = useProjectStore()
+    store.workspaceRegistryStatus = 'ready'
+    store.workspaces = [{ name: 'personal', vault_root: '/tmp/vault', default_provider: 'opencode' }]
+    useTaskStore().models = {
+      models: ['vendor/fable'], default: 'openai/gpt-6.1-terra',
+      provider_models: { claude: ['vendor/fable'], opencode: ['vendor/fable', 'openai/gpt-6.1-terra'] },
+      provider_defaults: { opencode: 'openai/gpt-6.1-terra' },
+    }
     const open = vi.spyOn(store, 'openChatFromDeepLink').mockImplementation(async (chatId: string) => {
       store.activeChatId = chatId
     })
@@ -508,11 +516,25 @@ describe('TaskWorkspaceSurface overlay mode', () => {
     await flushPromises()
     await nextTick()
     const preview = wrapper.findAll('.task-sheet').find((sheet) => sheet.find('#task-delegate-title').exists())!
+    const chip = preview.get('.task-delegate-model')
+    const fable = (section: string) => preview.get(
+      `[role="option"][data-section="${section}"][data-model="vendor/fable"]`,
+    )
+    await chip.trigger('click')
+    await flushPromises()
+    await fable('anthropic').trigger('click')
+    await chip.trigger('click')
+    await flushPromises()
+    expect(fable('anthropic').attributes('aria-selected')).toBe('true')
+    expect(fable('opencode').attributes('aria-selected')).toBe('false')
+    await chip.trigger('click')
     await preview.get('.btn-primary').trigger('click')
     await flushPromises()
     await nextTick()
 
-    expect(apiPost).toHaveBeenCalledWith('/api/tasks/ship/delegate', expect.objectContaining({ workspace: 'personal' }))
+    expect(apiPost).toHaveBeenCalledWith('/api/tasks/ship/delegate', {
+      workspace: 'personal', expected_revision: NEXT_REVISION, provider: 'claude', model: 'vendor/fable',
+    })
     expect(open).toHaveBeenCalledWith('chat-9')
     // Neither the sheet nor the editor it was opened from comes back.
     expect(wrapper.find('#task-delegate-title').exists()).toBe(false)

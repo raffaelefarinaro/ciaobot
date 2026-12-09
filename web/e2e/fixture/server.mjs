@@ -207,7 +207,7 @@ const NATIVE_BACKGROUND_TRANSCRIPT = [
  * user's instructions in their own fence (fence tokens in user text escaped).
  */
 const TASK_HANDOVER_PROMPT = [
-  'You are working on a task from the board. When you finish, report with `ciao task report ship`.',
+  'You are working on a task from the board. When you finish, report with `task_report`.',
   '',
   'Title: Iciar: reply to Xmas 2026 email',
   'Status: in_progress',
@@ -858,11 +858,6 @@ const GET_ROUTES = {
     workspace: url.searchParams.get('workspace') || WORKSPACES[0].name,
     questions: [], next_questions_after: null, captures: [], proposals: [], next_after: null,
   }),
-  // No skill suggestions yet; the Skills spec answers the route itself.
-  '/api/memory/skill-proposals': (req, url) => {
-    const workspace = url.searchParams.get('workspace') || WORKSPACES[0].name
-    return { workspace, found: false, items: [], counts: { waiting: 0 }, skipped: 0, truncated: false }
-  },
   '/api/memory/proposals': (req, url) => {
     const workspace = url.searchParams.get('workspace') || WORKSPACES[0].name
     return { workspace, found: true, items: [], counts: { waiting: 0 }, skipped: 0, truncated: false }
@@ -1343,6 +1338,16 @@ const server = http.createServer(async (req, res) => {
     })
     res.end(PNG_1X1)
     return
+  }
+
+  if (pathname === '/api/workspace-binary' &&
+      url.searchParams.get('path') === '/fixture/work/exports/brief.docx' &&
+      url.searchParams.get('download') === '1') {
+    res.writeHead(200, {
+      'content-type': 'application/octet-stream',
+      'content-disposition': 'attachment; filename="brief.docx"',
+    })
+    return res.end(Buffer.from([0x50, 0x4b, 0x03, 0x04, 0xff, 0x00]))
   }
 
   if (pathname.startsWith('/api/')) {

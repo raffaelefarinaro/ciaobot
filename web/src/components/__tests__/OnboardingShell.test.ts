@@ -7,7 +7,7 @@ const context = { target: { kind: 'installation' as const }, workspace: 'studio'
 
 describe('OnboardingShell', () => {
   it('renders stage, summary and navigation without domain side effects', async () => {
-    const wrapper = mount(OnboardingShell, { props: { context, step: 'location', busy: false, error: null, conflict: false, canContinue: true }, slots: { stage: '<button>Stage action</button>', summary: '<p>Ready</p>' } })
+    const wrapper = mount(OnboardingShell, { props: { context, step: 'runtime', busy: false, error: null, conflict: false, canContinue: true }, slots: { stage: '<button>Stage action</button>', summary: '<p>Ready</p>' } })
     expect(wrapper.text()).toContain('Stage action')
     expect(wrapper.text()).toContain('Ready')
     await wrapper.get('button.continue').trigger('click')
@@ -34,5 +34,13 @@ describe('OnboardingShell', () => {
     expect(wrapper.text()).toContain('changed elsewhere')
     expect(wrapper.get('button.continue').attributes('disabled')).toBeDefined()
     expect(wrapper.get('button.back').attributes('disabled')).toBeDefined()
+  })
+
+  it('has no Back on the first step of the journey', () => {
+    const full = mount(OnboardingShell, { props: { context, step: 'location', busy: false, error: null, conflict: false, canContinue: true } })
+    expect(full.find('button.back').exists()).toBe(false)
+    const short = mount(OnboardingShell, { props: { context: { ...context, journey: 'short' as const }, step: 'runtime', busy: false, error: null, conflict: false, canContinue: true } })
+    expect(short.find('button.back').exists()).toBe(false)
+    expect(short.findAll('nav li')).toHaveLength(3)
   })
 })

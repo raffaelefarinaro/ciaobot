@@ -36,8 +36,3 @@ export function commandOrigin(command: { editable?: boolean; scope?: string }): 
 export function subagentOrigin(agent: { editable?: boolean; scope?: string }): AssetOrigin {
   return commandOrigin(agent)
 }
-
-/** Project `.mcp.json` servers are always operator-authored. */
-export function mcpServerOrigin(_srv: { name?: string; source?: string }): AssetOrigin {
-  return 'custom'
-}

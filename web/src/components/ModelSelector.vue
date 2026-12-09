@@ -32,8 +32,14 @@ interface Props {
   disabled?: boolean
   placement?: 'bottom-start' | 'bottom-end' | 'top-start' | 'top-end'
   activeModels?: string[]
+  /** Restrict the highlight to one provider when model ids can overlap. */
+  activeSection?: string
   triggerless?: boolean
   mobileSheet?: boolean
+  /** Show a button that asks the caller to reload the model catalog. */
+  refreshable?: boolean
+  /** Whether a caller-requested catalog refresh is still running. */
+  refreshing?: boolean
   // When set, only the section with this key is shown. Used by the
   // image-capability card's "Open picker" to land the user on the current
   // backend instead of the full cross-provider list.
@@ -59,6 +65,8 @@ const props = withDefaults(defineProps<Props>(), {
   activeModels: () => [],
   triggerless: false,
   mobileSheet: false,
+  refreshable: false,
+  refreshing: false,
   labelledBy: '',
   describedBy: '',
 })
@@ -67,6 +75,7 @@ const emit = defineEmits<{
   'update:modelValue': [value: string | string[]]
   select: [value: string | string[], sectionKey: string]
   close: [reason: 'escape' | 'other' | 'close']
+  refresh: []
 }>()
 
 const open = ref(false)
@@ -231,7 +240,8 @@ function isSelected(model: string): boolean {
   return effectiveValue.value === model
 }
 
-function isActive(model: string): boolean {
+function isActive(model: string, sectionKey: string): boolean {
+  if (props.activeSection && props.activeSection !== sectionKey) return false
   if (activeModelSet.value.has(model)) return true
   // Tier-alias fallback: a bare tier value (e.g. "opus") highlights the
   // provider-native model carrying that tier badge. Only applies when no
@@ -509,6 +519,16 @@ onMounted(() => {
               @click.stop="close('close')"
             ><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg></button>
           </div>
+          <div v-if="refreshable" class="model-selector__toolbar">
+            <button
+              type="button"
+              class="btn-small model-selector__refresh"
+              :aria-label="refreshing ? 'Refreshing…' : 'Refresh models'"
+              :aria-busy="refreshing ? 'true' : undefined"
+              :disabled="disabled || refreshing"
+              @click.stop="emit('refresh')"
+            >{{ refreshing ? 'Refreshing…' : 'Refresh' }}</button>
+          </div>
           <div
             class="model-selector__listbox"
           role="listbox"
@@ -557,14 +577,14 @@ onMounted(() => {
                 type="button"
                 class="model-selector__item ms-item"
                 :class="{
-                  'ms-item--active': isActive(model),
+                  'ms-item--active': isActive(model, section.key),
                 }"
                 :data-model="model"
                 :data-section="section.key"
                 :title="model"
                 :disabled="section.disabled"
                 role="option"
-                :aria-selected="isActive(model)"
+                :aria-selected="isActive(model, section.key)"
                 @click="selectModel(model, section.key)"
               >
                 <span v-if="multiple" class="model-selector__check" aria-hidden="true">
@@ -572,7 +592,7 @@ onMounted(() => {
                 </span>
                 <!-- Single select marks the current model with a check on the
                      hover surface, not a filled accent row that reads as a button. -->
-                <span v-else class="model-selector__tick" aria-hidden="true"><svg v-if="isActive(model)" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg></span>
+                <span v-else class="model-selector__tick" aria-hidden="true"><svg v-if="isActive(model, section.key)" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg></span>
                 <span class="model-selector__item-main">
                   <span class="model-selector__item-label">{{ modelLabel(section, model) }}</span>
                   <span v-if="modelBadges(section, model).length" class="model-selector__item-badges">
@@ -701,6 +721,31 @@ onMounted(() => {
   border-radius: var(--radius);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   overflow: hidden;
+}
+
+.model-selector__toolbar {
+  display: flex;
+  justify-content: flex-end;
+  flex: 0 0 auto;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.model-selector__refresh {
+  min-height: 44px;
+}
+
+.model-selector__refresh:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.model-selector__refresh:disabled,
+.model-selector__refresh:disabled:hover {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--fg3);
+  cursor: not-allowed;
 }
 
 .model-selector__listbox {
@@ -1035,6 +1080,9 @@ onMounted(() => {
     display: none;
   }
   .model-selector__options {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
     margin-inline-start: auto;
     padding-inline: var(--space-2);
     min-height: var(--touch, 44px);
@@ -1046,7 +1094,6 @@ onMounted(() => {
     font-size: var(--text-sm);
     cursor: pointer;
   }
-  .model-selector__options svg { vertical-align: middle; }
   .model-selector__options[aria-expanded="true"] svg { transform: rotate(90deg); }
   .model-selector__options[aria-expanded="true"] { color: var(--fg); background: var(--bg3); }
   .model-selector__options:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

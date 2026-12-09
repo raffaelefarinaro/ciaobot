@@ -1,6 +1,7 @@
 import type { AppearancePayload } from './appearance'
 import type { SubagentCard } from './subagentCard'
 import type { ShellCard } from './shellCard'
+import type { ScheduleCardRef } from './scheduleCard'
 
 export type WorkspaceName = string
 
@@ -196,14 +197,6 @@ export interface ArchivedWorkspacesResponse {
   archived: ArchivedWorkspace[]
 }
 
-/** Status of the agent CLI surface (Settings → Agent CLI), from /api/agent/status. */
-export interface AgentCliStatus {
-  ready: boolean
-  operations: string[]
-  telemetry_path: string
-  version: string
-}
-
 // ── Projects & Chats ────────────────────────────────────────────────────
 
 /** A1: the project's linked repository main checkout, as the engine sees it now. */
@@ -300,6 +293,9 @@ export interface ChatInfo {
   last_error?: string
   failure_id?: string
   recovery_eligible?: boolean
+  // The failed turn never reached the agent: Retry re-sends the original
+  // request (`resend_failed`) instead of recovering with "continue".
+  resend_eligible?: boolean
   user_turn_count?: number
   local?: boolean
   // Transient UI flag: 'pending' while the server is auto-titling a brand
@@ -474,6 +470,8 @@ export interface ChatMessage {
   subagent?: SubagentCard
   // Populated when tool_name === '_shell': one shell call's card, its command, state and output tail.
   shell?: ShellCard
+  // Populated when tool_name === '_schedule': the schedule a managed `schedule` call saved.
+  schedule?: ScheduleCardRef
   usage?: Record<string, string>
   quota?: Record<string, unknown>
   images?: string[]
@@ -569,6 +567,8 @@ export type WsEvent =
       shell_id?: string;
       shell_pid?: number;
       output_path?: string;
+      // A schedule a managed `schedule` create or update saved (lib/scheduleCard.ts).
+      schedule?: ScheduleCardRef;
     }
   | { type: 'thinking'; text: string; parent_tool_use_id?: string }
   | { type: 'status'; message: string }
@@ -626,6 +626,10 @@ export type WsEvent =
       // repeat of a turn that ran, and no second turn was started.
       duplicate?: boolean;
     }
+  // The notice a provider's own continuation answers (background work that
+  // finished). History serves it as a system row with the same origin and no
+  // turn index, so the live view draws exactly that row.
+  | { type: 'wake_notice'; text: string; origin: TurnOrigin }
   // A tool call was refused (user Deny, or the auto-deny on an unattended
   // run). The call never executed, so any file card already painted for this
   // tool_use_id has to be retracted.
@@ -648,11 +652,11 @@ export type WsEvent =
   // Stop cancelled a prompt before the provider picked it up: its user turn
   // never happened. The prompt comes back as a waiting queue entry.
   | { type: 'prompt_cancelled'; turn_index: number }
-  | { type: 'error'; message: string }
+  | { type: 'error'; message: string; retryable?: boolean; send_id?: string }
   | { type: 'auth_required'; message?: string }
   // Server is draining for restart; client should show RestartNotice, not
   // treat this as a chat failure.
-  | { type: 'server_restarting'; message: string }
+  | { type: 'server_restarting'; message: string; send_id?: string }
   | { type: 'chat_retry'; status: 'pending' | 'stopped' | ''; next_at?: string; last_error?: string; attempts?: number; interval_seconds?: number; kind?: string; mode?: 'continue_recovery' | 'literal'; schedule_id?: string; manual_only?: boolean }
   // Idle heartbeat from the broker / events hub. Clients treat it as a
   // liveness signal only and must not mutate chat UI state.
@@ -673,7 +677,7 @@ export type EventsWsMessage =
   | { type: 'chat_streaming_started'; chat_id: string; project_id: string; background?: boolean }
   | { type: 'chat_streaming_done'; chat_id: string; project_id: string; is_error: boolean; last_error?: string; failure_id?: string; repo_location?: Partial<RepoLocation> }
   | { type: 'chat_repo_location'; chat_id: string; project_id: string; repo_location: Partial<RepoLocation> }
-  | { type: 'chat_result_ready'; chat_id: string; project_id: string; title: string; snippet: string; memory_pass?: boolean }
+  | { type: 'chat_result_ready'; event_id?: string; chat_id: string; project_id: string; title: string; snippet: string; memory_pass?: boolean }
   | { type: 'chat_read'; chat_id: string; last_read_at: string }
   | { type: 'chat_unread'; chat_id: string; last_read_at: string }
   | { type: 'chat_title'; chat_id: string; title: string; status?: 'pending' | 'ready' }
@@ -702,6 +706,8 @@ export type EventsWsMessage =
   | { type: 'auth_required'; message?: string }
 
 export interface InAppToast {
+  notificationEventId?: string
+  notificationKind?: 'result' | 'approval' | 'question'
   id: number
   // Chat this toast points at; '' for global error toasts not tied to a chat.
   chat_id: string
@@ -718,6 +724,9 @@ export interface InAppToast {
   fixRoute?: string
   // Button label for the Fix action when fixRoute is set.
   fixLabel?: string
+  // An error the user resolves themselves (an input limit, not an engine
+  // fault): it persists and reads as an error, but offers no Fix action.
+  noFix?: boolean
   // An external link shown as a small action on an info toast (e.g. "What's
   // new" on the update-available toast). Opens in a new tab.
   linkUrl?: string
@@ -804,6 +813,10 @@ export interface Schedule {
   next_run: string | null
   last_expected_run: string | null
   missed: boolean
+  // Why `missed` is true: the slot was never dispatched ('not_run'), or its run
+  // started and ended in error ('failed'). Null when not missed. Optional for
+  // fixtures and an older engine, which read as 'not_run'.
+  missed_reason?: 'not_run' | 'failed' | null
   enabled: boolean
   archive_policy: ScheduleArchivePolicy
   title?: string
@@ -913,8 +926,7 @@ export interface WebhookReceipt {
 }
 
 /**
- * `GET /api/webhooks/{id}/receipts?workspace=` and
- * `GET /api/webhooks/receipts?workspace=`.
+ * `GET /api/webhooks/{id}/receipts?workspace=`.
  *
  * `limit` is the cap the read was bounded by, so the UI can say what it is
  * showing instead of implying the list is everything the trigger ever received.

@@ -424,8 +424,8 @@ export const ActionsMenu: Story = {
     }
     // A text path offers memory-map only for markdown, so the row is absent here.
     expect(menu.textContent).not.toContain('Open in memory map')
-    const download = [...menu.querySelectorAll('button')].find(b => b.textContent === 'Download')!
-    expect(download.hasAttribute('data-disabled')).toBe(false)
+    const download = screen.getByRole('menuitem', { name: /^Download$/ })
+    expect(download.hasAttribute('download')).toBe(true)
   },
 }
 

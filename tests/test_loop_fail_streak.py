@@ -22,6 +22,7 @@ from ciao.models import ResultEvent
 from ciao.schedules import RUN_STATE_FIELDS, ScheduleEntry, ScheduleManager, ScheduleStore
 from ciao.web.chat_service import ScheduleRunOutcome, _schedule_dispatch_status
 from ciao.web.routes_api import _enrich_schedule
+from ciao.web.project_chats import ProjectChatManager
 from ciao.web.schedule_dispatch import ScheduleDispatcher, ScheduleDispatchHost
 from tests.test_loop_wake import _finish, _quiet_setup
 from tests.test_schedule_dispatch_boundary import _ScheduleHost
@@ -451,7 +452,7 @@ async def test_the_stop_cancels_the_failed_runs_pending_push(
     assert pushes[0][2] == STOP_BASH
 
 
-async def test_a_denied_final_run_leaves_exactly_one_banner_and_one_push(
+async def test_a_failed_final_run_leaves_exactly_one_banner_and_one_push(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pcm, chat, pushes = _quiet_setup(tmp_path)
@@ -459,8 +460,7 @@ async def test_a_denied_final_run_leaves_exactly_one_banner_and_one_push(
     events = _record_events(pcm, monkeypatch)
     store = pcm.schedule_store
     store.update_fields(store.list_entries()[0].schedule_id, {"fail_streak": 1})
-    _finish(chat, "loop")
-    pcm.note_unattended_denial(chat.chat_id)
+    _finish(chat, "loop", status="error", error="Could not run it.")
     # The done path of the stopping run: its quiet check, then its reply.
     pcm.notify_loop_run_end(chat.chat_id)
     pcm._announce_result_ready(chat.chat_id, chat.project_id, chat.title, "Could not run it.")
@@ -475,21 +475,20 @@ async def test_a_denied_final_run_leaves_exactly_one_banner_and_one_push(
     assert pushes[0][2] == STOP_BASH
 
 
-async def test_a_first_denied_run_still_notifies_normally(
+async def test_a_first_failed_run_still_notifies_normally(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pcm, chat, pushes = _quiet_setup(tmp_path)
     pcm._push_delay_seconds = 0.1
     events = _record_events(pcm, monkeypatch)
-    _finish(chat, "loop")
-    pcm.note_unattended_denial(chat.chat_id)
+    _finish(chat, "loop", status="error", error="Command failed.")
 
-    pcm._announce_result_ready(chat.chat_id, chat.project_id, chat.title, "Denied once.")
+    pcm._announce_result_ready(chat.chat_id, chat.project_id, chat.title, "Command failed.")
     await asyncio.sleep(0.3)
 
     assert _ready(events) == 1
     assert len(pushes) == 1
-    assert pushes[0][2] == "Denied once."
+    assert pushes[0][2] == "Command failed."
 
 
 async def test_the_done_path_settles_the_stop_marker_after_the_announce(
@@ -525,3 +524,62 @@ async def test_the_done_path_settles_the_stop_marker_after_the_announce(
     assert [event["snippet"] for event in events if event["type"] == "chat_result_ready"] == [
         STOP_BASH, "Later answer.",
     ]
+
+
+
+@pytest.mark.parametrize("kind", ["loop", "agent-routine"])
+async def test_a_run_skipped_for_an_open_card_is_not_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """A run that never started its turn gives its count back.
+
+    The dispatcher skips a target chat that holds a question, an approval or an
+    open action, after the scheduler already counted the run. A loop with
+    max_runs would otherwise run out while it waits on a card.
+    """
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("ciao.web.schedule_dispatch.job_runs.record_run", lambda row: None)
+    host = _ScheduleHost(tmp_path, [{"type": "result", "text": "done", "is_error": False}])
+    store = ScheduleStore(tmp_path)
+    host.schedule_store = store
+    host._chats["chat-1"].actions.append(cast(Any, SimpleNamespace(state="open")))
+    dispatcher = ScheduleDispatcher(cast(ScheduleDispatchHost, host))
+
+    async def dispatch_to_web(entry, model, mode, provider, *, target_chat_id=None):
+        return await dispatcher.dispatch_schedule(entry, entry.prompt, model, mode, provider)
+
+    manager = ScheduleManager(
+        store=store,
+        dispatch_to_web=dispatch_to_web,
+        prepare_chat=lambda entry, prompt, model, mode, provider: entry.web_chat_id,
+        chat_busy=lambda chat_id: False,
+        chat_dispatchable=lambda entry: True,
+        # The engine's predicate (main.py wires pcm.chat_needs_person), read
+        # off the same chats the dispatcher skips on.
+        chat_awaiting_answer=lambda chat_id: ProjectChatManager.chat_needs_person(
+            cast(ProjectChatManager, host), chat_id
+        ),
+    )
+    if kind == "loop":
+        entry = store.create_owned_loop(
+            owner_chat_id="chat-1", prompt="check PRs", interval_minutes=10,
+            duration_minutes=240, max_runs=2, now=T0,
+        )
+        for minute in (10, 20, 30):
+            await _fire(manager, minute)
+    else:
+        entry = store.create(
+            daily_time_utc="08:00", prompt="check PRs", model="sonnet", chat_id=0,
+            frequency="daily", provider="claude", web_chat_id="chat-1",
+        )
+        entry.agent_hops = 1
+        store.replace(entry)
+        await manager.dispatch_now(entry.schedule_id, now=T0)
+        await asyncio.gather(*manager._run_tasks)
+
+    assert host.started == []
+    stored = store.get(entry.schedule_id)
+    assert stored is not None
+    assert stored.run_count == 0
+    assert stored.last_status == ("busy" if kind == "loop" else "skipped")

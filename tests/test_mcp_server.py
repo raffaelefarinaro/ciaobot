@@ -1,16 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 import json
-import time
+import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from unittest.mock import AsyncMock
 from starlette.applications import Starlette
 from starlette.routing import Mount
 from starlette.testclient import TestClient
@@ -28,6 +26,11 @@ class _FakeControlPlane:
         self.schedule_create_values: dict | None = None
         self.schedule_updates: list[tuple[str, dict]] = []
         self.retry_calls: list[dict] = []
+        # The managed-MCP source-chat check reads the calling chat and project.
+        self.pcm = SimpleNamespace(
+            get_chat=lambda _chat_id: SimpleNamespace(archived=False, project_id="project-1", provider="opencode"),
+            get_project=lambda _project_id: SimpleNamespace(workspace="personal"),
+        )
 
     def chat_retry_update(self, _principal, chat_id, *, action, prompt="", kind=""):
         self.retry_calls.append(
@@ -37,6 +40,15 @@ class _FakeControlPlane:
 
     def chat_mode(self, _principal) -> str:
         return self.mode
+
+    def check_turn_depth(self, _principal) -> None:
+        return None
+
+    def claim_turn_start(self, _principal) -> bool:
+        return True
+
+    def claim_create(self, _principal) -> bool:
+        return True
 
     def context_get(self, principal) -> dict:
         return {
@@ -134,39 +146,9 @@ def test_registry_issues_scoped_reusable_and_revocable_tokens() -> None:
     assert repeated == token
     assert repeated_principal == principal
     assert principal.workspace == "personal"
-    assert registry.status()["active_sessions"] == 1
+    assert len(registry._by_token) == 1
     assert registry.revoke_chat("chat-1") == 1
-    assert registry.status()["active_sessions"] == 0
-
-
-def test_chat_bearer_and_provider_reuse_key_stay_stable_across_turns(
-    tmp_path: Path,
-) -> None:
-    """A retained shell keeps its chat token, so each proposal needs approval."""
-    from ciao.agent_surface import AGENT_TOKEN_ENV
-    from ciao.models import provider_reuse_key
-
-    service, _ = _service(tmp_path)
-    chat = SimpleNamespace(
-        chat_id="chat-1", project_id="project-1", provider="claude",
-        user_turn_count=1, user_turn_ids={"0": "turn-a"},
-    )
-    project = SimpleNamespace(workspace="personal")
-    _url, first = service.credentials_for_chat(chat, project)
-    first_reuse_key = provider_reuse_key(
-        SimpleNamespace(extra_env={AGENT_TOKEN_ENV: first})
-    )
-
-    chat.user_turn_count = 2
-    chat.user_turn_ids["1"] = "turn-b"
-    _url, second = service.credentials_for_chat(chat, project)
-    second_reuse_key = provider_reuse_key(
-        SimpleNamespace(extra_env={AGENT_TOKEN_ENV: second})
-    )
-
-    assert second == first
-    assert second_reuse_key == first_reuse_key
-    assert asyncio.run(service.registry.verify_token(first)) is not None
+    assert registry._by_token == {}
 
 
 def test_registry_reissues_when_workspace_or_project_changes() -> None:
@@ -189,16 +171,12 @@ def test_registry_reissues_when_workspace_or_project_changes() -> None:
     assert moved.workspace == "work"
     assert moved.project_id == "project-work"
     assert principal.workspace == "personal"
-    assert registry.status()["active_sessions"] == 1
+    assert list(registry._by_token) == [moved_token]
 
 
-def test_hot_loop_operations_dispatch_on_cli_only(tmp_path: Path) -> None:
-    """S5 removed the hot-loop group from the MCP catalog but the dispatcher
-    must still run them as `ciao memory …` / `ciao vault …` / `ciao file …`."""
-
+def test_hot_loop_operations_are_registered(tmp_path: Path) -> None:
     hot_loop = {"memory_status", "memory_update", "vault_search", "file_surface"}
     service, _ = _service(tmp_path)
-    # Each is a dispatcher operation the CLI routes to.
     assert hot_loop <= set(service.operation_table)
 
 
@@ -247,13 +225,13 @@ def test_vault_search_telemetry_keeps_only_relative_result_paths(tmp_path: Path)
 
 def test_catalog_contains_core_pwa_domains(tmp_path: Path) -> None:
     service, _control_plane = _service(tmp_path)
-    names = set(service.status()["tools"])
+    names = set(service.operation_table)
 
     # The retired loop tools are gone for good; interval cadence lives on the
     # unified `schedule` tool.
     assert not ({"loops_list", "loop", "loop_action"} & names)
 
-    # Tools migrated to the ciao CLI, PWA, or the provider's native tools are gone.
+    # Tools migrated to the PWA or the provider's native tools are gone.
     assert not (
         {
             "memory_read",
@@ -275,40 +253,6 @@ def test_catalog_contains_core_pwa_domains(tmp_path: Path) -> None:
             "project_complete",
             "project_restore",
             "project_delete",
-            # Migrated to `ciao <noun> <verb>` in S2 (rare admin group): still
-            # control-plane operations, just no longer MCP tools.
-            "context_get",
-            "project",
-            "project_action",
-            "projects_list",
-            "project_get",
-            "workspaces_list",
-            # Migrated to `ciao chat …` in S3 (chat lifecycle group): still
-            # control-plane operations, just no longer MCP tools.
-            "chats_list",
-            "chat_get",
-            "chat_create",
-            "chat_update",
-            "chat_send",
-            "chat_continue",
-            "chat_retry",
-            "chat_handover",
-            "chat_archive",
-            "chat_delete",
-            "chat_stop",
-            # Migrated to `ciao schedule …` in S4 (schedules): still
-            # control-plane operations, just no longer MCP tools.
-            "schedules_list",
-            "schedule",
-            "schedule_action",
-            # Migrated to `ciao memory …` / `ciao vault …` / `ciao file …` in
-            # S5 (hot loop): still control-plane operations, just no longer MCP
-            # tools. The MCP catalog is now empty.
-            "memory_status",
-            "memory_update",
-            "vault_search",
-            "vault_review",
-            "file_surface",
             # Moved to PWA Settings / skill / native Glob.
             "workspace_update",
             "workspace_delete",
@@ -316,7 +260,7 @@ def test_catalog_contains_core_pwa_domains(tmp_path: Path) -> None:
             # Retired with the critique feature; the name stays here so a
             # reintroduced MCP tool fails this absence assertion.
             "adversarial_review",
-            # Deleted rather than migrated to the CLI (D-03): never called,
+            # Deleted (D-03): never called,
             # and the PWA owns both (POST /api/workspaces, /api/chats/{id}/fork).
             "vault_expand",
             "workspace_create",
@@ -324,47 +268,6 @@ def test_catalog_contains_core_pwa_domains(tmp_path: Path) -> None:
         }
         & names
     )
-
-
-def test_usage_aggregates_telemetry_by_tool(tmp_path: Path) -> None:
-    service, _control_plane = _service(tmp_path)
-    records = [
-        {"tool": "memory_read", "status": "ok", "duration_ms": 8, "provider": "claude", "timestamp": "2026-07-19T10:00:00Z"},
-        {"tool": "memory_read", "status": "ok", "duration_ms": 12, "provider": "opencode", "timestamp": "2026-07-19T11:00:00Z"},
-        {"tool": "vault_search", "status": "error", "error_code": "invalid_request", "duration_ms": 40, "provider": "claude", "timestamp": "2026-07-19T09:00:00Z"},
-    ]
-    service._telemetry_path.parent.mkdir(parents=True, exist_ok=True)
-    with service._telemetry_path.open("w", encoding="utf-8") as handle:
-        for record in records:
-            handle.write(json.dumps(record) + "\n")
-        handle.write("\n")  # blank line is skipped
-        handle.write("{not valid json\n")  # malformed line is skipped
-
-    usage = service.usage()
-
-    assert usage["total_calls"] == 3
-    assert usage["total_errors"] == 1
-    assert usage["tool_count"] == len(service.status()["tools"])
-    by_tool = {row["tool"]: row for row in usage["tools"]}
-    assert by_tool["memory_read"]["calls"] == 2
-    assert by_tool["memory_read"]["errors"] == 0
-    assert by_tool["memory_read"]["avg_ms"] == 10
-    assert by_tool["memory_read"]["providers"] == ["claude", "opencode"]
-    assert by_tool["memory_read"]["last_used"] == "2026-07-19T11:00:00Z"
-    assert by_tool["vault_search"]["errors"] == 1
-    # S5 emptied the MCP catalog, so there are no registered-but-never-called
-    # tools to appear with zero counts; the table reflects only telemetry.
-    assert "memory_status" not in by_tool
-    # Sorted by call count descending, so the busiest tool is first.
-    assert usage["tools"][0]["tool"] == "memory_read"
-
-
-def test_usage_endpoint_returns_empty_when_no_telemetry(tmp_path: Path) -> None:
-    service, _control_plane = _service(tmp_path)
-    usage = service.usage()
-    assert usage["total_calls"] == 0
-    assert usage["total_errors"] == 0
-    assert all(row["calls"] == 0 for row in usage["tools"])
 
 
 def _bound_telemetry(monkeypatch: pytest.MonkeyPatch, *, keep: int = 5) -> None:
@@ -402,185 +305,6 @@ def test_telemetry_log_is_trimmed_once_it_passes_the_size_cap(
     assert len(lines) <= 6
     # Ten times the calls, no growth: that is the point of the guard.
     assert after_560 <= after_60
-    assert service._telemetry_totals_path.is_file()
-
-
-def test_usage_totals_survive_a_telemetry_trim(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    service, _control_plane = _service(tmp_path)
-    _bound_telemetry(monkeypatch, keep=5)
-
-    _emit(service, 40)
-    _emit(service, 10, status="error")
-    assert len(service._telemetry_path.read_text(encoding="utf-8").splitlines()) <= 6
-
-    usage = service.usage()
-
-    assert usage["total_calls"] == 50
-    assert usage["total_errors"] == 10
-    row = next(item for item in usage["tools"] if item["tool"] == "memory_read")
-    assert row["calls"] == 50
-    assert row["errors"] == 10
-    assert row["avg_ms"] == 10
-    assert row["providers"] == ["opencode"]
-    assert row["last_used"]
-
-
-def test_usage_totals_survive_a_restart_after_a_trim(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    service, _control_plane = _service(tmp_path)
-    _bound_telemetry(monkeypatch, keep=5)
-    _emit(service, 40)
-    assert len(service._telemetry_path.read_text(encoding="utf-8").splitlines()) <= 6
-
-    # A fresh service over the same runtime directory is what a restart looks
-    # like; the rolled-up counters must come back with it.
-    restarted, _plane = _service(tmp_path)
-
-    assert restarted.usage()["total_calls"] == 40
-
-
-def test_usage_reuses_its_aggregate_until_the_log_changes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    service, _control_plane = _service(tmp_path)
-    _emit(service, 4)
-    folded: list[str] = []
-    real_fold = mcp_server._fold_telemetry_line
-
-    def counting_fold(tools, line):
-        folded.append(line)
-        return real_fold(tools, line)
-
-    monkeypatch.setattr(mcp_server, "_fold_telemetry_line", counting_fold)
-
-    assert service.usage()["total_calls"] == 4
-    assert len(folded) == 4
-    assert service.usage()["total_calls"] == 4
-    assert len(folded) == 4  # second read served from the cached aggregate
-
-    _emit(service, 1)
-
-    assert service.usage()["total_calls"] == 5
-    assert len(folded) == 9  # a new record invalidates the cache
-
-
-def test_usage_ignores_telemetry_lines_that_are_not_objects(tmp_path: Path) -> None:
-    service, _control_plane = _service(tmp_path)
-    service._telemetry_path.parent.mkdir(parents=True, exist_ok=True)
-    service._telemetry_path.write_text(
-        '123\n"text"\n[1, 2]\n{"tool": "memory_read", "status": "ok", "duration_ms": 4}\n',
-        encoding="utf-8",
-    )
-
-    usage = service.usage()
-
-    assert usage["total_calls"] == 1
-
-
-def test_usage_window_says_when_nothing_has_been_trimmed(tmp_path: Path) -> None:
-    service, _control_plane = _service(tmp_path)
-    _emit(service, 3)
-
-    window = service.usage()["window"]
-
-    assert window["scope"] == "lifetime"
-    assert window["retained_records"] == 3
-    assert window["rolled_up_calls"] == 0
-    assert window["rotated_at"] == ""
-    assert window["max_records"] == mcp_server.TELEMETRY_KEEP_LINES
-    assert "All 3 recorded calls" in window["label"]
-
-
-def test_usage_window_states_the_detail_window_after_a_trim(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    service, _control_plane = _service(tmp_path)
-    _bound_telemetry(monkeypatch, keep=5)
-
-    _emit(service, 40)
-
-    usage = service.usage()
-    window = usage["window"]
-    retained = [
-        json.loads(line)
-        for line in service._telemetry_path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-
-    # Totals stay lifetime; only the detailed records are windowed, and the
-    # label has to say which part of the count is backed by which.
-    assert usage["total_calls"] == 40
-    assert window["scope"] == "lifetime"
-    assert window["retained_records"] == len(retained)
-    assert window["rolled_up_calls"] == 40 - len(retained)
-    assert window["retained_since"] == min(record["timestamp"] for record in retained)
-    assert window["rotated_at"]
-    assert "older calls are counted from the rolled-up totals only" in window["label"]
-    assert str(window["rolled_up_calls"]) in window["label"]
-
-
-def test_usage_window_survives_a_restart_after_a_trim(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    service, _control_plane = _service(tmp_path)
-    _bound_telemetry(monkeypatch, keep=5)
-    _emit(service, 40)
-    before = service.usage()["window"]
-
-    restarted, _plane = _service(tmp_path)
-    after = restarted.usage()["window"]
-
-    assert after["rolled_up_calls"] == before["rolled_up_calls"]
-    assert after["rotated_at"] == before["rotated_at"]
-    assert after["retained_records"] == before["retained_records"]
-    assert after["label"] == before["label"]
-
-
-def test_usage_over_a_large_log_stays_cheap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    service, _control_plane = _service(tmp_path)
-    service._telemetry_path.parent.mkdir(parents=True, exist_ok=True)
-    with service._telemetry_path.open("w", encoding="utf-8") as handle:
-        for index in range(mcp_server.TELEMETRY_KEEP_LINES):
-            handle.write(
-                json.dumps(
-                    {
-                        "tool": "memory_read",
-                        "status": "ok",
-                        "duration_ms": 5,
-                        "provider": "claude",
-                        "timestamp": f"2026-07-19T10:00:{index % 60:02d}Z",
-                    }
-                )
-                + "\n"
-            )
-
-    started = time.perf_counter()
-    first = service.usage()
-    cold_seconds = time.perf_counter() - started
-
-    folded: list[str] = []
-    real_fold = mcp_server._fold_telemetry_line
-
-    def counting_fold(tools, line):
-        folded.append(line)
-        return real_fold(tools, line)
-
-    monkeypatch.setattr(mcp_server, "_fold_telemetry_line", counting_fold)
-    warm = service.usage()
-
-    assert first["total_calls"] == mcp_server.TELEMETRY_KEEP_LINES
-    assert warm["total_calls"] == first["total_calls"]
-    # A full-window parse is the worst case the endpoint can face, because
-    # the size guard caps the log at this many records. Generous bound: the
-    # point is that it is bounded work, not a microbenchmark.
-    assert cold_seconds < 2.0
-    # Polling the endpoint again parses nothing at all.
-    assert folded == []
 
 
 def test_tool_arguments_never_reach_the_telemetry_log(tmp_path: Path) -> None:
@@ -589,17 +313,17 @@ def test_tool_arguments_never_reach_the_telemetry_log(tmp_path: Path) -> None:
 
     result = _dispatcher_call(
         service,
-        "memory_update",
-        {"region": "memory", "action": "add", "entry": f"rotate {secret} tonight"},
+        "schedule",
+        {"action": "create", "prompt": f"rotate {secret} tonight"},
     )
 
     assert result["envelope"]["ok"] is True
-    assert control_plane.create_calls == 0
+    assert control_plane.create_calls == 1
     log = service._telemetry_path.read_text(encoding="utf-8")
     assert secret not in log
     assert "prompt" not in log
     record = json.loads(log.splitlines()[-1])
-    assert record["tool"] == "memory_update"
+    assert record["tool"] == "schedule"
     assert set(record) == {
         "timestamp",
         "surface",
@@ -622,8 +346,6 @@ def test_tool_call_survives_a_telemetry_write_failure(tmp_path: Path) -> None:
     result = _dispatcher_call(service, "memory_status", {})
 
     assert result["envelope"]["ok"] is True
-    # The reader tolerates it too, rather than turning it into a failed poll.
-    assert service.usage()["total_calls"] == 0
 
 
 def test_telemetry_write_tolerates_an_unserialisable_record(
@@ -667,23 +389,24 @@ def test_schedule_handler_does_not_forward_closed_over_service(tmp_path: Path) -
 
 
 def _schedule_token(service: CiaoMcpService) -> str:
+    """A discovered MCP grant with an open attended execution window."""
     token, _ = service.registry.issue(
         chat_id="chat-1",
         project_id="project-1",
         workspace="personal",
         provider="opencode",
+        fresh=True,
     )
+    assert service.registry.mark_discovered(token)
+    assert service.registry.begin_execution(token, unattended=False)
     return token
 
 
 def _dispatcher_call(service: CiaoMcpService, name: str, arguments: dict) -> dict:
-    """Call one operation through the agent dispatcher (the CLI surface).
+    """Call one operation through the managed MCP dispatcher.
 
-    ``ciao schedule …`` / ``ciao run …`` post to ``POST /agent/v1/{op}``,
-    which runs the same shared operation table the MCP adapter used to serve.
-    These tests were ported from the MCP transport when the background-run and
-    schedule groups left MCP in S4; they now assert the dispatcher envelope and
-    its telemetry rather than a JSON-RPC ``tools/call`` result.
+    Asserts the dispatcher envelope and its telemetry rather than a JSON-RPC
+    ``tools/call`` result.
     """
     from ciao.agent_surface import AgentDispatcher
 
@@ -748,9 +471,9 @@ def test_schedule_update_refuses_a_payload_with_nothing_to_change(tmp_path: Path
 
     result = _dispatcher_call(service, "schedule", {"action": "update", "schedule_id": "sched-1"})
 
-    assert result["status"] == 400
+    assert result["status"] == 422
     assert result["envelope"]["ok"] is False
-    assert "at least one field" in result["envelope"]["error"]["message"]
+    assert result["envelope"]["error"]["code"] == "invalid_action"
     assert control_plane.schedule_updates == []
 
 
@@ -786,17 +509,32 @@ def test_update_refuses_to_clear_a_prompt(tmp_path: Path) -> None:
         {"action": "update", "schedule_id": "sched-1", "prompt": ""},
     )
 
-    assert result["status"] == 400
+    assert result["status"] == 422
+    assert result["envelope"]["error"]["code"] == "empty_prompt"
     assert result["envelope"]["ok"] is False
     assert control_plane.schedule_updates == []
 
 
 class _LifecyclePcm:
     def __init__(self) -> None:
-        self.project = SimpleNamespace(project_id="project-1", workspace="personal")
+        self.project = SimpleNamespace(
+            project_id="project-1", workspace="personal", vault_folder="project-one",
+            is_auto=False, is_system=False,
+        )
         self.chat = SimpleNamespace(chat_id="chat-1", project_id="project-1")
         self.completed: list[str] = []
         self.deleted: list[str] = []
+        self.active_root = Path(tempfile.mkdtemp())
+        (self.active_root / "project-one").mkdir()
+
+    def _is_known_workspace(self, workspace: str) -> bool:
+        return workspace == "personal"
+
+    def _vault_active_root(self, _workspace: str) -> Path:
+        return self.active_root
+
+    def _stop_count(self, _chat_id: str) -> int:
+        return 0
 
     def get_project(self, project_id: str):
         return self.project if project_id == "project-1" else None
@@ -847,9 +585,8 @@ async def _assert_current_project_action_is_deferred(action: str) -> None:
     assert pcm.deleted == (["project-1"] if action == "project_delete" else [])
 
 
-def test_current_project_complete_and_delete_are_deferred() -> None:
+def test_current_project_complete_is_deferred() -> None:
     asyncio.run(_assert_current_project_action_is_deferred("project_complete"))
-    asyncio.run(_assert_current_project_action_is_deferred("project_delete"))
 
 
 def test_deferred_action_waits_for_provider_background_work() -> None:
@@ -890,6 +627,9 @@ class _ChatCreatePcm:
         self.queued: list[tuple[str, str]] = []
         self.started: list[tuple[str, str]] = []
 
+    def claim_agent_run_budget(self, _chat_id: str, _budget: str, _cap: int) -> bool:
+        return True
+
     def get_project(self, project_id: str):
         return self.projects.get(project_id)
 
@@ -909,7 +649,7 @@ class _ChatCreatePcm:
                 mode=self.parent_mode,
                 # The turn fields every real chat carries; an update that changes what a schedule runs reads them.
                 user_turn_count=1,
-                user_turn_origin={"0": ""},
+                user_turn_origin={"0": ""}, user_turn_hops={},
                 user_turn_unattended={},
                 helper={},
             )
@@ -923,13 +663,16 @@ class _ChatCreatePcm:
             to_dict=lambda local=True: {"chat_id": "chat-new", "project_id": project_id},
         )
 
-    def queue_message(self, chat_id: str, text: str, *, _evidence_excluded: bool = False) -> bool:
-        assert _evidence_excluded
+    def queue_message(self, chat_id: str, text: str, *, origin: str, unattended: bool, hops: int,
+                      _evidence_excluded: bool = False) -> bool:
+        # The first turn is the agent's text, never the person's.
+        assert _evidence_excluded and origin == "agent_send" and hops >= 1
         self.queued.append((chat_id, text))
         return False
 
-    def start_stream(self, chat_id: str, text: str, *, _evidence_excluded: bool = False) -> None:
-        assert _evidence_excluded
+    def start_stream(self, chat_id: str, text: str, *, origin: str, unattended: bool, hops: int,
+                     _evidence_excluded: bool = False) -> None:
+        assert _evidence_excluded and origin == "agent_send" and hops >= 1
         self.started.append((chat_id, text))
 
 
@@ -993,7 +736,7 @@ def _chat_create_principal(**overrides) -> McpPrincipal:
 def test_schedule_draft_is_scoped_inert_and_has_no_defaults(tmp_path: Path) -> None:
     pcm = _work_project_pcm()
     chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
-                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""}, user_turn_hops={},
                            user_turn_unattended={}, helper={})
     pcm.get_chat = lambda chat_id: chat if chat_id == "chat-1" else None
     plane, schedules = _schedule_control_plane(tmp_path, pcm)
@@ -1017,15 +760,31 @@ def test_schedule_draft_is_scoped_inert_and_has_no_defaults(tmp_path: Path) -> N
         plane.schedule_draft(_chat_create_principal(), title="Moved")
 
 
-def test_schedule_draft_operation_is_mcp_only() -> None:
-    operation = next(op for op in mcp_server.OPERATIONS if op.name == "schedule_draft")
-    assert operation.cli_exposed is False
+def test_command_draft_is_inert_and_targets_only_its_source_chat(tmp_path: Path) -> None:
+    pcm = _work_project_pcm()
+    chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
+                           mode="auto", user_turn_count=1)
+    pcm.get_chat = lambda chat_id: chat if chat_id == "chat-1" else None
+    plane, schedules = _schedule_control_plane(tmp_path, pcm)
+    draft = plane.schedule_draft(
+        _chat_create_principal(), prompt="Report and archive after the merge.",
+        command=" gh pr checks 17 --repo example/repo ", target_current_chat=True,
+    )["data"]
+    record = schedules._store.get_draft(draft["draft_id"])
+    assert record["fields"] == {
+        "prompt": "Report and archive after the merge.",
+        "command": "gh pr checks 17 --repo example/repo",
+        "chat_id": "chat-1",
+    }
+    assert schedules.list_entries() == []
+    with pytest.raises(ControlPlaneError):
+        plane.schedule_draft(_chat_create_principal(), command="git status", chat_id="other-chat")
 
 
 def test_existing_schedule_prompt_proposal_keeps_the_schedule_unchanged(tmp_path: Path) -> None:
     pcm = _work_project_pcm()
     chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
-                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""}, user_turn_hops={},
                            user_turn_unattended={}, helper={})
     pcm.get_chat = lambda chat_id: chat if chat_id == "chat-1" else None
     plane, schedules = _schedule_control_plane(tmp_path, pcm)
@@ -1050,11 +809,11 @@ def test_existing_schedule_prompt_proposal_keeps_the_schedule_unchanged(tmp_path
 
 
 @pytest.mark.parametrize("change", ["plan", "unattended", "synthetic", "missing", "idle", "background"])
-def test_schedule_draft_refuses_unattended_and_unavailable_source(tmp_path: Path, change: str) -> None:
+def test_schedule_draft_requires_an_available_source(tmp_path: Path, change: str) -> None:
     pcm = _work_project_pcm()
     chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
                            mode="plan" if change == "plan" else "auto", user_turn_count=1,
-                           user_turn_origin={"0": "webhook" if change == "synthetic" else ""},
+                           user_turn_origin={"0": "webhook" if change == "synthetic" else ""}, user_turn_hops={},
                            user_turn_unattended={"0": change == "unattended"}, helper={})
     pcm.get_chat = lambda chat_id: None if change == "missing" else chat
     if change == "idle":
@@ -1062,16 +821,20 @@ def test_schedule_draft_refuses_unattended_and_unavailable_source(tmp_path: Path
     if change == "background":
         pcm.background_stream_active = lambda _: True
     plane, schedules = _schedule_control_plane(tmp_path, pcm)
-    with pytest.raises(ControlPlaneError):
-        plane.schedule_draft(_chat_create_principal(), title="No")
+    if change in {"unattended", "synthetic"}:
+        draft = plane.schedule_draft(_chat_create_principal(), title="Review")["data"]
+        assert schedules._store.get_draft(draft["draft_id"])["fields"] == {"title": "Review"}
+    else:
+        with pytest.raises(ControlPlaneError):
+            plane.schedule_draft(_chat_create_principal(), title="No")
+        assert not (tmp_path / "schedules.json").exists()
     assert schedules.list_entries() == []
-    assert not (tmp_path / "schedules.json").exists()
 
 
 def test_schedule_draft_accepts_exact_text_boundaries(tmp_path: Path) -> None:
     pcm = _work_project_pcm()
     chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
-                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""}, user_turn_hops={},
                            user_turn_unattended={}, helper={})
     pcm.get_chat = lambda _: chat
     plane, schedules = _schedule_control_plane(tmp_path, pcm)
@@ -1091,7 +854,7 @@ def test_schedule_draft_accepts_exact_text_boundaries(tmp_path: Path) -> None:
 def test_schedule_draft_rejects_invalid_fields(tmp_path: Path, fields: dict) -> None:
     pcm = _work_project_pcm()
     chat = SimpleNamespace(chat_id="chat-1", project_id="project-1", archived=False,
-                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""},
+                           mode="auto", user_turn_count=1, user_turn_origin={"0": ""}, user_turn_hops={},
                            user_turn_unattended={}, helper={})
     pcm.get_chat = lambda _: chat
     plane, _ = _schedule_control_plane(tmp_path, pcm)
@@ -1662,7 +1425,7 @@ def test_chat_update_refuses_mode_escalation_and_writes_nothing() -> None:
         control_plane.chat_update(_chat_create_principal(), "", title="X", mode="bypass")
 
     assert excinfo.value.code == "mode_escalation_refused"
-    assert "chat needs-action permission_mode" in str(excinfo.value)
+    assert "Ask the user to raise it themselves" in str(excinfo.value)
     assert calls == []
 
 
@@ -1716,7 +1479,7 @@ def _interval_control_plane(tmp_path: Path):
             project_id="project-work",
             # The turn fields every real chat carries; an interval create reads them.
             user_turn_count=1,
-            user_turn_origin={"0": ""},
+            user_turn_origin={"0": ""}, user_turn_hops={},
             user_turn_unattended={},
             helper={},
         )
@@ -1784,29 +1547,7 @@ def test_unknown_frequency_is_refused(tmp_path: Path) -> None:
     assert excinfo.value.code == "invalid_frequency"
 
 
-@pytest.mark.asyncio
-async def test_chat_archive_defaults_to_caller_chat() -> None:
-    from ciao.config import CiaoConfig
-
-    config = CiaoConfig.from_env({"PWA_AUTH_TOKEN": "t"})
-    archived_calls = []
-
-    async def _archive_chat(cid: str) -> SimpleNamespace:
-        archived_calls.append(cid)
-        return SimpleNamespace(path=Path("/tmp/chat.md"))
-
-    fake_pcm = SimpleNamespace(
-        archive_chat=_archive_chat,
-        run_archive_postprocess=AsyncMock(return_value=None),
-        active_chat_ids=lambda: set(),
-    )
-    control_plane = CiaoControlPlane(
-        config,
-        project_chat_manager=fake_pcm,
-        schedule_manager=SimpleNamespace(),
-    )
-    control_plane._chat = lambda p, cid: SimpleNamespace(chat_id=cid, project_id="p1")
-    control_plane._project = lambda p, pid: SimpleNamespace(name="Project")
+def test_chat_archive_target_defaults_to_caller_chat() -> None:
     principal = McpPrincipal(
         token_id="t1",
         chat_id="chat-active-123",
@@ -1814,23 +1555,9 @@ async def test_chat_archive_defaults_to_caller_chat() -> None:
         workspace="personal",
         provider="claude",
     )
-
-    # Calling chat_archive with empty or "this chat" targets principal.chat_id
-    res1 = await control_plane.chat_archive(principal, "")
-    assert res1["ok"] is True
-    assert res1["data"]["deferred"] is True
-    assert res1["data"]["chat_id"] == "chat-active-123"
-
-    res2 = await control_plane.chat_archive(principal, "this chat")
-    assert res2["ok"] is True
-    assert res2["data"]["deferred"] is True
-    assert res2["data"]["chat_id"] == "chat-active-123"
-
-    # Calling with specific another chat archives that chat directly
-    res3 = await control_plane.chat_archive(principal, "chat_other_999")
-    assert res3["ok"] is True
-    assert res3["data"]["chat_id"] == "chat_other_999"
-    assert "chat_other_999" in archived_calls
+    for target in ("", "  ", "this chat", "This", "current", "self"):
+        assert CiaoControlPlane._archive_target(principal, target) == "chat-active-123"
+    assert CiaoControlPlane._archive_target(principal, "chat_other_999") == "chat_other_999"
 
 
 def test_project_and_chat_resolution_defaults() -> None:
@@ -1984,17 +1711,10 @@ def test_tools_list_reports_the_whole_catalog(tmp_path: Path) -> None:
     service, _control_plane = _service(tmp_path)
 
     assert set(service.operation_table) == {op.name for op in mcp_server.OPERATIONS}
-    assert set(service.status()["tools"]) == set()
-    assert service.status()["tool_count"] == 0
 
 
-def test_auto_approved_policy_matches_tool_annotations() -> None:
-    """The agent CLI ask/allow split must track the annotations on the operations.
-
-    Every ``_READ``/``_WRITE`` operation is allow-class, every ``_DESTRUCTIVE``
-    one is ask-class. The argv split is enforced in ``tests/test_agent_surface.py``; this keeps the operation table itself
-    intact as the shared source.
-    """
+def test_operation_table_declares_destructive_operations() -> None:
+    """The operation table declares at least one destructive operation."""
     declared = [(op.name, op.annotations) for op in mcp_server.OPERATIONS]
     assert declared, "no operations in the shared table"
 

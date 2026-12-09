@@ -14,7 +14,6 @@ from ciao.models import ResultEvent
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web import restart_resume
-from ciao.web.chat_broker import TURN_ORIGINS
 from ciao.web.project_chats import ChatInfo, ProjectChatManager
 
 from tests.conftest import attach_stub_mcp
@@ -77,10 +76,6 @@ async def _flush_armed_resumes(
 ) -> None:
     monkeypatch.setattr(restart_resume, "RESUME_DELAY_SECONDS", 0.0)
     await asyncio.gather(*list(pcm._detached_tasks))
-
-
-def test_restart_resume_origin_is_a_turn_origin() -> None:
-    assert restart_resume.RESTART_RESUME_ORIGIN in TURN_ORIGINS
 
 
 async def test_a_turn_stamps_its_process_and_clears_the_stamp_when_it_ends(
@@ -154,6 +149,7 @@ async def test_an_interrupted_turn_is_resumed_once_in_the_chats_own_mode(
         "chat_id": chat.chat_id,
         "prompt": restart_resume.RESTART_RESUME_PROMPT,
         "origin": "restart_resume",
+        "hops": 0,
     }]
     assert reloaded.get_chat(chat.chat_id).turn_owner == ""
     assert _make_manager(tmp_path).get_chat(chat.chat_id).turn_owner == ""

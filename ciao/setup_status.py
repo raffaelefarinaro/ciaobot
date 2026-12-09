@@ -33,6 +33,7 @@ from ciao.workspace_guide import guide_path
 # Claude skill discovery shells out; cache briefly so Settings refreshes
 # stay responsive without freezing status until process restart.
 _CLAUDE_DISCOVERY_TTL_SECONDS = 300.0
+_CLAUDE_VERSION_TTL_SECONDS = 60
 _CLAUDE_AUTH_STATUS_TIMEOUT_SECONDS = 5.0
 logger = logging.getLogger(__name__)
 
@@ -59,7 +60,7 @@ def clear_claude_discovery_cache() -> None:
     """Drop the Claude skill discovery cache (tests and forced refresh)."""
     global _claude_skills_cache
     _claude_skills_cache = None
-    _CLI_VERSION_CACHE.cache_clear()
+    _cached_cli_version.cache_clear()
 
 
 def detect_nested_workspaces(vault_path: Path) -> list[str]:
@@ -361,8 +362,21 @@ def _provider(
     return row
 
 
-@lru_cache(maxsize=4)
 def _cli_version(binary: str) -> str:
+    # Follow symlinks: an installer can switch the target atomically, even
+    # between two same-size executables that have identical release timestamps.
+    try:
+        stat = os.stat(binary)
+        identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    except OSError:
+        identity = None
+    # A stable launcher can select a new payload without itself changing.
+    period = int(time.monotonic()) // _CLAUDE_VERSION_TTL_SECONDS
+    return _cached_cli_version(binary, identity, period)
+
+
+@lru_cache(maxsize=4)
+def _cached_cli_version(binary: str, identity: tuple[int, ...] | None, period: int) -> str:
     try:
         run = subprocess.run(
             [binary, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", env=child_env(),
@@ -372,11 +386,6 @@ def _cli_version(binary: str) -> str:
         return "installed"
     lines = (run.stdout or run.stderr).strip().splitlines()
     return lines[-1] if lines else "installed"
-
-
-# The real lru_cache'd probe. Tests replace the module attribute `_cli_version`;
-# clearing goes through this reference so it still reaches the cache.
-_CLI_VERSION_CACHE = _cli_version
 
 
 def discover_claude_system_skills() -> list[str]:

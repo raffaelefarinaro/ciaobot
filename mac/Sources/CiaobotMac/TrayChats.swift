@@ -282,6 +282,12 @@ protocol ChatActivityProviding: AnyObject {
     /// signed-out attempt gets one immediate retry instead of waiting for the
     /// backoff timer.
     func refreshIfNeeded()
+    /// The workspace of each `tasks_changed` on the live stream.
+    var tasksChangedPublisher: AnyPublisher<String, Never> { get }
+}
+
+extension ChatActivityProviding {
+    var tasksChangedPublisher: AnyPublisher<String, Never> { Empty().eraseToAnyPublisher() }
 }
 
 /// Owns the tray's own authenticated `/ws/events` subscription. It is
@@ -295,6 +301,8 @@ final class ChatActivityModel: ObservableObject, ChatActivityProviding {
 
     @Published private(set) var state: ChatActivityState = .inactive
     var statePublisher: AnyPublisher<ChatActivityState, Never> { $state.eraseToAnyPublisher() }
+    private let tasksChanged = PassthroughSubject<String, Never>()
+    var tasksChangedPublisher: AnyPublisher<String, Never> { tasksChanged.eraseToAnyPublisher() }
 
     private let context: ConnectionContext
     private let transport: EventStreamTransport
@@ -492,12 +500,15 @@ final class ChatActivityModel: ObservableObject, ChatActivityProviding {
             activeChatIDs.remove(chatID)
             state = .live(origin: origin.canonicalKey, activeChatIDs: activeChatIDs)
 
-        case .resultReady(let chatID, _, _, _, _, _):
+        case .resultReady(let chatID, _, _, _, _, _, _):
             guard snapshotReceived else { return }
             // A finished result is no longer a running turn, even if the
             // stream's own done event is delayed or lost.
             activeChatIDs.remove(chatID)
             state = .live(origin: origin.canonicalKey, activeChatIDs: activeChatIDs)
+
+        case .tasksChanged(let workspace):
+            tasksChanged.send(workspace)
 
         case .chatRead, .ignored:
             break

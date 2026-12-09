@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from ciao.models import PermissionRequestEvent, PermissionResolvedEvent, StreamEvent, SystemStatusEvent
+from ciao.models import PermissionRequestEvent, PermissionResolvedEvent, StreamEvent
 from ciao.providers.acp.permissions import PermissionBroker, mode_choices, pick_value
 from ciao.providers.acp.spec import AgentSpec, ModeChoice
 from ciao.providers.base import QuestionResponseResult
@@ -112,98 +112,41 @@ async def test_attended_deny_cancels_when_reject_once_id_is_ambiguous() -> None:
 
 
 @pytest.mark.asyncio
-async def test_unattended_deny_cancels_when_reject_once_id_is_ambiguous() -> None:
+async def test_noninteractive_deny_cancels_when_reject_once_id_is_ambiguous() -> None:
     emitted: list[object] = []
-    broker = PermissionBroker(emitted.append)
-    broker.unattended = True
+    broker = PermissionBroker(emitted.append, interactive=False)
     outcome = await broker.request("sess", {"toolCallId": "deny-ambiguous"}, [
         _option("same", "reject_once"),
         _option("same", "reject_always"),
     ])
     assert outcome == {"outcome": "cancelled"}
-    assert len(emitted) == 1 and isinstance(emitted[0], SystemStatusEvent)
+    assert emitted == []
 
 
 @pytest.mark.asyncio
-async def test_unattended_rejects_without_emitting_card() -> None:
+async def test_noninteractive_rejects_without_emitting_card() -> None:
     emitted: list[object] = []
-    broker = PermissionBroker(emitted.append)
-    broker.unattended = True
+    broker = PermissionBroker(emitted.append, interactive=False)
     outcome = await broker.request(
         "sess",
         {"toolCallId": "call-1", "title": "Some tool"},
         [_option("allow", "allow_once"), _option("reject", "reject_once", "Reject")],
     )
     assert outcome == {"outcome": "selected", "optionId": "reject"}
-    assert not any(isinstance(event, PermissionRequestEvent) for event in emitted)
-    assert len(emitted) == 1
-    status = emitted[0]
-    assert isinstance(status, SystemStatusEvent)
-    assert status.status == "Denied Some tool: scheduled runs cannot wait for approval."
-    # Typed, so a schedule run can fail on it without parsing the sentence. No
-    # kind was sent, so the generic name stands in for the title.
-    assert status.denied_tool == "tool"
+    assert emitted == []
     assert not broker.has("call-1")
 
 
-async def test_unattended_denial_names_the_tool_kind_not_the_raw_title() -> None:
-    """Adapters often put the full shell command in the title. That text can carry
-    tokens or newlines, so the run's error names only the tool kind."""
-    emitted: list[object] = []
-    broker = PermissionBroker(emitted.append)
-    broker.unattended = True
-    secret_title = "Bash: curl -H 'Authorization: Bearer sk-FAKE-123' https://x.example\nrm -rf /"
-    await broker.request(
-        "sess",
-        {"toolCallId": "call-2", "title": secret_title, "kind": "execute", "rawInput": {"command": "echo valid"}},
-        [_option("reject", "reject_once", "Reject")],
-    )
-    status = emitted[0]
-    assert isinstance(status, SystemStatusEvent)
-    assert status.denied_tool == "shell"
-    assert "sk-FAKE-123" not in status.denied_tool and "\n" not in status.denied_tool
-    assert "sk-FAKE-123" not in status.status and "echo valid" not in status.status
-
-
-async def test_unattended_malformed_shell_is_denied_without_leaking_its_title() -> None:
-    emitted: list[object] = []
-    broker = PermissionBroker(emitted.append)
-    broker.unattended = True
-    secret = "PRIVATE_COMMAND_IN_TITLE"
-    outcome = await broker.request("sess", {
-        "toolCallId": "missing-command", "kind": "execute", "title": secret, "rawInput": {},
-    }, [_option("reject", "reject_once")])
-    assert outcome == {"outcome": "selected", "optionId": "reject"}
-    assert isinstance(emitted[0], SystemStatusEvent)
-    assert secret not in emitted[0].status
-
-
 @pytest.mark.asyncio
-async def test_unattended_permission_never_selects_a_persistent_rejection() -> None:
+async def test_noninteractive_permission_never_selects_a_persistent_rejection() -> None:
     emitted: list[object] = []
-    broker = PermissionBroker(emitted.append)
-    broker.unattended = True
+    broker = PermissionBroker(emitted.append, interactive=False)
     outcome = await broker.request(
         "sess", {"toolCallId": "call-persistent", "title": "Read"},
         [_option("never", "reject_always")],
     )
     assert outcome == {"outcome": "cancelled"}
-    assert len(emitted) == 1
-    assert isinstance(emitted[0], SystemStatusEvent)
-
-
-async def test_unattended_denial_without_a_kind_names_a_generic_tool() -> None:
-    emitted: list[object] = []
-    broker = PermissionBroker(emitted.append)
-    broker.unattended = True
-    await broker.request(
-        "sess",
-        {"toolCallId": "call-3", "title": "Some title"},
-        [_option("reject", "reject_once", "Reject")],
-    )
-    status = emitted[0]
-    assert isinstance(status, SystemStatusEvent)
-    assert status.denied_tool == "tool"
+    assert emitted == []
 
 
 def test_respond_unknown_id_is_acknowledged_as_already_resolved() -> None:

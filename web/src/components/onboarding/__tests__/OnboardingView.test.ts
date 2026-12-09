@@ -573,3 +573,51 @@ describe('OnboardingView care step failed save', () => {
     expect(vi.mocked(api.patch).mock.calls.filter(([u]) => u === '/api/schedules/system-memory-curation@personal')).toHaveLength(2)
   })
 })
+
+describe('OnboardingView short journey', () => {
+  function stubShort(step: string) {
+    vi.mocked(api.get).mockImplementation((url: string) => {
+      if (url === '/api/onboarding') {
+        return Promise.resolve({ schema: 1, revision: 4, installation: { status: 'in_progress', step, journey: 'short' }, workspaces: {} }) as never
+      }
+      if (url === '/api/workspaces') return Promise.resolve({ workspaces: [{ name: 'personal', default_provider: 'claude' }] }) as never
+      if (url === '/api/setup-status') return Promise.resolve({ workspace_root: '/srv/ciaobot' }) as never
+      if (url === '/api/host/terminal') return Promise.resolve({ platform: 'darwin' }) as never
+      if (url === '/api/settings/routines') return Promise.resolve({ provider_default_modes: { claude: 'auto' } }) as never
+      if (url === '/api/settings/providers') return Promise.resolve({ connections: { claude: { ok: true, auth: 'signed in', label: 'Claude Code' } } }) as never
+      if (url === '/api/schedules') return Promise.resolve([]) as never
+      return Promise.resolve({ provider_catalog_evidence: {}, provider_models: {} }) as never
+    })
+  }
+
+  it('numbers only runtime, access and finish, and Back stops at runtime', async () => {
+    stubShort('runtime')
+    const wrapper = mount(OnboardingView)
+    await vi.waitFor(() => expect(wrapper.get('h1').text()).toBe('Your assistant'))
+    const steps = wrapper.findAll('nav[aria-label="Setup steps"] li').map(item => item.text())
+    expect(steps).toHaveLength(3)
+    expect(steps.join(' ')).toContain('Access')
+    expect(steps.join(' ')).toContain('Finish')
+    expect(steps.join(' ')).not.toContain('Your folder')
+    expect(steps.join(' ')).not.toContain('Care')
+    // Runtime opens the short journey; there is no Location behind it.
+    expect(wrapper.find('footer button.back').exists()).toBe(false)
+  })
+
+  it('goes from access straight to finish, skipping care', async () => {
+    stubShort('access_memory')
+    vi.mocked(api.patch).mockResolvedValue({ schema: 1, revision: 5, installation: { status: 'in_progress', step: 'finish', journey: 'short' }, workspaces: {} } as never)
+    const wrapper = mount(OnboardingView)
+    await vi.waitFor(() => expect(wrapper.get('h1').text()).toBe('Access'))
+    await vi.waitFor(() => expect(wrapper.get('footer button.continue').attributes('disabled')).toBeUndefined())
+    await wrapper.get('footer button.continue').trigger('click')
+    await vi.waitFor(() => expect(api.patch).toHaveBeenCalledWith('/api/onboarding', {
+      expected_revision: 4,
+      target: { kind: 'installation' },
+      step: 'finish',
+    }))
+    await vi.waitFor(() => expect(wrapper.get('h1').text()).toBe('Finish'))
+    // An adopted folder already has its own work: no first task here.
+    expect(wrapper.find('#first-task').exists()).toBe(false)
+  })
+})

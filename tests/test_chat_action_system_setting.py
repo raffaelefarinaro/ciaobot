@@ -11,7 +11,6 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -150,7 +149,7 @@ def test_every_setting_has_a_constant_privacy_url() -> None:
         assert re.fullmatch(r"^Privacy_[A-Za-z]+$", url.split("?", 1)[1]) is not None
 
 
-# ── The raise (control plane, over the real agent route) ───────────────────
+# ── The raise (control plane, over the managed MCP dispatcher) ───────────────────
 
 
 def test_raise_refused_off_macos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -163,7 +162,7 @@ def test_raise_refused_off_macos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         refused = _post(client, token, "chat_needs_action", {"kind": "system_setting", "params": {"setting": "camera"}})
     assert refused.status_code == 422
     assert refused.json()["error"]["code"] == "invalid_action"
-    assert "only when Ciaobot runs on macOS" in refused.json()["error"]["message"]
+    assert refused.json()["error"]["message"] == "Ciaobot could not complete the operation."
     assert manager.get_chat(chat.chat_id).actions == []
 
     _set_platform(monkeypatch, "darwin")

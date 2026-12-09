@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect } from 'storybook/test'
 import SettingsWorkspaceOverviewSkeleton from '../components/settings/SettingsWorkspaceOverviewSkeleton.vue'
+import { settingsScope } from './settingsScope'
 
 /**
  * Workspace page's first load. The page reads the workspace registry
@@ -9,6 +10,7 @@ import SettingsWorkspaceOverviewSkeleton from '../components/settings/SettingsWo
  * cards. The loaded page is the app's own Settings › Overview.
  */
 const meta = {
+  decorators: [settingsScope],
   id: 'settings-workspace-overview',
   title: 'Settings/Workspace overview skeleton',
   component: SettingsWorkspaceOverviewSkeleton,

@@ -662,7 +662,10 @@
               <span class="docked-row-detail">{{ lastRunChatTitle(schedule) }}</span>
             </router-link>
           </div>
-          <p v-if="schedule.missed" class="docked-window-note docked-attention">
+          <p v-if="schedule.missed && !slotNeverRan(schedule)" class="docked-window-note docked-attention">
+            The run due {{ formatWhen(schedule.last_expected_run) }} started but failed. Open its chat to see why, or use Run now.
+          </p>
+          <p v-else-if="schedule.missed" class="docked-window-note docked-attention">
             A run was due {{ formatWhen(schedule.last_expected_run) }} and didn't happen. It is caught up on the next launch, or use Run now.
           </p>
           <p v-else-if="!scheduleHasRun(schedule)" class="docked-window-empty">No runs yet.</p>
@@ -712,7 +715,7 @@ import ItemHeaderMenu from './ItemHeaderMenu.vue'
 import { listAnchor, roamFocus } from '../lib/listRoaming'
 import { railLeanStyle, railMotionClass } from '../lib/titleRail'
 import { takeScheduleRailArrival, useScheduleRail } from '../composables/useScheduleRail'
-import { relativeWhen, scheduleTitle } from '../lib/scheduleList'
+import { relativeWhen, scheduleTitle, slotNeverRan } from '../lib/scheduleList'
 import { isOwnedLoop, loopEndsWhen, loopRunsLeft } from '../lib/loops'
 import ModelSelector from './ModelSelector.vue'
 import WebhookTriggers from './WebhookTriggers.vue'
@@ -926,6 +929,8 @@ function refreshSchedules() {
   store.fetchSchedules().catch(() => {})
 }
 
+// Also the 30 s poll tick: a hidden tab skips it, and becoming visible again
+// refetches at once, so a background tab stops asking for rows nobody sees.
 function onVisibilityChange() {
   if (document.visibilityState === 'visible') refreshSchedules()
 }
@@ -959,8 +964,8 @@ onMounted(() => {
     paneObserver = new ResizeObserver(measure)
     paneObserver.observe(panelEl.value)
   }
-  if (!store.schedulesLoaded) refreshSchedules()
-  pollTimer = window.setInterval(refreshSchedules, 30_000)
+  if (!store.schedulesLoaded && !store.scheduleLoading) refreshSchedules()
+  pollTimer = window.setInterval(onVisibilityChange, 30_000)
   document.addEventListener('visibilitychange', onVisibilityChange)
   document.addEventListener('keydown', onEditKeydown, true)
 })
@@ -1127,7 +1132,7 @@ function scheduleNeedsAttention(s: Schedule): boolean {
 }
 
 function scheduleStateLabel(s: Schedule): string {
-  if (s.missed) return 'Missed a run'
+  if (s.missed) return slotNeverRan(s) ? 'Missed a run' : 'Last run failed'
   if (!s.enabled) return isIntervalSchedule(s) ? 'Stopped' : 'Paused'
   if (s.last_status === 'running' || showRunning.value) return 'Running'
   if (s.last_status === 'retrying') return 'Retrying'
@@ -1958,7 +1963,6 @@ function closeSchedule() {
   margin: 0;
 }
 
-
 .scroll-body {
   flex: 1;
   overflow-y: auto;
@@ -1988,17 +1992,6 @@ function closeSchedule() {
   color: var(--fg2);
   font-size: var(--text-sm);
 }
-.meta-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: var(--space-3);
-  padding-bottom: var(--space-4);
-  border-bottom: 1px solid var(--border);
-  margin-bottom: var(--space-4);
-  font-size: var(--text-sm);
-  color: var(--fg2);
-}
-.meta-grid strong { color: var(--fg); font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.5px; }
 .system-workspace-control {
   display: grid;
   grid-template-columns: minmax(180px, 320px) 1fr;
@@ -2094,7 +2087,6 @@ function closeSchedule() {
 @media (pointer: coarse) {
   .text-link { min-height: var(--touch); min-width: var(--touch); }
 }
-.edit-form { display: flex; flex-direction: column; gap: var(--space-3); }
 .form-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
@@ -2253,7 +2245,6 @@ function closeSchedule() {
 @media (max-width: 640px) {
   .system-workspace-control { grid-template-columns: 1fr; }
 }
-
 
 /* ── Overview ─────────────────────────────────────────────────────
    The sections themselves (.ov-section, .ov-head, .ov-item and the row

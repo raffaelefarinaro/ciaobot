@@ -743,6 +743,17 @@ it('opens a note at a named heading: scrolls to it once, marks it, and tints it 
     expect(menuItems()).not.toContain('Copy path')
   })
 
+  it('offers the original document when its preview is unavailable', async () => {
+    const store = openViewer()
+    store.path = '/ws/exports/Project brief.docx'
+    store.downloadPath = store.path
+    store.error = 'Unsupported file type.'
+    await settle()
+    const link = wrapper!.get<HTMLAnchorElement>('.fv-error a[download]')
+    expect(link.text()).toBe('Download original')
+    expect(link.attributes('href')).toBe('/api/workspace-binary?path=%2Fws%2Fexports%2FProject%20brief.docx&download=1')
+  })
+
   it('keeps two text actions visible and puts the file utilities in one menu', async () => {
     openViewer()
     await settle()

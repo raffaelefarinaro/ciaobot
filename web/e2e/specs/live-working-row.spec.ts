@@ -26,6 +26,9 @@ for (const phone of [false, true]) {
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
     await speak(page, [
       { type: 'tool_use', tool_use_id: 'read-1', tool_name: 'Read', tool_input: '/fixture/first.md' },
+      { type: 'tool_use', tool_use_id: 'skill-1', tool_name: 'Skill' },
+      { type: 'tool_use', tool_use_id: 'skill-1', tool_name: 'Skill', tool_input: 'docs' },
+      { type: 'tool_use', tool_use_id: 'skill-2', tool_name: 'Skill', tool_input: 'pdf' },
       { type: 'tool_use', tool_use_id: 'read-2', tool_name: 'Read', tool_input: '/fixture/second.md' },
     ])
     const row = page.locator('.trace-block.live .trace-summary')
@@ -45,6 +48,8 @@ for (const phone of [false, true]) {
     await expect(row).toHaveAttribute('aria-expanded', 'true')
     await expect(page.locator('.trace-block.live .trace-body')).toContainText('first.md')
     await expect(page.locator('.trace-block.live .trace-body')).toContainText('second.md')
+    const skillRows = page.locator('.trace-block.live .trace-body').getByText(/^⚡ Skill/)
+    await expect(skillRows).toHaveText(['⚡ Skill docs', '⚡ Skill pdf'])
     await settled(row)
     await page.screenshot({ path: info.outputPath('working-expanded.png') })
     await page.keyboard.press('Space')

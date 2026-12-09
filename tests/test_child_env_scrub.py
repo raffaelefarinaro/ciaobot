@@ -10,7 +10,6 @@ scrubbed.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import os
 import subprocess
 from pathlib import Path
@@ -294,7 +293,7 @@ def test_setup_cli_version_probe_child_gets_the_child_env(
     from ciao import setup_status
 
     _mode(monkeypatch, mode)
-    setup_status._cli_version.cache_clear()  # lru_cache'd: a cached answer spawns nothing
+    setup_status.clear_claude_discovery_cache()
     setup_status._cli_version("/bin/tool")
 
     _check_env(capture_runs[0], bundled)

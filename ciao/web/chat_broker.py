@@ -18,6 +18,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Coroutine, NamedTuple
 
+from ciao.execution_modes import MODE_RANK
 from ciao.models import (
     ManagedMcpAttachment,
     AssistantTextDelta,
@@ -82,6 +83,9 @@ def edit_pending_list(
             item["images"] = list(images or [])
             item.pop("origin", None)
             item.pop("prompt_parts", None)
+            # The person rewrote it, so it is their message now.
+            item.pop("unattended", None)
+            item.pop("hops", None)
             return True
     return False
 
@@ -110,10 +114,15 @@ def take_pending_list(items: list[dict], entry_id: str) -> dict | None:
 #: one turn the engine sends into a chat whose turn a restart cut off (#2128).
 #: ``chat_action`` is the wake a Needs-you card's Continue sends. ``loop_stop``
 #: is the note the engine leaves when it stops a loop after failed runs (#3509).
+#: ``agent_send`` is a turn another chat's agent started with ``chat_send``.
 TURN_ORIGINS = frozenset({
-    "background_run", "chat_action", "cli_task_wake", "loop", "loop_stop", "retry",
+    "agent_send", "background_run", "chat_action", "cli_task_wake", "loop", "loop_stop", "retry",
     "restart_resume", "schedule", "task_delegation", "task_resume", "webhook",
 })
+# Origins of a turn the engine starts to carry on the chat's current run (a
+# shell or task wake, a resume after a restart). Such a turn keeps the run's
+# spent turn-start budget; any other turn starts it over.
+CONTINUATION_ORIGINS = frozenset({"background_run", "cli_task_wake", "restart_resume"})
 def _flushed_entry(entry: dict) -> dict:
     """A drained entry as it flushes or parks."""
     flushed = {
@@ -131,7 +140,31 @@ def _flushed_entry(entry: dict) -> dict:
         flushed["send_id"] = str(entry["send_id"])
     if entry.get("send_ids"):
         flushed["send_ids"] = list(entry["send_ids"])
+    if entry.get("unattended") is True:
+        flushed["unattended"] = True
+    if hops := entry_hops(entry):
+        flushed["hops"] = hops
+    if isinstance(entry.get("mode_ceiling"), str) and entry["mode_ceiling"]:
+        flushed["mode_ceiling"] = entry["mode_ceiling"]
     return flushed
+
+
+def entry_hops(entry: dict) -> int:
+    """How many agent hops the queued text is from a person's own message (0 = typed)."""
+    hops = entry.get("hops")
+    return hops if isinstance(hops, int) and not isinstance(hops, bool) and hops > 0 else 0
+
+
+def over_mode_ceiling(ceiling: object, mode: object) -> bool:
+    """Whether a chat now in *mode* ranks above the *ceiling* its queued agent work was sent under.
+
+    No ceiling (a person's entry, or the chat's own) is never over. An
+    unrecognised chat mode is over: it carries no rank to compare.
+    """
+    if not isinstance(ceiling, str) or not ceiling:
+        return False
+    limit = MODE_RANK.get(ceiling, MODE_RANK["normal"])
+    return MODE_RANK.get(str(mode or "normal"), len(MODE_RANK)) > limit
 
 
 def excludes_queue_evidence(entry: dict) -> bool:
@@ -256,14 +289,6 @@ _SHELL_HEREDOC_RE = re.compile(
     r"(?:^|[\s;|&])(?:\w+)?\s*(>>?)\s*['\"]?([^\s'\"<>&|;]+)['\"]?\s*<<"
 )
 _SHELL_TOUCH_RE = re.compile(r"(?:^|[\s;|&])touch\s+([^\n;&|]+)")
-# The CLI surface's `ciao file surface <path>` is the same deliberate "show
-# this to the user" signal the MCP `mcp__ciaobot__file_surface` tool carried,
-# so it reuses the file-touch pipeline and auto-pins the panel (S5/S6). `ciao`
-# must sit at a real command position — start of the shell input or after a
-# command separator (; | & or a newline) — never mid-argument, so `echo ciao
-# file surface out/report.md` (a string that merely contains the words) is not
-# mistaken for an explicit surfacing request.
-_CIAO_FILE_SURFACE_RE = re.compile(r"(?:^|[;&|\n]\s*)ciao\s+file\s+surface\s+([^\n;&|]+)")
 _SHELL_TEE_RE = re.compile(
     r"(?:^|[\s;|&])tee(\s+-a)?\s+['\"]?([^\s'\"<>&|;]+)['\"]?"
 )
@@ -379,24 +404,6 @@ def _paths_from_shell_command(command: str) -> list[dict]:
             continue
         if len(tokens) >= 2:
             add(tokens[-1], "created")
-    for match in _CIAO_FILE_SURFACE_RE.finditer(command):
-        try:
-            tokens = shlex.split(match.group(1))
-        except ValueError:
-            continue
-        for token in tokens:
-            if token.startswith("-") or token in {"--json", "--"}:
-                continue
-            # An explicit `ciao file surface <path>` is a deliberate surfacing
-            # request, not a shell redirect: accept the argument as-is, without
-            # the `_looks_like_shell_path` heuristic that suppresses redirect
-            # false positives (and would drop valid viewable files like .htm
-            # the PWA HTML viewer recognizes).
-            path = token.strip().strip("'\"")
-            if not path or path in seen:
-                continue
-            seen.add(path)
-            results.append({"file_path": path, "action": "surfaced"})
     return results
 
 
@@ -627,6 +634,9 @@ def event_to_json(event: StreamEvent) -> dict | None:
                 payload["exit_code"] = event.exit_code
             if event.output_tail:
                 payload["output_tail"] = event.output_tail
+            if event.schedule:
+                # A schedule the call saved: the chat's schedule card (transcript_service `_schedule`).
+                payload["schedule"] = dict(event.schedule)
             if event.tool_input:
                 payload["detail"] = event.tool_input
             if event.parent_tool_use_id:
@@ -917,6 +927,9 @@ class ChatStream:
         send_id: str = "",
         *,
         evidence_excluded: bool = False,
+        unattended: bool = False,
+        hops: int = 0,
+        mode_ceiling: str = "",
     ) -> str:
         """Queue a user message to flush after this stream finishes.
 
@@ -939,6 +952,14 @@ class ChatStream:
         entry["evidence_excluded"] = evidence_excluded
         if send_id:
             entry["send_id"] = send_id
+        if unattended:
+            entry["unattended"] = True
+        if hops > 0:
+            entry["hops"] = hops
+        if mode_ceiling:
+            # The sending chat's mode: the flush parks the entry if this chat
+            # has been raised above it meanwhile (see over_mode_ceiling).
+            entry["mode_ceiling"] = mode_ceiling
         self._pending.append(entry)
         return resolved_id
 

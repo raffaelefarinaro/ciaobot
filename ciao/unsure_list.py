@@ -23,13 +23,15 @@ import os
 import re
 import stat as stat_module
 import unicodedata
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from ciao.care_report import vault_relative_path
+from ciao.config import WorkspaceConfig
 from ciao.file_kernel import queue_lock, write_queue_atomically
 from ciao.redact import redact_text
 
@@ -49,11 +51,6 @@ class UnsureItem:
     source: str = ""
     kind: str = ""
     destination: str = ""
-
-    def as_bullet(self) -> str:
-        """The line this item renders as today."""
-        return render_line(self, today=datetime.now(UTC).date().isoformat())
-
 
 def unsure_path(vault_root: Path) -> Path:
     return Path(vault_root) / UNSURE_RELATIVE
@@ -96,28 +93,6 @@ def existing_keys(text: str) -> set[str]:
         if match is not None:
             keys.add(_key_text(match.group(1)))
     return keys
-
-
-def read_lines(vault_root: Path) -> dict[str, str]:
-    """Every item line on the list as `{key: line}`; empty when there is no list."""
-    try:
-        text = unsure_path(vault_root).read_text(encoding="utf-8")
-    except (FileNotFoundError, UnicodeDecodeError):
-        return {}
-    rows: dict[str, str] = {}
-    for line in text.splitlines():
-        match = _LINE.match(line)
-        if match is not None:
-            rows.setdefault(_key_text(match.group(1)), line.strip())
-    return rows
-
-
-def read_keys(vault_root: Path) -> set[str]:
-    """The keys of every line currently on the list; empty when there is no list."""
-    try:
-        return existing_keys(unsure_path(vault_root).read_text(encoding="utf-8"))
-    except (FileNotFoundError, UnicodeDecodeError):
-        return set()
 
 
 def append_unsure(
@@ -227,6 +202,16 @@ def line_id(line: str, occurrence: int = 0) -> str:
     touches both, and an id whose copy is gone no longer matches.
     """
     return f"{hashlib.sha256(line.encode('utf-8')).hexdigest()[:16]}-{occurrence}"
+
+
+def discussion_scope(workspace: WorkspaceConfig, vault: Path) -> str:
+    """An engine-owned binding cannot follow a workspace replacement or a vault rebind."""
+    lifetime = workspace.lifetime_id if workspace._lifetime_persisted else ""
+    return hashlib.sha256(f"{workspace.name}\0{lifetime}\0{vault.resolve()}".encode()).hexdigest()
+
+
+def discussion_token(scope: str, revision: str) -> str:
+    return hashlib.sha256(f"{scope}\0{revision}".encode()).hexdigest()
 
 
 def is_line_id(value: str) -> bool:
@@ -402,6 +387,30 @@ def parse_list(text: str) -> list[dict[str, Any]]:
     return items
 
 
+def discussion_findings(items: list[dict[str, Any]], revision: str) -> dict[str, str]:
+    """Map an exact section and line to its *current* API id, only when unique.
+
+    The ordinal in a line id can change when an identical bullet is removed.
+    Neither an ordinal nor the title is a durable identity for an archive.
+    """
+    return {_finding_key(revision, identity): item_id for identity, item_id in _unique_findings(items).items()}
+
+
+def _unique_findings(items: list[dict[str, Any]]) -> dict[tuple[str, str], str]:
+    findings: dict[tuple[str, str], str] = {}
+    for item in items:
+        if item["checked"] or actionable(item):
+            continue
+        identity = (item["id"].partition("-")[0], item["section"])
+        findings[identity] = "" if identity in findings else item["id"]
+    return {identity: item_id for identity, item_id in findings.items() if item_id}
+
+
+def _finding_key(revision: str, identity: tuple[str, str]) -> str:
+    line_hash, section = identity
+    return hashlib.sha256(f"{revision}\0{line_hash}\0{section}".encode()).hexdigest()
+
+
 def actionable(item: dict[str, Any]) -> bool:
     """Whether this parsed item specifies the operation shown by the review UI."""
     if item["malformed"] or not item["proposal"].strip():
@@ -430,7 +439,7 @@ def _changed() -> UnsureError:
     return UnsureError("the list changed; reload it", 409, "line_changed")
 
 
-def _checked_read(vault_root: Path) -> str | None:
+def _checked_read(vault_root: Path, *, strict_utf8: bool = False) -> tuple[str | None, str]:
     """The list's text, or None when there is no list. Raises :class:`UnsureError`.
 
     Neither `Workspace` nor the file may be a link, the file must be one regular
@@ -445,7 +454,7 @@ def _checked_read(vault_root: Path) -> str | None:
         folder_info = os.lstat(folder)
         info = os.lstat(path)
     except FileNotFoundError:
-        return None
+        return None, ""
     if _is_link(folder_info) or not stat_module.S_ISDIR(folder_info.st_mode):
         raise _not_plain()
     if _is_link(info) or not stat_module.S_ISREG(info.st_mode) or info.st_nlink > 1:
@@ -461,18 +470,52 @@ def _checked_read(vault_root: Path) -> str | None:
         if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino) or not stat_module.S_ISREG(opened.st_mode):
             raise _not_plain()
         raw = os.read(fd, MAX_FILE_BYTES + 1)
+        after = os.fstat(fd)
+        if (opened.st_ctime_ns, opened.st_mtime_ns, opened.st_size) != (after.st_ctime_ns, after.st_mtime_ns, after.st_size):
+            raise _changed()
+        revision = _file_revision(opened, raw)
     finally:
         os.close(fd)
     if len(raw) > MAX_FILE_BYTES:
         raise _too_large()
-    return raw.decode("utf-8", errors="replace")
+    return raw.decode("utf-8", errors="strict" if strict_utf8 else "replace"), revision
 
 
-def _payload(text: str | None) -> dict[str, Any]:
+def _file_revision(info: os.stat_result, raw: bytes) -> str:
+    stamp = f"{info.st_dev}:{info.st_ino}:{info.st_ctime_ns}:{info.st_mtime_ns}:".encode()
+    return hashlib.sha256(stamp + raw).hexdigest()
+
+
+def _write_change(vault: Path, old: str, revision: str, updated: str, target: str,
+                  transfers: dict[str, str] | None) -> dict[str, Any]:
+    path = unsure_path(vault)
+    if transfers is None:
+        write_queue_atomically(path, updated)
+        return read_list(vault)
+    @contextmanager
+    def still_current() -> Iterator[None]:
+        if _checked_read(vault)[1] != revision:
+            raise _changed()
+        yield
+
+    published = write_queue_atomically(path, updated, capture_stat=True, publish_guard=still_current)
+    result = read_list(vault)
+    # An unmanaged writer can replace the path even while the queue lock is held.
+    # Only the revision of our own published inode can inherit the old bindings.
+    if published is not None and result.get("revision") == _file_revision(published, updated.encode()):
+        remaining = _unique_findings(result["items"])
+        for identity, item_id in _unique_findings(parse_list(old)).items():
+            if item_id != target and identity in remaining:
+                transfers[_finding_key(revision, identity)] = _finding_key(result["revision"], identity)
+    return result
+
+
+def _payload(text: str | None, revision: str) -> dict[str, Any]:
     items = parse_list(text or "")
     ticked = sum(1 for i in items if i["checked"])
     return {
         "found": text is not None,
+        **({"revision": revision} if text is not None else {}),
         "items": items,
         "counts": {"waiting": len(items) - ticked, "ticked": ticked},
     }
@@ -480,7 +523,7 @@ def _payload(text: str | None) -> dict[str, Any]:
 
 def read_list(vault_root: Path) -> dict[str, Any]:
     """The parsed list: `{found, items, counts: {waiting, ticked}}`. Raises :class:`UnsureError`."""
-    return _payload(_checked_read(vault_root))
+    return _payload(*_checked_read(vault_root))
 
 
 def _allowed_line(line: str) -> bool:
@@ -501,6 +544,7 @@ def restore_line(
     section: str = "",
     *,
     lock_timeout_s: float = PAGE_LOCK_TIMEOUT_S,
+    transfers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Add one unticked item or discussion bullet: the page's Undo of a dismissal.
 
@@ -527,23 +571,22 @@ def restore_line(
         raise UnsureError("op and id are required", 400, "bad_request")
     path = unsure_path(Path(vault_root).resolve())
     with queue_lock(path, timeout_s=lock_timeout_s):
-        text = _checked_read(vault_root)
+        text, revision = _checked_read(vault_root)
         if text is None or not text.strip():
             fresh = HEADING + "\n\n" + line + "\n"
             write_queue_atomically(path, fresh)
-            return _payload(fresh)
+            return read_list(vault_root)
         pieces = _split(text)
         listed = _listed(pieces)
         if any(existing == line for _, existing, _ in listed):
-            return _payload(text)
+            return _payload(text, revision)
         sections = _sections(pieces)
         at = _restore_place(pieces, sections, listed, before, after, section)
         pieces.insert(at, line)
         if at == len(pieces) - 1:
             pieces.append("")
         updated = "\n".join(pieces)
-        write_queue_atomically(path, updated)
-    return _payload(updated)
+        return _write_change(vault_root, text, revision, updated, "", transfers)
 
 
 def _restore_place(
@@ -582,6 +625,8 @@ def _end_of(pieces: list[str], stop: int) -> int:
 def change_line(
     vault_root: Path, op: str, target: str, *, lock_timeout_s: float = PAGE_LOCK_TIMEOUT_S,
     before_change: Callable[[], None] | None = None,
+    discussion_key: str = "",
+    transfers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Tick, untick or remove the item line whose id is `target`.
 
@@ -598,7 +643,7 @@ def change_line(
         raise UnsureError("op and id are required", 400, "bad_request")
     path = unsure_path(Path(vault_root).resolve())
     with queue_lock(path, timeout_s=lock_timeout_s):
-        text = _checked_read(vault_root)
+        text, revision = _checked_read(vault_root, strict_utf8=bool(discussion_key))
         if text is None:
             raise _changed()
         pieces = _split(text)
@@ -606,6 +651,8 @@ def change_line(
         if not found:
             raise _changed()
         index, line = found[0]
+        if discussion_key and discussion_findings(parse_list(text), revision).get(discussion_key) != target:
+            raise _changed()
         if before_change is not None:
             before_change()
         if op == "remove":
@@ -619,5 +666,4 @@ def change_line(
             mark = "x" if op == "tick" else " "
             pieces[index] = f"{match.group(1)}{mark}{pieces[index][match.end(2):]}"
         updated = "\n".join(pieces)
-        write_queue_atomically(path, updated)
-    return _payload(updated)
+        return _write_change(vault_root, text, revision, updated, target, transfers)

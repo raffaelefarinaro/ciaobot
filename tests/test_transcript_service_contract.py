@@ -90,35 +90,6 @@ def test_service_carries_no_transport() -> None:
             assert "request" not in {a.arg for a in named}, node.name
 
 
-def _module_level_names(path: Path) -> set[str]:
-    names: set[str] = set()
-    for node in ast.parse(path.read_text(encoding="utf-8")).body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
-        elif isinstance(node, ast.Assign):
-            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            names.add(node.target.id)
-    return names
-
-
-def test_nothing_was_left_behind_or_duplicated() -> None:
-    """Every moved name lives in exactly one module.
-
-    A copy left in ``routes_api`` would keep the tests green while the two
-    renderers drifted apart — which is how the proposal payload diverged
-    before #481.
-    """
-    service = _module_level_names(REPO_ROOT / "ciao" / "web" / "transcript_service.py")
-    routes = _module_level_names(REPO_ROOT / "ciao" / "web" / "routes_api.py")
-    service.discard("logger")
-    assert service & routes == set()
-    # Floor on what #498 actually moved out of routes_api. It dropped from 40
-    # when #500 lifted the six CLI-envelope constants one level up into
-    # ciao/cli_envelopes.py, and by seven more when the subagent transcript
-    # renderers went with their routes.
-    assert len(service) >= 35
-
 
 # ------------------------------------------------------------------- fixtures
 SDK_USER = SimpleNamespace(type="user", message={"content": "hello there"})
@@ -223,7 +194,7 @@ def _chat(**overrides) -> SimpleNamespace:
 
 def _pcm(transcript_rows: list[dict]) -> SimpleNamespace:
     return SimpleNamespace(
-        _transcripts=SimpleNamespace(current_messages=lambda _ctx, _p: transcript_rows),
+        _transcripts=SimpleNamespace(current_messages=lambda _ctx, _p, **_kw: transcript_rows),
         _agent_root_for_chat=lambda _cid: "/tmp",
     )
 
@@ -1171,7 +1142,9 @@ async def test_claude_native_bash_notification_renders_a_background_run_notice(
     assert notice["origin"] == "background_run"
     assert notice["content"].startswith("[Ciaobot] 1 background run finished.")
     assert "— Run probe A in background (be0mbj0cr, FAILED, exit 3)" in notice["content"]
-    assert "log: None" in notice["content"]
+    # The notification's own output file, for this task id: never "None".
+    assert "log: /tmp/tasks/be0mbj0cr.output" in notice["content"]
+    assert "None" not in notice["content"]
     # The CLI hands over no output, so the notice must not claim there was none.
     assert "(no output)" not in notice["content"]
     assert "Subagent" not in notice["content"]

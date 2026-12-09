@@ -4,7 +4,7 @@ import { COMPOSER, boot, isolate } from '../support/app'
 
 /**
  * On a phone the chat's shared pin is a chip under the header; tapping it opens
- * the pinned file in the viewer. Every kind `ciao file surface` can pin must
+ * the pinned file in the viewer. Every kind `file_surface` can pin must
  * open there: the tile on a wide pane renders images itself, so an image pin
  * that took the text path showed "Unsupported file type." instead.
  *

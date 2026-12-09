@@ -12,8 +12,9 @@
 
   <template v-else-if="primary">
     <!-- An HTTPS address exists: one pairing card for the iPhone app. -->
-    <div id="other-devices" class="card devices-pair">
-      <div class="devices-qr">
+    <div id="other-devices" class="card devices-pair" :class="{ 'devices-pair--no-qr': phone }">
+      <!-- A phone cannot scan its own screen: it gets the address to type in. -->
+      <div v-if="!phone" class="devices-qr">
         <!-- Generated locally; nothing is sent anywhere to render it. -->
         <div class="devices-qr-code" role="img" :aria-label="`QR code for ${primary.url}`" v-html="qrSvg"></div>
         <span class="devices-qr-mark" aria-hidden="true"><CiaoMark /></span>
@@ -23,8 +24,14 @@
           <span class="devices-server-tile" aria-hidden="true">{{ serverInitial }}</span>
           <span class="devices-server-name">{{ serverName }}</span>
         </p>
-        <h2 class="section-title devices-pair-title">Scan with the Ciaobot iPhone app</h2>
-        <p class="hint">Open the app, tap Scan QR Code, and sign in with your Ciaobot password. The code holds only the address.</p>
+        <template v-if="phone">
+          <h2 class="section-title devices-pair-title">Add this address in the Ciaobot iPhone app</h2>
+          <p class="hint">Copy the address, open the app, tap Add Server, and sign in with your Ciaobot password.</p>
+        </template>
+        <template v-else>
+          <h2 class="section-title devices-pair-title">Scan with the Ciaobot iPhone app</h2>
+          <p class="hint">Open the app, tap Scan QR Code, and sign in with your Ciaobot password. The code holds only the address.</p>
+        </template>
         <div class="devices-address">
           <span class="devices-live" aria-hidden="true"></span>
           <code class="devices-url">{{ primary.url }}</code>
@@ -77,7 +84,8 @@
         <ol class="devices-steps">
           <li>Install Tailscale on this computer and on your iPhone, and sign in to both with the same account.</li>
           <li>Ciaobot sets up private HTTPS automatically. If your tailnet requires approval, follow the guide to enable HTTPS.</li>
-          <li>Scan the QR code here when it appears.</li>
+          <li v-if="phone">Come back here for the address, then add it in the app.</li>
+          <li v-else>Scan the QR code here when it appears.</li>
         </ol>
         <div class="action-row devices-actions">
           <a class="btn-primary btn-small" :href="REMOTE_GUIDE_URL" target="_blank" rel="noopener noreferrer">Open the step-by-step guide</a>
@@ -87,7 +95,7 @@
         </div>
         <p v-if="error" class="action-result" role="alert">{{ error }}</p>
       </div>
-      <div class="devices-qr-placeholder" aria-hidden="true">The QR appears here once the HTTPS address is found</div>
+      <div v-if="!phone" class="devices-qr-placeholder" aria-hidden="true">The QR appears here once the HTTPS address is found</div>
     </div>
 
     <div class="card">
@@ -117,6 +125,9 @@ import { api } from '../../lib/api'
 import { errorMessage } from '../../lib/errorMessage'
 import { writeClipboard } from '../../lib/codeCopy'
 import { IOS_APP_STORE_URL, REMOTE_GUIDE_URL } from '../../lib/nativeApps'
+import { isPhone } from '../../lib/pwaPlatform'
+
+const phone = isPhone()
 
 interface DeviceAddress {
   url: string
@@ -213,7 +224,6 @@ onBeforeUnmount(() => clearInterval(refresh))
 <!-- The card scaffolding (`.card`, `.section-title`, `.settings-card-header`,
      `.hint`, `.action-result`, `.set-tag`) lives in the sheet SettingsView
      also loads. -->
-<style scoped src="./settingsPanels.css"></style>
 
 <style scoped>
 /* The pairing card: the QR beside who and what it pairs. */

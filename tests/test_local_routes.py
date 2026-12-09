@@ -29,15 +29,12 @@ from ciao.config import CiaoConfig
 from ciao.local_session import LocalSessionManager
 from ciao.web.auth import AuthMiddleware, SESSION_COOKIE
 from ciao.web.routes_api import (
-    handover_merge,
     local_backup_run,
     local_backup_settings,
     local_backup_setup_chat,
     local_backup_setup_prompt,
     local_backup_status,
     local_handback,
-    local_preflight,
-    local_resync,
     local_status,
     list_workspaces,
 )
@@ -48,9 +45,7 @@ _ORIGIN = "https://ciao.example"
 def _routes():
     return [
         Route("/api/local/status", local_status, methods=["GET"]),
-        Route("/api/local/preflight", local_preflight, methods=["GET"]),
         Route("/api/local/handback", local_handback, methods=["POST"]),
-        Route("/api/local/resync", local_resync, methods=["POST"]),
         Route("/api/local/backup", local_backup_status, methods=["GET"]),
         Route("/api/local/backup", local_backup_settings, methods=["PATCH"]),
         Route("/api/local/backup/run", local_backup_run, methods=["POST"]),
@@ -60,7 +55,6 @@ def _routes():
         Route(
             "/api/local/backup/setup-chat", local_backup_setup_chat, methods=["POST"]
         ),
-        Route("/api/handover/merge", handover_merge, methods=["POST"]),
         Route("/api/workspaces", list_workspaces, methods=["GET"]),
     ]
 
@@ -164,21 +158,6 @@ def test_local_handback_rejects_non_git_workspace(tmp_path: Path) -> None:
     data = resp.json()
     assert data["ok"] is False
     assert "not a git repository" in data["error"]
-
-
-def test_local_preflight_endpoint(tmp_path: Path) -> None:
-    (tmp_path / "ws").mkdir()
-    _git_init(tmp_path / "ws")
-    client, cookies = _client(tmp_path=tmp_path)
-    resp = client.get("/api/local/preflight", cookies=cookies)
-    assert resp.status_code == 200
-    data = resp.json()
-    assert "branch" in data
-    assert "dirty" in data
-    assert "changed_files" in data
-    assert "deploy_needed" in data
-    assert "blockers" in data
-    assert "warnings" in data
 
 
 def test_workspaces_endpoint_lists_configured_workspaces(tmp_path: Path) -> None:
@@ -326,36 +305,6 @@ class _FakePCM:
         self.streamed = {"chat_id": chat_id, "prompt": prompt}
         self.sent.append(self.streamed)
         return SimpleNamespace()
-
-
-def test_handover_merge_opens_chat_with_conflict_prompt() -> None:
-    pcm = _FakePCM()
-    client, cookies = _client(pcm=pcm)
-    resp = client.post(
-        "/api/handover/merge",
-        json={"branch": "feature-x"},
-        cookies=cookies, headers={"Origin": _ORIGIN},
-    )
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["ok"] is True and data["chat_id"] == "chat-xyz"
-    # Hosted in the personal General project; prompt carries branch + resolve intent.
-    assert pcm.created["project_id"] == "p-gen"
-    assert pcm.streamed["chat_id"] == "chat-xyz"
-    assert "feature-x" in pcm.streamed["prompt"]
-    assert "resolve" in pcm.streamed["prompt"].lower()
-    # The prompt must never instruct a branch checkout or creation.
-    assert "checkout" not in pcm.streamed["prompt"].lower()
-
-
-def test_handover_merge_without_branch_or_repo_is_rejected() -> None:
-    pcm = _FakePCM()
-    client, cookies = _client(pcm=pcm)
-    resp = client.post(
-        "/api/handover/merge", json={}, cookies=cookies, headers={"Origin": _ORIGIN},
-    )
-    assert resp.status_code == 400
-    assert "not a git repository" in resp.json()["error"]
 
 
 # ── the unattended memory backup ──

@@ -494,10 +494,17 @@ def test_subagent_description_is_bounded_and_free_of_control_characters() -> Non
     assert len(call.tool_input) <= 200
 
 
-def test_opencode_skill_shows_the_skill_name_not_the_tool_name() -> None:
-    (call,) = _normalizer().feed(_agent_frame("s1", title="skill", name="skill", kind="other", raw={"name": "pdf-tools"}))
+@pytest.mark.parametrize("raw,expected", [
+    ({"id": "pdf-tools"}, "pdf-tools"),
+    ({"name": "old-name", "id": "other"}, "old-name"),
+    ({"skill": "docs"}, "docs"),
+    ({"skill_name": "older-skill"}, "older-skill"),
+    ({"id": 42, "description": "not the identifier"}, ""),
+])
+def test_skill_summary_is_the_invoked_skill(raw: dict, expected: str) -> None:
+    (call,) = _normalizer().feed(_agent_frame("s1", title="skill", name="skill", kind="other", raw=raw))
     assert isinstance(call, ToolUseEvent)
-    assert (call.tool_name, call.tool_input) == ("Skill", "pdf-tools")
+    assert (call.tool_name, call.tool_input) == ("Skill", expected)
 
 
 def test_name_field_wins_over_title_for_tool_name() -> None:

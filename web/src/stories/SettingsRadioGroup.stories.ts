@@ -3,6 +3,7 @@ import { expect } from 'storybook/test'
 import { ref } from 'vue'
 import type { ConcreteComponent } from 'vue'
 import SettingsRadioGroup from '../components/settings/SettingsRadioGroup.vue'
+import { settingsScope } from './settingsScope'
 
 type RadioArgs = {
   label: string
@@ -23,6 +24,7 @@ const fontOptions = [
 ]
 
 const meta = {
+  decorators: [settingsScope],
   id: 'settings-radio-group',
   title: 'Selection remainder/SettingsRadioGroup',
   component: SettingsRadioGroup as unknown as ConcreteComponent<RadioArgs>,

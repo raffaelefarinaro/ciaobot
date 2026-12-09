@@ -47,7 +47,8 @@ describe('OnboardingRuntimeStage', () => {
   it('lists the selected runtime\'s models without being asked', async () => {
     const wrapper = mountStage({})
     await vi.waitFor(() => expect(wrapper.find('input[name="model"]').exists()).toBe(true))
-    expect(wrapper.text()).toContain('Models reported by this runtime')
+    expect(wrapper.text()).toContain('Model')
+    expect(wrapper.text()).not.toContain("Couldn't list models from this tool")
     expect(wrapper.text()).toContain('Claude X')
     expect(wrapper.text()).not.toContain('Check this computer')
     expect(wrapper.text()).not.toContain('Load available models')
@@ -135,7 +136,7 @@ describe('OnboardingRuntimeStage', () => {
 
   it('requires an explicit model choice or a deliberate deferral', async () => {
     const wrapper = mountStage({})
-    await vi.waitFor(() => expect(wrapper.text()).toContain('Models reported by this runtime'))
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Claude X'))
     expect(wrapper.emitted('state')?.at(-1)?.[0]).toMatchObject({ canContinue: false })
     vi.mocked(api.patch).mockResolvedValue({})
     await wrapper.findAll('input[name="model"]')[0].setValue()
@@ -145,22 +146,22 @@ describe('OnboardingRuntimeStage', () => {
   it('loads the other runtime\'s choices when it is selected', async () => {
     const wrapper = mountStage({ status: { connections: { ...ready.connections, opencode: { ok: true, auth: 'signed in', label: 'OpenCode' } } },
       models: { provider_models: { claude: ['alias'], opencode: ['openai/gpt'] }, provider_catalog_evidence: {} } })
-    await vi.waitFor(() => expect(wrapper.text()).toContain('Configured choices'))
+    await vi.waitFor(() => expect(wrapper.text()).toContain("Couldn't list models from this tool"))
     await wrapper.get('input[name="runtime"][value="opencode"]').setValue()
     await vi.waitFor(() => expect(wrapper.text()).toContain('openai/gpt'))
     expect(wrapper.emitted('state')?.at(-1)?.[0]).toMatchObject({ canContinue: false })
   })
 
-  it('labels configured aliases as unverified and keeps reported models separate', async () => {
+  it('says configured aliases are common choices when the tool listed none', async () => {
     const wrapper = mountStage({ models: unknown })
-    await vi.waitFor(() => expect(wrapper.text()).toContain('Configured choices; availability not checked'))
+    await vi.waitFor(() => expect(wrapper.text()).toContain("Couldn't list models from this tool; these are common choices."))
     expect(wrapper.text()).toContain('alias')
-    expect(wrapper.text()).not.toContain('Models reported by this runtime')
+    expect(wrapper.text()).not.toContain('Claude X')
   })
 
   it('blocks Continue after a failed status read and offers a retry', async () => {
     const wrapper = mountStage({ status: new Error('offline') })
-    await vi.waitFor(() => expect(wrapper.text()).toContain('Could not read the provider status'))
+    await vi.waitFor(() => expect(wrapper.text()).toContain("Couldn't check the AI tools on this computer"))
     expect(wrapper.find('button.retry').exists()).toBe(true)
     expect(wrapper.find('button.defer').exists()).toBe(false)
     expect(wrapper.emitted('state')?.at(-1)?.[0]).toMatchObject({ canContinue: false })
@@ -181,7 +182,7 @@ describe('OnboardingRuntimeStage', () => {
 describe('OnboardingRuntimeStage missing status', () => {
   it('announces a runtime with no reported status and offers a re-check', async () => {
     const wrapper = mountStage({ status: { connections: {} } })
-    await vi.waitFor(() => expect(wrapper.text()).toContain('No status was reported for this runtime'))
+    await vi.waitFor(() => expect(wrapper.text()).toContain("Ciaobot couldn't check this tool"))
     expect(wrapper.find('[role="alert"]').exists()).toBe(true)
     expect(wrapper.find('button.defer').exists()).toBe(false)
     expect(wrapper.emitted('state')?.at(-1)?.[0]).toMatchObject({ canContinue: false })
@@ -214,7 +215,7 @@ describe('OnboardingRuntimeStage registry runtimes', () => {
     await vi.waitFor(() => expect(wrapper.find('input[name="runtime"][value="codex"]').exists()).toBe(true))
     await wrapper.get('input[name="runtime"][value="codex"]').setValue()
     await vi.waitFor(() => expect(wrapper.text()).toContain('gpt-5.5'))
-    expect(wrapper.text()).toContain('Configured choices')
+    expect(wrapper.text()).toContain("Couldn't list models from this tool")
   })
 
   it('restores a saved codex choice from the workspace', async () => {

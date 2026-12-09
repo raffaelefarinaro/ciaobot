@@ -130,12 +130,14 @@
           <p class="hint">These preferences also apply in the Mac app’s menu-bar Settings.</p>
         </section>
 
-        <SettingsKeyboardShortcuts id="settings-keyboard-shortcuts" />
+        <!-- Phones have no hardware keyboard to bind, and the sign-in switch
+             belongs to the computer running the engine. -->
+        <SettingsKeyboardShortcuts v-if="!phone" id="settings-keyboard-shortcuts" />
 
         <!-- Start at sign-in. It changes whether the engine service starts at
              the *next* sign-in, never the engine running now, and never the
              optional app window SettingsAppInstall owns. -->
-        <SettingsEngineLogin v-if="!desktopClient || (!packageLoading && packageStatus?.mode !== 'bundled_app')" :app-managed="packageStatus?.mode === 'bundled_app'" />
+        <SettingsEngineLogin v-if="!phone && (!desktopClient || (!packageLoading && packageStatus?.mode !== 'bundled_app'))" :app-managed="packageStatus?.mode === 'bundled_app'" />
 
         <!-- Appearance: theme, type and colours, shared by every device. Its id is
              where /settings/appearance lands (router.ts). -->
@@ -490,33 +492,30 @@
                   Your terminal cannot find this CLI yet — put it on your PATH with
                   <code>{{ conn.path_command }}</code>
                 </p>
-                <ProviderInventory v-if="connKey === 'opencode'" :inventory="conn.credential_inventory" :command="conn.command" :workspace="projectStore.activeWorkspace" />
-                <CollapsibleContent v-if="connKey !== 'opencode' && !isMissingInstall(conn.state)">
-                  <ProviderSignInGuidance :command="conn.command" :context="conn.label || String(connKey)" :workspace="projectStore.activeWorkspace" />
-                </CollapsibleContent>
                 <!-- Full width, after the head: inside .set-row-main it shares a line with Connected / Verify and clips at phone width. -->
                 <div v-if="conn.release_check?.state === 'below_tested'" class="set-row-sub provider-release-check">
-                  <p class="provider-release-note">Older than {{ conn.release_check.tested }}, the version this Ciaobot release was tested with. Update with:</p>
+                  <p class="provider-release-note"><strong>Update available.</strong> This Ciaobot release was tested with {{ conn.label || connKey }} {{ conn.release_check.tested }}.</p>
                   <code class="provider-release-command">{{ conn.release_check.command }}</code>
                   <div class="provider-release-actions">
+                    <ProviderUpdateButton
+                      v-if="conn.release_check.command && conn.release_check.terminal_action === `${connKey}-update`"
+                      :provider="String(connKey)"
+                      :disabled="!!providerConnectionPending"
+                      @recheck="fetchProviderKeys()"
+                    />
                     <button
                       type="button"
                       class="btn-small btn-chip"
                       @click="providerCommandCopy.copy(String(connKey), conn.release_check.command || '')"
                     >{{ providerCommandCopy.stateOf(String(connKey)) === 'copied' ? 'Copied' : 'Copy' }}</button>
-                    <HostTerminalButton
-                      v-if="conn.release_check.terminal_action"
-                      :action="conn.release_check.terminal_action"
-                      safe-errors
-                      variant="small"
-                      label="Update in Terminal"
-                      :aria-label="`Update ${conn.label || connKey} in Terminal`"
-                      @not-applicable="fetchProviderKeys()"
-                    />
                     <span v-if="providerCommandCopy.stateOf(String(connKey)) === 'failed'" class="provider-release-failed" role="status">Copy failed; select the command above.</span>
                   </div>
                 </div>
                 <p v-else-if="conn.release_check?.state === 'current'" class="set-row-sub">Tested with {{ conn.release_check.tested }}</p>
+                <ProviderInventory v-if="connKey === 'opencode'" :inventory="conn.credential_inventory" :command="conn.command" :workspace="projectStore.activeWorkspace" />
+                <CollapsibleContent v-if="connKey !== 'opencode' && !isMissingInstall(conn.state)">
+                  <ProviderSignInGuidance :command="conn.command" :context="conn.label || String(connKey)" :workspace="projectStore.activeWorkspace" />
+                </CollapsibleContent>
                 <div v-if="getProviderSection(String(connKey))" class="provider-inline-defaults">
                   <div class="set-subrow">
                     <span :id="`default-model-label-${connKey}`" class="ws-label set-subrow-label">Default model</span>
@@ -1254,6 +1253,9 @@
 </template>
 
 <script setup lang="ts">
+// First import: the shared Settings sheet must precede every panel's own
+// scoped styles in the chunk's CSS (settingsPanels.css explains why).
+import './settings/settingsPanels.css'
 import CiaoMark from './CiaoMark.vue'
 import DockedWindow from './DockedWindow.vue'
 import SkeletonLoader from './SkeletonLoader.vue'
@@ -1265,7 +1267,7 @@ import { ref, computed, nextTick, onMounted, onUnmounted, watch, provide } from 
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../lib/api'
 import { withoutProviderCatalogs } from '../lib/modelCatalogs'
-import { isDesktopClient, isIosClient } from '../lib/pwaPlatform'
+import { isDesktopClient, isIosClient, isPhone } from '../lib/pwaPlatform'
 import { describeInterruptedCards, type RestartBlocker } from '../lib/restartBlockers'
 import { errorMessage, apiErrorMessage, errorPayload, errorPayloadList } from '../lib/errorMessage'
 import {
@@ -1318,6 +1320,7 @@ import {
 } from 'reka-ui'
 import PaneHeader from './PaneHeader.vue'
 import HostTerminalButton from './HostTerminalButton.vue'
+import ProviderUpdateButton from './ProviderUpdateButton.vue'
 import { useCommandCopy } from '../composables/useCommandCopy'
 import ProviderInventory from './settings/ProviderInventory.vue'
 import ProviderSignInGuidance from './settings/ProviderSignInGuidance.vue'
@@ -1363,6 +1366,7 @@ const route = useRoute()
 const engineHost = window.location.hostname || 'Not reported'
 const desktopClient = isDesktopClient()
 const iosClient = isIosClient()
+const phone = isPhone()
 const router = useRouter()
 const fileViewer = useFileViewerStore()
 const projectStore = useProjectStore()
@@ -3192,12 +3196,6 @@ const updatesCompact = computed(() => {
 
 </script>
 
-<!-- Styles the extracted Settings panels share with this view. Scoped rules
-     do not cross into a child component, so anything a child needs lives in
-     the shared sheet and both sides pull it in. It loads first, which keeps
-     every rule that used to follow one of these still following it. -->
-<style scoped src="./settings/settingsPanels.css"></style>
-
 <style scoped>
 .settings-pane {
   display: flex;
@@ -3207,34 +3205,6 @@ const updatesCompact = computed(() => {
   container-type: inline-size;
 }
 
-.shortcut-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.shortcut-list li {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 40px;
-  border-bottom: 1px solid var(--border);
-  font-size: var(--text-sm);
-  color: var(--fg);
-}
-
-.shortcut-list kbd {
-  flex: 0 0 150px;
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  color: var(--fg2);
-}
-
-@media (max-width: 700px) {
-  .shortcut-list kbd { flex-basis: 72px; }
-}
 .pane-body {
   flex: 1;
   overflow-y: auto;
@@ -3326,18 +3296,8 @@ const updatesCompact = computed(() => {
   flex-wrap: wrap;
   margin-top: var(--space-2);
 }
-.skill-scope-note {
-  margin-top: var(--space-2);
-  margin-bottom: var(--space-3);
-}
 .hint--spaced {
   margin-top: var(--space-2);
-}
-.hint--section-empty {
-  margin: var(--space-1) 0 var(--space-3);
-}
-.inline-hint {
-  margin-left: var(--space-2);
 }
 .muted-text {
   color: var(--fg2);
@@ -3347,21 +3307,6 @@ const updatesCompact = computed(() => {
 .loading {
   color: var(--fg2);
   font-size: var(--text-base);
-}
-
-.update-list {
-  margin: 0;
-  padding-left: 18px;
-  font-size: var(--text-base);
-  line-height: 1.5;
-}
-
-.update-list code {
-  font-size: var(--text-sm);
-  padding: 1px 4px;
-  border-radius: 3px;
-  background: var(--bg);
-  color: var(--fg);
 }
 
 .action-row--spaced {
@@ -3418,9 +3363,6 @@ a.btn-secondary {
 }
 .action-result--error {
   color: var(--error-text);
-}
-.action-result--prewrap {
-  white-space: pre-wrap;
 }
 
 .health-list {
@@ -3576,9 +3518,6 @@ a.btn-secondary {
   border-top: 0;
   padding-top: 0;
 }
-.setting-row--stack {
-  margin-top: 0;
-}
 .provider-connections {
   display: flex;
   flex-direction: column;
@@ -3631,25 +3570,6 @@ a.btn-secondary {
   margin-right: var(--space-2);
   color: var(--fg3);
 }
-.tier-provider-section {
-  padding-top: var(--space-3);
-  margin-top: var(--space-3);
-  border-top: 1px solid var(--border);
-}
-.tier-provider-header {
-  margin-bottom: var(--space-2);
-}
-.alias-provider-bar {
-  display: flex;
-  align-items: flex-end;
-  margin-top: var(--space-3);
-}
-.alias-provider-field {
-  width: 100%;
-}
-.tier-provider-note {
-  margin-top: var(--space-2);
-}
 .skill-add-note {
   display: flex;
   flex-direction: column;
@@ -3666,19 +3586,6 @@ a.btn-secondary {
     flex: 1 1 100%;
     width: 100%;
   }
-}
-
-.dev-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: var(--space-3);
-  font-size: var(--text-base);
-}
-.dev-label {
-  display: inline-block;
-  min-width: 84px;
-  color: var(--fg2);
 }
 
 .skill-list--section {
@@ -3768,34 +3675,10 @@ a.btn-secondary {
   margin-top: var(--space-5);
 }
 
-.provider-defaults {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--space-3);
-}
-.provider-defaults-row {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  min-width: 0;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm, 4px);
-  background: color-mix(in srgb, var(--bg) 76%, transparent);
-}
-.provider-defaults-title {
-  font-weight: 600;
-  color: var(--fg);
-}
 /* The provider's defaults are indented hairline rows (.set-subrow) under its
    head, not a boxed grid of selects. */
 .provider-inline-defaults {
   display: block;
-}
-@media (max-width: 720px) {
-  .provider-defaults {
-    grid-template-columns: 1fr;
-  }
 }
 .field-info {
   position: relative;
@@ -3887,13 +3770,6 @@ a.btn-secondary {
 .field-info-panel p + p {
   margin-top: var(--space-2);
 }
-.field-info-panel ol.field-info-steps {
-  margin: var(--space-2) 0 0;
-  padding-left: 1.2em;
-}
-.field-info-panel ol.field-info-steps li + li {
-  margin-top: var(--space-1);
-}
 .field-info-panel a {
   color: var(--accent);
 }
@@ -3911,38 +3787,6 @@ a.btn-secondary {
 }
 .settings-advanced[open] summary {
   margin-bottom: var(--space-2);
-}
-.skill-source {
-  color: var(--fg2);
-  opacity: 0.7;
-}
-.skill-targets-inline {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.skill-targets {
-  display: flex;
-  flex-wrap: wrap;
-  align-content: flex-start;
-  justify-content: flex-end;
-  gap: 4px;
-  flex: 0 0 auto;
-}
-.skill-target {
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: var(--bg3);
-  color: var(--fg2);
-  font-size: var(--text-xs);
-}
-.skill-link {
-  color: var(--accent);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.skill-link:hover {
-  opacity: 0.85;
 }
 
 .command-name {
@@ -3962,45 +3806,6 @@ a.btn-secondary {
   color: var(--fg);
   overflow-wrap: anywhere;
   word-break: break-word;
-}
-
-
-.cost-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.cost-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: var(--text-sm);
-  color: var(--fg);
-}
-.cost-row.total {
-  border-top: 1px solid var(--border);
-  padding-top: 6px;
-  margin-top: 2px;
-  font-weight: 600;
-}
-.cost-sub {
-  color: var(--fg2);
-  font-weight: 400;
-}
-.cost-subgrid {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-top: 10px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
-}
-.cost-subtitle {
-  margin: 0 0 2px 0;
-  font-size: var(--text-xs);
-  color: var(--fg2);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
 }
 
 .font-scale-row {
@@ -4142,20 +3947,5 @@ a.btn-secondary {
   border-radius: 50%;
   background-color: #2ea44f;
 }
-
-.connector-pill--blocked {
-  background: var(--bg);
-  color: var(--fg3);
-  opacity: 0.6;
-  text-decoration: line-through;
-}
-
-.connector-pill--blocked .pill-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background-color: var(--fg3);
-}
-
 
 </style>

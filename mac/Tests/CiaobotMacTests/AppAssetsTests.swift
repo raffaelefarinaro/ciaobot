@@ -317,6 +317,37 @@ final class AppAssetsTests: XCTestCase {
                       "A Swift main starts the widget outside the system extension host and crashes in the gallery.")
     }
 
+    func testBuiltShareExtensionUsesTheSystemExtensionEntryPoint() throws {
+        let contents = packageRoot.appendingPathComponent(".build/Ciaobot.app/Contents")
+        guard FileManager.default.isExecutableFile(atPath: contents.appendingPathComponent("MacOS/CiaobotMac").path)
+        else { throw XCTSkip("Run scripts/build-app.sh first to verify the release .app layout.") }
+
+        let appex = contents.appendingPathComponent("PlugIns/CiaobotShareExtension.appex/Contents")
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/nm")
+        process.arguments = ["-u", appex.appendingPathComponent("MacOS/CiaobotShareExtension").path]
+        process.standardOutput = output
+        try process.run()
+        let symbols = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertTrue(symbols.split(whereSeparator: \.isNewline).contains("_NSExtensionMain"),
+                      "The Share extension must start in the system extension host, not a Swift main.")
+        let plist = try XCTUnwrap(try PropertyListSerialization.propertyList(
+            from: Data(contentsOf: appex.appendingPathComponent("Info.plist")), format: nil) as? [String: Any])
+        let principal = try XCTUnwrap((plist["NSExtension"] as? [String: Any])?["NSExtensionPrincipalClass"] as? String)
+        let strings = Process()
+        let stringsOutput = Pipe()
+        strings.executableURL = URL(fileURLWithPath: "/usr/bin/strings")
+        strings.arguments = [appex.appendingPathComponent("MacOS/CiaobotShareExtension").path]
+        strings.standardOutput = stringsOutput
+        try strings.run()
+        let text = String(decoding: stringsOutput.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        strings.waitUntilExit()
+        XCTAssertTrue(text.contains(principal), "the binary must register the principal class \(principal) the plist names")
+    }
+
     func testWordmarkResolvesFromReleaseAppBundle() throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

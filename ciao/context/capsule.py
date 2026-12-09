@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from urllib.parse import quote
 
-from ciao.memory_policy import UNATTENDED_CAPSULE_GUIDANCE
+from ciao.memory_policy import UNATTENDED_MARKER
 from ciao.tool_path import engine_path_export, engine_powershell_export
 
 
@@ -20,29 +20,6 @@ def _field(value: str, *, limit: int = 1200) -> str:
     """Keep user-controlled routing metadata single-line and bounded."""
     return " ".join(str(value or "").split())[:limit]
 
-
-#: The one bounded line that tells an agent the task board exists.
-#:
-#: A recipe, never the board. #973's plan is explicit that an agent fetches "the
-#: relevant tasks on request or during a delegated task, not the entire board on
-#: every turn", and a task record is the user's own Markdown: pushing titles,
-#: dates and bodies into a capsule every provider sees would spend context on
-#: work nobody asked for and put bookkeeping prose into the one surface #1002
-#: keeps out of recall. So this names where the board is read from and stops.
-#:
-#: It is a constant, which is why it carries no ``_field`` limit of its own and
-#: why ``context_digest`` does not see it: routing facts decide whether the
-#: stable block is re-sent, and this line is the same in every workspace of every
-#: install. It rides with the stable facts because it is stable, so a provider
-#: session reads it on its first turn and not again.
-TASK_BOARD_HINT = (
-    'task_board="ciao task list | ciao task get TASK_ID | ciao task delegate '
-    'TASK_ID --revision REV" — this workspace\'s task board, one Markdown record '
-    'per task. Fetch the tasks this turn needs, or the one you were delegated; '
-    'never the whole board. Delegating hands a task to the agent as one ordinary '
-    'attended chat, and a finished turn waits for the user — only they mark a '
-    'task done.'
-)
 
 def engine_ciao_line() -> str:
     """The stable line that points every ``ciao`` command at the running engine.
@@ -77,17 +54,16 @@ def engine_ciao_line() -> str:
 LINKED_REPO_RULES = (
     "Code-work rules for this linked repository:\n"
     "- The repository's instructions file named below governs code conventions, tests and git there; follow it.\n"
-    "- Your working directory is the Ciaobot workspace, not the repository. Run repository commands inside it "
-    "(`cd <path> && ...` or `git -C <path> ...`).\n"
+    "- Your working directory is the Ciaobot workspace, not the repository: run repository commands with "
+    "`cd <path> && ...` or `git -C <path> ...`.\n"
     "- This is a shared checkout. Run `git status` before changing anything and leave changes you did not make alone. "
     "Commit or push only when the user asks or the repository's instructions say so.\n"
     "- A repository-specific learning (convention, test command, trap) goes into the repository's instructions file, "
     "in that file's style; say in your reply that you changed it.\n"
-    "- Project decisions and status go in the project note (canonical_doc), not the repository.\n"
-    "- Never write vault content into the repository, and never put code details into the vault.\n"
-    "- End a turn that changed code with the files you changed and the branch they are on.\n"
-    "- Only code and files the repository owns (including its AGENTS.md) go in the repository. Notes, plans, "
-    "reports, drafts and artifacts go in the project's Ciaobot folder (canonical_doc's folder), as usual."
+    "- Only code and files the repository owns (including its AGENTS.md) go in the repository, and no code details go "
+    "in the vault. Project decisions and status go in the project note (canonical_doc); notes, plans, reports, drafts "
+    "and artifacts go in its folder.\n"
+    "- End a turn that changed code with the files you changed and the branch they are on."
 )
 
 def render_linked_repo_block(
@@ -221,24 +197,6 @@ def shared_brain_line(name: str, path: str, *, missing: bool = False, fetched: s
     return f"{head} {key}={shown}"
 
 
-def shared_brain_pass_line(name: str, path: str, *, unavailable: bool = False) -> str | None:
-    """One ``- <name>: <path>`` line for the memory pass.
-
-    A safe path is shown verbatim; an unsafe one uses the same reversible
-    ``path_escaped=`` form as the chat capsule. ``unavailable`` keeps the brain's
-    name and the privacy boundary while omitting a path that cannot be used now.
-    None only when the path cannot be bounded and no unavailable line was asked for.
-    """
-    head = f"- {_brain_name(name)}"
-    if unavailable:
-        return f"{head}: unavailable"
-    field = brain_path_field(path)
-    if field is None:
-        return None
-    key, shown = field
-    return f"{head}: {shown}" if key == "path" else f"{head}: {key}={shown}"
-
-
 def render_shared_brain_block(brains: Sequence[tuple[str, str, bool, str]]) -> str:
     """The ``[Shared brains]`` block for ``(name, path, missing, fetched)`` brains.
 
@@ -294,11 +252,10 @@ def build_context_capsule(
     shared_brain_block: str = "",
     permission_mode: str = "",
     core: str = "",
-    managed_mcp: bool = False,
 ) -> str:
     """Render the compact context visible to every provider.
 
-    ``core`` is the Ciaobot core (``core_prompt.unified_core``),
+    ``core`` is the Ciaobot core (``core_prompt.managed_mcp_core``),
     sent with the stable facts so it rides the same once-per-session and after-compaction schedule.
 
     ``workspace_vault_root`` is the active workspace's vault, relative to the
@@ -312,9 +269,8 @@ def build_context_capsule(
     session. The date, the unattended marker and handover
     data are sent on every turn.
 
-    The task-board hint is neither: it is a constant line rather than a routing
-    fact, so it rides with the stable block and costs the same in every
-    workspace. See ``TASK_BOARD_HINT``.
+    Without ``core`` the stable block carries one task-board line instead, since
+    the managed core is what normally states the task-board rules.
 
     ``linked_repo_block`` is the multi-line block of a project linked to a git
     repository (``render_linked_repo_block``); it rides the stable block.
@@ -344,10 +300,9 @@ def build_context_capsule(
         stable.append(f"project_context={_field(project_context)}")
     if canonical_doc:
         stable.append(f"canonical_doc={_field(canonical_doc, limit=300)}")
-    if managed_mcp:
-        stable.append("task_board: Use the discoverable ciaobot MCP tools to fetch the tasks this turn needs, or the one you were delegated; never the whole board. Delegating hands a task to the agent as one ordinary attended chat, and a finished turn waits for the user — only they mark a task done.")
-    else:
-        stable.append(_field(TASK_BOARD_HINT, limit=400))
+    if not core:
+        # The managed core carries the task-board rules; repeat them only without it.
+        stable.append("task_board: Use the ciaobot MCP tools to fetch the tasks this turn needs, or the one you were delegated; never the whole board. Only the user marks a task done.")
     stable.append(engine_ciao_line())
     if linked_repo_block:
         stable.append(linked_repo_block)
@@ -356,7 +311,7 @@ def build_context_capsule(
 
     dynamic: list[str] = [f"today={datetime.now(UTC).date().isoformat()}"]
     if unattended:
-        dynamic.append(UNATTENDED_CAPSULE_GUIDANCE)
+        dynamic.append(UNATTENDED_MARKER)
     if permission_mode:
         line = f"permission_mode={_field(permission_mode, limit=20)}"
         hint = PERMISSION_MODE_HINTS.get(permission_mode)

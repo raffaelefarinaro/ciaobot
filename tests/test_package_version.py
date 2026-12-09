@@ -143,15 +143,26 @@ def test_package_status_redirect_without_location_reports_error() -> None:
     assert data["error"] == "Could not determine the latest release."
 
 
-def test_no_redirect_handler_declines_redirects() -> None:
+def test_no_redirect_handler_declines_redirects(monkeypatch) -> None:
     handler = _NoRedirectHandler()
     assert (
         handler.redirect_request(Request("https://x"), None, 302, "Found", {}, "https://y")
         is None
     )
     # The default opener is the one built on the no-redirect handler.
-    opener = package_status.__kwdefaults__["opener"].__self__
-    assert any(isinstance(h, _NoRedirectHandler) for h in opener.handlers)
+    built: list[tuple[object, ...]] = []
+
+    class _Opener:
+        def open(self, request, timeout):
+            raise OSError("offline")
+
+    def build_opener(*handlers):
+        built.append(handlers)
+        return _Opener()
+
+    monkeypatch.setattr("urllib.request.build_opener", build_opener)
+    package_status(current_version="0.2.0")
+    assert any(isinstance(h, _NoRedirectHandler) for h in built[0])
 
 
 def test_github_request_never_sends_an_auth_header(monkeypatch) -> None:

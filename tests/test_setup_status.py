@@ -18,8 +18,7 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from ciao.config import CiaoConfig
-from ciao.setup_marker import read_setup_vault_mode
-from ciao.setup_status import claude_auth_status, claude_status_probe, setup_status
+from ciao.setup_status import _cli_version, claude_auth_status, claude_status_probe, setup_status
 from ciao.web.auth import AuthMiddleware
 from ciao.web.routes_api import (
     provider_connection_action,
@@ -624,10 +623,6 @@ def test_setup_status_route_is_public_before_login(tmp_path) -> None:
     assert payload["checks"][0]["id"] == "workspace"
 
 
-def _fake_engine_python(tmp_path: Path) -> str:
-    """The interpreter setup points the service at; setup only writes it into the plist, so a made-up path will do."""
-    return "/opt/ciao/bin/python"
-
 def test_setup_finish_writes_real_workspace_and_requests_restart(tmp_path, monkeypatch) -> None:
     # Guard the env handoff assertions below: monkeypatch restores these
     # after the endpoint mutates os.environ directly.
@@ -657,8 +652,6 @@ def test_setup_finish_writes_real_workspace_and_requests_restart(tmp_path, monke
             "vault_root": str(notes),
             "launch_agents_dir": str(launch_agents),
             "app_dir": str(apps),
-            "python": _fake_engine_python(tmp_path),
-            "port": 9443,
         },
     )
 
@@ -670,7 +663,8 @@ def test_setup_finish_writes_real_workspace_and_requests_restart(tmp_path, monke
     # The env handoff for the re-exec'd foreground `ciao run`: without it the
     # relaunched process boots back into bootstrap mode.
     assert os.environ["CIAO_WORKSPACE"] == str(workspace.resolve())
-    assert os.environ["PWA_PORT"] == "9443"
+    # The wizard does not choose a port: the engine keeps the one it serves on.
+    assert os.environ["PWA_PORT"] == str(config.pwa_port)
     # The wizard's password becomes the dashboard password, and it must reach the
     # relaunched process through the environment too: load_dotenv would not
     # override a PWA_AUTH_TOKEN already set for the bootstrap run.
@@ -687,6 +681,13 @@ def test_setup_finish_writes_real_workspace_and_requests_restart(tmp_path, monke
     # LaunchAgent; Ciaobot.app is the menu bar.
     assert not (apps / "Ciaobot Server.app").exists()
     assert not (launch_agents / "com.ciao.menubar.plist").exists()
+    # A fresh folder takes the full journey from the location step.
+    from ciao.onboarding import installation_journey, read_receipt
+
+    receipt = read_receipt(workspace / ".runtime")
+    assert receipt is not None
+    assert (receipt.installation.status, receipt.installation.step) == ("in_progress", "location")
+    assert installation_journey(workspace / ".runtime") == "full"
 
 
 def _finish_client(tmp_path) -> TestClient:
@@ -720,7 +721,6 @@ def test_setup_finish_autodetects_scratch_for_empty_folder(tmp_path) -> None:
     assert resp.status_code == 200
     env_text = (ws / ".env").read_text(encoding="utf-8")
     assert "CIAO_VAULT_MODE" not in env_text
-    assert read_setup_vault_mode(ws / ".runtime") == "scratch"
     # `<workspace>/memory-vault`: the wizard creates the per-workspace layout
     # directly, so a new install never has a shared vault to migrate.
     assert (ws / "life" / "memory-vault" / "MEMORY.md").is_file()
@@ -774,7 +774,6 @@ def test_setup_finish_autodetects_existing_notes_folder(tmp_path) -> None:
     assert resp.status_code == 200
     env_text = (ws / ".env").read_text(encoding="utf-8")
     assert "CIAO_VAULT_MODE" not in env_text
-    assert read_setup_vault_mode(ws / ".runtime") == "existing"
     assert "CIAO_VAULT_ROOT=." in env_text
     assert (ws / "MEMORY.md").is_file()
     assert not (ws / "memory-vault").exists()
@@ -805,7 +804,6 @@ def test_setup_finish_records_vault_mode_for_folder_with_its_own_env(tmp_path) -
     )
     assert resp.status_code == 200
     assert "SOME_TOOL_KEY=abc" in (ws / ".env").read_text(encoding="utf-8")
-    assert read_setup_vault_mode(ws / ".runtime") == "existing"
 
     loaded = CiaoConfig.from_env(
         {
@@ -2445,6 +2443,69 @@ def test_opencode_ok_row_carries_a_below_tested_release_check(monkeypatch) -> No
     assert row["release_check"]["command"].endswith("upgrade 2.4.0")
 
 
+@pytest.mark.parametrize("install", ["rewrite", "retarget_symlink", "launcher_payload"])
+async def test_settings_read_sees_claude_install_finishing_after_verify(tmp_path, monkeypatch, install):
+    import ciao
+    from ciao import provider_versions, setup_status as module
+    from ciao.web import routes_api
+
+    binary = tmp_path / "claude"
+    payload = tmp_path / "claude.version"
+
+    def executable(path, version):
+        path.write_text(f'#!/bin/sh\necho probe >> "$0.calls"\n{version}\n')
+        path.chmod(0o755)
+
+    if install == "launcher_payload":
+        executable(binary, 'read -r version < "$0.version"; echo "$version"')
+        payload.write_text("2.1.300\n")
+    elif install == "retarget_symlink":
+        executable(tmp_path / "old", "echo 2.1.300")
+        executable(tmp_path / "new", "echo 2.1.301")
+        # Installers can preserve timestamps across releases.
+        stamp = (tmp_path / "old").stat().st_mtime_ns
+        os.utime(tmp_path / "new", ns=(stamp, stamp))
+        binary.symlink_to("old")
+    else:
+        executable(binary, "echo 2.1.300")
+
+    clock = 120.0
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock))
+    monkeypatch.setattr(module, "_cli_version", _cli_version)
+    monkeypatch.setattr(module, "claude_cli_path", lambda: str(binary))
+    monkeypatch.setattr(module, "discover_claude_system_skills", lambda: [])
+    monkeypatch.setattr("ciao.tool_path.resolve_on_terminal_path", lambda _: str(binary))
+    monkeypatch.setattr(provider_versions, "load_record", lambda: _tested_record(ciao.__version__))
+    config = _config(tmp_path)
+    config.disabled_providers = ("codex", "opencode")
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config=config)),
+                              path_params={"provider": "claude", "action": "verify"})
+
+    async def settings_row():
+        response = await routes_api.provider_config_settings(request)
+        return json.loads(response.body)["connections"]["claude"]
+
+    # The operator closes the pane before the update has replaced anything.
+    verified = await provider_connection_action(request)
+    assert json.loads(verified.body)["release_check"]["state"] == "below_tested"
+    assert (await settings_row())["version"] == "2.1.300"
+    assert (tmp_path / "claude.calls").read_text().splitlines() == ["probe"]
+
+    if install == "launcher_payload":
+        payload.write_text("2.1.301\n")
+        clock += 60
+    elif install == "retarget_symlink":
+        replacement = tmp_path / "next-link"
+        replacement.symlink_to("new")
+        replacement.replace(binary)
+    else:
+        executable(binary, "echo 2.1.301 # updated executable")
+    row = await settings_row()
+    assert row["version"] == "2.1.301"
+    assert row["release_check"]["state"] == "current"
+    assert (tmp_path / "claude.calls").read_text().splitlines() == ["probe", "probe"]
+
+
 def test_clearing_the_discovery_cache_rereads_a_system_cli_version(monkeypatch) -> None:
     from ciao import setup_status as module
 
@@ -2455,17 +2516,17 @@ def test_clearing_the_discovery_cache_rereads_a_system_cli_version(monkeypatch) 
         return SimpleNamespace(stdout="2.0.0\n", stderr="", returncode=0)
 
     monkeypatch.setattr(module.subprocess, "run", fake_run)
-    probe = module._CLI_VERSION_CACHE
-    probe.cache_clear()
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: 120.0))
+    module.clear_claude_discovery_cache()
     try:
-        probe("/x/claude")
-        probe("/x/claude")
+        _cli_version("/x/claude")
+        _cli_version("/x/claude")
         assert len(calls) == 1
         module.clear_claude_discovery_cache()
-        probe("/x/claude")
+        _cli_version("/x/claude")
         assert len(calls) == 2
     finally:
-        probe.cache_clear()
+        module.clear_claude_discovery_cache()
 
 
 def _setup_api_client(tmp_path) -> TestClient:
@@ -2550,8 +2611,6 @@ def test_established_inspection_and_finish_agree(
             "workspace": str(ws),
             "launch_agents_dir": str(tmp_path / "LaunchAgents"),
             "app_dir": str(tmp_path / "Applications"),
-            "python": _fake_engine_python(tmp_path),
-            "port": 9443,
             "restart": False,
         },
     )
@@ -2559,6 +2618,14 @@ def test_established_inspection_and_finish_agree(
     assert finish.status_code == 200, finish.text
     registry = json.loads((runtime / "workspaces.json").read_text(encoding="utf-8"))
     assert sorted(entry["name"] for entry in registry) == expected_names
+    # A folder adopted through the setup form gets the short journey (AI and
+    # approvals), not the exemption a running install keeps.
+    from ciao.onboarding import installation_journey, read_receipt
+
+    receipt = read_receipt(runtime)
+    assert receipt is not None
+    assert (receipt.installation.status, receipt.installation.step) == ("in_progress", "runtime")
+    assert installation_journey(runtime) == "short"
     if case == "env_and_dot_registry":
         # Inspection and finish both select the operational root for ".".
         assert Path(inspected["vault_root"]).resolve() == ws.resolve()
@@ -2600,8 +2667,6 @@ def test_setup_inspection_and_finish_select_same_nested_vault(
             "workspace": str(ws),
             "launch_agents_dir": str(tmp_path / "LaunchAgents"),
             "app_dir": str(tmp_path / "Applications"),
-            "python": _fake_engine_python(tmp_path),
-            "port": 9443,
             "restart": False,
         },
     )
@@ -2643,8 +2708,6 @@ def test_setup_ambiguous_non_native_finish_returns_400_without_writes(
             "workspace": str(ws),
             "launch_agents_dir": str(tmp_path / "LaunchAgents"),
             "app_dir": str(tmp_path / "Applications"),
-            "python": _fake_engine_python(tmp_path),
-            "port": 9443,
         },
     )
 
@@ -2694,8 +2757,6 @@ def test_ambiguous_parent_can_be_retried_as_selected_nested_vault(
             "workspace": str(work_vault),
             "launch_agents_dir": str(tmp_path / "LaunchAgents"),
             "app_dir": str(tmp_path / "Applications"),
-            "python": _fake_engine_python(tmp_path),
-            "port": 9443,
             "restart": False,
         },
     )
@@ -3328,3 +3389,50 @@ def test_separate_notes_setup_works_end_to_end_without_a_git_executable(tmp_path
     (selection.vault_path / "later.md").write_text("later", encoding="utf-8")
     assert (notes / "later.md").read_text(encoding="utf-8") == "later"
     assert not (notes / ".git").exists()
+
+
+def test_setup_finish_leaves_a_completed_journey_closed(tmp_path, monkeypatch) -> None:
+    """Adopting a folder whose journey was already finished does not reopen it."""
+    from ciao.onboarding import (
+        OnboardingProgress,
+        OnboardingReceipt,
+        ensure_receipt,
+        installation_journey,
+        read_receipt,
+        write_receipt,
+    )
+
+    monkeypatch.setenv("CIAO_WORKSPACE", "")
+    monkeypatch.setenv("PWA_PORT", "")
+    monkeypatch.setenv("PWA_AUTH_TOKEN", "")
+    ws = tmp_path / "workspace"
+    runtime = ws / ".runtime"
+    vault = ws / "memory-vault"
+    vault.mkdir(parents=True)
+    (vault / "MEMORY.md").write_text("# personal\n", encoding="utf-8")
+    runtime.mkdir()
+    (runtime / "workspaces.json").write_text(
+        json.dumps([{"name": "personal", "vault_root": "memory-vault"}]), encoding="utf-8"
+    )
+    ensure_receipt(runtime, established_install=False)
+    write_receipt(
+        runtime,
+        OnboardingReceipt(0, OnboardingProgress("completed", "finish"), {}),
+        expected_revision=0,
+    )
+    client = _setup_api_client(tmp_path)
+    finish = client.post(
+        "/api/setup/finish",
+        json={
+            "password": "wizard-pass",
+            "workspace": str(ws),
+            "launch_agents_dir": str(tmp_path / "LaunchAgents"),
+            "app_dir": str(tmp_path / "Applications"),
+            "restart": False,
+        },
+    )
+    assert finish.status_code == 200, finish.text
+    receipt = read_receipt(runtime)
+    assert receipt is not None
+    assert receipt.installation.status == "completed"
+    assert installation_journey(runtime) == "full"

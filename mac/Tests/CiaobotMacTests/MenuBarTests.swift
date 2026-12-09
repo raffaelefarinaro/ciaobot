@@ -3,6 +3,7 @@ import AppKit
 import Combine
 
 @testable import CiaobotMac
+import CiaobotWidgetData
 
 /// Notification rows now live inside the Settings submenu, so a test that only
 /// wants the row searches the whole tree. Composition tests separately assert
@@ -126,6 +127,7 @@ private final class FakeNotificationMenu: NotificationMenuProviding {
 
     @discardableResult func performMenuAction() -> Bool { actionCount += 1; return true }
     func refreshIfNeeded() { refreshCount += 1 }
+    func refreshAuthorization() {}
     func stop() { stopCount += 1 }
     func set(_ state: ChatNotificationState) { subject.send(state) }
     func setStream(_ status: ChatNotificationStreamStatus) { streamSubject.send(status) }

@@ -4,6 +4,7 @@ import { onUnmounted } from 'vue'
 import SettingsAppInstall from '../components/settings/SettingsAppInstall.vue'
 import { installedOnDevice } from '../lib/installPrompt'
 import { IOS_APP_STORE_URL, MAC_DOWNLOAD_URL } from '../lib/nativeApps'
+import { settingsScope } from './settingsScope'
 
 const UA = {
   windows: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36',
@@ -36,7 +37,7 @@ const meta = {
   id: 'settings-app-install',
   title: 'Settings general/SettingsAppInstall',
   component: SettingsAppInstall,
-  decorators: [onDevice(UA.windows)],
+  decorators: [onDevice(UA.windows), settingsScope],
   render: () => ({
     components: { SettingsAppInstall },
     template: '<SettingsAppInstall />',

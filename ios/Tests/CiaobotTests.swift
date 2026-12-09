@@ -1,3 +1,4 @@
+import UserNotifications
 import XCTest
 @testable import Ciaobot
 
@@ -85,19 +86,21 @@ final class ChatTierTests: XCTestCase {
         ChatSummary(chatID: id, title: id, workspace: "w", lastActivityAt: "", unread: unread, needsInput: needs)
     }
 
-    func testOrdersNeedsYouThenWorkingThenUnread() {
+    func testOrdersNeedsYouThenUnreadThenWorking() {
         let rows = ChatTiers.tiered([chat("r"), chat("u", unread: true), chat("w"), chat("n", needs: true)], working: ["w"])
-        XCTAssertEqual(rows.map(\.chat.chatID), ["n", "w", "u", "r"])
-        XCTAssertEqual(rows.map(\.tier), [.needsYou, .working, .unread, .recent])
+        XCTAssertEqual(rows.map(\.chat.chatID), ["n", "u", "w", "r"])
+        XCTAssertEqual(rows.map(\.tier), [.needsYou, .unread, .working, .earlier])
     }
 
     func testDecodesEvents() {
         XCTAssertEqual(ChatEvent.decode(Data(#"{"type":"chat_streaming_started","chat_id":"abc"}"#.utf8)), .streamingStarted("abc"))
         XCTAssertEqual(ChatEvent.decode(Data(#"{"type":"snapshot","active_streams":[{"chat_id":"a"},{"chat_id":"b"}]}"#.utf8)), .snapshot(["a", "b"]))
-        XCTAssertEqual(ChatEvent.decode(Data(#"{"type":"chat_result_ready","chat_id":"a","title":"T","snippet":"S","memory_pass":1}"#.utf8)),
-                       .resultReady(chatID: "a", title: "T", snippet: "S", workspace: "", memoryPass: false, quietLoopRun: false))
+        XCTAssertEqual(ChatEvent.decode(Data(#"{"type":"chat_result_ready","chat_id":"a","title":"T","snippet":"S","event_id":"id-1","memory_pass":1}"#.utf8)),
+                       .resultReady(chatID: "a", title: "T", snippet: "S", workspace: "", memoryPass: false, quietLoopRun: false, eventID: "id-1"))
         XCTAssertEqual(ChatEvent.decode(Data(#"{"type":"other"}"#.utf8)), .ignored)
         XCTAssertNil(ChatEvent.decode(Data(#"{"type":"chat_read","chat_id":"../x"}"#.utf8)))
+        XCTAssertEqual(ChatEvent.decode(Data(#"{"type":"tasks_changed","workspace":"Work"}"#.utf8)), .tasksChanged(workspace: "Work"))
+        XCTAssertEqual(ChatEvent.decode(Data(#"{"type":"tasks_changed"}"#.utf8)), .ignored)
     }
 
     func testShareTitle() {
@@ -133,5 +136,45 @@ final class ChatTierTests: XCTestCase {
         XCTAssertEqual(ChatSummary.parseTimestamp("2026-12-04T10:00:00"), ISO8601DateFormatter().date(from: "2026-12-04T10:00:00Z"))
         XCTAssertEqual(ChatSummary.parseTimestamp("2026-12-04"), ISO8601DateFormatter().date(from: "2026-12-04T00:00:00Z"))
         XCTAssertNil(ChatSummary.parseTimestamp("soon"))
+    }
+}
+
+final class ForegroundPresentationPolicyTests: XCTestCase {
+    private let server = UUID()
+
+    private func snapshot(active: Bool = true, selected: UUID? = nil, ready: Bool = true, covered: Bool = false) -> ForegroundSnapshot {
+        ForegroundSnapshot(sceneIsActive: active, selectedServer: selected ?? server, pageIsReady: ready, pageIsCovered: covered)
+    }
+
+    func testActiveSceneWithMatchingPageReceiptPresentsNothing() {
+        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot(), acknowledged: true), [])
+        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot(), acknowledged: false), ForegroundPresentationPolicy.shown)
+    }
+
+    func testInactiveOrBackgroundScenePresents() {
+        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot(active: false), acknowledged: true),
+                       ForegroundPresentationPolicy.shown)
+    }
+
+    func testAnotherServersResultPresents() {
+        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot(selected: UUID()), acknowledged: true),
+                       ForegroundPresentationPolicy.shown)
+    }
+
+    func testPageStillLoadingOrFailedPresents() {
+        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot(ready: false), acknowledged: true),
+                       ForegroundPresentationPolicy.shown)
+    }
+
+    func testPageCoveredByANativeScreenPresents() {
+        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: server, snapshot(covered: true), acknowledged: true),
+                       ForegroundPresentationPolicy.shown)
+    }
+
+    func testNotificationWithoutAServerPresents() {
+        XCTAssertEqual(ForegroundPresentationPolicy.options(notificationServer: nil, snapshot(), acknowledged: true),
+                       ForegroundPresentationPolicy.shown)
+        XCTAssertNil(ForegroundPresentationPolicy.server(in: ["server": "not-a-uuid"]))
+        XCTAssertEqual(ForegroundPresentationPolicy.server(in: ["server": server.uuidString, "chat": "c1"]), server)
     }
 }

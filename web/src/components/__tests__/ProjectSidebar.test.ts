@@ -255,8 +255,8 @@ describe('ProjectSidebar chat actions', () => {
     expect(create).toHaveBeenCalledOnce()
     expect(create.mock.calls[0][0]).toBe('project-1')
     expect(create.mock.calls[0][2]).toContain(JSON.stringify('launch "notes"'))
-    expect(create.mock.calls[0][2]).toContain('ciao chat list')
-    expect(create.mock.calls[0][2]).toContain('ciao chat get')
+    expect(create.mock.calls[0][2]).toContain('`chats_list`')
+    expect(create.mock.calls[0][2]).toContain('`chat_get`')
     expect(create.mock.calls[0][4]?.requireNew).toBe(true)
     wrapper.unmount()
   })
@@ -1216,6 +1216,24 @@ describe('ProjectSidebar global new chat', () => {
     expect(schedulesRow.attributes('aria-current')).toBeUndefined()
     expect(rows[2].find('.missed-dot .activity-glyph--alert').exists()).toBe(true)
     expect(rows[3].find('.activity-glyph--working').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('marks a Next up routine whose slot ran and failed as failed, not as never run', async () => {
+    const tasks = useTaskStore()
+    tasks.schedulesLoaded = true
+    tasks.schedules = [
+      { ...automationBase, schedule_id: 'failed', title: 'Failed one', missed: true, missed_reason: 'failed', last_status: 'error', next_run: inHours(3) },
+      { ...automationBase, schedule_id: 'never', title: 'Never ran', missed: true, missed_reason: 'not_run', next_run: inHours(4) },
+    ] as never
+    const wrapper = await mountAutomations('/schedules')
+    const rows = wrapper.findAllComponents(SidebarRow)
+    const failed = rows.find(r => r.props('text') === 'Failed one')!.get('.missed-dot')
+    expect(failed.attributes('title')).toBe('The last run failed')
+    expect(failed.get('.sr-only').text()).toBe('The last run failed')
+    const never = rows.find(r => r.props('text') === 'Never ran')!.get('.missed-dot')
+    expect(never.attributes('title')).toBe("Expected to run but didn't")
+    expect(never.get('.sr-only').text()).toBe('Missed a run')
     wrapper.unmount()
   })
 

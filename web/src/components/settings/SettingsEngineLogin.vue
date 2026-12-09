@@ -329,7 +329,6 @@ onUnmounted(() => {
      `.hint`, `.action-row`, `.action-result`, `.set-link`) lives in the sheet
      SettingsView also loads, which is what keeps this panel looking like the
      rest of Settings. -->
-<style scoped src="./settingsPanels.css"></style>
 
 <style scoped>
 /* The error variant of the shared .action-result lives in SettingsView's own

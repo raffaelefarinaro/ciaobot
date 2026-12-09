@@ -1,18 +1,19 @@
-import { ref, toValue, watch, nextTick, type MaybeRefOrGetter, type Ref } from 'vue'
+import { computed, reactive, ref, toValue, watch, nextTick, getCurrentScope, onScopeDispose, type MaybeRefOrGetter, type Ref } from 'vue'
 import {
   importDesktopDrop,
   isImageUpload,
   postFormWithProgress,
-  sensitiveAttachmentNotice,
+  readDesktopPaths,
   uploadChatAttachments,
   type AttachedFile,
   type FormPoster,
+  type ImageUploadResult,
   type UploadNotice,
   type UploadProgressHandler,
 } from '../lib/chatAttachments'
 import { readChatDraft, readSentPromptHistory, writeChatDraft } from '../lib/chatDrafts'
 import type { dropHost, DropHost, DropZone, NativeDropGrant } from '../lib/nativeDrop'
-import { resizeComposerInput, useComposerFileInputs, useComposerUploads, type ComposerUpload } from './useComposerInputs'
+import { composerInsertion, resizeComposerInput, useComposerFileInputs, useComposerUploads, type ComposerUpload } from './useComposerInputs'
 
 /**
  * Composer, draft and attachment behaviour for one chat.
@@ -27,13 +28,13 @@ import { resizeComposerInput, useComposerFileInputs, useComposerUploads, type Co
 /** The slice of the project store the composer needs. The Pinia store
  *  satisfies this structurally; a test can pass a plain object of spies. */
 export interface ComposerAttachmentStore {
-  uploadImages(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<string[]>
+  uploadImages(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<Pick<ImageUploadResult, 'refs'>>
   addPendingImageRefs(chatId: string, refs: string[]): void
   removePendingImage(chatId: string, index: number): void
   pendingImagesFor(chatId: string): string[]
   addPendingFiles(chatId: string, files: AttachedFile[]): void
   removePendingFile(chatId: string, index: number): void
-  pushErrorToast(title: string, errorText: string): unknown
+  pushErrorToast(title: string, errorText: string, opts?: { fixRoute?: string; fixLabel?: string; noFix?: boolean }): unknown
   pushUploadNotice(notice: UploadNotice): unknown
   pushToast(toast: { chat_id: string; title: string; body: string }): unknown
 }
@@ -75,6 +76,7 @@ export interface ChatComposer {
   hoverZone: Ref<DropZone | null>
   /** The keyboard path to "Use in place": the app's panel for files and folders. */
   pickInPlace(): Promise<void>
+  inPlacePending: Ref<number>
   autoResize(): void
   /** ArrowUp/ArrowDown recall of this session's sent prompts. Returns true
    *  when the key was consumed. */
@@ -99,6 +101,12 @@ export interface ChatComposer {
   persistDraft(): void
 }
 
+type DraftSelection = { text: string; start?: number; end?: number }
+type InsertPaths = (token: string, selection: DraftSelection) => void
+// A picker may resolve after its panel unmounts and the user reopens that chat.
+const mountedDrafts = new Map<string, InsertPaths>()
+const pendingByChat = reactive(new Map<string, number>())
+
 export function useChatComposer(options: ChatComposerOptions): ChatComposer {
   const { draftChatId, store } = options
   const doFetch: typeof fetch = options.fetchImpl ?? ((...args) => fetch(...args))
@@ -110,8 +118,15 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
   const fileInputs = useComposerFileInputs({
     files: attachFiles,
     native: importNativeGrant,
+    beginInPlace,
+    inPlacePending: draftChatId ? computed({
+      get: () => pendingByChat.get(draftChatId) ?? 0,
+      set: count => {
+        if (count) pendingByChat.set(draftChatId, count)
+        else pendingByChat.delete(draftChatId)
+      },
+    }) : undefined,
     error: (title, detail) => { store.pushErrorToast(title, detail) },
-    workspace: () => toValue(options.workspace),
     hostWindow: options.hostWindow,
   })
 
@@ -121,6 +136,14 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
 
   const chatId = () => toValue(options.chatId)
 
+  let disposed = false
+  if (draftChatId && getCurrentScope()) {
+    mountedDrafts.set(draftChatId, insertPaths)
+    onScopeDispose(() => {
+      disposed = true
+      if (mountedDrafts.get(draftChatId) === insertPaths) mountedDrafts.delete(draftChatId)
+    })
+  }
 
   // Persist synchronously to avoid losing the last keystroke when switching
   // chats immediately after typing.
@@ -201,21 +224,46 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
   function insertTextAtCursor(token: string, focus = true): void {
     const el = input.value
     if (!el) return
-    const start = el.selectionStart ?? 0
-    const end = el.selectionEnd ?? 0
-    const before = draft.value.slice(0, start)
-    const after = draft.value.slice(end)
-    // Add a leading space if we're appending to existing text and the token
-    // isn't at the start or already preceded by whitespace.
-    const prefix = start > 0 && !/\s$/.test(before) ? ' ' : ''
-    // Add a trailing space so the user can keep typing.
-    const suffix = ' '
-    draft.value = before + prefix + token + suffix + after
+    applyInsertion(token, el.selectionStart, el.selectionEnd, focus)
+  }
+
+  function applyInsertion(token: string, start?: number, end?: number, focus = false): void {
+    const el = input.value
+    const insertion = composerInsertion(draft.value, token, start, end)
+    draft.value = insertion.text
     nextTick(() => {
-      const pos = start + prefix.length + token.length + suffix.length
-      el.selectionStart = el.selectionEnd = pos
+      if (!el || input.value !== el || draft.value !== insertion.text) return
+      el.setSelectionRange(insertion.caret, insertion.caret)
       if (focus) el.focus()
     })
+  }
+
+  function insertPaths(token: string, selection: DraftSelection): void {
+    if (draft.value === selection.text) applyInsertion(token, selection.start, selection.end)
+    else applyInsertion(token, input.value?.selectionStart, input.value?.selectionEnd)
+  }
+
+  function beginInPlace() {
+    const id = chatId()
+    const projectId = toValue(options.projectId)
+    const workspace = toValue(options.workspace)
+    const selection = { text: draft.value, start: input.value?.selectionStart, end: input.value?.selectionEnd }
+    return async (grant: NativeDropGrant) => {
+      const result = await trackUpload(uploadLabel(grant.names), 0,
+        () => readDesktopPaths(grant.grantId, { chatId: id, projectId: projectId || '' }, doFetch))
+      // A named file the engine refused is the file's own limit, not an engine
+      // fault, so the toast offers no fix chat (as the image path does).
+      for (const failure of result.failures) store.pushErrorToast(`Could not use ${failure.filename}`, failure.error, { noFix: true })
+      if (!result.token) return
+      const insert = mountedDrafts.get(id) ?? (!disposed && id === chatId() ? insertPaths : undefined)
+      if (insert) insert(result.token, selection)
+      else {
+        const text = readChatDraft(id)
+        const range = text === selection.text ? selection : undefined
+        writeChatDraft(id, composerInsertion(text, result.token, range?.start, range?.end).text, undefined, { projectId, workspace })
+      }
+      if (result.notice) store.pushToast(result.notice)
+    }
   }
 
   function errorText(error: unknown): string {
@@ -230,7 +278,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
 
   async function attachImages(id: string, images: File[]): Promise<void> {
     try {
-      const refs = await trackUpload(uploadLabel(images.map(f => f.name)), totalBytes(images),
+      const { refs } = await trackUpload(uploadLabel(images.map(f => f.name)), totalBytes(images),
         onProgress => store.uploadImages(id, images, onProgress))
       // Each new image's reference lands in the prompt at the cursor, so the
       // message says which image it means without a second step.
@@ -249,7 +297,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
       if (!toValue(options.vaultFolder)) throw new Error('This project has no folder for uploaded files.')
       const result = await trackUpload(uploadLabel(documents.map(f => f.name)), totalBytes(documents),
         onProgress => uploadChatAttachments(id, documents, onProgress, postForm))
-      for (const failure of result.failures) store.pushErrorToast(`Could not attach ${failure.filename}`, failure.error)
+      for (const failure of result.failures) store.pushErrorToast(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
       store.addPendingFiles(id, result.files)
     } catch (error) {
       store.pushErrorToast('Could not attach file', errorText(error))
@@ -277,23 +325,20 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
     store.removePendingFile(chatId(), index)
   }
 
-  async function importNativeGrant(grant: NativeDropGrant, mode: 'import' | 'in_place'): Promise<void> {
+  async function importNativeGrant(grant: NativeDropGrant): Promise<void> {
     const id = chatId()
-    const inPlace = mode === 'in_place'
     try {
       // Total 0: no bytes leave the browser, so the bar reads "Processing" at once.
       const result = await trackUpload(uploadLabel(grant.names.length ? grant.names : ['files']), 0,
-        () => importDesktopDrop(grant.grantId, { chatId: id, projectId: toValue(options.projectId) || '' }, doFetch, mode))
+        () => importDesktopDrop(grant.grantId, { chatId: id, projectId: toValue(options.projectId) || '' }, doFetch))
       for (const failure of result.failures) {
-        store.pushErrorToast(`Could not ${inPlace ? 'use' : 'attach'} ${failure.filename}`, failure.error)
+        store.pushErrorToast(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
       }
       for (const notice of result.notices) store.pushUploadNotice(notice)
       store.addPendingFiles(id, result.files)
-      if (!inPlace) store.addPendingImageRefs(id, result.imageRefs)
-      const notice = sensitiveAttachmentNotice(result.files)
-      if (notice) store.pushToast(notice)
+      store.addPendingImageRefs(id, result.imageRefs)
     } catch (error) {
-      store.pushErrorToast(inPlace ? 'Could not use the file in place' : 'Could not attach file', errorText(error))
+      store.pushErrorToast('Could not attach file', errorText(error))
     }
   }
   return {

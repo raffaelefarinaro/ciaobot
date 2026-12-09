@@ -72,6 +72,7 @@ enum ChatNotificationStreamStatus: Equatable {
 /// is the canonical key of the connection that produced it, never a server
 /// supplied URL.
 struct ChatNotificationTarget: Equatable {
+    var eventID: String? = nil
     let chatID: String
     let origin: String
 }
@@ -165,6 +166,8 @@ protocol NotificationMenuProviding: AnyObject {
     /// Called when the menu opens. It only re-reads OS state and retries a
     /// failed/late connection; it never prompts.
     func refreshIfNeeded()
+    /// Rechecks delivery settings without retrying the server connection.
+    func refreshAuthorization()
     /// Ends the event socket with the menu-bar item's lifecycle.
     func stop()
 }
@@ -179,7 +182,10 @@ protocol NotificationMenuProviding: AnyObject {
 /// converted into a banner.
 @MainActor
 final class ChatNotificationController: ObservableObject, NotificationMenuProviding {
-    @Published private(set) var state: ChatNotificationState = .off
+    @Published private(set) var state: ChatNotificationState = .off {
+        // The background streams live exactly while notifications are On.
+        didSet { if state != oldValue { reconcileBackgroundStreams() } }
+    }
     var statePublisher: AnyPublisher<ChatNotificationState, Never> { $state.eraseToAnyPublisher() }
     @Published private(set) var streamStatus: ChatNotificationStreamStatus = .notConnected
     var streamStatusPublisher: AnyPublisher<ChatNotificationStreamStatus, Never> { $streamStatus.eraseToAnyPublisher() }
@@ -195,6 +201,16 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
     private let openChat: (String) -> Bool
     private let now: () -> Date
     private let hostStoreTracking: HostStoreTrackingBundle?
+    /// The other servers this app listens to while notifications are On: every
+    /// saved host the window does not show, and This Mac while its engine runs
+    /// in the background. Nil keeps the controller to the connected server.
+    private let background: BackgroundNotificationSourcing?
+    /// Asks the window to move to a background banner's server (the Servers
+    /// row's request).
+    private let switchServer: ((ServerSwitchRequest) -> Void)?
+    private var backgroundSubscription: AnyCancellable?
+    /// One stream per background origin (canonical key).
+    private var backgroundStreams: [String: BackgroundEventStream] = [:]
 
     private var started = false
     private var subscription: AnyCancellable?
@@ -206,8 +222,8 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
     private var observedConnection: AppSessionStatus.Connection = .disconnected
     private var connection: EventStreamConnection?
     private var generation = 0
-    private var snapshotReceived = false
-    private var activeChatIDs: Set<String> = []
+    /// The connected server's catch-up state.
+    private var foreground = EventBaseline()
     /// The last result announced per origin and chat. A new
     /// `chat_streaming_started` (or a snapshot saying that chat is streaming)
     /// clears it, so a genuinely repeated answer is still announced, while the
@@ -219,6 +235,8 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
     private var retryWorkItem: DispatchWorkItem?
     private var retryAttempt = 0
     private var permissionRequestInFlight = false
+    private var authorizationRevision = 0
+    private var menuConnectionRetryPending = false
     /// A validated notification target from a click that happened before the
     /// app was connected. It is never an autoconnect request: it waits for the
     /// user to connect the exact same origin, then opens the same-origin chat.
@@ -233,7 +251,9 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         presentWindow: @escaping () -> Void,
         openChat: @escaping (String) -> Bool,
         now: @escaping () -> Date = Date.init,
-        hostStoreTracking: HostStoreTrackingBundle? = nil
+        hostStoreTracking: HostStoreTrackingBundle? = nil,
+        background: BackgroundNotificationSourcing? = nil,
+        switchServer: ((ServerSwitchRequest) -> Void)? = nil
     ) {
         self.status = status
         self.permission = permission
@@ -244,6 +264,8 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         self.openChat = openChat
         self.now = now
         self.hostStoreTracking = hostStoreTracking
+        self.background = background
+        self.switchServer = switchServer
         permission.onActivation = { [weak self] target in
             self?.handleActivation(target)
         }
@@ -267,48 +289,30 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         subscription = status.$connection.sink { [weak self] connection in
             Task { @MainActor in self?.connectionChanged(to: connection) }
         }
-
-        guard preferences.isEnabled else {
-            state = .off
-            streamStatus = .notConnected
-            // Reading the current OS state does not prompt. It keeps a user
-            // who denied permission in System Settings from being told the
-            // row can turn notifications on when it cannot.
-            permission.authorizationStatus { [weak self] authorization in
-                Task { @MainActor in
-                    guard let self, !self.preferences.isEnabled, self.state == .off else { return }
-                    switch authorization {
-                    case .denied:
-                        self.state = .denied
-                    case .deliveryOff:
-                        // macOS allows notifications, but this app's banners
-                        // and Notification Center entries are both off. That
-                        // is not something the menu may call "On".
-                        self.state = .deliveryOff
-                    case .unavailable:
-                        self.state = .unavailable(.unbundled)
-                    case .unknown(let reason):
-                        self.state = .unavailable(.unknownAuthorization(reason))
-                    case .authorized, .notDetermined:
-                        break
-                    }
-                }
-            }
-            return
+        // A saved host added, renamed or forgotten, or the engine on This Mac
+        // starting or stopping, can change the background set. Read it on a
+        // later turn: `@Published` sends before the new value is stored.
+        backgroundSubscription = background?.changes.sink { [weak self] in
+            Task { @MainActor in self?.reconcileBackgroundStreams() }
         }
 
         // A remembered opt-in is re-validated against the OS without
         // prompting. If permission was reset, the user has to opt in again.
-        permission.authorizationStatus { [weak self] authorization in
-            Task { @MainActor in self?.resolvePersistedOptIn(authorization) }
-        }
+        state = .off
+        streamStatus = .notConnected
+        refreshAuthorization()
     }
 
     func stop() {
         guard started else { return }
         started = false
+        authorizationRevision += 1
+        menuConnectionRetryPending = false
         subscription?.cancel()
         subscription = nil
+        backgroundSubscription?.cancel()
+        backgroundSubscription = nil
+        closeBackgroundStreams()
         cancelRetry()
         resetStream()
         clearRememberedResults()
@@ -322,6 +326,8 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
 
         switch state {
         case .on:
+            authorizationRevision += 1
+            menuConnectionRetryPending = false
             preferences.isEnabled = false
             state = .off
             cancelRetry()
@@ -335,15 +341,23 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
             }
             // This is the only path that may show an OS permission prompt.
             permissionRequestInFlight = true
+            authorizationRevision += 1
+            menuConnectionRetryPending = false
+            let revision = authorizationRevision
             permission.requestAuthorization { [weak self] result in
                 Task { @MainActor in
-                    guard let self else { return }
-                    self.permissionRequestInFlight = false
+                    guard let self, self.started, self.authorizationRevision == revision else { return }
                     switch result {
                     case .granted:
-                        self.preferences.isEnabled = true
-                        self.state = .on
-                        self.connectIfPossible()
+                        // Consent alone does not mean banners or Notification
+                        // Center entries are enabled for this app.
+                        self.readAuthorization { [weak self] authorization in
+                            guard let self, self.started else { return }
+                            self.permissionRequestInFlight = false
+                            self.preferences.isEnabled = authorization == .authorized
+                            self.resolvePersistedOptIn(authorization)
+                        }
+                        return
                     case .denied:
                         self.preferences.isEnabled = false
                         self.state = .denied
@@ -363,13 +377,14 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
                         self.cancelRetry()
                         self.resetStream()
                     }
+                    self.permissionRequestInFlight = false
                 }
             }
         case .denied, .deliveryOff:
             // The menu row is disabled while blocked, but a caller that
             // reaches this path still gets a safe status re-check rather than a
             // second authorization request.
-            refreshAuthorizationOnly()
+            refreshAuthorization()
         case .unavailable:
             return false
         }
@@ -377,80 +392,61 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
     }
 
     func refreshIfNeeded() {
-        guard started else { return }
+        guard started, !permissionRequestInFlight, permission.isAvailable else {
+            refreshAuthorization()
+            return
+        }
+        menuConnectionRetryPending = true
+        refreshAuthorization()
+    }
+
+    private func readAuthorization(_ completion: @escaping (ChatNotificationAuthorization) -> Void) {
+        authorizationRevision += 1
+        let revision = authorizationRevision
+        permission.authorizationStatus { [weak self] authorization in
+            Task { @MainActor in
+                guard let self, self.started, self.authorizationRevision == revision else { return }
+                completion(authorization)
+            }
+        }
+    }
+
+    func refreshAuthorization() {
+        guard started, !permissionRequestInFlight else { return }
         guard permission.isAvailable else {
             state = .unavailable(.unbundled)
             return
         }
-        refreshAuthorizationOnly()
-        if state == .on, connection == nil {
-            connectIfPossible()
-        }
-    }
-
-    private func refreshAuthorizationOnly() {
-        permission.authorizationStatus { [weak self] authorization in
-            Task { @MainActor in
-                guard let self else { return }
-                switch authorization {
-                case .authorized:
-                    // Permission was granted outside the app. Opting in is
-                    // still a click on the menu item, not an implicit switch.
-                    if self.state == .denied || self.state == .deliveryOff {
-                        self.state = .off
-                    } else if case .unavailable = self.state {
-                        self.state = .off
-                    }
-                    if self.state == .on {
+        readAuthorization { [weak self] authorization in
+            guard let self else { return }
+            // An activation read can replace the menu's read, but it must
+            // still honor the user's pending retry if delivery is allowed.
+            let retryConnection = self.menuConnectionRetryPending
+            self.menuConnectionRetryPending = false
+            if authorization == .authorized {
+                if self.state == .on {
+                    if retryConnection {
                         self.connectIfPossible()
+                        self.retryIdleBackgroundStreams()
                     }
-                case .denied:
-                    // Only an actual `.denied` from macOS reaches this branch.
-                    if self.state == .on {
-                        self.preferences.isEnabled = false
-                        self.cancelRetry()
-                        self.resetStream()
-                    }
-                    self.state = .denied
-                case .deliveryOff:
-                    // The permission still exists, but nothing would be shown.
-                    // Count it as blocked exactly like a denial, so no socket
-                    // runs and no menu row claims delivery.
-                    if self.state == .on {
-                        self.preferences.isEnabled = false
-                        self.cancelRetry()
-                        self.resetStream()
-                    }
-                    self.state = .deliveryOff
-                case .notDetermined:
-                    // Permission was reset outside the app. Stop claiming
-                    // notifications are on and require a fresh click. Keep a
-                    // technical registration failure, though: the OS can still
-                    // report notDetermined after refusing to register, and
-                    // silently replacing that error with "Turn On…" would
-                    // invite the same failing prompt again.
-                    if self.state == .on {
-                        self.preferences.isEnabled = false
-                        self.cancelRetry()
-                        self.resetStream()
-                    }
-                    if case .unavailable(.permissionRequestFailed) = self.state {
-                        break
-                    }
+                } else if self.preferences.isEnabled {
+                    // Restore an already-recorded opt-in after launch.
+                    self.resolvePersistedOptIn(authorization)
+                } else if self.state != .off {
                     self.state = .off
-                case .unavailable:
-                    self.preferences.isEnabled = false
+                }
+            } else {
+                if authorization == .notDetermined,
+                   case .unavailable(.permissionRequestFailed) = self.state {
+                    // Preserve the registration error that explains why asking
+                    // for permission again would fail.
+                    return
+                }
+                if self.state == .on {
                     self.cancelRetry()
                     self.resetStream()
-                    self.state = .unavailable(.unbundled)
-                case .unknown(let reason):
-                    if self.state == .on {
-                        self.preferences.isEnabled = false
-                        self.cancelRetry()
-                        self.resetStream()
-                    }
-                    self.state = .unavailable(.unknownAuthorization(reason))
                 }
+                self.resolvePersistedOptIn(authorization)
             }
         }
     }
@@ -494,6 +490,9 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         resetStream()
         guard started else { return }
         openPendingTargetIfPossible()
+        // The connected server moved: the one it left becomes a background
+        // stream and the one it shows stops being one.
+        reconcileBackgroundStreams()
         guard state == .on else { return }
         connectIfPossible()
     }
@@ -514,8 +513,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         cancelRetry()
         generation += 1
         let generation = self.generation
-        snapshotReceived = false
-        activeChatIDs = []
+        foreground = EventBaseline()
 
         let acquisition = hostStoreTracking?.acquire(origin: origin, store: status.dataStore)
         if case .refused? = acquisition {
@@ -586,54 +584,70 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
 
     private func receive(_ event: ChatEvent, origin: Origin, generation: Int) {
         guard isCurrent(generation: generation, origin: origin) else { return }
+        if case .snapshot = event {
+            streamStatus = .ready
+            retryAttempt = 0
+            cancelRetry()
+        }
+        apply(event, origin: origin, baseline: &foreground)
+    }
 
+    /// One stream's catch-up state. Every event before the snapshot is part of
+    /// the backlog, never a banner; a reconnect starts a fresh baseline.
+    struct EventBaseline {
+        var snapshotReceived = false
+        var activeChatIDs: Set<String> = []
+    }
+
+    /// The notification rules for one event from `origin`, shared by the
+    /// connected server's stream and every background stream: the snapshot is
+    /// a baseline, results are deduplicated per origin and chat, quiet loop
+    /// runs and the memory pass never banner, and a read withdraws.
+    private func apply(_ event: ChatEvent, origin: Origin, baseline: inout EventBaseline) {
         switch event {
         case .snapshot(let active):
-            snapshotReceived = true
-            streamStatus = .ready
-            activeChatIDs = active
+            baseline.snapshotReceived = true
+            baseline.activeChatIDs = active
             // A chat in the snapshot is running a new turn. Its old result
             // must not suppress this turn's completion.
             for chatID in active {
                 forgetRememberedResult(origin: origin, chatID: chatID)
             }
-            retryAttempt = 0
-            cancelRetry()
 
         case .streamingStarted(let chatID):
-            guard snapshotReceived else { return }
-            activeChatIDs.insert(chatID)
+            guard baseline.snapshotReceived else { return }
+            baseline.activeChatIDs.insert(chatID)
             // A start is the boundary between two turns: the same text can be
             // a legitimate answer twice.
             forgetRememberedResult(origin: origin, chatID: chatID)
 
         case .streamingDone(let chatID):
-            guard snapshotReceived else { return }
-            activeChatIDs.remove(chatID)
+            guard baseline.snapshotReceived else { return }
+            baseline.activeChatIDs.remove(chatID)
 
-        case .resultReady(let chatID, let title, let snippet, let workspace, let memoryPass, let quietLoopRun):
+        case .resultReady(let chatID, let title, let snippet, let workspace, let memoryPass, let quietLoopRun, let eventID):
             if quietLoopRun {
                 // A clean loop wake on its cadence: the chat is updated, but the
                 // owner is not interrupted every run. Failed, denied or waiting
                 // runs do not set this flag and still banner.
-                activeChatIDs.remove(chatID)
+                baseline.activeChatIDs.remove(chatID)
                 return
             }
             if memoryPass {
                 // The memory pass is the app's own bookkeeping, not a result
                 // the owner asked for. It never banners, and it leaves the
                 // dedupe map alone so a later real result is still announced.
-                activeChatIDs.remove(chatID)
+                baseline.activeChatIDs.remove(chatID)
                 withdrawDelivered(chatID: chatID, origin: origin)
                 return
             }
             // Before the snapshot the client is still catching up. Those
             // events are not a fresh result and must never become a banner.
-            guard snapshotReceived else { return }
-            activeChatIDs.remove(chatID)
+            guard baseline.snapshotReceived else { return }
+            baseline.activeChatIDs.remove(chatID)
             announce(
                 chatID: chatID,
-                title: title,
+                eventID: eventID, title: title,
                 snippet: snippet,
                 workspace: workspace,
                 origin: origin
@@ -644,13 +658,9 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
             // Withdrawing is idempotent and announces nothing, so it does not
             // wait for the snapshot. The remembered result is kept: a replay
             // of the same result must not bring the banner back.
-            guard ChatLink.isValidChatID(chatID) else { return }
-            permission.removeDelivered(identifier: Self.notificationIdentifier(
-                origin: origin.canonicalKey,
-                chatID: chatID
-            ))
+            withdrawDelivered(chatID: chatID, origin: origin)
 
-        case .ignored:
+        case .tasksChanged, .ignored:
             break
         }
     }
@@ -665,6 +675,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
 
     private func announce(
         chatID: String,
+        eventID: String?,
         title: String,
         snippet: String,
         workspace: String,
@@ -673,7 +684,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         guard ChatLink.isValidChatID(chatID) else { return }
 
         let key = Self.resultKey(origin: origin, chatID: chatID)
-        let fingerprint = title + "\u{1F}" + snippet
+        let fingerprint = eventID ?? (title + "\u{1F}" + snippet)
         guard lastResultFingerprint[key] != fingerprint else { return }
         rememberResult(key: key, fingerprint: fingerprint)
 
@@ -683,7 +694,7 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         // subtitle that arrives is always worth showing. It is cleaned exactly
         // like a menu label: untrusted text cannot forge a line in a banner.
         let cleanSubtitle = MenuTextSanitizer.sanitize(workspace, limit: 48, fallback: "")
-        let target = ChatNotificationTarget(chatID: chatID, origin: origin.canonicalKey)
+        let target = ChatNotificationTarget(eventID: eventID, chatID: chatID, origin: origin.canonicalKey)
         permission.deliver(ChatNotificationMessage(
             identifier: Self.notificationIdentifier(origin: origin.canonicalKey, chatID: chatID),
             title: cleanTitle,
@@ -722,37 +733,42 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         guard isCurrent(generation: generation, origin: origin) else { return }
         cancelRetry()
         connection = nil
-        snapshotReceived = false
-        activeChatIDs = []
+        foreground = EventBaseline()
         self.generation += 1
+        let outcome = Self.closeOutcome(reason)
+        streamStatus = outcome.status
+        if outcome.retries { scheduleRetry() }
+    }
 
+    /// What a close means, for every stream. Only a transport-level close (and
+    /// a refused handshake, which a completed sign-in can heal) retries on the
+    /// bounded backoff; the rest would only recreate the same failure.
+    static func closeOutcome(_ reason: EventStreamCloseReason) -> (status: ChatNotificationStreamStatus, retries: Bool) {
         switch reason {
         case .unauthorized:
             // The socket's authenticated handshake was refused. The next safe
             // step is a sign-in, not a generic "reconnecting" claim. Retry
             // after the backoff so a completed web sign-in can heal it.
-            streamStatus = .waitingForAuthentication
-            scheduleRetry()
+            return (.waitingForAuthentication, true)
         case .forbiddenOrigin:
             // The server rejected the exact Origin this client supplied.
             // Retrying the same handshake would not change that.
-            streamStatus = .originRejected
+            return (.originRejected, false)
         case .redirected:
             // The client refused the redirect and did not send the cookie to
             // the new target. Do not hide that behind "reconnecting".
-            streamStatus = .redirected
+            return (.redirected, false)
         case .authenticationRefused:
             // A non-server-trust TLS/proxy/client-auth challenge was refused.
-            streamStatus = .authenticationRefused
+            return (.authenticationRefused, false)
         case .invalidMessage:
             // The server sent a payload this client cannot decode. A tight
             // retry loop would only recreate the same failure.
-            streamStatus = .protocolError
+            return (.protocolError, false)
         case .ended, .failed:
             // A transport-level close can heal on its own, so it is the only
             // family that keeps the bounded automatic reconnect.
-            streamStatus = .retrying
-            scheduleRetry()
+            return (.retrying, true)
         }
     }
 
@@ -787,22 +803,28 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
         generation += 1
         connection?.cancel()
         connection = nil
-        snapshotReceived = false
-        activeChatIDs = []
+        foreground = EventBaseline()
         streamStatus = .notConnected
     }
 
     /// A notification click is only a navigation request. It is refused unless
     /// the target itself is a valid canonical origin and safe chat id. If the
-    /// app is already connected to that origin it opens at once; otherwise the
-    /// target is retained for the next manual connection to the exact same
-    /// origin. It never signs in, reconnects, or accepts a server-supplied
-    /// destination.
+    /// app is already connected to that origin it opens at once. Otherwise the
+    /// target is retained for the next connection to the exact same origin: a
+    /// banner from a saved host or from This Mac asks the window to switch to
+    /// that server (the same request as its Servers row), and any other origin
+    /// waits for the user to connect it. It never signs in by itself or accepts
+    /// a server-supplied destination.
     private func handleActivation(_ target: ChatNotificationTarget) {
         guard Self.isValidTarget(target) else { return }
         presentWindow()
         pendingColdLaunchTarget = target
         openPendingTargetIfPossible()
+        guard pendingColdLaunchTarget == target,
+              status.currentOrigin?.canonicalKey != target.origin,
+              let origin = Origin(target.origin),
+              let request = background?.switchRequest(for: origin) else { return }
+        switchServer?(request)
     }
 
     private func openPendingTargetIfPossible() {
@@ -834,5 +856,180 @@ final class ChatNotificationController: ObservableObject, NotificationMenuProvid
             hash = hash &* 1_099_511_628_211
         }
         return "ciaobot-chat-\(String(hash, radix: 16))"
+    }
+}
+
+// MARK: - Background servers
+
+/// One background server's `/ws/events` stream: its own generation, snapshot
+/// baseline and retry backoff, exactly like the connected server's.
+@MainActor
+final class BackgroundEventStream {
+    let source: BackgroundNotificationSource
+    var connection: EventStreamConnection?
+    var generation = 0
+    var baseline = ChatNotificationController.EventBaseline()
+    var retryWorkItem: DispatchWorkItem?
+    var retryAttempt = 0
+    var status: ChatNotificationStreamStatus = .notConnected
+
+    init(source: BackgroundNotificationSource) {
+        self.source = source
+    }
+}
+
+extension ChatNotificationController {
+    /// Each background stream's status, by canonical origin. Internal for tests
+    /// and diagnostics; the tray's notification row describes only the
+    /// connected server (`streamStatus`).
+    var backgroundStreamStatuses: [String: ChatNotificationStreamStatus] {
+        backgroundStreams.mapValues(\.status)
+    }
+
+    /// Opens one stream per background source and closes every stream whose
+    /// source left the set (a forgotten host, the window moving onto it, an
+    /// engine that stopped or restarted with a new identity). With
+    /// notifications off, or the controller stopped, the set is empty.
+    func reconcileBackgroundStreams() {
+        var wanted: [String: BackgroundNotificationSource] = [:]
+        if started, state == .on, let background {
+            for source in background.sources(excluding: status.currentOrigin) {
+                wanted[source.origin.canonicalKey] = source
+            }
+        }
+        for (key, stream) in backgroundStreams where wanted[key] != stream.source {
+            closeBackground(stream)
+            backgroundStreams.removeValue(forKey: key)
+        }
+        for (key, source) in wanted where backgroundStreams[key] == nil {
+            let stream = BackgroundEventStream(source: source)
+            backgroundStreams[key] = stream
+            connectBackground(stream)
+        }
+    }
+
+    func closeBackgroundStreams() {
+        for stream in backgroundStreams.values { closeBackground(stream) }
+        backgroundStreams.removeAll()
+    }
+
+    /// A menu open re-reads a signed-out source once, so a sign-in made
+    /// elsewhere is picked up without polling the stores.
+    func retryIdleBackgroundStreams() {
+        reconcileBackgroundStreams()
+        for stream in backgroundStreams.values
+        where stream.connection == nil && stream.retryWorkItem == nil && stream.status == .waitingForAuthentication {
+            connectBackground(stream)
+        }
+    }
+
+    private func isLive(_ stream: BackgroundEventStream, generation: Int? = nil) -> Bool {
+        started
+            && state == .on
+            && backgroundStreams[stream.source.origin.canonicalKey] === stream
+            && (generation == nil || stream.generation == generation)
+    }
+
+    private func closeBackground(_ stream: BackgroundEventStream) {
+        stream.generation += 1
+        stream.retryWorkItem?.cancel()
+        stream.retryWorkItem = nil
+        stream.connection?.cancel()
+        stream.connection = nil
+        stream.baseline = EventBaseline()
+        stream.status = .notConnected
+    }
+
+    /// Authenticates only from the source's own persistent sign-in store. A
+    /// source without one, or without a session cookie in it, stays idle: no
+    /// unauthenticated handshake is ever sent.
+    private func connectBackground(_ stream: BackgroundEventStream) {
+        guard isLive(stream), stream.connection == nil, let background,
+              let url = EventStreamEndpoint.url(origin: stream.source.origin) else { return }
+        stream.retryWorkItem?.cancel()
+        stream.retryWorkItem = nil
+        stream.generation += 1
+        let generation = stream.generation
+        stream.baseline = EventBaseline()
+        stream.status = .connecting
+        background.readCookies(for: stream.source, url: url) { [weak self, weak stream] cookies in
+            Task { @MainActor in
+                guard let self, let stream, self.isLive(stream, generation: generation) else { return }
+                guard let cookies,
+                      let cookieHeader = EventStreamEndpoint.cookieHeader(for: url, cookies: cookies, now: self.now()) else {
+                    stream.status = .waitingForAuthentication
+                    return
+                }
+                self.openBackground(stream, cookieHeader: cookieHeader, generation: generation)
+            }
+        }
+    }
+
+    private func openBackground(_ stream: BackgroundEventStream, cookieHeader: String, generation: Int) {
+        let origin = stream.source.origin
+        let opened = transport.open(
+            origin: origin,
+            tlsIdentity: stream.source.tlsIdentity,
+            cookieHeader: cookieHeader,
+            onEvent: { [weak self, weak stream] event in
+                guard let self, let stream else { return }
+                self.receiveBackground(event, stream: stream, generation: generation)
+            },
+            onClose: { [weak self, weak stream] reason in
+                guard let self, let stream else { return }
+                self.backgroundClosed(reason, stream: stream, generation: generation)
+            }
+        )
+        guard isLive(stream, generation: generation) else {
+            opened?.cancel()
+            return
+        }
+        stream.connection = opened
+        if opened == nil {
+            stream.status = .retrying
+            scheduleBackgroundRetry(stream)
+        } else {
+            stream.status = .connecting
+        }
+    }
+
+    /// The same rules as the connected server's stream. A background result
+    /// always banners: the window does not show that origin, so no page toast
+    /// can stand in for it.
+    private func receiveBackground(_ event: ChatEvent, stream: BackgroundEventStream, generation: Int) {
+        guard isLive(stream, generation: generation) else { return }
+        if case .snapshot = event {
+            stream.status = .ready
+            stream.retryAttempt = 0
+            stream.retryWorkItem?.cancel()
+            stream.retryWorkItem = nil
+        }
+        apply(event, origin: stream.source.origin, baseline: &stream.baseline)
+    }
+
+    private func backgroundClosed(_ reason: EventStreamCloseReason, stream: BackgroundEventStream, generation: Int) {
+        guard isLive(stream, generation: generation) else { return }
+        stream.retryWorkItem?.cancel()
+        stream.retryWorkItem = nil
+        stream.connection = nil
+        stream.baseline = EventBaseline()
+        stream.generation += 1
+        let outcome = Self.closeOutcome(reason)
+        stream.status = outcome.status
+        if outcome.retries { scheduleBackgroundRetry(stream) }
+    }
+
+    private func scheduleBackgroundRetry(_ stream: BackgroundEventStream) {
+        guard isLive(stream), stream.connection == nil else { return }
+        stream.retryWorkItem?.cancel()
+        let delay = Self.retryDelays[min(stream.retryAttempt, Self.retryDelays.count - 1)]
+        stream.retryAttempt += 1
+        let item = DispatchWorkItem { [weak self, weak stream] in
+            guard let self, let stream, self.isLive(stream) else { return }
+            stream.retryWorkItem = nil
+            self.connectBackground(stream)
+        }
+        stream.retryWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 }

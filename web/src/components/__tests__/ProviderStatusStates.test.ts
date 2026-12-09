@@ -43,13 +43,13 @@ describe('Settings provider states', () => {
 
     expect(wrapper.get('.provider-state').text()).toBe('Not installed')
     expect(wrapper.get('.provider-state').classes()).toContain('provider-state--neutral')
-    expect(wrapper.text()).not.toContain('Not connected')
+    expect(wrapper.text()).not.toContain('not signed in')
     expect(wrapper.get('a').attributes('href')).toBe(CLAUDE_GUIDE)
     expect(wrapper.get('a').attributes('target')).toBe('_blank')
     expect(wrapper.get('.host-terminal-stub').text()).toBe('Install in Terminal')
   })
 
-  it('a CLI with its adapter missing keeps the red Not connected state and the npm line', () => {
+  it('a CLI with its adapter missing keeps the red needs-setup state and the npm line', () => {
     const wrapper = mountRow('claude', row('adapter_missing', {
       command: 'npm install -g @agentclientprotocol/claude-agent-acp@0.108.1',
       detail: 'Claude Code is installed, but the ACP adapter (claude-agent-acp) is not. Install the ACP adapter with the button below, or run: npm install -g @agentclientprotocol/claude-agent-acp@0.108.1',
@@ -59,7 +59,7 @@ describe('Settings provider states', () => {
       auth: 'not_installed',
     }))
 
-    expect(wrapper.get('.provider-state').text()).toBe('Not connected')
+    expect(wrapper.get('.provider-state').text()).toBe('Installed, needs setup')
     expect(wrapper.get('.provider-state').classes()).toContain('provider-state--error')
     expect(wrapper.text()).toContain('npm install -g @agentclientprotocol/claude-agent-acp@0.108.1')
     expect(wrapper.text()).toContain('button below')
@@ -67,25 +67,25 @@ describe('Settings provider states', () => {
     expect(wrapper.find('.host-terminal-stub').exists()).toBe(true)
   })
 
-  it('a ready CLI shows Connected and no install step', () => {
+  it('a ready CLI shows Ready and no install step', () => {
     const wrapper = mountRow('claude', row('ready'))
 
-    expect(wrapper.get('.provider-state').text()).toBe('Connected')
+    expect(wrapper.get('.provider-state').text()).toBe('Ready')
     expect(wrapper.get('.provider-state').classes()).toContain('provider-state--ok')
     expect(wrapper.text()).not.toContain('Install')
     expect(wrapper.find('a').exists()).toBe(false)
   })
 
-  it('a failed CLI shows Not connected with no install step, because it is installed', () => {
+  it('a failed CLI shows Installed, not signed in with no install step, because it is installed', () => {
     const wrapper = mountRow('claude', row('failed'))
 
-    expect(wrapper.get('.provider-state').text()).toBe('Not connected')
+    expect(wrapper.get('.provider-state').text()).toBe('Installed, not signed in')
     expect(wrapper.get('.provider-state').classes()).toContain('provider-state--error')
     expect(wrapper.find('.host-terminal-stub').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('Install it with')
   })
 
-  it('Codex not installed links its own install guide, and opencode says CLI not ready only when failed', () => {
+  it('Codex not installed links its own install guide, and opencode says Installed, not ready when failed', () => {
     const codex = mountRow('codex', row('not_installed', {
       name: 'codex',
       label: 'Codex',
@@ -97,6 +97,6 @@ describe('Settings provider states', () => {
     expect(codex.get('.provider-state').text()).toBe('Not installed')
 
     const opencode = mountRow('opencode', row('failed', { name: 'opencode', label: 'OpenCode', auth: 'unknown', terminal_action: undefined }))
-    expect(opencode.get('.provider-state').text()).toBe('CLI not ready')
+    expect(opencode.get('.provider-state').text()).toBe('Installed, not ready')
   })
 })

@@ -22,6 +22,7 @@ from ciao.models import PermissionRequestEvent
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import ProjectChatManager
+from tests.legacy_memory import legacy_memory_project
 
 
 def _make_manager(tmp_path: Path) -> ProjectChatManager:
@@ -49,7 +50,7 @@ def _pass(pcm: ProjectChatManager, title: str):
     The engine only opens a chat there for a pass, so this is the only way to
     get one: an ordinary chat in that project would be refused.
     """
-    memory_project = pcm._memory_pass.ensure_project("personal")
+    memory_project = legacy_memory_project(pcm, "personal")
     return pcm.create_chat(
         memory_project.project_id,
         title=title,
@@ -201,7 +202,7 @@ async def test_delayed_push_suppressed_when_chat_archived(tmp_path: Path) -> Non
     chat.archived = True  # auto-archived on completion
 
     calls: list[tuple[str, str, str]] = []
-    pcm.notify_result_cb = lambda cid, title, snippet: calls.append((cid, title, snippet))
+    pcm.notify_result_cb = lambda cid, title, snippet, event_id: calls.append((cid, title, snippet))
 
     await pcm._delayed_push(chat.chat_id, "Morning briefing", "done")
     assert calls == []  # archived → no notification
@@ -218,7 +219,7 @@ async def test_delayed_push_fires_for_active_unread_chat(tmp_path: Path) -> None
     chat.archived = False
 
     calls: list[tuple[str, str, str]] = []
-    pcm.notify_result_cb = lambda cid, title, snippet: calls.append((cid, title, snippet))
+    pcm.notify_result_cb = lambda cid, title, snippet, event_id: calls.append((cid, title, snippet))
 
     await pcm._delayed_push(chat.chat_id, "Live chat", "reply")
     assert calls == [(chat.chat_id, "Live chat", "reply")]
@@ -238,7 +239,7 @@ async def test_delayed_push_suppressed_for_memory_pass_and_project_fallback(
         chat.archived = False
 
     calls: list[tuple[str, str, str]] = []
-    pcm.notify_result_cb = lambda cid, title, snippet: calls.append((cid, title, snippet))
+    pcm.notify_result_cb = lambda cid, title, snippet, event_id: calls.append((cid, title, snippet))
 
     await pcm._delayed_push(declared.chat_id, "t", "s")
     await pcm._delayed_push(fallback.chat_id, "t", "s")

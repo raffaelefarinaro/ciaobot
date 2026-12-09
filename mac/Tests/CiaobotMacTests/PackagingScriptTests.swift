@@ -166,14 +166,19 @@ final class PackagingScriptTests: XCTestCase {
     }
 
     /// An ad-hoc app has no App Group, so its widget could only show a stale snapshot left by a
-    /// signed install. The package leaves the extension out; the source app is untouched.
-    func testPackagingLeavesOutTheChatWidget() throws {
+    /// signed install and its Share extension could never reach the app. The package leaves both
+    /// extensions out; the source app is untouched.
+    func testPackagingLeavesOutTheChatWidgetAndShareExtension() throws {
         let app = scratch.appendingPathComponent("Build/Ciaobot.app", isDirectory: true)
         try makeApp(at: app)
         let widget = app.appendingPathComponent("Contents/PlugIns/CiaobotChatWidget.appex/Contents/MacOS",
                                                 isDirectory: true)
         try fileManager.createDirectory(at: widget, withIntermediateDirectories: true)
         try Data("#!/bin/sh\nexit 0\n".utf8).write(to: widget.appendingPathComponent("CiaobotChatWidget"))
+        let share = app.appendingPathComponent("Contents/PlugIns/CiaobotShareExtension.appex/Contents/MacOS",
+                                               isDirectory: true)
+        try fileManager.createDirectory(at: share, withIntermediateDirectories: true)
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: share.appendingPathComponent("CiaobotShareExtension"))
         let output = scratch.appendingPathComponent("out", isDirectory: true)
 
         let result = try runPackaging(["--no-build", "--app", app.path, "--output", output.path])

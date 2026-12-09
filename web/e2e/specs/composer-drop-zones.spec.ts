@@ -52,7 +52,7 @@ test('the Mac app offers both zones and a drop on use in place references the pa
     return route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ file_refs: [{ ref: REF, name: 'Q3 data/', kind: 'folder', outside: true }], image_refs: [], errors: [], notices: [] }),
+      body: JSON.stringify({ file_refs: [{ ref: REF, name: 'Q3 data/', path: '/fixtures/Q3 data', kind: 'folder', outside: true }], image_refs: [], errors: [], notices: [] }),
     })
   })
   await boot(page, CHAT_PATH, COMPOSER)
@@ -70,12 +70,12 @@ test('the Mac app offers both zones and a drop on use in place references the pa
 
   await drag(page, 'drop', '.drop-zone:nth-child(2)')
 
-  await expect(page.locator('.pending-attachments')).toContainText('Q3 data/')
-  await expect(page.locator('.file-chip-tag')).toHaveText('in place')
+  await expect(page.locator(COMPOSER)).toHaveValue('`/fixtures/Q3 data` ')
+  await expect(page.locator('.file-chip-tag')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Attach', exact: true })).toHaveCount(1)
   expect(bodies).toEqual([expect.objectContaining({ grant_id: GRANT, mode: 'in_place' })])
   await expect(page.locator('.toast')).toHaveCount(0)
-  await page.screenshot({ path: testInfo.outputPath('drop-in-place-chip.png') })
+  await page.screenshot({ path: testInfo.outputPath('drop-in-place-path.png') })
 })
 
 test('the Attach menu is the keyboard path and asks the app for its panel', async ({ page }, testInfo) => {
@@ -83,7 +83,7 @@ test('the Attach menu is the keyboard path and asks the app for its panel', asyn
   await page.route('**/api/desktop-drop', route => route.fulfill({
     status: 200,
     contentType: 'application/json',
-    body: JSON.stringify({ file_refs: [{ ref: REF, name: 'Q3 data/', outside: false }] }),
+    body: JSON.stringify({ file_refs: [{ ref: REF, name: 'Q3 data/', path: '/fixtures/Q3 data', outside: false }] }),
   }))
   await boot(page, CHAT_PATH, COMPOSER)
 
@@ -95,24 +95,20 @@ test('the Attach menu is the keyboard path and asks the app for its panel', asyn
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Enter')
 
-  await expect(page.locator('.file-chip-tag')).toHaveText('in place')
+  await expect(page.locator(COMPOSER)).toHaveValue('`/fixtures/Q3 data` ')
   expect(await page.evaluate(() => (window as unknown as { __nativeDropCalls: unknown[] }).__nativeDropCalls)).toEqual([{ op: 'pick' }])
 })
 
-test('Home uses the chat Attach menu and stages native paths without uploading until Send', async ({ page }) => {
+test('Home inserts a native path into the editable prompt before Send', async ({ page }) => {
   await installNativeBridge(page)
   await page.setViewportSize({ width: 390, height: 720 })
   const imports: unknown[] = []
-  await page.route('**/api/projects/alpha-general/chats', route => route.fulfill({ json: {
-    chat_id: 'home-attachment-review', project_id: 'alpha-general', title: 'New Chat',
-    provider: 'claude', model: 'sonnet', mode: 'default', session_id: '', created_at: '', archived: false,
-  } }))
   await page.route('**/api/desktop-drop', route => {
     imports.push(route.request().postDataJSON())
     return route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ file_refs: [{ ref: REF, name: 'Q3 data/', sensitive: true }] }),
+      body: JSON.stringify({ file_refs: [{ name: 'Q3 data/', path: '/fixtures/Q3 data', sensitive: false }] }),
     })
   })
   await boot(page, '/', '#home-intake-prompt')
@@ -132,18 +128,11 @@ test('Home uses the chat Attach menu and stages native paths without uploading u
 
   await attach.click()
   await page.getByRole('menuitem', { name: /Use in place/ }).click()
-  await expect(composer.locator('.file-chip-tag')).toHaveText('in place')
-  expect(imports).toEqual([])
-  await composer.getByRole('button', { name: 'Remove Q3 data/' }).click()
+  const prompt = composer.locator('textarea')
+  await expect(prompt).toHaveValue('`/fixtures/Q3 data` ')
+  await prompt.fill('Review only the summary')
+  await expect(prompt).toHaveValue('Review only the summary')
   await expect(composer.locator('.file-chip-tag')).toHaveCount(0)
-
-  await attach.click()
-  await page.getByRole('menuitem', { name: /Use in place/ }).click()
-  await page.locator('#home-intake-prompt').fill('Review this folder')
-  await composer.getByRole('button', { name: 'Send', exact: true }).click()
-  await expect(page).toHaveURL(/\/chat\/home-attachment-review$/)
-  await expect(page.locator(COMPOSER)).toHaveValue('Review this folder')
-  await expect(page.locator('.chat-panel .file-chip-tag')).toHaveText('in place')
   expect(imports).toEqual([expect.objectContaining({ grant_id: GRANT, mode: 'in_place' })])
 })
 

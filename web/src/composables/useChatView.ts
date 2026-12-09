@@ -15,6 +15,7 @@ export function useChatView(chatId: () => string) {
     isWakeStreaming: computed(() => store.isChatWakeStreaming(chatId())),
     currentStreamingText: computed(() => store.streamingTextFor(chatId())),
     currentStreamingThinking: computed(() => store.streamingThinkingFor(chatId())),
+    currentSubagentActivity: computed(() => store.liveSubagentActivityFor(chatId())),
     currentQueued: computed(() => store.queuedFor(chatId())),
     currentTimeline: timeline,
     currentDeniedToolUseIds: computed(() => store.deniedToolUseIdsFor(chatId())),

@@ -96,19 +96,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let appSettings = AppSettingsBridge()
     /// The stored engine-mode choice (`CiaobotEngineMode`).
     let engineMode: EngineModeStoring
-    /// The engine mode this app runs in: `local` owns the bundled engine
-    /// (started at launch, below), `external` is the unchanged connection
-    /// screen. Resolved at construction, then kept current by the connection
-    /// view's in-session switches (`modeDidChange`), so the quit path and the
-    /// tray never act on a stale mode.
+    /// The server the window shows: `local` is This Mac's bundled engine,
+    /// `external` another server. It does not decide whether the engine runs
+    /// (`thisMac` does). Resolved at construction, then kept current by the
+    /// connection view's in-session switches (`modeDidChange`), so the tray
+    /// never acts on a stale mode.
     private(set) var mode: EngineMode
-    /// The app-owned engine and everything needed to run it. Never started in
-    /// external mode. The test initializer leaves it out unless injected.
+    /// The app-owned engine and everything needed to run it. The test
+    /// initializer leaves it out unless injected.
     let supervisor: EngineSupervisor?
     /// The 1.x takeover for this launch (#3129 S7): run before the local engine
     /// starts, so an old install is moved into the app first. Nil when there is
     /// no bundled engine, or in the test initializer unless injected.
     let takeover: EngineTakeover?
+    /// The engine on This Mac as a server of its own: started at launch while
+    /// enabled, kept running when the window shows another server, stopped and
+    /// started from the Servers page. Nil without a supervisor.
+    let thisMac: ThisMacEngine?
     /// The launch's last-server and saved-host stores, handed to the
     /// connection view so one defaults domain (or one DEBUG test suite) holds
     /// all three stored decisions.
@@ -158,6 +162,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuBar: MenuBarControlling?
     private(set) var serverOverviewFeed: ChatListProviding?
     private var widgetFeed: WidgetFeed?
+    /// Answers the Share extension through the App Group; nil in a build
+    /// without the group.
+    private var shareInbox: ShareInbox?
     /// Prunes saved hosts that point at the bundled engine once its ports are known.
     private var enginePruneSubscription: AnyCancellable?
     private var windowCloseObserver: NSObjectProtocol?
@@ -260,6 +267,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mainWindow: (@MainActor () -> NSWindow?)? = nil,
         quitDialog: (@MainActor (EngineQuitDialog) -> Bool)? = nil,
         restartBlockers: RestartBlockersFetching? = nil,
+        // The Servers page's Stop confirmation. Tests record the call and decide.
+        stopDialog: (@MainActor (EngineQuitDialog) -> Bool)? = nil,
+        // Whether the bundled engine can run here; the default is the real
+        // arm64-and-engine predicate.
+        engineCanRun: Bool? = nil,
         replyToTerminate: (@MainActor (Bool) -> Void)? = nil,
         updateQuit: UpdateQuitIntent? = nil,
         loginCloseSchedule: LoginLaunchWindowCloser.Schedule? = nil
@@ -276,6 +288,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.mode = mode ?? self.engineMode.mode ?? .external
         self.supervisor = supervisor
         self.takeover = takeover
+        let modeStore = self.engineMode
+        self.thisMac = supervisor.map { supervisor in
+            ThisMacEngine(
+                supervisor: supervisor,
+                takeover: takeover,
+                store: modeStore,
+                canRun: engineCanRun ?? ConnectionView.canRunLocalEngine(
+                    hostIsArm64: EngineSupervisor.hostIsArm64, hasEngine: supervisor.hasEngine),
+                // A separate probe from the quit path's, so the two never share
+                // one in-flight answer.
+                blockers: restartBlockers ?? RestartBlockersProbe(),
+                confirm: stopDialog
+            )
+        }
         let lastServer = lastServer ?? UserDefaultsLastServerStore()
         self.lastServer = lastServer
         self.hostStore = hostStore ?? UserDefaultsHostListStore(lastServer: lastServer)
@@ -379,7 +405,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Setting the delegate before launch finishes is what lets a click
         // that started the app be delivered. A bare debug executable reports
         // itself unavailable and this is a no-op.
-        let permission = SystemNotificationPermissionClient()
+        let mainWindow = self.mainWindow
+        let permission = SystemNotificationPermissionClient(foreground: {
+            ForegroundSnapshot.live(appIsActive: NSApp.isActive, mainWindow: mainWindow())
+        }, confirmPage: { [weak session] target, title, body in
+            guard let eventID = target.eventID, let origin = session?.currentOrigin, origin.canonicalKey == target.origin else { return false }
+            return await ForegroundPageReceipt.confirmed(eventID: eventID, chatID: target.chatID, title: title, body: body, origin: origin.url) {
+                guard session?.currentOrigin == origin, let view = session?.webView,
+                      let window = mainWindow(), view.window === window, window.isKeyWindow,
+                      !view.isHiddenOrHasHiddenAncestor, let url = view.url,
+                      origin.navigation(url, userInitiated: false) == .inWindow else { return nil }
+                return view
+            }
+        })
         permission.prepare()
         notificationPermission = permission
         // The launch Apple event is the current event only now, so the login
@@ -405,19 +443,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         #endif
 
-        // Local mode owns the engine's lifetime, so the app starts it here and
-        // not from a view: a login launch with no window still runs the
-        // engine. External mode runs nothing (S6 adds the closed-window and
-        // quit handling).
-        if mode == .local {
-            // The 1.x takeover (S7) runs first and starts the engine itself
-            // when it settles on "no takeover" or "done".
-            if let takeover {
-                takeover.startLocal()
-            } else {
-                supervisor?.start()
-            }
-        }
+        // The app owns the engine's lifetime, so it starts here and not from a
+        // view: a login launch with no window still runs the engine. It starts
+        // in local mode, and with another server in the window while This Mac
+        // is enabled; the 1.x takeover (S7) runs first and starts the engine
+        // itself when it settles on "no takeover" or "done".
+        thisMac?.startAtLaunch(mode: mode)
 
         // A login launch opens no main window: the engine starts as usual and
         // the tray is the way back in. SwiftUI creates the scene window during
@@ -480,11 +511,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // the user opts in from the menu.
             let permission = notificationPermission ?? SystemNotificationPermissionClient()
             permission.prepare()
+            let savedHosts = UserDefaultsHostListStore(lastServer: UserDefaultsLastServerStore())
+            let localEngineAvailable = ConnectionView.canRunLocalEngine(
+                hostIsArm64: EngineSupervisor.hostIsArm64,
+                hasEngine: supervisor?.hasEngine == true
+            )
             let notifications = ChatNotificationController(
                 status: session,
                 permission: permission,
                 presentWindow: open,
-                openChat: { session.openChat(chatID: $0) }
+                openChat: { session.openChat(chatID: $0) },
+                background: SavedServerNotificationSources(
+                    hosts: savedHosts,
+                    supervisor: supervisor,
+                    localAvailable: localEngineAvailable
+                ),
+                switchServer: ConnectionMenuActions.switchServer(present: present)
             )
             notifications.start()
             // The updater was started above, before the menu was built. Its
@@ -496,11 +538,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // The tray lists only the connected server's chats: one feed pair
             // bound to the session, so a server switch moves the chats, badge
             // and working state with it. The Servers rows read the saved list.
-            let savedHosts = UserDefaultsHostListStore(lastServer: UserDefaultsLastServerStore())
-            let localEngineAvailable = ConnectionView.canRunLocalEngine(
-                hostIsArm64: EngineSupervisor.hostIsArm64,
-                hasEngine: supervisor?.hasEngine == true
-            )
             let ownPorts: () -> Set<Int> = { [weak supervisor] in supervisor?.ownPorts ?? [] }
             // A saved host on one of the engine's own ports is the engine
             // itself. Installs that finished their takeover before the
@@ -515,6 +552,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let widgetFeed = WidgetFeed(hosts: hostStore, localAvailable: localEngineAvailable, ownPorts: ownPorts)
             self.widgetFeed = widgetFeed
+            let shareInbox = ShareInbox(targets: AppShareTargets(
+                session: session, hosts: hostStore, localAvailable: localEngineAvailable, ownPorts: ownPorts))
+            self.shareInbox = shareInbox
+            shareInbox?.start()
             // One feed pair bound to the connected server feeds both the tray and the widget.
             let chatList = ChatListModel(
                 context: session,
@@ -539,6 +580,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 changeHost: ConnectionMenuActions.changeConnectedHost(present: present),
                 updates: updater,
                 engineSupervisor: supervisor,
+                thisMacEnabled: { [weak self] in self?.thisMacEnabled ?? false },
                 localEngineMode: mode == .local,
                 hosts: savedHosts,
                 localEngineAvailable: localEngineAvailable,
@@ -564,6 +606,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         widgetFeed?.stop()
         widgetFeed = nil
+        shareInbox?.stop()
+        shareInbox = nil
         menuBar?.stop()
         menuBar = nil
     }
@@ -577,6 +621,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func refreshServerOverview() { widgetFeed?.refreshPinned(forOverview: true) }
 
     func openWidgetURL(_ url: URL) {
+        // The Share extension's wake-up: answer its request without showing
+        // the window or treating it as a widget link.
+        if ShareHandoff.isWakeURL(url) {
+            shareInbox?.drain()
+            return
+        }
         guard let link = WidgetLink(url: url) else { return }
         presenter.present()
         if let destination = widgetFeed?.pinnedDestination(for: link) {
@@ -616,6 +666,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         (menuBar as? MenuBarController)?.refreshLoginItem()
+        appSettings.refreshNotifications()
     }
 
     // MARK: Quit (S6)
@@ -623,7 +674,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// One quit decision for every terminate request (#3129 S6). The tray and
     /// Cmd-Q converge here like the plan says, so they get exactly one
     /// confirmation; a session-ending quit never asks and still stops the
-    /// engine; external mode leaves at once because it stopped nothing.
+    /// engine. The engine's state alone decides, so an engine running in the
+    /// background while the window shows another server drains too.
     ///
     /// While a deferred flow is pending (dialog open, or the engine draining),
     /// further terminate requests return `.terminateLater` and wait for the
@@ -642,7 +694,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             launchEvent(),
             updateInstall: updateQuit.installing && updateQuit.drained
         )
-        switch EngineLifecycle.terminationPlan(mode: mode, engineState: supervisor?.state, quitReason: reason) {
+        switch EngineLifecycle.terminationPlan(engineState: supervisor?.state, quitReason: reason) {
         case .terminateNow:
             return .terminateNow
         case .stopThenTerminate(let grace):
@@ -668,7 +720,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// A user quit of a starting or running local engine: read the blocker
+    /// A user quit of a starting or running engine: read the blocker
     /// count from the engine's own loopback route (no session, one second,
     /// nil on anything else), show the one confirmation, and act on it. Cancel
     /// replies false, which puts the app back where it was.
@@ -715,14 +767,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Mode switch (S6)
 
-    /// The connection view switched the engine mode in this session (Connect
-    /// to Another Server, Use Ciaobot on This Mac). The quit path and the tray
-    /// read the mode from here, so they follow it immediately.
+    /// The connection view moved the window between This Mac and another
+    /// server in this session. The tray reads the mode from here, so it
+    /// follows at once. The engine is not touched: leaving This Mac keeps it
+    /// running, and a 1.x takeover still in flight finishes in the background
+    /// (its outcome never moves the window, `ConnectionView.applyTakeover`).
     func modeDidChange(_ newMode: EngineMode) {
         mode = newMode
-        // Leaving local mode while a takeover runs cancels it: nothing new starts,
-        // and an applied move is rolled back (S7).
-        if newMode == .external { takeover?.cancel() }
         menuBar?.setLocalEngineMode(newMode == .local)
     }
+
+    /// Whether the engine on This Mac should run (the tray's restart row).
+    var thisMacEnabled: Bool { thisMac?.isEnabled(mode: mode) ?? false }
 }

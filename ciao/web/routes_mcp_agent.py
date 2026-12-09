@@ -28,12 +28,8 @@ _MCP_DESCRIPTIONS = {
     "task_action": (
         "Complete an ordinary task when the person explicitly says it is done. Use "
         'action="complete", the revision from task_get, and the person’s reason. '
-        "Linked or delegated tasks require board approval. For other field edits use task_update."
-    ),
-    "task_delegate": (
-        "Direct task delegation is not available through managed MCP. Identify the task "
-        "with scoped task_list and task_get, then share task_get's href to the "
-        "signed-in task editor, where the user can choose the provider and model and delegate."
+        "Linked or delegated tasks require board approval: share task_get's href to the signed-in task editor. "
+        "For other field edits use task_update."
     ),
 }
 
@@ -44,7 +40,7 @@ def make_manager(service: Any) -> StreamableHTTPSessionManager:
     async def list_tools(_request: types.ListToolsRequest) -> types.ServerResult:
         from mcp.shared.exceptions import McpError
         token = _bearer.get()
-        access = await service.registry.verify_token(token, audience="mcp")
+        access = await service.registry.verify_token(token)
         if access is None or "ciaobot" not in access.scopes:
             raise McpError(types.ErrorData(code=types.INVALID_REQUEST, message="Request rejected."))
         try:
@@ -68,7 +64,7 @@ def make_manager(service: Any) -> StreamableHTTPSessionManager:
         if name not in service.operation_table:
             raise McpError(types.ErrorData(code=types.INVALID_PARAMS, message="Unknown tool."))
         status, result = await AgentDispatcher(service).dispatch(
-            token, name, request.params.arguments or {}, surface="mcp"
+            token, name, request.params.arguments or {}
         )
         if status == 500:
             raise McpError(types.ErrorData(code=types.INTERNAL_ERROR, message="Tool execution failed."))
@@ -126,7 +122,7 @@ class ManagedMcpEndpoint:
             await reject(401)
             return
         token = text[7:].strip() if text.lower().startswith("bearer ") else ""
-        access = await service.registry.verify_token(token, audience="mcp") if token else None
+        access = await service.registry.verify_token(token) if token else None
         if access is None or "ciaobot" not in access.scopes:
             await reject(401)
             return

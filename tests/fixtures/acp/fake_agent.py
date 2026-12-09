@@ -15,6 +15,8 @@ Scenario JSON (every key optional):
   ``{"steps": [...]}``; a step is one of
   ``{"update": <sessionUpdate dict>}``,
   ``{"update_detached": <sessionUpdate dict>}`` (sent without waiting),
+  ``{"raw": <session/update params>}`` (sent as written, with its own ``sessionId``: a child
+  session's update, or a kind the SDK does not type such as ``subagent_update``),
   ``{"permission": {"toolCall": {...}, "options": [...]}}``,
   ``{"sleep_ms": N}``,
   ``{"stop": "<stopReason>", "usage": {...}?}``,
@@ -26,7 +28,8 @@ Scenario JSON (every key optional):
   ``after_prompt_release_file`` instead waits for the named test-owned file.
 - ``load_error`` / ``resume_error``: fail ``session/load`` or ``session/resume``
   with that message.
-- ``new_error``: fail ``session/new`` with that message.
+- ``new_error``: fail ``session/new`` with that message (code -32002, or
+  ``new_error_code`` with ``new_error_data`` as the error's data).
 - ``delete_error``: fail ``session/delete`` with that message.
 - ``new_hang``: never answer ``session/new`` (the request blocks until the client goes away).
 - ``config_error``: fail ``session/set_config_option`` with that message.
@@ -44,7 +47,8 @@ Scenario JSON (every key optional):
 - ``ignore_sigterm``: ignore SIGTERM (only SIGKILL ends the process).
 - ``record_env``: environment variable names whose values are logged.
 
-Every inbound call is appended as one JSON line to ``<scenario>.calls.jsonl``
+The raw ``clientCapabilities`` of ``initialize`` are logged as ``raw_initialize`` (the SDK's
+model drops the keys it does not type). Every inbound call is appended as one JSON line to ``<scenario>.calls.jsonl``
 as ``{"method": ..., "params": {...}}`` (wire-style camelCase params); a
 permission reply adds ``{"method": "permission_outcome", "params": {...}}``.
 """
@@ -185,7 +189,11 @@ class FakeAgent:
             self.managed_server = _dump(mcp_servers[0])
             await self.managed_mcp_call(discover=True)
         if self.scenario.get("new_error"):
-            raise acp.RequestError(-32002, str(self.scenario["new_error"]))
+            raise acp.RequestError(
+                int(self.scenario.get("new_error_code", -32002)),
+                str(self.scenario["new_error"]),
+                self.scenario.get("new_error_data"),
+            )
         if self.scenario.get("new_hang"):
             await asyncio.Event().wait()
         for update in self.scenario.get("new_session_updates", []):
@@ -277,6 +285,10 @@ class FakeAgent:
         awaiting coroutine therefore did not reflect arrival order.
         """
         message = event.message
+        if event.direction == StreamDirection.INCOMING and message.get("method") == "initialize":
+            params = message.get("params")
+            capabilities = params.get("clientCapabilities") if isinstance(params, dict) else None
+            self.log("raw_initialize", {"clientCapabilities": capabilities})
         if event.direction != StreamDirection.INCOMING or "method" in message:
             return
         result = message.get("result")
@@ -291,6 +303,8 @@ class FakeAgent:
         for step in steps:
             if "update" in step:
                 await self._send_update(session_id, step["update"])
+            elif "raw" in step:
+                await self.conn._conn.send_notification("session/update", step["raw"])
             elif "update_detached" in step:
                 # Not awaited: the prompt response can be sent first, so the
                 # client still has to drain updates that land after it.

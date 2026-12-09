@@ -1,11 +1,6 @@
 import { describe, expect, test } from 'vitest'
-import {
-  excelColLetter,
-  formatCsvCellAnchor,
-  isCsvPath,
-  parseCsv,
-  serializeCsv,
-} from './csv'
+import { excelColLetter, isCsvPath } from './csv'
+import { parseCsv, serializeCsv } from './csvTable'
 
 describe('isCsvPath', () => {
   test('matches csv extensions and strips line suffixes', () => {
@@ -16,17 +11,12 @@ describe('isCsvPath', () => {
   })
 })
 
-describe('excelColLetter / formatCsvCellAnchor', () => {
+describe('excelColLetter', () => {
   test('maps column indexes to Excel letters', () => {
     expect(excelColLetter(0)).toBe('A')
     expect(excelColLetter(5)).toBe('F')
     expect(excelColLetter(25)).toBe('Z')
     expect(excelColLetter(26)).toBe('AA')
-  })
-
-  test('builds an agent-facing cell locator', () => {
-    expect(formatCsvCellAnchor({ row: 12, colIndex: 5, colHeader: 'card_status' }))
-      .toBe('row 12, column card_status [F]')
   })
 })
 

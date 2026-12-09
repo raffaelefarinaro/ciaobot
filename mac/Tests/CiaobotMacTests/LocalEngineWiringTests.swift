@@ -392,8 +392,9 @@ final class LocalEngineWiringTests: XCTestCase {
         try XCTUnwrap(hooks.connectToAnotherServer)()
 
         XCTAssertEqual(store.mode, .external, "The choice is saved for the next launch.")
-        XCTAssertEqual(processes.terminated, [5100], "The engine is stopped.")
-        XCTAssertNil(session.currentOrigin, "The dead session is dropped.")
+        XCTAssertEqual(store.thisMacEnabled, true, "This Mac stays enabled.")
+        XCTAssertEqual(processes.terminated, [], "The engine keeps running in the background.")
+        XCTAssertNil(session.currentOrigin, "The local session is dropped.")
         XCTAssertEqual(try XCTUnwrap(hooks.localConnectionPhase)(), .idle)
     }
 
@@ -501,8 +502,7 @@ final class LocalEngineWiringTests: XCTestCase {
         store: TransientEngineModeStore,
         takeover: EngineTakeover? = nil,
         engineMode: EngineMode,
-        hostIsArm64: Bool = true,
-        dialog: @escaping (EngineLifecycle.ModeSwitchDialog) -> Bool
+        hostIsArm64: Bool = true
     ) throws -> ConnectionView {
         let registry = try makeTempDirectory("switch-registry").appendingPathComponent("registry.json")
         return ConnectionView(
@@ -514,7 +514,7 @@ final class LocalEngineWiringTests: XCTestCase {
             ),
             session: session, lastServer: lastServer, hostStore: hostStore,
             supervisor: supervisor, takeover: takeover, engineMode: engineMode, modeStore: store,
-            modeSwitchDialog: dialog, hostIsArm64: hostIsArm64)
+            hostIsArm64: hostIsArm64)
     }
 
     /// A running local engine (its spawn is counted) and a connected session on
@@ -536,20 +536,17 @@ final class LocalEngineWiringTests: XCTestCase {
     }
 
     /// Leaving local mode for a host that does not answer: the mode, the engine
-    /// and the session stay as they were, the confirmation is asked once, and the
-    /// reason is shown on the screen.
-    func testAFailedProbeFromLocalChangesNothingAndAsksOnce() throws {
+    /// and the session stay as they were, and the reason is shown on the screen.
+    func testAFailedProbeFromLocalChangesNothing() throws {
         let (supervisor, processes, session) = try runningLocal()
         let store = savedLocal()
         let remote = try XCTUnwrap(Origin("https://vps.example:8443"))
         let probe = StubProbe(responds: false)
-        var asked = 0
         let view = try switchView(probe: probe, session: session, supervisor: supervisor, store: store,
-                                  engineMode: .local) { _ in asked += 1; return true }
+                                  engineMode: .local)
 
         view.switchServer(to: .host(remote))
 
-        XCTAssertEqual(asked, 1, "The confirmation is asked exactly once")
         XCTAssertEqual(probe.checked, [remote])
         XCTAssertEqual(store.mode, .local, "A host that does not answer keeps local mode")
         XCTAssertEqual(processes.terminated, [], "The engine is not stopped")
@@ -557,9 +554,9 @@ final class LocalEngineWiringTests: XCTestCase {
         XCTAssertNil(lastServer.savedOrigin, "A refused host is never remembered")
     }
 
-    /// Only an answering host stops the engine, and the stop comes after the
-    /// probe: the engine is still running while the check is made.
-    func testASuccessfulProbeFromLocalStopsTheEngineOnceAfterTheAnswer() throws {
+    /// An answering host takes the window, and the engine on This Mac keeps
+    /// running in the background, before and after the answer.
+    func testASuccessfulProbeFromLocalSwitchesTheWindowAndKeepsTheEngineRunning() throws {
         let (supervisor, processes, session) = try runningLocal()
         let store = savedLocal()
         let remote = try XCTUnwrap(Origin("https://vps.example:8443"))
@@ -567,54 +564,47 @@ final class LocalEngineWiringTests: XCTestCase {
         let probe = ObservingProbe(answer: true) {
             terminatedWhenChecked = processes.terminated.count
         }
-        var asked = 0
         let view = try switchView(probe: probe, session: session, supervisor: supervisor, store: store,
-                                  engineMode: .local) { _ in asked += 1; return true }
+                                  engineMode: .local)
 
         view.switchServer(to: .host(remote))
 
-        XCTAssertEqual(asked, 1)
         XCTAssertEqual(terminatedWhenChecked, 0, "The engine keeps running while the host is probed")
-        XCTAssertEqual(processes.terminated.count, 1, "The engine stops once, after the answer")
+        XCTAssertEqual(processes.terminated, [], "and after it answered")
         XCTAssertEqual(store.mode, .external)
+        XCTAssertEqual(store.thisMacEnabled, true)
         XCTAssertEqual(session.currentOrigin?.canonicalKey, remote.canonicalKey)
     }
 
     /// The This Mac row starts the takeover check exactly once, through the same
-    /// path as the button, and never asks the leave-local confirmation.
-    func testTheThisMacRowStartsTheTakeoverOnceAndAsksNothing() throws {
+    /// path as the button.
+    func testTheThisMacRowStartsTheTakeoverOnce() throws {
         let fixture = try takeoverFixture("tray-this-mac", plan: Self.planJSON(action: "notNeeded"))
         let store = TransientEngineModeStore()
         store.mode = .external
-        var asked = 0
         let session = AppSessionStatus()
         let view = try switchView(probe: StubProbe(responds: true), session: session,
                                   supervisor: fixture.supervisor, store: store,
-                                  takeover: fixture.takeover, engineMode: .external) { _ in
-            asked += 1
-            return true
-        }
+                                  takeover: fixture.takeover, engineMode: .external)
 
         view.switchServer(to: .thisMac)
 
         XCTAssertEqual(fixture.takeover.generation, 1, "startLocal ran exactly once")
         XCTAssertEqual(store.mode, .local)
-        XCTAssertEqual(asked, 0, "Entering local mode asks nothing")
+        XCTAssertEqual(store.thisMacEnabled, true)
     }
 
-    /// A host switch from external mode never shows the leave-local dialog.
-    func testAnExternalHostSwitchNeverAsksForTheConfirmation() throws {
+    /// A host switch from external mode probes and switches.
+    func testAnExternalHostSwitchProbesTheHost() throws {
         let store = TransientEngineModeStore()
         store.mode = .external
         let remote = try XCTUnwrap(Origin("https://vps.example:8443"))
         let probe = StubProbe(responds: true)
-        var asked = 0
         let view = try switchView(probe: probe, session: AppSessionStatus(), supervisor: nil,
-                                  store: store, engineMode: .external) { _ in asked += 1; return true }
+                                  store: store, engineMode: .external)
 
         view.switchServer(to: .host(remote))
 
-        XCTAssertEqual(asked, 0)
         XCTAssertEqual(probe.checked, [remote])
     }
 
@@ -719,9 +709,11 @@ final class LocalEngineWiringTests: XCTestCase {
         XCTAssertEqual(store.mode, .external, "the current run's outcome applies")
     }
 
-    func testLeavingLocalModeCancelsAMoveBeforeItApplies() async throws {
-        let plan = Self.planJSON(action: "takeover", oldRunning: true)
-        let fixture = try takeoverFixture("cancel-on-switch", plan: plan)
+    /// Moving the window to another server mid-check lets the takeover finish
+    /// in the background: the engine it settles on starts behind the other
+    /// server.
+    func testLeavingLocalModeLetsAnInFlightTakeoverFinish() async throws {
+        let fixture = try takeoverFixture("finish-on-switch", plan: Self.planJSON(action: "none"))
         let delegate = AppDelegate(
             session: AppSessionStatus(),
             presenter: StubMainWindowPresenter(),
@@ -732,9 +724,32 @@ final class LocalEngineWiringTests: XCTestCase {
         )
         fixture.runner.onPlan = { @MainActor in delegate.modeDidChange(.external) }
         let outcome = await fixture.takeover.runIfNeeded()
-        guard case .deferred = outcome else { return XCTFail("expected deferred, got \(outcome)") }
-        XCTAssertEqual(fixture.runner.commands.filter { $0.first == "apply" }.count, 0)
-        XCTAssertEqual(fixture.processes.spawns.count, 0, "the engine is never started in external mode")
+        guard case .notNeeded = outcome else { return XCTFail("expected notNeeded, got \(outcome)") }
+        XCTAssertEqual(delegate.mode, .external)
+        XCTAssertEqual(fixture.processes.spawns.count, 1, "the engine starts in the background")
+    }
+
+    /// A takeover that settles after the window moved to another server never
+    /// moves the window back or changes the saved choice: its outcome is not
+    /// applied outside local mode.
+    func testATakeoverOutcomeNeverYanksAnExternalWindow() throws {
+        let store = TransientEngineModeStore()
+        store.mode = .external
+        let session = AppSessionStatus()
+        let current = try XCTUnwrap(Origin("https://vps.example:8443"))
+        session.reportConnected(current)
+        let probe = StubProbe(responds: true)
+        let view = try switchView(probe: probe, session: session, supervisor: nil, store: store, engineMode: .external)
+        let old = try XCTUnwrap(Origin("http://127.0.0.1:8443"))
+        for outcome: EngineTakeover.Outcome in [
+            .deferred(origin: old), .refused(code: "custom_data_location", oldOrigin: old),
+            .rolledBack(code: "engine_not_ready", oldOrigin: old), .done(left: []),
+        ] {
+            view.applyTakeover(outcome)
+        }
+        XCTAssertEqual(store.mode, .external)
+        XCTAssertEqual(probe.checked, [], "no old origin is contacted")
+        XCTAssertEqual(session.currentOrigin, current, "the window keeps the server the user chose")
     }
 
     func testTryAgainDoesNotStartTheEngineWhileATakeoverRuns() async throws {

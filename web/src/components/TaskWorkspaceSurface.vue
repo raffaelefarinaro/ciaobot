@@ -64,8 +64,8 @@ import { useProjectStore, type NewChatRuntime } from '../stores/projects'
 import { useTaskBoardStore, type TaskChanges } from '../stores/taskBoard'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import { useTaskStore } from '../stores/tasks'
-import type { ModelSection } from '../lib/modelSections'
-import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
+import { providerForModelSection, type ModelSection } from '../lib/modelSections'
+import { FOLLOW_DEFAULT_KEY, FOLLOW_DEFAULT_SECTION, newChatModelView } from '../lib/newChatModel'
 import ModelSelector from './ModelSelector.vue'
 import { askConfirm, askConfirmReason, pendingConfirm } from '../lib/confirm'
 import { pendingPrompt } from '../lib/prompt'
@@ -177,7 +177,7 @@ let boardReadWorkspace = ''
  * Re-read the board: on mount, on a workspace switch, and after a refused write.
  *
  * On mount it is a refresh rather than a first load: coming back to the board
- * should show what an agent or `ciao task` did while the user was elsewhere, so
+ * should show what an agent did while the user was elsewhere, so
  * the rows stay on screen and only `loading` is set. The same call is the way
  * out of a 409 — the write was refused precisely because the record moved on, so
  * re-reading is the only correct next step.
@@ -209,7 +209,7 @@ function reloadBoard() {
 // rows instead of judging a linked task against the previous visit's.
 load()
 // The engine announced a change (`tasks_changed`) and the app-wide signals
-// re-read: an agent reported, a turn settled, `ciao task` wrote. Re-read the
+// re-read: an agent reported or wrote, a turn settled. Re-read the
 // board too, so its columns agree with the sidebar count while it is open.
 const taskSignals = useTaskSignalsStore()
 watch(() => taskSignals.tasks, () => {
@@ -966,7 +966,11 @@ function toggleDelegateModelPicker(): void {
 function selectDelegateModel(value: string | string[], sectionKey: string): void {
   const model = Array.isArray(value) ? value[0] : value
   closeDelegateModelPicker()
-  delegateRuntime.value = chosenRuntimeFor(model || '', sectionKey, delegateRuntime.value, taskStore.models, delegateWorkspaceInfo.value)
+  if (sectionKey === FOLLOW_DEFAULT_SECTION && model === FOLLOW_DEFAULT_KEY) {
+    delegateRuntime.value = null
+  } else if (model && delegateModelSections.value.some(section => section.key === sectionKey && section.models.includes(model))) {
+    delegateRuntime.value = { model, provider: providerForModelSection(sectionKey) }
+  }
 }
 
 watch(() => projectStore.activeWorkspace, () => { delegateRuntime.value = null }, { flush: 'sync' })
@@ -2062,7 +2066,7 @@ async function loadDescription(taskId: string) {
  *
  * Every open reads. The description slot outlives both the dialog and the pane —
  * it is store state — so "the board already has this body" is a claim about an
- * instant that has passed: `ciao task`, an agent or a second browser can have
+ * instant that has passed: an agent or a second browser can have
  * edited the task since, and the reload that reported it did not carry the prose.
  * Skipping the read on a slot is how a stale body gets written back at a fresh
  * revision, with no 409 to stop it.
@@ -2809,7 +2813,7 @@ async function bodyWriteBase(task: Task, workspace: string): Promise<BodyBase> {
 async function saveDetail(): Promise<boolean> {
   if (!detailOpen.value) return true
   const task = detailTask.value
-  // The row can disappear while the editor is open (another tab, `ciao task`,
+  // The row can disappear while the editor is open (another tab,
   // an agent). There is no record to patch: never recreate one from a draft.
   // A dirty draft is refused so the close/replacement cannot drop it; a clean
   // one has nothing to write and may proceed.
@@ -3366,8 +3370,8 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
 
           <!-- 5 · genuinely empty. -->
           <p v-else-if="boardEmpty" class="task-empty hint">
-            No tasks in {{ workspace }} yet. Add one with New task, or file them
-            from the command line with <code>ciao task</code>.
+            No tasks in {{ workspace }} yet. Add one with New task,
+            or ask Ciaobot to file one in a chat.
           </p>
 
           <!-- One card, one render path. The unfiltered board is its lanes side
@@ -3747,6 +3751,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                     triggerless
                     :model-value="delegateModelView.activeModel"
                     :active-models="delegateModelView.activeModel ? [delegateModelView.activeModel] : []"
+                    :active-section="delegateModelView.activeSection"
                     :sections="delegateModelSections"
                     :labelled-by="delegateModelLabelId"
                     placeholder="Model"

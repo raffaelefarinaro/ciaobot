@@ -8,7 +8,7 @@
 > endpoint that records a durable receipt for an accepted event (A3), the
 > dispatch that launches that event as an ordinary project chat (A4), the
 > Automations page that manages the triggers (A5), and the agent's own
-> management surface — the `ciao webhook` noun and the matching operations —
+> management surface — the `webhook_*` MCP tools —
 > together with the user/sender recipes and the capability text that describes it
 > (A6), and the session-authenticated **receipt-history read** over the same
 > journal, with a per-trigger history in that Automations page (#1044). What the
@@ -230,21 +230,16 @@ signature adapter — the bearer secret is the whole authentication story.
 
 A read surface over the same journal, so "what has this trigger received, and
 which chat did each event become" has an answer that does not require reading a
-JSONL file by hand. Two session-authenticated, workspace-scoped reads, beside the
+JSONL file by hand. One session-authenticated, workspace-scoped read, beside the
 management routes in `ciao/web/routes_webhooks.py`:
 
 - `GET /api/webhooks/{trigger_id}/receipts?workspace=` — one trigger's events,
   beside its `trigger_id`, `trigger_name` and the `limit` it was read with.
-- `GET /api/webhooks/receipts?workspace=` — the same rows for a whole workspace,
-  across every trigger.
 
-Both take the ordinary session cookie like every other `/api/*` route, and both
-answer an unregistered or absent `?workspace=` with a **400** and a trigger that
+It takes the ordinary session cookie like every other `/api/*` route, and it
+answers an unregistered or absent `?workspace=` with a **400** and a trigger that
 is not that workspace's with the same **404** as an unknown id — a history is not
-a way to confirm what another workspace has configured. The workspace-wide read
-filters on each receipt's **own** `workspace` field rather than on the triggers
-that exist now, which is what keeps a receipt readable after its trigger is
-deleted, renamed or retargeted.
+a way to confirm what another workspace has configured.
 
 **The row is a projection, not the journal line.** `WebhookReceipt.to_public_dict`
 is the only shape that leaves the engine: `receipt_id`, `trigger_id`,
@@ -429,7 +424,7 @@ have taken.
   checked is the control plane (`workspace_webhook_*`), which refuses an
   unregistered workspace name before it reaches the store at all.
 - **A principal, a session or a login.** There is none. Management is
-  session-authenticated (`/api/*`) or agent-scoped (`ciao webhook`); ingress is
+  session-authenticated (`/api/*`) or agent-scoped (the `webhook_*` MCP tools); ingress is
   authorized by one trigger's own secret. No surface turns a webhook secret into
   a user, a session or a permission.
 - **Outbound callbacks, provider-specific signature adapters, public tunnels and
@@ -472,14 +467,13 @@ have taken.
   added that read and this section's per-trigger history under the row (see **The
   receipt history** above).
 - **A6 — the agent surface, the recipes and the capabilities text.** Scoped
-  management from a chat: `ciao webhook list|create|update|rotate|delete`
-  (`ciao/agent_cli.py`) over `workspace_webhook_*` (`ciao/control_plane.py`) and
-  the five operations in the shared table (`ciao/mcp_server.py`) — each
+  management from a chat: `webhook_list|create|update|rotate|delete`
+  over `workspace_webhook_*` (`ciao/control_plane.py`), the five operations in the shared table (`ciao/mcp_server.py`) — each
   revision-checked exactly as the routes are, each returning the public record
   and, for create and rotate only, the one-time secret, which is never logged or
   stored in the clear. Alongside them: the manage recipe and the external sender
-  recipe in `PWA_API.md`, the syntax and the shown-once caveat in
-  `ciao help webhook`, and the Webhook triggers subsection in `ciao-capabilities`.
+  recipe in `PWA_API.md`, the shown-once caveat in the operations'
+  descriptions, and the Webhook triggers subsection in `ciao-capabilities`.
   Shipped in #1039, verified end to end by `tests/test_webhook_journey.py`:
   configure → signed request → accepted receipt → exactly one ordinary chat,
   with a duplicate collapsed onto the same receipt and a same-key different-body

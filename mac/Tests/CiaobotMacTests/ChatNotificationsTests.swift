@@ -30,9 +30,12 @@ private final class FakeNotificationClient: NotificationPermissionClient {
     var onActivation: ((ChatNotificationTarget) -> Void)?
     var authorization: ChatNotificationAuthorization = .notDetermined
     var grantsPermission = true
+    var authorizationAfterGrant: ChatNotificationAuthorization = .authorized
     var requestError: Error?
     var holdRequest = false
+    var holdNextStatus = false
     private var pendingRequest: ((ChatNotificationAuthorizationRequest) -> Void)?
+    private var pendingStatus: (() -> Void)?
 
     private(set) var prepareCount = 0
     private(set) var statusCount = 0
@@ -46,7 +49,19 @@ private final class FakeNotificationClient: NotificationPermissionClient {
 
     func authorizationStatus(completion: @escaping (ChatNotificationAuthorization) -> Void) {
         statusCount += 1
+        if holdNextStatus {
+            holdNextStatus = false
+            let capturedStatus = authorization
+            pendingStatus = { completion(capturedStatus) }
+            return
+        }
         completion(authorization)
+    }
+
+    func finishHeldStatus() {
+        let callback = pendingStatus
+        pendingStatus = nil
+        callback?()
     }
 
     func requestAuthorization(completion: @escaping (ChatNotificationAuthorizationRequest) -> Void) {
@@ -70,7 +85,7 @@ private final class FakeNotificationClient: NotificationPermissionClient {
             completion(.failed(requestError.localizedDescription))
             return
         }
-        authorization = grantsPermission ? .authorized : .denied
+        authorization = grantsPermission ? authorizationAfterGrant : .denied
         completion(grantsPermission ? .granted : .denied)
     }
 
@@ -108,6 +123,31 @@ private final class NotificationFakeCookieProvider: ChatCookieProviding {
 
     func completeTwice() { completion?(cookies); completion?(cookies) }
     func dropCompletion() { completion = nil }
+}
+
+/// The background servers, without a host list, a store or an engine.
+@MainActor
+private final class FakeBackgroundSources: BackgroundNotificationSourcing {
+    var all: [BackgroundNotificationSource] = []
+    /// A missing entry is a source without a persistent sign-in store.
+    var cookies: [String: [HTTPCookie]] = [:]
+    var requests: [String: ServerSwitchRequest] = [:]
+    private(set) var reads: [String] = []
+    let subject = PassthroughSubject<Void, Never>()
+    var changes: AnyPublisher<Void, Never> { subject.eraseToAnyPublisher() }
+
+    func sources(excluding current: Origin?) -> [BackgroundNotificationSource] {
+        all.filter { $0.origin.canonicalKey != current?.canonicalKey }
+    }
+
+    func readCookies(for source: BackgroundNotificationSource, url: URL, completion: @escaping ([HTTPCookie]?) -> Void) {
+        reads.append(source.origin.canonicalKey)
+        completion(cookies[source.origin.canonicalKey])
+    }
+
+    func switchRequest(for origin: Origin) -> ServerSwitchRequest? {
+        requests[origin.canonicalKey]
+    }
 }
 
 private final class NotificationFakeConnection: EventStreamConnection {
@@ -410,7 +450,9 @@ final class ChatNotificationsTests: XCTestCase {
         transport: NotificationFakeTransport,
         present: @escaping () -> Void = {},
         openChat: @escaping (String) -> Bool = { _ in true },
-        tracking: HostStoreTrackingBundle? = nil
+        tracking: HostStoreTrackingBundle? = nil,
+        background: BackgroundNotificationSourcing? = nil,
+        switchServer: ((ServerSwitchRequest) -> Void)? = nil
     ) -> ChatNotificationController {
         ChatNotificationController(
             status: status,
@@ -421,7 +463,9 @@ final class ChatNotificationsTests: XCTestCase {
             presentWindow: present,
             openChat: openChat,
             now: { Date(timeIntervalSince1970: 1_000_000) },
-            hostStoreTracking: tracking
+            hostStoreTracking: tracking,
+            background: background,
+            switchServer: switchServer
         )
     }
 
@@ -670,6 +714,65 @@ final class ChatNotificationsTests: XCTestCase {
         controller.stop()
     }
 
+    func testGrantWithDeliveryOffNeverStartsSendingNotifications() async {
+        let client = FakeNotificationClient()
+        client.authorizationAfterGrant = .deliveryOff
+        let preferences = MemoryNotificationPreference()
+        let provider = NotificationFakeCookieProvider()
+        provider.cookies = [makeCookie()]
+        let transport = NotificationFakeTransport()
+        let controller = makeController(
+            status: connectedStatus(origin),
+            client: client,
+            preferences: preferences,
+            provider: provider,
+            transport: transport
+        )
+        controller.start()
+        await settle()
+
+        XCTAssertTrue(controller.performMenuAction())
+        await settle()
+
+        XCTAssertEqual(client.requestCount, 1)
+        XCTAssertEqual(controller.state, .deliveryOff)
+        XCTAssertFalse(preferences.isEnabled)
+        XCTAssertTrue(transport.opens.isEmpty)
+        controller.stop()
+    }
+
+    func testOldAuthorizationReadCannotUndoSuccessfulOptIn() async {
+        let client = FakeNotificationClient()
+        let preferences = MemoryNotificationPreference()
+        let provider = NotificationFakeCookieProvider()
+        provider.cookies = [makeCookie()]
+        let transport = NotificationFakeTransport()
+        let controller = makeController(
+            status: connectedStatus(origin),
+            client: client,
+            preferences: preferences,
+            provider: provider,
+            transport: transport
+        )
+        let bridge = AppSettingsBridge()
+        bridge.bind(notifications: controller, systemSettings: nil)
+        controller.start()
+        await settle()
+
+        client.holdNextStatus = true
+        bridge.refreshNotifications()
+        XCTAssertTrue(controller.performMenuAction())
+        await settle()
+        XCTAssertEqual(controller.state, .on)
+        XCTAssertEqual(transport.opens.count, 1)
+
+        client.finishHeldStatus()
+        await settle()
+        XCTAssertEqual(controller.state, .on)
+        XCTAssertTrue(preferences.isEnabled)
+        controller.stop()
+    }
+
     func testDeliveryOffNeedsANewOptInOnceTheOSChannelsAreEnabled() async {
         let status = connectedStatus(origin)
         let client = FakeNotificationClient()
@@ -691,7 +794,9 @@ final class ChatNotificationsTests: XCTestCase {
         XCTAssertEqual(controller.state, .deliveryOff)
 
         client.authorization = .authorized
-        controller.refreshIfNeeded()
+        let bridge = AppSettingsBridge()
+        bridge.bind(notifications: controller, systemSettings: nil)
+        bridge.refreshNotifications()
         await settle()
 
         XCTAssertEqual(controller.state, .off, "Fixing the OS channels does not silently opt in.")
@@ -1100,10 +1205,24 @@ final class ChatNotificationsTests: XCTestCase {
             await settle()
             XCTAssertEqual(transport.opens.count, 1, "\(reason) must not be silently retried.")
 
+            let bridge = AppSettingsBridge()
+            bridge.bind(notifications: controller, systemSettings: nil)
+            bridge.refreshNotifications()
+            await settle()
+            XCTAssertEqual(transport.opens.count, 1, "Returning to the app is not an explicit stream retry.")
+
             // Opening the menu may retry once, but only the same selected origin.
+            client.holdNextStatus = true
             controller.refreshIfNeeded()
+            bridge.refreshNotifications()
+            await settle()
+            client.finishHeldStatus()
             await settle()
             XCTAssertEqual(transport.opens.count, 2)
+            guard transport.opens.count == 2 else {
+                controller.stop()
+                continue
+            }
             XCTAssertEqual(transport.opens[1].origin.canonicalKey, origin.canonicalKey)
             controller.stop()
         }
@@ -1795,6 +1914,202 @@ final class ChatNotificationsTests: XCTestCase {
         await settle()
         XCTAssertEqual(opened, ["chat-1", "chat-1"])
         controller.stop()
+    }
+
+    // MARK: Background servers
+
+    private let hostA = Origin("https://a.example")!
+    private let hostB = Origin("https://b.example")!
+    private let thisMac = Origin("https://127.0.0.1:45998")!
+
+    /// Notifications on, the window on `origin`, and three background sources:
+    /// a signed-in host A, a signed-out host B (no store), and This Mac.
+    private func backgroundFixture(
+        present: @escaping () -> Void = {},
+        openChat: @escaping (String) -> Bool = { _ in true },
+        switchServer: ((ServerSwitchRequest) -> Void)? = nil
+    ) async -> (ChatNotificationController, FakeNotificationClient, NotificationFakeTransport, FakeBackgroundSources, AppSessionStatus) {
+        let status = connectedStatus(origin)
+        let client = FakeNotificationClient()
+        client.authorization = .authorized
+        let provider = NotificationFakeCookieProvider()
+        provider.cookies = [makeCookie()]
+        let transport = NotificationFakeTransport()
+        let sources = FakeBackgroundSources()
+        let identity = LocalEngineTLSIdentity(pid: 77, startupID: "s", port: 45998, sha256: String(repeating: "a", count: 64))!
+        sources.all = [
+            BackgroundNotificationSource(origin: hostA, tlsIdentity: nil),
+            BackgroundNotificationSource(origin: hostB, tlsIdentity: nil),
+            BackgroundNotificationSource(origin: thisMac, tlsIdentity: identity),
+        ]
+        sources.cookies[hostA.canonicalKey] = [makeCookie(value: "a-secret", domain: "a.example", secure: true)]
+        sources.cookies[thisMac.canonicalKey] = [makeCookie(value: "mac-secret", secure: true)]
+        let controller = makeController(
+            status: status, client: client, preferences: .init(true), provider: provider, transport: transport,
+            present: present, openChat: openChat, background: sources, switchServer: switchServer
+        )
+        controller.start()
+        await settle()
+        return (controller, client, transport, sources, status)
+    }
+
+    private func opened(_ transport: NotificationFakeTransport, _ origin: Origin) -> [NotificationFakeConnection] {
+        transport.opens.filter { $0.origin == origin }.map(\.connection)
+    }
+
+    func testBackgroundStreamsOpenForEachSignedInSavedHostAndThisMacOnly() async {
+        let (controller, _, transport, sources, _) = await backgroundFixture()
+
+        XCTAssertEqual(opened(transport, origin).count, 1, "the connected server keeps its own stream")
+        XCTAssertEqual(transport.opens.first { $0.origin == hostA }?.cookieHeader, "ciao_session=a-secret",
+                       "a saved host authenticates from its own store")
+        XCTAssertEqual(transport.opens.first { $0.origin == thisMac }?.cookieHeader, "ciao_session=mac-secret")
+        XCTAssertTrue(opened(transport, hostB).isEmpty, "a signed-out host sends no handshake")
+        XCTAssertEqual(controller.backgroundStreamStatuses[hostB.canonicalKey], .waitingForAuthentication)
+        XCTAssertEqual(controller.streamStatus, .connecting, "the tray row still describes the connected server")
+        XCTAssertEqual(sources.reads.filter { $0 == hostB.canonicalKey }.count, 1)
+
+        // A menu open re-reads the signed-out host once; a sign-in heals it.
+        sources.cookies[hostB.canonicalKey] = [makeCookie(value: "b-secret", domain: "b.example", secure: true)]
+        controller.refreshIfNeeded()
+        await settle()
+        XCTAssertEqual(opened(transport, hostB).count, 1)
+        controller.stop()
+    }
+
+    func testABackgroundStreamFollowsTheForegroundRules() async throws {
+        let (controller, client, transport, _, _) = await backgroundFixture()
+        let stream = try XCTUnwrap(opened(transport, hostA).first)
+
+        stream.emit(.resultReady(chatID: "chat-1", title: "Backlog", snippet: "Never", workspace: ""))
+        XCTAssertTrue(client.delivered.isEmpty, "nothing before the snapshot banners")
+
+        stream.emit(.snapshot(activeChatIDs: []))
+        XCTAssertEqual(controller.backgroundStreamStatuses[hostA.canonicalKey], .ready)
+        stream.emit(.resultReady(chatID: "chat-1", title: "Fresh", snippet: "Answer", workspace: ""))
+        XCTAssertEqual(client.delivered.count, 1, "a background result always banners")
+        XCTAssertEqual(client.delivered.first?.target.origin, hostA.canonicalKey)
+        XCTAssertEqual(client.delivered.first?.identifier,
+                       ChatNotificationController.notificationIdentifier(origin: hostA.canonicalKey, chatID: "chat-1"))
+
+        stream.emit(.resultReady(chatID: "chat-1", title: "Fresh", snippet: "Answer", workspace: ""))
+        XCTAssertEqual(client.delivered.count, 1, "the same result is announced once per origin and chat")
+        stream.emit(.resultReady(chatID: "chat-2", title: "Loop", snippet: "Tick", workspace: "", quietLoopRun: true))
+        stream.emit(.resultReady(chatID: "chat-3", title: "Pass", snippet: "Memory", workspace: "", memoryPass: true))
+        XCTAssertEqual(client.delivered.count, 1, "quiet loop runs and the memory pass never banner")
+        stream.emit(.chatRead(chatID: "chat-1"))
+        XCTAssertTrue(client.removed.contains(
+            ChatNotificationController.notificationIdentifier(origin: hostA.canonicalKey, chatID: "chat-1")),
+            "a read withdraws the banner")
+
+        // A transport close retries on the backoff; a reconnect re-baselines.
+        stream.close(.failed)
+        XCTAssertEqual(controller.backgroundStreamStatuses[hostA.canonicalKey], .retrying)
+        stream.close(.forbiddenOrigin)
+        XCTAssertEqual(controller.backgroundStreamStatuses[hostA.canonicalKey], .retrying, "a stale close is ignored")
+        controller.stop()
+    }
+
+    func testABackgroundCloseReasonIsHandledLikeTheForegroundOne() async throws {
+        let (controller, _, transport, _, _) = await backgroundFixture()
+        try XCTUnwrap(opened(transport, hostA).first).close(.forbiddenOrigin)
+        XCTAssertEqual(controller.backgroundStreamStatuses[hostA.canonicalKey], .originRejected)
+        try XCTUnwrap(opened(transport, thisMac).first).close(.unauthorized)
+        XCTAssertEqual(controller.backgroundStreamStatuses[thisMac.canonicalKey], .waitingForAuthentication)
+        controller.stop()
+    }
+
+    func testBackgroundStreamsCloseWhenNotificationsGoOffOrAHostIsForgotten() async throws {
+        let (controller, _, transport, sources, _) = await backgroundFixture()
+        let streamA = try XCTUnwrap(opened(transport, hostA).first)
+        let streamMac = try XCTUnwrap(opened(transport, thisMac).first)
+
+        // The engine stopped (or the host was forgotten): its stream closes.
+        sources.all.removeAll { $0.origin == thisMac }
+        sources.subject.send()
+        await settle()
+        XCTAssertEqual(streamMac.cancelCount, 1)
+        XCTAssertNil(controller.backgroundStreamStatuses[thisMac.canonicalKey])
+        XCTAssertEqual(streamA.cancelCount, 0)
+
+        controller.performMenuAction()
+        await settle()
+        XCTAssertEqual(controller.state, .off)
+        XCTAssertEqual(streamA.cancelCount, 1, "notifications off closes every background stream")
+        XCTAssertTrue(controller.backgroundStreamStatuses.isEmpty)
+        controller.stop()
+    }
+
+    func testTheConnectedServerIsNeverAlsoABackgroundStream() async throws {
+        let (controller, _, transport, _, status) = await backgroundFixture()
+        let streamA = try XCTUnwrap(opened(transport, hostA).first)
+
+        status.reportConnected(hostA, dataStore: WKWebsiteDataStore.nonPersistent())
+        await settle()
+        XCTAssertEqual(streamA.cancelCount, 1, "the window moved onto A: its background stream closes")
+        XCTAssertNil(controller.backgroundStreamStatuses[hostA.canonicalKey])
+        XCTAssertNotNil(controller.backgroundStreamStatuses[thisMac.canonicalKey])
+        controller.stop()
+    }
+
+    func testAClickOnABackgroundBannerSwitchesTheWindowAndOpensTheChatOnceConnected() async throws {
+        var presented = 0
+        var opened: [String] = []
+        var switches: [ServerSwitchRequest] = []
+        let (controller, client, _, sources, status) = await backgroundFixture(
+            present: { presented += 1 },
+            openChat: { opened.append($0); return true },
+            switchServer: { switches.append($0) }
+        )
+        sources.requests[hostA.canonicalKey] = .host(hostA)
+        sources.requests[thisMac.canonicalKey] = .thisMac
+
+        client.activate(ChatNotificationTarget(chatID: "chat-1", origin: hostA.canonicalKey))
+        XCTAssertEqual(presented, 1)
+        XCTAssertEqual(switches, [.host(hostA)], "a saved host is switched to like its Servers row")
+        XCTAssertEqual(opened, [], "nothing opens before that origin is connected")
+
+        status.reportConnected(hostA, dataStore: WKWebsiteDataStore.nonPersistent())
+        await settle()
+        XCTAssertEqual(opened, ["chat-1"], "the chat opens once the exact origin is connected")
+
+        client.activate(ChatNotificationTarget(chatID: "chat-2", origin: thisMac.canonicalKey))
+        XCTAssertEqual(switches, [.host(hostA), .thisMac], "This Mac is the This Mac request")
+
+        client.activate(ChatNotificationTarget(chatID: "chat-3", origin: remote.canonicalKey))
+        XCTAssertEqual(switches.count, 2, "any other origin waits for the user to connect it")
+        controller.stop()
+    }
+
+    func testTheBackgroundSourceAndClickRules() {
+        let identity = LocalEngineTLSIdentity(pid: 77, startupID: "s", port: 45998, sha256: String(repeating: "a", count: 64))!
+        let engineOrigin = identity.origin!
+        let hosts = [
+            HostRecord(origin: hostA.canonicalKey, label: "A"),
+            HostRecord(origin: "http://127.0.0.1:45998", label: "Engine spelling"),
+            HostRecord(origin: hostB.canonicalKey, label: "B"),
+        ]
+        let all = BackgroundNotificationSources.sources(
+            hosts: hosts, engine: identity, ownPorts: [45998], localAvailable: true, excluding: hostB)
+        XCTAssertEqual(all.map(\.origin.canonicalKey), [engineOrigin.canonicalKey, hostA.canonicalKey],
+                       "This Mac once (through its pinned identity), every other saved host, never the current one")
+        XCTAssertEqual(all.first?.tlsIdentity, identity)
+
+        let onThisMac = BackgroundNotificationSources.sources(
+            hosts: hosts, engine: identity, ownPorts: [45998], localAvailable: true, excluding: engineOrigin)
+        XCTAssertEqual(onThisMac.map(\.origin.canonicalKey), [hostA.canonicalKey, hostB.canonicalKey],
+                       "the window on This Mac: it is the foreground stream")
+        let stopped = BackgroundNotificationSources.sources(
+            hosts: hosts, engine: nil, ownPorts: [45998], localAvailable: true, excluding: nil)
+        XCTAssertEqual(stopped.map(\.origin.canonicalKey), [hostA.canonicalKey, hostB.canonicalKey],
+                       "a stopped engine is not a source")
+
+        XCTAssertEqual(BackgroundNotificationSources.switchRequest(
+            for: engineOrigin, hosts: hosts, engineOrigin: engineOrigin, ownPorts: [45998], localAvailable: true), .thisMac)
+        XCTAssertEqual(BackgroundNotificationSources.switchRequest(
+            for: hostA, hosts: hosts, engineOrigin: engineOrigin, ownPorts: [45998], localAvailable: true), .host(hostA))
+        XCTAssertNil(BackgroundNotificationSources.switchRequest(
+            for: remote, hosts: hosts, engineOrigin: engineOrigin, ownPorts: [45998], localAvailable: true))
     }
 
     func testSessionQueuesAChosenChatAfterAnOriginChange() throws {

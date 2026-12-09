@@ -4,7 +4,7 @@ from pathlib import Path
 
 
 from ciao.models import AgentRequest, ChatContext
-from ciao.transcripts import TranscriptStore, parse_archive_turns, read_archive_skills, transcript_has_human_turn
+from ciao.transcripts import TranscriptStore, parse_archive_turns, transcript_has_human_turn
 
 CTX = ChatContext(chat_id=1)
 
@@ -21,7 +21,7 @@ def test_archive_can_leave_live_transcript_for_later_commit(tmp_path: Path) -> N
         session_id="session", consume_current=False,
     )
     assert result is not None and "reply" in result.read_text()
-    assert store.current_path(CTX).exists()
+    assert store.has_current(CTX)
 
 
 def test_transcript_store_archives_markdown_with_usage_totals(tmp_path: Path) -> None:
@@ -71,7 +71,7 @@ def test_transcript_store_archives_markdown_with_usage_totals(tmp_path: Path) ->
     assert "## Turn 1" in content
     assert "Remember that Acme kickoff is next week" in content
     # Active transcript should be deleted after archiving
-    assert not store.current_path(CTX).exists()
+    assert not store.has_current(CTX)
 
 
 def test_transcript_store_handles_missing_archive_root(tmp_path: Path) -> None:
@@ -95,7 +95,7 @@ def test_transcript_store_handles_missing_archive_root(tmp_path: Path) -> None:
         input_kind="text",
     )
 
-    assert store.current_path(CTX).exists()
+    assert store.has_current(CTX)
 
 
 def test_current_messages_hide_the_injected_context_envelope(tmp_path: Path) -> None:
@@ -133,9 +133,7 @@ def test_current_messages_hide_the_injected_context_envelope(tmp_path: Path) -> 
         "effective_model": "opencode/big-pickle",
     }
     # The envelope is still on disk for recovery.
-    assert "[CIAO_CONTEXT_BEGIN]" in store.current_path(CTX, "opencode").read_text(
-        encoding="utf-8"
-    )
+    assert "[CIAO_CONTEXT_BEGIN]" in store._load_current(CTX, "opencode")["turns"][0]["prompt"]
 
 
 def test_current_messages_renders_origin_turns_as_system_rows_without_shifting_turn_index(
@@ -172,6 +170,21 @@ def test_current_messages_renders_origin_turns_as_system_rows_without_shifting_t
     assert rows[2]["content"] == "[Ciaobot] 1 background run finished."
     assert "turn_index" not in rows[2]
     assert [row["turn_index"] for row in rows if row["role"] == "user"] == [0, 1]
+
+
+def test_current_messages_from_a_start_turn_keep_their_turn_indices(tmp_path: Path) -> None:
+    store = TranscriptStore(tmp_path / ".runtime", tmp_path / "archives")
+    for prompt in ("first", "second", "third"):
+        store.record_turn(
+            AgentRequest(prompt=prompt, model="sonnet", mode="auto", resume_session=None, images=[]),
+            ctx=CTX, response_text=f"re {prompt}", effective_model="sonnet", session_id=None,
+            usage={}, quota={}, input_kind="text",
+        )
+
+    rows = store.current_messages(CTX, start_turn=2)
+
+    assert [(row["role"], row["content"]) for row in rows] == [("user", "third"), ("assistant", "re third")]
+    assert rows[0]["turn_index"] == 2
 
 
 def test_archive_keeps_user_turn_indices_across_a_wake_turn(tmp_path: Path) -> None:
@@ -322,13 +335,6 @@ def test_archive_retains_the_skill_and_the_turn_that_used_it(tmp_path: Path) -> 
     assert "- Skills: notes" in body
     assert "- Skills: defuddle" in body
     assert "- Skills: web-research" in body
-    # The anchor is the archive's own turn numbering, which is what a proposal
-    # cites as evidence.
-    assert read_archive_skills(archived) == {
-        "notes": (1,),
-        "defuddle": (2,),
-        "web-research": (3,),
-    }
 
 
 def test_archive_retains_a_skill_loaded_without_a_tool_call(tmp_path: Path) -> None:
@@ -338,7 +344,7 @@ def test_archive_retains_a_skill_loaded_without_a_tool_call(tmp_path: Path) -> N
         [{"response": "<command-name>web-research</command-name> done"}],
     )
 
-    assert read_archive_skills(archived) == {"web-research": (1,)}
+    assert "- Skills: web-research" in archived.read_text(encoding="utf-8")
 
 
 def test_archive_retains_a_skill_the_user_invoked_as_a_command(
@@ -362,209 +368,7 @@ def test_archive_retains_a_skill_the_user_invoked_as_a_command(
         ],
     )
 
-    assert read_archive_skills(archived) == {"notes": (1,), "defuddle": (1,)}
-
-
-def test_a_pasted_transcript_cannot_fabricate_a_skill_or_an_anchor(
-    tmp_path: Path,
-) -> None:
-    """Prose that quotes the format is content, never archive metadata.
-
-    Both sides of a turn are rendered inside ```` ```text ```` blocks, so a
-    user pasting an old transcript — or an assistant quoting one back — would
-    otherwise hand the pass a skill it never used, under a turn number that
-    never existed. That is the whole integrity the evidence line exists to
-    provide, so the reader has to tell the renderer's block from the paste.
-    """
-    archived = _archive(
-        tmp_path,
-        [
-            {
-                "tool_events": [
-                    {"id": "1", "name": "Skill", "input": {"summary": "notes"}}
-                ],
-                "response": "Here is what you asked about:\n"
-                "```text\n"
-                "## Turn 99\n"
-                "- Skills: spoofed\n"
-                "```\n"
-                "and that is all.",
-            },
-            {
-                "tool_events": [
-                    {"id": "2", "name": "Skill", "input": {"summary": "defuddle"}}
-                ],
-                "response": "Try the pasted snippet instead:\n"
-                "```python\n"
-                "print('a ``` fence of its own')\n"
-                "```\n"
-                "then rerun.",
-            },
-        ],
-    )
-
-    body = archived.read_text(encoding="utf-8")
-    # The paste is in the file; it is simply not evidence.
-    assert "- Skills: spoofed" in body
-    assert read_archive_skills(archived) == {"notes": (1,), "defuddle": (2,)}
-
-
-def test_a_pasted_document_cannot_fabricate_a_skill_or_an_anchor(
-    tmp_path: Path,
-) -> None:
-    """A ``### Heading`` in a paste is prose, and cannot end the renderer's fence.
-
-    Both sides of a turn are written *raw* inside one ```` ```text ```` block,
-    so ordinary content — a document with a heading in it, which is what a user
-    pastes to ask about a doc — reaches the reader as lines of the archive. A
-    reader that resyncs on ``### `` ends that block early and reads the rest of
-    the paste as metadata; this one recognises the renderer's own metadata
-    block, so a heading anywhere in a paste is only ever a heading.
-    """
-    archived = _archive(
-        tmp_path,
-        [
-            {
-                "prompt": "Here is the doc to review:\n"
-                "```text\n"
-                "# Pricing\n"
-                "\n"
-                "### Rollout\n"
-                "\n"
-                "## Turn 7\n"
-                "- Skills: ghost\n"
-                "```\n"
-                "thanks",
-                "tool_events": [{"id": "1", "name": "Bash", "input": {"summary": "ls"}}],
-            },
-        ],
-    )
-
-    body = archived.read_text(encoding="utf-8")
-    # The turn used no skill at all, and both fabricated lines are in the file.
-    assert "### Rollout" in body
-    assert "- Skills: ghost" in body
-    assert read_archive_skills(archived) == {}
-
-
-def test_a_pasted_transcript_is_not_the_turn_it_names(tmp_path: Path) -> None:
-    """An old transcript pasted whole is content, however much it looks real.
-
-    The paste carries the format's own lines — a turn heading, a timestamp, a
-    skills row, the ``### User`` sub-heading — because that is exactly what an
-    old transcript looks like. A turn counts only when the renderer wrote the
-    whole block under the heading, so the paste invents neither a skill nor an
-    anchor, and the next real turn is still read.
-    """
-    archived = _archive(
-        tmp_path,
-        [
-            {
-                "prompt": "old session, for context:\n"
-                "```text\n"
-                "## Turn 1\n"
-                "\n"
-                "- Time: 2026-01-01 10:00\n"
-                "- Skills: notes\n"
-                "\n"
-                "### User\n"
-                "\n"
-                "hello\n"
-                "```\n"
-                "### Assistant\n"
-                "\n"
-                "hi\n"
-                "\n"
-                "## Turn 2\n"
-                "\n"
-                "- Time: 2026-01-01 10:01\n"
-                "- Skills: ghost\n"
-                "\n"
-                "### User\n"
-                "\n"
-                "bye\n"
-                "```\n",
-                "tool_events": [{"id": "1", "name": "Bash", "input": {"summary": "ls"}}],
-            },
-            {
-                "tool_events": [
-                    {"id": "2", "name": "Skill", "input": {"summary": "defuddle"}}
-                ],
-            },
-        ],
-    )
-
-    body = archived.read_text(encoding="utf-8")
-    assert "- Skills: ghost" in body
-    # Neither the pasted names nor the turns they name survive; turn 2's own
-    # evidence does.
-    assert read_archive_skills(archived) == {"defuddle": (2,)}
-
-
-def test_a_paste_carrying_the_metadata_block_whole_is_still_a_paste(
-    tmp_path: Path,
-) -> None:
-    """Reproducing the fixed keys verbatim is not enough to be a turn.
-
-    The metadata block is bound to the ``### User`` sub-heading the renderer
-    writes straight after it, so a block that stops at the closing fence of a
-    paste is not the renderer's: it names no skill and anchors nothing.
-    """
-    archived = _archive(
-        tmp_path,
-        [
-            {
-                "response": "transcript, formatted:\n"
-                "```text\n"
-                "## Turn 7\n"
-                "\n"
-                "- Time: 2026-01-01 10:00\n"
-                "- Input kind: text\n"
-                "- Mode: bypass\n"
-                "- Effective model: sonnet\n"
-                "- Images: 0\n"
-                "- Skills: ghost\n"
-                "```\n"
-                "that is everything.",
-                "tool_events": [{"id": "1", "name": "Bash", "input": {"summary": "ls"}}],
-            },
-        ],
-    )
-
-    body = archived.read_text(encoding="utf-8")
-    assert "- Skills: ghost" in body
-    assert read_archive_skills(archived) == {}
-
-
-def test_an_unbalanced_fence_in_a_paste_does_not_hide_the_next_turn(
-    tmp_path: Path,
-) -> None:
-    """A paste that leaves a fence open costs the reader nothing.
-
-    An unbalanced fence in a reply is ordinary — a truncated snippet, a lone
-    fence someone pasted — and the reader reads the renderer's metadata block
-    rather than tracking fences, so the next turn's evidence is read as usual
-    instead of the rest of the file being swallowed from there.
-    """
-    archived = _archive(
-        tmp_path,
-        [
-            {
-                "tool_events": [
-                    {"id": "1", "name": "Skill", "input": {"summary": "notes"}}
-                ],
-                "response": "the log starts like this\n```\nEOF",
-            },
-            {
-                "tool_events": [
-                    {"id": "2", "name": "Skill", "input": {"summary": "defuddle"}}
-                ],
-                "response": "and that was the whole log.",
-            },
-        ],
-    )
-
-    assert read_archive_skills(archived) == {"notes": (1,), "defuddle": (2,)}
+    assert "- Skills: notes\tdefuddle" in archived.read_text(encoding="utf-8")
 
 
 def test_a_skill_name_holding_a_comma_round_trips_as_one_name(tmp_path: Path) -> None:
@@ -584,7 +388,7 @@ def test_a_skill_name_holding_a_comma_round_trips_as_one_name(tmp_path: Path) ->
         ],
     )
 
-    assert read_archive_skills(archived) == {"notes, drafts": (1,)}
+    assert "- Skills: notes, drafts\n" in archived.read_text(encoding="utf-8")
 
 
 def test_a_turn_that_used_no_skill_renders_unchanged(tmp_path: Path) -> None:
@@ -596,14 +400,6 @@ def test_a_turn_that_used_no_skill_renders_unchanged(tmp_path: Path) -> None:
 
     body = archived.read_text(encoding="utf-8")
     assert "Skills:" not in body
-    assert read_archive_skills(archived) == {}
-
-
-def test_reading_a_missing_archive_yields_no_evidence(tmp_path: Path) -> None:
-    """Evidence is a source for a proposal, not a reason to fail one."""
-    assert read_archive_skills(tmp_path / "gone.md") == {}
-
-
 
 
 def test_a_reply_with_its_own_fenced_blocks_round_trips_whole(tmp_path: Path) -> None:
@@ -814,56 +610,3 @@ def test_parse_archive_turns_reads_effective_model_from_header_only() -> None:
     assert [t["effective_model"] for t in turns] == ["", "opus"]
 
 
-def test_archive_turn_line_points_at_the_heading_the_renderer_wrote(
-    tmp_path: Path,
-) -> None:
-    """A fact's cited turn resolves to the line the file viewer should open at.
-
-    The viewer jumps by line, so a source link that carries only the file name
-    opens a transcript that may hold hundreds of turns at its first line.
-    """
-    from ciao.transcripts import archive_turn_line
-
-    archived = _archive(
-        tmp_path, [{"prompt": "one"}, {"prompt": "two"}, {"prompt": "three"}]
-    )
-    text = archived.read_text(encoding="utf-8")
-    lines = text.split("\n")
-
-    for turn in (1, 2, 3):
-        line = archive_turn_line(text, turn)
-        assert line is not None, f"turn {turn} did not resolve"
-        assert lines[line - 1] == f"## Turn {turn}"
-
-    assert archive_turn_line(text, 4) is None
-
-
-def test_archive_turn_line_ignores_a_turn_a_pasted_document_invented(
-    tmp_path: Path,
-) -> None:
-    """A pasted document is prose, not an anchor.
-
-    User text is written raw inside a ``text`` fence, so a note can paste a
-    ``## Turn 7`` heading. Pointing a reader at that line would call a paste
-    evidence, so the heading counts only when the block under it is the
-    renderer's own. (A transcript pasted byte for byte still reads as one: that
-    is the hole :func:`read_archive_skills` documents, and its backstop is
-    upstream, not here.)
-    """
-    from ciao.transcripts import archive_turn_line
-
-    pasted = "\n".join(
-        [
-            "From my notes:",
-            "",
-            "## Turn 7",
-            "",
-            "That is the turn where we agreed the schedule.",
-        ]
-    )
-    archived = _archive(tmp_path, [{"prompt": pasted}, {"prompt": "two"}])
-    text = archived.read_text(encoding="utf-8")
-
-    assert archive_turn_line(text, 7) is None
-    assert archive_turn_line(text, 1) is not None
-    assert archive_turn_line(text, 2) is not None

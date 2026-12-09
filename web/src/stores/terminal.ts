@@ -1392,7 +1392,7 @@ export const useTerminalStore = defineStore('terminal', () => {
    * `location` picks one of the folders the engine listed; without it the
    * engine's default folder is used.
    */
-  async function createSession(location?: TerminalLocation): Promise<boolean> {
+  async function createSessionId(location?: TerminalLocation): Promise<string | null> {
     interactionEpoch += 1
     if (chatSwitch.value && visible.value) {
       focusOpen.value = {
@@ -1402,9 +1402,9 @@ export const useTerminalStore = defineStore('terminal', () => {
     }
     chatSwitch.value = false
     const scope = target.value
-    if (!scope) return false
+    if (!scope) return null
     const creatingKey = scopeKey(scope)
-    if (creatingScopes.value.has(creatingKey)) return false
+    if (creatingScopes.value.has(creatingKey)) return null
     creatingScopes.value.add(creatingKey)
     error.value = ''
     const myScope = scopeEpoch
@@ -1416,10 +1416,10 @@ export const useTerminalStore = defineStore('terminal', () => {
       const raw = await api.post<unknown>(`${TERMINAL_API}/sessions`, scopeBody(scope, location))
       const session = parseSessionEnvelope(raw)
       unconfirmed = !session
-      if (myScope !== scopeEpoch || myOpen !== openEpoch) return false
+      if (myScope !== scopeEpoch || myOpen !== openEpoch) return null
       if (!session) {
         error.value = 'The engine did not report the new session.'
-        return false
+        return null
       }
       unconfirmedScopes.delete(scopeKey(scope))
       globalCapacity.value = false
@@ -1429,7 +1429,7 @@ export const useTerminalStore = defineStore('terminal', () => {
       ]
       // The user may have picked another session while the request was open;
       // a new session does not yank the selection back.
-      if (activeSession.value?.session_id !== selectedAtStart) return true
+      if (activeSession.value?.session_id !== selectedAtStart) return session.session_id
       // The new session takes over from the old one, and the old one keeps
       // its connection to itself: the socket belongs to a session, so it
       // goes with the session it was opened for.
@@ -1439,17 +1439,17 @@ export const useTerminalStore = defineStore('terminal', () => {
       // it was showing may well be selected again.
       phase.value = 'ready'
       maybeConnect()
-      return true
+      return session.session_id
     } catch (caught) {
       unconfirmed = !isRefusal(caught)
       // A failure that belongs to a session that is no longer selected is
       // not the successor's error to show.
-      if (myScope !== scopeEpoch || myOpen !== openEpoch) return false
-      if (mySelection !== selectionEpoch || activeSession.value?.session_id !== selectedAtStart) return false
+      if (myScope !== scopeEpoch || myOpen !== openEpoch) return null
+      if (mySelection !== selectionEpoch || activeSession.value?.session_id !== selectedAtStart) return null
       if ('workspace' in scope && isRecord(caught) && caught.status === 409 && isRecord(caught.payload)
         && caught.payload.reason === 'capacity') {
         globalCapacity.value = true
-        return false
+        return null
       }
       if (isRefusal(caught)) {
         error.value = 'The engine refused to start a terminal session.'
@@ -1459,7 +1459,7 @@ export const useTerminalStore = defineStore('terminal', () => {
         // shell. The list is refreshed instead.
         error.value = UNCONFIRMED_CREATE
       }
-      return false
+      return null
     } finally {
       creatingScopes.value.delete(creatingKey)
       createSettlementEpoch += 1
@@ -1479,6 +1479,10 @@ export const useTerminalStore = defineStore('terminal', () => {
         }
       }
     }
+  }
+
+  async function createSession(location?: TerminalLocation): Promise<boolean> {
+    return (await createSessionId(location)) !== null
   }
 
   /** A 4xx answer is a refusal: the engine says it did not create anything. */
@@ -1734,6 +1738,7 @@ export const useTerminalStore = defineStore('terminal', () => {
     followChat,
     refreshSessions,
     createSession,
+    createSessionId,
     selectSession,
     endSession,
     attachRenderer,

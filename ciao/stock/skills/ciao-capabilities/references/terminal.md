@@ -21,7 +21,7 @@
 
 ## Asking the user to run a command
 
-- **The agent asks; the user runs.** Managed MCP cannot currently raise a suggested-command card. Give the user a command to review and run in their own terminal instead; never put a secret value in it.
+- **The agent asks; the user runs.** Raise the card with the `chat_needs_action` tool, kind `command`, params `{"command": "...", "note": "why"}`, whenever the user must run something you cannot (sudo, an interactive login, a GUI prompt). Never put a secret value in it. The same tool raises the other needs-you cards (`permission_mode`, `device_code`, `system_setting`, `restart`); its description lists their params.
 - **The card is guidance, not a verdict.** It is titled **Suggested command — review before running**, because the text is model-authored and the engine has not checked it. **Type it in a terminal** opens this chat's terminal and types the command at the prompt, without pressing Enter: the user reads it there and presses Enter themselves. The card never runs it and never brings the shell's output back into the chat. **Copy** copies it instead, and **Dismiss** drops it. A multi-line command is only typed when the shell accepts a bracketed paste; otherwise it is copied.
 - **After it ran.** The user marks the card **I ran it**, then **Continue** wakes this chat with a note that the command ran. The exit status is not known, and the output is the user's screen. Check the result with your own tools, and never claim to have seen the output.
 - **The plain entry is always there.** **Open in Terminal** works with or without a card, so a card adds a shortcut and is never a gate.

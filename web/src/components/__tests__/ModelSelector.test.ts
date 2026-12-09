@@ -736,6 +736,31 @@ describe('ModelSelector list keyboard and selection', () => {
     expect(wrapper.get('[data-model="opus"]').find('.model-selector__tick svg').exists()).toBe(false)
     expect(wrapper.get('.model-selector__popover').text()).not.toMatch(/[✓▾×]/)
   })
+
+  it('offers an optional refresh button that asks the caller to reload models', async () => {
+    const wrapper = mountSelector({ triggerless: true })
+    await flushPromises()
+    expect(wrapper.find('.model-selector__refresh').exists()).toBe(false)
+    wrapper.unmount()
+
+    const refreshable = mountSelector({ triggerless: true, refreshable: true })
+    await flushPromises()
+    const refresh = refreshable.get('.model-selector__refresh')
+    expect(refresh.attributes('aria-label')).toBe('Refresh models')
+    await refresh.trigger('click')
+    expect(refreshable.emitted('refresh')).toEqual([[]])
+    refreshable.unmount()
+  })
+
+  it('marks refresh as pending and disables repeated requests', async () => {
+    const wrapper = mountSelector({ triggerless: true, refreshable: true, refreshing: true })
+    await flushPromises()
+    const refresh = wrapper.get('.model-selector__refresh')
+    expect(refresh.attributes('disabled')).toBeDefined()
+    expect(refresh.attributes('aria-busy')).toBe('true')
+    expect(refresh.text()).toContain('Refreshing')
+    wrapper.unmount()
+  })
 })
 
 describe('ModelSelector aliases', () => {

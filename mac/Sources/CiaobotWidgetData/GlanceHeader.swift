@@ -1,7 +1,9 @@
 import SwiftUI
+import WidgetKit
 
 /// Shared by the Chats and Tasks widgets on both platforms. The mark has no tile.
 public struct GlanceHeader: View {
+    @Environment(\.widgetRenderingMode) private var renderingMode
     let title: String
     let source: String
     let accent: Color
@@ -12,9 +14,14 @@ public struct GlanceHeader: View {
     }
     public var body: some View {
         HStack(spacing: 6) {
-            Image("mark_template").renderingMode(.template).resizable().scaledToFit()
-                .foregroundStyle(accent).frame(width: 17, height: 17).accessibilityHidden(true)
-            Text(title).font(.caption.weight(.semibold))
+            // A filled shape, not the template PNG: tinted and clear Home
+            // Screens left the PNG's slot empty, even as a mask; a shape
+            // renders like the text beside it.
+            CiaoMark()
+                .fill(renderingMode == .fullColor ? accent : Color.primary)
+                .frame(width: 17, height: 17)
+                .accessibilityHidden(true)
+            Text(title).font(.caption.weight(.semibold)).lineLimit(1)
             Spacer(minLength: 4)
             Text(source).font(.caption2).foregroundStyle(.secondary).lineLimit(1).privacySensitive()
         }

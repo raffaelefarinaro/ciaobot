@@ -180,8 +180,7 @@ async def _consume_run_stream(
     ``Subagent`` node marked ``background`` is OpenCode's equivalent when no
     call claims the live child. Its ID identifies the round, not its state.
     A background shell's acknowledgement does not count. A later result replaces the final text, so
-    the last turn grades the run. With *stop_on_attention* (a follow-up turn,
-    which is attended and raises cards) a permission request or a question ends
+    the last turn grades the run. With *stop_on_attention* a permission request or a question ends
     the read at once: that stream waits for the owner, not for the run.
     *still_ours* guards a foreground wake stream, which also runs any message
     the owner queues while it streams: a result that arrives once another
@@ -209,7 +208,9 @@ async def _consume_run_stream(
             outcome.permission_requested = True
         elif event_type == "status" and payload.get("denied_tool"):
             outcome.permission_denied = str(payload["denied_tool"])
-        elif event_type == "tool_use" and payload.get("tool_name") == "AskUserQuestion":
+        elif event_type == "model_capability_question" or (
+            event_type == "tool_use" and payload.get("tool_name") == "AskUserQuestion"
+        ):
             outcome.question_requested = True
         elif event_type == "tool_use" and payload.get("tool_name") == "Agent":
             agent_calls.add(str(payload.get("tool_use_id") or ""))
@@ -314,6 +315,7 @@ class ScheduleDispatchHost(Protocol):
         is_retry: bool = ...,
         unattended: bool = ...,
         origin: str = ...,
+        hops: int = ...,
         _care_dispatch_token: object | None = ...,
         _loop_dispatch: tuple[str, str] | None = ...,
     ) -> ChatStream: ...
@@ -572,7 +574,7 @@ class ScheduleDispatcher:
                 from ciao.jsonio import extract_json
 
                 verdict = extract_json(text)
-                if verdict is None:
+                if verdict is None or not isinstance(verdict.get("needs_user"), bool):
                     # Expected degradation, not a fault: the conservative
                     # default below already handles it, so a full traceback in
                     # server_errors.log only pollutes the triage report.
@@ -586,7 +588,7 @@ class ScheduleDispatcher:
                         head,
                     )
                     return True
-                needs_user = bool(verdict.get("needs_user", True))
+                needs_user = verdict["needs_user"] is True
                 run.extra["needs_user"] = needs_user
                 reason = str(verdict.get("reason", "")).strip()
                 if reason:
@@ -796,6 +798,16 @@ class ScheduleDispatcher:
         """
         return self._host.schedule_target_refusal(entry)
 
+    def _target_has_pending_work(self, chat_id: str) -> bool:
+        chat = self._host._chats.get(chat_id)
+        return bool(
+            self._host._broker.get(chat_id) is not None
+            or (chat is not None and (
+                chat.pending_queue or chat.pending_question or chat.pending_permission
+                or any(action.state in ("open", "working", "waiting") for action in chat.actions)
+            ))
+        )
+
     def _supersede_earlier_runs(self, chat: ChatInfo) -> None:
         """Retire the earlier runs' retries and errors when a routine runs again.
 
@@ -860,6 +872,9 @@ class ScheduleDispatcher:
             self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, "error")
             return {"status": "error"}
         if command_requested:
+            if entry.command_approval and self._target_has_pending_work(entry.web_chat_id or ""):
+                self._give_back_run(_sched_schedule_id, _sched_dispatch_id)
+                return {"status": "busy"}
             command_cwd, command_env = self._host.schedule_command_env(entry)
             command_workspace = command_env.get("CIAO_ACTIVE_WORKSPACE", "")
             command_run = await run_schedule_command(entry.command, command_cwd, command_env)
@@ -873,6 +888,12 @@ class ScheduleDispatcher:
                 )
             command_printed = True
             prompt = command_run.compose_prompt(prompt)
+            if entry.command_approval:
+                if self._target_refusal(entry):
+                    return {"status": "missing-chat"}
+                if self._target_has_pending_work(entry.web_chat_id or ""):
+                    return {"status": "busy"}
+                target_chat_id = None  # prepare the approved chat and stamp the schedule backlink
 
         # Go through the manager seam rather than calling this collaborator's
         # preparation method directly. Existing callers patch the manager's
@@ -894,6 +915,13 @@ class ScheduleDispatcher:
 
         result: dict[str, str] = {"chat_id": target_id}
         outcome = chat_service.ScheduleRunOutcome()
+        chat = self._host._chats.get(target_id)
+        if chat is not None and (
+            chat.pending_question or chat.pending_permission
+            or any(action.state in ("open", "working", "waiting") for action in chat.actions)
+        ):
+            self._skip_unstarted(_sched_schedule_id, _sched_dispatch_id)
+            return {**result, "status": "skipped"}
 
         # Save the original model for fixed-chat dispatches. Interval entries
         # are exempt: prepare_schedule_chat leaves the chat's settings alone for
@@ -1019,7 +1047,7 @@ class ScheduleDispatcher:
         stream_origin = "schedule"
         if loop_owned:
             prompt = loop_wake.loop_wake_prompt(
-                entry, now=datetime.now(UTC), managed_mcp=True,
+                entry, now=datetime.now(UTC),
             )
             stream_origin = "loop"
         # The care run is in flight from its first turn until its outcome is
@@ -1053,6 +1081,9 @@ class ScheduleDispatcher:
                 stops = self._host._stop_count(target_id)
                 start_revision = self._host._chats.get(target_id)
                 start_index = start_revision.user_turn_count if start_revision is not None else 0
+                if entry.command_approval and self._target_has_pending_work(target_id):
+                    self._skip_unstarted(_sched_schedule_id, _sched_dispatch_id)
+                    return {**result, "status": "skipped"}
                 care_token = (
                     CareDispatchToken(_sched_exec_workspace, queue_workspace.lifetime_id, start_revision, start_index, stops)
                     if queue_workspace is not None and start_revision is not None else None
@@ -1065,22 +1096,33 @@ class ScheduleDispatcher:
                     _CareChildRounds(required=bool(descriptor and descriptor.tracks_child_execution_rounds))
                     if care_token is not None else None
                 )
+                # A routine an agent armed runs at the depth it was armed at.
+                hops = entry.agent_hops
+                if start_revision is not None and (
+                    start_revision.pending_question or start_revision.pending_permission
+                    or any(action.state in ("open", "working", "waiting") for action in start_revision.actions)
+                ):
+                    self._skip_unstarted(_sched_schedule_id, _sched_dispatch_id)
+                    return {**result, "status": "skipped"}
                 if care_token is not None:
                     stream = self._host.start_stream(
-                        target_id, prompt, unattended=True, origin=stream_origin, _care_dispatch_token=care_token,
+                        target_id, prompt, unattended=True, origin=stream_origin, hops=hops,
+                        _care_dispatch_token=care_token,
                     )
                 elif loop_owned and entry.owner_chat_id == target_id and _sched_schedule_id and _sched_dispatch_id:
                     stream = self._host.start_stream(
-                        target_id, prompt, unattended=True, origin=stream_origin,
+                        target_id, prompt, unattended=True, origin=stream_origin, hops=hops,
                         _loop_dispatch=(_sched_schedule_id, _sched_dispatch_id),
                     )
                 else:
-                    stream = self._host.start_stream(target_id, prompt, unattended=True, origin=stream_origin)
+                    stream = self._host.start_stream(
+                        target_id, prompt, unattended=True, origin=stream_origin, hops=hops,
+                    )
                 admitted_turn = stream.admitted_turn if care_token is not None and stream.care_dispatch_token is care_token else None
                 if watch is not None:
                     watch.discard_initial(stream)
                 if care_token is None:
-                    launched_subagent = await _consume_run_stream(stream, outcome)
+                    launched_subagent = await _consume_run_stream(stream, outcome, stop_on_attention=True)
                 elif (
                     stream.care_dispatch_token is not care_token
                     or admitted_turn is None or admitted_turn[0] != start_index
@@ -1091,7 +1133,8 @@ class ScheduleDispatcher:
                     owns_initial_turn = functools.partial(self._has_turn, target_id, start_revision, admitted_turn)
                     execution = ExecutionIdentity(FIRST_EXECUTION, admitted_turn)
                     launched_subagent = await _consume_run_stream(
-                        stream, outcome, still_ours=owns_initial_turn, execution=execution, child_rounds=child_rounds,
+                        stream, outcome, stop_on_attention=True, still_ours=owns_initial_turn,
+                        execution=execution, child_rounds=child_rounds,
                     )
                     if (
                         (not owns_initial_turn() or stream.execution != execution)
@@ -1101,7 +1144,8 @@ class ScheduleDispatcher:
                 terminal_execution: ChatStream | None = stream
                 if child_rounds is not None and child_rounds.invalid and not outcome.follow_up_unfinished:
                     outcome.follow_up_unfinished = chat_service.FOLLOW_UP_MISSING_TERMINAL
-                if launched_subagent and not loop_owned and (care_token is None or watch is not None):
+                if (launched_subagent and not loop_owned and not (outcome.permission_requested or outcome.question_requested)
+                        and (care_token is None or watch is not None)):
                     # The first result may only say the subagent was launched: wait
                     # for the turns it gives the chat before grading the run. A
                     # loop's own chat is never archived by its run, so it does not wait.
@@ -1163,7 +1207,12 @@ class ScheduleDispatcher:
 
             network_retry = note_pending_retry()
 
-            needs_user = False
+            current_chat = self._host._chats.get(target_id)
+            if current_chat is not None and any(
+                action.state in ("open", "working", "waiting") for action in current_chat.actions
+            ):
+                outcome.question_requested = True
+            needs_user = outcome.question_requested or outcome.permission_requested
             # A loop's own chat is never archived by its run: its archive policy is
             # manual, and the owner decides when the chat goes.
             if (
@@ -1327,11 +1376,33 @@ class ScheduleDispatcher:
         ))
         return result
 
-    def _stamp_row_outcome(self, schedule_id: str, dispatch_id: str, status: str) -> None:
-        """Write a run's outcome onto the stored row, if the row still names it."""
-        if not schedule_id or status not in {
+    def _skip_unstarted(self, schedule_id: str, dispatch_id: str) -> None:
+        """Record a run skipped before its turn started, and give back its count.
+
+        The scheduler counts an agent routine's run when it dispatches it; a
+        run that is refused, deferred or busy is not a run, and one skipped
+        here (the chat holds a question, an approval or an open action) never
+        started a turn either. A loop is not counted for this at all: the
+        scheduler checks the same rule before it counts a loop's run.
+        """
+        self._stamp_row_outcome(schedule_id, dispatch_id, "skipped", give_back_run=True)
+
+    def _give_back_run(self, schedule_id: str, dispatch_id: str) -> None:
+        """Give back the count of a run that stopped before its turn started."""
+        self._stamp_row_outcome(schedule_id, dispatch_id, "", give_back_run=True)
+
+    def _stamp_row_outcome(
+        self, schedule_id: str, dispatch_id: str, status: str, *, give_back_run: bool = False,
+    ) -> None:
+        """Write a run's outcome onto the stored row, if the row still names it.
+
+        With ``give_back_run`` the run the scheduler counted for this dispatch
+        is taken back off a loop or an agent routine, in the same write.
+        """
+        stamps = status in {
             "error", "ok", "skipped", schedule_support.RUN_STATUS_RETRYING,
-        }:
+        }
+        if not schedule_id or not (stamps or give_back_run):
             return
         store = cast(ScheduleStore | None, getattr(self._host, "schedule_store", None))
         if store is None:
@@ -1340,7 +1411,18 @@ class ScheduleDispatcher:
         if latest is None:
             return
         base = dataclasses.replace(latest)
-        if schedule_support.stamp_run_outcome(latest, dispatch_id, status):
+        changed = stamps and schedule_support.stamp_run_outcome(latest, dispatch_id, status)
+        if (
+            give_back_run
+            and latest.run_count > 0
+            and schedule_support.dispatch_is_current(latest, dispatch_id)
+            # A loop's count only goes up (the store refuses lowering it); the
+            # scheduler asks `chat_needs_person` before it counts one instead.
+            and schedule_support.is_agent_routine(latest)
+        ):
+            latest.run_count -= 1
+            changed = True
+        if changed:
             try:
                 store.replace(latest, base=base)
             except schedule_support.ScheduleNotFound:
@@ -1470,9 +1552,3 @@ def care_run_end_text(
     else:
         parts.append("open the chat to review")
     return f"Workspace care finished: {', '.join(parts)}."
-
-
-# Keep the shorter name available to callers that describe the lifecycle by
-# its noun rather than its verb.  The manager-facing API remains
-# ``dispatch_schedule`` for compatibility.
-ScheduleDispatch = ScheduleDispatcher

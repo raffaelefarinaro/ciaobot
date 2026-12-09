@@ -8,7 +8,6 @@ and that the lookup leaves no trace (no search hits, no FTS database).
 from __future__ import annotations
 
 import asyncio
-from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -26,7 +25,6 @@ from ciao.note_related import (
     find_related_notes,
 )
 
-TODAY = date(2026, 9, 19)
 TARGET = "People/Maurizio.md"
 
 

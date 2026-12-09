@@ -229,12 +229,6 @@ def _retired_copy(workspace: Path, data: bytes, *, marker: str | None) -> Path:
     return canonical
 
 
-def test_no_stock_commands_ship() -> None:
-    from importlib import resources
-
-    assert not resources.files("ciao.stock").joinpath("commands").is_dir()
-
-
 def test_fresh_sync_seeds_no_commands(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -699,12 +693,11 @@ def test_main_returns_zero_on_the_normal_path(
     assert "Warning" not in capsys.readouterr().err
 
 
-def test_retired_gws_stock_copies_are_pruned_on_sync(tmp_path: Path) -> None:
-    """A 2.0 upgrade removes the packaged gws-* skills; the marked copies a
-    workspace already holds are pruned on the first sync, user-owned ones kept."""
+def test_retired_stock_copies_are_pruned_on_sync(tmp_path: Path) -> None:
+    """The first sync prunes retired, marked copies and keeps workspace skills."""
     workspace = tmp_path / "workspace"
     skills = workspace / ".claude" / "skills"
-    for name in ("gws-gmail", "gws-shared"):
+    for name in ("gws-gmail", "gws-shared", "convert-documents-to-markdown"):
         (skills / name).mkdir(parents=True)
         (skills / name / "SKILL.md").write_text("stock", encoding="utf-8")
         (skills / name / sync_skills.STOCK_SKILL_MARKER).touch()
@@ -715,6 +708,7 @@ def test_retired_gws_stock_copies_are_pruned_on_sync(tmp_path: Path) -> None:
 
     assert not (skills / "gws-gmail").exists()
     assert not (skills / "gws-shared").exists()
+    assert not (skills / "convert-documents-to-markdown").exists()
     assert (skills / "gws-custom" / "SKILL.md").is_file()
 
 
@@ -829,103 +823,142 @@ def test_retired_cli_nonregular_destination_is_preserved(tmp_path: Path) -> None
     assert stat.S_ISFIFO(target.lstat().st_mode)
 
 
-def test_retired_cli_shared_sync_preserves_existing_and_broken_entries(tmp_path: Path) -> None:
-    shared = tmp_path / "shared"
-    source = shared / "ciao-cli" / "SKILL.md"
-    source.parent.mkdir(parents=True)
-    source.write_text("shared")
-    root = tmp_path / "workspace"
-    target = root / ".claude" / "skills" / "ciao-cli"
-    target.mkdir(parents=True)
-    (target / sync_skills.STOCK_SKILL_MARKER).touch()
-    (target / "SKILL.md").write_text("legacy")
-    sync_skills.mirror_shared_skill_sources(root, shared)
-    assert (target / "SKILL.md").read_text() == "legacy"
-
-    other = tmp_path / "other"
-    broken = other / ".claude" / "skills" / "ciao-cli"
-    broken.parent.mkdir(parents=True)
-    broken.symlink_to("../../shared/ciao-cli")
-    sync_skills.mirror_shared_skill_sources(other, shared)
-    assert broken.is_symlink()
-    assert broken.readlink() == Path("../../shared/ciao-cli")
-
-
-@pytest.mark.parametrize("shared", [False, True])
-def test_retired_cli_link_creation_race_preserves_new_entry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: bool
-) -> None:
-    root = tmp_path / "workspace"
-    source_root = tmp_path / "shared" if shared else root / "skills"
-    source = source_root / "ciao-cli" / "SKILL.md"
-    source.parent.mkdir(parents=True)
-    source.write_text("source")
-    target = root / ".claude" / "skills" / "ciao-cli"
-    ensure = sync_skills._ensure_symlink
-    link = sync_skills.link_dir
-    injected = False
-
-    def inject() -> None:
-        nonlocal injected
-        if not injected:
-            injected = True
-            target.mkdir(parents=True)
-            (target / "user-data").write_text("keep")
-
-    def racing_ensure(source: Path, dest: Path, *, relative_to: Path | None = None) -> bool:
-        inject()
-        return ensure(source, dest, relative_to=relative_to)
-
-    def racing_link(source: Path, dest: Path, *, relative_to: Path | None = None) -> None:
-        inject()
-        link(source, dest, relative_to=relative_to)
-
-    monkeypatch.setattr(sync_skills, "_ensure_symlink", racing_ensure)
-    monkeypatch.setattr(sync_skills, "link_dir", racing_link)
-    if shared:
-        linked, pruned = sync_skills.mirror_shared_skill_sources(root, source_root)
-    else:
-        linked, pruned = sync_skills._rebuild_custom_skill_links(root)
-
-    assert injected
-    assert (linked, pruned) == (0, 0)
-    assert not target.is_symlink()
-    assert (target / "user-data").read_text() == "keep"
-
-
-@pytest.mark.parametrize("shared", [False, True])
-def test_retired_cli_link_creation_counts_only_new_link(tmp_path: Path, shared: bool) -> None:
-    root = tmp_path / "workspace"
-    source_root = tmp_path / "shared" if shared else root / "skills"
-    source = source_root / "ciao-cli" / "SKILL.md"
-    source.parent.mkdir(parents=True)
-    source.write_text("source")
-    sync = (
-        lambda: sync_skills.mirror_shared_skill_sources(root, source_root)
-        if shared else sync_skills._rebuild_custom_skill_links(root)
+def _two_root_install(tmp_path: Path) -> tuple[Path, list[Path]]:
+    """An install root with a registry naming two per-workspace agent roots."""
+    install = tmp_path / "install"
+    roots = [install / "personal", install / "work"]
+    for root in roots:
+        root.mkdir(parents=True)
+    _write(
+        install / ".runtime" / "workspaces.json",
+        json.dumps([{"name": "personal"}, {"name": "work"}]),
     )
-
-    assert sync() == (1, 0)
-    assert sync() == (0, 0)
-    assert (root / ".claude" / "skills" / "ciao-cli").resolve() == source.parent
+    return install, roots
 
 
-@pytest.mark.parametrize("shared", [False, True])
-def test_retired_cli_link_creation_propagates_other_errors(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: bool
+def _marked_command(root: Path, name: str, data: bytes) -> Path:
+    command = root / "commands" / name
+    command.parent.mkdir(parents=True, exist_ok=True)
+    command.write_bytes(data)
+    sync_skills._stock_command_marker(command).write_text(
+        sync_skills._digest(data), encoding="utf-8", newline=""
+    )
+    return command
+
+
+def test_install_root_prune_removes_only_ciaobot_owned_assets(tmp_path: Path) -> None:
+    install, roots = _two_root_install(tmp_path)
+    skills = install / ".claude" / "skills"
+    for name in ("gws-shared", "ciao-capabilities"):
+        _write(skills / name / "SKILL.md", "stock")
+        (skills / name / sync_skills.STOCK_SKILL_MARKER).touch()
+    _write(skills / "my-skill" / "SKILL.md", "mine")
+    agents = install / ".claude" / "agents"
+    _write(agents / "stock-role.md", "stock agent")
+    sync_skills._mark_stock_agent(agents / "stock-role.md")
+    _write(agents / "my-role.md", "mine")
+    stock = b"---\ndescription: Stock\n---\n\nDo $ARGUMENTS.\n"
+    covered = _marked_command(install, "remember.md", stock)
+    uncovered = _marked_command(install, "only-here.md", stock)
+    edited = _marked_command(install, "edited.md", stock)
+    edited.write_bytes(b"my edit\n")
+    for root in roots:
+        _write(root / "commands" / "remember.md", "workspace copy")
+    claude_commands = install / ".claude" / "commands"
+    claude_commands.mkdir(parents=True)
+    _user_file_symlink(claude_commands / "remember.md", covered)
+    opencode = install / ".opencode" / "commands"
+    _write(opencode / "remember.md", f"{sync_skills.OPENCODE_GENERATED_MARKER}\n")
+    _write(opencode / "mine.md", "hand-written\n")
+
+    removed = sync_skills.prune_install_root_projections(install, roots)
+
+    assert not (skills / "gws-shared").exists()
+    assert not (skills / "ciao-capabilities").exists()
+    assert (skills / "my-skill" / "SKILL.md").is_file()
+    assert not (agents / "stock-role.md").exists()
+    assert not sync_skills._is_managed_stock_agent(agents / "stock-role.md")
+    assert (agents / "my-role.md").is_file()
+    assert not covered.exists()
+    assert not sync_skills._stock_command_marker(covered).exists()
+    assert not is_link(claude_commands / "remember.md")
+    assert not (opencode / "remember.md").exists()
+    assert (opencode / "mine.md").is_file()
+    assert uncovered.is_file()  # a workspace still relies on it
+    assert edited.read_bytes() == b"my edit\n"
+    assert removed == 6
+    for root in roots:
+        assert (root / "commands" / "remember.md").read_text() == "workspace copy"
+
+
+def test_install_root_prune_is_idempotent(tmp_path: Path) -> None:
+    install, roots = _two_root_install(tmp_path)
+    _write(install / ".claude" / "skills" / "gws-gmail" / "SKILL.md", "stock")
+    (install / ".claude" / "skills" / "gws-gmail" / sync_skills.STOCK_SKILL_MARKER).touch()
+
+    assert sync_skills.prune_install_root_projections(install, roots) == 1
+    assert sync_skills.prune_install_root_projections(install, roots) == 0
+
+
+def test_stale_install_root_is_none_for_a_single_root_install(tmp_path: Path) -> None:
+    install, roots = _two_root_install(tmp_path)
+
+    assert sync_skills.stale_install_root(install, roots) == install.resolve()
+    assert sync_skills.stale_install_root(install, [install]) is None
+
+
+def test_main_from_the_install_root_syncs_each_workspace_instead(
+    capsys: pytest.CaptureFixture, tmp_path: Path
 ) -> None:
-    root = tmp_path / "workspace"
-    source_root = tmp_path / "shared" if shared else root / "skills"
-    source = source_root / "ciao-cli" / "SKILL.md"
-    source.parent.mkdir(parents=True)
-    source.write_text("source")
+    install, roots = _two_root_install(tmp_path)
+    stale = install / ".claude" / "skills" / "gws-shared"
+    _write(stale / "SKILL.md", "stock")
+    (stale / sync_skills.STOCK_SKILL_MARKER).touch()
 
-    def fail(*args: object, **kwargs: object) -> None:
-        raise PermissionError("denied")
+    rc = sync_skills.main(["--workspace", str(install)])
 
-    monkeypatch.setattr(sync_skills, "link_dir", fail)
-    with pytest.raises(PermissionError, match="denied"):
-        if shared:
-            sync_skills.mirror_shared_skill_sources(root, source_root)
-        else:
-            sync_skills._rebuild_custom_skill_links(root)
+    assert rc == 0
+    assert not stale.exists()
+    # The install root is not seeded as an agent root.
+    assert not (install / ".claude" / "skills" / "ciao-capabilities").exists()
+    assert not (install / "AGENTS.md").exists()
+    for root in roots:
+        assert (root / ".claude" / "skills" / "ciao-capabilities" / "SKILL.md").is_file()
+        assert (root / "AGENTS.md").is_file()
+    assert "install root" in capsys.readouterr().out
+
+
+def test_main_on_a_single_root_install_syncs_it(tmp_path: Path) -> None:
+    install = tmp_path / "install"
+    install.mkdir()
+
+    assert sync_skills.main(["--workspace", str(install)]) == 0
+    assert (install / ".claude" / "skills" / "ciao-capabilities" / "SKILL.md").is_file()
+
+
+def test_install_root_prune_removes_marked_codex_wrappers(tmp_path: Path) -> None:
+    install, roots = _two_root_install(tmp_path)
+    wrapper = install / ".agents" / "skills" / "gws-gmail"
+    _write(wrapper / "SKILL.md", "wrapper")
+    (wrapper / sync_skills.CODEX_WRAPPER_MARKER).touch()
+    mine = install / ".agents" / "skills" / "mine"
+    _write(mine / "SKILL.md", "mine")
+
+    assert sync_skills.prune_install_root_projections(install, roots) == 1
+    assert not wrapper.exists()
+    assert (mine / "SKILL.md").is_file()
+
+
+def test_main_reads_the_registry_from_ciao_runtime_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    install, roots = _two_root_install(tmp_path)
+    moved = tmp_path / "elsewhere"
+    moved.mkdir()
+    (install / ".runtime" / "workspaces.json").rename(moved / "workspaces.json")
+    monkeypatch.setenv("CIAO_RUNTIME_ROOT", str(moved))
+
+    assert sync_skills.main(["--workspace", str(install)]) == 0
+    assert not (install / ".claude" / "skills" / "ciao-capabilities").exists()
+    for root in roots:
+        assert (root / ".claude" / "skills" / "ciao-capabilities").is_dir()

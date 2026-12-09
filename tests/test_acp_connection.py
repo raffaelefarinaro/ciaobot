@@ -9,7 +9,6 @@ import logging
 import os
 import re
 import stat
-import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -353,10 +352,10 @@ async def test_cancelled_initialize_request_is_an_agent_start_error(
     # the real agent process and the real _initialize run, only the request future is cancelled.
     spec, _calls = write_scenario(tmp_path, initialize_delay_ms=30000, spec_initialize_timeout_s=10.0)
 
-    async def cancelled(self: acp.ClientSideConnection, *args: Any, **kwargs: Any) -> Any:
+    async def cancelled(self: AcpConnection, *args: Any, **kwargs: Any) -> Any:
         raise asyncio.CancelledError
 
-    monkeypatch.setattr(acp.ClientSideConnection, "initialize", cancelled)
+    monkeypatch.setattr(AcpConnection, "_send_initialize", cancelled)
     with pytest.raises(AgentStartError, match="initialize request was cancelled"):
         await _open(spec, tmp_path)
 

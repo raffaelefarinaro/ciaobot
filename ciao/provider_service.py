@@ -27,6 +27,20 @@ def supported_providers() -> tuple[str, ...]:
     return provider_registry.provider_ids()
 
 
+async def run_catalog_refresh_loop(config: object) -> None:
+    """Refresh cached provider model catalogs without exposing adapters to web hosts."""
+    from ciao.providers.acp.provider import run_catalog_refresh_loop as run_acp_catalog_refresh_loop
+
+    await run_acp_catalog_refresh_loop(config)
+
+
+async def shutdown_catalog_probes() -> None:
+    """Drain in-flight provider catalog probes before the app closes."""
+    from ciao.providers.acp.provider import shutdown_catalog_probes as shutdown_acp_catalog_probes
+
+    await shutdown_acp_catalog_probes()
+
+
 def capabilities_for(provider: str) -> ProviderCapabilities:
     """Static capabilities of a provider, without instantiating it.
 

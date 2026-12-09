@@ -24,7 +24,6 @@ from ciao.insights import HELPER_MODEL_CLAUDE, resolve_helper_model, resolve_ins
 from ciao.schedules import ScheduleEntry
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
-from ciao.web import memory_pass
 from ciao.web.project_chats import ProjectChatManager
 from ciao.workspace_rename import preview_renamed_config
 
@@ -251,7 +250,6 @@ def test_schedule_routing_uses_the_workspace_override(tmp_path: Path) -> None:
 
     provider, model, workspace = manager.schedule_effective_routing(entry())
     assert (provider, model, workspace) == ("claude", "opus", "work")
-    assert manager.schedule_default_model(work.project_id) == "opus"
 
     # The shape main._resolve_schedule_target gives prepare_schedule_chat.
     mode = config.default_mode_for_provider(provider, workspace)
@@ -267,41 +265,6 @@ def test_schedule_routing_uses_the_workspace_override(tmp_path: Path) -> None:
     source = inspect.getsource(ciao_main)
     assert "provider, model, workspace = pcm.schedule_effective_routing(entry)" in source
     assert "config.default_mode_for_provider(provider, workspace)" in source
-
-
-def test_memory_pass_chat_uses_the_workspace_insights_model(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(memory_pass, "MEMORY_PASS_CHATS", True)
-    monkeypatch.setattr(ProjectChatManager, "start_stream", lambda self, *a, **k: None)
-    config = _config(
-        tmp_path,
-        {"claude": {"insights_model": "opus"}},
-        provider_insights_models={"claude": "sonnet"},
-    )
-    manager = _manager(tmp_path, config)
-
-    chat_id = manager.enqueue_project_closure(
-        workspace="work",
-        vault_folder="shipped",
-        project_name="Shipped",
-        outcome="completed",
-        note="",
-        recorded_at="2026-10-11T10:00:00+00:00",
-    )
-    assert chat_id is not None
-    assert manager.get_chat(chat_id).model == "opus"
-
-    other = manager.enqueue_project_closure(
-        workspace="personal",
-        vault_folder="other",
-        project_name="Other",
-        outcome="completed",
-        note="",
-        recorded_at="2026-10-11T10:00:00+00:00",
-    )
-    assert other is not None
-    assert manager.get_chat(other).model == "sonnet"
 
 
 def test_webhook_style_chat_uses_workspace_overrides(tmp_path: Path) -> None:

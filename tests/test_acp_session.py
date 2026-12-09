@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -149,14 +150,12 @@ async def _collect(
     harness: _Harness,
     text: str = "hello",
     *,
-    unattended: bool = False,
     approve: bool = False,
 ) -> list[Any]:
     events: list[Any] = []
     async for event in harness.session.prompt(
         [{"type": "text", "text": text}],
         display=text,
-        unattended=unattended,
     ):
         events.append(event)
         if approve and isinstance(event, PermissionRequestEvent):
@@ -264,6 +263,36 @@ async def test_cancel_yields_stopped_result(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_abandoned_prompt_leaves_no_pending_queue_reader(tmp_path: Path) -> None:
+    """A consumer cancelled mid-turn must not orphan the update-queue reader.
+
+    An orphaned `Queue.get()` task is destroyed while pending later and logs
+    "Task was destroyed but it is pending!" at ERROR in the engine log.
+    """
+
+    def queue_readers() -> list[asyncio.Task[Any]]:
+        return [
+            task for task in asyncio.all_tasks()
+            if not task.done() and "Queue.get" in repr(task.get_coro())
+        ]
+
+    async with _started(tmp_path, prompts=[{"steps": [{"await_cancel": True}]}]) as harness:
+        before = set(queue_readers())
+        consumer = asyncio.create_task(_collect(harness, "abandon-me"))
+        for _ in range(1000):
+            if "session/prompt" in _methods(harness.calls) and set(queue_readers()) - before:
+                break
+            await asyncio.sleep(0.01)
+        else:
+            raise AssertionError("prompt never waited on the update queue")
+        consumer.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await consumer
+        await asyncio.sleep(0)
+        assert set(queue_readers()) - before == set()
+
+
+@pytest.mark.asyncio
 async def test_prompts_are_serialized(tmp_path: Path) -> None:
     prompts = [
         {"steps": [{"sleep_ms": 400}, {"stop": "end_turn"}]},
@@ -317,6 +346,9 @@ async def test_prompt_normalizes_structured_quota_failure(tmp_path: Path) -> Non
         ("claude", {"errorKind": "rate_limit", "rateLimit": {"status": "allowed", "resetsAt": 2_000_000_000}}, True, None),
         ("claude", {"errorKind": "other", "rateLimit": {"status": "rejected", "resetsAt": 2_000_000_000}}, False, None),
         ("codex", {"codexErrorInfo": "other"}, False, None),
+        ("codex", {"errorName": "provider.chatgpt-limit"}, False, None),
+        ("codex", {"errorName": "provider.auth"}, False, None),
+        ("claude", {"errorName": "provider.auth"}, False, None),
         ("claude", {"errorKind": "rate_limit", "rateLimit": {"status": "rejected", "resetsAt": True}}, True, None),
         ("claude", {"errorKind": "rate_limit", "rateLimit": {"status": "rejected", "resetsAt": 1e9}}, True, None),
         ("claude", {"errorKind": "rate_limit", "rateLimit": {"status": "rejected", "resetsAt": "not-a-timestamp"}}, True, None),
@@ -346,6 +378,118 @@ async def test_prompt_quota_contracts_and_invalid_resets(
         assert event.result == "Provider quota limit reached."
         assert "private adapter detail" not in event.result
         assert "private adapter detail" not in harness.session._journal.path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("error_name", "message", "expected_result", "expected_quota"),
+    [
+        (
+            "provider.chatgpt-limit",
+            "Internal error: ChatGPT usage limit reached. Check ChatGPT Settings → Usage for details.",
+            "ChatGPT usage limit reached. Check ChatGPT Settings → Usage for details.",
+            True,
+        ),
+        ("provider.content-filter", "Internal error: Blocked\n  by policy", "Blocked by policy", False),
+        ("provider.quota", "Internal error:", "The model provider returned an error (provider.quota).", True),
+        ("provider.rate-limit", "Too many requests", "Too many requests", False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_opencode_provider_error_is_shown(
+    tmp_path: Path, error_name: str, message: str, expected_result: str, expected_quota: bool,
+) -> None:
+    async with _started(
+        tmp_path, provider_id="opencode",
+        prompts=[{"steps": [{"prompt_error": {
+            "code": -32603, "message": message,
+            "data": {"service": "session", "errorName": error_name, "status": 200},
+        }}]}],
+    ) as harness:
+        event = (await _collect(harness))[-1]
+        assert isinstance(event, ResultEvent)
+        assert event.is_error is True
+        assert event.result == expected_result
+        assert event.quota_limited is expected_quota
+        assert event.session_id == harness.session.session_id
+
+
+@pytest.mark.asyncio
+async def test_opencode_provider_error_names_the_upstream_provider(tmp_path: Path) -> None:
+    # Ollama Cloud's own sentence never says "Ollama"; the chat must, and the
+    # labelled text must still arm the hourly quota retry.
+    from ciao.web.chat_service import _is_retryable_quota_error
+
+    sentence = (
+        "you (someone) have reached your session usage limit, upgrade for higher limits: "
+        "https://ollama.com/upgrade"
+    )
+    async with _started(
+        tmp_path, provider_id="opencode",
+        config_options=[_select("model", "ollama-cloud/kimi-k3.1-pro", ["ollama-cloud/kimi-k3.1-pro"])],
+        prompts=[{"steps": [{"prompt_error": {
+            "code": -32603, "message": f"Internal error: {sentence}",
+            "data": {"service": "session", "errorName": "provider.rate-limit", "status": 429},
+        }}]}],
+    ) as harness:
+        event = (await _collect(harness))[-1]
+        assert isinstance(event, ResultEvent)
+        assert event.is_error is True
+        assert event.result == f"ollama-cloud: {sentence}"
+        assert _is_retryable_quota_error(event.result)
+
+
+@pytest.mark.asyncio
+async def test_opencode_provider_error_is_redacted_and_bounded(tmp_path: Path) -> None:
+    secret = "sk-proj-" + "a" * 40
+    async with _started(
+        tmp_path, provider_id="opencode",
+        prompts=[{"steps": [{"prompt_error": {
+            "code": -32603, "message": f"Internal error: bad key {secret} " + "word " * 300,
+            "data": {"errorName": "provider.invalid-request"},
+        }}]}],
+    ) as harness:
+        event = (await _collect(harness))[-1]
+        assert isinstance(event, ResultEvent)
+        assert secret not in event.result
+        assert event.result.startswith("bad key ")
+        assert len(event.result) <= 500
+        assert secret not in harness.session._journal.path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("provider_id", "data"),
+    [
+        ("opencode", {"errorName": "session.busy"}),
+        ("opencode", {"service": "session"}),
+        ("codex", {"errorName": "provider.chatgpt-limit"}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_non_provider_errors_keep_fixed_failure(
+    tmp_path: Path, provider_id: str, data: dict[str, Any],
+) -> None:
+    async with _started(
+        tmp_path, provider_id=provider_id,
+        prompts=[{"steps": [{"prompt_error": {"message": "private adapter detail", "data": data}}]}],
+    ) as harness:
+        with pytest.raises(RequestError):
+            await _collect(harness)
+
+
+@pytest.mark.asyncio
+async def test_opencode_auth_error_yields_fixed_sign_in_sentence(tmp_path: Path) -> None:
+    data = {"service": "session", "errorName": "provider.auth"}
+    async with _started(
+        tmp_path, provider_id="opencode",
+        prompts=[{"steps": [{"prompt_error": {"message": "private adapter detail", "data": data}}]}],
+    ) as harness:
+        event = (await _collect(harness))[-1]
+        assert isinstance(event, ResultEvent)
+        assert event.is_error is True
+        assert event.quota_limited is False
+        assert "opencode auth login" in event.result
+        assert "private adapter detail" not in event.result
+        assert event.session_id == harness.session.session_id
 
 
 @pytest.mark.asyncio
@@ -745,7 +889,6 @@ async def test_update_while_result_is_consumed_opens_late_turn(tmp_path: Path) -
         async for event in harness.session.prompt(
             [{"type": "text", "text": "hello"}],
             display="hello",
-            unattended=False,
         ):
             if isinstance(event, ResultEvent):
                 harness.session.on_update({
@@ -894,7 +1037,7 @@ async def test_foreground_cancel_keeps_tracked_shells_and_their_end_still_notifi
         session = harness.session
 
         async def run_turn() -> None:
-            async for _event in session.prompt([{"type": "text", "text": "go"}], display="go", unattended=False):
+            async for _event in session.prompt([{"type": "text", "text": "go"}], display="go"):
                 pass
 
         turn = asyncio.create_task(run_turn())

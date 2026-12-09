@@ -135,7 +135,6 @@ function resetTrim(): void {
 }
 </script>
 
-<style scoped src="./settingsPanels.css"></style>
 
 <style scoped>
 .trim-body .set-subrow,

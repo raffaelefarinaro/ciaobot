@@ -14,8 +14,8 @@ from typing import cast
 import pytest
 
 from ciao import provider_registry
-from ciao.core_prompt import managed_mcp_core, unified_core
-from ciao.models import ContextCompactedEvent, ResultEvent
+from ciao.core_prompt import managed_mcp_core
+from ciao.models import AgentRequest, ContextCompactedEvent, ResultEvent
 from ciao.mcp_server import CiaoMcpService
 from ciao.web.chat_broker import ChatStream
 from ciao.web.chat_streaming import ChatStreaming, ChatStreamingHost, StreamOutcome
@@ -36,7 +36,7 @@ def _as_acp(monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
     monkeypatch.setattr(provider_registry, "get", fake_get)
 
 
-def test_normal_request_uses_mcp_without_cli_credentials(tmp_path: Path) -> None:
+def test_normal_request_attaches_a_fresh_managed_mcp_grant(tmp_path: Path) -> None:
     manager = _make_manager(tmp_path)
     manager._config.pwa_port = 18443
     manager._mcp_service = CiaoMcpService(manager._config)
@@ -45,21 +45,18 @@ def test_normal_request_uses_mcp_without_cli_credentials(tmp_path: Path) -> None
     request = manager.build_agent_request(chat, prompt="hello")
     assert request.managed_mcp is not None
     assert request.managed_mcp.url == "http://127.0.0.1:18443/agent/mcp"
-    assert "CIAO_AGENT_TOKEN" not in request.extra_env
-    assert "CIAO_AGENT_URL" not in request.extra_env
     assert manager._mcp_service.registry.principal_for_token(
-        request.managed_mcp.bearer, audience="mcp"
+        request.managed_mcp.bearer
     ).chat_id == chat.chat_id
     next_request = manager.build_agent_request(chat, prompt="again")
     assert next_request.managed_mcp is not None
     assert next_request.managed_mcp.generation != request.managed_mcp.generation
     assert manager._mcp_service.registry.revoke(request.managed_mcp.bearer)
     assert manager._mcp_service.registry.principal_for_token(
-        next_request.managed_mcp.bearer, audience="mcp"
+        next_request.managed_mcp.bearer
     ) is not None
     probe = manager.build_agent_request(chat, prompt="probe", require_mcp=False)
     assert probe.managed_mcp is None
-    assert "CIAO_AGENT_TOKEN" not in probe.extra_env
 
 
 def test_candidate_core_changes_restored_session_guidance(
@@ -70,23 +67,23 @@ def test_candidate_core_changes_restored_session_guidance(
     chat = manager.create_chat(project.project_id)
     _as_acp(monkeypatch, chat.provider)
     with monkeypatch.context() as old_core:
-        old_core.setattr("ciao.core_prompt.managed_mcp_core", unified_core)
+        old_core.setattr("ciao.core_prompt.managed_mcp_core", lambda: "an older core")
         _commit_first_turn(manager, chat)
         assert not manager._needs_stable_context(chat)
     assert manager._needs_stable_context(chat)
     prefix = manager._build_prompt_prefix(chat)
-    assert "discoverable ciaobot MCP tools" in prefix
+    assert "<ciaobot_managed_tools>" in prefix
     assert "<ciaobot_cli_reference>" not in prefix
     assert "ciao vault search" not in prefix
     assert "ciao task list" not in prefix
-    assert "only they mark a task done" in prefix
+    assert "Only the user marks a task done" in prefix
     assert "Never route around permission checks" in prefix
     assert "schedule_draft" in prefix
     assert "schedules_list" in prefix
     assert "run, pause, resume, or delete" in prefix
     assert "A prompt update does not run the routine" in prefix
     assert "regardless of how the turn started" in prefix
-    assert manager._stable_context_prefix(chat).find("discoverable ciaobot MCP tools") >= 0
+    assert "<ciaobot_managed_tools>" in manager._stable_context_prefix(chat)
 
 
 def test_candidate_request_keeps_guidance_in_stable_capsule(
@@ -99,14 +96,15 @@ def test_candidate_request_keeps_guidance_in_stable_capsule(
     _as_acp(monkeypatch, chat.provider)
     request = manager.build_agent_request(chat, prompt="hello")
     assert request.prompt.startswith("[CIAO_CONTEXT_BEGIN]")
-    assert "discoverable ciaobot MCP tools" in request.injected_context_prefix
-    assert "do not fall back to the agent CLI" in request.prompt
+    assert "<ciaobot_managed_tools>" in request.injected_context_prefix
+    assert "If one is unavailable, report the blocker." in request.prompt
+    assert "agent CLI" not in request.prompt
     assert "ciao task-rules" in request.prompt
     assert "<ciaobot_cli_reference>" not in request.prompt
     _commit_first_turn(manager, chat)
     second = manager.build_agent_request(chat, prompt="again")
-    assert "discoverable ciaobot MCP tools" not in second.prompt
-    assert "discoverable ciaobot MCP tools" in second.stable_context_prefix
+    assert "<ciaobot_managed_tools>" not in second.prompt
+    assert "<ciaobot_managed_tools>" in second.stable_context_prefix
 
 
 def _commit_first_turn(manager, chat, session_id: str = "ses_1") -> None:  # type: ignore[no-untyped-def]
@@ -145,7 +143,7 @@ def test_acp_chat_second_turn_omits_core(
     prefix = manager._build_prompt_prefix(chat)
 
     assert "today=" in prefix
-    assert unified_core() not in prefix
+    assert managed_mcp_core() not in prefix
 
 
 def test_editing_the_core_resends_the_stable_block(
@@ -174,7 +172,7 @@ def test_non_acp_chat_capsule_has_no_core(tmp_path: Path) -> None:
     prefix = manager._build_prompt_prefix(chat)
 
     assert "workspace=work" in prefix
-    assert unified_core() not in prefix
+    assert managed_mcp_core() not in prefix
 
 
 @pytest.mark.asyncio
@@ -250,7 +248,10 @@ async def test_context_compacted_event_survives_the_turns_result(tmp_path: Path)
     chat = manager.create_chat(project.project_id)
     chat.context_digest = "digest"
     chat.context_session_id = "ses_1"
-    request = SimpleNamespace(context_digest="digest", compact=False)
+    request = AgentRequest(
+        prompt="Continue.", model=chat.model, mode=chat.mode, provider=chat.provider,
+        context_digest="digest",
+    )
 
     class _Service:
         """Provider service: the session id and the real streaming generator."""
@@ -267,7 +268,7 @@ async def test_context_compacted_event_survives_the_turns_result(tmp_path: Path)
     manager._providers[chat.chat_id] = _Service()  # type: ignore[assignment]
     outcome = StreamOutcome()
     async for _event in manager._streaming.drive_stream(
-        chat_id=chat.chat_id, request=request, outcome=outcome  # type: ignore[arg-type]
+        chat_id=chat.chat_id, request=request, outcome=outcome
     ):
         pass
 

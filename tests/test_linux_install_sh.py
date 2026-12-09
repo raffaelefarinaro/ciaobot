@@ -21,7 +21,6 @@ import stat
 import subprocess
 import sys
 
-import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 INSTALL_SH = REPO_ROOT / "scripts" / "install.sh"

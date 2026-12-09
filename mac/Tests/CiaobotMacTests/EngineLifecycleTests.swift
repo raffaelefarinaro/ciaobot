@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import SwiftUI
 import Network
 
 @testable import CiaobotMac
@@ -277,32 +278,73 @@ final class EngineLifecycleTests: XCTestCase {
 
     func testTerminationPlanTable() {
         let running = EngineState.running(origin: Origin("https://127.0.0.1:8778")!, pid: 5, startupID: "x")
-        // External mode never stops anything.
-        XCTAssertEqual(EngineLifecycle.terminationPlan(mode: .external, engineState: running, quitReason: .user), .terminateNow)
-        XCTAssertEqual(EngineLifecycle.terminationPlan(mode: .external, engineState: nil, quitReason: .system), .terminateNow)
         // No supervisor, or an engine that is not running: leave at once.
         for state in [nil, EngineState.stopped, EngineState.failed("boom"), EngineState.portInUse(8443)] as [EngineState?] {
-            XCTAssertEqual(EngineLifecycle.terminationPlan(mode: .local, engineState: state, quitReason: .user), .terminateNow)
+            XCTAssertEqual(EngineLifecycle.terminationPlan(engineState: state, quitReason: .user), .terminateNow)
         }
         // A stop already in progress is joined, never restarted or skipped.
-        XCTAssertEqual(EngineLifecycle.terminationPlan(mode: .local, engineState: .stopping, quitReason: .user),
+        XCTAssertEqual(EngineLifecycle.terminationPlan(engineState: .stopping, quitReason: .user),
                        .stopThenTerminate(grace: 35))
         // A system quit of a starting or running engine stops it and never asks.
-        XCTAssertEqual(EngineLifecycle.terminationPlan(mode: .local, engineState: .starting, quitReason: .system),
+        XCTAssertEqual(EngineLifecycle.terminationPlan(engineState: .starting, quitReason: .system),
                        .stopThenTerminate(grace: 20))
-        XCTAssertEqual(EngineLifecycle.terminationPlan(mode: .local, engineState: running, quitReason: .system),
+        XCTAssertEqual(EngineLifecycle.terminationPlan(engineState: running, quitReason: .system),
                        .stopThenTerminate(grace: 20))
         // A user quit of a starting or running engine asks first.
-        XCTAssertEqual(EngineLifecycle.terminationPlan(mode: .local, engineState: .starting, quitReason: .user), .confirm)
-        XCTAssertEqual(EngineLifecycle.terminationPlan(mode: .local, engineState: running, quitReason: .user), .confirm)
+        XCTAssertEqual(EngineLifecycle.terminationPlan(engineState: .starting, quitReason: .user), .confirm)
+        XCTAssertEqual(EngineLifecycle.terminationPlan(engineState: running, quitReason: .user), .confirm)
         // An update install stops a starting or running engine with the full
         // quit grace, and never asks.
-        XCTAssertEqual(EngineLifecycle.terminationPlan(mode: .local, engineState: .starting, quitReason: .update),
+        XCTAssertEqual(EngineLifecycle.terminationPlan(engineState: .starting, quitReason: .update),
                        .stopThenTerminate(grace: 35))
-        XCTAssertEqual(EngineLifecycle.terminationPlan(mode: .local, engineState: running, quitReason: .update),
+        XCTAssertEqual(EngineLifecycle.terminationPlan(engineState: running, quitReason: .update),
                        .stopThenTerminate(grace: 35))
-        XCTAssertEqual(EngineLifecycle.terminationPlan(mode: .local, engineState: .stopped, quitReason: .update), .terminateNow)
-        XCTAssertEqual(EngineLifecycle.terminationPlan(mode: .external, engineState: running, quitReason: .update), .terminateNow)
+        XCTAssertEqual(EngineLifecycle.terminationPlan(engineState: .stopped, quitReason: .update), .terminateNow)
+    }
+
+    func testThisMacEnabledFollowsTheStoredChoiceElseTheMode() {
+        XCTAssertTrue(EngineLifecycle.thisMacEnabled(saved: nil, mode: .local), "an existing local install keeps its engine")
+        XCTAssertFalse(EngineLifecycle.thisMacEnabled(saved: nil, mode: .external), "an existing external install starts nothing new")
+        XCTAssertTrue(EngineLifecycle.thisMacEnabled(saved: true, mode: .external))
+        XCTAssertFalse(EngineLifecycle.thisMacEnabled(saved: false, mode: .external))
+        XCTAssertFalse(EngineLifecycle.thisMacEnabled(saved: false, mode: .local))
+    }
+
+    func testTheLaunchStartsTheEngineInLocalModeOrWhileEnabledAndRunnable() {
+        XCTAssertTrue(EngineLifecycle.startsEngineAtLaunch(mode: .local, enabled: false, canRun: false),
+                      "local mode always starts (a missing engine reports its failure)")
+        XCTAssertTrue(EngineLifecycle.startsEngineAtLaunch(mode: .external, enabled: true, canRun: true))
+        XCTAssertFalse(EngineLifecycle.startsEngineAtLaunch(mode: .external, enabled: true, canRun: false))
+        XCTAssertFalse(EngineLifecycle.startsEngineAtLaunch(mode: .external, enabled: false, canRun: true))
+    }
+
+    func testTheStopConfirmationCopyFollowsTheQuitDialogRules() {
+        let quiet = EngineLifecycle.stopMessage(blockers: 0)
+        XCTAssertEqual(quiet.title, "Stop Ciaobot on This Mac?")
+        XCTAssertEqual(quiet.body, "Chats and schedules on this Mac stop until you start it again.")
+        XCTAssertEqual(EngineLifecycle.stopMessage(blockers: nil).body, quiet.body, "no count says nothing about work")
+        XCTAssertEqual(EngineLifecycle.stopMessage(blockers: 2).body,
+                       "Chats and schedules on this Mac stop until you start it again. Chats or background work are still running and will be interrupted.")
+    }
+
+    func testTheThisMacRowOffersStopOnlyInTheBackgroundAndStartWhileDown() {
+        let running = EngineState.running(origin: Origin("https://127.0.0.1:8778")!, pid: 5, startupID: "x")
+        XCTAssertEqual(ThisMacEngineRow.actions(state: running, current: false), [.stop])
+        XCTAssertEqual(ThisMacEngineRow.actions(state: .starting, current: false), [.stop])
+        XCTAssertEqual(ThisMacEngineRow.actions(state: running, current: true), [], "the current server stops by quitting")
+        XCTAssertEqual(ThisMacEngineRow.actions(state: .starting, current: true), [])
+        for state in [EngineState.stopped, .failed("boom"), .portInUse(8443)] {
+            XCTAssertEqual(ThisMacEngineRow.actions(state: state, current: false), [.start])
+        }
+        XCTAssertEqual(ThisMacEngineRow.actions(state: .stopping, current: false), [], "nothing while a stop drains")
+
+        XCTAssertEqual(ThisMacEngineRow.subtitle(state: running), "Running in the background")
+        XCTAssertEqual(ThisMacEngineRow.subtitle(state: .stopped), "Stopped")
+        XCTAssertEqual(ThisMacEngineRow.subtitle(state: .starting), "Starting…")
+        XCTAssertEqual(ThisMacEngineRow.subtitle(state: .failed("Engine exited\nagain")), "Engine exited again")
+        XCTAssertEqual(ThisMacEngineRow.subtitle(state: .portInUse(8443)), "Stopped: port 8443 is in use")
+        XCTAssertEqual(ThisMacEngineRow.stopTitle, "Stop Ciaobot on This Mac…")
+        XCTAssertEqual(ThisMacEngineRow.startTitle, "Start Ciaobot on This Mac")
     }
 
     func testBlockersParseCountsAndRefusesEverythingElse() {
@@ -363,6 +405,8 @@ final class EngineLifecycleTests: XCTestCase {
     private func makeDelegate(
         mode: EngineMode,
         supervisor: EngineSupervisor? = nil,
+        modeStore: EngineModeStoring = TransientEngineModeStore(),
+        stopDialog: (@MainActor (EngineQuitDialog) -> Bool)? = nil,
         launchEvent: (() -> NSAppleEventDescriptor?)? = nil,
         mainWindow: (@MainActor () -> NSWindow?)? = nil,
         quitDialog: (@MainActor (EngineQuitDialog) -> Bool)? = nil,
@@ -374,7 +418,7 @@ final class EngineLifecycleTests: XCTestCase {
             session: AppSessionStatus(),
             presenter: LifecycleMainWindowPresenter(),
             makeMenuBar: { _, _, _, _ in self.menuBar },
-            engineMode: TransientEngineModeStore(),
+            engineMode: modeStore,
             mode: mode,
             supervisor: supervisor,
             lastServer: lastServer,
@@ -383,6 +427,8 @@ final class EngineLifecycleTests: XCTestCase {
             mainWindow: mainWindow,
             quitDialog: quitDialog ?? { [dialogs] dialog in dialogs.present(dialog) },
             restartBlockers: blockers,
+            stopDialog: stopDialog ?? { [dialogs] dialog in dialogs.present(dialog) },
+            engineCanRun: true,
             replyToTerminate: { [self] terminate in replies.append(terminate) },
             updateQuit: updateQuit,
             loginCloseSchedule: loginCloseSchedule
@@ -400,19 +446,112 @@ final class EngineLifecycleTests: XCTestCase {
         delegate.applicationShouldTerminate(NSApplication.shared)
     }
 
-    /// **External mode** never asks and never stops anything: there is no
-    /// engine the app owns, whatever the supervisor reports.
-    func testExternalModeTerminatesNowWithoutAskingOrStopping() throws {
+    /// The engine alone decides the quit: with the window on another server
+    /// and This Mac running in the background, a quit still asks and drains.
+    func testAQuitWithTheEngineRunningBehindAnotherServerAsksAndDrains() throws {
         let supervisor = makeSupervisor()
-        _ = try bringUp(supervisor)
+        let pid = try bringUp(supervisor)
         dialogs.result = true
+        blockers.answer = 0
         let delegate = makeDelegate(mode: .external, supervisor: supervisor)
 
+        XCTAssertEqual(shouldTerminate(delegate), .terminateLater)
+        blockers.answerAll()
+        XCTAssertEqual(dialogs.titles, ["Quit Ciaobot?"])
+        XCTAssertEqual(processes.terminated, [pid], "a confirmed quit stops the background engine")
+        XCTAssertEqual(replies, [])
+        processes.onExit?(pid, 0)
+        XCTAssertEqual(replies, [true])
+    }
+
+    /// Another server in the window and no engine running: nothing to stop.
+    func testAQuitWithNoEngineRunningTerminatesNowWithoutAsking() {
+        let delegate = makeDelegate(mode: .external, supervisor: makeSupervisor())
         XCTAssertEqual(shouldTerminate(delegate), .terminateNow)
         XCTAssertEqual(dialogs.titles, [])
-        XCTAssertEqual(blockers.identities, [])
         XCTAssertEqual(processes.terminated, [])
-        XCTAssertEqual(replies, [])
+    }
+
+    // MARK: Launch (This Mac enabled)
+
+    func testTheLaunchStartsTheEngineBehindAnotherServerWhenThisMacIsEnabled() {
+        let store = TransientEngineModeStore()
+        store.mode = .external
+        store.thisMacEnabled = true
+        _ = makeDelegate(mode: .external, supervisor: makeSupervisor(), modeStore: store, launched: true)
+        XCTAssertEqual(processes.spawns.count, 1, "an enabled This Mac runs while the window shows another server")
+    }
+
+    func testTheLaunchLeavesADisabledOrUnsetThisMacStoppedBehindAnotherServer() {
+        let stopped = TransientEngineModeStore()
+        stopped.mode = .external
+        stopped.thisMacEnabled = false
+        _ = makeDelegate(mode: .external, supervisor: makeSupervisor(), modeStore: stopped, launched: true)
+        XCTAssertEqual(processes.spawns.count, 0, "an explicit Stop survives the relaunch")
+
+        let legacy = TransientEngineModeStore()
+        legacy.mode = .external
+        _ = makeDelegate(mode: .external, supervisor: makeSupervisor(), modeStore: legacy, launched: true)
+        XCTAssertEqual(processes.spawns.count, 0, "an external install from before the choice starts nothing new")
+    }
+
+    func testTheLaunchStillStartsTheEngineInLocalModeWithTheChoiceUnset() {
+        let legacy = TransientEngineModeStore()
+        legacy.mode = .local
+        let delegate = makeDelegate(mode: .local, supervisor: makeSupervisor(), modeStore: legacy, launched: true)
+        XCTAssertEqual(processes.spawns.count, 1)
+        XCTAssertTrue(delegate.thisMacEnabled, "unset follows local mode")
+        XCTAssertNil(legacy.thisMacEnabled, "the launch records nothing")
+    }
+
+    // MARK: Stop and Start on the Servers page
+
+    func testStopAsksWithTheBlockerLineAndAConfirmedStopDisablesThisMac() throws {
+        let supervisor = makeSupervisor()
+        let pid = try bringUp(supervisor)
+        let store = TransientEngineModeStore()
+        store.mode = .external
+        store.thisMacEnabled = true
+        blockers.answer = 2
+        dialogs.result = false
+        let delegate = makeDelegate(mode: .external, supervisor: supervisor, modeStore: store)
+        let engine = try XCTUnwrap(delegate.thisMac)
+
+        engine.requestStop()
+        XCTAssertEqual(blockers.identities.count, 1, "the count comes from the engine's own route")
+        blockers.answerAll()
+        XCTAssertEqual(dialogs.titles, ["Stop Ciaobot on This Mac?"])
+        XCTAssertTrue(dialogs.bodies.first?.hasSuffix(" Chats or background work are still running and will be interrupted.") ?? false)
+        XCTAssertEqual(processes.terminated, [], "Cancel stops nothing")
+        XCTAssertEqual(store.thisMacEnabled, true)
+
+        dialogs.result = true
+        engine.requestStop()
+        blockers.answerAll()
+        XCTAssertEqual(processes.terminated, [pid], "a confirmed Stop drains the engine")
+        XCTAssertEqual(store.thisMacEnabled, false, "and This Mac stays off")
+        XCTAssertFalse(delegate.thisMacEnabled)
+        processes.onExit?(pid, 0)
+        XCTAssertEqual(supervisor.state, .stopped)
+        XCTAssertEqual(replies, [], "a Stop is not a quit")
+    }
+
+    func testStopIsNotOfferedForAStoppedEngineAndStartEnablesAndStartsIt() throws {
+        let supervisor = makeSupervisor()
+        let store = TransientEngineModeStore()
+        store.mode = .external
+        store.thisMacEnabled = false
+        let delegate = makeDelegate(mode: .external, supervisor: supervisor, modeStore: store)
+        let engine = try XCTUnwrap(delegate.thisMac)
+
+        engine.requestStop()
+        XCTAssertEqual(dialogs.titles, [], "nothing to stop")
+
+        engine.start()
+        XCTAssertEqual(store.thisMacEnabled, true)
+        XCTAssertEqual(processes.spawns.count, 1)
+        engine.start()
+        XCTAssertEqual(processes.spawns.count, 1, "a starting engine is not started twice")
     }
 
     /// A user quit of a running local engine: the count is fetched, the one
@@ -642,8 +781,7 @@ final class EngineLifecycleTests: XCTestCase {
 
     private func makeLocalView(
         supervisor: EngineSupervisor,
-        modeStore: EngineModeStoring,
-        presenter: @escaping (EngineLifecycle.ModeSwitchDialog) -> Bool
+        modeStore: EngineModeStoring
     ) -> ConnectionView {
         ConnectionView(
             probe: LifecycleProbe(),
@@ -658,54 +796,27 @@ final class EngineLifecycleTests: XCTestCase {
             hostStore: hostStore,
             supervisor: supervisor,
             engineMode: .local,
-            modeStore: modeStore,
-            modeSwitchDialog: presenter
+            modeStore: modeStore
         )
     }
 
-    /// Change Server in local mode stops the supervisor **only after** the
-    /// confirm: a cancel leaves the engine running and the local choice saved,
-    /// a confirm stops it and shows the connection screen.
-    func testChangeServerInLocalModeStopsTheSupervisorOnlyAfterTheConfirm() throws {
+    /// Change Server in local mode leaves This Mac without asking: the external
+    /// choice is saved, the engine keeps running and This Mac stays enabled.
+    func testChangeServerInLocalModeKeepsTheEngineRunningAndAsksNothing() throws {
         let supervisor = makeSupervisor()
         let pid = try bringUp(supervisor)
         let store = TransientEngineModeStore()
         store.mode = .local
-        let decisions: [Bool] = [false, true]
-        var call = 0
-        let view = makeLocalView(supervisor: supervisor, modeStore: store) { dialog in
-            XCTAssertEqual(dialog, EngineLifecycle.modeSwitchDialog)
-            let decided = decisions[call]
-            call += 1
-            return decided
-        }
+        let view = makeLocalView(supervisor: supervisor, modeStore: store)
 
-        view.confirmAndConnectToAnotherServer()
-        XCTAssertEqual(store.mode, .local)
-        XCTAssertEqual(processes.terminated, [], "cancel never stops the engine")
-
-        view.confirmAndConnectToAnotherServer()
-        XCTAssertEqual(store.mode, .external, "confirm saves the external choice")
-        XCTAssertEqual(processes.terminated, [pid], "confirm stops the engine")
-        XCTAssertEqual(view.localConnectionPhase, .idle)
-    }
-
-    /// External mode never shows the mode-switch dialog at all.
-    func testAnExternalSessionNeverAsksForTheModeSwitch() {
-        let store = TransientEngineModeStore()
-        store.mode = .external
-        var asked = 0
-        let view = ConnectionView(
-            session: AppSessionStatus(),
-            lastServer: lastServer,
-            hostStore: hostStore,
-            engineMode: .external,
-            modeStore: store,
-            modeSwitchDialog: { _ in asked += 1; return true }
-        )
-        view.confirmAndConnectToAnotherServer()
-        XCTAssertEqual(asked, 0)
+        view.connectToAnotherServer()
         XCTAssertEqual(store.mode, .external)
+        XCTAssertEqual(store.thisMacEnabled, true, "This Mac keeps running in the background")
+        XCTAssertEqual(processes.terminated, [], "leaving This Mac never stops the engine")
+        XCTAssertEqual(dialogs.titles, [], "and never asks")
+        XCTAssertEqual(supervisor.state,
+                       EngineState.running(origin: Origin("https://127.0.0.1:8778")!, pid: pid, startupID: "abc123"))
+        XCTAssertEqual(view.localConnectionPhase, .idle)
     }
 
     // MARK: Tray (local engine)
@@ -713,6 +824,7 @@ final class EngineLifecycleTests: XCTestCase {
     private func makeController(
         status: AppSessionStatus,
         supervisor: EngineSupervisor? = nil,
+        thisMacEnabled: @escaping () -> Bool = { false },
         localEngineMode: Bool = false
     ) -> MenuBarController {
         MenuBarController(
@@ -722,6 +834,7 @@ final class EngineLifecycleTests: XCTestCase {
             quit: {},
             changeHost: {},
             engineSupervisor: supervisor,
+            thisMacEnabled: thisMacEnabled,
             localEngineMode: localEngineMode
         )
     }
@@ -759,7 +872,7 @@ final class EngineLifecycleTests: XCTestCase {
     /// clicking it starts the engine again.
     func testTheRestartRowAppearsOnlyWhenTheEngineIsStopped() throws {
         let supervisor = makeSupervisor()
-        let controller = makeController(status: AppSessionStatus(), supervisor: supervisor, localEngineMode: true)
+        let controller = makeController(status: AppSessionStatus(), supervisor: supervisor, thisMacEnabled: { true })
         controller.start()
 
         // Running: no row.
@@ -825,6 +938,7 @@ final class EngineLifecycleTests: XCTestCase {
             let row = try XCTUnwrap(controller.menu?.deepRow(withTitle: MenuBarController.changeHostTitle))
             XCTAssertTrue(row.isEnabled)
             XCTAssertTrue(row.target === controller)
+            XCTAssertEqual(row.toolTip, "Connect to another server; Ciaobot on this Mac keeps running in the background.")
         }
     }
 
@@ -1161,6 +1275,7 @@ final class EngineLifecycleTests: XCTestCase {
         XCTAssertTrue(view.offersThisMac)
         view.useThisMac()
         XCTAssertEqual(store.mode, .local)
+        XCTAssertEqual(store.thisMacEnabled, true, "using This Mac enables it")
         XCTAssertEqual(store.rolledBackTakeovers, 0, "a mode pick starts a fresh streak")
         XCTAssertEqual(changes, [.local])
         XCTAssertEqual(processes.spawns.count, 1, "the supervisor starts after the mode is saved")
@@ -1203,14 +1318,14 @@ final class EngineLifecycleTests: XCTestCase {
         XCTAssertEqual(processes.spawns.count, 1)
     }
 
-    /// An in-session switch reaches the delegate and the tray: after Connect
-    /// to Another Server the quit is no longer a local-engine quit.
+    /// An in-session switch reaches the delegate and the tray, and the engine
+    /// it left behind still drains on quit.
     func testAnInSessionModeSwitchUpdatesTheDelegateAndTheTray() throws {
         let supervisor = makeSupervisor()
         _ = try bringUp(supervisor)
-        let delegate = makeDelegate(mode: .local, supervisor: supervisor, launched: true)
         let store = TransientEngineModeStore()
         store.mode = .local
+        let delegate = makeDelegate(mode: .local, supervisor: supervisor, modeStore: store, launched: true)
         let view = makeExternalView(supervisor: supervisor, modeStore: store, engineMode: .local) {
             delegate.modeDidChange($0)
         }
@@ -1218,24 +1333,73 @@ final class EngineLifecycleTests: XCTestCase {
         view.connectToAnotherServer()
         XCTAssertEqual(delegate.mode, .external)
         XCTAssertEqual(menuBar.localModes, [false])
-        // The stop was a join-free stop of the running engine; quitting now
-        // never asks about an engine the app no longer owns.
-        XCTAssertEqual(shouldTerminate(delegate), .terminateNow, "no stale local mode after the switch")
-        XCTAssertEqual(dialogs.titles, [])
+        XCTAssertEqual(processes.terminated, [], "the engine keeps running")
+        XCTAssertTrue(delegate.thisMacEnabled)
+        // The engine still runs in the background, so the quit asks.
+        XCTAssertEqual(shouldTerminate(delegate), .terminateLater)
+        blockers.answerAll()
+        XCTAssertEqual(dialogs.titles, ["Quit Ciaobot?"])
     }
 
-    func testTheTrayRestartRowFollowsTheLocalMode() {
+    /// The restart row follows the engine, not the window's server: an enabled
+    /// engine that lost its port shows it while the window shows another
+    /// server; a stopped (disabled) This Mac does not.
+    func testTheTrayRestartRowFollowsTheEngineNotTheWindow() {
         let supervisor = makeSupervisor()
         _ = collidePort(supervisor)
-        let controller = makeController(status: AppSessionStatus(), supervisor: supervisor, localEngineMode: true)
+        var enabled = true
+        let controller = makeController(status: AppSessionStatus(), supervisor: supervisor,
+                                        thisMacEnabled: { enabled }, localEngineMode: false)
         controller.start()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        XCTAssertNotNil(controller.menu?.deepRow(withTitle: MenuBarController.engineStoppedRowTitle))
-        controller.setLocalEngineMode(false)
-        XCTAssertNil(controller.menu?.deepRow(withTitle: MenuBarController.engineStoppedRowTitle),
-                     "an external session has no engine row")
+        let row = controller.menu?.deepRow(withTitle: MenuBarController.engineStoppedRowTitle)
+        XCTAssertNotNil(row, "an external window still shows the engine's restart row")
+
+        enabled = false
         controller.setLocalEngineMode(true)
-        XCTAssertNotNil(controller.menu?.deepRow(withTitle: MenuBarController.engineStoppedRowTitle))
+        XCTAssertNil(controller.menu?.deepRow(withTitle: MenuBarController.engineStoppedRowTitle),
+                     "a disabled This Mac has no restart row, even in local mode")
+        let spawns = processes.spawns.count
+        controller.restartEngine(row)
+        XCTAssertEqual(processes.spawns.count, spawns, "a stale row cannot start a disabled engine")
+    }
+
+    /// Back to This Mac while its engine runs in the background: the window
+    /// connects to the running engine at once; nothing is started again.
+    func testUseThisMacReconnectsToTheRunningEngine() throws {
+        let supervisor = makeSupervisor()
+        _ = try bringUp(supervisor)
+        let store = TransientEngineModeStore()
+        store.mode = .external
+        store.thisMacEnabled = true
+        let session = AppSessionStatus()
+        let hooks = ConnectionViewTestHooks()
+        let view = ConnectionView(
+            probe: LifecycleProbe(),
+            signIn: SessionSignIn(
+                registry: SessionStoreRegistry(fileURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("EngineLifecycle-Registry-\(UUID().uuidString).json")),
+                eraser: LifecycleEraser(),
+                persistentAvailable: false
+            ),
+            session: session, lastServer: lastServer, hostStore: hostStore,
+            supervisor: supervisor, engineMode: .external, modeStore: store, testHooks: hooks, hostIsArm64: true)
+        let hostingView = NSHostingView(rootView: view)
+        hostingView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let window = NSWindow(contentRect: hostingView.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hostingView
+        hostingView.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        defer { window.orderOut(nil); window.close() }
+
+        try XCTUnwrap(hooks.useThisMac)()
+        XCTAssertEqual(store.mode, .local)
+        XCTAssertEqual(processes.spawns.count, 1, "the running engine is reused")
+        XCTAssertEqual(try XCTUnwrap(hooks.localConnectionPhase)(), .connected(Origin("https://127.0.0.1:8778")!),
+                       "connected straight to the running identity")
+        XCTAssertEqual(session.currentOrigin?.canonicalKey, "https://127.0.0.1:8778")
+        XCTAssertEqual(processes.terminated, [])
     }
 }
 

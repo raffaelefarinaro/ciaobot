@@ -37,7 +37,7 @@ from datetime import UTC, datetime, timedelta
 from importlib import resources
 from pathlib import Path
 from collections.abc import Collection, Mapping, Sequence
-from typing import Any, Callable, Coroutine, Protocol
+from typing import Any, Awaitable, Callable, Coroutine, Protocol
 from zoneinfo import ZoneInfo
 
 from ciao.jsonio import read_json_dict
@@ -124,6 +124,22 @@ LOOP_MAX_PROMPT_CHARS = 4000
 LOOP_FAIL_LIMIT = 2
 # Fields that fix a loop's lifetime at creation. They never change afterwards.
 LOOP_LIFETIME_FIELDS = frozenset({"owner_chat_id", "expires_at", "max_runs"})
+
+# Routines an agent armed (``agent_hops > 0``) get the same kind of bounds as
+# loops. A person's routine (depth 0) has none of them. An agent schedule
+# pauses itself after AGENT_SCHEDULE_MAX_RUNS runs; a person resuming it or
+# editing what it runs resets its depth to 0 and lifts the cap.
+AGENT_SCHEDULE_MAX_PER_WORKSPACE = 10
+AGENT_SCHEDULE_MIN_INTERVAL_MINUTES = 5
+AGENT_SCHEDULE_MAX_RUNS = LOOP_MAX_RUNS
+# The ``last_status`` a paused agent schedule carries, which says why.
+AGENT_RUN_CAP_STATUS = "agent_run_cap"
+# An agent-armed webhook trigger launches at most this many chats in any 24
+# hours, and this many in all until a person re-enables or re-aims it.
+AGENT_WEBHOOK_MAX_RUNS_PER_DAY = 48
+AGENT_WEBHOOK_MAX_RUNS = LOOP_MAX_RUNS
+# Agent-armed triggers per workspace, enabled or not, like agent schedules.
+AGENT_WEBHOOK_MAX_PER_WORKSPACE = AGENT_SCHEDULE_MAX_PER_WORKSPACE
 
 
 class LoopRefused(ValueError):
@@ -684,7 +700,7 @@ def restorable_user_schedule(
         description=texts["description"].strip(),
     )
     normalize_auto_archive(entry)
-    return asdict(entry)
+    return _stored_row(entry)
 
 
 def normalize_archive_policy(value: str | None) -> str:
@@ -927,6 +943,11 @@ def loop_end_reason(entry: "ScheduleEntry", now: datetime) -> str:
     return ""
 
 
+def is_agent_routine(entry: "ScheduleEntry") -> bool:
+    """A schedule an agent armed: bounded like a loop (see AGENT_SCHEDULE_*)."""
+    return entry.agent_hops > 0 and not is_owned_loop(entry) and entry.scope != "system"
+
+
 def _matches_frequency(entry: "ScheduleEntry", dt_local: datetime) -> bool:
     if entry.frequency == "manual":
         return False  # manual schedules never auto-fire
@@ -1106,8 +1127,8 @@ FAILED_RUN_STATUSES = frozenset({"error"})
 COMPLETED_RUN_STATUSES = frozenset({"ok", "skipped"})
 
 # Row status for a run whose agent found an external service unreachable and
-# armed a network retry in its chat (`ciao chat retry --action set --kind
-# network`). Neither failed nor completed: catch_up must not re-dispatch it and
+# armed a network retry in its chat (`chat_retry`).
+# Neither failed nor completed: catch_up must not re-dispatch it and
 # the Missed list must not show it. The retry turn's end writes "ok", or "error"
 # once the retry cap is spent (ProjectChatManager._settle_schedule_retry).
 RUN_STATUS_RETRYING = "retrying"
@@ -1414,6 +1435,10 @@ class ScheduleEntry:
     # means a plain prompt schedule. See ciao/schedule_command.py for the
     # dispatch outcomes (quiet exit 0 opens no chat).
     command: str = ""
+    # A command accepted from an agent proposal is approved for the original
+    # chat, project and workspace. Its target may not be automatically re-homed.
+    command_approval: str = ""
+
     scope: str = "user"
     editable: bool = True
     removable: bool = True
@@ -1428,12 +1453,27 @@ class ScheduleEntry:
     # Consecutive runs that ended ``error``. A clean run resets it; a busy skip or
     # a deferral leaves it alone. Reaching LOOP_FAIL_LIMIT ends the loop.
     fail_streak: int = 0
+    # How many agent hops each run's turn is from a person's own message: 0 for
+    # a row a person made (or asked for on a turn they typed), else one more
+    # than the agent turn that created or last edited it. Runs start at this
+    # depth, so a routine an agent arms cannot reset the agent hop limit.
+    agent_hops: int = 0
+
+    def command_scope_key(self, project_id: str, workspace_lifetime: str) -> str:
+        scope = json.dumps([
+            self.command, self.prompt, self.workspace, workspace_lifetime, self.web_chat_id, project_id,
+            self.frequency, self.interval_minutes, self.timezone_name, self.daily_time_utc,
+            self.days_of_week, self.day_of_month, self.run_at_date,
+        ])
+        return hashlib.sha256(scope.encode("utf-8")).hexdigest()
 
 
 # Stored beside a row's own fields (inside the system overlay for a system
 # routine). Not a ``ScheduleEntry`` field, so it never reaches API payloads
 # except through :meth:`ScheduleStore.revision`.
 _REV_KEY = "_rev"
+# The hop count a malformed ``agent_hops`` loads as: past any agent hop limit.
+_UNREADABLE_AGENT_HOPS = 99
 # Fields the scheduler stamps while it runs. They are not editable content: a
 # dispatch must not invalidate the revision an editor is holding.
 RUN_STATE_FIELDS = frozenset({
@@ -1454,12 +1494,23 @@ RUN_STATE_FIELDS = frozenset({
 _DIGEST_EXCLUDED = RUN_STATE_FIELDS | {"created_at", "scope", "editable", "removable"}
 
 
+def _stored_row(entry: "ScheduleEntry") -> dict:
+    """Omit optional control fields when they do not apply to this schedule."""
+    row = asdict(entry)
+    if row.get("agent_hops") == 0:
+        del row["agent_hops"]
+    if not row.get("command_approval"):
+        row.pop("command_approval", None)
+    return row
+
+
 def _editable_digest(entry: "ScheduleEntry") -> str:
-    # The loop fields are digest members only on a loop. An ordinary row's
-    # digest is the one it had before they existed, so an editor holding a
-    # revision token across this upgrade is not refused once for nothing.
+    # The loop fields are digest members only on a loop, and ``agent_hops``
+    # only when an agent armed the row. An ordinary row's digest is the one it
+    # had before they existed, so an editor holding a revision token across
+    # this upgrade is not refused once for nothing.
     excluded = _DIGEST_EXCLUDED if entry.owner_chat_id else _DIGEST_EXCLUDED | LOOP_LIFETIME_FIELDS
-    content = {k: v for k, v in asdict(entry).items() if k not in excluded}
+    content = {k: v for k, v in _stored_row(entry).items() if k not in excluded}
     raw = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
@@ -1625,14 +1676,14 @@ _DRAFT_ID = re.compile(r"^[0-9a-f]{32}$")
 _DRAFT_FIELDS = frozenset({
     "title", "description", "prompt", "frequency", "daily_time", "timezone",
     "days_of_week", "day_of_month", "run_at_date", "interval_minutes",
-    "project_id", "provider", "model", "archive_policy",
+    "project_id", "provider", "model", "archive_policy", "command", "chat_id",
 })
 
 
 def _draft_fields(fields: Mapping[str, object]) -> dict[str, object]:
     if set(fields) - _DRAFT_FIELDS:
         raise ValueError("invalid draft fields")
-    limits = {"title": 256, "description": 2000, "prompt": 16384}
+    limits = {"title": 256, "description": 2000, "prompt": 16384, "command": 4096}
     result: dict[str, object] = {}
     for key, value in fields.items():
         if key in {"day_of_month", "interval_minutes"} and type(value) is not int:
@@ -1828,6 +1879,7 @@ class ScheduleStore:
         web_chat_id: str | None = None, web_project_id: str | None = None,
         web_project_name: str = "", provider: str = "", archive_policy: str = "manual",
         workspace: str = "", title: str = "", description: str = "", command: str = "",
+        agent_hops: int = 0,
     ) -> ScheduleEntry:
         entry = self.prepare_create(
             daily_time_utc=daily_time_utc, prompt=prompt, model=model, chat_id=chat_id,
@@ -1837,6 +1889,7 @@ class ScheduleStore:
             web_project_name=web_project_name, provider=provider, archive_policy=archive_policy,
             workspace=workspace, title=title, description=description, command=command,
         )
+        entry.agent_hops = agent_hops
         with self._txn():
             data = self._load_for_write()
             row = self._serialize_entry(entry)
@@ -1914,6 +1967,7 @@ class ScheduleStore:
         title: str = "",
         workspace: str = "",
         now: datetime | None = None,
+        agent_hops: int = 0,
     ) -> ScheduleEntry:
         """Create a chat-owned loop: the only door that makes one.
 
@@ -1967,6 +2021,7 @@ class ScheduleStore:
             owner_chat_id=owner,
             expires_at=_utc_stamp(start + timedelta(minutes=duration)),
             max_runs=runs,
+            agent_hops=agent_hops,
         )
         with self._txn():
             data = self._load_for_write()
@@ -2090,6 +2145,8 @@ class ScheduleStore:
                 for retired in RETIRED_ITEM_KEYS:
                     updated.pop(retired, None)
                 updated.update({k: v for k, v in after.items() if before.get(k) != v})
+                if not merged.agent_hops:
+                    updated.pop("agent_hops", None)
                 if _editable_digest(current) != _editable_digest(merged):
                     updated[_REV_KEY] = _rev_value(item.get(_REV_KEY)) + 1
                 items[index] = updated
@@ -2512,6 +2569,14 @@ class ScheduleStore:
         # a streak of zero: old rows have none, and it only ever ends a loop early.
         if not _is_plain_int(entry.fail_streak):
             entry.fail_streak = 0
+        # Old rows have no hop count: a person made them. A value that is not a
+        # count reads as deep enough that its runs cannot start agent turns.
+        if not _is_plain_int(entry.agent_hops) or entry.agent_hops < 0:
+            entry.agent_hops = _UNREADABLE_AGENT_HOPS
+        # An agent schedule's damaged count fails closed at its run cap, so it
+        # pauses instead of running uncounted; a person's row keeps -1.
+        if is_agent_routine(entry) and (not _is_plain_int(entry.run_count) or entry.run_count < 0):
+            entry.run_count = AGENT_SCHEDULE_MAX_RUNS
         try:
             entry.command = normalize_schedule_command(entry.command)
         except ValueError:
@@ -2695,7 +2760,7 @@ class ScheduleStore:
         except json.JSONDecodeError:
             logger.exception("Failed to parse stock system schedules")
             return []
-        from ciao.core_prompt import managed_mcp_care_prompt, resolve_prompt_asset_paths
+        from ciao.core_prompt import resolve_prompt_asset_paths
 
         definitions = [
             item for item in data.get("schedules", [])
@@ -2704,8 +2769,6 @@ class ScheduleStore:
         for item in definitions:
             prompt = item.get("prompt")
             if isinstance(prompt, str):
-                if item.get("schedule_id") == CARE_SCHEDULE_BASE_ID:
-                    prompt = managed_mcp_care_prompt(prompt)
                 item["prompt"] = resolve_prompt_asset_paths(prompt)
         self._system_definitions = definitions
         return definitions
@@ -2863,7 +2926,7 @@ class ScheduleStore:
         self._save_system_state(state)
 
     def _serialize_entry(self, entry: ScheduleEntry) -> dict:
-        return asdict(entry)
+        return _stored_row(entry)
 
 
 #: The run mode for a manager built without a ``resolve_target`` (tests and
@@ -2895,6 +2958,49 @@ class _DispatchToWeb(Protocol):
 # (the loop as it was, the denied tool or "") for a loop the scheduler stopped
 # after LOOP_FAIL_LIMIT failed runs in a row.
 _OnLoopStopped = Callable[["ScheduleEntry", str], None]
+# (provider, model) -> whether the provider's endpoint answers; None when it
+# has no endpoint to probe (`ciao.providers.reachability.provider_reachable`).
+_ProviderReachable = Callable[[str, str], Awaitable["bool | None"]]
+
+# Catch-up after a wake or restart. The network can come up well after the
+# engine (a Mac waking from sleep): the pass first waits, probing with backoff,
+# for the providers it is about to run, then fires the missed runs one by one.
+# A provider still unreachable at the end of the wait does not hold the runs
+# back: a run whose turn fails before the agent starts because of the network
+# arms the chat's network retry, so it waits as "retrying" instead of failing.
+CATCH_UP_REACHABILITY_WAIT_S = 180.0
+CATCH_UP_PROBE_FIRST_DELAY_S = 5.0
+CATCH_UP_PROBE_MAX_DELAY_S = 40.0
+# Gap between two catch-up dispatches, so a wake does not open every session
+# in the same second.
+CATCH_UP_STAGGER_S = 10.0
+
+
+# The schedule loop sleeps this long between ticks.
+SCHEDULE_LOOP_INTERVAL_S = 20.0
+# A wall-clock gap this much longer than one loop interval means the machine
+# slept (or the process was suspended): `tick` only fires on the exact minute,
+# so the missed slots get the same catch-up pass a startup runs.
+WAKE_GAP_S = 5 * 60.0
+
+
+def _wall_clock() -> float:
+    """Wall time: a monotonic clock stops while a Mac sleeps, so it cannot see the gap."""
+    return time.time()
+
+
+async def _loop_sleep(seconds: float) -> None:
+    """The schedule loop's wait between ticks; tests replace it."""
+    await asyncio.sleep(seconds)
+
+
+async def _catch_up_sleep(seconds: float) -> None:
+    """The catch-up pass's waits; tests replace it with virtual time."""
+    await asyncio.sleep(seconds)
+
+
+def _catch_up_clock() -> float:
+    return time.monotonic()
 
 
 class ScheduleManager:
@@ -2925,9 +3031,22 @@ class ScheduleManager:
         owner_alive: Callable[[str], bool | None] | None = None,
         chat_awaiting_answer: Callable[[str], bool] | None = None,
         on_loop_stopped: _OnLoopStopped | None = None,
+        provider_reachable: _ProviderReachable | None = None,
+        catch_up_stagger_s: float = 0.0,
+        catch_up_grace: Callable[[], bool] | None = None,
     ) -> None:
         self._store = store
+        # True within the post-setup grace window: a wake's catch-up then
+        # leaves the system routines out, as the startup pass does.
+        self._catch_up_grace = catch_up_grace
         self._resolve_target = resolve_target
+        # Asked by `catch_up` before it fires missed runs; None skips the wait.
+        self._provider_reachable = provider_reachable
+        # True while a catch-up pass runs: a wake during the startup pass (or
+        # an earlier wake's) must not start a second one over the same slots.
+        self._catch_up_running = False
+        # Seconds between two catch-up dispatches (CATCH_UP_STAGGER_S in the engine).
+        self._catch_up_stagger_s = catch_up_stagger_s
         # Told once each time a chat-owned loop ends, so open tabs refetch.
         self._on_change = on_change
         # Told once when a loop is stopped for failing LOOP_FAIL_LIMIT runs in a
@@ -2937,8 +3056,9 @@ class ScheduleManager:
         # archived) ends it, None (its archive is in progress) skips this tick
         # so a refused archive cannot lose the loop.
         self._owner_alive = owner_alive
-        # Whether the chat holds an open question or approval for the person. A
-        # loop's wake would fail against it, so it skips and retries instead.
+        # Whether the chat holds an open question, approval or action card for
+        # the person. A loop's run would be skipped against it, so it skips and
+        # retries instead, before the run is counted.
         self._chat_awaiting_answer = chat_awaiting_answer
         self._dispatch_to_web = dispatch_to_web
         self._prepare_chat = prepare_chat
@@ -3025,6 +3145,7 @@ class ScheduleManager:
         title: str = "",
         workspace: str = "",
         now: datetime | None = None,
+        agent_hops: int = 0,
     ) -> ScheduleEntry:
         """See :meth:`ScheduleStore.create_owned_loop`."""
         return self._store.create_owned_loop(
@@ -3036,6 +3157,7 @@ class ScheduleManager:
             title=title,
             workspace=workspace,
             now=now,
+            agent_hops=agent_hops,
         )
 
     def create(
@@ -3061,6 +3183,7 @@ class ScheduleManager:
         title: str = "",
         description: str = "",
         command: str = "",
+        agent_hops: int = 0,
     ) -> ScheduleEntry:
         return self._store.create(
             daily_time_utc=daily_time_utc,
@@ -3083,6 +3206,7 @@ class ScheduleManager:
             title=title,
             description=description,
             command=command,
+            agent_hops=agent_hops,
         )
 
     def backfill_project_names(self, resolve_name) -> int:
@@ -3258,6 +3382,7 @@ class ScheduleManager:
         now: datetime,
         *,
         slot_day: str | None = None,
+        agent_routine: bool | None = None,
     ) -> str:
         """Stamp a fresh dispatch identity on ``entry`` and return it.
 
@@ -3276,6 +3401,10 @@ class ScheduleManager:
         a dispatch with none (an interval run, or a manual run before the first
         slot) simply records no completion day.
 
+        ``agent_routine`` says whether the stored row is an agent's routine,
+        for a caller that raised this run's depth on the entry (an agent's
+        run-now on a person's routine is not counted against it).
+
         The caller persists the entry; this only mutates it.
         """
         if slot_day is None:
@@ -3285,7 +3414,33 @@ class ScheduleManager:
             )
         dispatch_id = new_dispatch_id(slot_day)
         entry.last_dispatch_id = dispatch_id
+        if is_agent_routine(entry) if agent_routine is None else agent_routine:
+            # Counted in the dispatch's own write: a run that starts is a run.
+            entry.run_count += 1
         return dispatch_id
+
+    def _agent_run_capped(
+        self, entry: ScheduleEntry, base: ScheduleEntry, *, agent_routine: bool | None = None,
+    ) -> bool:
+        """Pause an agent schedule that has used its runs, instead of firing it.
+
+        The row stays, paused, with ``last_status`` saying why, so the person
+        sees it in Automations and can resume it (which lifts the cap).
+        """
+        routine = is_agent_routine(entry) if agent_routine is None else agent_routine
+        if not routine or entry.run_count < AGENT_SCHEDULE_MAX_RUNS:
+            return False
+        if entry.enabled or entry.last_status != AGENT_RUN_CAP_STATUS:
+            logger.warning(
+                "Schedule %s armed by an agent reached %d runs; pausing it until a person resumes it",
+                entry.schedule_id, AGENT_SCHEDULE_MAX_RUNS,
+            )
+            entry.enabled = False
+            entry.last_status = AGENT_RUN_CAP_STATUS
+            self._persist(entry, base)
+            if self._on_change is not None:
+                self._on_change()
+        return True
 
     async def _dispatch_entry(
         self,
@@ -3413,7 +3568,9 @@ class ScheduleManager:
         entry.last_status = "missing-chat"
         self._persist(entry, base)
 
-    async def _fire_interval(self, entry: ScheduleEntry, now: datetime) -> str | None:
+    async def _fire_interval(
+        self, entry: ScheduleEntry, now: datetime, *, agent_routine: bool | None = None,
+    ) -> str | None:
         """Start one interval run. Returns the target chat id, or None.
 
         ``prepare_chat`` may re-point ``entry.web_chat_id`` at a replacement
@@ -3443,6 +3600,8 @@ class ScheduleManager:
         # As read, before prepare_chat may re-point the binding: the scoped
         # write persists that re-home and nothing else.
         base = dataclasses.replace(entry)
+        if self._agent_run_capped(entry, base, agent_routine=agent_routine):
+            return None
         _, model, mode, provider = (
             self._resolve_target(entry)
             if self._resolve_target is not None
@@ -3482,7 +3641,7 @@ class ScheduleManager:
         # Interval entries have no expected slot (compute_last_expected_run
         # returns None for them), so the id carries no occurrence — it is here
         # purely so a superseded run cannot write its status over a newer one.
-        dispatch_id = self._begin_dispatch(entry, now, slot_day="")
+        dispatch_id = self._begin_dispatch(entry, now, slot_day="", agent_routine=agent_routine)
         if not self._persist(entry, base):
             # Deleted since it was read: nothing may start for a row that is gone.
             return None
@@ -3611,7 +3770,7 @@ class ScheduleManager:
         await self._fire_interval(entry, now)
 
     async def _dispatch_interval_now(
-        self, entry: ScheduleEntry, now: datetime | None = None
+        self, entry: ScheduleEntry, now: datetime | None = None, *, agent_routine: bool | None = None,
     ) -> dict:
         """Fire one interval run immediately, even while the entry is disabled."""
         result: dict = {
@@ -3634,7 +3793,7 @@ class ScheduleManager:
                 "status": "busy",
                 "chat_id": entry.web_chat_id or "",
             }
-        chat_id = await self._fire_interval(entry, current)
+        chat_id = await self._fire_interval(entry, current, agent_routine=agent_routine)
         if self._store.get(entry.schedule_id) is None:
             # Deleted while the run was being started: nothing started.
             return {**result, "status": "refused", "error": "the schedule was deleted"}
@@ -3643,7 +3802,7 @@ class ScheduleManager:
         return {**result, "status": "started", "chat_id": chat_id or ""}
 
     async def dispatch_now(
-        self, schedule_id: str, *, now: datetime | None = None
+        self, schedule_id: str, *, now: datetime | None = None, agent_hops: int = 0
     ) -> dict:
         """Trigger a schedule immediately through the chat pipeline.
 
@@ -3656,10 +3815,22 @@ class ScheduleManager:
         both the dispatch stamp and the occurrence this run is credited to are
         read from, so a caller that has to place a manual run relative to a
         slot (the overlap tests) can say when it happened.
+
+        ``agent_hops`` is the depth of the agent turn that asked for this run;
+        this run alone starts at least that deep, and the row keeps its own.
         """
         entry = self._store.get(schedule_id)
         if entry is None:
             raise ValueError(f"Schedule '{schedule_id}' not found.")
+        if self._agent_run_capped(entry, dataclasses.replace(entry)):
+            return {"schedule_id": entry.schedule_id, "status": "refused",
+                    "error": f"an agent's schedule pauses after {AGENT_SCHEDULE_MAX_RUNS} runs; "
+                             "a person resuming it lifts the cap"}
+        # Counting follows the stored row: an agent's run-now on a person's
+        # routine runs at the agent's depth but is not an agent routine's run.
+        agent_routine = is_agent_routine(entry)
+        # Before `base` is taken, so the per-run depth is never written back.
+        entry.agent_hops = max(entry.agent_hops, agent_hops)
         base = dataclasses.replace(entry)
         if self._admission_refuses():
             return self._deferred_result(entry)
@@ -3671,7 +3842,7 @@ class ScheduleManager:
             return {"status": "refused", "error": refusal}
         current = now or _now_utc()
         if is_interval(entry):
-            return await self._dispatch_interval_now(entry, current)
+            return await self._dispatch_interval_now(entry, current, agent_routine=agent_routine)
         _, model, mode, provider = (
             self._resolve_target(entry)
             if self._resolve_target is not None
@@ -3687,7 +3858,7 @@ class ScheduleManager:
         # serves today's slot, and one before it serves yesterday's, which is
         # the same rule `was_dispatched_since` has always applied to the
         # dispatch stamp.
-        self._begin_dispatch(entry, current)
+        self._begin_dispatch(entry, current, agent_routine=agent_routine)
         # Always dispatch in the background for manual "Run now" so the API can
         # return the prepared chat_id immediately and the PWA can link to the
         # live run while it is still streaming.
@@ -3804,6 +3975,8 @@ class ScheduleManager:
                     if current_weekday not in entry.days_of_week:
                         continue
             # frequency == "daily" → no filter, always fires
+            if self._agent_run_capped(entry, base):
+                continue
             _, model, mode, provider = (
                 self._resolve_target(entry)
                 if self._resolve_target is not None
@@ -3948,6 +4121,73 @@ class ScheduleManager:
 
         Returns the list of schedule_ids that were fired.
         """
+        if self._catch_up_running:
+            # A wake arrived while a pass (startup or an earlier wake) is still
+            # waiting or staggering: that pass covers the same missed slots.
+            logger.info("Schedule catch-up already running; skipping this pass")
+            return []
+        self._catch_up_running = True
+        try:
+            return await self._catch_up(now, skip_system=skip_system)
+        finally:
+            self._catch_up_running = False
+
+    def _catch_up_due(
+        self, entry: ScheduleEntry, current: datetime, *, skip_system: bool,
+    ) -> tuple[str, BridgeMode, str, datetime, str, bool, datetime] | None:
+        """What a catch-up would fire for ``entry`` now, or None when nothing is missed.
+
+        Returns (model, mode, provider, last_expected, expected_day,
+        recovering, localized). Read-only apart from the agent-run cap check.
+        """
+        base = dataclasses.replace(entry)
+        # Manual and disabled schedules never auto-fire.
+        if entry.frequency == "manual" or not entry.enabled:
+            return None
+        if is_interval(entry) or (skip_system and entry.scope == "system"):
+            return None
+        if entry.frequency == "once":
+            # One-shot schedules do not catch up across days. A `once`
+            # reminder whose target time was missed while the server was
+            # down is stale by the time it would fire — dispatching it now
+            # un-backdated would tell the agent nothing is late. The
+            # operator-action strip surfaces these as a single collapsed
+            # tile (see `operator_actions.detect_actions`), where the
+            # operator decides whether the reminder is still relevant.
+            # The regular `tick()` still fires a `once` schedule on its
+            # exact target date; only the catch-up path is suppressed.
+            return None
+        localized = current.astimezone(ZoneInfo(entry.timezone_name))
+        last_expected = compute_last_expected_run(entry, now=current)
+        if last_expected is None:
+            return None
+        expected_day = last_expected.date().isoformat()
+        # Both guards below read a dispatch, not a result. When the run
+        # that dispatch started ended in failure the slot was not served,
+        # so the guards are bypassed and the occurrence is recovered —
+        # once. `last_recovered_on` is the bound: a recovery that fails
+        # again (or that takes the server down with it) leaves the entry
+        # flagged missed for the operator instead of re-firing on every
+        # subsequent restart.
+        recovering = (
+            run_failed_since(entry, last_expected)
+            and entry.last_recovered_on != expected_day
+        )
+        if not recovering:
+            if entry.last_triggered_on and entry.last_triggered_on >= expected_day:
+                return None
+            if was_dispatched_since(entry, last_expected):
+                return None
+        if self._agent_run_capped(entry, base):
+            return None
+        _, model, mode, provider = (
+            self._resolve_target(entry)
+            if self._resolve_target is not None
+            else ("claude", entry.model, NO_RESOLVER_RUN_MODE, entry.provider)
+        )
+        return model, mode, provider, last_expected, expected_day, recovering, localized
+
+    async def _catch_up(self, now: datetime | None, *, skip_system: bool) -> list[str]:
         if self._admission_refuses():
             # Deferred, not lost: a missed one-shot is still in the store and
             # is caught up once admission reopens or on its next exact tick.
@@ -3962,53 +4202,38 @@ class ScheduleManager:
         # a fresh install's rows must be stamped.
         self._record_first_seen(current)
         fired: list[str] = []
+        due: list[tuple[ScheduleEntry, tuple[str, BridgeMode, str, datetime, str, bool, datetime] | None]] = []
         for entry in self._store.list_entries():
+            first_decision = self._catch_up_due(entry, current, skip_system=skip_system)
+            if first_decision is not None:
+                due.append((entry, first_decision))
+        if not due:
+            return fired
+        await self._await_catch_up_providers(
+            {(decided[2], decided[0]) for _, decided in due if decided is not None}
+        )
+        waited = self._provider_reachable is not None or self._catch_up_stagger_s > 0
+        for index, (entry, decision) in enumerate(due):
+            if index and self._catch_up_stagger_s > 0:
+                await _catch_up_sleep(self._catch_up_stagger_s)
+            if waited:
+                # The pass waited: re-read the row, which may have been edited,
+                # paused, deleted or already run meanwhile, decide again from
+                # what it says now, and stamp the time it actually fires.
+                if self._admission_refuses():
+                    logger.info("Schedule catch-up stopped: a server update is pending")
+                    break
+                current_row = self._store.get(entry.schedule_id)
+                if current_row is None:
+                    continue
+                entry = current_row
+                if now is None:
+                    current = _now_utc()
+                decision = self._catch_up_due(entry, current, skip_system=skip_system)
+            if decision is None:
+                continue
             base = dataclasses.replace(entry)
-            # Manual and disabled schedules never auto-fire.
-            if entry.frequency == "manual" or not entry.enabled:
-                continue
-            if is_interval(entry) or (skip_system and entry.scope == "system"):
-                continue
-            tz = ZoneInfo(entry.timezone_name)
-            localized = current.astimezone(tz)
-
-            if entry.frequency == "once":
-                # One-shot schedules do not catch up across days. A `once`
-                # reminder whose target time was missed while the server was
-                # down is stale by the time it would fire — dispatching it now
-                # un-backdated would tell the agent nothing is late. The
-                # operator-action strip surfaces these as a single collapsed
-                # tile (see `operator_actions.detect_actions`), where the
-                # operator decides whether the reminder is still relevant.
-                # The regular `tick()` still fires a `once` schedule on its
-                # exact target date; only the catch-up path is suppressed.
-                continue
-
-            last_expected = compute_last_expected_run(entry, now=current)
-            if last_expected is None:
-                continue
-            expected_day = last_expected.date().isoformat()
-            # Both guards below read a dispatch, not a result. When the run
-            # that dispatch started ended in failure the slot was not served,
-            # so the guards are bypassed and the occurrence is recovered —
-            # once. `last_recovered_on` is the bound: a recovery that fails
-            # again (or that takes the server down with it) leaves the entry
-            # flagged missed for the operator instead of re-firing on every
-            # subsequent restart.
-            recovering = (
-                run_failed_since(entry, last_expected)
-                and entry.last_recovered_on != expected_day
-            )
-            if not recovering:
-                if entry.last_triggered_on and entry.last_triggered_on >= expected_day:
-                    continue
-                if was_dispatched_since(entry, last_expected):
-                    continue
-            _, model, mode, provider = (
-                self._resolve_target(entry)
-                if self._resolve_target is not None
-                else ("claude", entry.model, NO_RESOLVER_RUN_MODE, entry.provider)
-            )
+            model, mode, provider, last_expected, expected_day, recovering, localized = decision
             logger.info(
                 "Schedule %s: catch-up fire (latest missed %s, now %s%s)",
                 entry.schedule_id,
@@ -4041,10 +4266,81 @@ class ScheduleManager:
             fired.append(entry.schedule_id)
         return fired
 
+    async def _await_catch_up_providers(self, providers: set[tuple[str, str]]) -> None:
+        """Wait, bounded, until every provider the catch-up will run answers.
+
+        Polls with exponential backoff for at most CATCH_UP_REACHABILITY_WAIT_S.
+        A provider with no endpoint to probe, or whose probe raised, counts as
+        reachable: the wait only ever delays the pass, it never drops a run.
+        Ends as soon as a restart drain closes admission: the pass holds
+        ``work_count`` up while it waits, and the caller stops on the same check.
+        """
+        if self._provider_reachable is None or not providers:
+            return
+        probe = self._provider_reachable
+        pending = sorted(providers)
+        deadline = _catch_up_clock() + CATCH_UP_REACHABILITY_WAIT_S
+        delay = CATCH_UP_PROBE_FIRST_DELAY_S
+        waited = False
+        while True:
+            results = await asyncio.gather(
+                *(probe(provider, model) for provider, model in pending), return_exceptions=True,
+            )
+            pending = [key for key, result in zip(pending, results) if result is False]
+            if self._admission_refuses():
+                return
+            if not pending:
+                if waited:
+                    logger.info("Schedule catch-up: providers reachable again; firing missed runs")
+                return
+            remaining = deadline - _catch_up_clock()
+            if remaining <= 0:
+                logger.warning(
+                    "Schedule catch-up: %s still unreachable after %ds; firing anyway "
+                    "(a run that cannot reach its provider arms its network retry)",
+                    ", ".join(sorted({provider for provider, _ in pending})),
+                    int(CATCH_UP_REACHABILITY_WAIT_S),
+                )
+                return
+            if not waited:
+                logger.info(
+                    "Schedule catch-up: waiting up to %ds for %s to become reachable",
+                    int(CATCH_UP_REACHABILITY_WAIT_S),
+                    ", ".join(sorted({provider for provider, _ in pending})),
+                )
+            waited = True
+            await _catch_up_sleep(min(delay, remaining))
+            delay = min(delay * 2, CATCH_UP_PROBE_MAX_DELAY_S)
+
+    def _note_wake(self, gap_s: float) -> asyncio.Task[Any] | None:
+        """Start the catch-up pass after a sleep, unless one is already running."""
+        if self._catch_up_running:
+            return None
+        logger.info("Schedule loop woke after %ds; running catch-up for missed slots", int(gap_s))
+
+        async def run() -> None:
+            try:
+                grace = self._catch_up_grace is not None and bool(self._catch_up_grace())
+                fired = await self.catch_up(skip_system=grace)
+                if fired:
+                    logger.info("Wake catch-up fired %d schedule(s): %s", len(fired), ", ".join(fired))
+            except Exception:
+                logger.exception("Wake catch-up failed")
+
+        task = asyncio.create_task(run(), name="schedule-wake-catch-up")
+        # Tracked like a run task, so `stop` cancels and joins it.
+        self._run_tasks.add(task)
+        task.add_done_callback(self._run_tasks.discard)
+        return task
+
     async def _loop(self) -> None:
         while True:
             try:
                 await self.tick()
             except Exception:
                 logger.exception("Schedule loop tick failed")
-            await asyncio.sleep(20)
+            before = _wall_clock()
+            await _loop_sleep(SCHEDULE_LOOP_INTERVAL_S)
+            gap = _wall_clock() - before
+            if gap > SCHEDULE_LOOP_INTERVAL_S + WAKE_GAP_S:
+                self._note_wake(gap)

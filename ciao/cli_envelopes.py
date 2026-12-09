@@ -160,7 +160,7 @@ LEGACY_CODE_MODE_CONTINUE_PROMPT = (
     "access are loaded. Continue the user's request."
 )
 
-#: The hidden turn the drive loop sends after an agent ran `ciao chat reload`:
+#: The hidden turn the drive loop sends after an agent called `chat_reload`:
 #: the provider was dropped at the end of the turn and the session resumed.
 #: Not something the user typed: renderers hide it and turn counters skip it.
 RELOAD_CONTINUE_PROMPT = (
@@ -278,12 +278,6 @@ def _real_task_ids(body: str) -> list[str]:
     ]
 
 
-def task_notification_fields(content: str) -> dict[str, str] | None:
-    """Fields of the first ``<task-notification>`` anywhere in ``content``."""
-    match = TASK_NOTIFICATION_RE.search(content)
-    return _fields_from_task_notification(match.group(1)) if match else None
-
-
 def envelope_notifications(content: str) -> list[tuple[dict[str, str], list[str]]]:
     """Return the leading notifications and their real task ids.
 
@@ -299,45 +293,6 @@ def envelope_notifications(content: str) -> list[tuple[dict[str, str], list[str]
             _real_task_ids(match.group(1)),
         )
         for match in _leading_task_notification_matches(content)
-    ]
-
-
-def _task_statuses_from_body(body: str, default_status: str) -> list[tuple[str, str]]:
-    pending: list[str] = []
-    current = default_status or "completed"
-    statuses: list[tuple[str, str]] = []
-    for tag, text in INNER_TAG_RE.findall(body):
-        value = text.strip()
-        if tag == "task-id":
-            if value and not value.startswith(_TASK_ID_SENTINEL_PREFIX):
-                pending.append(value)
-        elif tag == "status":
-            current = value or default_status or "completed"
-            statuses.extend((task_id, current) for task_id in pending)
-            pending.clear()
-    statuses.extend((task_id, current) for task_id in pending)
-    return statuses
-
-
-def envelope_notification_task_statuses(content: str) -> list[tuple[str, str]]:
-    """Return real task ids and their statuses from the leading notifications."""
-    if opening_envelope_tag(content) != "task-notification":
-        return []
-    out: list[tuple[str, str]] = []
-    for match in _leading_task_notification_matches(content):
-        body = match.group(1)
-        fields = _fields_from_task_notification(body)
-        default_status = fields.get("status", "") or "completed"
-        out.extend(_task_statuses_from_body(body, default_status))
-    return out
-
-
-def notification_task_ids(content: str) -> list[str]:
-    """Return every real task id in the leading notification run."""
-    return [
-        task_id
-        for _fields, task_ids in envelope_notifications(content)
-        for task_id in task_ids
     ]
 
 
@@ -361,6 +316,10 @@ _RUN_ID_RE = re.compile(r"[^,()]+")
 # First summary line of a Task subagent completion: 'Agent "X" finished'.
 _AGENT_SUMMARY_RE = re.compile(r'^Agent "(?P<label>.*)" [a-z]')
 _AGENT_TAIL_LINES = 50
+# The output file a shell's notification names: absolute, Claude's ``tasks/<task id>.output``
+# shape, no ``.``/``..`` segment and no whitespace. Shown as the notice's log path, never read.
+_OUTPUT_FILE_RE = re.compile(r"/(?:(?!\.{1,2}/)[^/\s]+/)*tasks/(?P<task>[A-Za-z0-9_-]{1,64})\.output")
+_OUTPUT_FILE_CHARS = 512
 
 
 @dataclass(frozen=True)
@@ -374,6 +333,8 @@ class NativeTaskRun:
     error: str
     # Last lines of a subagent's inline report; shells carry none.
     tail: tuple[str, ...] = ()
+    # The shell's output file, as the notification names it ("" when it names none that fits).
+    output_file: str = ""
 
 
 def _native_status(raw_status: str) -> str:
@@ -412,9 +373,9 @@ def native_task_run(fields: dict[str, str]) -> NativeTaskRun | None:
     """Parse a task-notification's fields into a native shell completion.
 
     None for subagent completions (``Agent "X" ...``) and mid-stream
-    ``Monitor event`` lines. The notice carries only a summary: the
-    ``output-file`` is not copied into the notice, so there is deliberately no
-    log path and no output tail.
+    ``Monitor event`` lines. The ``output-file`` becomes the run's log path when
+    it is the file of this task id (see ``_output_file``); the file is never
+    read, so there is no output tail.
     """
     match = _NATIVE_SUMMARY_RE.match(fields.get("summary", "").strip())
     if match is None:
@@ -433,5 +394,14 @@ def native_task_run(fields: dict[str, str]) -> NativeTaskRun | None:
     # One line: the frontend parser reads the notice line by line.
     error = " ".join((match.group("other") or "").split())
     return NativeTaskRun(
-        label=label, run_id=run_id, status=status, exit_code=exit_code, error=error
+        label=label, run_id=run_id, status=status, exit_code=exit_code, error=error,
+        output_file=_output_file(fields.get("output-file", ""), task_id),
     )
+
+
+def _output_file(path: str, task_id: str) -> str:
+    """*path* when it is the output file of *task_id* in Claude's shape, else ""."""
+    if not path or len(path) > _OUTPUT_FILE_CHARS:
+        return ""
+    match = _OUTPUT_FILE_RE.fullmatch(path)
+    return path if match is not None and match.group("task") == task_id else ""

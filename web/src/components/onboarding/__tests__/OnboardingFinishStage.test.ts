@@ -29,10 +29,18 @@ describe('OnboardingFinishStage', () => {
     const wrapper = mount(OnboardingFinishStage, { props: { context, busy: false } })
     await flushPromises()
     const text = wrapper.text()
-    expect(text).toContain('off-machine backup is not verified')
+    expect(text).toContain('A backup remote is set; not checked yet')
     expect(text).toContain('attention')
     // A chosen model is not proof that it can reply.
-    expect(text).toContain('not yet verified')
+    expect(text).toContain('Ciaobot checks this on your first chat')
+  })
+
+  it('leaves out the first task on a short journey', async () => {
+    payloads()
+    const wrapper = mount(OnboardingFinishStage, { props: { context: { ...context, journey: 'short' as const }, busy: false } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Model')
+    expect(wrapper.find('#first-task').exists()).toBe(false)
   })
 
   it('reports readiness to the shell and never completes by itself', async () => {

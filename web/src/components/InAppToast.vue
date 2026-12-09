@@ -4,6 +4,9 @@
       v-for="t in visibleToasts"
       :key="t.id"
       class="toast"
+      :data-chat-id="t.chat_id"
+      :data-notification-kind="t.notificationKind"
+      :data-notification-event-id="t.notificationEventId"
       :class="{ 'toast-error': t.variant === 'error', 'toast-swiping': swipeId === t.id }"
       :style="swipeId === t.id ? swipeStyle : undefined"
       :role="t.variant === 'error' ? 'alert' : 'status'"
@@ -16,7 +19,7 @@
       <div class="toast-title">{{ t.title }}</div>
       <div class="toast-body">{{ t.body }}</div>
       <button
-        v-if="t.variant === 'error'"
+        v-if="t.variant === 'error' && !t.noFix"
         class="toast-fix"
         @click.stop="onFix(t)"
       >{{ t.restoreDraft ? 'Restore draft' : (t.fixRoute ? (t.fixLabel || 'Fix in Settings') : 'Fix this error') }}</button>

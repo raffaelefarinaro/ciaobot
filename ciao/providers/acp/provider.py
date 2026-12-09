@@ -13,8 +13,9 @@ import contextlib
 import json
 import logging
 import math
+import os
 import time
-from collections.abc import AsyncGenerator, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -37,12 +38,20 @@ from ciao.models import (
 )
 from ciao import adapter_install
 from ciao.adapter_install import AdapterNotReady
+from ciao.providers import reachability
+from ciao.providers.connect_errors import classify_connection_error
 from ciao.cli_envelopes import CONTEXT_URI
-from ciao.providers.acp.connection import AcpConnection, AgentStartError, AgentVersionError
+from ciao.providers.acp.connection import (
+    SUBAGENT_SESSION_UPDATE,
+    AcpConnection,
+    AgentStartError,
+    AgentVersionError,
+)
 from ciao.providers.acp.normalize import UpdateNormalizer
 from ciao.providers.acp.permissions import PermissionBroker
 from ciao.providers.acp.session import (
-    AcpSession, ManagedMcpError, ModeNotApplied, PromptDispatchRefused, SessionJournal, journal_file,
+    AcpSession, ManagedMcpError, ModeNotApplied, ModelNotConfirmed, PromptDispatchRefused,
+    SessionJournal, journal_file,
 )
 from ciao.providers.acp.spec import AgentSpec
 from ciao.redact import redact_text
@@ -58,7 +67,9 @@ from ciao.providers.base import (
 
 logger = logging.getLogger(__name__)
 
-_CATALOG_TTL_S = 300.0
+_CATALOG_TTL_S = 3600.0
+_CATALOG_REFRESH_MIN_AGE_S = 300.0
+_CATALOG_REFRESH_CONCURRENCY = 4
 _CATALOG_PROBE_TIMEOUT_S = 25.0
 _CATALOG_DISCARD_TIMEOUT_S = 3.0
 _CATALOG_LOGOUT_WAIT_S = 32.0
@@ -66,9 +77,11 @@ _CATALOG_REQUEST_TIMEOUT_S = 45.0
 _MANAGED_MCP_SESSION_TIMEOUT_S = 30.0
 _MANAGED_MCP_DISCOVERY_TIMEOUT_S = 10.0
 _MANAGED_MCP_DISCOVERY_POLL_S = 0.05
-# Successful probes only: a failed probe is retried on the next call.
+# Successful probes only: a failed refresh keeps the last good rows and is retried.
 _catalog_cache: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
-_catalog_probes: dict[tuple[str, str], tuple[int, asyncio.Task[list[dict[str, Any]]]]] = {}
+_catalog_probes: dict[
+    tuple[str, str], tuple[int, asyncio.Task[list[dict[str, Any]] | None]]
+] = {}
 _catalog_epochs: dict[str, int] = {}
 _pending_catalog_logouts: dict[str, set[asyncio.Task[Any]]] = {}
 
@@ -111,7 +124,158 @@ def invalidate_acp_catalog(agent_id: str) -> None:
         _catalog_cache.pop(key, None)
 
 
+async def refresh_cached_catalogs(config: object) -> None:
+    """Refresh every stale cached ACP model catalog in the background.
+
+    Catalogs are cached per provider and workspace. Only pairs already read by
+    callers are probed; an entry refreshed in the last five minutes is left
+    alone, and a workspace whose directory is gone is dropped instead of being
+    probed hourly.
+    """
+    cached_keys = list(_catalog_cache)
+    if not cached_keys:
+        return
+
+    from ciao import provider_registry
+
+    adapters: dict[str, type[BaseProvider]] = {}
+    for descriptor in provider_registry.descriptors():
+        if not descriptor.acp_spec_path or not provider_registry.is_enabled(config, descriptor.id):
+            continue
+        adapters[descriptor.id] = descriptor.factory()
+
+    now = time.monotonic()
+    semaphore = asyncio.Semaphore(_CATALOG_REFRESH_CONCURRENCY)
+
+    async def refresh(adapter: type[BaseProvider], workspace_root: Path) -> list[dict[str, Any]]:
+        async with semaphore:
+            return await adapter.model_catalog(workspace_root, force=True)
+
+    refreshes = []
+    for key in cached_keys:
+        agent_id, workspace_root = key
+        adapter = adapters.get(agent_id)
+        cached = _catalog_cache.get(key)
+        if adapter is None or cached is None:
+            continue
+        if now - cached[0] < _CATALOG_REFRESH_MIN_AGE_S:
+            continue
+        root = Path(workspace_root)
+        if not root.is_dir():
+            _catalog_cache.pop(key, None)
+            continue
+        refreshes.append(refresh(adapter, root))
+
+    if not refreshes:
+        return
+    results = await asyncio.gather(*refreshes, return_exceptions=True)
+    for result in results:
+        if isinstance(result, Exception):
+            logger.warning("model catalog background refresh failed (%s).", type(result).__name__)
+
+
+async def shutdown_catalog_probes() -> None:
+    """Cancel and drain probe sessions before the app closes."""
+    probes = [task for _, task in _catalog_probes.values()]
+    for task in probes:
+        task.cancel()
+    if probes:
+        await asyncio.gather(*probes, return_exceptions=True)
+    _catalog_probes.clear()
+
+
+async def run_catalog_refresh_loop(
+    config: object,
+    *,
+    interval_s: float | None = None,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> None:
+    """Keep cached model catalogs warm, refreshing each stale entry periodically."""
+    interval = _CATALOG_TTL_S if interval_s is None else interval_s
+    while True:
+        await sleep(interval)
+        try:
+            await refresh_cached_catalogs(config)
+        except Exception as exc:  # noqa: BLE001 — a background refresh must not stop future hours
+            logger.warning("model catalog background refresh failed (%s).", type(exc).__name__)
+
+
 _DESCRIPTION_MAX = 80
+
+
+_ERROR_KIND_KEYS = ("errorName", "errorKind", "codexErrorInfo")
+
+
+def _error_kind(exc: BaseException) -> str:
+    """Name a failure for the log without its message, which can carry private text."""
+    kind = type(exc).__name__
+    data = getattr(exc, "data", None) if isinstance(exc, RequestError) else None
+    if isinstance(data, Mapping):
+        for key in _ERROR_KIND_KEYS:
+            value = data.get(key)
+            if isinstance(value, str):
+                name = "".join(ch for ch in value if ch.isascii() and (ch.isalnum() or ch in "._-"))[:64]
+                if name:
+                    return f"{kind}:{name}"
+    return kind
+
+
+# Phases from which the prompt may have reached the agent. A failure in any
+# earlier phase (start, session open, discovery, config, prompt preparation)
+# means nothing ran.
+_PROMPT_PHASES = frozenset({"begin_execution", "prompt"})
+
+# Error text of a failed request that names a network cause, beyond the shared
+# connection-error markers (`connect_errors`). Node's and the SDKs' own words.
+_NETWORK_MARKERS = (
+    "fetch failed",
+    "eai_again",
+    "enetunreach",
+    "ehostunreach",
+    "econnreset",
+    "network is unreachable",
+    "no route to host",
+    "socket hang up",
+)
+# A request that failed for one of these is the account's, never the network's.
+_NOT_NETWORK_MARKERS = ("rate limit", "rate_limit", "usage limit", "quota", "overloaded", "credit balance")
+_ERROR_TEXT_MAX = 4000
+
+
+def pre_agent_failure_cause(exc: BaseException, *, connection_alive: bool) -> str:
+    """Why a turn failed before its prompt reached the agent: "network", "other" or "unknown".
+
+    Narrow on purpose: only a failure that names a network cause is "network".
+    An adapter that died (``connection_alive`` False) or a local error is
+    "other", as is any JSON-RPC error other than an internal error (auth
+    required, invalid params, not found). An internal error or a session-setup
+    timeout that names no cause is "unknown": claude-agent-acp reports a Claude
+    Code that could not start as a bare internal error whose ``data.details``
+    is the SDK's message, and a session that never opens as a timeout, so the
+    caller decides those by probing the provider's endpoint.
+    """
+    if not connection_alive:
+        return "other"
+    if isinstance(exc, TimeoutError):
+        return "unknown"
+    if not isinstance(exc, RequestError):
+        return "other"
+    if exc.code != -32603:
+        return "other"
+    try:
+        detail = json.dumps(exc.data, default=str) if exc.data is not None else ""
+    except (TypeError, ValueError):
+        detail = ""
+    text = f"{exc.args[0] if exc.args else ''} {detail}"[:_ERROR_TEXT_MAX].lower()
+    if any(marker in text for marker in _NOT_NETWORK_MARKERS):
+        return "other"
+    category = classify_connection_error(text)
+    if category in {"auth", "reauth"}:
+        return "other"
+    if category in {"dns", "refused", "connect"} or any(marker in text for marker in _NETWORK_MARKERS):
+        return "network"
+    # "timed out" alone does not say whether the network or the CLI stalled.
+    return "unknown"
 
 
 def _short_description(description: object) -> str:
@@ -214,6 +378,10 @@ class AgentClient(acp.Client):
             return RequestPermissionResponse(outcome=DeniedOutcome())
         call = tool_call.model_dump(by_alias=True, exclude_none=True)
         stored = [option.model_dump(by_alias=True, exclude_none=True) for option in options]
+        session = self._target_session()
+        if session is not None and session.owns_child_session(session_id):
+            # A subagent's request is the chat's: the PWA answers it under the chat's session.
+            session_id = session.session_id
         outcome = await broker.request(session_id, call, stored)
         if outcome.get("outcome") == "selected":
             # The broker selects only options with a usable optionId, so this is never None.
@@ -312,8 +480,11 @@ class AcpProvider(BaseProvider):
         """Events for one extension notification the agent sends (``_<method>`` on the wire).
 
         ``normalizer`` is the live session's, so tool facts carry over from ``session/update``.
-        The default ignores every notification.
+        A subagents-RFD update the SDK does not type arrives as ``SUBAGENT_SESSION_UPDATE`` (only
+        for a spec with ``subagent_sessions``). The default ignores every other notification.
         """
+        if method == SUBAGENT_SESSION_UPDATE:
+            return normalizer.feed_subagent(payload)
         return []
 
     @classmethod
@@ -374,7 +545,7 @@ class AcpProvider(BaseProvider):
                     await self._start(request, key)
                 except AgentVersionError as exc:
                     # The gate's refusal is a fixed, user-facing sentence by design.
-                    yield ResultEvent(type="result", is_error=True, result=str(exc))
+                    yield ResultEvent(type="result", is_error=True, result=str(exc), prompt_not_sent=True)
                     return
                 except AgentStartError as exc:
                     # The adapter's error text and stderr stay in the log (stderr keyword-redacted);
@@ -393,7 +564,7 @@ class AcpProvider(BaseProvider):
                     result = f"{self.spec.id} agent did not start."
                     if isinstance(exc.__cause__, AdapterNotReady):
                         result = f"{self.spec.id} agent did not start: {exc.__cause__}"
-                    yield ResultEvent(type="result", is_error=True, result=result)
+                    yield ResultEvent(type="result", is_error=True, result=result, prompt_not_sent=True)
                     return
             connection = self._connection
             assert connection is not None
@@ -423,8 +594,23 @@ class AcpProvider(BaseProvider):
             try:
                 phase = "config"
                 applied = await session.apply(
-                    mode=request.mode, model=request.model, thinking=request.thinking_level
+                    mode=request.mode, model=request.model, thinking=request.thinking_level,
+                    require_selected_model=request.require_selected_model,
                 )
+            except ModelNotConfirmed:
+                # Same outcome as ModeNotApplied below: the prompt never reached the agent.
+                # prompt_not_sent makes the chat's Retry re-send the original request (here
+                # the delegated task prompt) rather than "continue" a turn the agent never
+                # saw, and the session id keeps that retry in this session.
+                logger.warning("%s did not start the turn: the selected model was not confirmed.", self.spec.id)
+                yield ResultEvent(
+                    type="result",
+                    is_error=True,
+                    result=f"{self.spec.id} could not confirm the selected model; the turn did not run.",
+                    session_id=session.session_id,
+                    prompt_not_sent=True,
+                )
+                return
             except ModeNotApplied:
                 # The chat asked for a mode the agent would not hold, so nothing runs. The session
                 # id still goes out: the retry resumes this session rather than opening another.
@@ -434,6 +620,7 @@ class AcpProvider(BaseProvider):
                     is_error=True,
                     result=f"{self.spec.id} could not set the requested mode; the turn did not run.",
                     session_id=session.session_id,
+                    prompt_not_sent=True,
                 )
                 return
             for event in applied:
@@ -486,7 +673,6 @@ class AcpProvider(BaseProvider):
                 async with aclosing(session.prompt(
                     blocks,
                     display=request.visible_prompt,
-                    unattended=request.unattended,
                     dispatch=dispatch_prompt if attachment is not None else None,
                 )) as stream:
                     async for event in stream:
@@ -503,20 +689,36 @@ class AcpProvider(BaseProvider):
                 handle.session = None
         except Exception as exc:
             # Any failure the adapter did not classify (open, config, image read, prompt)
-            # is logged with its detail; the PWA gets a fixed sentence, never exception text.
+            # is logged (managed turns: kind only; others: with traceback); the PWA
+            # gets a fixed sentence, never exception text.
+            connection_alive = self._connection is not None and self._connection.alive
             if attachment is not None:
                 logger.warning(
-                    "%s managed MCP turn failed phase=%s outcome=%s elapsed_ms=%d connection_alive=%s.",
+                    "%s managed MCP turn failed phase=%s outcome=%s error=%s elapsed_ms=%d connection_alive=%s.",
                     self.spec.id, phase,
                     discovery_outcome or ("timeout" if isinstance(exc, TimeoutError) else "error"),
+                    _error_kind(exc),
                     int((time.monotonic() - started_at) * 1000),
-                    str(self._connection is not None and self._connection.alive).lower(),
+                    str(connection_alive).lower(),
                 )
                 await self.disconnect()
             else:
                 logger.exception("%s turn failed", self.spec.id)
+            unsent = phase not in _PROMPT_PHASES
+            network = unsent and await self._network_unavailable(exc, request, connection_alive=connection_alive)
+            if network:
+                logger.warning(
+                    "%s turn did not start: the provider endpoint is unreachable (phase=%s).", self.spec.id, phase,
+                )
             yield ResultEvent(
-                type="result", is_error=True, result=f"{self.spec.id} could not complete the turn."
+                type="result",
+                is_error=True,
+                result=(
+                    f"{self.spec.id} could not reach its provider: the network is unavailable. The turn did not run."
+                    if network else f"{self.spec.id} could not complete the turn."
+                ),
+                prompt_not_sent=unsent,
+                network_unavailable=network,
             )
         finally:
             register_handle(None)
@@ -531,6 +733,33 @@ class AcpProvider(BaseProvider):
                         self._managed_attachment = None
                     else:
                         await self.disconnect()
+
+    async def _network_unavailable(
+        self, exc: BaseException, request: AgentRequest, *, connection_alive: bool,
+    ) -> bool:
+        """Whether a failure before the prompt was sent came from the network.
+
+        Only a failure that names a network cause, or names none, is a
+        candidate; the provider's endpoint is then probed (`reachability`).
+        An endpoint that answers means the failure was local (a refused MCP
+        server or proxy, a stalled CLI), so it is not retried as a network
+        one. With no known endpoint, a named cause decides alone and an
+        unnamed one is never a network failure.
+        """
+        cause = pre_agent_failure_cause(exc, connection_alive=connection_alive)
+        if cause == "other":
+            return False
+        try:
+            # The agent's own environment: a request or spawn env can point it
+            # at a gateway, which the public host says nothing about.
+            env = {**os.environ, **self.spec.env, **self.process_env(request)}
+            reachable = await reachability.provider_reachable(self.spec.id, request.model, env=env)
+        except Exception:  # noqa: BLE001 — the probe is advisory; the turn already failed
+            logger.exception("%s reachability probe failed", self.spec.id)
+            reachable = None
+        if reachable is None:
+            return cause == "network"
+        return reachable is False
 
     def _managed_entry_refusal(self, request: AgentRequest) -> StreamEvent | None:
         if request.prompt_entry_check is not None:
@@ -845,11 +1074,12 @@ class AcpProvider(BaseProvider):
     async def model_catalog(
         cls, workspace_root: Path, *, force: bool = False
     ) -> list[dict[str, Any]]:
-        """Models the agent offers in ``workspace_root``; ``[]`` when the probe fails.
+        """Models the agent offers in ``workspace_root``; ``[]`` when no probe ever succeeded.
 
         Runs on the catalog route only, never on status polls. Successful results are
         cached per (agent, workspace) for ``_CATALOG_TTL_S``; ``force`` bypasses the
         cache. Concurrent reads for the same agent and workspace share an active probe.
+        A failed refresh serves the last good cached rows instead of emptying the picker.
         """
         key = (cls.spec.id, str(workspace_root))
         try:
@@ -868,7 +1098,12 @@ class AcpProvider(BaseProvider):
                         probe_epoch, task = active
                     rows = await asyncio.shield(task)
                     if epoch == probe_epoch:
-                        return [dict(row) for row in rows] if epoch == acp_catalog_epoch(cls.spec.id) else []
+                        if epoch != acp_catalog_epoch(cls.spec.id):
+                            return []
+                        if rows is not None:
+                            return [dict(row) for row in rows]
+                        cached = _catalog_cache.get(key)
+                        return [dict(row) for row in cached[1]] if cached is not None else []
                     # A request from a newer epoch waits for the old probe's cleanup, then
                     # checks the logout gate again before opening another provider session.
                 logger.warning("%s model catalog skipped while logout is still running.", cls.spec.id)
@@ -877,7 +1112,9 @@ class AcpProvider(BaseProvider):
         return []
 
     @classmethod
-    async def _refresh_catalog(cls, key: tuple[str, str], epoch: int) -> list[dict[str, Any]]:
+    async def _refresh_catalog(
+        cls, key: tuple[str, str], epoch: int
+    ) -> list[dict[str, Any]] | None:
         try:
             try:
                 rows = await cls._probe_catalog(Path(key[1]))
@@ -886,13 +1123,13 @@ class AcpProvider(BaseProvider):
                 logger.warning(
                     "%s model catalog probe timed out after %gs.", cls.spec.id, _CATALOG_PROBE_TIMEOUT_S
                 )
-                return []
-            except Exception as exc:  # noqa: BLE001 — a failed probe is an empty catalog
+                return None
+            except Exception as exc:  # noqa: BLE001 — a failed probe serves the last good rows
                 # The adapter's error text stays out of the log, as in the turn path.
                 logger.warning("%s model catalog probe failed (%s).", cls.spec.id, type(exc).__name__)
-                return []
+                return None
             if epoch != acp_catalog_epoch(cls.spec.id):
-                return []
+                return None
             _catalog_cache[key] = (time.monotonic(), rows)
             return rows
         finally:

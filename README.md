@@ -12,7 +12,7 @@ Ciaobot is your **second brain and personal assistant**: a persistent personal w
 
 ## Install
 
-**macOS 14+ on Apple Silicon (M1 or newer):** download the [Ciaobot app](https://github.com/raffaelefarinaro/ciaobot/releases/latest) (DMG). The app includes the engine: open it and follow its first-use steps, and on a machine updating from an older install Home shows where to get it. Your workspace defaults to `~/Ciaobot`, and Ciaobot uses Claude Code as the AI tool unless you change it.
+**macOS 14+ on Apple Silicon (M1 or newer):** download the [Ciaobot app](https://github.com/raffaelefarinaro/ciaobot/releases/latest) (DMG). The app includes the engine: open it and follow its first-use steps, and on a machine updating from an older install Home shows where to get it. Your workspace defaults to `~/Ciaobot`. After setup, a short guided setup opens to choose the assistant (Claude Code, Codex or opencode) and its model.
 
 **Linux (Ubuntu 24.04 or similar):** run this as the account that will own Ciaobot. It installs the engine in your account with uv and asks once for `sudo` to install and start the systemd service, then prints the one-time login link for opening Ciaobot in a browser.
 
@@ -20,7 +20,7 @@ Ciaobot is your **second brain and personal assistant**: a persistent personal w
 curl -fsSL https://github.com/raffaelefarinaro/ciaobot/releases/latest/download/install.sh | sh
 ```
 
-On the Mac, to use a notes folder you already have, choose it in the app's first-run setup: tick **Use a separate existing notes folder** and enter it in **Notes folder on the Ciaobot computer**. Ciaobot's own data stays in the workspace folder.
+On the Mac, to use a notes folder you already have, choose it in the app's first-run setup: tick **Keep my notes in a separate existing folder** and enter it in **Notes folder on the Ciaobot computer**. Ciaobot's own data stays in the workspace folder.
 
 On Linux, to use another folder, such as a notes folder you already have, pass `--workspace`:
 
@@ -34,6 +34,8 @@ The first time you open Ciaobot, Home shows your workspace folder and lets you r
 
 Ciaobot does not run a model of its own. It drives the Claude Code, OpenCode or Codex CLI already installed on the computer running Ciaobot, signed in with your own account, so your login and the models you can pick come from that CLI. MCP servers, plugins and skills you set up in Claude Code or OpenCode are picked up by their Ciaobot chats, with project-level ones read from the workspace folder; Ciaobot can still hide some of Claude Code's built-in tools per workspace. Codex chats use your installed, signed-in `codex` CLI.
 
+**iPhone and iPad:** the [Ciaobot app](https://www.raffaelefarinaro.com/ciaobot/ios.html) connects to your Mac or Linux engine. On Android, use the browser or install the web app.
+
 ### Existing installs
 
 - **Moving from 1.x to 2.0:** see [Moving from 1.x to 2.0](https://www.raffaelefarinaro.com/ciaobot/migrate.html) for the Mac, Linux and Windows paths and what changed.
@@ -42,7 +44,9 @@ Ciaobot does not run a model of its own. It drives the Claude Code, OpenCode or 
 
 ## How it works
 
-Work is organised as **workspace → project → chat**. A workspace is a big area of your life (personal, work, a client) with its own memory; a project holds the background for a topic; a chat is one task. When you finish a chat, archive it and Ciaobot files what is worth keeping into your notes, as plain Markdown in the folder you chose.
+Work is organised as **workspace → project → chat**. A workspace is a big area of your life (personal, work, a client) with its own memory; a project holds the background for a topic; a chat is one task. When you finish a chat, archive it to keep a readable transcript. You can also link a shared folder or Git checkout of Markdown notes as a reference alongside your private workspace.
+
+Attach a document to give your agent the file in its original format. Uploaded documents are saved in the project folder.
 
 A project can also be linked to a git repository on your machine. Chats in a project with a linked repository work in **code mode** automatically: the chat follows the repository's `AGENTS.md`, loads its skills and can write in it, while notes and decisions stay in Ciaobot. Put a chat in a project without a repository to keep it out.
 
@@ -57,7 +61,7 @@ Start with the [documentation hub](docs/README.md), organised by what you want t
 - **Using Ciaobot:** first task, projects, memory, files, and automations.
 - **Connecting and extending:** providers, Google Workspace, skills, and MCP.
 - **Operating Ciaobot:** updates, backups, remote access, and troubleshooting.
-- **Building Ciaobot:** architecture, development, API, and agent CLI.
+- **Building Ciaobot:** architecture, development, API, and agent control plane.
 
 ## Why not just use Claude Code or OpenCode?
 
@@ -72,7 +76,7 @@ They are excellent agents. Ciaobot gives them a persistent personal workspace: s
 
 ### See what it remembered. Decide what stays.
 
-Archiving a chat can file confident facts automatically; uncertain ones go on the Unsure list, one Markdown file you can read in Memory → Unsure. Every change to a note is in the workspace's Git history, so it can be reverted. Daily curation consolidates existing core memory. Old or unused notes are never deleted automatically.
+Eligible archived chats, completed tasks and closed projects can leave excerpts in **Memory → Queue → Captured activity**. Review an excerpt, draft a statement and confirm the note before saving it, or discard the excerpt. Every change to a note is in the workspace's Git history, so it can be reverted. Daily curation consolidates existing core memory. Old or unused notes are never deleted automatically.
 
 The user-facing product is **Ciaobot**. The CLI is installed as both `ciaobot` and `ciao`; the Python package and many environment variables still use `ciao`/`CIAO_*` for compatibility.
 

@@ -14,7 +14,6 @@ BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
     "/api/chats/search": "browser-only bounded read of saved chat text; workspace scoped and never agent initiated",
     "/api/tasks/{task_id}/order": "drag/menu reorder; signed session only, no agent verb, acts as the user",
     "/api/onboarding": "browser-only resumable lifecycle progress; signed session, no settings/readiness writes",
-    "/api/onboarding/interview": "browser-only explicit first-run interview; signed session, creates only the interview chat",
     "/api/onboarding/complete": "browser-only onboarding completion; signed session, no host actions",
     "/api/terminal/unlock": (
         "browser-only grant issue; signed session and exact origin/transport "
@@ -24,6 +23,10 @@ BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
     "/api/welcome/open-folder": (
         "Home welcome card's Show in Finder; host-only (session + host_browser_request), "
         "opens the workspace root, takes no path"
+    ),
+    "/api/runtime-issues/dismiss": (
+        "Home engine error notice's Dismiss; host-only (session + host_browser_request), "
+        "stops counting errors logged so far and keeps the log"
     ),
     "/api/welcome/dismiss": (
         "Home welcome card's close control; deletes .runtime/welcome-pending for every device"
@@ -44,15 +47,15 @@ BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
     "/api/auth/logout": "browser logout; clears the session cookie",
     "/api/chats/{chat_id}/actions/{action_id}/start": (
         "Needs-you card buttons (Sign in / Not now / Continue); signed session, browser-only. "
-        "Agents raise actions with `ciao chat needs-action` but never start, dismiss or continue them"
+        "Agents raise actions with `chat_needs_action` but never start, dismiss or continue them"
     ),
     "/api/chats/{chat_id}/actions/{action_id}/dismiss": (
         "Needs-you card buttons (Sign in / Not now / Continue); signed session, browser-only. "
-        "Agents raise actions with `ciao chat needs-action` but never start, dismiss or continue them"
+        "Agents raise actions with `chat_needs_action` but never start, dismiss or continue them"
     ),
     "/api/chats/{chat_id}/actions/{action_id}/continue": (
         "Needs-you card buttons (Sign in / Not now / Continue); signed session, browser-only. "
-        "Agents raise actions with `ciao chat needs-action` but never start, dismiss or continue them"
+        "Agents raise actions with `chat_needs_action` but never start, dismiss or continue them"
     ),
     "/api/chats/{chat_id}/actions/{action_id}/answer": (
         "Needs-you input submission; signed browser session and matching Origin, no agent verb"
@@ -85,7 +88,6 @@ BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
     "/api/workspaces": "browser workspaces list config",
     "/api/workspaces/{name}": "browser workspaces management endpoint",
     "/api/settings/providers/{provider}/{action}": "browser-only handoff to provider CLI login, verification, or logout",
-    "/api/admin/skills/add": "deprecated GitHub skill add; returns 410, replaced by /api/skills/import",
     "/api/skills/import": "browser skills import; uploads validated zip",
 }
 

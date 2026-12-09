@@ -147,7 +147,7 @@ describe('MemoryChangesPanel', () => {
     expect(fetchWorkspaceGuide).toHaveBeenCalledWith(CHANGES_WORKSPACE)
     const [, options] = startFileDiscussion.mock.calls[0] as unknown as [unknown, { path: string; seed: string }]
     expect(options.path).toBe('storybook-alpha/AGENTS.md')
-    expect(options.seed).toContain('ciao memory update')
+    expect(options.seed).toContain('`memory_update`')
   })
 
   it('pins the undo log itself when the entry names no file it can open', async () => {

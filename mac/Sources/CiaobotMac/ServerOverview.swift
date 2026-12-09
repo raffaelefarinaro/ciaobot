@@ -33,6 +33,9 @@ struct ServerOverview: View {
     let select: (ServerSwitchRequest) -> Void
     let rename: (Origin, String) -> Void
     let forget: (Origin) -> Void
+    /// This Mac's engine: its live state and the row's Stop and Start. Nil
+    /// when the app has no supervisor (tests, a build without the engine).
+    var thisMacEngine: ThisMacEngineControls? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var shelf = WidgetServerShelf()
     @State private var adding = false
@@ -41,6 +44,17 @@ struct ServerOverview: View {
     @State private var name = ""
     @State private var forgetTarget: Origin?
     @State private var feedState: ChatListState = .loading
+    @State private var engineState: EngineState?
+
+    /// What the This Mac row needs from the engine. The window wires it to
+    /// `ThisMacEngine`; the sheet only presents the state and forwards the
+    /// choice.
+    struct ThisMacEngineControls {
+        let state: EngineState
+        let states: AnyPublisher<EngineState, Never>
+        let start: () -> Void
+        let stop: () -> Void
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -75,7 +89,8 @@ struct ServerOverview: View {
         .padding(20)
         .frame(minWidth: 400, idealWidth: 470, minHeight: 320, idealHeight: 440)
         .onReceive(feed?.statePublisher ?? Just(ChatListState.disconnected).eraseToAnyPublisher()) { feedState = $0 }
-        .onAppear { shelf = WidgetServerShelf.read(); feed?.refreshIfNeeded(); refresh() }
+        .onReceive(thisMacEngine?.states ?? Empty<EngineState, Never>().eraseToAnyPublisher()) { engineState = $0 }
+        .onAppear { engineState = thisMacEngine?.state; shelf = WidgetServerShelf.read(); feed?.refreshIfNeeded(); refresh() }
         .onReceive(NotificationCenter.default.publisher(for: WidgetFeed.overviewUpdated)) { _ in shelf = WidgetServerShelf.read() }
         .alert("Rename Server", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } }), presenting: renameTarget) { target in
             TextField("Name", text: $name)
@@ -107,7 +122,14 @@ struct ServerOverview: View {
                     VStack(alignment: .leading) {
                         Text(item.label).font(.headline)
                         if case .host(let target, _, _) = item { Text(target.url.absoluteString).font(.caption).foregroundStyle(.secondary) }
-                        if !item.current {
+                        if case .thisMac = item, !item.current, let engineState {
+                            // A background This Mac says what its engine is
+                            // doing; the activity line follows while it runs.
+                            Text(ThisMacEngineRow.subtitle(state: engineState)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            if case .running = engineState {
+                                Text(otherActivity(item)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        } else if !item.current {
                             Text(otherActivity(item)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
@@ -121,6 +143,26 @@ struct ServerOverview: View {
                     Button("Forget Server…", role: .destructive) { forgetTarget = target }
                 } label: { Image(systemName: "ellipsis") }
                 .menuIndicator(.hidden).fixedSize().accessibilityLabel("Options for \(item.label)")
+            }
+            if case .thisMac = item, let controls = thisMacEngine, let engineState {
+                let actions = ThisMacEngineRow.actions(state: engineState, current: item.current)
+                if !actions.isEmpty {
+                    Menu {
+                        ForEach(actions, id: \.self) { action in
+                            switch action {
+                            case .stop:
+                                // The confirmation is an app-modal alert; it
+                                // runs outside this menu's action.
+                                Button(ThisMacEngineRow.stopTitle, role: .destructive) {
+                                    DispatchQueue.main.async { controls.stop() }
+                                }
+                            case .start:
+                                Button(ThisMacEngineRow.startTitle) { controls.start() }
+                            }
+                        }
+                    } label: { Image(systemName: "ellipsis") }
+                    .menuIndicator(.hidden).fixedSize().accessibilityLabel("Options for \(item.label)")
+                }
             }
         }.padding(.vertical, 3)
     }

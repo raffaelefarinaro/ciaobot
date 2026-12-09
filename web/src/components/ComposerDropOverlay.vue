@@ -8,7 +8,7 @@
       </div>
       <div v-if="host === 'native'" ref="inPlace" class="drop-zone" :class="{ 'drop-zone--active': hover === 'in-place' }">
         <span class="drop-zone__title">Use in place</span>
-        <span class="drop-zone__text">Nothing is copied. The agent gets the path of the file or folder on this Mac and reads it there.</span>
+        <span class="drop-zone__text">Insert the file or folder’s path into your message. Nothing is copied.</span>
       </div>
       <p v-else class="drop-zone__note">To use a file where it is, drop it in the Ciaobot app. A browser tab cannot see where a file lives, so it can only attach a copy.</p>
     </div>

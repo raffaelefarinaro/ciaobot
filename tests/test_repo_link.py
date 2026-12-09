@@ -92,6 +92,14 @@ def test_repo_state_reports_branch_and_dirty(tmp_path: Path) -> None:
     assert repo_link.repo_state(str(repo))["dirty"] is True
 
 
+def test_repo_state_can_skip_the_status_walk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(repo_link, "_git", lambda path, *args: (calls.append(args), (0, "main\n"))[1])
+    state = repo_link.repo_state(str(tmp_path), with_dirty=False)
+    assert state["branch"] == "main" and state["dirty"] is False
+    assert calls == [("branch", "--show-current")]
+
+
 def test_repo_state_missing_path(tmp_path: Path) -> None:
     assert repo_link.repo_state(str(tmp_path / "gone"))["missing"] is True
 
