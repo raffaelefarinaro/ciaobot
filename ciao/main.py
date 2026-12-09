@@ -1085,6 +1085,8 @@ async def _run_server_locked(
             return True
         return pcm.resolve_automation_project(entry) is not None
 
+    from ciao.setup_marker import catch_up_grace_active
+
     schedule_manager = ScheduleManager(
         store=schedule_store,
         resolve_target=_resolve_schedule_target,
@@ -1101,6 +1103,8 @@ async def _run_server_locked(
         # Catch-up after a wake waits for the network and staggers its runs.
         provider_reachable=provider_reachable,
         catch_up_stagger_s=CATCH_UP_STAGGER_S,
+        # A wake inside the post-setup grace leaves system routines out too.
+        catch_up_grace=lambda: catch_up_grace_active(config.state_path.parent),
     )
 
     # Create and wire up web app. The MCP control plane is mandatory for chat;
@@ -1324,8 +1328,6 @@ async def _run_server_locked(
         # new conversation: within the post-setup grace window, system routines
         # are skipped here and simply fire at their next regular tick, instead
         # of all replaying their missed runs in parallel at first launch.
-        from ciao.setup_marker import catch_up_grace_active
-
         grace_active = catch_up_grace_active(config.state_path.parent)
         if grace_active:
             logger.info(
