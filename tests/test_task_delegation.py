@@ -127,6 +127,8 @@ class _RecordingPcm:
         self.raise_on_create: Exception | None = None
         #: The (provider, model) each ``create_chat`` was asked for, in call order.
         self.runtimes: list[tuple[Any, Any]] = []
+        #: The (provider, model) a chat created without either resolves to.
+        self.default_runtime: tuple[str, str] = ("claude", "")
         #: How many times ``stop_chat`` was actually awaited. Zero after a stop
         #: means the coroutine was built and dropped, which is the bug.
         self.stop_awaited = 0
@@ -179,6 +181,9 @@ class _RecordingPcm:
             pending_permission="",
             user_turn_count=1,
             user_turn_unattended={},
+            # What the real manager stores: the explicit runtime, else the defaults.
+            provider=provider or self.default_runtime[0],
+            model=model or self.default_runtime[1],
         )
         self.chats[chat_id] = chat
         self.calls.append(
@@ -3125,3 +3130,101 @@ async def test_the_delegated_chat_is_created_on_the_requested_runtime(
     )
 
     assert pcm.runtimes == [("claude", "sonnet")]
+
+
+async def test_retry_keeps_the_provider_and_model_of_the_attempt_it_retries(
+    tmp_path: Path,
+) -> None:
+    """One-click Retry re-delegates on the runtime the person confirmed.
+
+    A retry with no runtime used to fall through to the workspace default: a
+    different model nobody chose for this task, started without the confirmation
+    the first delegation required.
+    """
+    plane, pcm = _world(tmp_path)
+    task = _create(plane, title="Retry on the same runtime")
+    first = _delegate(plane, task, provider="codex", model="gpt-5.5")
+    await _act(plane, first["attempt"]["attempt_id"], "stop")
+
+    retried = await _act(plane, first["attempt"]["attempt_id"], "retry")
+
+    assert retried["created"] is True
+    assert pcm.runtimes == [("codex", "gpt-5.5"), ("codex", "gpt-5.5")]
+    # The retry is held to the same confirmation as the delegation it repeats.
+    assert pcm.chats[retried["chat_id"]].helper["require_selected_model"] is True
+
+
+async def test_retry_keeps_the_runtime_after_the_attempt_chat_is_deleted(
+    tmp_path: Path,
+) -> None:
+    """Retry is the way on from a deleted chat, so the runtime lives on the attempt."""
+    plane, pcm = _world(tmp_path)
+    task = _create(plane, title="Retry after the chat is gone")
+    first = _delegate(plane, task, provider="codex", model="gpt-5.5")
+    await _act(plane, first["attempt"]["attempt_id"], "stop")
+    del pcm.chats[first["chat_id"]]
+
+    await _act(plane, first["attempt"]["attempt_id"], "retry")
+
+    assert pcm.runtimes[-1] == ("codex", "gpt-5.5")
+
+
+async def test_retry_of_a_default_runtime_attempt_keeps_the_resolved_runtime(
+    tmp_path: Path,
+) -> None:
+    """An attempt delegated on the defaults ran on the provider/model its chat
+    resolved; a retry repeats those rather than whatever the default is now."""
+    plane, pcm = _world(tmp_path)
+    pcm.default_runtime = ("claude", "opus")
+    task = _create(plane, title="Retry the default runtime")
+    first = _delegate(plane, task)
+    await _act(plane, first["attempt"]["attempt_id"], "stop")
+    pcm.default_runtime = ("codex", "gpt-5.5")
+
+    await _act(plane, first["attempt"]["attempt_id"], "retry")
+
+    assert pcm.runtimes == [(None, None), ("claude", "opus")]
+
+
+async def test_retry_of_an_attempt_recorded_before_runtimes_reads_its_chat(
+    tmp_path: Path,
+) -> None:
+    """A row written before attempts kept their runtime takes it from its chat."""
+    plane, pcm = _world(tmp_path)
+    task = _create(plane, title="Retry an older attempt")
+    first = _delegate(plane, task, provider="codex", model="gpt-5.5")
+    await _act(plane, first["attempt"]["attempt_id"], "stop")
+    path = _attempt_store(plane).path
+    document = json.loads(path.read_text(encoding="utf-8"))
+    for entry in document["attempts"].values():
+        entry.pop("provider")
+        entry.pop("model")
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    await _act(plane, first["attempt"]["attempt_id"], "retry")
+
+    assert pcm.runtimes[-1] == ("codex", "gpt-5.5")
+
+
+async def test_retry_of_an_older_attempt_whose_chat_is_gone_uses_the_defaults(
+    tmp_path: Path,
+) -> None:
+    """With neither a recorded runtime nor a chat to read it from, nothing says
+    what the attempt ran on: the retry takes the workspace defaults, as any
+    delegation without a choice does, and asks no confirmation of them."""
+    plane, pcm = _world(tmp_path)
+    task = _create(plane, title="Retry an older attempt with no chat")
+    first = _delegate(plane, task, provider="codex", model="gpt-5.5")
+    await _act(plane, first["attempt"]["attempt_id"], "stop")
+    path = _attempt_store(plane).path
+    document = json.loads(path.read_text(encoding="utf-8"))
+    for entry in document["attempts"].values():
+        entry.pop("provider")
+        entry.pop("model")
+    path.write_text(json.dumps(document), encoding="utf-8")
+    del pcm.chats[first["chat_id"]]
+
+    retried = await _act(plane, first["attempt"]["attempt_id"], "retry")
+
+    assert pcm.runtimes[-1] == (None, None)
+    assert not pcm.chats[retried["chat_id"]].helper.get("require_selected_model")

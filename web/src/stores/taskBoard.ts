@@ -876,7 +876,7 @@ export const useTaskBoardStore = defineStore('taskBoard', () => {
           expected_revision: expectedRevision,
           ...(projectId ? { project_id: projectId } : {}),
           ...(instructions?.trim() ? { instructions: instructions.trim() } : {}),
-          ...(runtime?.model ? { provider: runtime.provider, model: runtime.model } : {}),
+          ...(runtime ? { provider: runtime.provider, model: runtime.model } : {}),
         },
       )
       // The board moved to another workspace while this delegated. The attempt

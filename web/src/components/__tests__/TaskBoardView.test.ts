@@ -20,7 +20,7 @@ import { useProjectStore } from '../../stores/projects'
 import { useTaskBoardStore } from '../../stores/taskBoard'
 import { useTaskSignalsStore } from '../../stores/taskSignals'
 import { useTaskStore } from '../../stores/tasks'
-import type { Task, TaskRow } from '../../lib/types'
+import type { ProviderDescriptor, Task, TaskRow } from '../../lib/types'
 
 const apiGet = vi.hoisted(() => vi.fn())
 const apiPost = vi.hoisted(() => vi.fn())
@@ -2390,6 +2390,53 @@ describe('TaskBoardView', () => {
       expected_revision: REVISION,
       provider: 'claude',
       model: 'sonnet',
+    })
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['anthropic', 'claude', 'fable'],
+    ['opencode', 'opencode', 'anthropic/claude-fable-5'],
+  ])('pins an explicit %s selection in the board dialog', async (section, provider, model) => {
+    apiPost.mockResolvedValue(delegateAnswer())
+    const projects = useProjectStore()
+    projects.workspaceRegistryStatus = 'ready'
+    projects.workspaces = [{
+      name: 'personal', vault_root: '/tmp/vault', default_provider: 'opencode',
+    }]
+    useTaskStore().models = {
+      models: ['fable', 'openai/gpt-6.1-terra'], default: 'openai/gpt-6.1-terra',
+      providers: [
+        { id: 'claude', label: 'Anthropic (via Claude Code)', short_label: 'Claude Code', capabilities: {} },
+        { id: 'opencode', label: 'OpenCode', short_label: 'OpenCode', capabilities: {} },
+      ] as ProviderDescriptor[],
+      // The catalog can report a default different from what the engine will
+      // resolve at creation. Clicking that concrete row must still pin it.
+      provider_models: { claude: ['fable'], opencode: ['anthropic/claude-fable-5'] },
+      provider_defaults: { claude: 'fable', opencode: 'anthropic/claude-fable-5' },
+    }
+    const wrapper = await mountWithBody([plainTask({ project_id: 'p1' })])
+
+    await openPreview(wrapper, 'Draft the runbook')
+    await wrapper.get('.task-delegate-model').trigger('click')
+    await flushPromises()
+    const option = document.querySelector<HTMLElement>(
+      `[role="option"][data-section="${section}"][data-model="${model}"]`,
+    )
+    expect(option).toBeTruthy()
+    option!.click()
+    await flushPromises()
+    expect(wrapper.get('.task-delegate-model').text()).toContain(
+      provider === 'claude' ? 'Claude Code · Fable' : 'OpenCode',
+    )
+    await wrapper.get('.task-sheet .btn-primary').trigger('click')
+    await flushPromises()
+
+    expect(apiPost).toHaveBeenCalledWith('/api/tasks/fresh/delegate', {
+      workspace: 'personal',
+      expected_revision: REVISION,
+      provider,
+      model,
     })
     wrapper.unmount()
   })

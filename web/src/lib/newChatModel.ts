@@ -15,6 +15,7 @@ import {
   providerForModelSection,
   providerModelLabel,
   providerShortLabel,
+  sectionKeyForProvider,
   sectionsFromModelsResponse,
   type ModelSection,
 } from './modelSections'
@@ -54,6 +55,7 @@ export interface NewChatModelView {
   modelLabel: string
   /** The model the list highlights as current. */
   activeModel: string
+  activeSection: string
   sections: ModelSection[]
 }
 
@@ -82,10 +84,13 @@ export function newChatModelView(
         ? providerShortLabel(response, current.provider)
         : providerOptions.find(option => option.value === current.provider)?.short_label || current.provider)
       : '',
-    modelLabel: current.provider && response ? modelName(response, current.provider, current.model) : '',
+    modelLabel: current.provider && (chosen || response)
+      ? modelName(response, current.provider, current.model)
+      : '',
     // Claude Code's `default` is shown (and highlighted) as the concrete row
     // it stands for, when the catalog lists one.
     activeModel: current.provider ? displayedModel(response, current.provider, current.model) : current.model,
+    activeSection: current.provider ? sectionKeyForProvider(current.provider) : '',
     sections,
   }
 }

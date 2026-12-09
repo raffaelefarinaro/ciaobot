@@ -26,7 +26,7 @@ from typing import Any, Literal, cast
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from ciao import decision_rules
+from ciao import decision_rules, provider_registry
 from ciao.async_reads import keyed_lock, run_read
 from ciao.execution_modes import MODE_RANK
 from ciao.note_create import MAX_TITLE_CHARS
@@ -56,6 +56,7 @@ from ciao.memory_tool import (
     resolve_region,
     update_region,
 )
+from ciao.model_tiers import is_tier
 from ciao.note_paths import canonical_vault, resolve_note_path
 from ciao.note_related import RELATED_NOTES_LIMIT
 from ciao.schedule_command import normalize_schedule_command
@@ -3560,9 +3561,8 @@ class CiaoControlPlane:
            ``task_revision_conflict`` with nothing started — the plan was made
            against a description that has moved — and a task in *Done* is an
            ``invalid_task``, because delegating it would reopen it.
-        2. If a live attempt already exists, hand it back and **stop**. No chat is
-           created and no turn is started: a second delegation of a delegated task
-           is a race, not a request for two turns.
+        2. Validate the provider/model selection. If a live attempt already exists,
+           hand it back and **stop**. No chat is created and no turn is started.
         3. Resolve the project (see :meth:`_delegation_project`) and build the
            prompt from the task's own fields. The only caller text is
            *instructions*, the user's note for this hand-over, quoted in its own
@@ -3630,6 +3630,13 @@ class CiaoControlPlane:
                 "invalid_task",
                 "Describe the task in at least a sentence before delegating",
             )
+        if model and is_tier(model):
+            selected_provider = provider or self.config.default_provider_for_workspace(workspace)
+            if not provider_registry.flag(selected_provider, "tier_model_aliases"):
+                raise ControlPlaneError(
+                    "invalid_task_field",
+                    "This model alias requires Claude Code. Choose a model from the selected provider.",
+                )
         existing = self._attempt_live(workspace, clean)
         if existing is not None:
             # The one-live-attempt rule answered with the attempt that already
@@ -3680,7 +3687,8 @@ class CiaoControlPlane:
                 provider=provider or None,
                 model=model or None,
                 helper=task_delegation_helper(
-                    task_id=record.id, task_revision=revision, attempt_id=attempt_id
+                    task_id=record.id, task_revision=revision, attempt_id=attempt_id,
+                    require_selected_model=bool(model),
                 ),
             )
         except Exception as exc:  # noqa: BLE001 — a refusal is an outcome, not a crash
@@ -3705,6 +3713,10 @@ class CiaoControlPlane:
                 attempt_id=attempt_id,
                 state="running",
                 agent_released=inherited,
+                # The runtime the chat resolved, kept on the attempt so a retry
+                # repeats it even after this chat is deleted.
+                provider=str(getattr(chat, "provider", "") or ""),
+                model=str(getattr(chat, "model", "") or ""),
             ),
         )
         attempt = started.attempt
@@ -4736,6 +4748,12 @@ class CiaoControlPlane:
         is still working on would be a second turn nobody asked for. A released
         attempt holds nothing, so retrying it is the ordinary delegation of a free
         task and goes through the same path.
+
+        The retry runs on the provider and model the retried attempt ran on, and
+        holds that model to the same confirmation a delegation's explicit choice
+        gets. Without them the delegation would fall through to the workspace
+        default: a different model the person never chose for this task. A row
+        written before attempts recorded their runtime reads it from its chat.
         """
         if attempt.is_live:
             raise ControlPlaneError(
@@ -4744,6 +4762,10 @@ class CiaoControlPlane:
                 "before starting another.",
             )
         document = self._attempt_task(workspace, attempt)
+        provider, model = attempt.provider, attempt.model
+        if not provider and (chat := self.pcm.get_chat(attempt.chat_id)) is not None:
+            provider = str(getattr(chat, "provider", "") or "")
+            model = str(getattr(chat, "model", "") or "")
         outcome = self.workspace_task_delegate(
             workspace,
             document.record.id,
@@ -4751,6 +4773,8 @@ class CiaoControlPlane:
             project_id=None,
             actor=actor,
             mode=mode,
+            provider=provider or None,
+            model=model or None,
             turn=turn,
         )
         return {**outcome, "retried": True}

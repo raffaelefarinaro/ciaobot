@@ -32,6 +32,8 @@ interface Props {
   disabled?: boolean
   placement?: 'bottom-start' | 'bottom-end' | 'top-start' | 'top-end'
   activeModels?: string[]
+  /** Restrict the highlight to one provider when model ids can overlap. */
+  activeSection?: string
   triggerless?: boolean
   mobileSheet?: boolean
   /** Show a button that asks the caller to reload the model catalog. */
@@ -238,7 +240,8 @@ function isSelected(model: string): boolean {
   return effectiveValue.value === model
 }
 
-function isActive(model: string): boolean {
+function isActive(model: string, sectionKey: string): boolean {
+  if (props.activeSection && props.activeSection !== sectionKey) return false
   if (activeModelSet.value.has(model)) return true
   // Tier-alias fallback: a bare tier value (e.g. "opus") highlights the
   // provider-native model carrying that tier badge. Only applies when no
@@ -574,14 +577,14 @@ onMounted(() => {
                 type="button"
                 class="model-selector__item ms-item"
                 :class="{
-                  'ms-item--active': isActive(model),
+                  'ms-item--active': isActive(model, section.key),
                 }"
                 :data-model="model"
                 :data-section="section.key"
                 :title="model"
                 :disabled="section.disabled"
                 role="option"
-                :aria-selected="isActive(model)"
+                :aria-selected="isActive(model, section.key)"
                 @click="selectModel(model, section.key)"
               >
                 <span v-if="multiple" class="model-selector__check" aria-hidden="true">
@@ -589,7 +592,7 @@ onMounted(() => {
                 </span>
                 <!-- Single select marks the current model with a check on the
                      hover surface, not a filled accent row that reads as a button. -->
-                <span v-else class="model-selector__tick" aria-hidden="true"><svg v-if="isActive(model)" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg></span>
+                <span v-else class="model-selector__tick" aria-hidden="true"><svg v-if="isActive(model, section.key)" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></svg></span>
                 <span class="model-selector__item-main">
                   <span class="model-selector__item-label">{{ modelLabel(section, model) }}</span>
                   <span v-if="modelBadges(section, model).length" class="model-selector__item-badges">

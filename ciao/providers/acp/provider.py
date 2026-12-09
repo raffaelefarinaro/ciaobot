@@ -50,7 +50,8 @@ from ciao.providers.acp.connection import (
 from ciao.providers.acp.normalize import UpdateNormalizer
 from ciao.providers.acp.permissions import PermissionBroker
 from ciao.providers.acp.session import (
-    AcpSession, ManagedMcpError, ModeNotApplied, PromptDispatchRefused, SessionJournal, journal_file,
+    AcpSession, ManagedMcpError, ModeNotApplied, ModelNotConfirmed, PromptDispatchRefused,
+    SessionJournal, journal_file,
 )
 from ciao.providers.acp.spec import AgentSpec
 from ciao.redact import redact_text
@@ -593,8 +594,23 @@ class AcpProvider(BaseProvider):
             try:
                 phase = "config"
                 applied = await session.apply(
-                    mode=request.mode, model=request.model, thinking=request.thinking_level
+                    mode=request.mode, model=request.model, thinking=request.thinking_level,
+                    require_selected_model=request.require_selected_model,
                 )
+            except ModelNotConfirmed:
+                # Same outcome as ModeNotApplied below: the prompt never reached the agent.
+                # prompt_not_sent makes the chat's Retry re-send the original request (here
+                # the delegated task prompt) rather than "continue" a turn the agent never
+                # saw, and the session id keeps that retry in this session.
+                logger.warning("%s did not start the turn: the selected model was not confirmed.", self.spec.id)
+                yield ResultEvent(
+                    type="result",
+                    is_error=True,
+                    result=f"{self.spec.id} could not confirm the selected model; the turn did not run.",
+                    session_id=session.session_id,
+                    prompt_not_sent=True,
+                )
+                return
             except ModeNotApplied:
                 # The chat asked for a mode the agent would not hold, so nothing runs. The session
                 # id still goes out: the retry resumes this session rather than opening another.

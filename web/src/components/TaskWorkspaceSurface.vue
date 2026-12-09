@@ -64,8 +64,8 @@ import { useProjectStore, type NewChatRuntime } from '../stores/projects'
 import { useTaskBoardStore, type TaskChanges } from '../stores/taskBoard'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import { useTaskStore } from '../stores/tasks'
-import type { ModelSection } from '../lib/modelSections'
-import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
+import { providerForModelSection, type ModelSection } from '../lib/modelSections'
+import { FOLLOW_DEFAULT_KEY, FOLLOW_DEFAULT_SECTION, newChatModelView } from '../lib/newChatModel'
 import ModelSelector from './ModelSelector.vue'
 import { askConfirm, askConfirmReason, pendingConfirm } from '../lib/confirm'
 import { pendingPrompt } from '../lib/prompt'
@@ -966,7 +966,11 @@ function toggleDelegateModelPicker(): void {
 function selectDelegateModel(value: string | string[], sectionKey: string): void {
   const model = Array.isArray(value) ? value[0] : value
   closeDelegateModelPicker()
-  delegateRuntime.value = chosenRuntimeFor(model || '', sectionKey, delegateRuntime.value, taskStore.models, delegateWorkspaceInfo.value)
+  if (sectionKey === FOLLOW_DEFAULT_SECTION && model === FOLLOW_DEFAULT_KEY) {
+    delegateRuntime.value = null
+  } else if (model && delegateModelSections.value.some(section => section.key === sectionKey && section.models.includes(model))) {
+    delegateRuntime.value = { model, provider: providerForModelSection(sectionKey) }
+  }
 }
 
 watch(() => projectStore.activeWorkspace, () => { delegateRuntime.value = null }, { flush: 'sync' })
@@ -3747,6 +3751,7 @@ defineExpose({ requestClose, selectAdjacent, closeDetailPage, openCreate })
                     triggerless
                     :model-value="delegateModelView.activeModel"
                     :active-models="delegateModelView.activeModel ? [delegateModelView.activeModel] : []"
+                    :active-section="delegateModelView.activeSection"
                     :sections="delegateModelSections"
                     :labelled-by="delegateModelLabelId"
                     placeholder="Model"
