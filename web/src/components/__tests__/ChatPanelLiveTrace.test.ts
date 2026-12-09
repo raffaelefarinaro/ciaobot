@@ -225,7 +225,7 @@ describe('ChatPanel live trace', () => {
     await flushPromises()
     expect(wrapper.get('.trace-block.live').classes()).not.toContain('open')
     expect(wrapper.get('.trace-block.live .trace-summary').attributes('aria-expanded')).toBe('false')
-    expect(wrapper.find('.trace-block.live .trace-body').exists()).toBe(false)
+    expect(wrapper.find('.trace-block.live .trace-body:not(.live-update)').exists()).toBe(false)
     expect(wrapper.get('.trace-block.live .live-preview').text()).toBe('Thinking…')
   })
 
@@ -240,7 +240,7 @@ describe('ChatPanel live trace', () => {
     store.streamingText['chat-1'] = 'private partial answer, more tokens'
     await flushPromises()
     expect(wrapper.get('.trace-block.live .live-preview').text()).toBe('Writing response…')
-    expect(wrapper.find('.trace-block.live .trace-body').exists()).toBe(false)
+    expect(wrapper.find('.trace-block.live .trace-body:not(.live-update)').exists()).toBe(false)
   })
 
   it('keys the preview to its selected phase and logical tool activity', async () => {
@@ -305,7 +305,7 @@ describe('ChatPanel live trace', () => {
     expect(livePreviewKey(wrapper)).not.toBe(responseKey)
     expect(wrapper.text()).not.toContain('Sharing an update')
     // The trace stays one line until the reader opens it.
-    expect(wrapper.find('.trace-block.live .trace-body').exists()).toBe(false)
+    expect(wrapper.find('.trace-block.live .trace-body:not(.live-update)').exists()).toBe(false)
 
     send({ type: 'tool_use', tool_name: 'Edit', tool_input: 'web/src/components/ChatPanel.vue', tool_use_id: 'child-2', parent_tool_use_id: 'agent',
       file_touch: { file_path: 'web/src/components/ChatPanel.vue', action: 'edit' } })
@@ -499,12 +499,12 @@ describe('ChatPanel live trace', () => {
 
       send({ type: 'tool_use', tool_name: 'Bash', tool_input: 'pytest', tool_use_id: 'child', parent_tool_use_id: 'agent' })
       await flushPromises()
-      expect(wrapper.find('.trace-block.live .trace-body').exists()).toBe(false)
+      expect(wrapper.find('.trace-block.live .trace-body:not(.live-update)').exists()).toBe(false)
       const update = liveUpdate(wrapper)
       // The committed step is the same text in the same element: no remount.
       expect(update.attributes('data-update-key')).toBe(key)
-      // Rendered as message text (markdown), not as a one-line summary.
-      expect(update.get('.live-update-body').classes()).toContain('message-content')
+      // Rendered as trace text (markdown), not as a one-line summary.
+      expect(update.get('.live-update-body').classes()).toContain('trace-text')
       expect(update.findAll('.live-update-body li')).toHaveLength(2)
       expect(wrapper.get('.live-preview-text').text()).toBe('Subagent · pytest')
       expect(announcement(wrapper)).toBe(`Update: ${'The independent review found no serious bugs. I have sent the original agent back to fix these: one two'}`)
@@ -589,6 +589,39 @@ describe('ChatPanel live trace', () => {
       client.mockRestore()
     })
 
+    it('draws the collapsed update as the trace\'s text step, not as a reply', async () => {
+      const { wrapper, send } = await mountWithSocket()
+      send({ type: 'text_delta', text: FIRST })
+      await flushPromises()
+      // While it streams: the open trace's streaming text step, glyph lit.
+      let update = liveUpdate(wrapper)
+      expect(update.classes()).toContain('trace-body')
+      let step = update.get('.trace-step')
+      expect(step.classes()).toEqual(expect.arrayContaining(['trace-step--note', 'trace-step--now']))
+      const icon = step.get('.trace-step-icon')
+      expect(icon.attributes('aria-hidden')).toBe('true')
+      expect(icon.get('svg path').attributes('d')).toBe('M4 5h16v11H9l-5 4z')
+      expect(step.get('.live-update-body').classes()).toContain('trace-text')
+      // Nothing about it reads as an answer.
+      expect(update.find('.message-content').exists()).toBe(false)
+      expect(update.element.closest('.message, [data-msg-role]')).toBeNull()
+
+      // Committed by a later call: the same step, glyph no longer lit.
+      send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'a' })
+      await flushPromises()
+      update = liveUpdate(wrapper)
+      step = update.get('.trace-step.trace-step--note')
+      expect(step.classes()).not.toContain('trace-step--now')
+
+      // The open trace draws the same step with the same glyph and text class.
+      await wrapper.get('.trace-block.live .trace-summary').trigger('click')
+      const expanded = wrapper.findAll('.trace-block.live .trace-body .trace-step--note')
+        .filter(el => el.text().includes('independent review'))
+      expect(expanded).toHaveLength(1)
+      expect(expanded[0].get('.trace-step-icon svg path').attributes('d')).toBe('M4 5h16v11H9l-5 4z')
+      expect(expanded[0].find('.trace-text').exists()).toBe(true)
+    })
+
     it('does not show the update twice while the trace is expanded', async () => {
       const { wrapper, send } = await mountWithSocket()
       send({ type: 'text_delta', text: FIRST })
@@ -601,6 +634,7 @@ describe('ChatPanel live trace', () => {
       const copies = wrapper.findAll('.trace-block.live .trace-text').filter(el => el.text().includes('independent review'))
       expect(copies).toHaveLength(1)
       expect(copies[0].element.closest('.trace-body')).not.toBeNull()
+      expect(copies[0].element.closest('.live-update')).toBeNull()
 
       await wrapper.get('.trace-block.live .trace-summary').trigger('click')
       expect(liveUpdate(wrapper).text()).toContain('independent review')

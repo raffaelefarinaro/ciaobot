@@ -201,7 +201,9 @@
   overflow-wrap: anywhere;
 }
 
-.trace-step--note > .trace-text { color: var(--fg); }
+/* Descendant, not child: the collapsed live update wraps its text with its
+   Show more button (ChatPanel's .live-update). */
+.trace-step--note .trace-text { color: var(--fg); }
 
 .thinking-block {
   min-width: 0;
