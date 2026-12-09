@@ -159,7 +159,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 
 ## Layout
 
-- Reflow to **pane** width. Keep the shared page grid, sidebar and header grammar; collapse secondary chrome without removing the action or content. Home keeps its accessible heading without a desktop header, even with the sidebar collapsed; the collapsed desktop rail is 48px wide. Protect the prompt, title and transcript before secondary controls. On a phone an open item's header is one row: the menu button, the title on one line at body size with its project beneath, and one ⋯ control. Chat details uses the same section/row grammar as it docks or becomes an overlay.
+- Reflow to **pane** width. Keep the shared page grid, sidebar and header grammar; collapse secondary chrome without removing the action or content. Home keeps its accessible heading without a desktop header, even with the sidebar collapsed; the collapsed desktop rail is 48px wide. Protect the prompt, title and transcript before secondary controls. At a viewport 768px wide or narrower (a phone, a portrait iPad, a narrow desktop window) an open item's header is one row: the menu button, the title on one line at body size with its project beneath, and one ⋯ control. Chat details uses the same section/row grammar as it docks or becomes an overlay.
 - Settings and Schedule detail use the page grid and `DockedWindow` for supporting facts and destinations. At 940px pane width or less, the windows follow the main content; Settings' section index appears only alongside multiple sections. The forms and their actions stay in the main column.
 - A saved automation opened over chat uses the same detail cards, supporting
   status, links and actions as its routed page, without its navigation rail.
