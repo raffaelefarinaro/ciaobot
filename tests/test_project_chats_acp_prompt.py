@@ -15,7 +15,7 @@ import pytest
 
 from ciao import provider_registry
 from ciao.core_prompt import managed_mcp_core
-from ciao.models import ContextCompactedEvent, ResultEvent
+from ciao.models import AgentRequest, ContextCompactedEvent, ResultEvent
 from ciao.mcp_server import CiaoMcpService
 from ciao.web.chat_broker import ChatStream
 from ciao.web.chat_streaming import ChatStreaming, ChatStreamingHost, StreamOutcome
@@ -248,7 +248,10 @@ async def test_context_compacted_event_survives_the_turns_result(tmp_path: Path)
     chat = manager.create_chat(project.project_id)
     chat.context_digest = "digest"
     chat.context_session_id = "ses_1"
-    request = SimpleNamespace(context_digest="digest", compact=False)
+    request = AgentRequest(
+        prompt="Continue.", model=chat.model, mode=chat.mode, provider=chat.provider,
+        context_digest="digest",
+    )
 
     class _Service:
         """Provider service: the session id and the real streaming generator."""
@@ -265,7 +268,7 @@ async def test_context_compacted_event_survives_the_turns_result(tmp_path: Path)
     manager._providers[chat.chat_id] = _Service()  # type: ignore[assignment]
     outcome = StreamOutcome()
     async for _event in manager._streaming.drive_stream(
-        chat_id=chat.chat_id, request=request, outcome=outcome  # type: ignore[arg-type]
+        chat_id=chat.chat_id, request=request, outcome=outcome
     ):
         pass
 

@@ -4792,6 +4792,10 @@ class ProjectChatManager:
             # fine.
             chat.model = new_model
             chat.provider = new_provider
+            if model == "":
+                # The user explicitly returned to the adapter default, even
+                # if the initial delegation never confirmed its selection.
+                chat.helper.pop("require_selected_model", None)
         if mode is not None:
             chat.mode = mode  # type: ignore[assignment]
         if thinking_level is not None:
@@ -7361,6 +7365,7 @@ class ProjectChatManager:
             injected_context_prefix=prefix,
             compact=compact,
             unattended=unattended,
+            require_selected_model=not compact and chat.helper.get("require_selected_model") is True,
         )
 
     # ── Image-capability pre-flight ──────────────────────────────────────

@@ -21,6 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 from itsdangerous import URLSafeTimedSerializer
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -29,9 +30,14 @@ from starlette.testclient import TestClient
 
 from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.control_plane import CiaoControlPlane
+from ciao.mcp_server import CiaoMcpService
+from ciao.models import ChatContext
+from ciao.providers.acp.agents import ClaudeAcpProvider, OpencodeAcpProvider
+from ciao.providers.acp.session import AcpSession
 from ciao.task_board import TaskBoardStore
 from ciao.task_decisions import read_decisions
 from ciao.web.auth import AuthMiddleware, SESSION_COOKIE
+from ciao.web.routes_api import chat_detail, chat_prompt
 from ciao.web.routes_tasks import (
     task_add_update,
     task_attempt_action,
@@ -47,6 +53,8 @@ from ciao.web.routes_tasks import (
     task_order,
     task_update,
 )
+from tests.acp_helpers import read_calls, write_scenario
+from tests.test_chat_creation_routing import _make_manager
 
 
 class _Stream:
@@ -1042,6 +1050,161 @@ async def test_a_delegation_runs_on_the_chosen_provider_and_model(world) -> None
     assert pcm.create_chat_runtimes == [("claude", "sonnet")]
 
 
+@pytest.mark.parametrize("selection", [
+    "confirmed", "keep_selection", "return_to_default", "unoffered", "unconfirmed", "default",
+    "reset_after_failure", "foreign_tier", "unpaired_tier",
+])
+async def test_delegation_first_turn_preserves_the_selected_runtime(
+    world, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selection: str,
+) -> None:
+    client, cookies, config, _ = world
+    workspace = config.workspaces["personal"]
+    workspace.default_provider = "opencode"
+    terra = "openai/gpt-6.1-terra"
+    workspace.provider_overrides = {"opencode": {"model": terra}}
+    config.agent_root("personal").mkdir(parents=True, exist_ok=True)
+    manager = _make_manager(tmp_path, config)
+    service = CiaoMcpService(config)
+    plane = CiaoControlPlane(config, project_chat_manager=manager, schedule_manager=SimpleNamespace())
+    service.bind(plane)
+    manager._mcp_service = service
+    client.app.state.mcp_service = service
+    client.app.state.project_chat_manager = manager
+    client.app.router.routes.extend([
+        Route("/api/chats/{chat_id}", chat_detail, methods=["PATCH"]),
+        Route("/api/chats/{chat_id}/prompt", chat_prompt, methods=["POST"]),
+    ])
+    task = _create(client, cookies, title="Draft the synthetic runbook")
+
+    default = selection == "default"
+    bad_pair = selection in {"foreign_tier", "unpaired_tier"}
+    followup = selection in {"keep_selection", "return_to_default"}
+    provider = "opencode" if default or bad_pair else "claude"
+    adapter_default = terra if default or bad_pair else "sonnet"
+    options = [adapter_default] if selection == "unoffered" else [adapter_default, "fable"]
+    model_option = {
+        "id": "model", "name": "Model", "type": "select",
+        "currentValue": "fable" if selection == "keep_selection" else adapter_default,
+        "options": [{"value": value, "name": value} for value in options],
+    }
+    spec, calls = write_scenario(
+        tmp_path, provider_id=provider, initialize={"mcpCapabilities": {"http": True}},
+        config_options=[model_option],
+        config_set_response=[
+            {**model_option, "currentValue": (
+                "fable" if selection == "confirmed" or followup else adapter_default
+            )},
+        ],
+        prompts=[{"steps": [{"update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "Synthetic answer."},
+        }}]}],
+    )
+    # A wrong provider must be observable without ever starting a real adapter.
+    selected_class, other_class = (
+        (ClaudeAcpProvider, OpencodeAcpProvider) if provider == "claude"
+        else (OpencodeAcpProvider, ClaudeAcpProvider)
+    )
+    other_root = tmp_path / "other-adapter"
+    other_root.mkdir()
+    other_spec, other_calls = write_scenario(other_root)
+    monkeypatch.setattr(selected_class, "spec", spec)
+    monkeypatch.setattr(other_class, "spec", other_spec)
+    monkeypatch.setattr(ClaudeAcpProvider, "spawn_env", classmethod(lambda cls: {}))
+    original_open = AcpSession.open.__func__
+
+    async def discover(cls, *args, **kwargs):
+        opened = await original_open(cls, *args, **kwargs)
+        attachment = kwargs["managed_mcp"]
+        assert service.registry.mark_discovered(attachment.bearer)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discover))
+    override = {} if default else {"provider": provider, "model": "fable"}
+    if selection == "unpaired_tier":
+        del override["provider"]
+    chat = None
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=client.app), base_url="http://testserver", cookies=cookies,
+        ) as browser:
+            response = await browser.post(f"/api/tasks/{task['id']}/delegate", json={
+                "workspace": "personal", "expected_revision": task["revision"], **override,
+            })
+            if response.status_code == 200:
+                chat = manager.get_chat(response.json()["chat_id"])
+                assert chat is not None
+                assert await manager._streaming.wait_for_drive_cleanup(chat.chat_id, None, 10)
+                assert (chat.provider, chat.model) == (provider, terra if default or bad_pair else "fable")
+                if followup:
+                    assert chat.last_response_status == "success", chat.last_error
+                    path = f"/api/chats/{chat.chat_id}"
+                    if selection == "return_to_default":
+                        patch = await browser.patch(path, json={"model": ""})
+                        assert patch.status_code == 200, patch.text
+                        assert patch.json()["model"] == ""
+                    sent = await browser.post(f"{path}/prompt", json={"prompt": "Synthetic follow-up."})
+                    assert sent.status_code == 200, sent.text
+                    assert await manager._streaming.wait_for_drive_cleanup(chat.chat_id, None, 10)
+                elif selection in {"unconfirmed", "reset_after_failure"}:
+                    await asyncio.gather(*tuple(plane._watchers))
+                    assert chat.last_response_status == "error"
+                    assert "could not confirm the selected model" in chat.last_error
+                    assert not any(call["method"] == "session/prompt" for call in read_calls(calls))
+                    if selection == "reset_after_failure":
+                        patch = await browser.patch(f"/api/chats/{chat.chat_id}", json={"model": ""})
+                        assert patch.status_code == 200, patch.text
+                        assert patch.json()["model"] == ""
+                    attempt_id = response.json()["attempt"]["attempt_id"]
+                    resumed = await browser.post(
+                        f"/api/tasks/{task['id']}/attempt/{attempt_id}/resume",
+                        json={"workspace": "personal"},
+                    )
+                    assert resumed.status_code == 200, resumed.text
+                    assert await manager._streaming.wait_for_drive_cleanup(chat.chat_id, None, 10)
+    finally:
+        await manager.stop_provider_reaper()
+        for live_provider in manager._providers.values():
+            await live_provider.disconnect()
+    assert read_calls(other_calls) == []
+    if bad_pair:
+        assert response.status_code == 400, (chat and (chat.provider, chat.model), response.text)
+        assert response.json()["error"]["code"] == "invalid_task_field"
+        assert manager.list_chats() == []
+        assert read_calls(calls) == []
+        return
+
+    assert response.status_code == 200, response.text
+    assert chat is not None
+    model = terra if default else "fable"
+    wire = read_calls(calls)
+    prompts = [call for call in wire if call["method"] == "session/prompt"]
+    model_sets = [call for call in wire if call["method"] == "session/set_config_option"]
+    if selection in {"unoffered", "unconfirmed"}:
+        assert chat.last_response_status == "error"
+        assert "could not confirm the selected model" in chat.last_error
+        assert prompts == []
+        assert chat.helper.get("require_selected_model") is True
+        assert len(model_sets) == (2 if selection == "unconfirmed" else 0)
+    else:
+        assert chat.last_response_status == "success", chat.last_error
+        assert len(prompts) == (2 if followup else 1)
+        if default:
+            assert model_sets == []
+        else:
+            assert [call["params"]["value"] for call in model_sets] == [model]
+            assert wire.index(model_sets[0]) < wire.index(prompts[0])
+        messages = manager._transcripts.current_messages(ChatContext.for_web(chat.chat_id), provider)
+        replies = [
+            message for message in messages
+            if message["role"] == "assistant" and not message.get("is_error")
+        ]
+        expected_models = [adapter_default if selection == "reset_after_failure" else model]
+        if followup:
+            expected_models.append(adapter_default if selection == "return_to_default" else model)
+        assert [reply["effective_model"] for reply in replies] == expected_models
+
+
 async def test_a_delegation_without_a_model_keeps_the_workspace_default(world) -> None:
     client, cookies, _config, pcm = world
     task = _create(client, cookies, title="Default runtime", body="Steps and links.")
@@ -1229,6 +1392,22 @@ async def test_a_second_delegation_returns_the_attempt_and_makes_no_chat(
     assert second["created"] is False
     assert second["attempt"]["attempt_id"] == first["attempt"]["attempt_id"]
     assert second["chat_id"] == first["chat_id"]
+    assert len(pcm.create_chat_calls) == 1
+    assert len(pcm.start_stream_calls) == 1
+
+
+async def test_a_live_attempt_does_not_accept_an_incompatible_model_override(world) -> None:
+    client, cookies, _config, pcm = world
+    task = _create(client, cookies, title="Validate a second delegation")
+    first = _delegate(client, cookies, task, pcm)
+    assert first.status_code == 200, first.text
+    current = client.get(f"/api/tasks/{task['id']}?workspace=personal", cookies=cookies).json()["task"]
+    assert current["live_attempt_id"] == first.json()["attempt"]["attempt_id"]
+
+    response = _delegate(client, cookies, current, pcm, provider="opencode", model="fable")
+
+    assert response.status_code == 400, response.text
+    assert response.json()["error"]["code"] == "invalid_task_field"
     assert len(pcm.create_chat_calls) == 1
     assert len(pcm.start_stream_calls) == 1
 

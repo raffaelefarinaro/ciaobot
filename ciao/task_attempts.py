@@ -1661,8 +1661,8 @@ def build_resume_prompt(
 
 
 def task_delegation_helper(
-    *, task_id: str, task_revision: str, attempt_id: str
-) -> dict[str, str]:
+    *, task_id: str, task_revision: str, attempt_id: str, require_selected_model: bool = False,
+) -> dict[str, str | bool]:
     """The provenance a delegated chat carries, in the shape the store validates.
 
     This kind is what makes a delegated task's chat findable again after a
@@ -1677,6 +1677,7 @@ def task_delegation_helper(
         "task_id": task_id,
         "task_revision": task_revision,
         "attempt_id": attempt_id,
+        **({"require_selected_model": True} if require_selected_model else {}),
     }
 
 

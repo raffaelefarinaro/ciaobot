@@ -1784,8 +1784,16 @@ class ChatStreaming:
                     self._host._save()
             if isinstance(event, ResultEvent):
                 result_sid = event.session_id or provider.current_session_id
+                changed = False
+                # Retire the initial delegation's model requirement only when
+                # a prompt completes successfully. Failed or stopped turns can
+                # still be retried with the original model requirement.
+                if (
+                    request.require_selected_model and not (event.is_error or event.stopped)
+                    and (stream is None or not stream.user_stopped)
+                ):
+                    changed = chat.helper.pop("require_selected_model", None) is True
                 if result_sid:
-                    changed = False
                     if event.session_id and event.session_id != chat.session_id:
                         self._host._rotate_session_id(chat, event.session_id)
                         changed = True
@@ -1798,8 +1806,8 @@ class ChatStreaming:
                             )
                             or changed
                         )
-                    if changed:
-                        self._host._save()
+                if changed:
+                    self._host._save()
             yield event
 
     def record_stopped_turn(

@@ -50,6 +50,7 @@ from ciao.web.project_chats import UnknownModelError, validate_configured_model
 #: refusal cannot pick one by accident. Anything unmapped is a 500 — a refusal
 #: this surface does not understand is a bug, not a request it may answer.
 _STATUS_BY_CODE = {
+    "invalid_task_field": 400,
     "workspace_not_found": 400,
     "workspace_unavailable": 409,
     "project_not_found": 400,

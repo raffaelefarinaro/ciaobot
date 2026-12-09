@@ -762,10 +762,12 @@ def _normalize_task_delegation_helper(value: dict[str, Any]) -> dict[str, Any]:
 
     This kind is what makes a delegated board task's chat findable again after a
     reload, a second device or a restart: it is the only record of which task
-    and which attempt a chat belongs to. Every field is therefore required and
+    and which attempt a chat belongs to. The identity fields are required and
     typed — both ids are the 32 lowercase hex this codebase mints, and the
     revision is the 64-hex SHA-256 of the task file's exact bytes, because a
-    value that is not one is a value this code did not write.
+    value that is not one is a value this code did not write. The optional model
+    confirmation flag is present only while an explicit selection still needs
+    its first successful turn and has not been explicitly cleared.
     """
     task_id = str(value.get("task_id") or "")
     if not _BOARD_TASK_ID_RE.fullmatch(task_id):
@@ -781,6 +783,7 @@ def _normalize_task_delegation_helper(value: dict[str, Any]) -> dict[str, Any]:
         "task_id": task_id,
         "task_revision": task_revision,
         "attempt_id": attempt_id,
+        **({"require_selected_model": True} if value.get("require_selected_model") is True else {}),
     }
 
 

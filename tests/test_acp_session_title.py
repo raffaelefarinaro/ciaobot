@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ciao.models import ResultEvent, SessionTitleEvent
+from ciao.models import AgentRequest, ResultEvent, SessionTitleEvent
 from ciao.web.chat_streaming import StreamOutcome
 from tests.test_context_capsule import _make_manager
 
@@ -269,7 +269,9 @@ def test_old_record_with_the_default_title_and_no_origin_takes_the_adapter_title
 async def test_session_title_event_titles_the_chat_and_is_not_streamed(tmp_path: Path) -> None:
     manager = _make_manager(tmp_path)
     chat = _chat(manager)
-    request = SimpleNamespace(context_digest="", compact=False)
+    request = AgentRequest(
+        prompt="Fix the login redirect.", model=chat.model, mode=chat.mode, provider=chat.provider,
+    )
 
     class _Service:
         provider = SimpleNamespace(current_session_id="ses_1")
@@ -284,7 +286,7 @@ async def test_session_title_event_titles_the_chat_and_is_not_streamed(tmp_path:
     manager._providers[chat.chat_id] = _Service()  # type: ignore[assignment]
     seen = []
     async for event in manager._streaming.drive_stream(
-        chat_id=chat.chat_id, request=request, outcome=StreamOutcome()  # type: ignore[arg-type]
+        chat_id=chat.chat_id, request=request, outcome=StreamOutcome()
     ):
         seen.append(event)
 
