@@ -1093,7 +1093,7 @@ async def _run_server_locked(
         dispatch_to_web=_dispatch_to_web,
         prepare_chat=_prepare_chat,
         chat_busy=pcm.chat_stream_active,
-        chat_awaiting_answer=pcm.chat_awaiting_answer,
+        chat_awaiting_answer=pcm.chat_needs_person,
         chat_dispatchable=_interval_target_dispatchable,
         target_refusal=pcm.schedule_target_refusal,
         admission_closed=_update_admission_closed,

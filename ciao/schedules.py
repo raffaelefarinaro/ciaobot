@@ -3056,8 +3056,9 @@ class ScheduleManager:
         # archived) ends it, None (its archive is in progress) skips this tick
         # so a refused archive cannot lose the loop.
         self._owner_alive = owner_alive
-        # Whether the chat holds an open question or approval for the person. A
-        # loop's wake would fail against it, so it skips and retries instead.
+        # Whether the chat holds an open question, approval or action card for
+        # the person. A loop's run would be skipped against it, so it skips and
+        # retries instead, before the run is counted.
         self._chat_awaiting_answer = chat_awaiting_answer
         self._dispatch_to_web = dispatch_to_web
         self._prepare_chat = prepare_chat

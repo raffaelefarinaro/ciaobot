@@ -314,6 +314,25 @@ def test_a_chat_with_an_open_question_or_approval_is_awaiting_an_answer(tmp_path
     assert pcm.chat_awaiting_answer("no-such-chat") is False
 
 
+def test_a_chat_with_an_open_card_needs_the_person(tmp_path: Path) -> None:
+    """What a loop waits on before its run is counted: the dispatcher's skip rule."""
+    from types import SimpleNamespace
+
+    from tests.test_chat_messages_interrupted import _make_manager
+
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("Loops", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="Loop chat")
+    assert pcm.chat_needs_person(chat.chat_id) is False
+    chat.pending_permission = '{"request_id": "p-1"}'
+    assert pcm.chat_needs_person(chat.chat_id) is True
+    chat.pending_permission = ""
+    for state, needs in (("done", False), ("open", True), ("working", True), ("waiting", True)):
+        chat.actions = [SimpleNamespace(state=state)]  # type: ignore[list-item]
+        assert pcm.chat_needs_person(chat.chat_id) is needs
+    assert pcm.chat_needs_person("no-such-chat") is False
+
+
 # ── Pushes: a clean loop run stays quiet, everything else still notifies ──
 
 _ACTIVITY = "2026-11-21T12:00:00Z"
@@ -431,4 +450,4 @@ def test_main_passes_the_loop_busy_check_to_the_schedule_manager() -> None:
     ]
     assert len(managers) == 1
     keywords = {kw.arg: ast.unparse(kw.value) for kw in managers[0].keywords}
-    assert keywords.get("chat_awaiting_answer") == "pcm.chat_awaiting_answer"
+    assert keywords.get("chat_awaiting_answer") == "pcm.chat_needs_person"
