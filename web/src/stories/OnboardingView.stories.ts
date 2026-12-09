@@ -98,7 +98,7 @@ export const ShortJourney: Story = {
     const steps = [...canvasElement.querySelectorAll('nav[aria-label="Setup steps"] li')].map(item => item.textContent ?? '')
     expect(steps).toHaveLength(3)
     expect(steps.join(' ')).not.toContain('Care')
-    await waitFor(() => expect(canvasElement.textContent).toContain('Storybook Codex'))
+    await waitFor(() => expect(canvasElement.textContent).toContain('Codex · storybook-codex'))
   },
 }
 

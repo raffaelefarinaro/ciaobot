@@ -96,8 +96,8 @@ export const Default: Story = {
     // The steps nav marks the current step and nothing else.
     expect(canvasElement.querySelectorAll('.onboarding-steps li[aria-current="step"]')).toHaveLength(1)
     expect(canvasElement.querySelector('.onboarding-steps li[aria-current="step"]')!.textContent).toContain('Your folder')
-    // The footer with its three controls, the primary enabled.
-    expect(canvasElement.querySelector('.ob-button.back')!.textContent).toBe('Back')
+    // The first step has no Back; Leave and an enabled primary remain.
+    expect(canvasElement.querySelector('.ob-button.back')).toBeNull()
     expect(canvasElement.querySelector('.ob-button.leave')!.textContent).toBe('Leave setup')
     const button = canvasElement.querySelector<HTMLButtonElement>('.ob-button.continue')!
     expect(button.textContent).toBe('Continue')
@@ -123,8 +123,9 @@ export const Workspace: Story = {
 }
 
 export const Busy: Story = {
-  // While a save or load is in flight every shell control is blocked.
-  render: () => h(shellHost({ busy: true })),
+  // While a save or load is in flight every shell control is blocked. A
+  // later step, so Back is rendered (the first step has none).
+  render: () => h(shellHost({ step: 'runtime', busy: true })),
   play: async ({ canvasElement }) => {
     await waitFor(() => expect(canvasElement.querySelector('.ob-button.continue')).toBeTruthy())
     for (const name of ['.ob-button.back', '.ob-button.leave', '.ob-button.continue']) {
@@ -136,7 +137,7 @@ export const Busy: Story = {
 export const Blocked: Story = {
   // The stage is not ready (canContinue false), so only Continue is blocked;
   // Back and Leave stay usable, unlike the busy render.
-  render: () => h(shellHost({ canContinue: false })),
+  render: () => h(shellHost({ step: 'runtime', canContinue: false })),
   play: async ({ canvasElement }) => {
     await waitFor(() => expect(canvasElement.querySelector('.ob-button.continue')).toBeTruthy())
     expect(canvasElement.querySelector<HTMLButtonElement>('.ob-button.continue')).toBeDisabled()
