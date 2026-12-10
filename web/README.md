@@ -168,7 +168,8 @@ The Repository section in Chat details reads `/api/chats/{chat_id}/worktree-chan
 
 The Origin section names chats started from Unsure even after archive.
 For a live discussion, opening Chat details reads the workspace's Unsure
-list. Following **Open finding** reads it again in Queue and selects only
+list. **Open finding** carries the workspace and chat. Queue offers to switch
+if another workspace is selected, then re-reads the list and selects only
 the row still bound to that chat.
 
 The embedded LoginView keeps terminal guidance and the six-item product tour for the CLI bootstrap. In the Ciaobot for Mac window (`isDesktopClient()`), the app owns the engine, so setup omits the terminal note and the tour, says only that Ciaobot is starting in the app, and leaves the folder at `~/Ciaobot`. The setup form asks only for the Ciaobot folder (with an optional separate existing notes folder), the workspace name and the password. It has no provider choice, port or Python path: Finish sends none of them, the engine keeps the port it serves on, and the runtime and model belong to the guided onboarding that opens after setup. After Finish the page polls the public same-origin `/api/setup-status` until bootstrap ends, then shows the login form; tell the person to log in with the password they set and, outside the Mac app, how to check the log or start from a terminal. The port is changed only through `PWA_PORT` in the workspace `.env` (or `ciao setup --port`); Settings has no port control.

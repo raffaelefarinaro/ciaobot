@@ -1,6 +1,6 @@
 <template>
   <router-link v-if="state === 'linked'" class="cd-row cd-row--link"
-    :to="{ path: memorySectionPath('queue'), query: { section: 'unsure', discussion: chatId } }">
+    :to="{ path: memorySectionPath('queue'), query: { section: 'unsure', discussion: chatId, workspace } }">
     <AppIcon class="cd-icon" name="spark" />
     <span class="cd-main">
       <span class="cd-primary">Open finding</span>
@@ -43,3 +43,5 @@ watch(() => [props.chatId, props.workspace, props.archived] as const, async ([id
   }
 }, { immediate: true })
 </script>
+
+<style scoped src="./chatDetails.css"></style>

@@ -4518,8 +4518,11 @@ class ProjectChatManager:
     def transfer_unsure_discussions(self, workspace: str, scope: str, transfers: dict[str, str]) -> None:
         changed: list[tuple[ChatInfo, str]] = []
         for key, chat_ids in self.unsure_discussions(workspace, scope).items():
-            if key in transfers and len(chat_ids) == 1:
-                chat = self._chats[chat_ids[0]]
+            if key not in transfers:
+                continue
+            # A proven finding survives the edit; its competing claims do too.
+            for chat_id in chat_ids:
+                chat = self._chats[chat_id]
                 changed.append((chat, key))
                 chat.unsure_finding_key = transfers[key]
         if changed:

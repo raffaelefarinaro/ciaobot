@@ -935,7 +935,8 @@ def test_archive_skips_busy_unsure_lock_without_waiting(setup, discussion, monke
 
 def test_duplicate_chat_bindings_do_not_pick_a_discussion(setup, discussion):
     line = "- Discuss: conflicting schedules"
-    path = _write(setup.vault, line + "\n")
+    other = "- Discuss: independent finding"
+    path = _write(setup.vault, f"{line}\n{other}\n")
     body = {"unsure_item_id": ul.line_id(line), "unsure_token": _discussion_token(setup), "unsure_section": ""}
     chat_id = setup.client.post(discussion.endpoint, json=body).json()["chat_id"]
     chat = discussion.pcm.get_chat(chat_id)
@@ -944,6 +945,11 @@ def test_duplicate_chat_bindings_do_not_pick_a_discussion(setup, discussion):
 
     result = setup.client.get("/api/memory/unsure?workspace=personal").json()
     assert "discussion_chat_id" not in result["items"][0]
+    assert setup.client.post(discussion.endpoint, json=body).status_code == 409
+    setup.client.post("/api/memory/unsure", json={
+        "workspace": "personal", "op": "remove", "id": ul.line_id(other),
+    }).raise_for_status()
+    body["unsure_token"] = _discussion_token(setup)
     assert setup.client.post(discussion.endpoint, json=body).status_code == 409
     assert setup.client.post(f"/api/chats/{chat_id}/archive").is_success
     assert path.read_text() == line + "\n"

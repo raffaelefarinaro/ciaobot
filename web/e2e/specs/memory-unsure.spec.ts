@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
-import { boot, COMPOSER, horizontalOverflow, isolate, seedInbox, TOUCH_FLOOR } from '../support/app'
+import { activeWorkspaceButton, boot, COMPOSER, horizontalOverflow, isolate, seedInbox, TOUCH_FLOOR } from '../support/app'
 import { UNSURE_FIXTURE_ITEMS } from '../../src/stories/unsureFixture'
 import type { UnsureItem } from '../../src/lib/unsureList'
 import type { ChatInfo } from '../../src/lib/types'
@@ -11,7 +11,7 @@ import type { ChatInfo } from '../../src/lib/types'
  * (the two panes, the keys, the phone's swipe, the sidebar count moving, touch
  * targets, no sideways scroll) is checked against the same data.
  */
-type State = { items: UnsureItem[]; conflictNext?: boolean; posts: Array<Record<string, string>> }
+type State = { items: UnsureItem[]; conflictNext?: boolean; readError?: boolean; posts: Array<Record<string, string>> }
 
 async function markGeneralProject(page: Page): Promise<void> {
   const projects = await (await page.request.get('/api/projects')).json()
@@ -42,7 +42,13 @@ async function answerList(page: Page, items: UnsureItem[] = UNSURE_FIXTURE_ITEMS
   await page.route(/\/api\/memory\/unsure(\?.*)?$/, async (route: Route) => {
     const request = route.request()
     if (request.method() === 'GET') {
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload(state)) })
+      if (state.readError) {
+        await route.fulfill({ status: 503, json: { error: 'The list is unavailable.' } })
+        return
+      }
+      const workspace = new URL(request.url()).searchParams.get('workspace')
+      const data = workspace === 'alpha' ? payload(state) : { ...payload({ ...state, items: [] }), workspace }
+      await route.fulfill({ json: data })
       return
     }
     const body = request.postDataJSON() as Record<string, string>
@@ -91,10 +97,19 @@ test.describe('Memory › Unsure', () => {
     await boot(page, chatPath, COMPOSER)
     const origin = page.locator('.chat-rail-origin')
     const link = origin.getByRole('link', { name: /Open finding/ })
+    const href = (await link.getAttribute('href'))!
     await link.click()
     await expect(detailTitle(page)).toHaveText(SECOND.title)
 
-    await page.goBack()
+    await activeWorkspaceButton(page).click()
+    await page.getByRole('menuitem', { name: /Beta/ }).click()
+    await expect(activeWorkspaceButton(page)).toContainText('Beta')
+    await page.goto(href)
+    await expect(page.getByText('The original finding belongs to another workspace.')).toBeVisible()
+    await page.getByRole('button', { name: 'Switch to Alpha' }).click()
+    await expect(detailTitle(page)).toHaveText(SECOND.title)
+
+    await boot(page, chatPath, COMPOSER)
     await expect(link).toBeVisible()
     // The same text without a proven binding is not the original finding.
     state.items[1] = { ...SECOND }
@@ -112,6 +127,26 @@ test.describe('Memory › Unsure', () => {
     await page.reload()
     await expect(origin.getByText('Unsure discussion', { exact: true })).toBeVisible()
     await expect(link).toHaveCount(0)
+  })
+
+  test('the narrow Queue lets the reader retry a failed finding check', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 })
+    const chat = await discussionChat(page)
+    await seedInbox(page, { chats: { [chat.chat_id]: { unsure_discussion: true } } })
+    const state = await answerList(page, [FIRST, { ...SECOND, discussion_chat_id: chat.chat_id }])
+    await boot(page, `/chat/${chat.chat_id}`, COMPOSER)
+    await page.getByRole('button', { name: /More chat actions/ }).click()
+    await page.getByRole('menuitem', { name: 'Chat details' }).click()
+    const link = page.locator('.chat-rail-origin').getByRole('link', { name: /Open finding/ })
+    await expect(link).toBeVisible()
+    state.readError = true
+    await link.click()
+    await expect(page.getByText('Could not check the original finding.')).toBeVisible()
+    await expect(page.getByText('Nothing else is waiting.')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Browse other findings' })).toBeVisible()
+    state.readError = false
+    await page.getByRole('button', { name: 'Try again', exact: true }).click()
+    await expect(detailTitle(page)).toHaveText(SECOND.title)
   })
 
   test('shows the queue beside the open item, with what approving saves and where', async ({ page }) => {
