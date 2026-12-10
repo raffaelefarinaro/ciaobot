@@ -34,6 +34,13 @@ _MCP_DESCRIPTIONS = {
         "For other field edits use task_update."
     ),
 }
+# Claude Code defers MCP tools behind its tool search; a tool whose `_meta` carries
+# `anthropic/alwaysLoad` loads upfront. Keep this set tiny: each upfront tool costs
+# context on every turn. `chat_needs_action` is here because the agent has to reach for
+# it when it would otherwise only paste a command the user must run; deferred, it is
+# easy to forget. Other providers ignore the key.
+_ALWAYS_LOAD_TOOLS = frozenset({"chat_needs_action"})
+_ALWAYS_LOAD_META = {"anthropic/alwaysLoad": True}
 
 
 def make_manager(service: Any) -> StreamableHTTPSessionManager:
@@ -52,6 +59,7 @@ def make_manager(service: Any) -> StreamableHTTPSessionManager:
                 tools.append(types.Tool(
                     name=tool.name, description=_MCP_DESCRIPTIONS.get(tool.name, tool.description),
                     inputSchema=tool.parameters, annotations=tool.annotations,
+                    _meta=dict(_ALWAYS_LOAD_META) if tool.name in _ALWAYS_LOAD_TOOLS else None,
                 ))
             return types.ServerResult(types.ListToolsResult(tools=tools))
         except McpError:
