@@ -541,9 +541,11 @@ def test_the_core_prompt_routes_in_chat_loops_to_loop_start() -> None:
     from ciao.core_prompt import managed_mcp_core
 
     append = managed_mcp_core()
-    assert "bounded checks in this chat through `loop_start`" in append
+    assert "bounded checks in this chat with `loop_start`" in append
+    # Claude's native loop tools are denied outright (claude_trim.ALWAYS_DENIED_*), so the
+    # core routes to loop_start without naming them.
     for native in ("CronCreate", "ScheduleWakeup", "/loop"):
-        assert native in append, native
+        assert native not in append, native
 
 
 # ---- review round: reads, cadence gate, duplicates, span grammar, prompt text ----

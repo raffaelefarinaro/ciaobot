@@ -123,8 +123,6 @@ def test_managed_mcp_guides_attended_task_edits_and_signed_delegation():
 
     guidance = managed_mcp_core()
     assert "Only the user marks a task done" in guidance
-    assert "linked/delegated tasks need the user's board approval" in guidance
-    assert "at the revision task_get returned" in guidance
     assert "never the whole board" in guidance
     assert "never through UI APIs" in guidance
     assert "`ciao task-rules` (a local read-only utility, not a managed operation)" in guidance
@@ -132,6 +130,7 @@ def test_managed_mcp_guides_attended_task_edits_and_signed_delegation():
     # The procedures the core no longer repeats are stated by the tools themselves.
     assert 'action="complete"' in _MCP_DESCRIPTIONS["task_action"]
     assert "href to the signed-in task editor" in _MCP_DESCRIPTIONS["task_action"]
+    assert "Linked or delegated tasks require board approval" in _MCP_DESCRIPTIONS["task_action"]
     assert "does not delete the task" in _MCP_DESCRIPTIONS["task_delete"]
     # Delegation works through MCP now, so its description is the tool's own.
     assert "task_delegate" not in _MCP_DESCRIPTIONS
@@ -171,7 +170,9 @@ def test_rules_carry_a_reason_in_the_same_bullet() -> None:
     assert "cuts off the PWA session" in bullet("Never restart Ciaobot")
     assert "they enforce workspace scope" in bullet("route around permission checks")
     assert "ordinary note content" in bullet("route around permission checks")
-    assert "outside Ciaobot's automation list" in bullet("provider-native recurring automations")
+    # Claude's cron tools and the loop skill are denied outright (claude_trim.ALWAYS_DENIED_*),
+    # so the core no longer warns against them.
+    assert "provider-native recurring automations" not in text
     assert "irreversible or visible to others" in bullet("destructive git operations")
     assert "output lands in transcripts and replies" in bullet("never quote credentials")
     assert "public and permanent" in bullet("Public GitHub issues")
