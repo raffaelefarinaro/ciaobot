@@ -37,12 +37,6 @@
                 <span v-if="inbox.count > 0" class="chat-more-count" aria-hidden="true">{{ inbox.badgeText }}</span>
               </button>
             </DropdownMenuItem>
-            <DropdownMenuItem v-if="canArchive" as-child @select="emit('archive')">
-              <button type="button">
-                <svg class="chat-more-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="21 8 21 21 3 21 3 8" /><rect x="1" y="3" width="22" height="5" /><line x1="10" y1="12" x2="14" y2="12" /></svg>
-                <span class="chat-more-label">Archive</span>
-              </button>
-            </DropdownMenuItem>
             <template v-if="historyNav.canBack.value">
               <DropdownMenuSeparator class="chat-more-sep" />
               <DropdownMenuItem as-child @select="historyNav.back">
@@ -77,8 +71,7 @@ import NotificationBell from './NotificationBell.vue'
 import { useNotificationInboxStore } from '../stores/notificationInbox'
 import { useHistoryNav } from '../composables/useHistoryNav'
 
-defineProps<{ canArchive: boolean }>()
-const emit = defineEmits<{ details: []; archive: [] }>()
+const emit = defineEmits<{ details: [] }>()
 
 const inbox = useNotificationInboxStore()
 const historyNav = useHistoryNav()

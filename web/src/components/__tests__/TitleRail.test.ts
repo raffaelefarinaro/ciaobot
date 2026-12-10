@@ -338,7 +338,7 @@ describe('TitleRail', () => {
       // before ResizeObserver; padding then changes geometry again on render.
       Object.defineProperty(strip, 'clientWidth', { configurable: true, value: 400 })
       wrapper.findAll('.title-rail-item').forEach((w, i) => {
-        const width = () => root.style.paddingRight === '50px' ? 300 : 400
+        const width = () => root.style.getPropertyValue('--pad-r') === '50px' ? 300 : 400
         Object.defineProperty(w.element, 'offsetLeft', { configurable: true, get: () => i * width() })
         Object.defineProperty(w.element, 'offsetWidth', { configurable: true, get: width })
       })
@@ -347,7 +347,7 @@ describe('TitleRail', () => {
       notifyResize([], {} as ResizeObserver)
       await wrapper.vm.$nextTick()
       await wrapper.vm.$nextTick()
-      expect(root.style.paddingRight).toBe('100px')
+      expect(root.style.getPropertyValue('--pad-r')).toBe('100px')
       expect(strip.scrollLeft).toBe(expected === 'c' ? 800 : 0)
       vi.advanceTimersByTime(RAIL_SETTLE_MS)
       expect(wrapper.emitted('select')).toEqual([[expected]])
@@ -357,7 +357,7 @@ describe('TitleRail', () => {
       notifyResize([], {} as ResizeObserver)
       await wrapper.vm.$nextTick()
       await wrapper.vm.$nextTick()
-      expect(root.style.paddingRight).toBe('50px')
+      expect(root.style.getPropertyValue('--pad-r')).toBe('50px')
       expect(strip.scrollLeft).toBe(250)
     } finally {
       wrapper.unmount()
