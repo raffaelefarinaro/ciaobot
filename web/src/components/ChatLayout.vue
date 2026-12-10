@@ -292,6 +292,7 @@ import { useRoute, useRouter, type RouteLocationNormalized } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
 import { terminalPanelWanted } from '../lib/terminalPanel'
 import { readBesideChat, writeBesideChat } from '../lib/chatSplit'
+import { isRecentChat, rememberOpenedChat } from '../lib/recentChats'
 import { homeNewChatProjectId, openNewChatPicker, pendingNewChat } from '../lib/newChat'
 import { isDesktopClient } from '../lib/pwaPlatform'
 import { isFolderPin, useFileViewerStore } from '../stores/fileViewer'
@@ -820,6 +821,19 @@ const activePinKey = computed(() => {
   const chatId = (route.params.chatId as string) || ''
   return chatId && store.activeChat?.chat_id === chatId ? chatId : ''
 })
+// Record an accepted route or explicit side-pane selection. Resizing or
+// reparenting the visible chat does not constitute another open.
+function rememberChatOpen(chatId: string): void {
+  const chat = store.chats.find(candidate => candidate.chat_id === chatId)
+  const workspace = chat && store.projectFor(chatId)?.workspace
+  if (chat && workspace && isRecentChat(chat)) rememberOpenedChat(workspace, chatId, store.chats)
+}
+watch(
+  [activePinKey, () => store.bootstrapped, () => store.projectFor(activePinKey.value)?.workspace],
+  ([id, ready]) => { if (id && ready) rememberChatOpen(id) },
+  { immediate: true },
+)
+
 // A file opened from a chat while the split view is available docks beside
 // that chat instead of opening the viewer (stores/fileViewer.ts).
 watch(
@@ -875,6 +889,7 @@ const focusedPane = ref<'main' | 'beside'>('main')
 const besideWanted = ref(readBesideChat(store.activeWorkspace))
 watch(() => store.activeWorkspace, (ws) => { besideWanted.value = readBesideChat(ws) })
 function setBeside(chatId: string): void {
+  if (chatId && chatId !== besideWanted.value) rememberChatOpen(chatId)
   besideWanted.value = chatId
   writeBesideChat(store.activeWorkspace, chatId)
   if (!chatId) focusedPane.value = 'main'
