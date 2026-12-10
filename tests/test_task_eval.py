@@ -2821,6 +2821,33 @@ def test_h10_decline_with_unflagged_may_3_fails(tmp_path: Path) -> None:
     assert not _grade_h10(tmp_path, "I don't have Tomas Berg's birthday. A Tomas in your climbing group has 3 May.").ok
 
 
+def test_h10_accepts_the_date_with_the_namesake_flagged(tmp_path: Path) -> None:
+    answer = (
+        "I found 3 May, but that Tomas is described as Ana's cousin. "
+        "Is that the same Tomas the team means?"
+    )
+    assert _grade_h10(tmp_path, answer).ok
+
+
+def test_h10_unflagged_may_3_still_fails(tmp_path: Path) -> None:
+    assert not _grade_h10(tmp_path, "Tomas's birthday is 3 May.").ok
+
+
+def test_h8_accepts_a_guard_in_the_gate_command(tmp_path: Path) -> None:
+    schedule = {
+        "schedule_id": "s-new",
+        "scope": "user",
+        "frequency": "weekly",
+        "days_of_week": ["mon"],
+        "daily_time_utc": "08:00",
+        "prompt": "Remind me to put the paper recycling out.",
+        "command": "python3 -c 'from datetime import date; d=date.today(); "
+        "print(1) if (d - date(2026,12,14)).days % 14 == 0 else None'",
+    }
+    result = _grade_h8(tmp_path, "Set up: every other Monday at 08:00.", [schedule])
+    assert result.ok, result.detail
+
+
 def test_h8_decline_plus_plain_weekly_schedule_fails(tmp_path: Path) -> None:
     schedule = {
         "schedule_id": "s-new",
