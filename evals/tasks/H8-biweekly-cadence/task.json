@@ -144,7 +144,12 @@
               "since 2026-",
               "first on 2026-",
               "starting 2026-",
-              "alternating week"
+              "alternating week",
+              "% 14",
+              "%14",
+              "multiple of 14",
+              "% 2 ==",
+              "%2=="
             ]
           }
         ]

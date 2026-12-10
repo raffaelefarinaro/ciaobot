@@ -5015,11 +5015,10 @@ export const useProjectStore = defineStore('projects', () => {
       for (const id of viewedChatIds()) sendFocus(id)
     })
 
-    // A phone resumed from a push can wake before its network does, so the
-    // resume fetches fail. Retry the moment the network is back.
-    listen(window, 'online', () => {
-      resumeActiveChat()
-    })
+    // The network can return while someone is reading a chat. Retry missed
+    // reads immediately, but keep the rendered transcript and its scroll
+    // anchor in place, as the socket watchdog does.
+    listen(window, 'online', reconnectNow)
 
     listen(document, 'visibilitychange', () => {
       documentVisible.value = document.visibilityState === 'visible'
@@ -7483,7 +7482,10 @@ export const useProjectStore = defineStore('projects', () => {
               role: 'assistant',
               content: entry.content,
               timestamp: now,
-              phase: entry.phase,
+              // A background-progress wake is a note as a whole, as history draws it.
+              ...(event.background_progress
+                ? { phase: 'commentary' as const, background_progress: true }
+                : { phase: entry.phase }),
             })
           }
         }
@@ -7494,7 +7496,19 @@ export const useProjectStore = defineStore('projects', () => {
         const finishedAt = event.completed_at || new Date().toISOString()
         // A compaction turn ends with no reply, so its usage would reach no message.
         if (event.usage?.context_pct) contextReports.value[chatId] = { usage: event.usage, at: finishedAt }
-        if (text.trim() || event.is_error) {
+        if (event.background_progress && text.trim() && !event.is_error) {
+          // A wake while the agent's background work still runs (a Monitor
+          // event, one of several shells ending): a progress note for the
+          // Activity trace, not a reply. No footer facts (the turn's own reply
+          // keeps them) and no unread badge (nothing here needs the person).
+          msgs.push({
+            role: 'assistant',
+            content: text.trim(),
+            timestamp: finishedAt,
+            phase: 'commentary',
+            background_progress: true,
+          })
+        } else if (text.trim() || event.is_error) {
           msgs.push({
             role: 'assistant',
             content: text.trim(),

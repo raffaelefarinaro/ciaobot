@@ -187,6 +187,32 @@ describe('ChatPanel native background notice', () => {
     expect(html.indexOf('injected-card')).toBeLessThan(html.indexOf('it failed'))
   })
 
+  it('folds background-progress replies into Activity and keeps the answer and the result as messages', async () => {
+    const { wrapper, store } = await mountPanel()
+    store.messages['chat-1'] = [
+      { role: 'user', content: 'Replay 8.7.2 against 8.9.0', timestamp: '2026-12-10T10:00:00Z', turn_index: 0 },
+      { role: 'assistant', content: 'Started the replay and a Monitor on its log.', timestamp: '2026-12-10T10:00:30Z', phase: 'final_answer' },
+      { role: 'assistant', content: 'Second 8.7.2 run done. 3 runs left.', timestamp: '2026-12-10T10:05:00Z', phase: 'commentary', background_progress: true },
+      { role: 'assistant', content: 'The third 8.7.2 run is done. Only the third 8.9.0 run is left.', timestamp: '2026-12-10T10:09:00Z', phase: 'commentary', background_progress: true, duration_ms: 49000 },
+      { role: 'system', content: NOTICE, origin: 'background_run', timestamp: '' },
+      { role: 'assistant', content: 'All six replays finished: 8.9.0 is about 10% faster.', timestamp: '2026-12-10T10:12:00Z' },
+    ]
+    await flushPromises()
+    const bubbles = wrapper.findAll('.message.assistant').map(b => b.text())
+    expect(bubbles).toEqual([
+      'Started the replay and a Monitor on its log.',
+      'All six replays finished: 8.9.0 is about 10% faster.',
+    ])
+    // The status lines are steps of the turn's Activity, never bubbles of their own.
+    const traces = wrapper.findAllComponents({ name: 'ChatTurnActivity' })
+    const steps = traces.flatMap(t => (t.props('steps') as Array<{ content: string }>).map(s => s.content))
+    expect(steps).toContain('Second 8.7.2 run done. 3 runs left.')
+    expect(steps).toContain('The third 8.7.2 run is done. Only the third 8.9.0 run is left.')
+    const html = wrapper.html()
+    expect(html.indexOf('Started the replay')).toBeLessThan(html.indexOf('injected-card'))
+    expect(html.indexOf('injected-card')).toBeLessThan(html.indexOf('All six replays finished'))
+  })
+
   it('still draws a plain system row without origin as a system bubble', async () => {
     const { wrapper, store } = await mountPanel()
     store.messages['chat-1'] = [

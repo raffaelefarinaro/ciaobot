@@ -202,6 +202,28 @@ const NATIVE_BACKGROUND_TRANSCRIPT = [
 ]
 
 /**
+ * A Claude Code Monitor on a background replay, as the transcript renderer
+ * serves it: the answer (marked final), each Monitor event's status reply as a
+ * background-progress note, the replay shell's end card, then the result.
+ */
+const MONITOR_PROGRESS_TRANSCRIPT = [
+  { role: 'user', content: 'Replay SDK 8.7.2 against 8.9.0, three runs each.', sent_at: '2026-01-01T09:50:00Z', turn_index: 0 },
+  { role: 'assistant', content: 'Started the replay and a Monitor on its log.', phase: 'final_answer' },
+  { role: 'assistant', content: 'Second 8.7.2 run done. 3 runs left.', phase: 'commentary', background_progress: true },
+  { role: 'assistant', content: 'The third 8.7.2 run is done. Only the third 8.9.0 run is left.', phase: 'commentary', background_progress: true, sent_at: '2026-01-01T09:58:00Z', duration_ms: 49000 },
+  {
+    role: 'system',
+    origin: 'background_run',
+    content: [
+      '[Ciaobot] 1 background run finished.',
+      '',
+      '— Replay SDK 8.7.2 vs 8.9.0 (b7replay1, ok, exit 0)',
+    ].join('\n'),
+  },
+  { role: 'assistant', content: 'All six replays finished: 8.9.0 is about 10% faster.', sent_at: '2026-01-01T10:01:00Z' },
+]
+
+/**
  * The first message of a delegated chat, as `ciao/task_attempts.py::build_prompt`
  * writes it with hand-over instructions: the task fence, a progress note and the
  * user's instructions in their own fence (fence tokens in user text escaped).
@@ -1228,6 +1250,8 @@ const server = http.createServer(async (req, res) => {
                 ? BACKGROUND_RUN_TRANSCRIPT
                 : body?.shape === 'native-background'
                   ? NATIVE_BACKGROUND_TRANSCRIPT
+                  : body?.shape === 'monitor-progress'
+                    ? MONITOR_PROGRESS_TRANSCRIPT
                   : body?.shape === 'handover'
                     ? HANDOVER_TRANSCRIPT
                     : body?.shape === 'task-handover'
