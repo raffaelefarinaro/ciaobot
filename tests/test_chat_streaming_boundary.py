@@ -430,6 +430,9 @@ class _TurnScriptHost(_DriveHost):
     def _release_shell_finished_waiting(self, chat_id: str) -> None:
         """A held shell notice is released when a pending question clears; this host holds none."""
 
+    def _note_turn_start(self, chat_id: str, turn_index: int) -> None:
+        """Background provenance carry; this host runs no background work."""
+
     def __init__(
         self, scripts: list[list[StreamEvent]], workspace_root: Path
     ) -> None:

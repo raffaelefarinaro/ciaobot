@@ -54,8 +54,11 @@ carried by the session.
   existing listener, not a browser API or external MCP endpoint. Before reading
   a body, `routes_mcp_agent.py` requires a real loopback TCP peer without proxy
   headers, exactly one `Host` equal to `127.0.0.1:<pwa_port>`, an absent `Origin`
-  or exactly `http://127.0.0.1:<pwa_port>`, and one live managed-agent bearer
-  with the `ciaobot` scope. Duplicate authority, authorization or length headers
+  or exactly `http://127.0.0.1:<pwa_port>`, and one bearer that resolves to a live
+  managed-agent grant with the `ciaobot` scope. An ACP agent process presents one
+  fixed credential for its lifetime; the registry resolves it to the grant of the
+  turn that process runs now (`AgentSessionRegistry.link`), and to nothing once
+  that grant is revoked at turn end or the process is gone. Duplicate authority, authorization or length headers
   are refused. Loopback alone is not authority: a proxy can connect from loopback,
   and a browser or DNS-rebound page can also be local. A browser session cookie
   confers no MCP access. Declared and streamed bodies

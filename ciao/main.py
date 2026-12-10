@@ -1317,6 +1317,14 @@ async def _run_server_locked(
         except Exception:
             logger.exception("Restart resume sweep failed")
 
+        # Send messages an older engine held while background work ran.
+        try:
+            released = pcm.release_held_followups()
+            if released:
+                logger.info("Sending held messages in %d chat(s)", released)
+        except Exception:
+            logger.exception("Held follow-up release failed")
+
         # Fire each schedule once when its latest expected occurrence was missed
         # (for example while the server was down). This does not replay every
         # skipped interval. Runs asynchronously so it doesn't block uvicorn from

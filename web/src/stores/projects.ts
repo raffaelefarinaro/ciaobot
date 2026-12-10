@@ -6891,7 +6891,18 @@ export const useProjectStore = defineStore('projects', () => {
       }
 
       case 'queued': {
-        const confirmed = settleFrame(chatId, event.send_id, event.id)
+        // A send made while the chat looked idle drew an optimistic bubble
+        // and a Thinking spinner. When the engine queues it instead (a turn
+        // raced it, or background work holds the chat), the message is a
+        // queue chip now: drop the bubble and the spinner it owns, or the
+        // chat shows a send stuck on Thinking until a reload.
+        let heldOptimistic = false
+        if (event.send_id) {
+          const before = (messages.value[chatId] || []).length
+          dropOptimisticTurn(chatId, event.send_id)
+          heldOptimistic = (messages.value[chatId] || []).length < before
+        }
+        const confirmed = settleFrame(chatId, event.send_id, event.id) || heldOptimistic
         if (event.send_id) acknowledgeSend(chatId, event.send_id)
         // Server confirms the message was buffered. If we already pushed it
         // locally for optimistic rendering (matching id), skip. Otherwise (e.g.
@@ -6899,7 +6910,7 @@ export const useProjectStore = defineStore('projects', () => {
         // servers may omit id, so fall back to content matching.
         const trimmed = (event.text || '').trim()
         if (!trimmed) break
-        if (!confirmed && queuedTextAlreadyRendered(msgs, trimmed)) break
+        if (!confirmed && queuedTextAlreadyRendered(messages.value[chatId] || [], trimmed)) break
         const list = queuedMessages.value[chatId] || []
         const entryId = event.id || null
         if (entryId && list.some(q => q.id === entryId)) {
