@@ -33,7 +33,7 @@
               role="option"
               :aria-selected="selected === item.id"
               @click="choose(item.id)"
-              @mouseenter="selected = item.id"
+              @pointermove="onOptionPointerMove($event, item.id)"
             >
               <span class="newchat-name">{{ item.label }}</span>
               <span v-if="item.badge" class="newchat-badge">{{ item.badge }}</span>
@@ -112,6 +112,11 @@ function currentIndex(): number {
 
 function choose(id: string) {
   picker.value?.resolve(id)
+}
+
+function onOptionPointerMove(event: PointerEvent, id: string) {
+  // A stationary pointer or a touch drag should not move keyboard selection.
+  if (event.pointerType !== 'touch' && event.buttons === 0) selected.value = id
 }
 
 function cancel() {
@@ -237,12 +242,14 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: var(--space-4);
+  padding: calc(var(--space-4) + var(--safe-top)) calc(var(--space-4) + var(--safe-right))
+           calc(var(--space-4) + var(--safe-bottom)) calc(var(--space-4) + var(--safe-left));
   background: rgb(0 0 0 / 55%);
 }
 .newchat-card {
   width: 100%;
-  max-width: 26rem;
+  max-width: 36rem;
+  max-height: 100%;
   padding: var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -275,13 +282,21 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+  padding: var(--space-1);
+  scroll-padding-block: var(--space-1);
+  border-top: 1px solid var(--border);
 }
 .newchat-option {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   min-height: var(--touch);
-  padding: 0 var(--space-3);
+  flex: 0 0 auto;
+  padding: var(--space-2) var(--space-3);
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -303,9 +318,7 @@ onBeforeUnmount(() => {
 }
 .newchat-name {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .newchat-badge {
   margin-left: auto;
