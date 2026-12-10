@@ -602,6 +602,9 @@ async def test_sdk_discovery_and_call(tmp_path, monkeypatch, caplog) -> None:
                         elif item.name not in {"schedule", "schedule_action"}:
                             assert item.description == source.description
                         assert item.annotations == source.annotations
+                        # Only chat_needs_action asks Claude Code to load it upfront.
+                        expected_meta = {"anthropic/alwaysLoad": True} if item.name == "chat_needs_action" else None
+                        assert item.meta == expected_meta
                     result = await session.call_tool("context_get", {})
                     assert result.structuredContent["data"]["workspace"] == "workspace"
                     idle = await session.call_tool("memory_update", {
@@ -1413,6 +1416,27 @@ async def test_discovery_not_marked_when_response_send_fails(tmp_path, monkeypat
             with pytest.raises(Exception):
                 await client.post(service.mcp_url, headers=headers, json=body)
     assert not service.registry.is_discovered(token)
+
+
+@pytest.mark.asyncio
+async def test_tools_list_marks_only_chat_needs_action_always_load(tmp_path, monkeypatch) -> None:
+    """Claude Code loads a tool upfront when its wire entry carries `_meta["anthropic/alwaysLoad"]`."""
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    service, _ = _service(tmp_path)
+    token, _ = service.registry.issue(chat_id="chat", project_id="project", workspace="workspace",
+                                      provider="provider")
+    app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1))) as client:
+            response = await client.post(service.mcp_url, headers=headers, json=body)
+    assert response.status_code == 200
+    tools = response.json()["result"]["tools"]
+    always = {tool["name"] for tool in tools if tool.get("_meta", {}).get("anthropic/alwaysLoad") is True}
+    assert always == {"chat_needs_action"}
+    assert all("_meta" not in tool for tool in tools if tool["name"] != "chat_needs_action")
 
 
 @pytest.mark.asyncio
