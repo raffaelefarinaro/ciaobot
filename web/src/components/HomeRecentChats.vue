@@ -217,7 +217,7 @@ import { computed, ref } from 'vue'
 import { useProjectStore } from '../stores/projects'
 import type { ChatInfo, ProjectInfo } from '../lib/types'
 import { isCareChat } from '../lib/automationWorkspace'
-import { ageBucket, chatActivityTimestamp, groupHomeTiers, type HomeTierKey, type HomeTiers } from '../lib/homeLanes'
+import { ageBucket, chatActivityTimestamp, groupHomeTiers, hasAutomaticRetry, type HomeTierKey, type HomeTiers } from '../lib/homeLanes'
 import { activeInsightSummary, type MemoryInsight } from '../lib/memoryInsights'
 import { formatRelative } from '../lib/relativeTime'
 import { runningShellsLabel } from '../lib/runningShellsLabel'
@@ -507,6 +507,7 @@ function tierEntries(lane: HomeLane): Array<{ key: HomeTierKey; label: string; c
     { key: 'needsYou', label: 'needs you', chats: lane.tiers.needsYou },
     { key: 'unread', label: 'unread', chats: lane.tiers.unread },
     { key: 'working', label: 'working', chats: lane.tiers.working },
+    { key: 'retry', label: 'waiting to retry', chats: lane.tiers.retry },
     { key: 'quiet', label: 'earlier', chats: [...lane.tiers.quiet, ...lane.tiers.older] },
   ]
 }
@@ -527,19 +528,9 @@ function statusPhrase(tier: HomeTierKey, chat: ChatInfo): string {
   // A live question or permission card is what files the row under Needs you,
   // whatever the attempt says (a running turn that raised an approval card).
   if (tier === 'needsYou' && store.chatNeedsInput(chat.chat_id)) return tierPhrase(tier)
-  // A turn that failed names its error and what to do next. A pending retry
-  // will try again on its own; otherwise the user has to switch or retry.
-  if (tier === 'needsYou' && store.chatFailed(chat.chat_id)) {
+  if (tier === 'needsYou' && store.chatNeedsManualRetry(chat)) {
     if (chat.retry?.status === 'pending' && chat.retry.manual_only) return 'draft waiting for retry'
-    const next = chat.retry?.status === 'pending' ? 'will retry' : 'switch model or retry'
-    return `${classifyError(chat.last_error || '').label.toLowerCase()} · ${next}`
-  }
-  // A retry the agent or engine scheduled without a failed turn (a network
-  // retry set from inside a reply). The sidebar marks it; the card says when.
-  if (chat.retry?.status === 'pending') {
-    if (chat.retry.manual_only) return 'draft waiting for retry'
-    const at = formatTime(chat.retry.next_at)
-    return at ? `retry scheduled ${at}` : 'retry scheduled'
+    return `${classifyError(chat.last_error || '').label.toLowerCase()} · switch model or retry`
   }
   const task = taskSignals.taskForChat(chat)
   // A chat from an earlier attempt does not speak for the newer one.
@@ -550,7 +541,14 @@ function statusPhrase(tier: HomeTierKey, chat: ChatInfo): string {
       return 'waiting on you'
     }
     if (taskSignals.isAwaitingReview(task)) return 'ready for review'
-    if (tier === 'working' || task.attempt_state === 'running') return 'working'
+    if (!hasAutomaticRetry(chat) && (tier === 'working' || task.attempt_state === 'running')) return 'working'
+  }
+  if (tier === 'retry' || (tier === 'working' && hasAutomaticRetry(chat))) {
+    const at = formatTime(chat.retry?.next_at || '')
+    if (tier === 'working') return at ? `agent is working · retry scheduled for ${at}` : 'agent is working · retry scheduled'
+    const status = at ? `automatic retry at ${at}` : 'automatic retry scheduled'
+    const error = chat.last_error || chat.retry?.last_error
+    return error ? `${status} · ${classifyError(error).label.toLowerCase()}` : status
   }
   // In Working only for its background shells: say so, with the count.
   if (tier === 'working' && !store.chatIsWorking(chat.chat_id)) {

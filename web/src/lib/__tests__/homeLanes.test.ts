@@ -81,6 +81,7 @@ describe('groupHomeTiers', () => {
         chat('working', 120),
         chat('needs', 180),
         chat('unread', 240),
+        { ...chat('retry', 300), retry: { status: 'pending' } as ChatInfo['retry'] },
       ],
       id => id === 'needs',
       id => id === 'working',
@@ -90,7 +91,7 @@ describe('groupHomeTiers', () => {
 
     const ordered = orderedHomeChats(tiers)
 
-    expect(ordered.map(e => e.chat.chat_id)).toEqual(['needs', 'unread', 'working', 'quiet', 'older'])
+    expect(ordered.map(e => e.chat.chat_id)).toEqual(['needs', 'unread', 'working', 'retry', 'quiet', 'older'])
     expect(ordered.map(e => e.tier)).toEqual(HOME_TIER_ORDER)
   })
 
