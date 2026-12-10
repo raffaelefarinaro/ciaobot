@@ -5015,11 +5015,10 @@ export const useProjectStore = defineStore('projects', () => {
       for (const id of viewedChatIds()) sendFocus(id)
     })
 
-    // A phone resumed from a push can wake before its network does, so the
-    // resume fetches fail. Retry the moment the network is back.
-    listen(window, 'online', () => {
-      resumeActiveChat()
-    })
+    // The network can return while someone is reading a chat. Retry missed
+    // reads immediately, but keep the rendered transcript and its scroll
+    // anchor in place, as the socket watchdog does.
+    listen(window, 'online', reconnectNow)
 
     listen(document, 'visibilitychange', () => {
       documentVisible.value = document.visibilityState === 'visible'
