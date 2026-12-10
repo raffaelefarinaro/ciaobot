@@ -681,13 +681,17 @@ def test_discussion_link_survives_reload_and_only_its_successful_archive_clears_
     other = _write(setup.root / "memory-vault/work", original)
     body = {"title": "Settle launch date", "unsure_item_id": ul.line_id(conflict), "unsure_token": _discussion_token(setup), "unsure_section": "Unsure"}
     chat = setup.client.post(endpoint, json=body).json()["chat_id"]
+    # As in older registries, live discussions only need the active key.
+    assert "unsure_discussion" not in json.loads(pcm._path.read_text())["chats"][chat]
     pcm._load()
+    assert setup.client.get(f"/api/chats/{chat}").json()["unsure_discussion"] is True
     assert setup.client.post(endpoint, json=body).json()["chat_id"] == chat
     assert setup.client.get("/api/memory/unsure?workspace=personal").json()["items"][0]["discussion_chat_id"] == chat
     assert "discussion_chat_id" not in setup.client.get("/api/memory/unsure?workspace=work").json()["items"][0]
     for invalid in (OBSERVATION, COMPLETE):
         assert setup.client.post(endpoint, json={**body, "unsure_item_id": ul.line_id(invalid)}).status_code == 409
     unrelated = setup.client.post(endpoint, json={"title": body["title"]}).json()["chat_id"]
+    assert "unsure_discussion" not in setup.client.get(f"/api/chats/{unrelated}").json()
     assert setup.client.post(f"/api/chats/{unrelated}/archive").is_success
     with monkeypatch.context() as patch:
         def fail(*args):
@@ -699,6 +703,9 @@ def test_discussion_link_survives_reload_and_only_its_successful_archive_clears_
     assert setup.client.post(f"/api/chats/{chat}/archive").is_success
     assert path.read_text() == original.replace(conflict + "\n", "")
     assert other.read_text() == original
+    pcm._load()
+    archived = setup.client.get(f"/api/chats/{chat}").json()
+    assert archived["archived"] and archived["unsure_discussion"]
 
     # Reintroducing the same text after a completed archive is a new finding.
     path.write_text(original)
@@ -921,6 +928,24 @@ def test_archive_skips_busy_unsure_lock_without_waiting(setup, discussion, monke
     monkeypatch.setattr(ul, "queue_lock", busy)
     assert setup.client.post(f"/api/chats/{chat}/archive").is_success
     assert attempts == [0]
+    assert path.read_text() == line + "\n"
+    discussion.pcm._load()
+    assert setup.client.get(f"/api/chats/{chat}").json()["unsure_discussion"] is True
+
+
+def test_duplicate_chat_bindings_do_not_pick_a_discussion(setup, discussion):
+    line = "- Discuss: conflicting schedules"
+    path = _write(setup.vault, line + "\n")
+    body = {"unsure_item_id": ul.line_id(line), "unsure_token": _discussion_token(setup), "unsure_section": ""}
+    chat_id = setup.client.post(discussion.endpoint, json=body).json()["chat_id"]
+    chat = discussion.pcm.get_chat(chat_id)
+    discussion.pcm.create_chat(chat.project_id, _unsure_scope=chat.unsure_scope, _unsure_finding_key=chat.unsure_finding_key)
+    discussion.pcm._load()
+
+    result = setup.client.get("/api/memory/unsure?workspace=personal").json()
+    assert "discussion_chat_id" not in result["items"][0]
+    assert setup.client.post(discussion.endpoint, json=body).status_code == 409
+    assert setup.client.post(f"/api/chats/{chat_id}/archive").is_success
     assert path.read_text() == line + "\n"
 
 

@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
-import { boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
+import { boot, COMPOSER, horizontalOverflow, isolate, seedInbox, TOUCH_FLOOR } from '../support/app'
 import { UNSURE_FIXTURE_ITEMS } from '../../src/stories/unsureFixture'
 import type { UnsureItem } from '../../src/lib/unsureList'
 import type { ChatInfo } from '../../src/lib/types'
@@ -80,6 +80,38 @@ const detailTitle = (page: Page) => page.locator('#mu-detail-title')
 test.describe('Memory › Unsure', () => {
   test.beforeEach(async ({ page }, testInfo) => {
     await isolate(page, `memory-unsure-${testInfo.workerIndex}`)
+  })
+
+  test('opens the exact Unsure finding from Chat details and refuses a rewritten match', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 960 })
+    const chat = await discussionChat(page)
+    await seedInbox(page, { chats: { [chat.chat_id]: { unsure_discussion: true } } })
+    const state = await answerList(page, [FIRST, { ...SECOND, discussion_chat_id: chat.chat_id }])
+    const chatPath = `/chat/${chat.chat_id}`
+    await boot(page, chatPath, COMPOSER)
+    const origin = page.locator('.chat-rail-origin')
+    const link = origin.getByRole('link', { name: /Open finding/ })
+    await link.click()
+    await expect(detailTitle(page)).toHaveText(SECOND.title)
+
+    await page.goBack()
+    await expect(link).toBeVisible()
+    // The same text without a proven binding is not the original finding.
+    state.items[1] = { ...SECOND }
+    await link.click()
+    await expect(page.getByText('Original finding no longer linked.')).toBeVisible()
+    await expect(detailTitle(page)).toHaveCount(0)
+    await page.getByRole('button', { name: 'Browse other findings' }).click()
+    await expect(detailTitle(page)).toHaveText(FIRST.title)
+
+    await boot(page, chatPath, COMPOSER)
+    await expect(origin.getByText('Original finding no longer linked')).toBeVisible()
+    await expect(link).toHaveCount(0)
+
+    await seedInbox(page, { chats: { [chat.chat_id]: { archived: true, unsure_discussion: true } } })
+    await page.reload()
+    await expect(origin.getByText('Unsure discussion', { exact: true })).toBeVisible()
+    await expect(link).toHaveCount(0)
   })
 
   test('shows the queue beside the open item, with what approving saves and where', async ({ page }) => {

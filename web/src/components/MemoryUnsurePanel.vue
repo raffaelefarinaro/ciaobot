@@ -24,6 +24,10 @@
         Could not refresh Queue questions. <button type="button" class="rq-link" @click="refreshQuestions()">Try again</button>
       </p>
       <p v-if="questionLinkError" class="rq-care-note" role="status">{{ questionLinkError }}</p>
+      <p v-if="followDiscussion && !selected && !unsure.error" class="rq-care-note" role="status">
+        {{ checkingDiscussion ? 'Checking the original finding…' : 'Original finding no longer linked.' }}
+        <button v-if="!checkingDiscussion && items.length" type="button" class="rq-link" @click="browseOtherFindings">Browse other findings</button>
+      </p>
       <p v-if="bindingState === 'error'" class="rq-care-note" role="status">
         Could not check whether this finding is waiting for an answer.
         <button type="button" class="rq-link" @click="verifySelectedBinding()">Try again</button>
@@ -340,7 +344,7 @@ import { keyBelongsElsewhere, queueKey } from '../lib/reviewQueue'
  * Every write goes through `/api/memory/unsure`, which names the line by a
  * hash of its text, so a stale page changes nothing.
  */
-const props = withDefaults(defineProps<{ active?: boolean; questionId?: string }>(), { active: true })
+const props = withDefaults(defineProps<{ active?: boolean; questionId?: string; discussionChatId?: string }>(), { active: true })
 const store = useProjectStore()
 const fileViewer = useFileViewerStore()
 const unsure = useUnsureStore()
@@ -426,7 +430,25 @@ function measure(width: number): void {
 const selectedId = ref('')
 const selectedRaw = ref('')
 const selectedPlace = ref(0)
+const followDiscussion = ref(false)
+const discussionReadPending = ref(false)
+const checkingDiscussion = computed(() => discussionReadPending.value || unsure.loading)
+watch(() => [props.active, props.discussionChatId, store.activeWorkspace] as const, async ([active, chatId], _, onCleanup) => {
+  followDiscussion.value = Boolean(active && chatId)
+  discussionReadPending.value = followDiscussion.value
+  if (!active || !chatId) return
+  let current = true
+  onCleanup(() => { current = false })
+  await unsure.refresh()
+  if (current) discussionReadPending.value = false
+}, { immediate: true })
 const selected = computed<UnsureItem | null>(() => {
+  if (followDiscussion.value) {
+    // A fresh engine-proven binding is the only way to follow a discussion.
+    // Never fall back to an identical line or a neighbouring card.
+    if (checkingDiscussion.value || unsure.error) return null
+    return items.value.find(item => item.discussion_chat_id === props.discussionChatId) ?? null
+  }
   const all = ordered.value
   if (!all.length) return null
   const exact = all.find(i => i.id === selectedId.value) ?? all.find(i => i.raw === selectedRaw.value)
@@ -475,10 +497,12 @@ const position = computed(() => (selected.value ? waiting.value.indexOf(selected
 
 /** Show `item`, or the line with this text once the list has it. */
 function pick(raw: string): void {
+  followDiscussion.value = false
   selectedId.value = ''
   selectedRaw.value = raw
 }
 function select(item: UnsureItem): void {
+  followDiscussion.value = false
   selectedId.value = item.id
   selectedRaw.value = item.raw
   const at = waiting.value.indexOf(item)
@@ -567,6 +591,12 @@ function focusCurrent(): void {
     ? el.querySelector<HTMLElement>(`#${detailTitleId}`) ?? el.querySelector<HTMLElement>('[data-unsure-done]')
     : el.querySelector<HTMLElement>('[data-unsure-row][aria-selected="true"]')
   ;(target ?? emptyEl.value ?? el.querySelector<HTMLElement>('#mu-title'))?.focus()
+}
+
+async function browseOtherFindings(): Promise<void> {
+  followDiscussion.value = false
+  await nextTick()
+  focusCurrent()
 }
 
 // ── Acting ──────────────────────────────────────────────────────────────────
@@ -791,7 +821,7 @@ onMounted(() => {
   releaseCare = care.attach()
   // Opening the page always reads the list again: `show` keeps what it has
   // for the same workspace, and the file may have changed since.
-  if (mountedOnWorkspace) void unsure.refresh()
+  if (mountedOnWorkspace && !props.discussionChatId) void unsure.refresh()
   document.addEventListener('visibilitychange', refreshVisibleQuestions)
   window.addEventListener('keydown', onWindowKeydown)
   if (root.value) {
@@ -814,13 +844,14 @@ function refreshVisibleQuestions() {
 watch(() => props.active, active => {
   if (active) {
     void refreshQuestions()
-    void unsure.refresh()
+    if (!props.discussionChatId) void unsure.refresh()
   }
 })
 // A new workspace is a new queue: start from its first item, with nothing to undo.
 watch(() => store.activeWorkspace, () => {
   commentDrafts.value = {}
-  pick('')
+  selectedId.value = ''
+  selectedRaw.value = ''
   selectedPlace.value = 0
   notice.value = null
   lastAction.value = null

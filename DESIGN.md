@@ -226,6 +226,9 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
   approval; incomplete legacy items open an unsent discussion draft. Sources
   lead the detail on both widths. Previously checked ambiguous items must not
   be described as a specific approved change.
+- Chat details keeps **Unsure discussion** as the chat’s origin after archive
+  or a list rewrite. **Open finding** selects only a freshly verified link.
+  A missing link never selects a matching line of text or implies resolution.
 - **Make recovery plain.** Explain what happened and what the person can do next. Preserve the route, draft and a usable focus target when a write fails; do not steal focus back after the person has moved elsewhere. Back and × take the same save path where both close an editor.
 - **Verify access.** Keep core workflows keyboard-operable, with visible focus and 44×44 CSS px touch targets. Honor zoom, font scale and reduced motion; state and progress stay legible when still. Use [browser QA](web/README.md#testing) for verification. Follow native conventions where clearer: Mac setup keeps the wordmark and form, without terminal instructions or the tour.
 

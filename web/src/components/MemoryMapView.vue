@@ -27,6 +27,7 @@
             v-show="queueSection === 'unsure'"
             :active="queueSection === 'unsure'"
             :question-id="typeof route.query.question === 'string' ? route.query.question : undefined"
+            :discussion-chat-id="typeof route.query.discussion === 'string' ? route.query.discussion : undefined"
           />
           <ManagedMemoryQueue v-if="queueSection === 'managed'" />
           <MemorySkillsPanel v-show="queueSection === 'skills'" :active="queueSection === 'skills'" />

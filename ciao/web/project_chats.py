@@ -1174,6 +1174,8 @@ class ChatInfo:
     # Scoped identity of the discussion-only Unsure line that opened this chat.
     unsure_scope: str = ""
     unsure_finding_key: str = ""
+    # Provenance survives consuming the active finding link on archive.
+    unsure_discussion: bool = False
     # Only a freshly prepared packaged Care chat can replay current Care work.
     queue_care: bool = False
     retry_image_refs: list[str] = field(default_factory=list)
@@ -1399,6 +1401,8 @@ class ChatInfo:
             d["archive_path"] = self.archive_path
         if self.postprocess:
             d["postprocess"] = dict(self.postprocess)
+        if self.unsure_discussion or self.unsure_finding_key:
+            d["unsure_discussion"] = True
         if local is not None:
             d["local"] = local
         return d
@@ -1857,6 +1861,7 @@ class ProjectChatManager:
                 retry_prompt_parts=_stored_retry_prompt_parts(cd),
                 unsure_scope=cd.get("unsure_scope", ""),
                 unsure_finding_key=cd.get("unsure_finding_key", ""),
+                unsure_discussion=cd.get("unsure_discussion") is True,
                 memory_draft=(draft[0], draft[1]) if (
                     isinstance(draft := cd.get("memory_draft"), list) and len(draft) == 2
                     and all(isinstance(part, str) for part in draft)
@@ -2013,6 +2018,7 @@ class ProjectChatManager:
                     "retry_status": c.retry_status,
                     "retry_prompt": c.retry_prompt,
                     **({"unsure_scope": c.unsure_scope, "unsure_finding_key": c.unsure_finding_key} if c.unsure_finding_key else {}),
+                    **({"unsure_discussion": True} if c.unsure_discussion else {}),
                     "memory_draft": list(c.memory_draft) if c.memory_draft else None,
                     "queue_care": c.queue_care,
                     "retry_prompt_parts": ({
@@ -4501,18 +4507,19 @@ class ProjectChatManager:
     def get_chat(self, chat_id: str) -> ChatInfo | None:
         return self._chats.get(chat_id)
 
-    def unsure_discussions(self, workspace: str, scope: str) -> dict[str, str]:
-        return {
-            chat.unsure_finding_key: chat.chat_id for chat in self._chats.values()
-            if chat.unsure_scope == scope and not chat.archived
-            and (project := self.get_project(chat.project_id)) is not None and project.workspace == workspace
-        }
+    def unsure_discussions(self, workspace: str, scope: str) -> dict[str, list[str]]:
+        matches: dict[str, list[str]] = {}
+        for chat in self._chats.values():
+            if (chat.unsure_finding_key and chat.unsure_scope == scope and not chat.archived
+                    and (project := self.get_project(chat.project_id)) is not None and project.workspace == workspace):
+                matches.setdefault(chat.unsure_finding_key, []).append(chat.chat_id)
+        return matches
 
     def transfer_unsure_discussions(self, workspace: str, scope: str, transfers: dict[str, str]) -> None:
         changed: list[tuple[ChatInfo, str]] = []
-        for key, chat_id in self.unsure_discussions(workspace, scope).items():
-            if key in transfers:
-                chat = self._chats[chat_id]
+        for key, chat_ids in self.unsure_discussions(workspace, scope).items():
+            if key in transfers and len(chat_ids) == 1:
+                chat = self._chats[chat_ids[0]]
                 changed.append((chat, key))
                 chat.unsure_finding_key = transfers[key]
         if changed:
@@ -5903,8 +5910,10 @@ class ProjectChatManager:
     def _save_archive_metadata(self, chat: ChatInfo, result: Path | None, *, guarded: bool = False) -> None:
         old_archive_path = chat.archive_path
         old_scope, old_finding = chat.unsure_scope, chat.unsure_finding_key
+        old_discussion = chat.unsure_discussion
         # Consume the link in the same registry write that marks the chat archived.
         # A crash after this write may leave a card, but cannot remove a successor.
+        chat.unsure_discussion = old_discussion or bool(old_finding)
         chat.unsure_scope = chat.unsure_finding_key = ""
         chat.archived = True
         if result is not None:
@@ -5925,9 +5934,11 @@ class ProjectChatManager:
                 chat.archived = False
                 chat.archive_path = old_archive_path
                 chat.unsure_scope, chat.unsure_finding_key = old_scope, old_finding
+                chat.unsure_discussion = old_discussion
             elif (
                 (guarded or old_finding) and isinstance(row, dict) and row.get("archived") is True
                 and not row.get("unsure_finding_key")
+                and (row.get("unsure_discussion") is True) == chat.unsure_discussion
                 and row.get("archive_path") == chat.archive_path
             ):
                 logger.exception("Registry cleanup failed after committing archive for %s", chat.chat_id)

@@ -2197,9 +2197,11 @@ async def create_project_chat(request: Request) -> JSONResponse:
                 if (not finding_key or not any(i["id"] == item_id and i["section"] == body["unsure_section"] for i in items)
                         or (queue is not None and queue.question_for_item(item_id) is not None)):
                     return JSONResponse({"error": "This finding is no longer available for discussion."}, status_code=409)
-                existing = pcm.unsure_discussions(workspace.name, scope).get(finding_key)
+                existing = pcm.unsure_discussions(workspace.name, scope).get(finding_key, [])
+                if len(existing) > 1:
+                    return JSONResponse({"error": "More than one discussion is linked to this finding."}, status_code=409)
                 if existing:
-                    return JSONResponse({**pcm.get_chat(existing).to_dict(local=True), "discussion_reused": True})
+                    return JSONResponse({**pcm.get_chat(existing[0]).to_dict(local=True), "discussion_reused": True})
                 chat = pcm.create_chat(project_id, title=body.get("title", "Unsure discussion"),
                                        _unsure_scope=scope, _unsure_finding_key=finding_key,
                                        _initial_pin=(vault.resolve() / CARE_UNSURE_PATH).as_posix())
@@ -5032,7 +5034,11 @@ async def unsure_list(request: Request) -> JSONResponse:
     payload["discussion_token"] = discussion_token(scope, revision)
     if pcm is not None:
         discussions = pcm.unsure_discussions(workspace, scope)
-        linked = {item_id: discussions[key] for key, item_id in discussion_findings(payload["items"], revision).items() if key in discussions}
+        linked = {
+            item_id: chat_ids[0]
+            for key, item_id in discussion_findings(payload["items"], revision).items()
+            if len(chat_ids := discussions.get(key, [])) == 1
+        }
         for item in payload["items"]:
             if item["id"] in linked:
                 item["discussion_chat_id"] = linked[item["id"]]
