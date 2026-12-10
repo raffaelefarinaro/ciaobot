@@ -1,7 +1,9 @@
 """The "background runs finished" notice text for provider-native work.
 
 Used by the transcript's notice for finished shells, so it cannot drift from the
-frontend parser (``parseInjectedPrompt``).
+frontend parser (``parseInjectedPrompt``). Also holds ``asks_the_person``, the one test
+of whether a reply the agent ran on its own while background work still runs asks
+the person something (a message) or is progress (the activity trace).
 """
 
 from __future__ import annotations
@@ -9,6 +11,17 @@ from __future__ import annotations
 from typing import Any
 
 from ciao.prompt_fence import fence
+
+
+def asks_the_person(reply: str) -> bool:
+    """True when *reply* ends on a question: its last non-blank line ends with "?".
+
+    A reply the agent writes on its own while background work it started still runs is progress,
+    drawn in the activity trace. One that asks the person something stays a message, since only
+    they can answer it.
+    """
+    lines = [line.strip() for line in reply.splitlines() if line.strip()]
+    return bool(lines) and lines[-1].rstrip("*_`)\"' ").endswith("?")
 
 
 def format_finished_runs(

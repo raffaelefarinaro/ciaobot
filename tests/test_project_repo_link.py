@@ -142,6 +142,18 @@ def test_routes_create_and_patch_repo_path(tmp_path: Path, monkeypatch: pytest.M
     res = client.patch(f"/api/projects/{body['project_id']}", json={"repo_path": 3})
     assert res.status_code == 400
 
+    second = _init(tmp_path / "another-repo").resolve()
+    alias = tmp_path / "repo-alias"
+    alias.symlink_to(second, target_is_directory=True)
+    project_url = f"/api/projects/{body['project_id']}"
+    res = client.patch(project_url, json={"repo_path": str(alias), "require_canonical_repo": True})
+    assert res.status_code == 409
+    assert res.json()["canonical_repo_path"] == str(second)
+    assert pcm.get_project(body["project_id"]).repo_path == str(repo.resolve())
+    res = client.patch(project_url, json={"repo_path": str(second), "require_canonical_repo": True})
+    assert res.status_code == 200
+    assert res.json()["repo"]["path"] == str(second)
+
     monkeypatch.setattr(repo_link, "REPO_ROOTS", (str(tmp_path / "root"),))
     res = client.get("/api/repos/candidates")
     assert [c["name"] for c in res.json()["candidates"]] == ["repo"]

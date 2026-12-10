@@ -60,4 +60,22 @@ test.describe('background run card', () => {
     await expect(card).not.toContainText('No output.')
     await page.screenshot({ path: test.info().outputPath('native-background-open.png') })
   })
+
+  test('folds Monitor status replies into Activity; the answer and the result stay messages', async ({ page }) => {
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    await page.evaluate(() => fetch('/__fixture__/transcript', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ shape: 'monitor-progress' }),
+    }))
+    await page.reload()
+
+    const bubbles = page.locator('.message.assistant')
+    await expect(bubbles).toHaveCount(2)
+    await expect(bubbles.nth(0)).toContainText('Started the replay')
+    await expect(bubbles.nth(1)).toContainText('All six replays finished')
+    await expect(page.locator('.message.assistant', { hasText: 'runs left' })).toHaveCount(0)
+    await expect(page.locator('.injected-card--background_run')).toHaveCount(1)
+    await page.screenshot({ path: test.info().outputPath('monitor-progress-folded.png') })
+  })
 })

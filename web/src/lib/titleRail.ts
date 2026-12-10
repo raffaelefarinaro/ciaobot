@@ -101,6 +101,7 @@ const STATE_WORDS: Partial<Record<HomeTierKey, string>> = {
   needsYou: 'needs you',
   working: 'working',
   unread: 'unread',
+  retry: 'waiting to retry',
 }
 
 /** Accessible name: "<title>, <project>" plus ", needs you" | ", working" | ", unread"; pending title → "Naming conversation, <project>". Empty project omitted. */

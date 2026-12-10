@@ -9,6 +9,7 @@ import {
   type UploadProgressHandler,
 } from '../lib/chatAttachments'
 import { buildFixPrompt } from '../lib/fixError'
+import { hasAutomaticRetry } from '../lib/homeLanes'
 import { isCareChat } from '../lib/automationWorkspace'
 import { isPlausibleFilePath } from '../lib/filePaths'
 import { activityLines, permissionActivityLine } from '../lib/chatActivity'
@@ -319,6 +320,24 @@ export const useProjectStore = defineStore('projects', () => {
   // authoritative session history is still on the way.
   const loadingMessages = ref<Record<string, boolean>>({})
   const messageLoadGenerations = new Map<string, number>()
+  // The chat activity stamp (`last_activity_at`, else `created_at`) each
+  // cached transcript reflects: the value the chat list held when the newest
+  // applied /messages request was issued. cachedHistoryIsCurrent compares it
+  // with the list's current value to tell an unchanged cache from one that a
+  // turn finished while the chat was closed has outdated.
+  const historySyncedActivity = new Map<string, string>()
+  // Per chat, how many turn starts this page has heard of (chat_streaming_started
+  // on the events socket, a fresh user_echo on the chat socket). A history
+  // response issued before the latest start cannot speak for that turn.
+  const streamStartEpochs = new Map<string, number>()
+  function noteStreamStart(chatId: string): void {
+    streamStartEpochs.set(chatId, (streamStartEpochs.get(chatId) || 0) + 1)
+  }
+  // Chats whose cached transcript an open judged possibly stale. messagesFor()
+  // hides it, so the panel shows its loading state rather than an old tail
+  // (the user's last message with no reply) until the next history response
+  // lands. Store internals keep reading `messages` itself.
+  const staleHistoryHidden = ref<Record<string, true>>({})
   // Per-chat request order for /messages. Responses can return out of order
   // (a poll issued before the answer persisted, resolving after the reconcile
   // fetch); an older one must not overwrite rows a newer one already applied.
@@ -1204,7 +1223,9 @@ export const useProjectStore = defineStore('projects', () => {
   )
 
   function chatById(chatId: string): ChatInfo | null { return chats.value.find(c => c.chat_id === chatId) || null }
-  function messagesFor(chatId: string): ChatMessage[] { return messages.value[chatId] || [] }
+  function messagesFor(chatId: string): ChatMessage[] {
+    return staleHistoryHidden.value[chatId] ? [] : messages.value[chatId] || []
+  }
   function isMessageHistoryLoading(chatId: string): boolean { return Boolean(loadingMessages.value[chatId]) }
   function isChatWakeStreaming(chatId: string): boolean { return Boolean(wakeStreaming.value[chatId]) }
   function streamingTextFor(chatId: string): string { return streamingText.value[chatId] || '' }
@@ -1858,10 +1879,14 @@ export const useProjectStore = defineStore('projects', () => {
     return !chatIsWorking(chatId)
   }
 
+  function chatNeedsManualRetry(chat: ChatInfo): boolean {
+    if (chat.archived || hasAutomaticRetry(chat) || chatIsRunning(chat.chat_id)) return false
+    return Boolean(chat.retry?.status === 'pending' && chat.retry.manual_only) || chatFailed(chat.chat_id)
+  }
+
   // Whether the user is the one this chat is waiting on: a live question or
-  // permission card (`chatNeedsInput`), a chat whose last turn failed
-  // (`chatFailed`, until a new turn starts or a newer run of its routine
-  // supersedes it), or a delegated board task whose agent stopped for them — it
+  // permission card (`chatNeedsInput`), an idle chat that needs a manual
+  // retry, or a delegated board task whose agent stopped for them — it
   // reported needs input or blocked, or ended without a report. The reply goes
   // in the chat either way, so Home files these under "Needs you" and all count
   // as attention. Deliberately separate from `chatNeedsInput`, which drives the
@@ -1874,10 +1899,10 @@ export const useProjectStore = defineStore('projects', () => {
     // announce and is intentionally not counted here.
     if (chatIsMemoryPass(chatId)) return false
     if (chatNeedsInput(chatId)) return true
-    if (chatFailed(chatId)) return true
     if (chatActions.value[chatId]?.length) return true
     const chat = chats.value.find(c => c.chat_id === chatId)
-    if (!chat) return false
+    if (!chat || chat.archived) return false
+    if (chatNeedsManualRetry(chat)) return true
     // Only the loaded workspace's tasks are held, and slugs collide across
     // workspaces: another workspace's chat must not resolve against them.
     const workspace = projects.value.find(p => p.project_id === chat.project_id)?.workspace
@@ -2502,6 +2527,102 @@ export const useProjectStore = defineStore('projects', () => {
     reconcileChatList(merged, readStartedAt)
   }
 
+  /**
+   * May an open paint this chat's cached transcript before its history
+   * request answers? Only when nothing can have happened since the cache was
+   * last synced:
+   *  - the chat list's activity stamp is still the one the cache was fetched
+   *    under (the server moves it on every send, finished turn and
+   *    engine-started turn), and
+   *  - the cache does not end mid-turn: its last row is a settled reply or
+   *    notice, or the turn is streaming live and the live UI owns the tail.
+   * Anything else (a turn that finished while the chat was closed, a cache
+   * this page never synced) waits for the fresh first page. With nothing
+   * cached there is nothing stale to paint. `trustLiveState: false` is for a
+   * resume whose sockets may have slept through the turn's end: neither the
+   * streaming flag nor the list's stamp proves anything then.
+   */
+  function cachedHistoryIsCurrent(chatId: string, trustLiveState = true): boolean {
+    const cached = messages.value[chatId]
+    if (!cached?.length) return true
+    if (!trustLiveState) return false
+    const chat = chatById(chatId)
+    if (!chat || historySyncedActivity.get(chatId) !== chatActivity(chat)) return false
+    if (isChatStreaming(chatId)) return true
+    return isSettledHistoryRow(cached[cached.length - 1])
+  }
+
+  /** The server says this chat's stream ended: what chat_streaming_done does to the stream flags. */
+  function markServerStreamEnded(chatId: string): void {
+    delete projectStreaming.value[chatId]
+    delete wakeStreaming.value[chatId]
+  }
+
+  /**
+   * Does this history response prove the stream the events socket reported
+   * has already ended? It does when the socket missed the turn's end (a hidden
+   * window, a sleeping Mac): the newest user turn the server holds is the
+   * newest one this page knows of, and it ends in a settled, non-error reply.
+   * The caller then ends the stream as chat_streaming_done would, and the
+   * existing settled-history check below clears the local Working state, so
+   * the reply renders instead of being left to the live trace.
+   *
+   * It must never end a turn that is really running, so it declines when:
+   *  - a turn start (chat_streaming_started, a fresh user_echo) arrived after
+   *    the request left: the response cannot describe that turn;
+   *  - the stream is a wake (it has no user row; the settled turn before it
+   *    is expected in history);
+   *  - this page holds a newer user turn than the server's newest, or a sent
+   *    bubble the server has not numbered yet, or queued or unacknowledged
+   *    sends: the live turn is not in this history yet.
+   * Should a running turn slip through anyway, its next frame on the chat
+   * socket puts the Working state back.
+   */
+  function historyEndsBelievedStream(chatId: string, rows: ChatMessage[], epochAtRequest: number): boolean {
+    if (!projectStreaming.value[chatId] || wakeStreaming.value[chatId]) return false
+    if ((streamStartEpochs.get(chatId) || 0) !== epochAtRequest) return false
+    if (queuedMessages.value[chatId]?.length || outstanding.value[chatId]?.length || unackedSends[chatId]) return false
+    const last = rows[rows.length - 1]
+    if (!last || last.role === 'user' || last.is_error || !last.timestamp || !isSettledHistoryRow(last)) return false
+    let serverTurn = -1
+    for (const row of rows) {
+      if (row.role === 'user' && typeof row.turn_index === 'number') serverTurn = Math.max(serverTurn, row.turn_index)
+    }
+    if (serverTurn < 0) return false
+    for (const row of messages.value[chatId] || []) {
+      if (row.role !== 'user') continue
+      if (typeof row.turn_index !== 'number') {
+        if (typeof row.i !== 'number') return false
+        continue
+      }
+      if (row.turn_index > serverTurn) return false
+    }
+    return true
+  }
+
+  /** Hide a cached transcript an open may not paint yet; true when hidden. */
+  function hideStaleHistory(chatId: string, trustLiveState = true): boolean {
+    if (cachedHistoryIsCurrent(chatId, trustLiveState)) return false
+    staleHistoryHidden.value[chatId] = true
+    return true
+  }
+
+  /**
+   * Nothing can have changed in this idle chat's history since it was last
+   * fetched: its activity stamp is unchanged, the history ends settled, and
+   * no turn, queued message or unacknowledged send is in flight. The 15 s
+   * poll skips the /messages request then; a chat left open on an idle
+   * conversation otherwise re-downloaded its newest page every tick, all day.
+   */
+  function historyUpToDate(chatId: string): boolean {
+    const chat = chatById(chatId)
+    if (!chat || !historySyncedActivity.has(chatId)) return false
+    if (historySyncedActivity.get(chatId) !== chatActivity(chat)) return false
+    if (isChatStreaming(chatId) || queuedMessages.value[chatId]?.length) return false
+    if (outstanding.value[chatId]?.length || unackedSends[chatId]) return false
+    return hasSettledHistory(chatId)
+  }
+
   function hasSettledHistory(chatId: string): boolean {
     // Server still streaming this chat — session files already contain
     // mid-turn assistant progress text, which must not look "settled".
@@ -2565,6 +2686,7 @@ export const useProjectStore = defineStore('projects', () => {
         ? latestChats.some(c => c.chat_id === chatId && !c.archived && c.local !== false)
         : false
       if (!chatId || !chatStillOpen) return
+      if (historyUpToDate(chatId)) return
 
       await loadMessages(chatId, { background: true })
       // Only clear a stale local spinner when the server agrees the turn is
@@ -2838,7 +2960,7 @@ export const useProjectStore = defineStore('projects', () => {
     return p
   }
 
-  async function updateProject(projectId: string, updates: { name?: string; context?: string; repo_path?: string }) {
+  async function updateProject(projectId: string, updates: { name?: string; context?: string; repo_path?: string; require_canonical_repo?: boolean }) {
     const p = await api.patch<ProjectInfo>(`/api/projects/${projectId}`, updates)
     const idx = projects.value.findIndex(x => x.project_id === projectId)
     if (idx >= 0) projects.value[idx] = p
@@ -3805,6 +3927,12 @@ export const useProjectStore = defineStore('projects', () => {
       }
       return page
     }
+    // The activity stamp this response will reflect, read before the request
+    // leaves: a turn that ends while it is in flight moves the stamp on, so the
+    // cache is not mistaken for current at the next open.
+    const requestChat = chatById(chatId)
+    const activityAtRequest = requestChat ? chatActivity(requestChat) : undefined
+    const streamEpochAtRequest = streamStartEpochs.get(chatId) || 0
     try {
       const requestSeq = (messageRequestsIssued.get(chatId) || 0) + 1
       messageRequestsIssued.set(chatId, requestSeq)
@@ -3818,6 +3946,8 @@ export const useProjectStore = defineStore('projects', () => {
       while (ids.length) await fetchPage(ids.splice(0, 100), 1).catch(() => {})
       if (requestSeq < (messageRequestsApplied.get(chatId) || 0)) return
       messageRequestsApplied.set(chatId, requestSeq)
+      if (activityAtRequest === undefined) historySyncedActivity.delete(chatId)
+      else historySyncedActivity.set(chatId, activityAtRequest)
       if (Array.isArray(serverMsgs) && !serverMsgs.length) {
         reconcileQueuedWithMessages(chatId)
         return
@@ -3839,6 +3969,7 @@ export const useProjectStore = defineStore('projects', () => {
         // while the chat streams, the live trace owns the in-flight turn, so
         // drop trailing history past the last known user bubble unless the
         // window already ends in a settled reply.
+        if (historyEndsBelievedStream(chatId, windowRows, streamEpochAtRequest)) markServerStreamEnded(chatId)
         if (projectStreaming.value[chatId] && windowRows.length) {
           const lastServer = windowRows[windowRows.length - 1]
           const serverTurnSettled = Boolean(
@@ -4112,6 +4243,7 @@ export const useProjectStore = defineStore('projects', () => {
       // orchestration layer), the turn is settled server-side and truncating
       // would silently drop the real answer, leaving only the user's last turn.
       // In that case skip the truncation so the finished reply renders.
+      if (historyEndsBelievedStream(chatId, normalizedServer, streamEpochAtRequest)) markServerStreamEnded(chatId)
       if (projectStreaming.value[chatId]) {
         const lastServer = normalizedServer[normalizedServer.length - 1]
         const serverTurnSettled = Boolean(
@@ -4210,6 +4342,11 @@ export const useProjectStore = defineStore('projects', () => {
       reconcileQueuedWithMessages(chatId)
     } catch {
       // Server may not have history yet, that's fine
+    } finally {
+      // Any answer (or a failed request) ends the hold an open placed: the
+      // rows are now the server's, and after a failure the cache beats an
+      // empty "Start with a request" that would claim the chat has none.
+      if (staleHistoryHidden.value[chatId]) delete staleHistoryHidden.value[chatId]
     }
   }
 
@@ -4523,6 +4660,9 @@ export const useProjectStore = defineStore('projects', () => {
     if (besideChatId.value === chatId) besideChatId.value = null
     // Disconnect old
     if (activeChatId.value) disconnectWs(activeChatId.value)
+    // Before the panel renders: a cache an unseen turn may have outdated stays
+    // hidden behind the loading state until this open's history answers.
+    if (!opts?.skipHistory) hideStaleHistory(chatId)
     activeChatId.value = chatId
     persistState()
     // Fire-and-forget: clears overlay + SW cache + hits /read for cross-device sync.
@@ -4557,6 +4697,7 @@ export const useProjectStore = defineStore('projects', () => {
     const previous = besideChatId.value
     if (previous === next) return
     if (previous && previous !== activeChatId.value) disconnectWs(previous)
+    if (next) hideStaleHistory(next)
     besideChatId.value = next
     if (!next) return
     void markRead(next)
@@ -4778,7 +4919,7 @@ export const useProjectStore = defineStore('projects', () => {
   // resume-from-background and by the liveness watchdog: a bare reconnect can
   // miss events the broker already flushed, so loadMessages first, then let
   // connectWs replay whatever the broker still buffers on top.
-  async function reloadAndReconnectChat(chatId: string) {
+  async function reloadAndReconnectChat(chatId: string, opts?: { holdStaleHistory?: { trustLiveState: boolean } }) {
     // The liveness gate, and what `chatExistsInList` is for. An archived chat
     // is viewable but inert: the provider already reclaimed its session, so a
     // re-dialed socket can only stay silent and the `/messages` fetch has
@@ -4799,7 +4940,13 @@ export const useProjectStore = defineStore('projects', () => {
     // frozen for the full round-trip on every blip.
     connectWs(chatId)
     void markRead(chatId)
-    await loadMessages(chatId, { background: true })
+    // A resume is the user looking at this chat again: a transcript that may
+    // be stale stays behind the loading state until this reload answers, as
+    // on an open. Every other caller refreshes silently under what is shown.
+    const held = opts?.holdStaleHistory
+      ? hideStaleHistory(chatId, opts.holdStaleHistory.trustLiveState)
+      : false
+    await loadMessages(chatId, { background: !held })
     if (
       streaming.value[chatId]
       && !projectStreaming.value[chatId]
@@ -4841,8 +4988,17 @@ export const useProjectStore = defineStore('projects', () => {
     // Mirrors what switchChat does, so users don't have to re-tap the
     // chat in the sidebar.
     const resumeActiveChat = () => {
+      // Read before the reconnect replaces it: an events socket that kept
+      // hearing the engine while the page was away (a tab switch, a hidden but
+      // running window) means the list's activity stamps and the streaming
+      // flags are current. One that went quiet (a suspended phone, a sleeping
+      // Mac) may have missed a turn's end, so no cache counts as current.
+      const ews = eventsSocket.value
+      const trustLiveState = Boolean(
+        ews && typeof WebSocket !== 'undefined' && ews.readyState === WebSocket.OPEN && lastEventsFrameAt && nowMs() - lastEventsFrameAt <= WS_STALE_MS,
+      )
       reconnectEventsWs()
-      for (const id of viewedChatIds()) void reloadAndReconnectChat(id)
+      for (const id of viewedChatIds()) void reloadAndReconnectChat(id, { holdStaleHistory: { trustLiveState } })
     }
 
     // Liveness watchdog: cheap timer, only acts on genuinely stale sockets.
@@ -4859,11 +5015,10 @@ export const useProjectStore = defineStore('projects', () => {
       for (const id of viewedChatIds()) sendFocus(id)
     })
 
-    // A phone resumed from a push can wake before its network does, so the
-    // resume fetches fail. Retry the moment the network is back.
-    listen(window, 'online', () => {
-      resumeActiveChat()
-    })
+    // The network can return while someone is reading a chat. Retry missed
+    // reads immediately, but keep the rendered transcript and its scroll
+    // anchor in place, as the socket watchdog does.
+    listen(window, 'online', reconnectNow)
 
     listen(document, 'visibilitychange', () => {
       documentVisible.value = document.visibilityState === 'visible'
@@ -5247,6 +5402,7 @@ export const useProjectStore = defineStore('projects', () => {
         // previous turn's text must not run on into it in the same bubble.
         if (streamingText.value[msg.chat_id]) _commitStreamingTextToTimeline(msg.chat_id)
         projectStreaming.value[msg.chat_id] = true
+        noteStreamStart(msg.chat_id)
         if (msg.background) wakeStreaming.value[msg.chat_id] = true
         else delete wakeStreaming.value[msg.chat_id]
         if (
@@ -5258,8 +5414,7 @@ export const useProjectStore = defineStore('projects', () => {
         }
         break
       case 'chat_streaming_done': {
-        delete projectStreaming.value[msg.chat_id]
-        delete wakeStreaming.value[msg.chat_id]
+        markServerStreamEnded(msg.chat_id)
         const doneChat = chats.value.find(c => c.chat_id === msg.chat_id)
         if (doneChat) {
           doneChat.last_error = msg.last_error || ''
@@ -6599,6 +6754,7 @@ export const useProjectStore = defineStore('projects', () => {
         // A duplicate without a turn index acknowledges an entry still in
         // the server's queue. It hasn't started and owns no foreground state.
         if (event.duplicate && event.turn_index == null && event.send_id) break
+        if (!event.duplicate) noteStreamStart(chatId)
         removeEchoedQueued(chatId, event.entry_id || frame?.entry_id || event.send_id, trimmed)
         if (event.duplicate) {
           // A resent queue frame was already accepted. Its acknowledgement
@@ -6734,7 +6890,18 @@ export const useProjectStore = defineStore('projects', () => {
       }
 
       case 'queued': {
-        const confirmed = settleFrame(chatId, event.send_id, event.id)
+        // A send made while the chat looked idle drew an optimistic bubble
+        // and a Thinking spinner. When the engine queues it instead (a turn
+        // raced it, or background work holds the chat), the message is a
+        // queue chip now: drop the bubble and the spinner it owns, or the
+        // chat shows a send stuck on Thinking until a reload.
+        let heldOptimistic = false
+        if (event.send_id) {
+          const before = (messages.value[chatId] || []).length
+          dropOptimisticTurn(chatId, event.send_id)
+          heldOptimistic = (messages.value[chatId] || []).length < before
+        }
+        const confirmed = settleFrame(chatId, event.send_id, event.id) || heldOptimistic
         if (event.send_id) acknowledgeSend(chatId, event.send_id)
         // Server confirms the message was buffered. If we already pushed it
         // locally for optimistic rendering (matching id), skip. Otherwise (e.g.
@@ -6742,7 +6909,7 @@ export const useProjectStore = defineStore('projects', () => {
         // servers may omit id, so fall back to content matching.
         const trimmed = (event.text || '').trim()
         if (!trimmed) break
-        if (!confirmed && queuedTextAlreadyRendered(msgs, trimmed)) break
+        if (!confirmed && queuedTextAlreadyRendered(messages.value[chatId] || [], trimmed)) break
         const list = queuedMessages.value[chatId] || []
         const entryId = event.id || null
         if (entryId && list.some(q => q.id === entryId)) {
@@ -7315,7 +7482,10 @@ export const useProjectStore = defineStore('projects', () => {
               role: 'assistant',
               content: entry.content,
               timestamp: now,
-              phase: entry.phase,
+              // A background-progress wake is a note as a whole, as history draws it.
+              ...(event.background_progress
+                ? { phase: 'commentary' as const, background_progress: true }
+                : { phase: entry.phase }),
             })
           }
         }
@@ -7326,7 +7496,19 @@ export const useProjectStore = defineStore('projects', () => {
         const finishedAt = event.completed_at || new Date().toISOString()
         // A compaction turn ends with no reply, so its usage would reach no message.
         if (event.usage?.context_pct) contextReports.value[chatId] = { usage: event.usage, at: finishedAt }
-        if (text.trim() || event.is_error) {
+        if (event.background_progress && text.trim() && !event.is_error) {
+          // A wake while the agent's background work still runs (a Monitor
+          // event, one of several shells ending): a progress note for the
+          // Activity trace, not a reply. No footer facts (the turn's own reply
+          // keeps them) and no unread badge (nothing here needs the person).
+          msgs.push({
+            role: 'assistant',
+            content: text.trim(),
+            timestamp: finishedAt,
+            phase: 'commentary',
+            background_progress: true,
+          })
+        } else if (text.trim() || event.is_error) {
           msgs.push({
             role: 'assistant',
             content: text.trim(),
@@ -7560,7 +7742,7 @@ export const useProjectStore = defineStore('projects', () => {
     streamingTextFor, liveSubagentActivityFor, streamingThinkingFor, queuedFor, timelineFor,
     deniedToolUseIdsFor, streamStartedAtFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
     isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,
-    chatUnread, chatNeedsInput, chatFailed, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead,
+    chatUnread, chatNeedsInput, chatFailed, chatNeedsManualRetry, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead,
     recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, workspaceIsStreaming, projectFor,
     chatPostprocess,
     memoryPassNeedsAttention, memoryInsightRows,

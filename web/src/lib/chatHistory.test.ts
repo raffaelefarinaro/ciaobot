@@ -228,6 +228,8 @@ describe('isSettledHistoryRow', () => {
       ['a phase-less answer', msg({ role: 'assistant', content: 'legacy answer' }), true],
       ['an explicit assistant error', msg({ role: 'assistant', content: 'Error: the run failed', is_error: true }), true],
       ['provider commentary', msg({ role: 'assistant', content: 'Now let me check the numbers.', phase: 'commentary' }), false],
+      // A wake's progress note is drawn as commentary but its turn is over.
+      ['a background-progress note', msg({ role: 'assistant', content: 'Second run done. 3 left.', phase: 'commentary', background_progress: true }), true],
       ['thinking', msg({ role: 'system', content: 'planning the answer', tool_name: '_thinking' }), false],
       ['activity', msg({ role: 'system', content: 'Read offer.md', tool_name: '_activity' }), false],
       ['a file card', msg({ role: 'system', content: 'offer.md', tool_name: '_filecard', file_path: 'notes/offer.md' }), false],
@@ -409,6 +411,18 @@ describe('dropSupersededLiveTail', () => {
 describe('hasRenderedFinalAnswer', () => {
   // A replayed `result` frame carries the same answer the transcript already
   // holds. Rendering it again is the "one reply, two bubbles" report.
+  test('a background-progress note counts as the rendered result of its wake', () => {
+    const rows = [
+      msg({ role: 'user', content: 'q' }),
+      msg({ role: 'assistant', content: 'Started.', phase: 'final_answer' }),
+      msg({ role: 'assistant', content: 'Second run done.', phase: 'commentary', background_progress: true }),
+    ]
+    expect(hasRenderedFinalAnswer(rows, 'Second run done.')).toBe(true)
+    // Ordinary commentary is still never an answer.
+    rows[2] = msg({ role: 'assistant', content: 'Second run done.', phase: 'commentary' })
+    expect(hasRenderedFinalAnswer(rows, 'Second run done.')).toBe(false)
+  })
+
   test('true when the transcript already ends in that exact answer', () => {
     const rows = [
       msg({ role: 'user', content: 'q' }),

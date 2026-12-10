@@ -108,6 +108,7 @@
           <div v-if="store.loading" class="fv-loading">Loading…</div>
           <div v-else-if="store.error" class="fv-error">
             {{ downloadHref && store.error === 'Unsupported file type.' ? 'No preview available for this file.' : store.error }}
+            <button v-if="store.canDisplayAnyway" type="button" class="fv-text-btn file-download-recovery" @click="store.displayAnyway">Display anyway</button>
             <a v-if="downloadHref" class="fv-text-btn file-download-recovery" :href="downloadHref" download>Download original</a>
           </div>
           <div v-else-if="store.kind === 'image' && imageError" class="fv-error" role="alert">{{ imageError }}</div>
@@ -155,6 +156,7 @@
             </div>
           </template>
 
+          <pre v-else-if="store.plainTextDisplay" class="fv-pre">{{ store.content }}</pre>
           <template v-else>
             <div v-if="store.kind === 'pdf' && store.pptxNeedsLibreoffice" class="fv-libreoffice-notice hint hint--warn">
               <strong>LibreOffice is required to preview PowerPoint files.</strong>
@@ -511,7 +513,7 @@ async function continueFromTranscript(): Promise<void> {
 // the snapshot store can record under. Image files and chat-less viewer
 // opens (e.g. clicking a plain path in a chat trace) stay read-only.
 const canEdit = computed(() => {
-  if (store.loading || store.error || !store.chatId) return false
+  if (store.loading || store.error || store.plainTextDisplay || !store.chatId) return false
   // Editing an artifact edits its source, which only exists once Code view has
   // fetched it. Preview view has nothing to put in the textarea.
   if (store.kind === 'html') return store.htmlView === 'code' && store.sourceLoaded
@@ -519,11 +521,11 @@ const canEdit = computed(() => {
 })
 
 const metadata = computed(() => buildVaultDocumentMetadata(
-  store.content,
+  store.plainTextDisplay ? '' : store.content,
   store.path,
   store.markdownPaths,
 ))
-const renderedMarkdown = computed(() => renderVaultMarkdown(metadata.value.body, store.path, store.markdownPaths, true))
+const renderedMarkdown = computed(() => store.plainTextDisplay ? '' : renderVaultMarkdown(metadata.value.body, store.path, store.markdownPaths, true))
 /**
  * The rendered note with the heading this open asked for marked
  * `data-fv-target`. Marked in the HTML itself, so every re-render and every

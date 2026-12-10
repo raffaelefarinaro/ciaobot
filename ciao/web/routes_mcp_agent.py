@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextvars
 import json
+import logging
 from typing import Any
 
 from mcp import types
@@ -18,6 +19,7 @@ from ciao.jsonio import loads_untrusted
 from ciao.web.auth import is_loopback_client
 
 MAX_BODY_BYTES = 1_048_576
+logger = logging.getLogger(__name__)
 _bearer: contextvars.ContextVar[str] = contextvars.ContextVar("mcp_bearer", default="")
 _MCP_DESCRIPTIONS = {
     "task_delete": (
@@ -32,6 +34,13 @@ _MCP_DESCRIPTIONS = {
         "For other field edits use task_update."
     ),
 }
+# Claude Code defers MCP tools behind its tool search; a tool whose `_meta` carries
+# `anthropic/alwaysLoad` loads upfront. Keep this set tiny: each upfront tool costs
+# context on every turn. `chat_needs_action` is here because the agent has to reach for
+# it when it would otherwise only paste a command the user must run; deferred, it is
+# easy to forget. Other providers ignore the key.
+_ALWAYS_LOAD_TOOLS = frozenset({"chat_needs_action"})
+_ALWAYS_LOAD_META = {"anthropic/alwaysLoad": True}
 
 
 def make_manager(service: Any) -> StreamableHTTPSessionManager:
@@ -50,6 +59,7 @@ def make_manager(service: Any) -> StreamableHTTPSessionManager:
                 tools.append(types.Tool(
                     name=tool.name, description=_MCP_DESCRIPTIONS.get(tool.name, tool.description),
                     inputSchema=tool.parameters, annotations=tool.annotations,
+                    _meta=dict(_ALWAYS_LOAD_META) if tool.name in _ALWAYS_LOAD_TOOLS else None,
                 ))
             return types.ServerResult(types.ListToolsResult(tools=tools))
         except McpError:
@@ -121,9 +131,16 @@ class ManagedMcpEndpoint:
         except UnicodeDecodeError:
             await reject(401)
             return
-        token = text[7:].strip() if text.lower().startswith("bearer ") else ""
+        presented = text[7:].strip() if text.lower().startswith("bearer ") else ""
+        # A provider process presents its fixed credential; it stands for the
+        # grant of the turn that process runs now.
+        token = service.registry.resolve(presented) if presented else ""
         access = await service.registry.verify_token(token) if token else None
         if access is None or "ciaobot" not in access.scopes:
+            if presented and service.registry.note_rejected(presented):
+                # Background work called a tool between turns. The next turn
+                # respawns an idle process so the agent re-attaches the server.
+                logger.info("Refused a managed agent request with no current turn grant.")
             await reject(401)
             return
         lengths = values(b"content-length")
@@ -204,7 +221,7 @@ class ManagedMcpEndpoint:
                     if (isinstance(response, dict) and response.get("id") == request_id
                             and isinstance(response.get("result"), dict)
                             and isinstance(response["result"].get("tools"), list)):
-                        service.registry.mark_discovered(token)
+                        service.registry.mark_discovered(presented)
                 except (ValueError, TypeError):
                     pass
 

@@ -120,6 +120,8 @@ async function mountPanel(): Promise<VueWrapper> {
         RouterLink: ChildStub,
         ItemTitleRow: false,
         TitleRail: false,
+        PopoverRoot: { props: ['open'], emits: ['update:open'], template: '<slot />' },
+        PopoverTrigger: { template: '<button type="button"><slot /></button>' },
       },
     },
   })

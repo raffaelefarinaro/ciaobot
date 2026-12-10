@@ -1021,6 +1021,7 @@ it('files a chat whose last turn failed under needs you with the error and next 
 })
 
 it('names a scheduled retry on a chat whose turn did not fail', async () => {
+  setActivePinia(createPinia())
   const store = seedChats()
   const nextAt = new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString()
   store.chats.push({
@@ -1033,28 +1034,56 @@ it('names a scheduled retry on a chat whose turn did not fail', async () => {
   const wrapper = mount(HomeRecentChats, { attachTo: document.body })
   await nextTick()
 
-  const row = wrapper.findAll('.home-tier--unread .home-chat-item')
+  const row = wrapper.findAll('.home-tier--retry .home-chat-item')
     .find(item => item.find('.home-chat-title').text() === 'Retrying chat')!
-  expect(row.text()).toContain('retry scheduled')
+  expect(row.text()).toContain('automatic retry at')
   expect(row.text()).not.toContain('new reply')
   wrapper.unmount()
 })
 
 it('names a scheduled retry without a time when the retry has none', async () => {
+  setActivePinia(createPinia())
   const store = seedChats()
   store.chats.push({
     chat_id: 'retrying', project_id: 'personal-project', title: 'Retrying chat',
     created_at: timestamp(60 * 60), last_activity_at: timestamp(60 * 60), last_read_at: timestamp(2 * 60 * 60),
     archived: false, local: true,
-    retry: { status: 'pending', next_at: '', last_error: '', attempts: 0, interval_seconds: 300 },
+    retry: { status: 'pending', next_at: '', last_error: 'mcp', attempts: 0, interval_seconds: 300 },
   } as unknown as typeof store.chats[number])
   const { default: HomeRecentChats } = await import('../HomeRecentChats.vue')
   const wrapper = mount(HomeRecentChats, { attachTo: document.body })
   await nextTick()
 
-  const row = wrapper.findAll('.home-tier--unread .home-chat-item')
+  const row = wrapper.findAll('.home-tier--retry .home-chat-item')
     .find(item => item.find('.home-chat-title').text() === 'Retrying chat')!
-  expect(row.find('.home-chat-status').text()).toBe('retry scheduled')
+  expect(row.find('.home-chat-status').text()).toBe('automatic retry scheduled')
+  wrapper.unmount()
+})
+
+it('distinguishes a failed automatic retry from active work and a manual retry', async () => {
+  setActivePinia(createPinia())
+  const store = seedChats()
+  const retry = { status: 'pending', next_at: '', last_error: '', attempts: 0, interval_seconds: 300 } as const
+  const failed = {
+    project_id: 'personal-project',
+    created_at: timestamp(60), last_activity_at: timestamp(60), archived: false, local: true,
+    last_error: 'API Error: Request rejected (429) · you have reached your weekly usage limit',
+  }
+  store.chats.push(
+    { ...failed, chat_id: 'auto', title: 'Automatic failure', retry } as typeof store.chats[number],
+    { ...failed, chat_id: 'active', title: 'Still working', retry } as typeof store.chats[number],
+    { ...failed, chat_id: 'manual', title: 'Manual draft', last_error: '', retry: { ...retry, manual_only: true } } as typeof store.chats[number],
+  )
+  store.projectStreaming = { ...store.projectStreaming, active: true }
+  const { default: HomeRecentChats } = await import('../HomeRecentChats.vue')
+  const wrapper = mount(HomeRecentChats)
+  await nextTick()
+
+  expect(wrapper.get('.home-tier--retry').text()).toContain('Automatic failure')
+  expect(wrapper.get('.home-tier--retry').text()).toContain('automatic retry scheduled · usage limit reached')
+  expect(wrapper.get('.home-tier--working').text()).toContain('agent is working · retry scheduled')
+  expect(wrapper.get('.home-tier--needsYou').text()).toContain('Manual draft')
+  expect(wrapper.get('.home-tier--needsYou').text()).not.toContain('Automatic failure')
   wrapper.unmount()
 })
 

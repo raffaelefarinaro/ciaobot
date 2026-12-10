@@ -506,6 +506,11 @@ export interface ChatMessage {
   // trace; only final_answer is eligible for the terminal response bubble.
   // Undefined keeps the legacy last-assistant-message inference.
   phase?: 'commentary' | 'final_answer'
+  // A reply the agent ran on its own (a Monitor event, a shell or subagent
+  // ending) while background work it started still ran: progress, not a result.
+  // Always with phase 'commentary', so it sits in the Activity trace; unlike a
+  // mid-turn note it is a settled row (the turn that wrote it is over).
+  background_progress?: boolean
   // Paginated-history annotations (envelope mode only). `i` is the row's
   // absolute index in the server's full assembled history; `lazy` marks a
   // pruned row whose full content must be fetched from the part endpoint.
@@ -580,7 +585,7 @@ export type WsEvent =
   // `stopped` marks the synthetic result a user Stop publishes: a real turn
   // never carries it. The partial text still renders, but the turn is not an
   // answer, so it must not raise an unread badge on a backgrounded tab.
-  | { type: 'result'; text: string; is_error: boolean; effective_model: string; usage: Record<string, string>; quota?: Record<string, unknown>; session_id: string; stopped?: boolean; fallback_final?: boolean; sent_at?: string; completed_at?: string; duration_ms?: number }
+  | { type: 'result'; text: string; is_error: boolean; effective_model: string; usage: Record<string, string>; quota?: Record<string, unknown>; session_id: string; stopped?: boolean; fallback_final?: boolean; background_progress?: boolean; sent_at?: string; completed_at?: string; duration_ms?: number }
   | { type: 'permission_request'; tool_name: string; tool_input?: string; shell_command?: boolean; shell_cwd?: string; message: string; request_id: string; session_id?: string }
   | {
       type: 'permission_response_result';

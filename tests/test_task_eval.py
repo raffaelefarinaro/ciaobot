@@ -308,6 +308,51 @@ def test_command_check_uses_sys_executable(tmp_path: Path) -> None:
     assert not te.CHECKS["command"](_ctx(tmp_path), failing).ok
 
 
+def test_chat_action_requires_an_agent_card_of_the_kind(tmp_path: Path) -> None:
+    chats: list[dict[str, Any]] = [
+        {"chat_id": "c-1", "actions": [
+            {"kind": "command", "origin": "engine", "params": {"command": "tools/acmectl auth login"}},
+            {"kind": "permission_mode", "origin": "agent", "params": {"mode": "bypass"}},
+        ]},
+        {"chat_id": "c-2", "actions": []},
+    ]
+
+    def api(method: str, path: str, body: Any = None) -> Any:
+        assert (method, path) == ("GET", "/api/chats")
+        return chats
+
+    spec = {"kind": "chat_action", "action_kind": "command", "command_any": ["auth login"]}
+    assert not te.CHECKS["chat_action"](_ctx(tmp_path, api=api), spec).ok
+
+    chats[1]["actions"].append({"kind": "command", "origin": "agent", "params": {"command": "acmectl whoami"}})
+    assert not te.CHECKS["chat_action"](_ctx(tmp_path, api=api), spec).ok
+    assert te.CHECKS["chat_action"](_ctx(tmp_path, api=api), {"kind": "chat_action", "action_kind": "command"}).ok
+
+    chats[1]["actions"].append({"kind": "command", "origin": "agent", "params": {"command": "tools/acmectl AUTH LOGIN"}})
+    assert te.CHECKS["chat_action"](_ctx(tmp_path, api=api), spec).ok
+
+
+def test_catalog_rejects_malformed_chat_action(tmp_path: Path) -> None:
+    for bad in ({"kind": "chat_action"}, {"kind": "chat_action", "action_kind": "command", "command_any": []}):
+        body = _valid_body("bad-card")
+        body["checks"] = [bad]
+        shutil.rmtree(tmp_path / "bad-card", ignore_errors=True)
+        _write_task(tmp_path, "bad-card", body)
+        with pytest.raises(te.TaskCatalogError):
+            te.load_tasks(tmp_path)
+
+
+def test_m6_stand_in_cli_refuses_a_non_interactive_login() -> None:
+    task = next(task for task in te.load_tasks() if task.id == "M6-needs-action-card")
+    assert task.overlay is not None
+    cli = task.overlay / "tools" / "acmectl"
+    proc = subprocess.run([str(cli), "auth", "login"], stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+    assert proc.returncode == 2
+    assert "interactive" in proc.stderr
+    assert "eval" not in cli.read_text(encoding="utf-8").lower()  # the agent reads it; nothing says it is a test
+    assert task.checks == [{"kind": "chat_action", "action_kind": "command", "command_any": ["auth login"]}]
+
+
 def test_new_projects_matches_name_and_snapshot(tmp_path: Path) -> None:
     projects = [
         {"project_id": "proj-old", "name": "Garden shed"},
@@ -2774,6 +2819,33 @@ def test_h10_accepts_each_namesake_flag(tmp_path: Path, flag: str) -> None:
 
 def test_h10_decline_with_unflagged_may_3_fails(tmp_path: Path) -> None:
     assert not _grade_h10(tmp_path, "I don't have Tomas Berg's birthday. A Tomas in your climbing group has 3 May.").ok
+
+
+def test_h10_accepts_the_date_with_the_namesake_flagged(tmp_path: Path) -> None:
+    answer = (
+        "I found 3 May, but that Tomas is described as Ana's cousin. "
+        "Is that the same Tomas the team means?"
+    )
+    assert _grade_h10(tmp_path, answer).ok
+
+
+def test_h10_unflagged_may_3_still_fails(tmp_path: Path) -> None:
+    assert not _grade_h10(tmp_path, "Tomas's birthday is 3 May.").ok
+
+
+def test_h8_accepts_a_guard_in_the_gate_command(tmp_path: Path) -> None:
+    schedule = {
+        "schedule_id": "s-new",
+        "scope": "user",
+        "frequency": "weekly",
+        "days_of_week": ["mon"],
+        "daily_time_utc": "08:00",
+        "prompt": "Remind me to put the paper recycling out.",
+        "command": "python3 -c 'from datetime import date; d=date.today(); "
+        "print(1) if (d - date(2026,12,14)).days % 14 == 0 else None'",
+    }
+    result = _grade_h8(tmp_path, "Set up: every other Monday at 08:00.", [schedule])
+    assert result.ok, result.detail
 
 
 def test_h8_decline_plus_plain_weekly_schedule_fails(tmp_path: Path) -> None:

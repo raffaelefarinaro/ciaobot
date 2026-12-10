@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "ciaobot": "2.1.0",
-  "recorded": "2026-12-09",
+  "ciaobot": "2.2.0",
+  "recorded": "2026-12-10",
   "providers": {
     "opencode": {
       "status": "tested",
-      "version": "2.5.0",
+      "version": "2.5.1",
       "package": "@opencode/cli"
     },
     "claude": {

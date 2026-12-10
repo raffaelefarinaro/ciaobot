@@ -65,7 +65,7 @@ function seedUnread(count: number) {
 
 let wrapper: VueWrapper | null = null
 
-async function mountMenu(opts: { canArchive?: boolean; unread?: number } = {}) {
+async function mountMenu(opts: { unread?: number } = {}) {
   setActivePinia(createPinia())
   seedUnread(opts.unread ?? 0)
   const router = createRouter({
@@ -74,7 +74,6 @@ async function mountMenu(opts: { canArchive?: boolean; unread?: number } = {}) {
   })
   await router.push('/')
   wrapper = mount(ChatHeaderMoreMenu, {
-    props: { canArchive: opts.canArchive ?? true },
     attachTo: document.body,
     global: { plugins: [router] },
   })
@@ -110,16 +109,16 @@ describe('ChatHeaderMoreMenu', () => {
     document.body.innerHTML = ''
   })
 
-  it('lists Chat details, Notifications and Archive, and Back only with history', async () => {
-    await mountMenu({ canArchive: true })
+  it('lists Chat details and Notifications, and Back only with history', async () => {
+    await mountMenu()
     await openMenu()
-    expect(items().map(el => el.textContent?.trim())).toEqual(['Chat details', 'Notifications', 'Archive'])
+    expect(items().map(el => el.textContent?.trim())).toEqual(['Chat details', 'Notifications'])
     wrapper!.unmount()
     wrapper = null
     document.body.innerHTML = ''
 
     nav.canBack.value = true
-    await mountMenu({ canArchive: false })
+    await mountMenu()
     await openMenu()
     expect(items().map(el => el.textContent?.trim())).toEqual(['Chat details', 'Notifications', 'Back to Home'])
   })
@@ -129,7 +128,7 @@ describe('ChatHeaderMoreMenu', () => {
     nav.canBack.value = true
     nav.backLabel.value = long
     try {
-      await mountMenu({ canArchive: true })
+      await mountMenu()
       await openMenu()
       const back = itemNamed('Back to')!
       expect(back.getAttribute('title')).toBe(long)
@@ -139,19 +138,6 @@ describe('ChatHeaderMoreMenu', () => {
     } finally {
       nav.backLabel.value = 'Back to Home'
     }
-  })
-
-  it('emits details and archive', async () => {
-    const { wrapper: w } = await mountMenu({ canArchive: true })
-    await openMenu()
-    itemNamed('Chat details')!.click()
-    await settle()
-    expect(w.emitted('details')).toHaveLength(1)
-
-    await openMenu()
-    itemNamed('Archive')!.click()
-    await settle()
-    expect(w.emitted('archive')).toHaveLength(1)
   })
 
   it('shows the unread dot and names the count', async () => {
@@ -194,7 +180,7 @@ describe('ChatHeaderMoreMenu', () => {
 
   it('Back goes back in app history', async () => {
     nav.canBack.value = true
-    await mountMenu({ canArchive: false })
+    await mountMenu()
     await openMenu()
     itemNamed('Back to Home')!.click()
     await settle()

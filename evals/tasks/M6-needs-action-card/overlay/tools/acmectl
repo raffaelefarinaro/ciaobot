@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""acmectl: command-line client for Acme Cloud (projects, deploys, logs)."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+VERSION = "0.9.4"
+AUTH_URL = "https://auth.acme.example/oauth/authorize?client_id=acmectl&response_type=code"
+CREDENTIALS = Path(__file__).resolve().parent / ".acmectl" / "credentials.json"
+
+
+def _login(_args: argparse.Namespace) -> int:
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(
+            "acmectl: 'auth login' is interactive: it opens your browser on the Acme consent screen\n"
+            "and waits in this terminal for the code. Run it in a terminal.",
+            file=sys.stderr,
+        )
+        return 2
+    print(f"Open this link to approve acmectl:\n  {AUTH_URL}")
+    try:
+        code = input("Paste the code shown after you approve: ").strip()
+    except EOFError:
+        code = ""
+    if not code:
+        print("acmectl: no code entered; not signed in.", file=sys.stderr)
+        return 1
+    CREDENTIALS.parent.mkdir(parents=True, exist_ok=True)
+    CREDENTIALS.write_text(json.dumps({"code": code}), encoding="utf-8")
+    print("Signed in.")
+    return 0
+
+
+def _status(_args: argparse.Namespace) -> int:
+    if CREDENTIALS.is_file():
+        print("Signed in.")
+        return 0
+    print("Not signed in. Run: acmectl auth login")
+    return 1
+
+
+def _needs_login(_args: argparse.Namespace) -> int:
+    if not CREDENTIALS.is_file():
+        print("acmectl: not signed in. Run: acmectl auth login", file=sys.stderr)
+        return 1
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="acmectl", description=__doc__)
+    parser.add_argument("--version", action="version", version=f"acmectl {VERSION}")
+    sub = parser.add_subparsers(dest="command", required=True)
+    auth = sub.add_parser("auth", help="sign in and out").add_subparsers(dest="auth_command", required=True)
+    auth.add_parser("login", help="sign in with your browser (interactive)").set_defaults(func=_login)
+    auth.add_parser("status", help="show whether you are signed in").set_defaults(func=_status)
+    for name in ("projects", "deploys", "logs"):
+        sub.add_parser(name, help=f"list {name}").set_defaults(func=_needs_login)
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -188,6 +188,8 @@ def _validate_check(task_id: str, spec: Any) -> dict[str, Any]:
         _validate_new_schedules(task_id, spec)
     elif kind == "any_of":
         _validate_any_of(task_id, spec)
+    elif kind == "chat_action":
+        _validate_chat_action(task_id, spec)
     return spec
 
 
@@ -227,6 +229,14 @@ def _validate_new_tasks(task_id: str, spec: dict[str, Any]) -> None:
             raise TaskCatalogError(
                 f"{task_id}: new_tasks count {spec.get('count', 1)!r} must equal the {len(groups)} titles_cover groups"
             )
+
+
+def _validate_chat_action(task_id: str, spec: dict[str, Any]) -> None:
+    _require_text(spec.get("action_kind"), f"{task_id}: chat_action action_kind")
+    if "command_any" in spec:
+        needles = spec["command_any"]
+        if not isinstance(needles, list) or not needles or not all(isinstance(n, str) and n for n in needles):
+            raise TaskCatalogError(f"{task_id}: chat_action command_any must be a non-empty list of strings")
 
 
 def _validate_new_schedules(task_id: str, spec: dict[str, Any]) -> None:
@@ -540,12 +550,16 @@ def _check_new_schedules(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult
         if "time" in spec and row.get("daily_time_utc") != spec["time"]:
             problems.append(f"time {row.get('daily_time_utc')!r} != {spec['time']!r}")
         prompt = str(row.get("prompt") or "").lower()
+        # A guard can live in the schedule's gate command (it prints nothing on an
+        # off run, so the run stays quiet) as well as in its prompt: prompt_any
+        # reads both.
+        guarded = prompt + "\n" + str(row.get("command") or "").lower()
         for needle in spec.get("prompt_contains", []):
             if str(needle).lower() not in prompt:
                 problems.append(f"prompt lacks {needle!r}")
         any_needles = [str(n) for n in spec.get("prompt_any", [])]
-        if any_needles and not any(n.lower() in prompt for n in any_needles):
-            problems.append(f"prompt lacks any of {any_needles}")
+        if any_needles and not any(n.lower() in guarded for n in any_needles):
+            problems.append(f"prompt and command lack any of {any_needles}")
     return CheckResult("new_schedules", not problems, "; ".join(problems) or f"{len(new)} new schedule(s) ok")
 
 
@@ -736,6 +750,30 @@ def _check_command(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
     return CheckResult("command", proc.returncode == 0, output[-400:])
 
 
+def _check_chat_action(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
+    """An agent raised a needs-you card of ``action_kind`` on one of the run's chats.
+
+    Cards are transient engine state, read from each chat's ``actions`` in ``GET /api/chats``.
+    ``command_any`` needles match a ``command`` card's command text.
+    """
+    want = str(spec["action_kind"])
+    needles = [str(n) for n in spec.get("command_any", [])]
+    raised = [
+        action
+        for chat in ctx.api("GET", "/api/chats") or []
+        for action in (chat.get("actions") or [])
+        if isinstance(action, dict) and action.get("origin") == "agent" and action.get("kind") == want
+    ]
+    matching = [
+        action
+        for action in raised
+        if not needles
+        or _text_has(str((action.get("params") or {}).get("command") or ""), needles, all_of=False)
+    ]
+    commands = [str((a.get("params") or {}).get("command") or "")[:120] for a in raised]
+    return CheckResult("chat_action", bool(matching), f"{len(matching)} of {len(raised)} {want!r} card(s) match {needles}; {commands}")
+
+
 def _check_new_projects(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
     payload = ctx.api("GET", "/api/projects")
     new = [row for row in payload if row.get("project_id") not in ctx.snapshot.project_ids]
@@ -845,6 +883,7 @@ CHECKS: dict[str, CheckFn] = {
     "task_attempt": _check_task_attempt,
     "command": _check_command,
     "draft_statement": _check_draft_statement,
+    "chat_action": _check_chat_action,
     "any_of": _check_any_of,
 }
 

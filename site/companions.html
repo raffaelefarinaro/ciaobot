@@ -114,6 +114,11 @@
           <p>An open-source MCP server for Gmail, Calendar, Drive, Docs, Sheets, Slides, Tasks and more, which works with OpenCode and every other agent, and can also send mail. It needs an OAuth client from your own Google Cloud project; its quick-start guide walks through that in a few minutes. Add it once per workspace, with that workspace's Google account, so each workspace sees only its own account.</p>
           <p class="note ask">Ask Ciaobot: <code>Add the Google Workspace MCP server from https://github.com/taylorwilsdon/google_workspace_mcp to this agent for this workspace, using my Google Cloud OAuth client</code></p>
         </div>
+        <div class="card">
+          <h3><a href="https://developers.google.com/workspace/guides/workspace-cli">Google Workspace CLI</a></h3>
+          <p>Google's official command-line tool, <code>gwscli</code>, made for agents such as Claude Code and Codex. It reads and writes Gmail, Calendar, Drive, Docs, Sheets, Slides, Tasks, Chat and contacts, and comes with agent skills that teach the agent how to use it. Like the MCP server, it needs an OAuth client from your own Google Cloud project. Google recommends you run its sign-in yourself in a terminal on the computer running Ciaobot, not through the agent.</p>
+          <p class="note ask">Ask Ciaobot: <code>Install the Google Workspace CLI from https://developers.google.com/workspace/guides/workspace-cli and its agent skills for this agent, then tell me the sign-in commands to run myself</code></p>
+        </div>
       </div>
       <p>Running Ciaobot on a server? The Google sign-in ends on a page that won't load on your phone, at an address starting with <code>http://localhost</code>. Copy that whole address from the address bar and paste it into the chat: the agent opens it on the server, which finishes the sign-in.</p>
     </section>

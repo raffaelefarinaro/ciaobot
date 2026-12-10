@@ -203,6 +203,12 @@ def _check_project_delete_review(world: World, data: dict[str, Any]) -> None:
     assert world.pcm.get_project(world.project.project_id) is not None
 
 
+def _check_repo_link_review(world: World, data: dict[str, Any]) -> None:
+    assert data["state"] == "review_required"
+    assert data["href"] == f"/project/{world.project.project_id}?linkRepo=%2FUsers%2Fme%2Frepos%2Fmy%20app"
+    assert not world.pcm.get_project(world.project.project_id).repo_path
+
+
 def _check_complete(world: World, data: dict[str, Any]) -> None:
     assert world.pcm.get_project(world.project.project_id) is None
 
@@ -247,6 +253,10 @@ CASES = [
     Case("project_delete", "project_action",
          lambda w, f: {"action": "delete", "project_id": (w.foreign_project if f else w.project).project_id},
          _check_project_delete_review, "project_not_found", writes=False),
+    Case("repo_link_review", "project",
+         lambda w, f: {"action": "update", "project_id": (w.foreign_project if f else w.project).project_id,
+                       "repo_path": "/Users/me/repos/my app"},
+         _check_repo_link_review, "project_not_found", writes=False),
     Case("chat_update", "chat_update", lambda w, f: {"chat_id": _target(w, f), "title": "Renamed"},
          _check_update, "chat_not_found"),
     Case("chat_send", "chat_send", lambda w, f: {"chat_id": _target(w, f), "prompt": "Summarise the notes."},
@@ -1727,3 +1737,62 @@ async def test_a_call_refused_at_the_hop_limit_spends_no_turn_start(tmp_path, mo
         refused = await _call(session, "chat_send", {"chat_id": world.target.chat_id, "prompt": "deeper"})
     assert _code(refused) == "agent_hop_limit"
     assert world.pcm.get_chat(world.caller.chat_id).agent_turn_starts == 0
+
+
+async def test_a_process_credential_stands_for_the_linked_turn_grant(tmp_path, monkeypatch) -> None:
+    # A provider process keeps one MCP credential for its lifetime; each turn's
+    # grant is linked to it, so the process need not respawn between turns.
+    world = _world(tmp_path, monkeypatch)
+    service = world.pcm._mcp_service
+    registry = service.registry
+    first = service.attachment_for_chat(world.caller, world.caller_project).bearer
+    credential = "process-credential"
+    registry.link(credential, first)
+    app = create_app(world.pcm._config, mcp_service=service)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {credential}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    await session.list_tools()
+        assert registry.is_discovered(first)
+        # The next turn reuses the process and its session: the discovery the
+        # process already did counts for the new grant.
+        second = service.attachment_for_chat(world.caller, world.caller_project).bearer
+        assert not registry.adopt_discovery(credential, second)  # not linked yet
+        registry.revoke(first)
+        registry.link(credential, second)
+        assert registry.adopt_discovery(credential, second) and registry.is_discovered(second)
+        assert registry.begin_execution(second, unattended=False)
+        # Between turns (grant revoked) and after the process ends (unlinked)
+        # the credential authorizes nothing.
+        registry.revoke(second)
+        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {credential}"}) as http:
+            response = await http.post(service.mcp_url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            assert response.status_code == 401
+        registry.unlink(credential)
+        assert registry.resolve(credential) == credential
+
+
+async def test_revoking_a_chat_closes_its_linked_process_credential(tmp_path, monkeypatch) -> None:
+    # Archive and delete revoke the chat's grants; a live process's credential
+    # then resolves to nothing usable, even though its link still exists.
+    world = _world(tmp_path, monkeypatch)
+    service = world.pcm._mcp_service
+    registry = service.registry
+    token = service.attachment_for_chat(world.caller, world.caller_project).bearer
+    registry.link("process-credential", token)
+    assert await registry.verify_token(registry.resolve("process-credential")) is not None
+    world.pcm._revoke_mcp_chat(world.caller.chat_id)
+    assert await registry.verify_token(registry.resolve("process-credential")) is None
+    app = create_app(world.pcm._config, mcp_service=service)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=transport, headers={"Authorization": "Bearer process-credential"},
+        ) as http:
+            response = await http.post(service.mcp_url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            assert response.status_code == 401
+    # The refusal is remembered, so the next turn respawns an idle process.
+    assert registry.link_rejected("process-credential")

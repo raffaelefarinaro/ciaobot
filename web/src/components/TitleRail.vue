@@ -3,7 +3,7 @@
     ref="root"
     class="title-rail"
     :class="{ 'title-rail--settled': !moving }"
-    :style="{ paddingLeft: `${pad.left}px`, paddingRight: `${pad.right}px`, '--pad-l': `${pad.left}px`, '--pad-r': `${pad.right}px` }"
+    :style="{ '--pad-l': `${pad.left}px`, '--pad-r': `${pad.right}px` }"
     role="group"
     :aria-label="`${groupLabel}, ${neighbours.index + 1} of ${items.length}`"
     @pointerdown="onPointerDown"
@@ -13,40 +13,59 @@
   >
     <!-- One item fills the strip; the neighbours sit off-screen and only slide in
          while a swipe or a step is under way, so the title keeps its place. -->
-    <div
-      ref="strip"
-      class="title-rail-strip"
-      @scroll.passive="onScroll"
-      @wheel="onWheel"
-    >
-      <button
-        v-for="entry in items"
-        :key="entry.id"
-        type="button"
-        class="title-rail-item"
-        :aria-label="entry.label"
-        :aria-current="entry.id === currentId ? 'page' : undefined"
-        :tabindex="entry.id === currentId ? 0 : -1"
-        @dblclick="onItemDblclick(entry.id)"
-        @keydown="onItemKeydown($event, entry.id)"
+    <PopoverRoot v-model:open="recentOpen">
+      <div
+        ref="strip"
+        class="title-rail-strip"
+        @scroll.passive="onScroll"
+        @wheel="onWheel"
       >
-        <span
-          v-if="entry.titlePending"
-          class="chat-title-shimmer"
-          aria-hidden="true"
-        />
-        <span v-else class="title-rail-line">
-          <span
-            class="title-rail-title"
-            :class="{ 'pane-title chat-title': entry.id === currentId }"
-            :title="entry.title"
-          >{{ entry.title }}</span>
-          <!-- Decorative: the repository is in the item's accessible name. -->
-          <CodeMark :repo="entry.repo" />
-        </span>
-        <span class="title-rail-project">{{ entry.subtitle }}</span>
-      </button>
-    </div>
+        <component
+          v-for="entry in items"
+          :key="entry.id"
+          :is="$slots.recent && entry.id === currentId ? PopoverTrigger : 'button'"
+          type="button"
+          class="title-rail-item"
+          :class="{ 'title-rail-item--recent': $slots.recent && entry.id === currentId }"
+          :aria-label="entry.label"
+          :aria-current="entry.id === currentId ? 'page' : undefined"
+          :aria-description="$slots.recent && entry.id === currentId ? 'Recently opened chats' : undefined"
+          :tabindex="entry.id === currentId ? 0 : -1"
+          @click.capture="preventDragClick"
+          @dblclick="onItemDblclick(entry.id)"
+          @keydown="onItemKeydown($event, entry.id)"
+        >
+          <span class="title-rail-line">
+            <span v-if="entry.titlePending" class="chat-title-shimmer" aria-hidden="true" />
+            <template v-else>
+              <span
+                class="title-rail-title"
+                :class="{ 'pane-title chat-title': entry.id === currentId }"
+                :title="entry.title"
+              >{{ entry.title }}</span>
+              <!-- Decorative: the repository is in the item's accessible name. -->
+              <CodeMark :repo="entry.repo" />
+            </template>
+            <AppIcon v-if="$slots.recent && entry.id === currentId" name="chevron" :size="14" class="title-rail-disclosure" />
+          </span>
+          <span class="title-rail-project">{{ entry.subtitle }}</span>
+        </component>
+      </div>
+      <PopoverPortal v-if="$slots.recent">
+        <PopoverContent
+          as-child
+          side="bottom"
+          :side-offset="8"
+          :collision-padding="8"
+          position-strategy="fixed"
+          @close-auto-focus="finishTabExit"
+        >
+          <div :aria-labelledby="recentHeadingId" class="title-rail-recents" @keydown.capture="tabOutOfRecents">
+            <slot name="recent" :close="closeRecents" :heading-id="recentHeadingId" />
+          </div>
+        </PopoverContent>
+      </PopoverPortal>
+    </PopoverRoot>
 
     <!-- One segment per item on the header's bottom edge, under the title. The bright
          one follows the strip's scroll, so it moves with a finger mid-swipe. -->
@@ -68,7 +87,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import {
   RAIL_SETTLE_MS,
   RAIL_SLIDE_MS,
@@ -77,6 +97,7 @@ import {
   type RailItem,
 } from '../lib/titleRail'
 import { prefersReducedMotion } from '../lib/motion'
+import AppIcon from './AppIcon.vue'
 import CodeMark from './CodeMark.vue'
 
 /**
@@ -105,9 +126,36 @@ const emit = defineEmits<{
 }>()
 
 const neighbours = computed(() => railNeighbours(props.items.map(i => i.id), props.currentId))
+const recentOpen = ref(false)
+const recentHeadingId = useId()
+
+function closeRecents(): void { recentOpen.value = false }
+
+// Reka loops Tab in the popup. At either end, continue in the header's natural
+// tab order instead. Escape still uses Reka's normal focus return.
+let tabbingOut = false
+function tabOutOfRecents(event: KeyboardEvent): void {
+  if (event.key !== 'Tab') return
+  const items = (event.currentTarget as HTMLElement).querySelectorAll('button:not(:disabled)')
+  const edge = items[event.shiftKey ? 0 : items.length - 1]
+  if (edge && event.target !== edge) return
+  const trigger = strip.value?.querySelector<HTMLButtonElement>('[aria-current="page"]')
+  if (!trigger) return
+  event.stopImmediatePropagation()
+  tabbingOut = true
+  closeRecents()
+  trigger.focus({ preventScroll: true })
+}
+
+function finishTabExit(event: Event): void {
+  if (tabbingOut) event.preventDefault()
+  tabbingOut = false
+}
 
 function onItemDblclick(id: string): void {
-  if (id === props.currentId) emit('rename')
+  if (id !== props.currentId) return
+  closeRecents()
+  emit('rename')
 }
 
 // The arrow keys on the focused title step to the neighbour, with the same slide as a swipe.
@@ -305,8 +353,15 @@ watch(() => props.busy, (busy, wasBusy) => {
  */
 const PULL_LOCK_PX = 8
 let drag: { id: number; x0: number; y0: number; t0: number; left0: number; axis: 'x' | 'y' | 'none' | null } | null = null
+let didDrag = false
+
+function preventDragClick(e: MouseEvent): void {
+  if (e.detail > 0 && didDrag) e.stopImmediatePropagation()
+}
+
 function onPointerDown(e: PointerEvent): void {
   if (e.button !== 0 || sliding || props.busy || drag) return
+  didDrag = false
   drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, t0: performance.now(), left0: strip.value?.scrollLeft ?? 0, axis: null }
 }
 function onPointerMove(e: PointerEvent): void {
@@ -315,6 +370,7 @@ function onPointerMove(e: PointerEvent): void {
   const dy = e.clientY - drag.y0
   if (!drag.axis) {
     if (Math.hypot(dx, dy) < PULL_LOCK_PX) return
+    didDrag = true
     drag.axis = Math.abs(dy) > Math.abs(dx) ? (dy > 0 ? 'y' : 'none') : 'x'
     if (drag.axis === 'x' && gestureSeen) {
       // The pointer now owns the rail; a paused drag must not settle the wheel.
@@ -421,16 +477,42 @@ onBeforeUnmount(() => {
 /* The current title is centred in the space between close and the header actions,
    with its project under it. The position is a segmented track on the header's
    bottom edge, so nothing but the title and project sits on the text lines. */
-.title-rail { touch-action: pinch-zoom; position: relative; display: flex; flex-direction: column; justify-content: center; min-width: 0; flex: 1 1 auto; }
+.title-rail {
+  --title-rail-pad-left: var(--pad-l);
+  --title-rail-pad-right: var(--pad-r);
+  --title-rail-item-align: center;
+  padding-left: var(--title-rail-pad-left);
+  padding-right: var(--title-rail-pad-right);
+  touch-action: pinch-zoom; position: relative; display: flex; flex-direction: column;
+  justify-content: center; min-width: 0; flex: 1 1 auto;
+}
 /* Never make this strip user-scrollable (overflow auto or scroll): on iOS 26+ a native
    scroller near the top edge gets the system's soft scroll-edge blur over the title.
    Swipes are handled by the pointer and wheel handlers; scrollLeft still moves it. */
 .title-rail-strip { position: relative; display: flex; overflow: hidden; touch-action: pinch-zoom; min-width: 0; }
 .title-rail-item { flex: 0 0 100%; min-height: var(--touch); min-width: 0;
-  padding: 0 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; border: 0; background: none; color: var(--fg);
+  padding: 0 8px; display: flex; flex-direction: column; align-items: var(--title-rail-item-align); justify-content: center; border: 0; background: none; color: var(--fg);
   font: inherit; text-align: center; cursor: default; }
 .title-rail-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius-xs); }
 .title-rail-line { flex: none; display: flex; align-items: center; justify-content: center; gap: 6px; max-width: 100%; min-width: 0; }
+.title-rail-item--recent { cursor: pointer; }
+.title-rail-item--recent .title-rail-line { position: relative; max-width: calc(100% - var(--space-5)); }
+.title-rail-disclosure { position: absolute; inset-inline-start: calc(100% + var(--space-1)); color: var(--fg3); transform: rotate(90deg); }
+.title-rail-item[aria-expanded="true"] .title-rail-disclosure { transform: rotate(-90deg); }
+.title-rail-recents {
+  z-index: 100;
+  box-sizing: border-box;
+  width: min(22.5rem, var(--reka-popper-available-width, calc(100vw - 16px)));
+  max-width: calc(100vw - 16px);
+  max-height: var(--reka-popper-available-height);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  box-shadow: 0 16px 36px -12px rgb(0 0 0 / 60%);
+}
 .title-rail-title { flex: 0 1 auto; min-width: 0; display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-lg); font-weight: 600; line-height: 1.25; }
 /* The shared header shimmer sizes itself with `flex-basis: 10rem` for a row; the rail's
    items are columns, where that basis is a height. Keep it a 10rem by 12px bar on the
@@ -447,7 +529,7 @@ onBeforeUnmount(() => {
 }
 /* On the header's bottom edge: the measured drop sets `bottom`; this fallback is the
    61px desktop header with the rail centred in it. */
-.title-rail-track { --gap: 3px; position: absolute; left: calc(var(--pad-l, 0px) + (100% - var(--pad-l, 0px) - var(--pad-r, 0px)) / 2); bottom: calc((var(--touch) - 61px) / 2); transform: translateX(-50%);
+.title-rail-track { --gap: 3px; position: absolute; left: calc(var(--title-rail-pad-left) + (100% - var(--title-rail-pad-left) - var(--title-rail-pad-right)) / 2); bottom: calc((var(--touch) - 61px) / 2); transform: translateX(-50%);
   width: min(60%, calc(var(--n) * 31px)); height: 2px; display: flex; gap: var(--gap); pointer-events: none; }
 .title-rail-seg { flex: 1 1 0; min-width: 4px; height: 2px; border-radius: 1px; background: var(--border-strong); }
 .title-rail-seg-current { position: absolute; top: 0; left: 0; height: 2px; border-radius: 1px; background: var(--fg);

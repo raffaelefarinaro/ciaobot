@@ -48,7 +48,16 @@
                 @lean="railLean = $event"
                 @pull="emit('pull', $event)"
                 @pull-end="(dy: number, v: number) => emit('pull-end', dy, v)"
-              />
+              >
+                <template #recent="{ close, headingId }">
+                  <RecentChatList
+                    :chat-id="chat.chat_id"
+                    :workspace="project?.workspace ?? ''"
+                    :heading-id="headingId"
+                    @select="id => { close(); void onTitleRailSelect(id) }"
+                  />
+                </template>
+              </TitleRail>
             </ItemTitleRow>
           </div>
         </div>
@@ -84,14 +93,11 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
           <span class="chat-archive-label">Archive</span>
         </button>
-        <!-- Phones only (CSS): one ⋯ control holds Chat details, Notifications,
-             Archive and Back, so the header keeps the title its width. -->
+        <!-- On phones ⋯ holds Chat details, Notifications and Back. -->
         <ChatHeaderMoreMenu
           ref="moreMenu"
           class="chat-more"
-          :can-archive="!chat.archived"
           @details="showDetailsFromMenu"
-          @archive="doArchive"
         />
       </template>
     </PaneHeader>
@@ -1514,6 +1520,7 @@ import ItemTitleRow from './ItemTitleRow.vue'
 import { railLeanStyle, railMotionClass, type RailItem } from '../lib/titleRail'
 import QueuedMessageMenu from './QueuedMessageMenu.vue'
 import ChatHeaderMoreMenu from './ChatHeaderMoreMenu.vue'
+import RecentChatList from './RecentChatList.vue'
 import ComposerAttachButton from './ComposerAttachButton.vue'
 import ComposerAttachmentChip from './ComposerAttachmentChip.vue'
 import ComposerDropOverlay from './ComposerDropOverlay.vue'
@@ -5060,9 +5067,12 @@ const recoveryChecking = ref(false)
 // to continue and the request may have run, so it is not re-sent automatically.
 const recoverySentWithoutSession = ref(false)
 let recoveryReadGeneration = 0
+// One string, not an array: a getter returning a fresh array is "changed" on
+// every re-run, so each chat-list poll that replaced the chat object re-ran
+// these three requests even though nothing they read had moved.
 watch(
-  () => [chat.value?.chat_id, chat.value?.failure_id, view.isStreaming,
-    renderItems.value.map(it => 'msg' in it ? `${it.kind}:${it.msg.i}:${it.msg.content}` : it.kind).join('|')],
+  () => JSON.stringify([chat.value?.chat_id, chat.value?.failure_id, view.isStreaming,
+    renderItems.value.map(it => 'msg' in it ? `${it.kind}:${it.msg.i}:${it.msg.content}` : it.kind).join('|')]),
   async () => {
     const generation = ++recoveryReadGeneration
     readyRecovery.value = null
@@ -8028,14 +8038,27 @@ onMounted(() => {
   .chat-archive-btn { min-height: var(--touch); }
   .chat-archive-btn.btn-icon.chat-archive-btn--icon { min-width: var(--touch); }
 }
-/* Phones: the ⋯ menu replaces the header's Chat details trigger and Archive,
-   which are hidden here (not removed: the drawer and the archive action stay
-   wired). Same breakpoint as the header bell. */
+/* Phones give the title the space between the sidebar and the two actions.
+   The rail normally balances around the reading column; here that would
+   consume the extra title space on the left. */
 .chat-more { display: none; }
 @media (max-width: 767px) {
   .chat-more { display: inline-flex; }
   .chat-panel .work-inspector-trigger--header { display: none; }
-  .chat-panel .chat-archive-btn { display: none; }
+  .chat-title-row .title-rail {
+    --title-rail-pad-left: 0px;
+    --title-rail-pad-right: 0px;
+    --title-rail-item-align: flex-start;
+  }
+  .chat-archive-btn.btn-icon {
+    width: var(--touch);
+    min-width: var(--touch);
+    min-height: var(--touch);
+    padding: 0;
+    color: var(--fg2);
+  }
+  .chat-archive-btn:hover { color: var(--fg); }
+  .chat-archive-label { display: none; }
 }
 
 /* The split — a pinned file beside the chat, or the terminal's tile: when
@@ -8065,22 +8088,6 @@ onMounted(() => {
   }
   :deep(.header-title) { text-align: left; min-width: 0; }
   .header-left { min-width: 0; }
-  .chat-archive-btn {
-    color: var(--fg2);
-  }
-  /* The label is hidden here, so the button is icon-only and must carry the
-     touch minimum itself. The base `.chat-archive-btn.btn-icon { height: 34px }`
-     outranks App.vue's `.btn-icon { min-height: var(--touch) }`, and the
-     `pointer: coarse` rule below never fires on a fine-pointer device at a
-     narrow viewport, so without this the button measures 46x34 and
-     narrow-viewport.spec.ts fails. min-height beats the fixed height. */
-  .chat-archive-btn.btn-icon,
-  .chat-archive-btn.btn-icon.chat-archive-btn--icon {
-    min-width: var(--touch);
-    min-height: var(--touch);
-  }
-  .chat-archive-btn:hover { color: var(--fg); }
-  .chat-archive-label { display: none; }
   /* Renaming keeps the layout it replaces: own row, same step as the title. */
   .title-input {
     flex: 1 1 100%;
@@ -8088,7 +8095,7 @@ onMounted(() => {
   }
   :deep(.header-actions) {
     flex-shrink: 0;
-    gap: 6px;
+    gap: var(--space-2);
   }
   .model-picker-wrap { min-width: 0; }
   .message-wrap { width: 96%; max-width: 96%; }

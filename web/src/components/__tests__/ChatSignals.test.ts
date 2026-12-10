@@ -105,7 +105,7 @@ describe('ChatSignals', () => {
     expect(wrapper.find('.chat-signal--shells').exists()).toBe(false)
   })
 
-  it('renders the schedule clock and the retry alert with their accessible labels', () => {
+  it('renders the schedule and retry clocks with distinct accessible labels', () => {
     const { store, taskStore } = seed()
     store.chats[0].retry = { status: 'pending' } as never
     taskStore.schedules = [{
@@ -117,7 +117,7 @@ describe('ChatSignals', () => {
     }] as unknown as typeof taskStore.schedules
     const wrapper = mount(ChatSignals, { props: { chatId: 'chat-1', density: 'row' } })
     expect(wrapper.find('.chat-signal--retry').attributes('aria-label')).toBe('Retry scheduled')
-    expect(wrapper.find('.chat-signal--retry .activity-glyph--alert').exists()).toBe(true)
+    expect(wrapper.find('.chat-signal--retry .app-icon').exists()).toBe(true)
     expect(wrapper.find('.chat-signal--schedule .schedule-glyph').exists()).toBe(true)
     expect(wrapper.find('.chat-signal--schedule').classes()).toContain('stopped')
     expect(wrapper.find('.chat-signal--schedule').attributes('aria-label')).toBe('An automation attached to this chat (paused)')
@@ -245,12 +245,13 @@ describe('ChatSignals', () => {
     expect(wrapper.findAll('.activity-glyph--working .activity-glyph-pixel--still')).toHaveLength(5)
   })
 
-  it('keeps status glyphs off the semantic palette', () => {
+  it('keeps shared activity glyphs workspace-colored and reserves semantic colors for retry and recovery', () => {
     const here = join(__dirname, '..')
-    for (const file of ['ChatSignals.vue', 'ActivityGlyph.vue']) {
-      const source = readFileSync(join(here, file), 'utf8')
-      expect(source).not.toContain('var(--error')
-      expect(source).not.toContain('var(--warning')
-    }
+    const shared = readFileSync(join(here, 'ActivityGlyph.vue'), 'utf8')
+    expect(shared).not.toMatch(/var\(--(?:error|warning)/)
+    const signals = readFileSync(join(here, 'ChatSignals.vue'), 'utf8')
+    const recoveryStyles = signals.match(/\.chat-signal--(?:retry|recovery) \{ color: var\(--(?:warning|error-text)\); \}/g) ?? []
+    expect(recoveryStyles).toHaveLength(2)
+    expect(recoveryStyles.reduce((source, rule) => source.replace(rule, ''), signals)).not.toMatch(/var\(--(?:error|warning)/)
   })
 })

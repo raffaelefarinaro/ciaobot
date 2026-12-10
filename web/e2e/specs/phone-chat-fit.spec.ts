@@ -8,7 +8,7 @@ import { COMPOSER, boot, horizontalOverflow, isolate, quiesce, TOUCH_FLOOR } fro
  * - the chat column (transcript, turn footer, composer) can never be panned
  *   sideways as a whole, whatever the transcript holds; a wide table or code
  *   block scrolls inside its own box;
- * - the header is one row, menu button, title and ⋯, with the title in body
+ * - the header is one row, menu button, title, Archive and ⋯, with the title in body
  *   size on one line, in a browser tab, in the iOS app, and in an older iOS app
  *   that still publishes the in-page server chip;
  * - the ⋯ menu stays inside the screen however long the page behind Back is
@@ -135,7 +135,7 @@ for (const viewport of [{ width: 430, height: 932 }, { width: 390, height: 844 }
     })
 
     for (const shell of ['browser', 'ios', 'ios-legacy-chip'] as const) {
-      test(`the header is one row, menu, title and ⋯ (${shell})`, async ({ page }, testInfo) => {
+      test(`the header is one row with menu, title, Archive and ⋯ (${shell})`, async ({ page }, testInfo) => {
         await open(page, `fit-header-${shell}-${viewport.width}-${testInfo.workerIndex}`, shell)
 
         const m = await page.evaluate(() => {
@@ -155,6 +155,7 @@ for (const viewport of [{ width: 430, height: 932 }, { width: 390, height: 844 }
           return {
             header: box('.chat-panel .pane-header'),
             menu: box('.chat-panel .header-hamburger'),
+            archive: box('.chat-panel .chat-archive-btn'),
             more: box('.chat-panel .chat-more-btn'),
             block: box('.chat-panel .title-rail-item[aria-current="page"]'),
             title: box('.chat-panel .title-rail-item[aria-current="page"] .chat-title'),
@@ -170,10 +171,12 @@ for (const viewport of [{ width: 430, height: 932 }, { width: 390, height: 844 }
           }
         })
 
-        // One row: the title sits between the two buttons, on their centre line.
+        // One row: the title sits between the sidebar and archive buttons.
         expect(m.title.left).toBeGreaterThanOrEqual(m.menu.right)
-        expect(m.title.right).toBeLessThanOrEqual(m.more.left)
+        expect(m.title.right).toBeLessThanOrEqual(m.archive.left)
+        expect(m.archive.right).toBeLessThanOrEqual(m.more.left)
         expect(Math.abs(m.block.centreY - m.menu.centreY)).toBeLessThanOrEqual(2)
+        expect(Math.abs(m.block.centreY - m.archive.centreY)).toBeLessThanOrEqual(2)
         expect(Math.abs(m.block.centreY - m.more.centreY)).toBeLessThanOrEqual(2)
         expect(m.title.top).toBeLessThan(m.menu.bottom)
         expect(m.title.bottom).toBeGreaterThan(m.menu.top)
@@ -192,6 +195,7 @@ for (const viewport of [{ width: 430, height: 932 }, { width: 390, height: 844 }
         expect(m.menu.top).toBeGreaterThanOrEqual(59)
         expect(m.header.height).toBeLessThanOrEqual(59 + 72)
         expect(m.menu.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+        expect(m.archive.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
         expect(m.more.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
         if (shell === 'ios-legacy-chip') {
           // The older app's chip is the compact tile beside the menu button, not a row of its own.

@@ -307,7 +307,7 @@ const noteFileBody = (title: string): string =>
 function noteFileRoute(id: string): FixtureRoute {
   return {
     method: 'GET',
-    path: `/api/workspace-file?path=${encodeURIComponent(id)}`,
+    path: `/api/workspace-file?path=${encodeURIComponent(id)}&display=normal`,
     respond: () => response(noteFileBody(id.split('/').pop() ?? id)),
   }
 }

@@ -61,7 +61,7 @@ export function workspaceFileThenRoute(path: string, first: string, then: string
   let calls = 0
   return {
     method: 'GET',
-    path: `/api/workspace-file?path=${encodeURIComponent(path)}`,
+    path: `/api/workspace-file?path=${encodeURIComponent(path)}&display=normal`,
     respond: () => text(++calls === 1 ? first : then),
   }
 }

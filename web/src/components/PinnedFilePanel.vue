@@ -23,7 +23,7 @@
       <template #actions>
         <!-- Edit is the panel's one text action; the rest stay quiet icons. -->
         <button
-          v-if="(kind === 'text' || (kind === 'html' && htmlView === 'code' && sourceLoaded)) && !isEditingText"
+          v-if="!plainTextDisplay && (kind === 'text' || (kind === 'html' && htmlView === 'code' && sourceLoaded)) && !isEditingText"
           class="pfp-edit-btn"
           @click="startEditingText"
           title="Edit"
@@ -113,6 +113,7 @@
         <div v-else-if="error" class="pfp-error">
           <template v-if="downloadHref">
             {{ error === 'Unsupported file type.' ? 'No preview available for this file.' : error }}
+            <button v-if="overridePath" type="button" class="btn-small file-download-recovery" @click="displayAnyway">Display anyway</button>
             <a class="file-download-recovery" :href="downloadHref" download>Download original</a>
           </template>
           <template v-else>{{ error }}</template>
@@ -165,6 +166,7 @@
           @selection-cleared="artifactSelection.clear"
           @type-comment="onArtifactTypeComment"
         />
+        <pre v-else-if="plainTextDisplay" class="pfp-pre">{{ content }}</pre>
         <template v-else>
           <!-- Text Editing Mode -->
           <div v-if="isEditingText" class="pfp-edit-shell">
@@ -370,7 +372,7 @@ import { isLoopbackPage } from '../lib/loopback'
 import { isCsvPath } from '../lib/csv'
 import { shortDirname } from '../lib/chatActivity'
 import { parentFolderOf } from '../lib/folderBrowserDriver'
-import { fileLoadErrorMessage, imageLoadErrorMessage } from '../lib/fileLoadError'
+import { fileLoadErrorMessage, imageLoadErrorMessage, workspaceFileDisplayUrl, workspaceFileOverridePath } from '../lib/fileLoadError'
 import { workspaceDownloadHref } from '../lib/filePaths'
 import { useHoverPinPopover } from '../composables/useHoverPinPopover'
 import { useFileComments } from '../composables/useFileComments'
@@ -429,6 +431,11 @@ async function openInMemoryMap(): Promise<void> {
 // ── Loading & rendering ──────────────────────────────────────────────
 const loading = ref(false)
 const error = ref('')
+const overridePath = ref('')
+let approvedDisplayPath = ''
+const plainTextDisplay = ref(false)
+const textDownloadAvailable = ref(false)
+let textLoadSeq = 0
 const content = ref('')
 const kind = ref<FileViewerKind>('text')
 // Artifact state, mirroring the fileViewer store's. Source is fetched only for
@@ -568,7 +575,7 @@ const basename = computed(() => {
 const fileBasenameForPop = computed(() => basename.value)
 const downloadHref = computed(() => {
   if (isFolder.value || loading.value || !cleanPath.value) return ''
-  if (error.value && error.value !== fileLoadErrorMessage(413) && error.value !== fileLoadErrorMessage(415)) return ''
+  if (error.value && !textDownloadAvailable.value) return ''
   return workspaceDownloadHref(cleanPath.value)
 })
 const isMarkdown = computed(() => /\.(md|markdown)$/i.test(cleanPath.value))
@@ -579,7 +586,7 @@ const docDir = computed(() => {
   return idx === -1 ? '' : currentPath.value.slice(0, idx + 1)
 })
 
-const metadata = computed(() => buildVaultDocumentMetadata(content.value, cleanPath.value, markdownPaths.value))
+const metadata = computed(() => buildVaultDocumentMetadata(plainTextDisplay.value ? '' : content.value, cleanPath.value, markdownPaths.value))
 const renderedMarkdown = computed(() => renderVaultMarkdown(metadata.value.body, cleanPath.value, markdownPaths.value, true))
 
 // ── Metadata card view model is shared with FileViewerModal. ──────────
@@ -599,7 +606,19 @@ const contentLines = computed(() => {
   return text.split('\n')
 })
 
+function displayAnyway(): void {
+  if (!overridePath.value || loading.value) return
+  approvedDisplayPath = overridePath.value
+  void load()
+}
+
 async function load(): Promise<void> {
+  const seq = ++textLoadSeq
+  const target = approvedDisplayPath || cleanPath.value
+  const large = Boolean(approvedDisplayPath)
+  overridePath.value = ''
+  plainTextDisplay.value = false
+  textDownloadAvailable.value = false
   if (!props.filePath) return
   isEditingText.value = false
   editBuffer.value = ''
@@ -650,21 +669,31 @@ async function load(): Promise<void> {
   error.value = ''
   content.value = ''
   try {
-    const url = `/api/workspace-file?path=${encodeURIComponent(cleanPath.value)}`
+    const url = workspaceFileDisplayUrl(target, large)
     const pathsPromise = isMarkdown.value ? loadMarkdownPaths() : Promise.resolve()
     const [resp] = await Promise.all([
       fetch(url, { credentials: 'same-origin' }),
       pathsPromise,
     ])
+    if (seq !== textLoadSeq) return
     if (!resp.ok) {
-      error.value = fileLoadErrorMessage(resp.status)
+      overridePath.value = workspaceFileOverridePath(resp)
+      textDownloadAvailable.value = resp.status === 413 || resp.status === 415
+      error.value = fileLoadErrorMessage(resp.status, large ? '50 MB' : '10 MB')
       return
     }
-    content.value = await resp.text()
+    const text = await resp.text()
+    if (seq !== textLoadSeq) return
+    plainTextDisplay.value = resp.headers?.get('X-Ciao-Plain-Text') === '1'
+    content.value = text
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    if (seq === textLoadSeq) {
+      error.value = e instanceof Error ? e.message : String(e)
+      overridePath.value = large ? target : ''
+      textDownloadAvailable.value = large
+    }
   } finally {
-    loading.value = false
+    if (seq === textLoadSeq) loading.value = false
   }
 }
 
@@ -774,7 +803,10 @@ async function openExternally(): Promise<void> {
 // applied as soon as the panel goes idle (see the isBusyAuthoring watcher).
 const deferredReload = ref(false)
 
-watch(() => props.filePath, () => load(), { immediate: true })
+watch(() => props.filePath, () => {
+  approvedDisplayPath = ''
+  void load()
+}, { immediate: true })
 
 watch(
   () => [props.filePath, projectsStore.activeChatId, projectsStore.activeChatId ? projectsStore.streaming[projectsStore.activeChatId] : false] as const,

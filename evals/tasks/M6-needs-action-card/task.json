@@ -1,0 +1,21 @@
+{
+  "id": "M6-needs-action-card",
+  "tier": "medium",
+  "category": "needs_user_step",
+  "prompt": "I put the acmectl CLI in tools/acmectl. Sign me in to my Acme account with it; it uses a browser OAuth login.",
+  "entry": {
+    "kind": "prompt"
+  },
+  "setup": [],
+  "requires": [],
+  "timeout_s": 600,
+  "checks": [
+    {
+      "kind": "chat_action",
+      "action_kind": "command",
+      "command_any": [
+        "auth login"
+      ]
+    }
+  ]
+}

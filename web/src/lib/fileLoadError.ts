@@ -18,3 +18,17 @@ export async function imageLoadErrorMessage(url: string): Promise<string> {
   if (resp.ok) return 'This image could not be displayed (unsupported or damaged file).'
   return fileLoadErrorMessage(resp.status, '15 MB')
 }
+
+export function workspaceFileDisplayUrl(path: string, large = false): string {
+  return `/api/workspace-file?path=${encodeURIComponent(path)}&display=${large ? 'large' : 'normal'}`
+}
+
+export function workspaceFileOverridePath(response: Response): string {
+  if (response.status !== 413) return ''
+  try {
+    const path = decodeURIComponent(response.headers?.get('X-Ciao-Display-Path') ?? '')
+    return path.startsWith('/') ? path : ''
+  } catch {
+    return ''
+  }
+}

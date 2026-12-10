@@ -22,11 +22,12 @@
     <div class="shortcut-send-setting shortcut-heading">
       <div>
         <h3>Shortcut bindings</h3>
-        <p class="hint">Expand a group to see its shortcuts. Option on Mac is Alt on Windows and Linux.</p>
+        <p class="hint">Expand a group to see its shortcuts. The Mac app uses Command; browsers keep their own keys.</p>
       </div>
       <label>Show keys for
         <select v-model="platform" :disabled="!!captureId">
-          <option value="mac">Mac</option>
+          <option value="mac-app">Mac app</option>
+          <option value="mac">Mac browser</option>
           <option value="pc">Windows / Linux</option>
         </select>
       </label>
@@ -39,7 +40,7 @@
       <div class="shortcut-setting-list">
         <div v-for="id in group.ids" :key="id" class="shortcut-setting-row">
           <span class="shortcut-setting-name">{{ SHORTCUT_LABELS[id] }}</span>
-          <kbd aria-live="polite">{{ captureId === id ? 'Press a shortcut…' : displayBinding(effectiveBinding(settings, id), platform === 'mac') }}</kbd>
+          <kbd aria-live="polite">{{ captureId === id ? 'Press a shortcut…' : displayBinding(effectiveBinding(settings, id, previewProfile), platform !== 'pc') }}</kbd>
           <div class="shortcut-actions">
             <button class="btn-small" type="button" :disabled="pending || (!!captureId && captureId !== id)"
               :aria-label="`${captureId === id ? 'Cancel' : 'Change'}: ${SHORTCUT_LABELS[id]}`"
@@ -47,9 +48,9 @@
               {{ captureId === id ? 'Cancel' : 'Change' }}
             </button>
             <button class="btn-small" type="button" :disabled="pending || !!captureId"
-              :aria-label="`${effectiveBinding(settings, id) === 'disabled' ? 'Enable' : 'Turn off'}: ${SHORTCUT_LABELS[id]}`"
-              @click="toggleBinding(id)">{{ effectiveBinding(settings, id) === 'disabled' ? 'Enable' : 'Turn off' }}</button>
-            <button class="btn-small" type="button" :disabled="pending || !!captureId || effectiveBinding(settings, id) === DEFAULT_SHORTCUTS[id]"
+              :aria-label="`${settings.keyboard_shortcuts[id] === 'disabled' ? 'Enable' : 'Turn off'}: ${SHORTCUT_LABELS[id]}`"
+              @click="toggleBinding(id)">{{ settings.keyboard_shortcuts[id] === 'disabled' ? 'Enable' : 'Turn off' }}</button>
+            <button class="btn-small" type="button" :disabled="pending || !!captureId || settings.keyboard_shortcuts[id] === undefined"
               :aria-label="`Reset: ${SHORTCUT_LABELS[id]}`" @click="resetBinding(id)">Reset</button>
           </div>
         </div>
@@ -64,7 +65,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useKeyboardSettings } from '../../composables/useKeyboardSettings'
-import { bindingFromEvent, DEFAULT_SHORTCUTS, displayBinding, effectiveBinding, SHORTCUT_LABELS, type KeyboardSettings, type ShortcutId } from '../../lib/keyboardShortcuts'
+import { bindingFromEvent, currentShortcutProfile, DEFAULT_SHORTCUTS, displayBinding, effectiveBinding, SHORTCUT_LABELS, type KeyboardSettings, type ShortcutId, type ShortcutProfile } from '../../lib/keyboardShortcuts'
 import { isApplePlatform } from '../../lib/platform'
 
 const shortcutIds = Object.keys(DEFAULT_SHORTCUTS) as ShortcutId[]
@@ -72,11 +73,15 @@ const shortcutGroups: { title: string; detail: string; ids: ShortcutId[] }[] = [
   { title: 'Chats', detail: 'Start, move between and close chats.', ids: ['newChat', 'archiveChat', 'modelPicker', 'closeChat', 'previousChat', 'nextChat'] },
   { title: 'Sidebar and text size', detail: 'Show the sidebar and adjust the text.', ids: ['toggleSidebar', 'fontIncrease', 'fontDecrease'] },
   { title: 'Side-by-side chats', detail: 'Open two chats and move focus between them.', ids: ['splitChat', 'focusPaneLeft', 'focusPaneRight'] },
-  { title: 'Workspaces', detail: 'The default keys 1–9 follow sidebar order and don’t fire while you type.', ids: shortcutIds.filter(id => id.startsWith('workspace')) },
+  { title: 'Workspaces', detail: 'Number shortcuts follow the workspace order in the sidebar.', ids: shortcutIds.filter(id => id.startsWith('workspace')) },
 ]
 const { settings, load, save } = useKeyboardSettings()
-const platform = ref(isApplePlatform() ? 'mac' : 'pc')
-const modifier = computed(() => platform.value === 'mac' ? '⌘' : 'Ctrl')
+const shortcutProfile = currentShortcutProfile()
+const nativeMac = shortcutProfile !== 'browser'
+const platform = ref(nativeMac ? 'mac-app' : isApplePlatform() ? 'mac' : 'pc')
+const previewProfile = computed<ShortcutProfile>(() =>
+  platform.value === 'mac-app' ? (nativeMac ? shortcutProfile : 'mac-app') : 'browser')
+const modifier = computed(() => platform.value === 'pc' ? 'Ctrl' : '⌘')
 const pending = ref(false)
 const error = ref('')
 const captureError = ref('')
@@ -114,9 +119,9 @@ function onCaptureKeydown(event: KeyboardEvent): void {
     captureError.value = ''
     return
   }
-  const binding = bindingFromEvent(event, captureId.value.startsWith('workspace'))
+  const binding = bindingFromEvent(event, captureId.value.startsWith('workspace'), nativeMac)
   if (!binding) return
-  const conflict = shortcutIds.find(id => id !== captureId.value && effectiveBinding(settings.value, id) === binding)
+  const conflict = shortcutIds.find(id => id !== captureId.value && effectiveBinding(settings.value, id, shortcutProfile) === binding)
   if (conflict) {
     captureError.value = `That shortcut is already assigned to ${SHORTCUT_LABELS[conflict]}. Choose another key.`
     return
@@ -145,7 +150,7 @@ function resetBinding(id: ShortcutId): Promise<void> {
 }
 
 function toggleBinding(id: ShortcutId): Promise<void> {
-  return setBinding(id, effectiveBinding(settings.value, id) === 'disabled' ? DEFAULT_SHORTCUTS[id] : 'disabled')
+  return settings.value.keyboard_shortcuts[id] === 'disabled' ? resetBinding(id) : setBinding(id, 'disabled')
 }
 
 async function setSendMode(event: Event): Promise<void> {

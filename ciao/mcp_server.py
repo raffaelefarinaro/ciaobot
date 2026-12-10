@@ -134,6 +134,16 @@ class AgentSessionRegistry:
         self._ttl_seconds = max(60, int(ttl_seconds))
         self._by_token: dict[str, _Session] = {}
         self._by_key: dict[tuple[str, str], str] = {}
+        # A provider process's fixed MCP credential -> the grant of the turn it
+        # runs now. The credential sits in the agent's MCP config for the whole
+        # process, so each turn's grant is linked to it instead of respawning
+        # the process (which would kill its background shells and subagents).
+        self._links: dict[str, str] = {}
+        # Credentials whose process has already listed the tools.
+        self._discovered_links: set[str] = set()
+        # Credentials refused since their process last listed the tools (a
+        # call between turns): the agent may have dropped the server.
+        self._rejected_links: set[str] = set()
         self._lock = threading.RLock()
 
     def issue(
@@ -222,6 +232,51 @@ class AgentSessionRegistry:
                     self._by_key.pop(key, None)
             return len(doomed)
 
+    def link(self, credential: str, token: str) -> None:
+        """Resolve a provider process's MCP credential to this turn's grant from now on."""
+        with self._lock:
+            self._links[credential] = token
+
+    def unlink(self, credential: str) -> None:
+        with self._lock:
+            self._links.pop(credential, None)
+            self._discovered_links.discard(credential)
+            self._rejected_links.discard(credential)
+
+    def note_rejected(self, credential: str) -> bool:
+        """Record a refused request on a linked credential; False for an unknown bearer."""
+        with self._lock:
+            if credential not in self._links:
+                return False
+            self._rejected_links.add(credential)
+            return True
+
+    def link_rejected(self, credential: str) -> bool:
+        with self._lock:
+            return credential in self._rejected_links
+
+    def resolve(self, presented: str) -> str:
+        """The grant a presented bearer stands for: a linked credential's current grant, else itself."""
+        with self._lock:
+            return self._links.get(presented, presented)
+
+    def adopt_discovery(self, credential: str, token: str) -> bool:
+        """Count discovery the reused process already did for this turn's linked grant.
+
+        An agent lists a session's tools once, not per turn. When a turn reuses
+        the live process and session, the grant linked to its credential is
+        discovered if that credential already listed the tools.
+        """
+        with self._lock:
+            item = self._by_token.get(token)
+            if (
+                item is None or self._links.get(credential) != token
+                or credential not in self._discovered_links or item.expires_at <= int(time.time())
+            ):
+                return False
+            item.discovered = True
+            return True
+
     def revoke(self, token: str) -> bool:
         with self._lock:
             item = self._by_token.pop(token, None)
@@ -250,12 +305,17 @@ class AgentSessionRegistry:
                 claims=item.principal.to_claims(),
             )
 
-    def mark_discovered(self, token: str) -> bool:
+    def mark_discovered(self, presented: str) -> bool:
+        """Record that the agent listed the tools with *presented* (a grant, or a linked credential)."""
         with self._lock:
+            token = self._links.get(presented, presented)
             item = self._by_token.get(token)
             if item is None or item.expires_at <= int(time.time()):
                 return False
             item.discovered = True
+            if token != presented:
+                self._discovered_links.add(presented)
+                self._rejected_links.discard(presented)
             return True
 
     def is_discovered(self, token: str) -> bool:
@@ -566,15 +626,14 @@ async def _op_project(service: CiaoMcpService, action: str, name: str = "", cont
     """Create, update, or restore a project in the active workspace.
 
     action:
-        "create"  — `name` is required; `context` and `repo_path` are optional.
-        "update"  — `project_id` (id or case-insensitive name; omit for the
-            active project). Only the fields you pass change: `name`,
-            `context`, `vault_folder` (a safe vault-folder binding),
-            `repo_path` ("" unlinks).
-        "restore" — restore the completed vault project `stem` into the active
-            workspace.
+        "create" — `name` is required; `context` is optional.
+        "update" — pass `repo_path` on its own and optionally `project_id`
+            (id or name; omit for the active project). Returns a review link.
+            Present that link to the user so they can confirm the repository
+            in the app. Opening the link does not change the project.
 
-    `repo_path` is the absolute top level of a local git checkout. A name may
+    `repo_path` is the absolute top level of a local git checkout. To link a
+    repo for a new project, create the project first. A name may
     not hold path separators, control characters or only dots. A run the user
     did not type creates at most 20 chats, tasks and projects.
     """
@@ -591,6 +650,12 @@ async def _op_project(service: CiaoMcpService, action: str, name: str = "", cont
             creates=True,
         )
     if action == "update":
+        if repo_path and not (name or context or vault_folder is not None):
+            return await service._invoke(
+                "project",
+                lambda cp, p: cp.project_repo_link_review(p, project_id, repo_path),
+                requires_input_execution=True,
+            )
         return await service._invoke(
             "project",
             lambda cp, p: cp.project_update(
