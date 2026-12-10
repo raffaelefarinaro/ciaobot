@@ -220,6 +220,29 @@ def _error_kind(exc: BaseException) -> str:
     return kind
 
 
+# What a failed turn's adapter error kind (`data.errorKind`, Claude's adapter)
+# tells the person, as a fixed sentence: the error message itself can carry
+# private text and never reaches the chat. A kind not listed adds nothing.
+_FAILURE_REASONS = {
+    "transport_lost": "The agent process stopped during the turn.",
+    "worker_shutdown": "The agent process was shut down during the turn.",
+    "no_result": "The agent ended the turn without a reply.",
+    "incomplete_tool_call": "The agent stopped in the middle of a tool call.",
+}
+
+
+def _failure_reason(exc: BaseException) -> str | None:
+    """A fixed sentence naming why a turn failed, when the adapter said, else None."""
+    if isinstance(exc, TimeoutError):
+        return "The turn timed out."
+    data = getattr(exc, "data", None) if isinstance(exc, RequestError) else None
+    if isinstance(data, Mapping):
+        kind = data.get("errorKind")
+        if isinstance(kind, str):
+            return _FAILURE_REASONS.get(kind)
+    return None
+
+
 # Phases from which the prompt may have reached the agent. A failure in any
 # earlier phase (start, session open, discovery, config, prompt preparation)
 # means nothing ran.
@@ -715,7 +738,9 @@ class AcpProvider(BaseProvider):
                 is_error=True,
                 result=(
                     f"{self.spec.id} could not reach its provider: the network is unavailable. The turn did not run."
-                    if network else f"{self.spec.id} could not complete the turn."
+                    if network else " ".join(filter(None, (
+                        f"{self.spec.id} could not complete the turn.", _failure_reason(exc),
+                    )))
                 ),
                 prompt_not_sent=unsent,
                 network_unavailable=network,
