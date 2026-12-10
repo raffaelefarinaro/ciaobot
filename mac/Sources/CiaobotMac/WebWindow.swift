@@ -2,6 +2,7 @@ import SwiftUI
 import Combine
 import WebKit
 import AppKit
+import Carbon.HIToolbox
 
 typealias ExternalOpener = (URL) -> Void
 
@@ -770,7 +771,10 @@ struct WebWindow: NSViewRepresentable {
         static let appSettingsRefusal = "refused"
         static let appSettingsChangedScript = "window.dispatchEvent(new Event('ciaobot-app-settings-changed'))"
 
-        private static let desktopMarkerScript = "window.__CIAOBOT_DESKTOP__ = true;"
+        private static let desktopMarkerScript = """
+        window.__CIAOBOT_DESKTOP__ = true;
+        window.__CIAOBOT_DESKTOP_COMMAND_M__ = true;
+        """
 
         /// The client's own page chrome: the scrollbar theme and the PWA
         /// install card, which a WKWebView cannot satisfy.
@@ -866,6 +870,7 @@ struct WebWindow: NSViewRepresentable {
         private(set) var children: [ChildWindowController] = []
         private(set) var trustedActivationCount = 0
         private(set) weak var webView: WKWebView?
+        private var modelPickerKeyMonitor: Any?
         private var reportedFailure = false
         private var armedHostChatLoad: URL?
         /// The document that owns the view. Incremented when a new provisional
@@ -1012,7 +1017,29 @@ struct WebWindow: NSViewRepresentable {
             webView.uiDelegate = coordinator
             if #available(macOS 13.3, *) { webView.isInspectable = false }
             coordinator.attach(webView)
+            coordinator.monitorModelPickerShortcut()
             return webView
+        }
+
+        /// The Window menu otherwise consumes Command+M before WebKit gets it.
+        /// Give the focused engine view first refusal on the real keystroke.
+        /// WebKit sends unhandled key equivalents back to AppKit, which still
+        /// minimizes the window if neither a shortcut nor capture uses it.
+        @MainActor
+        private func monitorModelPickerShortcut() {
+            modelPickerKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, !self.isReleased, self.committedDocumentGeneration == self.documentGeneration,
+                      let webView = self.webView, let window = webView.window,
+                      event.window === window, window.isKeyWindow,
+                      event.keyCode == UInt16(kVK_ANSI_M),
+                      event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+                      self.documentIsOnOrigin(webView.url),
+                      let responder = window.firstResponder as? NSView,
+                      responder === webView || responder.isDescendant(of: webView)
+                else { return event }
+                responder.keyDown(with: event)
+                return nil
+            }
         }
 
         /// Releases app-owned state that would otherwise outlive the SwiftUI
@@ -1020,6 +1047,10 @@ struct WebWindow: NSViewRepresentable {
         /// remove its store.
         func prepareForRelease() {
             isReleased = true
+            if let modelPickerKeyMonitor {
+                NSEvent.removeMonitor(modelPickerKeyMonitor)
+                self.modelPickerKeyMonitor = nil
+            }
             armedHostChatLoad = nil
             children.forEach { $0.close() }
             children.removeAll()

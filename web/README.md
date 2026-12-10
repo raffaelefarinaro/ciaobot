@@ -143,7 +143,7 @@ Production hashed JavaScript and CSS under `/assets` use negotiated gzip above
 existing response path. Conditional and ranged asset requests retain their
 identity representation.
 
-The chat rail uses Option/Alt+Left and Right to move through the current workspace's chats, including from the composer. Matching chords are consumed at the ends; the title's unmodified arrow-key navigation remains available. Configured Option shortcuts work in editable fields, including keys reported as dead keys; unbound dead keys, IME composition, AltGr, unmodified workspace digits and controls that claim their keys retain precedence. Explicit custom and disabled bindings are preserved.
+The Mac app uses Command+Left and Right for the chat rail and Command+1–9 for workspaces. In browsers these remain Option/Alt+Left and Right and unmodified 1–9 outside text fields. The rail consumes matching chords at its ends, and the focused title still supports bare arrows. Configured Option shortcuts work in editable fields, including keys reported as dead keys; IME composition, AltGr and controls that claim their keys retain precedence. Explicit custom and disabled bindings are shared across clients and preserved.
 
 An incomplete proposal read (unreadable folder, skipped files or a truncated
 listing) cannot establish that the queue is empty or that a linked suggestion is
@@ -1063,7 +1063,7 @@ establish:
 
 | Spec | What only a real browser can decide |
 | --- | --- |
-| `workspace-shortcuts.spec.ts` | Where a typed character actually lands. The `1`-`9` shortcuts must follow the visible sidebar order and stay inert while a text field is focused; jsdom reports a focused textarea that no keystroke is routed to. Also walks Tab through the primary nav, which is how a click-only control gets caught. |
+| `workspace-shortcuts.spec.ts` | Where a typed character actually lands: the browser’s bare `1`–`9` shortcuts follow visible sidebar order and leave focused text fields alone. The Mac app uses Command for workspace switching and the model picker. Also walks Tab through primary navigation to catch click-only controls. |
 | `chat-title-rail.spec.ts` | That the header's rail centres the title with the neighbours off-screen and the state track on the header's bottom edge, snaps and settles to a neighbour, slides and switches on the arrow key, keeps the 61px header and close on the title block's centre, and that the body never scrolls sideways.; and that dragging the title down closes the chat to Home, a short pull springs back, and a mouse drag sideways switches |
 | `chat-motion.spec.ts` | That a chat opened from Home rises into place, archiving opens the next chat in the rail order rather than Home, and the phone drawer slides out on close with its rows still in it.; Chat details stays closed in the next chat once closed; and a pinned file slides in after the chat |
 | `shared-brain-settings.spec.ts` | Shared brains on Settings › Workspace: folder navigation has 44px touch targets, desktop supports keyboard focus and zoom, the review shows the derived name and Git update consent, mixed Folder and Git rows keep their kinds after reload and saves, local folder availability stays distinct from cloud sync status, a refused path shows the engine's words inline, and Remove asks first and runs from the keyboard. |

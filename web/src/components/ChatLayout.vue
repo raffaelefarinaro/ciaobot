@@ -367,7 +367,7 @@ import { pendingPrompt } from '../lib/prompt'
 import { FONT_SCALE_STEP, useFontScale } from '../composables/useFontScale'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { useAppearanceSettings } from '../composables/useAppearanceSettings'
-import { effectiveBinding, keyboardMatches, type ShortcutId } from '../lib/keyboardShortcuts'
+import { currentShortcutProfile, matchesConfiguredShortcut, type ShortcutId } from '../lib/keyboardShortcuts'
 
 const store = useProjectStore()
 const fileViewer = useFileViewerStore()
@@ -416,16 +416,16 @@ const taskBoardRef = ref<{
   openCreate?: () => void
 } | null>(null)
 
-// Reactive handle on the global font scale. Used by the Cmd/Ctrl+Shift+= and
-// Cmd/Ctrl+Shift+- shortcuts (below); the same composable is consumed by
-// Settings → General → Appearance so the +/- buttons and the shortcuts stay in sync.
+// Share the scale between the shortcuts and the Settings appearance buttons.
 const fontScale = useFontScale()
 const keyboard = useKeyboardSettings()
+const shortcutProfile = currentShortcutProfile()
+const nativeMacShortcuts = shortcutProfile !== 'browser'
 void keyboard.load().catch(() => {})
 void useAppearanceSettings().load().catch(() => {})
 
 function matchesShortcut(event: KeyboardEvent, id: ShortcutId): boolean {
-  return keyboardMatches(event, effectiveBinding(keyboard.settings.value, id))
+  return matchesConfiguredShortcut(event, keyboard.settings.value, id, shortcutProfile)
 }
 
 // Wide enough for the nav row to show the active item's label ("automations" is
@@ -790,7 +790,7 @@ async function chooseNewChat(workspace = store.activeWorkspace, projectId?: stri
   await store.newChatInProject(selectedProject)
 }
 
-// Option+N and every visible New action use the same project picker.
+// The new-chat shortcut and every visible New action use the same project picker.
 async function handleNewChatShortcut() {
   await chooseNewChat()
 }
@@ -1373,20 +1373,18 @@ function closeChat() {
 }
 
 // ── Global keyboard shortcuts ───────────────────────────────────────
-// A browser tab has already spent the Cmd chords on itself -- Cmd+T opens a
-// new tab, Cmd+S saves the page, Cmd+[ / Cmd+] are back/forward -- so every
-// single-key shortcut here binds Option (Alt) instead. Archive deliberately
-// moved off Cmd+A (which select-all owns inside text fields) to
-// Option+Backspace, which fires everywhere including while typing.
 function isTypingTarget(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false
   return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable
 }
 
-// Unmodified keys, which no browser reserves: number keys switch to the
-// corresponding workspace, arrow keys roam the home recent-chat grid (Enter
-// opens the focused card natively), and Esc closes the open chat. Anything
-// carrying a modifier stays in onShortcutKeydown.
+// Native Command chords are deliberate even from the composer. The browser
+// retains its existing Option/Alt chords and keeps bare digits typeable.
+function actionModifier(event: KeyboardEvent): boolean {
+  return event.altKey || (nativeMacShortcuts && event.metaKey)
+}
+
+// Workspace bindings, bare arrows in the home grid, and Escape live here.
 //
 // These must live in exactly ONE listener. They were previously handled here
 // AND again in onShortcutKeydown, so a single arrow press ran onArrow twice
@@ -1421,21 +1419,15 @@ function onUnreservedKeydown(e: KeyboardEvent) {
   const workspaceSlot = Array.from({ length: 9 }, (_, i) => i + 1)
     .find(i => matchesShortcut(e, `workspace${i}` as ShortcutId))
   const editing = isTypingTarget(e.target) || isTypingTarget(document.activeElement)
-  if (viewShortcutsActive.value && (!editing || e.altKey) && !e.defaultPrevented
+  const canNavigateByKey = viewShortcutsActive.value && !e.defaultPrevented
     && !document.querySelector('[data-dismissable-layer]')
-    && workspaceSlot) {
-    if (bare && !editing && focusedPanel.value?.handleQuestionShortcut?.(e)) {
-      e.preventDefault()
-      return
-    }
-    // A pending permission card takes the 1/2 keys over the workspace
-    // switcher while it is up, mirroring the question card's first-refusal:
-    // the model is blocked on the approval and the digits are printed on the
-    // buttons. Only the first card is keyed (1 deny / 2 approve).
-    if (bare && !editing && focusedPanel.value?.handlePermissionShortcut?.(e)) {
-      e.preventDefault()
-      return
-    }
+  const promptDigit = nativeMacShortcuts ? /^Digit[1-9]$/.test(e.code) : workspaceSlot !== undefined
+  if (canNavigateByKey && bare && !editing && promptDigit
+    && (focusedPanel.value?.handleQuestionShortcut?.(e) || focusedPanel.value?.handlePermissionShortcut?.(e))) {
+    e.preventDefault()
+    return
+  }
+  if (canNavigateByKey && (!editing || actionModifier(e)) && workspaceSlot) {
     const workspace = store.workspaceOptions[workspaceSlot - 1]
     if (workspace) {
       e.preventDefault()
@@ -1632,7 +1624,8 @@ function onShortcutKeydown(e: KeyboardEvent) {
   // chat instead of opening directly), and sidebar/model-picker
   // would otherwise toggle back and forth for as long as the key was held.
   if (e.repeat) {
-    if ((e.altKey || (!isTypingTarget(e.target) && !isTypingTarget(document.activeElement)))
+    if (nativeMacShortcuts && store.activeChat && matchesShortcut(e, 'modelPicker')) e.preventDefault()
+    if ((actionModifier(e) || (!isTypingTarget(e.target) && !isTypingTarget(document.activeElement)))
       && store.activeChat && !besideInTile.value
       && (matchesShortcut(e, 'previousChat') || matchesShortcut(e, 'nextChat'))) e.preventDefault()
     return
@@ -1685,13 +1678,8 @@ function onShortcutKeydown(e: KeyboardEvent) {
     return
   }
 
-  // Only explicitly configured Alt chords may act inside an editor. Bare
-  // digits and non-Alt custom bindings remain available for ordinary typing.
-  if (!alt && (isTypingTarget(e.target) || isTypingTarget(document.activeElement))) return
+  if (!actionModifier(e) && (isTypingTarget(e.target) || isTypingTarget(document.activeElement))) return
 
-  // New Chat: Option+N. Opens a small picker to choose the workspace the new
-  // chat should live in; Enter creates it in the active workspace's General
-  // project. Cmd+T is left alone: it is the browser's new tab.
   if (matchesShortcut(e, 'newChat')) {
     e.preventDefault()
     void handleNewChatShortcut()
@@ -1720,16 +1708,12 @@ function onShortcutKeydown(e: KeyboardEvent) {
     return
   }
 
-  // Sidebar: Option+S, because Cmd+S is the browser's Save Page.
   if (matchesShortcut(e, 'toggleSidebar')) {
     e.preventDefault()
     sidebarCollapsed.value = !sidebarCollapsed.value
     return
   }
 
-  // Model picker: Option+M. Not gated on the typing target: opening the picker
-  // is the useful reading of the key even mid-compose, and the picker is a
-  // popover, not a text mutation.
   if (matchesShortcut(e, 'modelPicker')) {
     if (!store.activeChat) return
     e.preventDefault()
@@ -1739,12 +1723,6 @@ function onShortcutKeydown(e: KeyboardEvent) {
     return
   }
 
-  // Font zoom: Option+= / Option+-, the same modifier as every other shortcut
-  // here. Cmd+Shift+= cannot be used instead: on a US layout that chord *is*
-  // Cmd++, the browser's own zoom-in, which is handled above the page and
-  // ignores preventDefault -- the page would zoom *and* the font would grow,
-  // two steps at once.
-  //
   // Step, bounds and persistence come from useFontScale, shared with the
   // Settings +/- buttons.
   {

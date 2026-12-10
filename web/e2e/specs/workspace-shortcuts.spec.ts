@@ -86,6 +86,29 @@ test.describe('workspace shortcuts', () => {
     await expect(activeWorkspaceButton(page)).toContainText('Beta')
   })
 
+  test('the Mac app switches workspaces and opens the model picker with Command', async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.assign(window, { __CIAOBOT_DESKTOP__: true, __CIAOBOT_DESKTOP_COMMAND_M__: true })
+    })
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    const composer = page.locator(COMPOSER)
+    await composer.click()
+
+    await page.keyboard.type('2')
+    await expect(composer).toHaveValue('2')
+    await expect(activeWorkspaceButton(page)).toContainText('Alpha')
+    await expect(activeWorkspaceButton(page)).toHaveAttribute('aria-keyshortcuts', 'Meta+1')
+    await page.keyboard.press('Alt+KeyM')
+    await expect(page.getByRole('listbox')).toHaveCount(0)
+    await page.keyboard.press('Meta+KeyM')
+    await expect(page.getByRole('listbox')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await composer.focus()
+
+    await page.keyboard.press('Meta+Digit2')
+    await expect(activeWorkspaceButton(page)).toContainText('Beta')
+  })
+
   test('Tab reaches the primary navigation without a mouse', async ({ page }) => {
     await boot(page)
 

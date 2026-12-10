@@ -1,5 +1,14 @@
+import { isDesktopClient } from './pwaPlatform'
+
 export type ShortcutId = 'newChat' | 'archiveChat' | 'toggleSidebar' | 'modelPicker' | 'fontIncrease' | 'fontDecrease' | 'closeChat' | 'previousChat' | 'nextChat' | 'splitChat' | 'focusPaneLeft' | 'focusPaneRight' | `workspace${1|2|3|4|5|6|7|8|9}`
 export type SendMode = 'modifier' | 'enter'
+export type ShortcutProfile = 'browser' | 'mac-app' | 'mac-app-legacy'
+
+export function currentShortcutProfile(): ShortcutProfile {
+  if (!isDesktopClient()) return 'browser'
+  return (globalThis as { __CIAOBOT_DESKTOP_COMMAND_M__?: unknown }).__CIAOBOT_DESKTOP_COMMAND_M__ === true
+    ? 'mac-app' : 'mac-app-legacy'
+}
 
 export interface KeyboardSettings {
   keyboard_shortcuts: Record<string, string>
@@ -39,11 +48,26 @@ export const SHORTCUT_LABELS: Record<ShortcutId, string> = {
   workspace9: 'Switch to workspace 9',
 }
 
-export function effectiveBinding(settings: KeyboardSettings, id: ShortcutId): string {
-  return settings.keyboard_shortcuts[id] ?? DEFAULT_SHORTCUTS[id]
+function defaultBinding(id: ShortcutId, profile: ShortcutProfile): string {
+  const binding = DEFAULT_SHORTCUTS[id]
+  if (profile === 'browser') return binding
+  // Older Mac clients let the Window menu consume plain Command+M.
+  if (id === 'modelPicker' && profile === 'mac-app-legacy') return 'Mod+Shift+KeyM'
+  if (binding.startsWith('Alt+')) return `Mod+${binding.slice(4)}`
+  if (id.startsWith('workspace')) return `Mod+${binding}`
+  return binding
 }
 
-export function keyboardMatches(event: KeyboardEvent, binding: string): boolean {
+export function effectiveBinding(settings: KeyboardSettings, id: ShortcutId, profile: ShortcutProfile = 'browser'): string {
+  const saved = settings.keyboard_shortcuts[id]
+  if (saved !== undefined) return saved
+  const fallback = defaultBinding(id, profile)
+  // Defaults introduced on Mac must yield to existing shared bindings.
+  if (fallback !== DEFAULT_SHORTCUTS[id] && Object.values(settings.keyboard_shortcuts).includes(fallback)) return 'disabled'
+  return fallback
+}
+
+export function keyboardMatches(event: KeyboardEvent, binding: string, commandOnly = false): boolean {
   if (binding === 'disabled' || event.isComposing) return false
   const parts = binding.split('+')
   const code = parts.pop()
@@ -59,10 +83,11 @@ export function keyboardMatches(event: KeyboardEvent, binding: string): boolean 
   const wantsAlt = parts.includes('Alt')
   const wantsShift = parts.includes('Shift')
   const mod = event.metaKey || event.ctrlKey
+  if (commandOnly && event.ctrlKey) return false
   return mod === wantsMod && event.altKey === wantsAlt && event.shiftKey === wantsShift
 }
 
-export function bindingFromEvent(event: KeyboardEvent, allowBareDigit = false): string | null {
+export function bindingFromEvent(event: KeyboardEvent, allowBareDigit = false, nativeMac = false): string | null {
   if (event.isComposing || ['Alt', 'Control', 'Meta', 'Shift'].includes(event.key)) return null
   if (['Tab', 'Enter', ' ', 'Backspace', 'Delete', 'Escape'].includes(event.key)
     && !(event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)) return null
@@ -75,9 +100,23 @@ export function bindingFromEvent(event: KeyboardEvent, allowBareDigit = false): 
   ]
   const browserOwned = new Set(['Mod+KeyT', 'Mod+KeyW', 'Mod+KeyR', 'Mod+KeyL', 'Mod+KeyS', 'Mod+BracketLeft', 'Mod+BracketRight', 'Mod+Equal', 'Mod+NumpadAdd'])
   const canonical = [...modifiers, code].join('+')
-  if (browserOwned.has(canonical)) return null
+  if (browserOwned.has(canonical) && !(nativeMac && ['Mod+KeyS', 'Mod+Equal'].includes(canonical))) return null
   if (!modifiers.length) return allowBareDigit && /^Digit[1-9]$/.test(code) ? code : null
   return canonical
+}
+
+export function matchesConfiguredShortcut(event: KeyboardEvent, settings: KeyboardSettings, id: ShortcutId, profile: ShortcutProfile): boolean {
+  const binding = effectiveBinding(settings, id, profile)
+  const commandOnly = settings.keyboard_shortcuts[id] === undefined && binding !== DEFAULT_SHORTCUTS[id]
+  return keyboardMatches(event, binding, commandOnly)
+}
+
+export function ariaBinding(binding: string, apple: boolean): string | undefined {
+  if (binding === 'disabled') return undefined
+  const keys: Record<string, string> = {
+    Mod: apple ? 'Meta' : 'Control', Equal: '=', Minus: '-', Backslash: '\\', BracketLeft: '[', BracketRight: ']',
+  }
+  return binding.split('+').map(part => keys[part] ?? part.replace(/^(?:Key|Digit)/, '')).join('+')
 }
 
 export function displayBinding(binding: string, apple: boolean): string {
@@ -87,5 +126,5 @@ export function displayBinding(binding: string, apple: boolean): string {
     : { Mod: 'Ctrl+', Alt: 'Alt+', Shift: 'Shift+', Backspace: 'Backspace', Equal: '=', Minus: '-', Backslash: '\\', BracketLeft: '[', BracketRight: ']', ArrowLeft: '←', ArrowRight: '→' }
   if (binding === 'Escape') return 'Esc'
   if (/^Digit[1-9]$/.test(binding)) return binding.slice(-1)
-  return binding.split('+').map(part => symbols[part] ?? part.replace(/^Key/, '')).join(apple ? '' : '')
+  return binding.split('+').map(part => symbols[part] ?? part.replace(/^(?:Key|Digit)/, '')).join('')
 }
