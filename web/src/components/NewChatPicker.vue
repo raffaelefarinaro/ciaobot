@@ -22,7 +22,6 @@
             role="listbox"
             aria-label="Choose a project for the new chat"
           >
-            <!-- Scrolling a row under a stationary pointer must not change the keyboard selection. -->
             <button
               v-for="item in projectItems"
               :key="item.id"
@@ -34,7 +33,7 @@
               role="option"
               :aria-selected="selected === item.id"
               @click="choose(item.id)"
-              @pointermove="selected = item.id"
+              @pointermove="onOptionPointerMove($event, item.id)"
             >
               <span class="newchat-name">{{ item.label }}</span>
               <span v-if="item.badge" class="newchat-badge">{{ item.badge }}</span>
@@ -113,6 +112,11 @@ function currentIndex(): number {
 
 function choose(id: string) {
   picker.value?.resolve(id)
+}
+
+function onOptionPointerMove(event: PointerEvent, id: string) {
+  // A stationary pointer or a touch drag should not move keyboard selection.
+  if (event.pointerType !== 'touch' && event.buttons === 0) selected.value = id
 }
 
 function cancel() {

@@ -315,6 +315,41 @@ test.describe('sidebar shell navigation', () => {
       await page.keyboard.press('Escape')
       await expect(trigger).toBeFocused()
     }
+
+    await trigger.click()
+    await projects.hover()
+    const selected = projects.getByRole('option', { selected: true })
+    const selectedProject = await selected.textContent()
+    await page.mouse.wheel(0, 3000)
+    await expect(last).toBeInViewport({ ratio: 1 })
+    expect(await selected.textContent()).toBe(selectedProject)
+    await expect(dialog.getByText('New chat', { exact: true })).toBeInViewport({ ratio: 1 })
+    await last.click()
+    await expect(dialog).toHaveCount(0)
+    await expect(trigger).toHaveAccessibleName(/default Project 34/)
+  })
+
+  test('a touch scroll leaves the keyboard selection in the new-chat picker alone', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 430 })
+    await longSidebarFixture(page)
+    await boot(page)
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+    await page.getByRole('button', { name: /^Choose a project for the new chat/ }).click()
+    const list = page.getByRole('dialog', { name: 'New chat' }).getByRole('listbox')
+    const general = list.getByRole('option', { name: 'General' })
+    await expect(general).toBeFocused()
+    const project = (await list.getByRole('option', { name: 'Project 3', exact: true }).boundingBox())!
+    const x = Math.round(project.x + project.width / 2)
+    const y = Math.round(project.y + project.height / 2)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+    for (const distance of [4, 20, 60, 100]) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y - distance }] })
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+    await expect(general).toBeFocused()
+    await expect(general).toHaveAttribute('aria-selected', 'true')
   })
 
   test('Home intake and the supported new-chat chord remain available from Settings', async ({ page }) => {
