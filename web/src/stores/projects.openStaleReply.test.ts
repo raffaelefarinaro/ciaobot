@@ -178,3 +178,234 @@ test('a snapshot that ends the stream of the open chat refetches the history it 
   // Nothing refetches B now; only the next 15 s syncLatest tick or a reload.
   await vi.waitFor(() => expect(hasReply(store)).toBe(true), { timeout: 1000 })
 })
+
+// ── Opening a chat paints only a transcript known to be current ──────────
+//
+// The maintainer's report: opening B showed its old tail (the user's message,
+// no reply) for seconds, then the reply of a turn that had finished long
+// before appeared. The rule lives in cachedHistoryIsCurrent.
+
+/** Hold B's next /messages answer until release() is called. */
+function gateHistory(chatId: string) {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const base = apiGet.getMockImplementation()!
+  apiGet.mockImplementation((url: string) => {
+    if (url.startsWith(`/api/chats/${chatId}/messages`)) {
+      const rows = history[chatId] || []
+      return gate.then(() => envelope(rows))
+    }
+    return base(url)
+  })
+  return { release: () => { release(); apiGet.mockImplementation(base) } }
+}
+const historyCalls = (chatId: string) =>
+  apiGet.mock.calls.filter(([url]) => String(url).startsWith(`/api/chats/${chatId}/messages`)).length
+
+test('a turn that finished while the chat was closed is not painted from the stale cache', async () => {
+  const store = await leaveBMidTurnAndLetItFinish()
+  // The stale cache really is there: the user's prompt, no reply.
+  expect((store.messages.B || []).some(m => m.role === 'user' && m.content === PROMPT)).toBe(true)
+  expect(hasReply(store)).toBe(false)
+
+  const gate = gateHistory('B')
+  const open = store.switchChat('B')
+  await vi.waitFor(() => expect(store.activeChatId).toBe('B'))
+  // Loading state, not the old tail.
+  expect(store.messagesFor('B')).toEqual([])
+  expect(store.isMessageHistoryLoading('B')).toBe(true)
+
+  gate.release()
+  await open
+  expect(store.messagesFor('B').at(-1)?.content).toBe(REPLY)
+})
+
+test('an unchanged chat whose history ends settled reopens instantly, with one history request', async () => {
+  const store = useProjectStore()
+  store.chats = [{ ...chat('A'), last_activity_at: '2026-11-04T10:00:00Z' }, { ...chat('B'), last_activity_at: '2026-11-04T10:02:01Z' }] as never
+  store.connectEventsWs()
+  frame('/ws/events', snapshot())
+  history.A = earlier
+  history.B = finishedTurn
+  await store.switchChat('B')
+  await store.switchChat('A')
+
+  const before = historyCalls('B')
+  const gate = gateHistory('B')
+  const open = store.switchChat('B')
+  await vi.waitFor(() => expect(store.activeChatId).toBe('B'))
+  expect(store.messagesFor('B').at(-1)?.content).toBe(REPLY)
+  gate.release()
+  await open
+  expect(historyCalls('B') - before).toBe(1)
+  expect(store.messagesFor('B').at(-1)?.content).toBe(REPLY)
+})
+
+test('a settled cache is hidden once the chat list shows activity it has not seen', async () => {
+  const store = useProjectStore()
+  store.chats = [{ ...chat('A'), last_activity_at: '2026-11-04T10:00:00Z' }, { ...chat('B'), last_activity_at: '2026-11-04T10:02:01Z' }] as never
+  store.connectEventsWs()
+  frame('/ws/events', snapshot())
+  history.A = earlier
+  history.B = finishedTurn
+  await store.switchChat('B')
+  await store.switchChat('A')
+  // Another device ran a turn in B; only the chat list has heard.
+  const later = [
+    ...finishedTurn,
+    { role: 'user', content: 'And one more', i: 5, turn_index: 2, sent_at: '2026-11-04T11:00:00Z' },
+    { role: 'assistant', content: 'Done again.', i: 6, sent_at: '2026-11-04T11:01:00Z', phase: 'final_answer' },
+  ]
+  history.B = later
+  store.chats = [store.chats[0], { ...chat('B'), last_activity_at: '2026-11-04T11:01:01Z' }] as never
+
+  const gate = gateHistory('B')
+  const open = store.switchChat('B')
+  await vi.waitFor(() => expect(store.activeChatId).toBe('B'))
+  expect(store.messagesFor('B')).toEqual([])
+  gate.release()
+  await open
+  expect(store.messagesFor('B').at(-1)?.content).toBe('Done again.')
+})
+
+test('the beside chat follows the same rule', async () => {
+  const store = await leaveBMidTurnAndLetItFinish()
+  const gate = gateHistory('B')
+  const attach = store.attachBesideChat('B')
+  await Promise.resolve()
+  expect(store.messagesFor('B')).toEqual([])
+  gate.release()
+  await attach
+  expect(store.messagesFor('B').at(-1)?.content).toBe(REPLY)
+})
+
+test('a failed history request shows the cache rather than an empty chat', async () => {
+  const store = await leaveBMidTurnAndLetItFinish()
+  const base = apiGet.getMockImplementation()!
+  apiGet.mockImplementation((url: string) => url.startsWith('/api/chats/B/messages')
+    ? Promise.reject(new Error('offline'))
+    : base(url))
+  await store.switchChat('B')
+  expect(store.messagesFor('B').some(m => m.content === PROMPT)).toBe(true)
+})
+
+test('resuming a page whose events socket went quiet holds the cache until the reload answers', async () => {
+  const store = useProjectStore()
+  store.chats = [{ ...chat('B'), last_activity_at: '2026-11-04T10:02:01Z' }] as never
+  store.connectEventsWs()
+  frame('/ws/events', snapshot())
+  history.B = earlier
+  await store.switchChat('B')
+  // The page slept: the events socket is dead and B's turn ran meanwhile.
+  for (const s of sockets) s.readyState = 3
+  history.B = finishedTurn
+  const gate = gateHistory('B')
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+  document.dispatchEvent(new Event('visibilitychange'))
+  await Promise.resolve()
+  expect(store.messagesFor('B')).toEqual([])
+  gate.release()
+  await vi.waitFor(() => expect(store.messagesFor('B').at(-1)?.content).toBe(REPLY))
+})
+
+test('the 15 s poll does not refetch an idle chat whose history is current', async () => {
+  // A chat no earlier test sent in: the send ledger is module state.
+  const store = useProjectStore()
+  let listed = [{ ...chat('C'), last_activity_at: '2026-11-04T10:02:01Z' }]
+  const base = apiGet.getMockImplementation()!
+  apiGet.mockImplementation((url: string) => url.startsWith('/api/chats?active_only=1')
+    ? Promise.resolve(listed)
+    : base(url))
+  store.chats = listed as never
+  store.connectEventsWs()
+  frame('/ws/events', snapshot())
+  history.C = finishedTurn
+  await store.switchChat('C')
+  const before = historyCalls('C')
+
+  for (let tick = 0; tick < 5; tick++) await store.syncLatest()
+  expect(historyCalls('C')).toBe(before)
+
+  // New activity: the next tick fetches, once.
+  history.C = [
+    ...finishedTurn,
+    { role: 'user', content: 'More', i: 5, turn_index: 2, sent_at: '2026-11-04T11:00:00Z' },
+    { role: 'assistant', content: 'More done.', i: 6, sent_at: '2026-11-04T11:01:00Z', phase: 'final_answer' },
+  ]
+  listed = [{ ...chat('C'), last_activity_at: '2026-11-04T11:01:01Z' }]
+  await store.syncLatest()
+  await store.syncLatest()
+  expect(historyCalls('C')).toBe(before + 1)
+  expect(store.messagesFor('C').at(-1)?.content).toBe('More done.')
+})
+
+// ── A stream the events socket never saw end ─────────────────────────────
+//
+// The events socket slept through B's chat_streaming_done (a hidden window, a
+// sleeping Mac), so the store still says B is working and ChatPanel leaves the
+// last turn to the live trace: the reply stays hidden even after a fresh
+// history page that holds it. History that ends the newest turn in a settled
+// reply is the server's word that the stream is over.
+// Chat D: no earlier test sent in it (the send ledger is module state).
+async function openDWhileItRuns(rows: object[]) {
+  const store = useProjectStore()
+  store.chats = [chat('A'), chat('D')] as never
+  store.connectEventsWs()
+  frame('/ws/events', snapshot())
+  history.A = earlier
+  history.D = rows
+  await store.switchChat('D')
+  return store
+}
+const dReply = (store: ReturnType<typeof useProjectStore>) =>
+  (store.messages.D || []).some(m => m.role === 'assistant' && m.content === REPLY)
+
+test('a fresh page whose newest turn is settled ends a stream the events socket missed', async () => {
+  const store = await openDWhileItRuns(earlier)
+  frame('/ws/events', { type: 'chat_streaming_started', chat_id: 'D', project_id: 'p1' })
+  frame('/ws/chat/D', { type: 'user_echo', text: PROMPT, turn_index: 1 })
+  await store.switchChat('A')
+  history.D = finishedTurn
+  // No chat_streaming_done: the socket missed it.
+  expect(store.isChatStreaming('D')).toBe(true)
+
+  await store.switchChat('D')
+  expect(store.isChatStreaming('D')).toBe(false)
+  expect(store.streaming.D).toBeFalsy()
+  expect(dReply(store)).toBe(true)
+})
+
+test('a live turn the history has not caught up with keeps streaming', async () => {
+  const store = await openDWhileItRuns(finishedTurn)
+  frame('/ws/events', { type: 'chat_streaming_started', chat_id: 'D', project_id: 'p1' })
+  frame('/ws/chat/D', { type: 'user_echo', text: 'And email it', turn_index: 2 })
+  await store.switchChat('A')
+  // The server's history still ends on the settled turn 1 reply.
+  await store.switchChat('D')
+  expect(store.isChatStreaming('D')).toBe(true)
+  expect(store.projectStreaming.D).toBe(true)
+})
+
+test('a turn that starts while the history request is in flight keeps streaming', async () => {
+  const store = await openDWhileItRuns(earlier)
+  frame('/ws/events', { type: 'chat_streaming_started', chat_id: 'D', project_id: 'p1' })
+  frame('/ws/chat/D', { type: 'user_echo', text: PROMPT, turn_index: 1 })
+  await store.switchChat('A')
+  history.D = finishedTurn
+  const gate = gateHistory('D')
+  const open = store.switchChat('D')
+  await vi.waitFor(() => expect(historyCalls('D')).toBeGreaterThan(1))
+  // The engine starts the next turn (a drained queued follow-up) meanwhile.
+  frame('/ws/events', { type: 'chat_streaming_started', chat_id: 'D', project_id: 'p1' })
+  gate.release()
+  await open
+  expect(store.projectStreaming.D).toBe(true)
+})
+
+test('a wake stream after a settled turn keeps streaming', async () => {
+  const store = await openDWhileItRuns(finishedTurn)
+  frame('/ws/events', { type: 'chat_streaming_started', chat_id: 'D', project_id: 'p1', background: true })
+  await store.switchChat('A')
+  await store.switchChat('D')
+  expect(store.projectStreaming.D).toBe(true)
+})

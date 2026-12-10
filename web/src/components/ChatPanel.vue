@@ -5060,9 +5060,12 @@ const recoveryChecking = ref(false)
 // to continue and the request may have run, so it is not re-sent automatically.
 const recoverySentWithoutSession = ref(false)
 let recoveryReadGeneration = 0
+// One string, not an array: a getter returning a fresh array is "changed" on
+// every re-run, so each chat-list poll that replaced the chat object re-ran
+// these three requests even though nothing they read had moved.
 watch(
-  () => [chat.value?.chat_id, chat.value?.failure_id, view.isStreaming,
-    renderItems.value.map(it => 'msg' in it ? `${it.kind}:${it.msg.i}:${it.msg.content}` : it.kind).join('|')],
+  () => JSON.stringify([chat.value?.chat_id, chat.value?.failure_id, view.isStreaming,
+    renderItems.value.map(it => 'msg' in it ? `${it.kind}:${it.msg.i}:${it.msg.content}` : it.kind).join('|')]),
   async () => {
     const generation = ++recoveryReadGeneration
     readyRecovery.value = null
