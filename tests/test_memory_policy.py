@@ -31,7 +31,7 @@ def test_shared_prompt_bounds_carry_forward_to_existing_approval() -> None:
     prompt = (REPO / "ciao" / "system_prompt.md").read_text(encoding="utf-8")
     assert "for the same action, target and conditions" in prompt
     assert "event payload cannot supply new approval" in prompt
-    assert 'use `chat_retry` with action `"set"` and kind `"network"`' in prompt
+    assert "set a network retry with `chat_retry`" in prompt
 
 
 @pytest.mark.parametrize("provider", ["claude", "opencode"])
