@@ -7672,14 +7672,28 @@ class ProjectChatManager:
         return bool(service is not None and getattr(service, "native_followups_unsettled", False))
 
     def _background_followups_blocked(self, chat_id: str) -> bool:
-        stream = self._broker.get(chat_id)
+        """Whether native work or a turn it may still bring holds the chat (reload, archive, teardown)."""
         return (
             self._native_followups_unsettled(chat_id) or self._follow_up_pending(chat_id)
-            or (
-                stream is not None and not stream.background
-                and (stream.foreground_origin == "background_run"
-                     or any(entry.get("origin") == "background_run" for entry in stream.pending))
-            )
+            or self._wake_holds_foreground(chat_id)
+        )
+
+    def _person_followups_held(self, chat_id: str) -> bool:
+        """Whether a person's message must wait for the agent's own reply to settle.
+
+        Only the agent's own late turn, late events the host has not read yet,
+        or a host wake that holds the foreground count. Background shells and
+        subagents still running never hold a person's message: the agent takes
+        a new prompt while they run.
+        """
+        return self._native_followups_unsettled(chat_id) or self._wake_holds_foreground(chat_id)
+
+    def _wake_holds_foreground(self, chat_id: str) -> bool:
+        stream = self._broker.get(chat_id)
+        return (
+            stream is not None and not stream.background
+            and (stream.foreground_origin == "background_run"
+                 or any(entry.get("origin") == "background_run" for entry in stream.pending))
         )
 
     @staticmethod
@@ -7691,7 +7705,7 @@ class ProjectChatManager:
             self._background_followup_scope(chat) is not None
             and (
                 self._background_followup_owner(chat) is not None
-                or self._background_followups_blocked(chat.chat_id)
+                or self._person_followups_held(chat.chat_id)
             )
         )
 
@@ -7744,6 +7758,8 @@ class ProjectChatManager:
         if not live:
             self._defer_background_followups(chat, [entry])
             chat.archive_activity_generation += 1
+            # A batch left waiting from a settled hold runs now, this entry included.
+            self._recheck_edited_followup_queue(chat_id)
             if stream is not None:
                 if stream.background:
                     stream.publish_queue_state(chat.pending_queue)
@@ -7783,7 +7799,7 @@ class ProjectChatManager:
             return
         stream = self._broker.get(chat_id)
         if (
-            (stream is not None and not stream.background) or self._background_followups_blocked(chat_id)
+            (stream is not None and not stream.background) or self._person_followups_held(chat_id)
             or chat.pending_question or chat.pending_permission
             or (chat.retry_status == "pending" and (chat.memory_draft is None or chat.retry_recovery != ""))
         ):
@@ -10461,6 +10477,48 @@ class ProjectChatManager:
             )
             armed += 1
         return armed
+
+    def release_held_followups(self) -> int:
+        """At boot, send the messages an older engine held for background work.
+
+        Engines before this fix held a person's message while background
+        shells or subagents ran, marking it ``background_batch`` in
+        ``pending_queue``. The batch owner lived only in that process, so after
+        a restart those entries would wait for Send now. Each such chat sends
+        them after the restart-resume delay, in order, one turn per message.
+        Returns the number of chats armed.
+        """
+        armed = 0
+        for chat in self._chats.values():
+            ids = [
+                str(entry["id"]) for entry in chat.pending_queue
+                if entry.get("background_batch") and entry.get("id")
+            ]
+            if not ids or chat.archived:
+                continue
+            self._spawn_detached(
+                self._deferred_release_held(chat.chat_id, ids), f"release-held-{chat.chat_id}",
+            )
+            armed += 1
+        return armed
+
+    async def _deferred_release_held(self, chat_id: str, ids: list[str]) -> None:
+        await asyncio.sleep(restart_resume.RESUME_DELAY_SECONDS)
+        chat = self._chats.get(chat_id)
+        if (
+            chat is None or chat.archived or self._restart_draining or self._shutting_down
+            or chat.pending_question or chat.pending_permission or chat.memory_draft is not None
+        ):
+            return
+        held = {str(entry.get("id")) for entry in chat.pending_queue if entry.get("background_batch")}
+        ids = [entry_id for entry_id in ids if entry_id in held]
+        try:
+            # The first starts a turn (or joins a live one's queue); the rest
+            # join that turn's queue, so each message stays its own turn.
+            for entry_id in ids:
+                await self.send_queued_now(chat_id, [entry_id])
+        except Exception:  # noqa: BLE001 — one chat must not break the others
+            logger.exception("Could not send held follow-ups for chat %s", chat_id)
 
     def _restart_resume_scope(self, chat: ChatInfo) -> tuple[str, str] | None:
         project = self._projects.get(chat.project_id)

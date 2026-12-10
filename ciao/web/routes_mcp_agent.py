@@ -121,7 +121,10 @@ class ManagedMcpEndpoint:
         except UnicodeDecodeError:
             await reject(401)
             return
-        token = text[7:].strip() if text.lower().startswith("bearer ") else ""
+        presented = text[7:].strip() if text.lower().startswith("bearer ") else ""
+        # A provider process presents its fixed credential; it stands for the
+        # grant of the turn that process runs now.
+        token = service.registry.resolve(presented) if presented else ""
         access = await service.registry.verify_token(token) if token else None
         if access is None or "ciaobot" not in access.scopes:
             await reject(401)
@@ -204,7 +207,7 @@ class ManagedMcpEndpoint:
                     if (isinstance(response, dict) and response.get("id") == request_id
                             and isinstance(response.get("result"), dict)
                             and isinstance(response["result"].get("tools"), list)):
-                        service.registry.mark_discovered(token)
+                        service.registry.mark_discovered(presented)
                 except (ValueError, TypeError):
                     pass
 

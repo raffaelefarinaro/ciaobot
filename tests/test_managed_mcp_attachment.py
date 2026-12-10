@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 from acp.exceptions import RequestError
 
-from ciao.models import AgentRequest, ManagedMcpAttachment, provider_reuse_key
+from ciao.models import AgentRequest, ManagedMcpAttachment
 from ciao.providers.acp.connection import StderrRing
 from ciao.providers.acp.connection import AcpConnection
 from ciao.providers.acp.permissions import PermissionBroker
@@ -19,7 +19,6 @@ def test_attachment_identity_and_diagnostics() -> None:
     attachment = ManagedMcpAttachment(url="http://127.0.0.1:123/mcp", generation="generation-1", bearer="sentinel-secret")
     request = AgentRequest(prompt="", model="", mode="auto", managed_mcp=attachment)
     assert "sentinel-secret" not in repr(request)
-    assert provider_reuse_key(request) == "generation-1"
     ring = StderrRing()
     ring.add_secret(attachment.bearer)
     ring.feed("error sentinel-secret")

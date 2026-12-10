@@ -317,7 +317,6 @@ class AcpSession:
         self._idle_checkpoint_hook: Callable[[], None] | None = None
         self._idle_generation = 0
         self._idle_checkpoint_pending: int | None = None
-        self._idle_checkpoint_waiting: int | None = None
         self._idle_checkpoint_enabled = True
         self._idle_checkpoint_closed = False
         self._late_followups_pending = False
@@ -346,6 +345,10 @@ class AcpSession:
         # The shell ends this session emitted and has not offered to a continuation, by call id.
         self._ended_shells: dict[str, ShellFinishedEvent] = {}
         self._late_speaking = False
+        # The open late turn holds the agent's own work, not only a background
+        # subagent's progress or a background end notice. Only such a turn
+        # holds the next prompt.
+        self._late_own = False
         self._quiet_task: asyncio.Task[None] | None = None
         # Background shells whose process ends silently (no terminal meta): settled by a liveness check.
         self._shells = ShellLiveness()
@@ -357,6 +360,7 @@ class AcpSession:
         self._shell_task: asyncio.Task[None] | None = None
         # The not-offered model status is reported once per session.
         self._model_reported = False
+        self._opened_values: dict[str, str] = {}
         self._outer_emit = broker.emit
         broker.emit = self._emit
 
@@ -508,6 +512,10 @@ class AcpSession:
             current = option.get("currentValue")
             if isinstance(option_id, str) and current is not None:
                 self._normalizer.current_values[option_id] = str(current)
+        # What the agent chose itself when the session opened. A later turn
+        # whose chat went back to the provider default restores it: the turn
+        # reuses this live session rather than opening a fresh one.
+        self._opened_values = dict(self._normalizer.current_values)
 
     def _offered(self, config_id: str) -> list[str]:
         for option in self.config_options:
@@ -725,10 +733,7 @@ class AcpSession:
 
     def _end_task_done(self, task: asyncio.Task[None], generation: int) -> None:
         self._end_tasks.discard(task)
-        if generation == self._idle_generation or (
-            self._idle_checkpoint_enabled
-            and self._idle_checkpoint_waiting == self._idle_generation
-        ):
+        if generation == self._idle_generation:
             self._queue_idle_checkpoint()
 
     def _read_tail_into(self, event: ShellFinishedEvent, path: str) -> None:
@@ -841,15 +846,25 @@ class AcpSession:
             self._claim_continuation()
         if not self._late_open:
             self._late_open = True
+            self._late_own = False
             self._late_text = TurnText()
             self._late_substantive = False
         if substantive:
             self._late_substantive = True
+            if any(
+                not isinstance(event, (ShellFinishedEvent, ChildRoundEvent))
+                and getattr(event, "parent_tool_use_id", None) is None
+                for event in events
+            ):
+                self._late_own = True
         for event in events:
             self._late_queue.put_nowait(event)
             self._late_text.feed(event)
             self._journal_event(event)
         self._arm_quiet()
+        if not self._late_own:
+            # Background progress alone settles as soon as the host has read it.
+            self._queue_idle_checkpoint()
 
     def _settle_dead_shells(self) -> None:
         """End each tracked shell whose process is already gone, before the poll has noticed.
@@ -918,13 +933,11 @@ class AcpSession:
             or not self._idle_checkpoint_enabled
             or self._idle_checkpoint_pending is not None
             or self._prompt_active
-            or self._late_open
+            or self.own_late_turn_open
         ):
             return
-        if self.background_shells_running:
-            self._idle_checkpoint_waiting = self._idle_generation
-            return
-        self._idle_checkpoint_waiting = None
+        # Background shells and subagents still running do not hold the
+        # checkpoint: a new prompt may start beside them.
         self._idle_checkpoint_pending = self._idle_generation
         self._late_queue.put_nowait(_IdleCheckpoint(self._idle_generation))
 
@@ -932,7 +945,6 @@ class AcpSession:
         """Fence queued markers and completion callbacks from the old lifetime."""
         self._idle_generation += 1
         self._idle_checkpoint_pending = None
-        self._idle_checkpoint_waiting = None
         self._idle_checkpoint_enabled = False
         self._idle_checkpoint_closed = self._idle_checkpoint_closed or closed
         self._late_followups_pending = False
@@ -946,8 +958,6 @@ class AcpSession:
         self._idle_checkpoint_hook = hook
         if hook is not None:
             self._queue_idle_checkpoint()
-        else:
-            self._idle_checkpoint_waiting = None
 
     def _end_late(self, *, stopped: bool = False) -> ResultEvent | None:
         """Close the open late turn and journal its result. Returns that result when it had text.
@@ -959,6 +969,7 @@ class AcpSession:
             return None
         self._late_open = False
         self._late_speaking = False
+        self._late_own = False
         task = self._quiet_task
         self._quiet_task = None
         if task is not None and task is not asyncio.current_task():
@@ -1091,10 +1102,18 @@ class AcpSession:
                     type="system",
                     status=f"{self.spec.id} does not offer the model '{model[:_STATUS_MODEL_CHARS]}'.",
                 ))
+        else:
+            opened = self._opened_values.get(self.spec.model_config_id)
+            if opened is not None and opened in self._offered(self.spec.model_config_id):
+                events.extend(await self._set_option(self.spec.model_config_id, opened))
         if thinking and self.spec.thought_config_id:
             offered = self._offered(self.spec.thought_config_id)
             if not offered or thinking in offered:
                 events.extend(await self._set_option(self.spec.thought_config_id, thinking))
+        elif self.spec.thought_config_id:
+            opened = self._opened_values.get(self.spec.thought_config_id)
+            if opened is not None and opened in self._offered(self.spec.thought_config_id):
+                events.extend(await self._set_option(self.spec.thought_config_id, opened))
         events.extend(self._setup_events)
         self._setup_events.clear()
         return events
@@ -1401,7 +1420,7 @@ class AcpSession:
                 self._idle_checkpoint_pending = None
                 if not self._late_queue.empty():
                     self._queue_idle_checkpoint()
-                elif not (self._prompt_active or self._late_open or self.background_shells_running):
+                elif not (self._prompt_active or self.own_late_turn_open):
                     self._late_followups_pending = False
                     hook = self._idle_checkpoint_hook
                     if hook is not None:
@@ -1424,6 +1443,11 @@ class AcpSession:
     @property
     def late_turn_open(self) -> bool:
         return self._late_open
+
+    @property
+    def own_late_turn_open(self) -> bool:
+        """A late turn with the agent's own work in it (not only background progress)."""
+        return self._late_open and self._late_own
 
     @property
     def running_shells(self) -> int:
@@ -1472,8 +1496,12 @@ class AcpSession:
 
     @property
     def late_followups_pending(self) -> bool:
-        """Work or late events not yet handed across the ordered idle checkpoint."""
-        return self.background_shells_running or self._late_open or self._late_followups_pending
+        """A late turn, or late events not yet handed across the ordered idle checkpoint.
+
+        Background shells and subagents still running are not counted: they
+        never hold the next prompt.
+        """
+        return self.own_late_turn_open or self._late_followups_pending
 
     def _drop_background_shells(self) -> None:
         """Stop watching every background shell: no end notice follows, and launch commands still awaiting an ack go too."""

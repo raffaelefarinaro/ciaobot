@@ -14,6 +14,7 @@ import json
 import logging
 import math
 import os
+import secrets
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import aclosing
@@ -34,7 +35,6 @@ from ciao.models import (
     StreamEvent,
     SystemStatusEvent,
     linked_repo_of,
-    provider_reuse_key,
 )
 from ciao import adapter_install
 from ciao.adapter_install import AdapterNotReady
@@ -480,8 +480,12 @@ class AcpProvider(BaseProvider):
         self._connection: AcpConnection | None = None
         self._session: AcpSession | None = None
         self._broker: PermissionBroker | None = None
-        self._key: tuple[bool, str, str, str] | None = None
+        self._key: tuple[bool, str, str] | None = None
         self._managed_attachment: ManagedMcpAttachment | None = None
+        # The managed MCP credential this process was started with, and the
+        # registry it is linked in. Each turn links its own grant to it, so a
+        # turn reuses the process instead of respawning it.
+        self._mcp_link: tuple[Any, str] | None = None
         self._last_activity: float | None = None
         # Watches the agent process: when it exits, the running-shell count (now 0) is reported.
         self._exit_watch: asyncio.Task[None] | None = None
@@ -528,7 +532,10 @@ class AcpProvider(BaseProvider):
         register_handle: Callable[[ActiveHandle | None], None],
     ) -> AsyncGenerator[StreamEvent, None]:
         attachment = request.managed_mcp
-        key = (attachment is not None, provider_reuse_key(request), linked_repo_of(request), str(self.workspace_root))
+        # The managed grant is not part of the key: a new turn's grant is linked
+        # to the live process's credential, so the process (and the background
+        # shells and subagents it owns) outlives the turn that started them.
+        key = (attachment is not None, linked_repo_of(request), str(self.workspace_root))
         registry = attachment.registry if attachment is not None else None
         managed_started = False
         managed_completed = False
@@ -591,6 +598,10 @@ class AcpProvider(BaseProvider):
                     return
             connection = self._connection
             assert connection is not None
+            if attachment is not None:
+                assert registry is not None and self._mcp_link is not None
+                self._mcp_link[0].link(self._mcp_link[1], attachment.bearer)
+            previous_session = self._session
             phase = "session_open"
             if attachment is None:
                 session, replaced = await self._session_for(connection, request)
@@ -602,7 +613,10 @@ class AcpProvider(BaseProvider):
                     session, replaced = await self._session_for(connection, request, phase_changed=set_phase)
             if attachment is not None:
                 phase = "discovery"
-                assert registry is not None
+                assert registry is not None and self._mcp_link is not None
+                if session is previous_session:
+                    # The agent listed this session's tools on an earlier turn.
+                    registry.adopt_discovery(self._mcp_link[1], attachment.bearer)
                 deadline = asyncio.get_running_loop().time() + _MANAGED_MCP_DISCOVERY_TIMEOUT_S
                 while not registry.is_discovered(attachment.bearer):
                     if not connection.alive:
@@ -790,7 +804,11 @@ class AcpProvider(BaseProvider):
         if request.prompt_entry_check is not None:
             if (refusal := request.prompt_entry_check()) is not None:
                 return refusal
-        if not (self.background_work_outstanding or (
+        # Background shells and subagents do not hold a turn: the agent takes a
+        # new prompt while they run. Only its own late turn, or late events the
+        # host has not consumed yet, must settle before the prompt is written.
+        session = self._session
+        if not ((session is not None and session.own_late_turn_open) or (
             self.idle_checkpoint_hook is not None and self.native_followups_unsettled
         )):
             return None
@@ -798,14 +816,14 @@ class AcpProvider(BaseProvider):
             return PromptNotStartedEvent(type="prompt_not_started", reason="native_work_resumed")
         return ResultEvent(
             type="result", is_error=True,
-            result="Managed MCP cannot start another turn while background work is outstanding.",
+            result="Managed MCP cannot start another turn while the agent's own reply is still running.",
         )
 
     def _seen(self, event: StreamEvent) -> StreamEvent:
         self._last_activity = time.monotonic()
         return event
 
-    async def _start(self, request: AgentRequest, key: tuple[bool, str, str, str]) -> None:
+    async def _start(self, request: AgentRequest, key: tuple[bool, str, str]) -> None:
         self._client.connection = None
         self._connection = await AcpConnection.open(
             self.spec,
@@ -816,6 +834,9 @@ class AcpProvider(BaseProvider):
         )
         self._client.connection = self._connection
         self._key = key
+        attachment = request.managed_mcp
+        if attachment is not None and attachment.registry is not None:
+            self._mcp_link = (attachment.registry, secrets.token_urlsafe(36))
         self._exit_watch = asyncio.create_task(self._report_exit(self._connection))
 
     async def _report_exit(self, connection: AcpConnection) -> None:
@@ -858,7 +879,7 @@ class AcpProvider(BaseProvider):
                 journal_dir=_runtime_dir(self.config),
                 broker=broker,
                 session_meta=meta,
-                managed_mcp=request.managed_mcp,
+                managed_mcp=self._process_attachment(request),
                 phase_changed=phase_changed,
             )
         except BaseException:
@@ -880,6 +901,13 @@ class AcpProvider(BaseProvider):
 
             opened._set_idle_checkpoint_hook(settled)
         return opened, replaced
+
+    def _process_attachment(self, request: AgentRequest) -> ManagedMcpAttachment | None:
+        """The turn's attachment as the agent process sees it: with the process's fixed credential."""
+        attachment = request.managed_mcp
+        if attachment is None or self._mcp_link is None:
+            return attachment
+        return replace(attachment, bearer=self._mcp_link[1])
 
     def agent_accepts_images(self) -> bool | None:
         # The agent-level promptCapabilities from its initialize response: it covers the whole
@@ -1032,6 +1060,9 @@ class AcpProvider(BaseProvider):
         if attachment is not None and attachment.registry is not None:
             attachment.registry.end_execution(attachment.bearer)
             attachment.registry.revoke(attachment.bearer)
+        link, self._mcp_link = self._mcp_link, None
+        if link is not None:
+            link[0].unlink(link[1])
         watch, self._exit_watch = self._exit_watch, None
         if watch is not None:
             watch.cancel()

@@ -209,7 +209,8 @@ async def test_managed_native_resume_at_acp_write_recovers_the_owned_followup(
     async def discovered(cls, *args, **kwargs):
         session = await real_open(cls, *args, **kwargs)
         attachment = kwargs["managed_mcp"]
-        grants.append(attachment.bearer)
+        # The agent sees its process credential; record the turn grant it stands for.
+        grants.append(mcp.registry.resolve(attachment.bearer))
         assert mcp.registry.mark_discovered(attachment.bearer)
         return session
 
@@ -436,7 +437,7 @@ async def test_managed_explicit_model_setup_updates_are_not_a_late_reply(
         assert _methods(calls, "session/set_config_option")[0]["value"] == "opencode/big-pickle"
         assert isinstance(events[-1], ResultEvent)
         if native:
-            assert events[-1].is_error and "background work is outstanding" in events[-1].result
+            assert events[-1].is_error and "own reply is still running" in events[-1].result
             assert _count(calls, "session/prompt") == 0 and not activations
             session = service.provider._session
             assert session.late_turn_open
@@ -1799,3 +1800,53 @@ def test_error_kind_names_failure_without_message(exc: BaseException, expected: 
     from ciao.providers.acp.provider import _error_kind
 
     assert _error_kind(exc) == expected
+
+
+@pytest.mark.asyncio
+async def test_managed_turn_reuses_the_process_while_background_work_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A person's next turn must not respawn the agent: that would kill the
+    # background shell it still runs. The new grant is linked to the
+    # process's fixed credential instead.
+    config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}},
+                             sessions=["sess-1"], prompts=[_text_turn("first"), _text_turn("second")])
+    service = ProviderService(config)  # type: ignore[arg-type]
+    registry = AgentSessionRegistry()
+    original = AcpSession.open.__func__
+    credentials: list[str] = []
+
+    async def discovered(cls, *args, **kwargs):  # type: ignore[no-untyped-def]
+        opened = await original(cls, *args, **kwargs)
+        credentials.append(kwargs["managed_mcp"].bearer)
+        assert registry.mark_discovered(kwargs["managed_mcp"].bearer)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
+    first, first_principal = registry.issue(chat_id="chat", project_id="project", workspace="work", provider="fake")
+    events = await _turn(service, _request(managed_mcp=ManagedMcpAttachment(
+        "http://127.0.0.1:123/mcp", first_principal.token_id, first, registry)))
+    assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+    credential, = credentials
+    assert credential not in {first} and registry.resolve(credential) == first
+    session = service.provider._session
+    monkeypatch.setattr(AcpSession, "background_shells_running", property(lambda self: True))
+    assert service.background_work_outstanding and not service.native_followups_unsettled
+
+    second, second_principal = registry.issue(
+        chat_id="chat", project_id="project", workspace="work", provider="fake", fresh=True,
+    )
+    events = await _turn(service, _request(
+        "next", resume_session=session.session_id, managed_mcp=ManagedMcpAttachment(
+            "http://127.0.0.1:123/mcp", second_principal.token_id, second, registry,
+        ),
+    ))
+    assert isinstance(events[-1], ResultEvent) and not events[-1].is_error, events[-1]
+    assert _count(calls, "initialize") == 1 and _count(calls, "session/prompt") == 2
+    assert service.provider._session is session and credentials == [credential]
+    assert registry.resolve(credential) == second
+    # Both turns' grants are closed when their turns end; the credential
+    # resolves to nothing usable between turns.
+    assert await registry.verify_token(registry.resolve(credential)) is None
+    await service.disconnect()
+    assert registry.resolve(credential) == credential

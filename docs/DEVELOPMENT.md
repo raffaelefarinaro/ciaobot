@@ -1357,8 +1357,10 @@ and grant. If its launch fails after creation, `send_status: "unknown"` retains
 the child id; inspect that chat rather than retrying creation. Other mutations
 and direct execution remain blocked.
 This candidate is
-**not workflow-parity ready**: a subsequent turn is refused while known
-background work is outstanding, and each turn's grant is revoked on completion.
+**not workflow-parity ready** for native permission policies and child MCP.
+A subsequent turn runs beside background shells and subagents: it reuses the
+agent process, whose fixed MCP credential is linked to the new turn's grant;
+each turn's grant is revoked on completion.
 Verify native permission policies and discovery behavior before expanding the
 candidate or claiming background parity.
 

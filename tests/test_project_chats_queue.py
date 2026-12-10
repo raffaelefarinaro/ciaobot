@@ -407,7 +407,7 @@ async def test_managed_admitted_followup_can_roll_back_before_provider_entry(
         assert chat.retry_status == ""
 
 
-async def test_managed_http_followup_waits_for_late_drain_and_host_wake(
+async def test_managed_http_followup_waits_for_late_drain_not_the_host_wake(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pcm = _make_manager(tmp_path)
@@ -444,7 +444,7 @@ async def test_managed_http_followup_waits_for_late_drain_and_host_wake(
     async def fake_stream_chat(chat_id, prompt, images=None, *, origin="", **kwargs):
         grant = pcm.build_agent_request(chat, prompt=prompt).managed_mcp
         calls.put_nowait((origin, prompt, grant.generation))
-        if origin == "background_run":
+        if prompt == "human follow-up":
             await wake_release.wait()
         registry.revoke(grant.bearer)
         yield ResultEvent(type="result", result="ok", session_id=chat.session_id)
@@ -476,27 +476,28 @@ async def test_managed_http_followup_waits_for_late_drain_and_host_wake(
     assert calls.empty()
 
     pcm._start_between_turns_drain(chat.chat_id, project.project_id)
-    origin, wake, wake_generation = await asyncio.wait_for(calls.get(), 2)
-    assert origin == "background_run" and "echo finished" in wake
-    assert chat.last_response == "native late reply"
-    assert wake_generation != prior.generation
-    assert calls.empty()
-    assert len(chat.pending_queue) == 2
-    assert pcm.queue_message(chat.chat_id, "sent during wake", send_id="during")
-
-    wake_release.set()
+    # Once the late reply is consumed, the person's message goes first: it
+    # does not wait for the engine's wake for the finished shell.
     origin, follow_up, user_generation = await asyncio.wait_for(calls.get(), 2)
     assert (origin, follow_up) == ("", "human follow-up")
-    assert user_generation not in {prior.generation, wake_generation}
-    origin, later, later_generation = await asyncio.wait_for(calls.get(), 2)
-    assert (origin, later) == ("", "sent during wake")
-    assert later_generation not in {prior.generation, wake_generation, user_generation}
+    assert chat.last_response == "native late reply"
+    assert user_generation != prior.generation
+    assert calls.empty()
+    assert pcm.queue_message(chat.chat_id, "sent during turn", send_id="during")
+
+    wake_release.set()
+    (wake_origin, wake, wake_generation), (origin, later, later_generation) = [
+        await asyncio.wait_for(calls.get(), 2) for _ in range(2)
+    ]
+    assert wake_origin == "background_run" and "echo finished" in wake
+    assert (origin, later) == ("", "sent during turn")
+    assert len({prior.generation, user_generation, wake_generation, later_generation}) == 4
     await asyncio.wait_for(pcm._streaming._drive_tasks[chat.chat_id][1], 2)
     assert chat.pending_queue == [parked]
     await pcm._await_between_turns_drain(chat.chat_id)
 
 
-async def test_foreground_teardown_drains_child_wake_then_two_followups(tmp_path, monkeypatch):
+async def test_followups_flush_while_a_child_runs_then_its_wake(tmp_path, monkeypatch):
     pcm = _make_manager(tmp_path)
     pcm._mcp_service = CiaoMcpService(pcm._config)
     project = pcm.create_project("child-queue", workspace="work")
@@ -545,16 +546,20 @@ async def test_foreground_teardown_drains_child_wake_then_two_followups(tmp_path
     assert session.running_agents == 1
     for text in ("one", "two"):
         assert pcm.queue_message(chat.chat_id, text, send_id=text)
+    print("T0", __import__("time").monotonic())
     release.set()
-    await asyncio.wait_for(drive, 2)
-    assert [entry["text"] for entry in chat.pending_queue] == ["one", "two"]
+    # The running child does not hold the person's messages: they flush as
+    # their own turns right after the turn they were sent during.
+    await _wait_for(lambda: len(calls) >= 3 and not pcm._streaming.drive_task(chat.chat_id), timeout=10)
+    assert session.running_agents == 1 and not chat.pending_queue
+    assert calls[0].endswith("initial") and calls[1].endswith("one") and calls[2].endswith("two")
+    assert [pcm.find_turn_by_send_id(chat.chat_id, text)["turn_index"] for text in ("one", "two")] == [1, 2]
+    import time as _t; print("T1", _t.monotonic())
     child_status("completed")
     await _wait_for(lambda: len(calls) >= 4 and not pcm._streaming.drive_task(chat.chat_id), timeout=10)
-    assert len(calls) == 4 and calls[0].endswith("initial")
-    assert chat.user_turn_origin == {"1": "background_run"} and "check the queue" in calls[1]
-    assert calls[2].endswith("one") and calls[3].endswith("two")
-    assert [pcm.find_turn_by_send_id(chat.chat_id, text)["turn_index"] for text in ("one", "two")] == [2, 3]
-    assert not chat.pending_queue
+    print("T2", _t.monotonic())
+    assert len(calls) == 4 and "check the queue" in calls[3]
+    assert chat.user_turn_origin == {"3": "background_run"}
     await pcm._await_between_turns_drain(chat.chat_id)
 
 
@@ -2829,3 +2834,99 @@ async def test_cancelled_prompt_skips_the_rollback_when_a_later_turn_exists(
     ] == [{"type": "prompt_cancelled", "turn_index": 0}]
     release.set()
     await asyncio.wait_for(consumer, timeout=5.0)
+
+
+def _background_shell_running(pcm: ProjectChatManager, chat) -> SimpleNamespace:
+    """A provider whose background shell still runs while no turn does."""
+    service = SimpleNamespace(
+        native_followups_unsettled=False, background_work_outstanding=True, can_drain=False,
+        running_shells=1, running_agents=0,
+    )
+    pcm._providers[chat.chat_id] = service
+    return service
+
+
+async def test_a_message_while_background_work_runs_starts_a_turn_now(tmp_path: Path) -> None:
+    from ciao.web.routes_chat import _admit_message
+
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("bg-shell", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="bg shell")
+    chat.session_id = "native-session"
+    _background_shell_running(pcm, chat)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    delivered: list[str] = []
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **kwargs):
+        delivered.append(prompt)
+        if prompt == "now":
+            entered.set()
+            await release.wait()
+        yield ResultEvent(type="result", result="ok", session_id=chat.session_id)
+
+    pcm.stream_chat = fake_stream_chat
+    # No foreground turn runs: the person's message starts one at once.
+    assert _admit_message(pcm, chat.chat_id, {"text": "now"}, "send-now") == {"type": "status", "message": "thinking"}
+    await asyncio.wait_for(entered.wait(), 2)
+    assert chat.pending_queue == []
+    # A message sent while that turn runs queues behind it, as before.
+    assert _admit_message(pcm, chat.chat_id, {"text": "after"}, "send-after") is None
+    assert [entry["text"] for entry in pcm.get_active_stream(chat.chat_id).pending] == ["after"]
+    release.set()
+    await _wait_for(lambda: delivered == ["now", "after"] and not pcm._streaming.drive_task(chat.chat_id))
+    assert chat.pending_queue == []
+    assert pcm.find_turn_by_send_id(chat.chat_id, "send-after")["turn_index"] == 1
+
+
+async def test_send_now_runs_a_held_message_while_background_work_runs(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("bg-send-now", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="bg send now")
+    chat.session_id = "native-session"
+    _background_shell_running(pcm, chat)
+    delivered: list[str] = []
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **kwargs):
+        delivered.append(prompt)
+        yield ResultEvent(type="result", result="ok", session_id=chat.session_id)
+
+    pcm.stream_chat = fake_stream_chat
+    # An entry an older engine held for the background shell.
+    chat.pending_queue = [{"id": "held", "text": "held message", "images": [], "evidence_excluded": False,
+                           "send_id": "held-send", "background_batch": "old-batch"}]
+    assert await pcm.send_queued_now(chat.chat_id, ["held"])
+    await _wait_for(lambda: delivered == ["held message"] and not pcm._streaming.drive_task(chat.chat_id))
+    assert chat.pending_queue == []
+
+
+async def test_boot_sends_messages_an_older_engine_held_for_background_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ciao.web import restart_resume
+
+    monkeypatch.setattr(restart_resume, "RESUME_DELAY_SECONDS", 0)
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("bg-boot", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="bg boot")
+    chat.session_id = "native-session"
+    other = pcm.create_chat(project.project_id, title="manual hold")
+    manual = {"id": "manual", "text": "parked by Stop", "images": []}
+    other.pending_queue = [manual]
+    chat.pending_queue = [
+        {"id": f"held-{n}", "text": text, "images": [], "evidence_excluded": False,
+         "send_id": f"send-{n}", "background_batch": "old-batch"}
+        for n, text in enumerate(["one", "two"])
+    ]
+    delivered: list[tuple[str, str]] = []
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **kwargs):
+        delivered.append((chat_id, prompt))
+        yield ResultEvent(type="result", result="ok", session_id="native-session")
+
+    pcm.stream_chat = fake_stream_chat
+    assert pcm.release_held_followups() == 1
+    await _wait_for(lambda: len(delivered) == 2 and not pcm._streaming.drive_task(chat.chat_id))
+    assert delivered == [(chat.chat_id, "one"), (chat.chat_id, "two")]
+    assert chat.pending_queue == [] and other.pending_queue == [manual]
+    assert [pcm.find_turn_by_send_id(chat.chat_id, f"send-{n}")["turn_index"] for n in range(2)] == [0, 1]

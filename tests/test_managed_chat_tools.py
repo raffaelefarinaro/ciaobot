@@ -1727,3 +1727,39 @@ async def test_a_call_refused_at_the_hop_limit_spends_no_turn_start(tmp_path, mo
         refused = await _call(session, "chat_send", {"chat_id": world.target.chat_id, "prompt": "deeper"})
     assert _code(refused) == "agent_hop_limit"
     assert world.pcm.get_chat(world.caller.chat_id).agent_turn_starts == 0
+
+
+async def test_a_process_credential_stands_for_the_linked_turn_grant(tmp_path, monkeypatch) -> None:
+    # A provider process keeps one MCP credential for its lifetime; each turn's
+    # grant is linked to it, so the process need not respawn between turns.
+    world = _world(tmp_path, monkeypatch)
+    service = world.pcm._mcp_service
+    registry = service.registry
+    first = service.attachment_for_chat(world.caller, world.caller_project).bearer
+    credential = "process-credential"
+    registry.link(credential, first)
+    app = create_app(world.pcm._config, mcp_service=service)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {credential}"}) as http:
+            async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    await session.list_tools()
+        assert registry.is_discovered(first)
+        # The next turn reuses the process and its session: the discovery the
+        # process already did counts for the new grant.
+        second = service.attachment_for_chat(world.caller, world.caller_project).bearer
+        assert not registry.adopt_discovery(credential, second)  # not linked yet
+        registry.revoke(first)
+        registry.link(credential, second)
+        assert registry.adopt_discovery(credential, second) and registry.is_discovered(second)
+        assert registry.begin_execution(second, unattended=False)
+        # Between turns (grant revoked) and after the process ends (unlinked)
+        # the credential authorizes nothing.
+        registry.revoke(second)
+        async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {credential}"}) as http:
+            response = await http.post(service.mcp_url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            assert response.status_code == 401
+        registry.unlink(credential)
+        assert registry.resolve(credential) == credential

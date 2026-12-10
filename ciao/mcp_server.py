@@ -134,6 +134,13 @@ class AgentSessionRegistry:
         self._ttl_seconds = max(60, int(ttl_seconds))
         self._by_token: dict[str, _Session] = {}
         self._by_key: dict[tuple[str, str], str] = {}
+        # A provider process's fixed MCP credential -> the grant of the turn it
+        # runs now. The credential sits in the agent's MCP config for the whole
+        # process, so each turn's grant is linked to it instead of respawning
+        # the process (which would kill its background shells and subagents).
+        self._links: dict[str, str] = {}
+        # Credentials whose process has already listed the tools.
+        self._discovered_links: set[str] = set()
         self._lock = threading.RLock()
 
     def issue(
@@ -222,6 +229,38 @@ class AgentSessionRegistry:
                     self._by_key.pop(key, None)
             return len(doomed)
 
+    def link(self, credential: str, token: str) -> None:
+        """Resolve a provider process's MCP credential to this turn's grant from now on."""
+        with self._lock:
+            self._links[credential] = token
+
+    def unlink(self, credential: str) -> None:
+        with self._lock:
+            self._links.pop(credential, None)
+            self._discovered_links.discard(credential)
+
+    def resolve(self, presented: str) -> str:
+        """The grant a presented bearer stands for: a linked credential's current grant, else itself."""
+        with self._lock:
+            return self._links.get(presented, presented)
+
+    def adopt_discovery(self, credential: str, token: str) -> bool:
+        """Count discovery the reused process already did for this turn's linked grant.
+
+        An agent lists a session's tools once, not per turn. When a turn reuses
+        the live process and session, the grant linked to its credential is
+        discovered if that credential already listed the tools.
+        """
+        with self._lock:
+            item = self._by_token.get(token)
+            if (
+                item is None or self._links.get(credential) != token
+                or credential not in self._discovered_links or item.expires_at <= int(time.time())
+            ):
+                return False
+            item.discovered = True
+            return True
+
     def revoke(self, token: str) -> bool:
         with self._lock:
             item = self._by_token.pop(token, None)
@@ -250,12 +289,16 @@ class AgentSessionRegistry:
                 claims=item.principal.to_claims(),
             )
 
-    def mark_discovered(self, token: str) -> bool:
+    def mark_discovered(self, presented: str) -> bool:
+        """Record that the agent listed the tools with *presented* (a grant, or a linked credential)."""
         with self._lock:
+            token = self._links.get(presented, presented)
             item = self._by_token.get(token)
             if item is None or item.expires_at <= int(time.time()):
                 return False
             item.discovered = True
+            if token != presented:
+                self._discovered_links.add(presented)
             return True
 
     def is_discovered(self, token: str) -> bool:
