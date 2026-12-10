@@ -1,5 +1,33 @@
 # Changelog
 
+## v2.2.0 - 2026-12-10
+
+### New features
+- **Recent chats from the chat title:** click or tap a chat's title to jump to one of the five chats you opened most recently in that workspace.
+- **Link a repository from chat:** the agent can propose linking a repository to a project; you review and confirm it in the app.
+
+### Improvements
+- Your messages reach the agent while background work runs, such as a dev server or a background subagent. They no longer wait until it finishes, and Send now works.
+- A message the engine queues shows as queued at once, not as a send stuck on Thinking.
+- Background progress updates, including Claude Code Monitor events, go into the activity trace instead of appearing as separate replies.
+- When a step needs you, such as a sign-in or an install, the agent offers it as a suggested command you can type into the terminal, instead of only pasting it into the reply.
+- A failed Claude turn now says why it failed, for example that the agent process stopped or the turn timed out ([#3995](https://github.com/raffaelefarinaro/ciaobot/issues/3995))
+- Text files preview automatically up to 10 MiB, and can be shown read-only up to 50 MiB.
+- Chats show whether work is running, a retry is scheduled, or the chat needs you to recover it.
+- On a phone, the chat header has an Archive button next to its menu.
+- Refresh models now sits in the model picker's search field.
+- Ciaobot's agent instructions are shorter, so each turn uses slightly less context.
+
+### Bug fixes
+- The Mac app's automatic update no longer stops at the "Quit Ciaobot?" dialog (macOS) ([#3994](https://github.com/raffaelefarinaro/ciaobot/issues/3994))
+- Opening a chat no longer shows an old copy that ends at your last message with no reply; the current history loads first.
+- An open, idle chat no longer re-downloads its history every 15 seconds.
+- The chat no longer jumps away from where you were reading when the connection drops and comes back ([#4003](https://github.com/raffaelefarinaro/ciaobot/issues/4003))
+- Command shortcuts work again in the Mac app, and Settings shows the active bindings (macOS).
+- The New chat project picker stays inside the window and scrolls long project lists.
+
+[Full list of changes](https://github.com/raffaelefarinaro/ciaobot/compare/v2.1.0...v2.2.0)
+
 ## v2.1.0 - 2026-12-09
 
 **Heads up:**
