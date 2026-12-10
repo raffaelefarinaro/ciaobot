@@ -101,6 +101,8 @@ carried by the session.
    and only `repo_path` returns a same-workspace review link for an active
    grant, including plan mode. The app pre-fills the requested path, then
    validates and links it only on the signed-in user's explicit confirmation.
+   If the checkout resolves to a different path, its canonical path replaces
+   the suggestion and requires another explicit confirmation.
    A loop wake can omit the loop ID to stop its current dispatch.
   Unattended `memory_update` is available during the initial
   canonical workspace-scoped system Care dispatch: the live bearer, execution,

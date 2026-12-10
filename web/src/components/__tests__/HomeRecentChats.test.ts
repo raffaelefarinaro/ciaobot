@@ -1048,7 +1048,7 @@ it('names a scheduled retry without a time when the retry has none', async () =>
     chat_id: 'retrying', project_id: 'personal-project', title: 'Retrying chat',
     created_at: timestamp(60 * 60), last_activity_at: timestamp(60 * 60), last_read_at: timestamp(2 * 60 * 60),
     archived: false, local: true,
-    retry: { status: 'pending', next_at: '', last_error: '', attempts: 0, interval_seconds: 300 },
+    retry: { status: 'pending', next_at: '', last_error: 'mcp', attempts: 0, interval_seconds: 300 },
   } as unknown as typeof store.chats[number])
   const { default: HomeRecentChats } = await import('../HomeRecentChats.vue')
   const wrapper = mount(HomeRecentChats, { attachTo: document.body })

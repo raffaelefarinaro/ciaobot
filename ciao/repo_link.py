@@ -18,6 +18,12 @@ GIT_TIMEOUT_S = 5.0
 MAX_CANDIDATES = 500
 
 
+class RepoPathConfirmationRequired(ValueError):
+    def __init__(self, canonical_path: str):
+        super().__init__("Review the resolved repository folder before linking it.")
+        self.canonical_path = canonical_path
+
+
 def _git(path: Path, *args: str) -> tuple[int, str]:
     """(returncode, stdout) of `git -C path ...`; (1, "") on spawn failure or timeout."""
     try:

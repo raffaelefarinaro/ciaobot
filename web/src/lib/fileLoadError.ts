@@ -22,3 +22,13 @@ export async function imageLoadErrorMessage(url: string): Promise<string> {
 export function workspaceFileDisplayUrl(path: string, large = false): string {
   return `/api/workspace-file?path=${encodeURIComponent(path)}&display=${large ? 'large' : 'normal'}`
 }
+
+export function workspaceFileOverridePath(response: Response): string {
+  if (response.status !== 413) return ''
+  try {
+    const path = decodeURIComponent(response.headers?.get('X-Ciao-Display-Path') ?? '')
+    return path.startsWith('/') ? path : ''
+  } catch {
+    return ''
+  }
+}

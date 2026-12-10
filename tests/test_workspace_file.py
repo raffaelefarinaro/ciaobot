@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 from starlette.applications import Starlette
@@ -177,13 +178,21 @@ def test_large_text_display_requires_explicit_override(workspace: Path, monkeypa
     params = {"path": "log.txt"}
     normal = client.get("/api/workspace-file", params={**params, "display": "normal"})
     assert normal.status_code == 413
-    assert normal.headers["X-Ciao-Display-Anyway"] == "1"
-    explicit = client.get("/api/workspace-file", params={**params, "display": "large"})
+    resolved = unquote(normal.headers["X-Ciao-Display-Path"])
+    assert resolved == str(file.resolve())
+    explicit = client.get("/api/workspace-file", params={"path": resolved, "display": "large"})
     assert explicit.text == "a" * 20
     file.write_text("b" * 33)
-    large = client.get("/api/workspace-file", params={**params, "display": "large"})
+    large = client.get("/api/workspace-file", params={"path": resolved, "display": "large"})
     assert large.status_code == 413
-    assert "X-Ciao-Display-Anyway" not in large.headers
+    assert "X-Ciao-Display-Path" not in large.headers
+    file.unlink()
+    other = workspace / "docs" / "log.txt"
+    other.write_text("a different file")
+    file.symlink_to(other)
+    assert client.get("/api/workspace-file", params={"path": resolved, "display": "large"}).status_code == 404
+    file.unlink()
+    assert client.get("/api/workspace-file", params={"path": resolved, "display": "large"}).status_code == 404
 
 
 def test_directory_path_returns_404(workspace: Path) -> None:

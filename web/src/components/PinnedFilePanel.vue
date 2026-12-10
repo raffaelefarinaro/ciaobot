@@ -113,7 +113,7 @@
         <div v-else-if="error" class="pfp-error">
           <template v-if="downloadHref">
             {{ error === 'Unsupported file type.' ? 'No preview available for this file.' : error }}
-            <button v-if="canDisplayAnyway" type="button" class="btn-small file-download-recovery" @click="load(true)">Display anyway</button>
+            <button v-if="overridePath" type="button" class="btn-small file-download-recovery" @click="displayAnyway">Display anyway</button>
             <a class="file-download-recovery" :href="downloadHref" download>Download original</a>
           </template>
           <template v-else>{{ error }}</template>
@@ -372,7 +372,7 @@ import { isLoopbackPage } from '../lib/loopback'
 import { isCsvPath } from '../lib/csv'
 import { shortDirname } from '../lib/chatActivity'
 import { parentFolderOf } from '../lib/folderBrowserDriver'
-import { fileLoadErrorMessage, imageLoadErrorMessage, workspaceFileDisplayUrl } from '../lib/fileLoadError'
+import { fileLoadErrorMessage, imageLoadErrorMessage, workspaceFileDisplayUrl, workspaceFileOverridePath } from '../lib/fileLoadError'
 import { workspaceDownloadHref } from '../lib/filePaths'
 import { useHoverPinPopover } from '../composables/useHoverPinPopover'
 import { useFileComments } from '../composables/useFileComments'
@@ -431,7 +431,8 @@ async function openInMemoryMap(): Promise<void> {
 // ── Loading & rendering ──────────────────────────────────────────────
 const loading = ref(false)
 const error = ref('')
-const canDisplayAnyway = ref(false)
+const overridePath = ref('')
+let approvedDisplayPath = ''
 const plainTextDisplay = ref(false)
 const textDownloadAvailable = ref(false)
 let textLoadSeq = 0
@@ -605,9 +606,17 @@ const contentLines = computed(() => {
   return text.split('\n')
 })
 
-async function load(large = false): Promise<void> {
+function displayAnyway(): void {
+  if (!overridePath.value || loading.value) return
+  approvedDisplayPath = overridePath.value
+  void load()
+}
+
+async function load(): Promise<void> {
   const seq = ++textLoadSeq
-  canDisplayAnyway.value = false
+  const target = approvedDisplayPath || cleanPath.value
+  const large = Boolean(approvedDisplayPath)
+  overridePath.value = ''
   plainTextDisplay.value = false
   textDownloadAvailable.value = false
   if (!props.filePath) return
@@ -660,7 +669,7 @@ async function load(large = false): Promise<void> {
   error.value = ''
   content.value = ''
   try {
-    const url = workspaceFileDisplayUrl(cleanPath.value, large)
+    const url = workspaceFileDisplayUrl(target, large)
     const pathsPromise = isMarkdown.value ? loadMarkdownPaths() : Promise.resolve()
     const [resp] = await Promise.all([
       fetch(url, { credentials: 'same-origin' }),
@@ -668,7 +677,7 @@ async function load(large = false): Promise<void> {
     ])
     if (seq !== textLoadSeq) return
     if (!resp.ok) {
-      canDisplayAnyway.value = resp.status === 413 && resp.headers?.get('X-Ciao-Display-Anyway') === '1'
+      overridePath.value = workspaceFileOverridePath(resp)
       textDownloadAvailable.value = resp.status === 413 || resp.status === 415
       error.value = fileLoadErrorMessage(resp.status, large ? '50 MB' : '10 MB')
       return
@@ -680,7 +689,7 @@ async function load(large = false): Promise<void> {
   } catch (e) {
     if (seq === textLoadSeq) {
       error.value = e instanceof Error ? e.message : String(e)
-      canDisplayAnyway.value = large
+      overridePath.value = large ? target : ''
       textDownloadAvailable.value = large
     }
   } finally {
@@ -794,7 +803,10 @@ async function openExternally(): Promise<void> {
 // applied as soon as the panel goes idle (see the isBusyAuthoring watcher).
 const deferredReload = ref(false)
 
-watch(() => props.filePath, () => load(), { immediate: true })
+watch(() => props.filePath, () => {
+  approvedDisplayPath = ''
+  void load()
+}, { immediate: true })
 
 watch(
   () => [props.filePath, projectsStore.activeChatId, projectsStore.activeChatId ? projectsStore.streaming[projectsStore.activeChatId] : false] as const,

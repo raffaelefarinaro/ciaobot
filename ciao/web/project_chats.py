@@ -3853,11 +3853,14 @@ class ProjectChatManager:
         context: str | None = None,
         vault_folder: str | None = None,
         repo_path: str | None = None,
+        require_canonical_repo: bool = False,
     ) -> ProjectInfo | None:
         project = self._projects.get(project_id)
         if project is None:
             return None
         clean_repo = repo_link.validate_repo_path(repo_path) if repo_path is not None else None
+        if require_canonical_repo and clean_repo and clean_repo != repo_path:
+            raise repo_link.RepoPathConfirmationRequired(clean_repo)
         if name is not None:
             name = chat_service.check_project_name(name)
         if name is not None:

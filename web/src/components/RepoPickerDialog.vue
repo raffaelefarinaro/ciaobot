@@ -6,7 +6,7 @@
         <DialogTitle as="p" class="repo-title">{{ currentPath ? 'Change repository' : 'Link a repository' }}</DialogTitle>
         <DialogDescription as="p" class="repo-hint">
           Chats in this project keep working in the workspace and also get the repository's AGENTS.md and skills.
-          <template v-if="suggestedPath"> Review the folder proposed for {{ projectName }}. Chats can work in a linked checkout.</template>
+          <template v-if="suggestedPath"> Review the folder proposed for {{ projectName }}. Chats can write to the linked checkout when their permission mode allows it.</template>
         </DialogDescription>
 
         <p id="repo-picker-found" class="repo-label">Found on this computer</p>
@@ -74,6 +74,7 @@ import {
 } from 'reka-ui'
 import { computed, nextTick, ref, watch } from 'vue'
 import { api } from '../lib/api'
+import { errorPayload } from '../lib/errorMessage'
 import { useProjectStore } from '../stores/projects'
 import type { RepoCandidate } from '../lib/types'
 
@@ -130,10 +131,18 @@ async function submit() {
   saving.value = true
   saveError.value = ''
   try {
-    await store.updateProject(props.projectId, { repo_path: pathDraft.value.trim() })
+    await store.updateProject(props.projectId, {
+      repo_path: pathDraft.value.trim(),
+      ...(props.suggestedPath ? { require_canonical_repo: true } : {}),
+    })
     emit('linked')
     emit('close')
   } catch (e) {
+    const canonical = errorPayload(e)?.canonical_repo_path
+    if (typeof canonical === 'string' && canonical !== pathDraft.value) {
+      pathDraft.value = canonical
+      await nextTick()
+    }
     saveError.value = e instanceof Error ? e.message : 'Could not link the repository.'
   } finally {
     saving.value = false

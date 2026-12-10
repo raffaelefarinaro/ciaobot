@@ -43,9 +43,10 @@ describe('file viewer kind detection', () => {
   })
 
   test('uses the larger read-only display only after an explicit retry', async () => {
+    const canonical = '/workspace/logs/build.txt'
     const fetchMock = vi.fn(async (url: string) => url.endsWith('display=large')
       ? new Response('large log', { headers: { 'X-Ciao-Plain-Text': '1' } })
-      : new Response('', { status: 413, headers: { 'X-Ciao-Display-Anyway': '1' } }))
+      : new Response('', { status: 413, headers: { 'X-Ciao-Display-Path': encodeURIComponent(canonical) } }))
     vi.stubGlobal('fetch', fetchMock)
     const store = useFileViewerStore()
     await store.open('logs/build.txt')
@@ -58,7 +59,8 @@ describe('file viewer kind detection', () => {
     expect(store.content).toBe('large log')
     expect(store.plainTextDisplay).toBe(true)
     expect(store.canDisplayAnyway).toBe(false)
-    expect(store.downloadPath).toBe('logs/build.txt')
+    expect(store.downloadPath).toBe(canonical)
+    expect(fetchMock.mock.calls[1]?.[0]).toContain(`path=${encodeURIComponent(canonical)}&display=large`)
   })
 
   test('opens a chat MP4 in the standalone viewer without a text fetch', async () => {

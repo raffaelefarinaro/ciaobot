@@ -88,7 +88,7 @@ export const Default: Story = {
 }
 
 export const Loading: Story = {
-  parameters: { fixture: { routes: [{ method: 'GET', path: `/api/workspace-file?path=${encodeURIComponent(SB_NOTE_PATH)}`, respond: () => held() }] } },
+  parameters: { fixture: { routes: [{ method: 'GET', path: `/api/workspace-file?path=${encodeURIComponent(SB_NOTE_PATH)}&display=normal`, respond: () => held() }] } },
   render: () => renderPinnedFilePanel('file read held in flight', { path: SB_NOTE_PATH }),
   play: async ({ canvas, canvasElement }) => {
     await assertQuietFence(canvas)

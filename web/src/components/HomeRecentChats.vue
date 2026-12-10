@@ -223,6 +223,7 @@ import { formatRelative } from '../lib/relativeTime'
 import { runningShellsLabel } from '../lib/runningShellsLabel'
 import { formatTime } from '../lib/time'
 import { classifyError } from '../lib/errorAttribution'
+import { retryScheduledNotice } from '../lib/injectedPrompt'
 import { DEFAULT_WORKSPACE_COLOR, colorForWorkspace, type WorkspaceColorId } from '../lib/workspaceColors'
 import { useFileViewerStore } from '../stores/fileViewer'
 import { useTaskSignalsStore } from '../stores/taskSignals'
@@ -532,6 +533,17 @@ function statusPhrase(tier: HomeTierKey, chat: ChatInfo): string {
     if (chat.retry?.status === 'pending' && chat.retry.manual_only) return 'draft waiting for retry'
     return `${classifyError(chat.last_error || '').label.toLowerCase()} · switch model or retry`
   }
+  if (tier === 'retry') {
+    const at = formatTime(chat.retry?.next_at || '')
+    const status = at ? `automatic retry at ${at}` : 'automatic retry scheduled'
+    const notice = retryScheduledNotice(chat.last_error || chat.retry?.last_error || '')
+    return notice.kind === 'error' ? `${status} · ${notice.label.toLowerCase()}` : status
+  }
+  if (tier === 'working' && hasAutomaticRetry(chat)) {
+    const at = formatTime(chat.retry?.next_at || '')
+    const retry = at ? `retry scheduled for ${at}` : 'retry scheduled'
+    return `${workingPhrase(chat)} · ${retry}`
+  }
   const task = taskSignals.taskForChat(chat)
   // A chat from an earlier attempt does not speak for the newer one.
   if (task && taskSignals.chatHoldsTask(chat, task)) {
@@ -541,23 +553,19 @@ function statusPhrase(tier: HomeTierKey, chat: ChatInfo): string {
       return 'waiting on you'
     }
     if (taskSignals.isAwaitingReview(task)) return 'ready for review'
-    if (!hasAutomaticRetry(chat) && (tier === 'working' || task.attempt_state === 'running')) return 'working'
+    if (tier === 'working' || task.attempt_state === 'running') return 'working'
   }
-  if (tier === 'retry' || (tier === 'working' && hasAutomaticRetry(chat))) {
-    const at = formatTime(chat.retry?.next_at || '')
-    if (tier === 'working') return at ? `agent is working · retry scheduled for ${at}` : 'agent is working · retry scheduled'
-    const status = at ? `automatic retry at ${at}` : 'automatic retry scheduled'
-    const error = chat.last_error || chat.retry?.last_error
-    return error ? `${status} · ${classifyError(error).label.toLowerCase()}` : status
-  }
-  // In Working only for its background shells: say so, with the count.
-  if (tier === 'working' && !store.chatIsWorking(chat.chat_id)) {
+  return tier === 'working' ? workingPhrase(chat) : tierPhrase(tier)
+}
+
+function workingPhrase(chat: ChatInfo): string {
+  if (!store.chatIsWorking(chat.chat_id)) {
     const agents = store.chatRunningAgents(chat.chat_id)
     if (agents > 0) return `${agents} subagent${agents === 1 ? '' : 's'} running`
     const shells = store.chatRunningShells(chat.chat_id)
     if (shells > 0) return runningShellsLabel(shells)
   }
-  return tierPhrase(tier)
+  return tierPhrase('working')
 }
 
 function relativeActivity(chat: ChatInfo): string {

@@ -4,7 +4,7 @@ import { api } from '../lib/api'
 import { isPinnableFilePath } from '../lib/pinnableFile'
 export { isPinnableFilePath }
 import { askConfirm } from '../lib/confirm'
-import { fileLoadErrorMessage, workspaceFileDisplayUrl } from '../lib/fileLoadError'
+import { fileLoadErrorMessage, workspaceFileDisplayUrl, workspaceFileOverridePath } from '../lib/fileLoadError'
 import { isImageFilePath } from '../lib/chatActivity'
 import { hasKnownFileExtension, looksLikeFolderPath } from '../lib/filePaths'
 import { fetchWorkspaceDir, folderErrorMessage } from '../lib/folderBrowserDriver'
@@ -51,7 +51,8 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
   const content = ref('')
   const loading = ref(false)
   const error = ref('')
-  const canDisplayAnyway = ref(false)
+  const overridePath = ref('')
+  const canDisplayAnyway = computed(() => Boolean(overridePath.value))
   const plainTextDisplay = ref(false)
   const loadToken = ref(0)
   // Generation counter for file/source FETCHES, deliberately separate from
@@ -206,7 +207,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     heading.value = ''
     content.value = ''
     error.value = ''
-    canDisplayAnyway.value = false
+    overridePath.value = ''
     plainTextDisplay.value = false
     loading.value = false
     editing.value = false
@@ -317,7 +318,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
         downloadPath.value = resolvedPath
       }
       if (resp.status === 403 || resp.status === 404) downloadPath.value = ''
-      canDisplayAnyway.value = resp.status === 413 && resp.headers?.get('X-Ciao-Display-Anyway') === '1'
+      overridePath.value = workspaceFileOverridePath(resp)
       error.value = fileLoadErrorMessage(resp.status, large ? '50 MB' : '10 MB')
       return
     }
@@ -330,16 +331,17 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
 
   async function displayAnyway(): Promise<void> {
     if (!canDisplayAnyway.value || loading.value) return
+    const target = overridePath.value
     const seq = ++fetchSeq
     loading.value = true
     error.value = ''
-    canDisplayAnyway.value = false
+    overridePath.value = ''
     try {
-      await loadText(path.value, seq, true)
+      await loadText(target, seq, true)
     } catch (e) {
       if (seq === fetchSeq) {
         error.value = e instanceof Error ? e.message : String(e)
-        canDisplayAnyway.value = true
+        overridePath.value = target
       }
     } finally {
       if (seq === fetchSeq) loading.value = false
