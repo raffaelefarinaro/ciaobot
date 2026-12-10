@@ -25,24 +25,26 @@
     <ConfirmDialog />
     <ArchiveTaskDialog />
     <PromptDialog />
-    <NewChatPicker />
+    <NewChatPicker v-if="NewChatPicker" />
     <div class="status-bar-tint" aria-hidden="true" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, shallowRef, watch, type Component } from 'vue'
+import { useEventListener } from '@vueuse/core'
 import ArchiveTaskDialog from './components/ArchiveTaskDialog.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import EngineOfflineView from './components/EngineOfflineView.vue'
 import InAppToast from './components/InAppToast.vue'
-import NewChatPicker from './components/NewChatPicker.vue'
 import PromptDialog from './components/PromptDialog.vue'
 import RestartNotice from './components/RestartNotice.vue'
 import StartupView from './components/StartupView.vue'
 import { createEngineMonitor, requestStartupStatus, type EngineState } from './lib/engineStatus'
 import { activeWorkspaceAccent, rememberWorkspaceColor } from './lib/workspaceColors'
+import { askConfirm } from './lib/confirm'
 import { isLoopbackPage } from './lib/loopback'
+import { pendingNewChat } from './lib/newChat'
 import { useProjectStore } from './stores/projects'
 
 interface Phase {
@@ -54,6 +56,33 @@ interface Phase {
 }
 
 const projectStore = useProjectStore()
+const NewChatPicker = shallowRef<Component>()
+watch(pendingNewChat, async (request, _previous, onCleanup) => {
+  if (!request || NewChatPicker.value) return
+  const url = location.href
+  const workspace = projectStore.activeWorkspace
+  const cancel = () => request.resolve(null)
+  // During the first load, let the user move on without a late dialog taking focus.
+  const stop = useEventListener(window, ['focusin', 'pointerdown'], cancel, { capture: true })
+  onCleanup(stop)
+  try {
+    const { default: picker } = await import('./components/NewChatPicker.vue')
+    if (pendingNewChat.value !== request) return
+    if (location.href !== url || projectStore.activeWorkspace !== workspace) {
+      cancel()
+      return
+    }
+    stop()
+    NewChatPicker.value = picker
+  } catch {
+    if (pendingNewChat.value !== request) return
+    cancel()
+    if (await askConfirm('The project picker could not load. Reloading will discard unsaved changes on this page.', {
+      title: 'Reload Ciaobot',
+      confirmLabel: 'Reload',
+    })) window.location.reload()
+  }
+})
 const phases = ref<Phase[]>([])
 const overallReady = ref(false)
 const skipped = ref(false)

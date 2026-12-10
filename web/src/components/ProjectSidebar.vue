@@ -364,7 +364,7 @@
     <SettingsSidebarNav
       v-if="!collapsed && mode === 'settings'"
       :label="workspaceLabel(store.activeWorkspace)"
-      :mark="workspaceShortcut(store.activeWorkspace) || workspaceInitial(store.activeWorkspace)"
+      :mark="workspaceShortcuts.get(store.activeWorkspace)?.mark || workspaceInitial(store.activeWorkspace)"
       :color="activeWorkspaceAccent(store.workspaces, store.activeWorkspace)"
     />
 
@@ -850,14 +850,15 @@
         :aria-haspopup="canOpenWorkspaceMenu ? 'menu' : undefined"
         :aria-expanded="canOpenWorkspaceMenu ? workspaceScopeOpen : undefined"
         :aria-controls="canOpenWorkspaceMenu ? 'workspace-scope-menu' : undefined"
-        :aria-keyshortcuts="workspaceShortcut(store.activeWorkspace) || undefined"
+        :aria-keyshortcuts="workspaceShortcuts.get(store.activeWorkspace)?.aria"
+        :title="workspaceShortcuts.get(store.activeWorkspace)?.label"
         :disabled="!canOpenWorkspaceMenu"
         @click="toggleWorkspaceMenu"
         @keydown.down.prevent="openWorkspaceMenu"
       >
         <!-- The workspace colour lives in a tinted initial tile, not a dot:
              a coloured dot is the app's "something needs you" signal. -->
-        <span class="workspace-scope-mark" aria-hidden="true">{{ workspaceShortcut(store.activeWorkspace) || workspaceInitial(store.activeWorkspace) }}</span>
+        <span class="workspace-scope-mark" aria-hidden="true">{{ workspaceShortcuts.get(store.activeWorkspace)?.mark || workspaceInitial(store.activeWorkspace) }}</span>
         <span class="workspace-scope-name">{{ workspaceLabel(store.activeWorkspace) }}</span>
         <svg v-if="canOpenWorkspaceMenu" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="square" aria-hidden="true">
           <polyline points="6 9 12 15 18 9" />
@@ -882,11 +883,11 @@
           class="workspace-scope-option"
           :class="{ active: workspace.name === store.activeWorkspace }"
           :data-workspace-color="workspaceAccent(store.workspaces, workspace.name, store.activeWorkspace)"
-          :aria-keyshortcuts="workspaceShortcut(workspace.name) || undefined"
+          :aria-keyshortcuts="workspaceShortcuts.get(workspace.name)?.aria"
+          :title="workspaceShortcuts.get(workspace.name)?.label"
           @click="selectWorkspaceScope(workspace.name)"
         >
-          <!-- The tile carries the workspace's 1-9 key, in its colour. -->
-          <span class="workspace-scope-mark" aria-hidden="true">{{ workspaceShortcut(workspace.name) || workspaceInitial(workspace.name) }}</span>
+          <span class="workspace-scope-mark" aria-hidden="true">{{ workspaceShortcuts.get(workspace.name)?.mark || workspaceInitial(workspace.name) }}</span>
           <span class="workspace-scope-name">{{ workspaceLabel(workspace.name) }}</span>
         </button>
         <div class="workspace-scope-divider" role="separator"></div>
@@ -995,6 +996,8 @@ import CodeMark from './CodeMark.vue'
 import BrandMark from './BrandMark.vue'
 import NotificationBell from './NotificationBell.vue'
 import { isApplePlatform } from '../lib/platform'
+import { ariaBinding, currentShortcutProfile, displayBinding, effectiveBinding, type ShortcutId } from '../lib/keyboardShortcuts'
+import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { scheduleInWorkspace, scheduleNeedsAttention } from '../lib/automationWorkspace'
 import { useWorkspaceSchedules } from '../composables/useWorkspaceSchedules'
 import { groupAutomations, lastRunState, nextUpSchedules, scheduleTitle, slotNeverRan, untilNext } from '../lib/scheduleList'
@@ -1872,10 +1875,21 @@ async function addProject() {
 }
 
 
-function workspaceShortcut(name: string): string {
-  const index = store.workspaceOptions.findIndex(workspace => workspace.name === name) + 1
-  return index >= 1 && index <= 9 ? String(index) : ''
-}
+const { settings: keyboardSettings } = useKeyboardSettings()
+const shortcutProfile = currentShortcutProfile()
+const appleKeyboard = shortcutProfile !== 'browser' || isApplePlatform()
+const workspaceShortcuts = computed(() => {
+  const shortcuts = new Map<string, { aria: string; label: string; mark: string }>()
+  for (const [index, workspace] of store.workspaceOptions.slice(0, 9).entries()) {
+    const id = `workspace${index + 1}` as ShortcutId
+    const binding = effectiveBinding(keyboardSettings.value, id, shortcutProfile)
+    const aria = ariaBinding(binding, appleKeyboard)
+    if (!aria) continue
+    const label = displayBinding(binding, appleKeyboard)
+    shortcuts.set(workspace.name, { aria, label, mark: label.length <= 2 ? label : '' })
+  }
+  return shortcuts
+})
 
 function colorForChat(chat: { project_id: string }) {
   const project = store.projects.find(item => item.project_id === chat.project_id)

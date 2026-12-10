@@ -10,6 +10,7 @@ import SettingsKeyboardShortcuts from '../settings/SettingsKeyboardShortcuts.vue
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   delete (navigator as unknown as Record<string, unknown>).platform
 })
 
@@ -34,6 +35,13 @@ it('shows the Option glyph for browser shortcuts on Apple platforms', async () =
   const labels = await shortcutLabels('MacIntel')
   expect(labels).toEqual(expect.arrayContaining(['⌥N', '⌥⌫', '⌥S', '⌥M', '⌥=', '⌥-', '⌥←', '⌥→', '⌘\\', '⌘⌥[', '⌘⌥]']))
   expect(labels.some(l => l.startsWith('Alt+'))).toBe(false)
+})
+
+it('shows Command shortcuts in the native Mac app', async () => {
+  vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+  vi.stubGlobal('__CIAOBOT_DESKTOP_COMMAND_M__', true)
+  const labels = await shortcutLabels('MacIntel')
+  expect(labels).toEqual(expect.arrayContaining(['⌘N', '⌘⌫', '⌘S', '⌘M', '⌘=', '⌘-', '⌘←', '⌘→', '⌘1', '⌘9']))
 })
 
 it.each(['Win32', 'Linux x86_64'])('shows Alt labels for browser shortcuts on %s', async (platform) => {

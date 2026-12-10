@@ -1,6 +1,25 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
-import { bindingFromEvent, DEFAULT_SHORTCUTS, displayBinding, effectiveBinding, keyboardMatches } from './keyboardShortcuts'
+import { bindingFromEvent, DEFAULT_SHORTCUTS, displayBinding, effectiveBinding, keyboardMatches, matchesConfiguredShortcut } from './keyboardShortcuts'
+
+it('keeps Command defaults distinct from browser defaults and saved bindings', () => {
+  const defaults = { keyboard_shortcuts: {}, keyboard_send_mode: 'modifier' as const, revision: '' }
+  expect(effectiveBinding(defaults, 'modelPicker', 'mac-app')).toBe('Mod+KeyM')
+  expect(effectiveBinding(defaults, 'modelPicker', 'mac-app-legacy')).toBe('Mod+Shift+KeyM')
+  expect(effectiveBinding(defaults, 'modelPicker')).toBe('Alt+KeyM')
+  expect(effectiveBinding(defaults, 'workspace2', 'mac-app')).toBe('Mod+Digit2')
+  expect(effectiveBinding({ ...defaults, keyboard_shortcuts: { modelPicker: 'disabled' } }, 'modelPicker', 'mac-app')).toBe('disabled')
+  expect(keyboardMatches(new KeyboardEvent('keydown', { code: 'Digit2', ctrlKey: true }), 'Mod+Digit2', true)).toBe(false)
+})
+
+it('gives a saved binding priority over a new Mac default and retains Control matching', () => {
+  const settings = { keyboard_shortcuts: { previousChat: 'Mod+Digit2' }, keyboard_send_mode: 'modifier' as const, revision: '' }
+  const command = new KeyboardEvent('keydown', { code: 'Digit2', metaKey: true })
+  const control = new KeyboardEvent('keydown', { code: 'Digit2', ctrlKey: true })
+  expect(matchesConfiguredShortcut(command, settings, 'workspace2', 'mac-app')).toBe(false)
+  expect(matchesConfiguredShortcut(command, settings, 'previousChat', 'mac-app')).toBe(true)
+  expect(matchesConfiguredShortcut(control, settings, 'previousChat', 'mac-app')).toBe(true)
+})
 
 describe('keyboard shortcuts', () => {
   it('uses defaults and supports disabled/custom bindings', () => {
