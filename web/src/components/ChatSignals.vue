@@ -7,6 +7,7 @@
     <span
       v-if="primarySignal === 'needs'"
       class="chat-signal chat-signal--needs"
+      :role="density === 'row' ? 'img' : undefined"
       title="Needs your answer"
       aria-label="Needs your answer"
     >
@@ -16,12 +17,14 @@
     <span
       v-else-if="primarySignal === 'memory'"
       class="chat-signal chat-signal--memory"
+      role="img"
       title="Memory pass needs you"
       aria-label="Memory pass needs you"
     ><ActivityGlyph kind="alert" /></span>
     <span
       v-else-if="primarySignal === 'working'"
       class="chat-signal chat-signal--working"
+      role="img"
       :title="workingTitle"
       :aria-label="workingTitle"
     ><ActivityGlyph kind="working" /></span>
@@ -30,6 +33,7 @@
     <span
       v-else-if="primarySignal === 'shells'"
       class="chat-signal chat-signal--shells"
+      role="img"
       :title="shellsTitle"
       :aria-label="shellsTitle"
     ><ActivityGlyph kind="run" /></span>
@@ -61,6 +65,7 @@
     <span
       v-if="unread && primarySignal !== 'needs'"
       class="chat-signal chat-signal--unread"
+      role="img"
       title="Unread chat"
       aria-label="Unread chat"
     >

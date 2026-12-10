@@ -8,6 +8,60 @@ import { COMPOSER, boot, isolate } from '../support/app'
  * [alpha-chat-1, alpha-chat-2].
  */
 
+for (const width of [390, 1280]) {
+  test(`the chat title opens recently viewed chats with live status at ${width}px`, async ({ page }, testInfo) => {
+    await isolate(page, `recent-chat-title-${width}-${testInfo.workerIndex}`)
+    await page.setViewportSize({ width, height: 800 })
+    let hasNewReply = false
+    await page.route(/\/api\/chats(\?.*)?$/, async route => {
+      const response = await route.fetch()
+      const chats = await response.json() as Array<Record<string, unknown>>
+      await route.fulfill({ response, json: chats.map(chat => chat.chat_id === 'alpha-chat-2' && hasNewReply
+        ? { ...chat, last_read_at: '', last_activity_at: '2026-01-02T09:05:00Z' }
+        : chat) })
+    })
+
+    await boot(page, '/chat/alpha-chat-2', COMPOSER)
+    await boot(page, '/chat/beta-chat-1', COMPOSER)
+    hasNewReply = true
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+
+    const title = page.locator('.title-rail-item[aria-current="page"]')
+    const recents = page.getByRole('dialog', { name: 'Recently opened in alpha' })
+    await title.click()
+    await expect(title).toHaveAttribute('aria-expanded', 'true')
+    const row = recents.getByRole('button', { name: /alpha second conversation/ })
+    await expect(recents.getByRole('button')).toHaveCount(1)
+    await expect(row.getByRole('img', { name: 'Unread chat' })).toBeVisible()
+    const box = (await row.boundingBox())!
+    expect(box.x).toBeGreaterThanOrEqual(0)
+    expect(box.x + box.width).toBeLessThanOrEqual(width)
+    expect(box.height).toBeGreaterThanOrEqual(44)
+
+    await page.keyboard.press('Escape')
+    await expect(recents).toBeHidden()
+    await expect(title).toBeFocused()
+    await title.press('Enter')
+    await row.press('Tab')
+    await expect(recents).toBeHidden()
+    await expect(title).not.toBeFocused()
+    await title.press('Enter')
+    await row.click()
+    await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
+    await expect(recents).toBeHidden()
+    await title.click()
+    await expect(recents.getByRole('button', { name: /alpha first conversation/ })).toBeVisible()
+    const menu = (await recents.boundingBox())!
+    await page.mouse.click(menu.x + menu.width / 2, menu.y + menu.height + 16)
+    await expect(recents).toBeHidden()
+    if (width > 768) {
+      await title.dblclick()
+      await expect(page.locator('.chat-title-row .title-input')).toBeFocused()
+      await expect(recents).toBeHidden()
+    }
+  })
+}
+
 test.describe('chat title rail, desktop', () => {
   test.use({ viewport: { width: 1280, height: 800 } })
 
@@ -256,6 +310,7 @@ test.describe('chat title rail, phone', () => {
   test('a touch drag switches chats; a short one springs back', async ({ page }) => {
     await boot(page, '/chat/alpha-chat-1', COMPOSER)
     const strip = page.locator('.title-rail-strip')
+    const recent = page.getByRole('dialog', { name: 'Recently opened in alpha' })
     const box = (await strip.boundingBox())!
     const cdp = await page.context().newCDPSession(page)
     const y = box.y + box.height / 2
@@ -277,13 +332,17 @@ test.describe('chat title rail, phone', () => {
       await drag(box.x + box.width * 0.95, -box.width * 0.9)
       await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
       await expect(page.locator('.title-rail-item[aria-current="page"]')).toContainText('alpha second conversation')
+      await expect(recent).toBeHidden()
 
       // A short drag back toward the previous chat (about 20px) springs back to the current title.
       await drag(box.x + box.width * 0.5, 20)
       await expect.poll(offCentre).toBeLessThanOrEqual(2)
       await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
+      await expect(recent).toBeHidden()
       // The swipe never scrolls the document sideways.
       expect(await page.evaluate(() => document.scrollingElement!.scrollWidth <= window.innerWidth)).toBe(true)
+      await page.locator('.title-rail-item[aria-current="page"]').tap()
+      await expect(recent.getByRole('button', { name: /alpha first conversation/ })).toBeVisible()
     } finally { await cdp.detach() }
   })
 })
