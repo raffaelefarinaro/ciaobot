@@ -1734,6 +1734,10 @@ class ProjectChatManager:
         # A live settlement owns only the entries it deferred. After restart
         # they remain in pending_queue as ordinary manually parked entries.
         self._background_followup_owners: dict[str, tuple[str, BackgroundFollowupScope]] = {}
+        # The oldest turn whose background work may still run in the chat's
+        # agent process, while any does: a tool call carries the
+        # least-trusted provenance from there to the current turn.
+        self._background_turn_floor: dict[str, int] = {}
         # Strong references to detached background tasks. asyncio keeps only a
         # weak reference to a running task, so a fire-and-forget
         # ``create_task(...)`` whose result nobody holds can be collected
@@ -6077,7 +6081,7 @@ class ProjectChatManager:
         it to ``_schedule_provider_cleanup``.
         """
         self.actions_runtime.invalidate_input(chat_id)
-        self._background_followup_owners.pop(chat_id, None)
+        self._drop_followup_owner(chat_id)
         self._provider_last_used.pop(chat_id, None)
         self._provider_disconnect_failures.pop(chat_id, None)
         self._provider_kind.pop(chat_id, None)
@@ -7642,6 +7646,27 @@ class ProjectChatManager:
             chat.memory_draft, self._stop_count(chat.chat_id),
         )
 
+    def _drop_followup_owner(self, chat_id: str) -> None:
+        """Forget the chat's held batch; its entries become ordinary waiting entries.
+
+        The ``background_batch`` mark goes with the owner, so neither a later
+        hold nor the boot release (``release_held_followups``) treats them as
+        held for background work: Stop, a scope change or a failure parked them.
+        """
+        self._background_followup_owners.pop(chat_id, None)
+        chat = self._chats.get(chat_id)
+        if chat is None:
+            return
+        marked = [entry for entry in chat.pending_queue if "background_batch" in entry]
+        if not marked:
+            return
+        for entry in marked:
+            entry.pop("background_batch", None)
+        try:
+            self._save()
+        except Exception:  # noqa: BLE001 — the next save persists it
+            logger.warning("Could not save unmarked follow-ups for %s", chat_id, exc_info=True)
+
     def _background_followup_owner(self, chat: ChatInfo) -> str | None:
         owner = self._background_followup_owners.get(chat.chat_id)
         if owner is None:
@@ -7649,7 +7674,7 @@ class ProjectChatManager:
         batch, scope = owner
         if scope == self._background_followup_scope(chat):
             return batch
-        self._background_followup_owners.pop(chat.chat_id, None)
+        self._drop_followup_owner(chat.chat_id)
         return None
 
     def _followup_refusal(self, chat: ChatInfo, stream: ChatStream) -> PromptNotStartedEvent | None:
@@ -7795,7 +7820,7 @@ class ProjectChatManager:
             return
         scope = self._background_followup_owners[chat_id][1]
         if chat.memory_draft is not None and chat.memory_draft[0] != scope.workspace_lifetime:
-            self._background_followup_owners.pop(chat_id, None)
+            self._drop_followup_owner(chat_id)
             return
         stream = self._broker.get(chat_id)
         if (
@@ -7806,7 +7831,7 @@ class ProjectChatManager:
             return
         entry = next((entry for entry in chat.pending_queue if entry.get("background_batch") == batch), None)
         if entry is None:
-            self._background_followup_owners.pop(chat_id, None)
+            self._drop_followup_owner(chat_id)
             return
         text = str(entry.get("text") or "").strip()
         images: list[ImageAttachment] = []
@@ -7829,12 +7854,12 @@ class ProjectChatManager:
                 _memory_draft_intent="foreground" if chat.memory_draft is not None else None,
             )
         except Exception:
-            self._background_followup_owners.pop(chat_id, None)
+            self._drop_followup_owner(chat_id)
             logger.exception("Could not start settled queued follow-up for chat %s", chat_id)
 
     def _background_followup_terminal(self, chat_id: str, *, park: bool) -> None:
         if park:
-            self._background_followup_owners.pop(chat_id, None)
+            self._drop_followup_owner(chat_id)
         self._native_followups_settled(chat_id)
 
     def _recheck_edited_followup_queue(self, chat_id: str) -> None:
@@ -8101,6 +8126,9 @@ class ProjectChatManager:
                 entry["unattended"] = True
             if cancelled_hops > 0:
                 entry["hops"] = cancelled_hops
+        # The entry is held for background work again only if re-marked below;
+        # otherwise (Stop, a scope change, an ordinary cancel) it waits for the person.
+        entry = {key: value for key, value in entry.items() if key != "background_batch"}
         if not_started is not None:
             scope = stream.followup_scope
             if (
@@ -8111,7 +8139,7 @@ class ProjectChatManager:
                 self._background_followup_owners[chat_id] = (batch, scope)
                 entry = {**entry, "background_batch": batch}
             else:
-                self._background_followup_owners.pop(chat_id, None)
+                self._drop_followup_owner(chat_id)
         position = stream.followup_position
         if position is None:
             position = len(chat.pending_queue)
@@ -9724,6 +9752,7 @@ class ProjectChatManager:
                     chat_meta.failure_resend = {}
                     with stream.publish_lock:
                         turn_index = chat_meta.user_turn_count
+                        self._note_turn_start(chat_id, turn_index)
                         chat_meta.user_turn_count = turn_index + 1
                         chat_meta.user_turn_ids[str(turn_index)] = uuid.uuid4().hex
                         chat_meta.turn_owner = restart_resume.PROCESS_TOKEN
@@ -10492,7 +10521,7 @@ class ProjectChatManager:
         for chat in self._chats.values():
             ids = [
                 str(entry["id"]) for entry in chat.pending_queue
-                if entry.get("background_batch") and entry.get("id")
+                if self._held_for_background(entry)
             ]
             if not ids or chat.archived:
                 continue
@@ -10502,15 +10531,28 @@ class ProjectChatManager:
             armed += 1
         return armed
 
+    @staticmethod
+    def _held_for_background(entry: dict) -> bool:
+        """An entry an older engine held only for background work, and nothing else.
+
+        A person's own message (no engine origin), with no mode ceiling waiting
+        for the person to send it.
+        """
+        return bool(
+            entry.get("background_batch") and entry.get("id")
+            and entry.get("origin", "") in {"", "retry"} and not entry.get("mode_ceiling")
+        )
+
     async def _deferred_release_held(self, chat_id: str, ids: list[str]) -> None:
         await asyncio.sleep(restart_resume.RESUME_DELAY_SECONDS)
         chat = self._chats.get(chat_id)
         if (
             chat is None or chat.archived or self._restart_draining or self._shutting_down
             or chat.pending_question or chat.pending_permission or chat.memory_draft is not None
+            or chat.retry_status == "pending"
         ):
             return
-        held = {str(entry.get("id")) for entry in chat.pending_queue if entry.get("background_batch")}
+        held = {str(entry.get("id")) for entry in chat.pending_queue if self._held_for_background(entry)}
         ids = [entry_id for entry_id in ids if entry_id in held]
         try:
             # The first starts a turn (or joins a live one's queue); the rest
@@ -10555,7 +10597,7 @@ class ProjectChatManager:
     def _background_work_outstanding(self, chat_id: str) -> bool:
         """True while the chat's provider reports background work still running."""
         service = self._providers.get(chat_id)
-        return bool(service is not None and service.background_work_outstanding)
+        return bool(service is not None and getattr(service, "background_work_outstanding", False))
 
     def _native_followups_settled(self, chat_id: str, service: ProviderService | None = None) -> None:
         if service is not None and self._providers.get(chat_id) is not service:
@@ -10564,6 +10606,26 @@ class ProjectChatManager:
             return
         self._ensure_shell_finished_flush(chat_id)
         self._resume_background_followups(chat_id)
+
+    def _note_turn_start(self, chat_id: str, turn_index: int) -> None:
+        """Keep the oldest earlier turn whose background work is still outstanding."""
+        if turn_index > 0 and self._follow_up_pending(chat_id):
+            self._background_turn_floor.setdefault(chat_id, turn_index - 1)
+        else:
+            self._background_turn_floor.pop(chat_id, None)
+
+    def background_turn_floor(self, chat_id: str) -> int | None:
+        """The oldest turn whose background work may still act in this chat, or None.
+
+        The control plane combines the provenance of every turn from here to
+        the current one (any unattended, the most agent hops, person-typed only
+        if all were) while that work is outstanding.
+        """
+        floor = self._background_turn_floor.get(chat_id)
+        if floor is not None and not self._follow_up_pending(chat_id):
+            self._background_turn_floor.pop(chat_id, None)
+            return None
+        return floor
 
     def _follow_up_pending(self, chat_id: str) -> bool:
         """True while background work may still give the chat another turn.
@@ -11569,7 +11631,7 @@ class ProjectChatManager:
         # back to "") and permanently refuse the archive-proposal helper and the
         # memory pass after any plain Stop.
         self._stop_counts[chat_id] = self._stop_counts.get(chat_id, 0) + 1
-        self._background_followup_owners.pop(chat_id, None)
+        self._drop_followup_owner(chat_id)
         self.actions_runtime.invalidate_input(chat_id)
         provider = self._providers.get(chat_id)
         chat = self._chats.get(chat_id)

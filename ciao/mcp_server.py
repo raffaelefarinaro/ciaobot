@@ -141,6 +141,9 @@ class AgentSessionRegistry:
         self._links: dict[str, str] = {}
         # Credentials whose process has already listed the tools.
         self._discovered_links: set[str] = set()
+        # Credentials refused since their process last listed the tools (a
+        # call between turns): the agent may have dropped the server.
+        self._rejected_links: set[str] = set()
         self._lock = threading.RLock()
 
     def issue(
@@ -238,6 +241,19 @@ class AgentSessionRegistry:
         with self._lock:
             self._links.pop(credential, None)
             self._discovered_links.discard(credential)
+            self._rejected_links.discard(credential)
+
+    def note_rejected(self, credential: str) -> bool:
+        """Record a refused request on a linked credential; False for an unknown bearer."""
+        with self._lock:
+            if credential not in self._links:
+                return False
+            self._rejected_links.add(credential)
+            return True
+
+    def link_rejected(self, credential: str) -> bool:
+        with self._lock:
+            return credential in self._rejected_links
 
     def resolve(self, presented: str) -> str:
         """The grant a presented bearer stands for: a linked credential's current grant, else itself."""
@@ -299,6 +315,7 @@ class AgentSessionRegistry:
             item.discovered = True
             if token != presented:
                 self._discovered_links.add(presented)
+                self._rejected_links.discard(presented)
             return True
 
     def is_discovered(self, token: str) -> bool:

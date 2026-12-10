@@ -1959,3 +1959,35 @@ async def test_discard_closes_when_delete_is_not_advertised_and_never_raises(
     await session.discard()  # no raise
     assert "secret-path" not in caplog.text and "sk-123" not in caplog.text
     assert "RuntimeError" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_closes_a_progress_only_late_turn_with_no_result_row(tmp_path: Path) -> None:
+    from ciao.models import AssistantTextDelta
+
+    session = _bare_session(tmp_path)
+    # A background subagent's nested reply between turns: progress, not the agent's own reply.
+    session._touch_late([AssistantTextDelta(type="text_delta", text="child says", parent_tool_use_id="call")],
+                        substantive=True)
+    assert session.late_turn_open and not session.own_late_turn_open
+    session._begin_prompt("person")
+    assert not session.late_turn_open
+    queued = []
+    while not session._late_queue.empty():
+        queued.append(session._late_queue.get_nowait())
+    assert not any(isinstance(event, ResultEvent) for event in queued)
+    assert "task-notification" not in session._journal.path.read_text()
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_still_closes_the_agents_own_late_reply_with_its_result(tmp_path: Path) -> None:
+    from ciao.models import AssistantTextDelta
+
+    session = _bare_session(tmp_path)
+    session._touch_late([AssistantTextDelta(type="text_delta", text="my own reply")], substantive=True)
+    assert session.own_late_turn_open
+    session._begin_prompt("person")
+    queued = []
+    while not session._late_queue.empty():
+        queued.append(session._late_queue.get_nowait())
+    assert any(isinstance(event, ResultEvent) and event.origin == "task-notification" for event in queued)

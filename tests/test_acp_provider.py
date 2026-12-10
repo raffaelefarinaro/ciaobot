@@ -36,7 +36,7 @@ from ciao.provider_service import ProviderService
 from ciao.mcp_server import AgentSessionRegistry, CiaoMcpService
 from ciao.providers.acp.provider import AcpProvider
 from ciao.providers.acp.connection import AcpConnection, _StdioSender
-from ciao.providers.acp.session import AcpSession, SessionJournal, journal_file
+from ciao.providers.acp.session import AcpSession, ManagedMcpError, SessionJournal, journal_file
 from ciao.providers.acp.spec import AgentSpec, ModeChoice
 from tests.acp_helpers import read_calls, write_scenario
 
@@ -1850,3 +1850,72 @@ async def test_managed_turn_reuses_the_process_while_background_work_runs(
     assert await registry.verify_token(registry.resolve(credential)) is None
     await service.disconnect()
     assert registry.resolve(credential) == credential
+
+
+@pytest.mark.asyncio
+async def test_a_managed_turn_failing_after_link_unlinks_the_credential(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}},
+                             sessions=["sess-1"], prompts=[_text_turn("never")])
+    service = ProviderService(config)  # type: ignore[arg-type]
+    registry = AgentSessionRegistry()
+    seen: list[str] = []
+
+    async def failing_open(cls, *args, **kwargs):  # type: ignore[no-untyped-def]
+        seen.append(kwargs["managed_mcp"].bearer)
+        raise ManagedMcpError("Managed MCP session attachment failed.")
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(failing_open))
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work", provider="fake")
+    events = await _turn(service, _request(managed_mcp=ManagedMcpAttachment(
+        "http://127.0.0.1:123/mcp", principal.token_id, token, registry)))
+    assert isinstance(events[-1], ResultEvent) and events[-1].is_error
+    credential, = seen
+    # The process is gone, its credential no longer resolves, and the grant is closed.
+    assert service.provider._connection is None and service.provider._mcp_link is None
+    assert registry.resolve(credential) == credential
+    assert await registry.verify_token(token) is None
+    assert _count(calls, "session/prompt") == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("background", [False, True])
+async def test_a_refused_credential_respawns_only_an_idle_process(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, background: bool,
+) -> None:
+    config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}},
+                             sessions=["sess-1", "sess-2"], prompts=[_text_turn("first"), _text_turn("second")])
+    service = ProviderService(config)  # type: ignore[arg-type]
+    registry = AgentSessionRegistry()
+    original = AcpSession.open.__func__
+
+    async def discovered(cls, *args, **kwargs):  # type: ignore[no-untyped-def]
+        opened = await original(cls, *args, **kwargs)
+        assert registry.mark_discovered(kwargs["managed_mcp"].bearer)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
+    first, first_principal = registry.issue(chat_id="chat", project_id="project", workspace="work", provider="fake")
+    await _turn(service, _request(managed_mcp=ManagedMcpAttachment(
+        "http://127.0.0.1:123/mcp", first_principal.token_id, first, registry)))
+    session = service.provider._session
+    credential = service.provider._mcp_link[1]
+    # Background work called a tool between turns and was refused.
+    assert registry.note_rejected(credential) and registry.link_rejected(credential)
+    if background:
+        monkeypatch.setattr(AcpSession, "background_shells_running", property(lambda self: True))
+    second, second_principal = registry.issue(
+        chat_id="chat", project_id="project", workspace="work", provider="fake", fresh=True,
+    )
+    events = await _turn(service, _request(
+        "next", resume_session=session.session_id, managed_mcp=ManagedMcpAttachment(
+            "http://127.0.0.1:123/mcp", second_principal.token_id, second, registry,
+        ),
+    ))
+    assert isinstance(events[-1], ResultEvent) and not events[-1].is_error, events[-1]
+    # An idle process is replaced so the agent re-attaches the server; one
+    # running background work is kept (documented limitation).
+    assert _count(calls, "initialize") == (1 if background else 2)
+    assert (service.provider._mcp_link[1] == credential) is background
+    await service.disconnect()

@@ -1259,6 +1259,11 @@ class AcpSession:
         self._prompt_active = True
         self._prompt_started_at = time.monotonic()
         if self._late_open:
+            if not self._late_own:
+                # Background progress alone (a subagent's nested events, an end
+                # notice) is not a reply: it closes with no result row, so no
+                # task-notification result lands inside the person's turn.
+                self._late_substantive = False
             self._close_late()
         self._journal.user(display)
         self._text = TurnText()

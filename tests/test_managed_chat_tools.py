@@ -1763,3 +1763,26 @@ async def test_a_process_credential_stands_for_the_linked_turn_grant(tmp_path, m
             assert response.status_code == 401
         registry.unlink(credential)
         assert registry.resolve(credential) == credential
+
+
+async def test_revoking_a_chat_closes_its_linked_process_credential(tmp_path, monkeypatch) -> None:
+    # Archive and delete revoke the chat's grants; a live process's credential
+    # then resolves to nothing usable, even though its link still exists.
+    world = _world(tmp_path, monkeypatch)
+    service = world.pcm._mcp_service
+    registry = service.registry
+    token = service.attachment_for_chat(world.caller, world.caller_project).bearer
+    registry.link("process-credential", token)
+    assert await registry.verify_token(registry.resolve("process-credential")) is not None
+    world.pcm._revoke_mcp_chat(world.caller.chat_id)
+    assert await registry.verify_token(registry.resolve("process-credential")) is None
+    app = create_app(world.pcm._config, mcp_service=service)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=transport, headers={"Authorization": "Bearer process-credential"},
+        ) as http:
+            response = await http.post(service.mcp_url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            assert response.status_code == 401
+    # The refusal is remembered, so the next turn respawns an idle process.
+    assert registry.link_rejected("process-credential")

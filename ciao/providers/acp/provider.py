@@ -558,6 +558,15 @@ class AcpProvider(BaseProvider):
                     return
                 if registry is None or not registry.clear_discovery(attachment.bearer):
                     raise ManagedMcpError("Managed MCP grant is unavailable.")
+            link = self._mcp_link
+            if (
+                attachment is not None and self._connection is not None and link is not None
+                and link[0].link_rejected(link[1]) and not self.background_work_outstanding
+            ):
+                # The agent was refused between turns and may have dropped the
+                # Ciaobot server. Nothing runs in the background, so a fresh
+                # process re-attaches it instead of trusting earlier discovery.
+                await self.disconnect()
             if self._connection is not None and (self._key != key or not self._connection.alive):
                 await self.disconnect()
             if attachment is not None:
