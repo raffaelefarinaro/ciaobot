@@ -64,16 +64,29 @@ test('keeps the reader’s place while a lost connection recovers', async ({ pag
   ])
   await expect(transcript.getByText('Transcript row 50', { exact: true })).toBeVisible()
   await expect(transcript).toHaveAttribute('aria-busy', 'false')
+  // The desktop composer focuses after its assets load. Let that happen
+  // before taking the reader's position, since focus can scroll the page.
+  await expect(page.locator(COMPOSER)).toBeFocused()
+  await page.evaluate(() => document.fonts.ready.then(() => undefined))
   await transcript.dispatchEvent('keydown', { key: 'PageUp' })
-  await transcript.evaluate(el => { el.scrollTop -= 800 })
+  await transcript.evaluate(el => { el.scrollTop = el.scrollHeight / 2 })
   await expect(page.getByRole('button', { name: 'Scroll to bottom', exact: true })).toBeVisible()
-  const position = () => transcript.evaluate(el => el.scrollTop)
-  const before = await position()
-  expect(before).toBeGreaterThan(100)
 
   await page.context().setOffline(true)
   await page.request.post('/__fixture__/drop-ws')
   await expect.poll(() => events.isClosed()).toBe(true)
+  const readerText = await transcript.getByText(/^Transcript row \d+$/).evaluateAll(elements => {
+    const viewport = elements[0]?.closest('.messages')?.getBoundingClientRect()
+    return elements.find(el => {
+      const row = el.getBoundingClientRect()
+      return viewport && row.top >= viewport.top && row.bottom <= viewport.bottom
+    })?.textContent
+  })
+  if (!readerText) throw new Error('No transcript row is visible before reconnect')
+  const readerRow = transcript.getByText(readerText, { exact: true })
+  const position = () => readerRow.evaluate(row =>
+    row.getBoundingClientRect().top - row.closest('.messages')!.getBoundingClientRect().top)
+  const before = await position()
   let release!: () => void
   const held = new Promise<void>(resolve => { release = resolve })
   const updatedRows = rows.map((row, index) =>
