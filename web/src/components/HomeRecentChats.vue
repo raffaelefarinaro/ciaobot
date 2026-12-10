@@ -222,8 +222,7 @@ import { activeInsightSummary, type MemoryInsight } from '../lib/memoryInsights'
 import { formatRelative } from '../lib/relativeTime'
 import { runningShellsLabel } from '../lib/runningShellsLabel'
 import { formatTime } from '../lib/time'
-import { classifyError } from '../lib/errorAttribution'
-import { retryScheduledNotice } from '../lib/injectedPrompt'
+import { classifyError, hasRetryError } from '../lib/errorAttribution'
 import { DEFAULT_WORKSPACE_COLOR, colorForWorkspace, type WorkspaceColorId } from '../lib/workspaceColors'
 import { useFileViewerStore } from '../stores/fileViewer'
 import { useTaskSignalsStore } from '../stores/taskSignals'
@@ -536,8 +535,8 @@ function statusPhrase(tier: HomeTierKey, chat: ChatInfo): string {
   if (tier === 'retry') {
     const at = formatTime(chat.retry?.next_at || '')
     const status = at ? `automatic retry at ${at}` : 'automatic retry scheduled'
-    const notice = retryScheduledNotice(chat.last_error || chat.retry?.last_error || '')
-    return notice.kind === 'error' ? `${status} · ${notice.label.toLowerCase()}` : status
+    const error = chat.last_error || chat.retry?.last_error || ''
+    return hasRetryError(error) ? `${status} · ${classifyError(error).label.toLowerCase()}` : status
   }
   if (tier === 'working' && hasAutomaticRetry(chat)) {
     const at = formatTime(chat.retry?.next_at || '')

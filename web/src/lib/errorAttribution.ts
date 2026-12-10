@@ -6,6 +6,11 @@ export interface ErrorAttribution {
   copy: string
 }
 
+// User- and MCP-scheduled retries record their source in the last_error field.
+export function hasRetryError(text: string): boolean {
+  return text.trim() !== '' && text !== 'manual' && text !== 'mcp'
+}
+
 // The provider CLI is signed out or its login lapsed. Same shapes as
 // `_is_retryable_auth_error` in ciao/web/chat_service.py, which retries them,
 // plus the fixed OpenCode sign-in sentence (`_OPENCODE_AUTH_FAILED` in
