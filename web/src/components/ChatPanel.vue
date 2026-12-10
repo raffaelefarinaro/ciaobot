@@ -1366,6 +1366,8 @@
             <span class="cd-trail" aria-hidden="true"><AppIcon name="arrow" /></span>
           </router-link>
           <TaskOriginNote :chat="chat" @marked-done="archiveAfterTaskDone" />
+          <ChatUnsureOrigin v-if="chat.unsure_discussion" :chat-id="chat.chat_id"
+            :workspace="project?.workspace ?? ''" :archived="chat.archived" />
           <button v-if="memoryPassOrigin" type="button" class="cd-row cd-row--link chat-rail-memory" @click="openMemoryPassSource">
             <AppIcon class="cd-icon" name="spark" />
             <span class="cd-main">
@@ -1490,6 +1492,7 @@ import { isLandingLandmarkFocus } from '../lib/landingFocus'
 import { isApplePlatform } from '../lib/platform'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { memoryPassChatId, memoryPassSource } from '../lib/memoryPass'
+import ChatUnsureOrigin from './ChatUnsureOrigin.vue'
 import { useFileViewerStore } from '../stores/fileViewer'
 import { useTerminalStore } from '../stores/terminal'
 import AgentContextSection from './AgentContextSection.vue'
@@ -5762,7 +5765,7 @@ const taskSignals = useTaskSignalsStore()
  *  render: an automation, a task (as TaskOriginNote decides), or a memory pass. */
 const originShown = computed(() => {
   const current = chat.value
-  if (chatSchedules.value.length || memoryPassOrigin.value) return true
+  if (chatSchedules.value.length || memoryPassOrigin.value || current.unsure_discussion) return true
   const delegated = current.helper?.kind === 'task_delegation' && !!current.helper.task_id
   return delegated || !!taskSignals.taskForChat(current) || taskSignals.linkedTasksForChat(current).length > 0
 })

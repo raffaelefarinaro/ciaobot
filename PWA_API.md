@@ -257,6 +257,14 @@ local model is discoverable. If a workspace startup is quarantined, the operator
 must ensure the old server/tree is stopped before restarting the engine; restart
 alone does not prove termination.
 
+Chat metadata includes `unsure_discussion: true` when the chat came from an
+Unsure discussion, including after archive or loss of the link. Absence means
+the origin was not recorded. This flag does not establish that a finding still
+exists or was resolved. A current link is proven by the Unsure list's
+`discussion_chat_id`. If more than one live chat claims the same finding, the
+list omits that link and opening a discussion for the finding returns 409
+rather than choosing a chat.
+
 ## Shared brain graph
 
 `GET /api/vault/shared-brain-graph?workspace=personal` requires a signed-in

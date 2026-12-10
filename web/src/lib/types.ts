@@ -276,6 +276,8 @@ export interface ChatInfo {
   session_id: string
   created_at: string
   archived: boolean
+  /** This chat started as an Unsure discussion, even if its finding is gone. */
+  unsure_discussion?: true
   last_activity_at?: string
   /**
    * Compact origin metadata for a memory pass: its source's title and archive path.
