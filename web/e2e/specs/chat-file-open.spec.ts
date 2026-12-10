@@ -141,7 +141,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   page.on('request', request => {
     const pathname = new URL(request.url()).pathname
     if (/^\/assets\/.*\.(?:js|css)$/.test(pathname)) homeAssets.add(pathname)
-    if (/\/assets\/(?:ChatPanel|FileViewerModal|PinnedFilePanel|SettingsSidebarNav|ModelSelector)-.*\.js$/.test(pathname)) {
+    if (/\/assets\/(?:ChatPanel|FileViewerModal|PinnedFilePanel|SettingsSidebarNav|ModelSelector|NewChatPicker)-.*\.js$/.test(pathname)) {
       optionalRequests.push(pathname)
     }
   })
@@ -182,6 +182,53 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   await expect(page.locator('.messages')).toHaveAttribute('aria-busy', 'false')
   await expect(page.locator('.history-skeleton-stack')).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath('chat.png'), fullPage: true })
+})
+
+for (const action of ['Escape', 'navigation'] as const) {
+  test(`${action} cancels the project picker while its code loads`, async ({ page }, testInfo) => {
+    await isolate(page, `project-picker-${action}-${testInfo.workerIndex}`)
+    const chunk = /\/assets\/NewChatPicker-.*\.js$/
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    await page.route(chunk, async route => {
+      await gate
+      await route.continue()
+    })
+    try {
+      await boot(page)
+      const trigger = page.getByRole('button', { name: /^Choose a project for the new chat/ })
+      const dialog = page.getByRole('dialog', { name: 'New chat' })
+      await Promise.all([page.waitForRequest(chunk), trigger.click()])
+      if (action === 'Escape') await page.keyboard.press('Escape')
+      else await page.getByRole('link', { name: 'settings', exact: true }).click()
+      const response = page.waitForResponse(chunk)
+      release()
+      await response
+      await expect(dialog).toHaveCount(0)
+      if (action === 'Escape') await expect(trigger).toBeFocused()
+      else {
+        await expect(page).toHaveURL(/\/settings/)
+        await page.locator('.nav-links a[href="/"]').click()
+      }
+      await trigger.click()
+      await expect(dialog).toBeVisible()
+    } finally {
+      release()
+    }
+  })
+}
+
+test('a failed project picker download offers a confirmed reload', async ({ page }, testInfo) => {
+  await isolate(page, `project-picker-failure-${testInfo.workerIndex}`)
+  await page.route(/\/assets\/NewChatPicker-.*\.js$/, route => route.abort())
+  await boot(page)
+  await page.getByRole('button', { name: /^Choose a project for the new chat/ }).click()
+  const reload = page.getByRole('dialog', { name: 'Reload Ciaobot' })
+  await expect(reload).toContainText('The project picker could not load.')
+  await reload.getByRole('button', { name: 'Cancel' }).click()
+  await expect(reload).toHaveCount(0)
+  await page.getByRole('link', { name: 'settings', exact: true }).click()
+  await expect(page).toHaveURL(/\/settings/)
 })
 
 for (const action of ['escape', 'focus', 'outside'] as const) {

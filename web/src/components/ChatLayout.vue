@@ -1397,7 +1397,16 @@ function onUnreservedKeydown(e: KeyboardEvent) {
   // project created the chat from an unexpectedly changed route. The picker
   // claims the keys it uses in the capture phase; this covers every chord it
   // does not.
-  if (pendingNewChat.value || e.isComposing || e.keyCode === 229 || e.getModifierState('AltGraph')) return
+  if (e.isComposing || e.keyCode === 229 || e.getModifierState('AltGraph')) return
+  if (pendingNewChat.value) {
+    // Once mounted, the picker claims Escape in capture. While its code is
+    // loading, cancel here so the key cannot close the chat underneath.
+    if (e.key === 'Escape' && !e.defaultPrevented) {
+      e.preventDefault()
+      pendingNewChat.value.resolve(null)
+    }
+    return
+  }
 
   const bare = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
 

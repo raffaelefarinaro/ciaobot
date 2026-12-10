@@ -135,7 +135,7 @@ function focusItem(index: number) {
 
 function onOpenAutoFocus(event: Event) {
   event.preventDefault()
-  focusItem(0)
+  focusItem(currentIndex())
 }
 
 function onEscapeKeyDown(event: KeyboardEvent) {
@@ -227,7 +227,7 @@ watch(picker, async value => {
   // still opens the shared picker, but its own project is what Enter confirms.
   const selectedIndex = projectItems.value.findIndex(item => item.id === selected.value)
   itemButtons.value[selectedIndex >= 0 ? selectedIndex : 0]?.focus()
-})
+}, { immediate: true })
 
 onBeforeUnmount(() => {
   picker.value?.resolve(null)
