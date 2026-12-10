@@ -270,6 +270,24 @@ final class ClientUpdaterTests: XCTestCase {
         XCTAssertFalse(updateQuit.drained, "Sparkle's relaunch drained nothing, so its quit still asks about running chats.")
     }
 
+    /// Sparkle also calls the relaunch hook after the gate's immediate install.
+    /// The install the gate drained stays drained, so its terminate is an update
+    /// quit with no dialog (#3994).
+    func testSparkleRelaunchKeepsTheGatesDrainedInstall() {
+        let updateQuit = UpdateQuitIntent()
+        let delegate = makeInstallDelegate(drainer: ScriptedEngineDrainer(), updateQuit: updateQuit)
+        updateQuit.beginInstall(drained: true)
+
+        delegate.relaunchWillStart()
+
+        XCTAssertTrue(updateQuit.installing)
+        XCTAssertTrue(updateQuit.drained)
+        XCTAssertEqual(
+            EngineLifecycle.quitReason(nil, updateInstall: updateQuit.installing && updateQuit.drained),
+            .update
+        )
+    }
+
     // MARK: - Production wiring
 
     /// The shipped gate factory, with its drainer injected: an install with no

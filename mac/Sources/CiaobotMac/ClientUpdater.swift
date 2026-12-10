@@ -119,11 +119,17 @@ final class ClientUpdateInstallDelegate: NSObject, SPUUpdaterDelegate {
     /// shown its alert, which is the user's consent, so there is no drain. The
     /// terminate that follows is still an update quit: no dialog. Nothing was
     /// drained, so the app's quit path may still ask about running chats.
+    ///
+    /// Sparkle calls this before every relaunch, the gate's immediate install
+    /// included. That install already raised a drained update quit, and it must
+    /// stay drained: lowering it turned the terminate into a user quit, and the
+    /// update waited on the "Quit Ciaobot?" dialog (#3994).
     @objc func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
         relaunchWillStart()
     }
 
     func relaunchWillStart() {
+        guard !updateQuit.installing else { return }
         updateQuit.beginInstall(drained: false)
     }
 
