@@ -201,7 +201,8 @@ export function hasRenderedFinalAnswer(msgs: ChatMessage[], text: string): boole
   for (let i = msgs.length - 1; i >= 0; i--) {
     const row = msgs[i]
     if (row.role !== 'assistant' || row.tool_name) continue
-    if (row.phase === 'commentary') continue
+    // A background-progress reply is a wake's whole result, drawn as a note.
+    if (row.phase === 'commentary' && !row.background_progress) continue
     if (squashWhitespace(row.content || '') !== wanted) continue
     if (row.phase !== 'final_answer' && !isTranscriptTailAnswer(msgs, i)) continue
     // A user row after the answer means a newer turn started: this frame is
@@ -530,7 +531,8 @@ export function dropSupersededLiveTail(
 export function isSettledHistoryRow(row: ChatMessage | undefined): boolean {
   if (!row) return false
   if (!(row.content || '').trim()) return false
-  if (row.role === 'assistant') return row.phase !== 'commentary'
+  // A background-progress note closes the wake that wrote it: the turn is over.
+  if (row.role === 'assistant') return row.phase !== 'commentary' || Boolean(row.background_progress)
   // A system row with a tool_name is a trace step; without one it is a
   // client-side notice (an error the turn ended on, say).
   return row.role === 'system' && !row.tool_name

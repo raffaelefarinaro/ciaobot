@@ -369,6 +369,16 @@ def subagent_task_run(fields: dict[str, str]) -> NativeTaskRun | None:
     )
 
 
+# First summary line of a Monitor's mid-stream event: 'Monitor event: "X"'. The monitor still
+# runs; its end is a separate 'Monitor "X" stream ended' (see _NATIVE_SUMMARY_RE).
+_MONITOR_EVENT_RE = re.compile(r'^Monitor event: "')
+
+
+def is_monitor_event(fields: dict[str, str]) -> bool:
+    """True when a notification's fields are a Monitor's mid-stream event, not a completion."""
+    return _MONITOR_EVENT_RE.match(fields.get("summary", "").strip()) is not None
+
+
 def native_task_run(fields: dict[str, str]) -> NativeTaskRun | None:
     """Parse a task-notification's fields into a native shell completion.
 

@@ -30,6 +30,7 @@ from acp.schema import (
 )
 from pydantic import TypeAdapter
 
+from ciao.background_notice import asks_the_person
 from ciao.cli_envelopes import replayed_prompt
 from ciao.model_tiers import resolve_tier
 from ciao.models import (
@@ -986,6 +987,15 @@ class AcpSession:
             )
             event.wake_notice = LATE_WAKE_NOTICE
             event.stopped = stopped
+            # Background work this agent started still runs (a shell a Monitor watches, another
+            # subagent): this reply is a progress report, not the result, unless it asks the
+            # person something. The same test that parks the reply's announcement until the work
+            # is done (`settled` in the drain), so the reply that is announced is the one shown.
+            event.background_progress = (
+                not stopped
+                and self.background_shells_running
+                and not asks_the_person(event.result)
+            )
             self._journal_event(event)
         self._late_text = TurnText()
         self._late_substantive = False

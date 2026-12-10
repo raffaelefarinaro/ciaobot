@@ -992,6 +992,37 @@ async def test_cancel_ends_an_open_late_turn_and_its_shells_without_a_wake(tmp_p
         assert session.late_turn_open
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "shell_running", "progress"),
+    [
+        # A Monitor event's status line while the replay shell still runs: progress.
+        ("Second 8.7.2 run done. 3 runs left.", True, True),
+        # The reply once nothing runs any more is the result.
+        ("All six replays finished. 8.9.0 is faster.", False, False),
+        # A question needs the person even while the work runs.
+        ("The third run crashed. Should I rerun it?", True, False),
+    ],
+)
+async def test_late_turn_is_background_progress_only_while_work_runs(
+    tmp_path: Path, text: str, shell_running: bool, progress: bool
+) -> None:
+    async with _started(tmp_path, spec_quiet_period_s=0.2) as harness:
+        await _collect(harness)
+        session = harness.session
+        if shell_running:
+            session._shells.track_unpolled("call-replay", command="./replay.sh")
+        session.on_update({"sessionId": session.session_id, **_text(text)})
+        event = await asyncio.wait_for(_late_result(session), timeout=1.5)
+        assert event.origin == "task-notification"
+        assert event.background_progress is progress
+        payload = event_to_json(event)
+        assert payload is not None and payload.get("background_progress", False) is progress
+        # The journal holds the same flag, so a reload draws what the live view drew.
+        results = [record for record in SessionJournal.read(session._journal.path) if record.get("type") == "result"]
+        assert results[-1].get("background_progress", False) is progress
+
+
 async def _late_result(session: AcpSession) -> ResultEvent:
     # Only a result wakes the chat; the text chunk queued before Stop is not one.
     async for event in session.late_events():

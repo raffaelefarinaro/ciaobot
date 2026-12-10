@@ -1914,6 +1914,41 @@ describe('per-chat WS auto-reconnect', () => {
     expect(rows[0]?.shell).toMatchObject({ tool_use_id: 'sh1', background: true, command: 'ping 127.0.0.1' })
   })
 
+  test('a background-progress wake result is a note, not a reply; the result after it is a reply', () => {
+    const store = useProjectStore()
+    const chatId = 'c-monitor-wake'
+    store.activeChatId = chatId
+    store.messages = {
+      [chatId]: [
+        { role: 'user', content: 'Replay both SDKs', timestamp: '2026-12-10T10:00:00Z', turn_index: 0 },
+        { role: 'assistant', content: 'Started the replay.', timestamp: '2026-12-10T10:00:30Z', phase: 'final_answer' },
+      ],
+    }
+    store.unread = {}
+    store.connectWs(chatId)
+    const socket = fakeSockets[0]
+    const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
+
+    send({ type: 'text_delta', text: 'Second 8.7.2 run done. 3 runs left.' })
+    send({ type: 'result', text: 'Second 8.7.2 run done. 3 runs left.', duration_ms: 49000, usage: { output_tokens: '12' }, background_progress: true })
+    let rows = store.messagesFor(chatId)
+    expect(rows.at(-1)).toMatchObject({ role: 'assistant', phase: 'commentary', background_progress: true })
+    // No footer facts on the note: the turn's own reply keeps them.
+    expect(rows.at(-1)?.duration_ms).toBeUndefined()
+    expect(rows.at(-1)?.usage).toBeUndefined()
+    expect(rows.filter(m => m.role === 'assistant' && m.phase === 'final_answer').map(m => m.content)).toEqual(['Started the replay.'])
+
+    // A reconnect replays the same frame: still one note.
+    send({ type: 'result', text: 'Second 8.7.2 run done. 3 runs left.', background_progress: true })
+    rows = store.messagesFor(chatId)
+    expect(rows.filter(m => m.background_progress)).toHaveLength(1)
+
+    send({ type: 'text_delta', text: 'All six replays finished.' })
+    send({ type: 'result', text: 'All six replays finished.' })
+    rows = store.messagesFor(chatId)
+    expect(rows.at(-1)).toMatchObject({ role: 'assistant', content: 'All six replays finished.', phase: 'final_answer' })
+  })
+
   test('a saved schedule becomes one card after its call; an error or a subagent result does not', () => {
     const store = useProjectStore()
     const chatId = 'c-schedule-card'
