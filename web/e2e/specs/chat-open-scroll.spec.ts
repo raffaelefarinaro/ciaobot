@@ -45,6 +45,72 @@ test.describe('on a phone', () => {
   })
 })
 
+test('keeps the reader’s place while a lost connection recovers', async ({ page }, testInfo) => {
+  await isolate(page, `reader-reconnect-${testInfo.workerIndex}`)
+  const transcript = page.locator('.chat-panel .messages')
+  const rows = Array.from({ length: 50 }, (_, index) => ({
+    i: index,
+    role: index % 2 ? 'assistant' : 'user',
+    content: `Transcript row ${index + 1}`,
+    timestamp: '2026-11-01T12:00:00Z',
+  }))
+  const historyPath = '**/api/chats/alpha-chat-1/messages*'
+  await page.route(historyPath, route => route.fulfill({
+    json: { items: rows, total: rows.length, offset: 0, limit: 50, hasMore: false, nextOffset: null },
+  }))
+  const [events] = await Promise.all([
+    page.waitForEvent('websocket', { predicate: socket => new URL(socket.url()).pathname === '/ws/events', timeout: 7000 }),
+    boot(page, '/chat/alpha-chat-1', COMPOSER),
+  ])
+  await expect(transcript.getByText('Transcript row 50', { exact: true })).toBeVisible()
+  await expect(transcript).toHaveAttribute('aria-busy', 'false')
+  // The desktop composer focuses after its assets load. Let that happen
+  // before taking the reader's position, since focus can scroll the page.
+  await expect(page.locator(COMPOSER)).toBeFocused()
+  await page.evaluate(() => document.fonts.ready.then(() => undefined))
+  await transcript.dispatchEvent('keydown', { key: 'PageUp' })
+  await transcript.evaluate(el => { el.scrollTop = el.scrollHeight / 2 })
+  await expect(page.getByRole('button', { name: 'Scroll to bottom', exact: true })).toBeVisible()
+
+  await page.context().setOffline(true)
+  await page.request.post('/__fixture__/drop-ws')
+  await expect.poll(() => events.isClosed()).toBe(true)
+  const readerText = await transcript.getByText(/^Transcript row \d+$/).evaluateAll(elements => {
+    const viewport = elements[0]?.closest('.messages')?.getBoundingClientRect()
+    return elements.find(el => {
+      const row = el.getBoundingClientRect()
+      return viewport && row.top >= viewport.top && row.bottom <= viewport.bottom
+    })?.textContent
+  })
+  if (!readerText) throw new Error('No transcript row is visible before reconnect')
+  const readerRow = transcript.getByText(readerText, { exact: true })
+  const position = () => readerRow.evaluate(row =>
+    row.getBoundingClientRect().top - row.closest('.messages')!.getBoundingClientRect().top)
+  const before = await position()
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  const updatedRows = rows.map((row, index) =>
+    index === rows.length - 1 ? { ...row, content: 'Latest reply after reconnect' } : row)
+  await page.route(historyPath, async route => {
+    await held
+    await route.fulfill({
+      json: { items: updatedRows, total: rows.length, offset: 0, limit: 50, hasMore: false, nextOffset: null },
+    })
+  })
+  try {
+    await Promise.all([
+      page.waitForRequest(historyPath, { timeout: 7000 }),
+      page.context().setOffline(false),
+    ])
+    await expect(transcript.getByText('Transcript row 50', { exact: true })).toHaveCount(1)
+    expect(Math.abs(await position() - before)).toBeLessThanOrEqual(2)
+  } finally {
+    release()
+  }
+  await expect(transcript.getByText('Latest reply after reconnect', { exact: true })).toHaveCount(1)
+  expect(Math.abs(await position() - before)).toBeLessThanOrEqual(2)
+})
+
 test('keeps a running chat opened from Home at its newest message through a layout shift', async ({ page, browserName }, testInfo) => {
   // Headless WebKit stops answering on Home while a chat runs, so Playwright
   // cannot reach the sidebar row there. The transcript logic is the same.
