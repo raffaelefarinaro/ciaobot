@@ -44,7 +44,7 @@ from typing import Any
 
 from ciao import cli_envelopes, provider_registry
 from ciao.tool_summary import summarize_claude_tool_input
-from ciao.background_notice import format_finished_runs
+from ciao.background_notice import asks_the_person, format_finished_runs
 from ciao.models import ChatContext
 from ciao.transcripts import merge_transcript, parse_turn_log, turn_log_path
 from ciao.rate_limits import is_rate_limit_telemetry
@@ -689,7 +689,9 @@ def _native_task_notice(content: str) -> str | None:
 
     Background shells and Task subagents both draw as the background-run
     card, the same card an OpenCode subagent wake gets. The first
-    notification decides: a ``Monitor event`` or an unrecognised summary falls
+    notification decides: a ``Monitor event`` is not a completion (the renderer
+    draws no row for it and folds the reply it wakes into the activity trace,
+    see ``_fold_background_progress``), and an unrecognised summary falls
     through to the one-line status bubble. A record can concatenate several
     completions; the consecutive native ones share one notice. A shell's log
     path is the output file its notification names; a subagent's tail is its
@@ -781,6 +783,31 @@ def _mark_preceding_answer(rows: list[dict]) -> None:
             return
         row["phase"] = "final_answer"
         return
+
+
+def _fold_background_progress(rows: list[Any], start: int) -> None:
+    """Draw one background-progress reply in the activity trace; append nothing.
+
+    ``rows[start:]`` is a reply the agent ran on its own while background work it
+    started was still running (a Monitor event; a late turn the provider
+    flagged ``background_progress``). Its text rows become ``phase: commentary``
+    with ``background_progress``, so the PWA folds them into the turn's Activity
+    instead of drawing each status line as a message. A reply that ends on a
+    question keeps its rows as they are: only the person can answer it. Rows
+    that are not dicts (activity runs and cards still being built) are skipped.
+    """
+    texts = [
+        row for row in rows[start:]
+        if isinstance(row, dict)
+        and row.get("role") == "assistant"
+        and not row.get("tool_name")
+        and str(row.get("content") or "").strip()
+    ]
+    if not texts or asks_the_person(str(texts[-1]["content"])):
+        return
+    for row in texts:
+        row["phase"] = "commentary"
+        row["background_progress"] = True
 
 
 def _stamp_turn_metadata(entry: dict, chat: Any, user_idx: int) -> None:
@@ -997,6 +1024,17 @@ def _render_acp_journal(
     cards: dict[str, _SubagentCard] = {}
     shells: dict[str, _ShellCard] = {}
     filed: set[str] = set()
+    # Where the current turn's rows start, and whether a ``result`` closed the last turn with no
+    # prompt since: a reply after that is the provider's own continuation (a wake).
+    turn_start = 0
+    continuation = False
+
+    def begin_continuation() -> None:
+        """A wake's first event: the answer before it stays an answer, not a note of the wake."""
+        nonlocal continuation
+        if continuation:
+            continuation = False
+            _mark_preceding_answer([item if isinstance(item, dict) else {"role": "system"} for item in result])
 
     def flush_text() -> None:
         if text_run:
@@ -1062,10 +1100,14 @@ def _render_acp_journal(
                     "content": notice,
                     "origin": str(record["turn_origin"]),
                 })
+            continuation = False
+            turn_start = len(result)
             continue
         if kind == "user":
             flush_text()
             flush_tools()
+            continuation = False
+            turn_start = len(result)
             content = _strip_injected_context(str(record.get("text") or "")).strip()
             if not content:
                 continue
@@ -1079,15 +1121,18 @@ def _render_acp_journal(
             entry: dict = {"role": "user", "content": content, "turn_index": user_idx}
             _stamp_turn_metadata(entry, chat, user_idx)
             result.append(entry)
+            turn_start = len(result)
             user_idx += 1
         elif kind == "text_delta":
             if parent:
                 continue
+            begin_continuation()
             flush_tools()
             text_run.append(str(record.get("text") or ""))
         elif kind == "thinking":
             if parent:
                 continue
+            begin_continuation()
             flush_text()
             flush_tools()
             text = str(record.get("text") or "").strip()
@@ -1097,6 +1142,8 @@ def _render_acp_journal(
             tool = str(record.get("tool_name") or "tool")
             call_id = str(record.get("tool_use_id") or "")
             summary = str(record.get("tool_input") or "")
+            if not parent:
+                begin_continuation()
             if parent and parent in cards:
                 # A child of a subagent call nests under its card, never in the parent's trace.
                 steps = file_steps(record, tool, call_id)
@@ -1178,6 +1225,11 @@ def _render_acp_journal(
             # A turn ends here. Its reply text must not run on into the next turn's
             # (a provider's own continuation has no user row between them).
             flush_text()
+            if record.get("background_progress"):
+                # A wake while background work still ran: its reply is progress (Activity).
+                _fold_background_progress(result, turn_start)
+            continuation = True
+            turn_start = len(result)
         # Any other kind (status, permission_request, ...) adds no row: a call
         # is one activity line, and the terminal result's text was streamed.
     flush_text()
@@ -1964,6 +2016,8 @@ async def _assemble_chat_messages(
     # this numbering off the durable one.
     session_user_rows: list[tuple[int, str, Any]] = []
     failed_tool_ids = _failed_tool_use_ids(msgs)
+    # Where the reply to the last Monitor event starts, until the next user record ends it.
+    progress_start: int | None = None
     for m in msgs:
         if m.type == "assistant":
             blocks = _extract_assistant_blocks(
@@ -2068,6 +2122,9 @@ async def _assemble_chat_messages(
         # context stripping and synthetic-user filters: recap text is opaque
         # summary content, not a user turn, even if it resembles a CLI marker.
         if m.type == "user" and cli_envelopes.is_compact_summary(m):
+            if progress_start is not None:
+                _fold_background_progress(result, progress_start)
+                progress_start = None
             result.append({"role": "system", "content": content, "origin": "compaction"})
             continue
         if m.type == "user":
@@ -2075,6 +2132,10 @@ async def _assemble_chat_messages(
         content = content.strip()
         if not content:
             continue
+        if m.type == "user" and progress_start is not None:
+            # Any user record with text (a tool result has none) ends the reply to a Monitor event.
+            _fold_background_progress(result, progress_start)
+            progress_start = None
         # Drop rate limit telemetry status events (allowed, rejected, warnings)
         # so transient usage telemetry does not pollute the chat history. A hard
         # "Rate limit exceeded" carries no "Rate limit:" prefix and still surfaces.
@@ -2118,6 +2179,14 @@ async def _assemble_chat_messages(
                 # <bash-stdout> from a command that printed a session JSONL
                 # stays hidden instead of rendering a status line assembled
                 # out of shell output.
+                fields = cli_envelopes.envelope_notification_fields(content)
+                if fields is not None and cli_envelopes.is_monitor_event(fields):
+                    # A Monitor event: the work it watches still runs, so the
+                    # reply it wakes is progress for the activity trace, and the
+                    # event itself draws no row. The answer before it stays one.
+                    _mark_preceding_answer(result)
+                    progress_start = len(result)
+                    continue
                 native_notice = _native_task_notice(content)
                 if native_notice is not None:
                     result.append({
@@ -2147,6 +2216,8 @@ async def _assemble_chat_messages(
             session_user_rows.append((len(result), content, m.message))
             user_idx += 1
         result.append(entry)
+    if progress_start is not None:
+        _fold_background_progress(result, progress_start)
     # Stitch the durable transcript's per-turn metadata (token usage with the
     # context %, quota, effective model) onto the rendered rows — the session
     # JSONL carries none of it, so without this the turn footer showed only
