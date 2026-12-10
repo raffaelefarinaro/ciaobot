@@ -1206,6 +1206,44 @@ async def test_unexpected_turn_exception_yields_fixed_error_and_logs(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (
+            RequestError.internal_error({"errorKind": "transport_lost"}),
+            "fake could not complete the turn. The agent process stopped during the turn.",
+        ),
+        (
+            RequestError.internal_error({"errorKind": "no_result"}),
+            "fake could not complete the turn. The agent ended the turn without a reply.",
+        ),
+        (RequestError.internal_error({"errorKind": "something_new"}), "fake could not complete the turn."),
+        (TimeoutError(), "fake could not complete the turn. The turn timed out."),
+    ],
+)
+async def test_turn_failure_names_the_adapter_reason_without_its_message(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: BaseException, expected: str
+) -> None:
+    """#3995: the chat error says why, from the adapter's error kind, never its text."""
+    config, _ = _install(monkeypatch, tmp_path, sessions=["a"])
+
+    async def broken_prompt(self: AcpSession, blocks: list[dict[str, Any]]) -> Any:
+        raise error
+
+    monkeypatch.setattr(AcpSession, "_run_prompt", broken_prompt)
+    provider = FakeAcpProvider(config.workspace_root, config=config)
+    try:
+        events = await asyncio.wait_for(_run_turn(provider, _request()), timeout=10)
+    finally:
+        await provider.disconnect()
+
+    assert len(events) == 1
+    assert isinstance(events[0], ResultEvent)
+    assert events[0].is_error is True
+    assert events[0].result == expected
+
+
+@pytest.mark.asyncio
 async def test_unreadable_image_yields_fixed_error_without_path(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
