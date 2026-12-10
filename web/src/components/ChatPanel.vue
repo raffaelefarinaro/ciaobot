@@ -48,7 +48,16 @@
                 @lean="railLean = $event"
                 @pull="emit('pull', $event)"
                 @pull-end="(dy: number, v: number) => emit('pull-end', dy, v)"
-              />
+              >
+                <template #recent="{ close, headingId }">
+                  <RecentChatList
+                    :chat-id="chat.chat_id"
+                    :workspace="project?.workspace ?? ''"
+                    :heading-id="headingId"
+                    @select="id => { close(); void onTitleRailSelect(id) }"
+                  />
+                </template>
+              </TitleRail>
             </ItemTitleRow>
           </div>
         </div>
@@ -1511,6 +1520,7 @@ import ItemTitleRow from './ItemTitleRow.vue'
 import { railLeanStyle, railMotionClass, type RailItem } from '../lib/titleRail'
 import QueuedMessageMenu from './QueuedMessageMenu.vue'
 import ChatHeaderMoreMenu from './ChatHeaderMoreMenu.vue'
+import RecentChatList from './RecentChatList.vue'
 import ComposerAttachButton from './ComposerAttachButton.vue'
 import ComposerAttachmentChip from './ComposerAttachmentChip.vue'
 import ComposerDropOverlay from './ComposerDropOverlay.vue'
