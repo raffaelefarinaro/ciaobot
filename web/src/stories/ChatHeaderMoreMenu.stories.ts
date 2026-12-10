@@ -5,39 +5,30 @@ import ChatHeaderMoreMenu from '../components/ChatHeaderMoreMenu.vue'
 import { assertQuietFence, connectedOwnerStory, seedInbox } from './notificationInboxFixture'
 import { headerHistory } from './headerHistoryFixture'
 
-const meta = { id: 'chat-header-more-menu', title: 'Chat/ChatHeaderMoreMenu', component: ChatHeaderMoreMenu, args: { canArchive: true } } satisfies Meta<typeof ChatHeaderMoreMenu>
+const meta = { id: 'chat-header-more-menu', title: 'Chat/ChatHeaderMoreMenu', component: ChatHeaderMoreMenu } satisfies Meta<typeof ChatHeaderMoreMenu>
 export default meta
 type Story = StoryObj<typeof meta>
-const renderMenu = (archive: boolean, count: boolean) => connectedOwnerStory({ component: ChatHeaderMoreMenu, props: { canArchive: archive }, seed: pinia => seedInbox(pinia, count ? { chats: 'rows' } : {}), label: 'chat menu' })
+const renderMenu = (count: boolean) => connectedOwnerStory({ component: ChatHeaderMoreMenu, seed: pinia => seedInbox(pinia, count ? { chats: 'rows' } : {}), label: 'chat menu' })
 export const Default: Story = {
-  render: () => renderMenu(true, false),
-  play: async ({ canvas, userEvent }) => {
-    await assertQuietFence(canvas)
-    await userEvent.click(canvas.getByRole('button', { name: 'More chat actions' }))
-    await waitFor(() => expect(screen.getByText('Chat details')).toBeTruthy())
-    expect(screen.getByText('Archive')).toBeTruthy()
-    expect(screen.getByText('Notifications')).toBeTruthy()
-    await userEvent.keyboard('{Escape}')
-    await waitFor(() => expect(screen.queryByText('Chat details')).toBeNull())
-  },
-}
-export const NoArchive: Story = {
-  args: { canArchive: false }, render: () => renderMenu(false, false),
+  render: () => renderMenu(false),
   play: async ({ canvas, userEvent }) => {
     await assertQuietFence(canvas)
     await userEvent.click(canvas.getByRole('button', { name: 'More chat actions' }))
     await waitFor(() => expect(screen.getByText('Chat details')).toBeTruthy())
     expect(screen.queryByText('Archive')).toBeNull()
+    expect(screen.getByText('Notifications')).toBeTruthy()
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByText('Chat details')).toBeNull())
   },
 }
 export const Unread: Story = {
-  render: () => renderMenu(true, true),
+  render: () => renderMenu(true),
   play: async ({ canvas }) => { await assertQuietFence(canvas); expect(canvas.getByRole('button', { name: 'More chat actions, 3 unread notifications' })).toBeTruthy() },
 }
 const actionOwner = defineComponent({
   setup() {
     const event = ref('none')
-    return () => [h(ChatHeaderMoreMenu, { canArchive: true, onDetails: () => { event.value = 'details' }, onArchive: () => { event.value = 'archive' } }), h('p', { 'data-testid': 'menu-event' }, event.value)]
+    return () => [h(ChatHeaderMoreMenu, { onDetails: () => { event.value = 'details' } }), h('p', { 'data-testid': 'menu-event' }, event.value)]
   },
 })
 export const Actions: Story = {
@@ -48,14 +39,10 @@ export const Actions: Story = {
     await waitFor(() => expect(screen.getByText('Chat details')).toBeTruthy())
     await userEvent.click(screen.getByText('Chat details'))
     expect(canvas.getByTestId('menu-event').textContent).toBe('details')
-    await userEvent.click(canvas.getByRole('button', { name: 'More chat actions' }))
-    await waitFor(() => expect(screen.getByText('Archive')).toBeTruthy())
-    await userEvent.click(screen.getByText('Archive'))
-    expect(canvas.getByTestId('menu-event').textContent).toBe('archive')
   },
 }
 export const Notifications: Story = {
-  render: () => renderMenu(true, true),
+  render: () => renderMenu(true),
   play: async ({ canvas, userEvent }) => {
     await assertQuietFence(canvas)
     const trigger = canvas.getByRole('button', { name: 'More chat actions, 3 unread notifications' })
@@ -71,7 +58,7 @@ export const Notifications: Story = {
   },
 }
 export const History: Story = {
-  render: () => headerHistory(defineComponent({ render: () => h(ChatHeaderMoreMenu, { canArchive: true }) })),
+  render: () => headerHistory(defineComponent({ render: () => h(ChatHeaderMoreMenu) })),
   play: async ({ canvas, userEvent }) => {
     await waitFor(() => expect(canvas.getByTestId('history-ready').textContent).toBe('ready'))
     await userEvent.click(canvas.getByRole('button', { name: 'More chat actions' }))

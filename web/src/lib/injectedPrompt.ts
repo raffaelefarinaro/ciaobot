@@ -3,7 +3,7 @@
 // typed records for InjectedPromptCard.
 // Pure: no state and no Vue imports. The formats mirror the Python builders
 // named next to each pattern; change them together.
-import { classifyError } from './errorAttribution'
+import { classifyError, hasRetryError } from './errorAttribution'
 import type { TurnOrigin } from './types'
 
 export type RunVerdict = 'ok' | 'cancelled' | 'failed' | 'unknown'
@@ -252,9 +252,7 @@ export function errorNoticePrompt(text: string, retried = false): InjectedPrompt
 }
 
 export function retryScheduledNotice(text: string): InjectedPrompt {
-  return !text.trim() || text === 'manual' || text === 'mcp'
-    ? { kind: 'retry_scheduled' }
-    : errorNoticePrompt(text)
+  return hasRetryError(text) ? errorNoticePrompt(text) : { kind: 'retry_scheduled' }
 }
 
 const ERROR_HINT_MAX = 200

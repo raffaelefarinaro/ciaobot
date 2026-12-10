@@ -1,17 +1,22 @@
 import type { ChatInfo } from './types'
 
-export type HomeTierKey = 'needsYou' | 'working' | 'unread' | 'quiet' | 'older'
+export type HomeTierKey = 'needsYou' | 'working' | 'unread' | 'retry' | 'quiet' | 'older'
 
 export interface HomeTiers {
   needsYou: ChatInfo[]
   working: ChatInfo[]
   unread: ChatInfo[]
+  retry: ChatInfo[]
   quiet: ChatInfo[]
   older: ChatInfo[]
 }
 
 export function chatActivityTimestamp(chat: Pick<ChatInfo, 'last_activity_at' | 'created_at'>): string {
   return chat.last_activity_at || chat.created_at
+}
+
+export function hasAutomaticRetry(chat: Pick<ChatInfo, 'retry'>): boolean {
+  return chat.retry?.status === 'pending' && !chat.retry.manual_only
 }
 
 export function ageBucket(iso: string, now: Date = new Date()): 'fresh' | 'week' | 'older' {
@@ -45,7 +50,7 @@ export function groupHomeTiers(
   isUnread: (chatId: string) => boolean,
   now: Date = new Date(),
 ): HomeTiers {
-  const tiers: HomeTiers = { needsYou: [], working: [], unread: [], quiet: [], older: [] }
+  const tiers: HomeTiers = { needsYou: [], working: [], unread: [], retry: [], quiet: [], older: [] }
   const ordered = chats.slice().sort((a, b) =>
     chatActivityTimestamp(b).localeCompare(chatActivityTimestamp(a)),
   )
@@ -53,6 +58,11 @@ export function groupHomeTiers(
   for (const chat of ordered) {
     if (isNeedsYou(chat.chat_id)) {
       tiers.needsYou.push(chat)
+    } else if (hasAutomaticRetry(chat)) {
+      // A pending retry is secondary while work runs; otherwise give it its own
+      // row group. Its unread eye stays available in either group.
+      const tier = isWorking(chat.chat_id) ? 'working' : 'retry'
+      tiers[tier].push(chat)
     } else if (isUnread(chat.chat_id)) {
       // Ahead of both working and the age check: an unread chat is worth
       // surfacing even while another chat is actively running, and even if
@@ -71,9 +81,8 @@ export function groupHomeTiers(
   return tiers
 }
 
-/** The order Home renders its tiers in (HomeRecentChats tierEntries: needs you, unread, working, earlier = quiet + older):
- * a finished reply waiting to be read comes before a chat still working. */
-export const HOME_TIER_ORDER: readonly HomeTierKey[] = ['needsYou', 'unread', 'working', 'quiet', 'older']
+/** A finished reply comes before active work, then scheduled retries and earlier chats. */
+export const HOME_TIER_ORDER: readonly HomeTierKey[] = ['needsYou', 'unread', 'working', 'retry', 'quiet', 'older']
 
 export interface OrderedHomeChat {
   chat: ChatInfo

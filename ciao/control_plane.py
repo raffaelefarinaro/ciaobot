@@ -1765,6 +1765,20 @@ class CiaoControlPlane:
         """
         return self._project_review(self._resolve_project(principal, project_id))
 
+    def project_repo_link_review(
+        self, principal: AgentPrincipal, project_id: str, repo_path: str,
+    ) -> dict[str, Any]:
+        """Prepare an app review without reading the proposed path or linking it."""
+        project = self._resolve_project(principal, project_id)
+        proposed = repo_path.strip()
+        if not proposed.startswith("/") or len(proposed) > 4096 or not proposed.isprintable():
+            raise ControlPlaneError("invalid_input", "Provide an absolute repository folder path.")
+        return _ok({
+            "state": "review_required",
+            "project_id": project.project_id,
+            "href": f"/project/{quote(project.project_id, safe='')}?linkRepo={quote(proposed, safe='')}",
+        })
+
     @staticmethod
     def _project_review(project: Any) -> dict[str, Any]:
         return _ok({

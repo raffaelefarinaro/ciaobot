@@ -60,6 +60,7 @@ const SETTINGS_HREFS = [
 const APP_ROUTE_HREFS = new Set([...PAGE_HREFS, ...SETTINGS_HREFS])
 const TASK_HREF = /^\/tasks\/([0-9a-f]{32})$/
 const TASK_DELETE_REVIEW_HREF = /^\/tasks\/([0-9a-f]{32})\?reviewDelete=([0-9a-f]{64})&reviewWorkspace=([A-Za-z0-9][A-Za-z0-9_-]{0,63})$/
+const REPO_LINK_REVIEW_HREF = /^\/project\/[A-Za-z0-9_-]{1,128}\?linkRepo=%2[fF](?:[A-Za-z0-9_.~-]|%[0-9a-fA-F]{2})+$/
 const SCHEDULE_DRAFT_HREF = /^\/automations\/drafts\/([0-9a-f]{32})$/
 const QUEUE_QUESTION_HREF = /^\/memory\/queue\?question=q-[0-9a-f]{32}$/
 export function parseScheduleDraftHref(href: string): string | null {
@@ -93,6 +94,7 @@ export function isAppRouteHref(href: string): boolean {
   return APP_ROUTE_HREFS.has(raw)
     || parseTaskHref(raw) !== null
     || TASK_DELETE_REVIEW_HREF.test(raw)
+    || (raw.length <= 16384 && REPO_LINK_REVIEW_HREF.test(raw))
     || parseScheduleHref(raw) !== null
     || parseScheduleDraftHref(raw) !== null
     || parseChatHref(raw) !== null

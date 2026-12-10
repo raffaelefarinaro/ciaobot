@@ -23,7 +23,7 @@ test.describe('phone chat header', () => {
     await expect(page.locator('.chat-title-row .title-rail-track')).toHaveCount(0)
   })
 
-  test('drops the close X and code badge, widens the title, and anchors the bell badge to the icon', async ({ page }) => {
+  test('left-aligns the chat title beside a 44px Archive button and keeps the notification dot on ⋯', async ({ page }) => {
     // A memory pass never reaches the inbox, so seed the ordinary unread chat
     // this layout claim needs (the same way notification-inbox.spec.ts does).
     await seedInbox(page, {
@@ -45,11 +45,21 @@ test.describe('phone chat header', () => {
     expect(rail.width).toBeGreaterThan(220)
     await expect(page.getByRole('button', { name: 'Next chat' })).toHaveCount(0)
 
-    // The bell and Back moved into the ⋯ menu, so the header holds ☰, the title and ⋯.
+    // The bell and Back live in ⋯, beside the standalone Archive control.
     await expect(page.locator('.header-trail .notif-bell')).toBeHidden()
     await expect(page.locator('.header-back')).toBeHidden()
     await expect(page.locator('.work-inspector-trigger--header')).toBeHidden()
-    await expect(page.locator('.chat-archive-btn')).toBeHidden()
+    const archive = page.getByRole('button', { name: 'Archive chat', exact: true })
+    await expect(archive).toBeVisible()
+    const archiveBox = (await archive.boundingBox())!
+    expect(archiveBox.width).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    expect(archiveBox.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    const current = page.locator('.chat-title-row .title-rail-item[aria-current="page"]')
+    const title = (await current.locator('.title-rail-title').boundingBox())!
+    const project = (await current.locator('.title-rail-project').boundingBox())!
+    expect(Math.abs(title.x - project.x)).toBeLessThanOrEqual(1)
+    expect(title.x - rail.x).toBeLessThanOrEqual(8)
+    expect(title.x + title.width).toBeLessThan(archiveBox.x)
     const more = page.getByRole('button', { name: /^More chat actions/ })
     await expect(more).toBeVisible()
     const icon = (await more.locator('svg').boundingBox())!
@@ -60,12 +70,19 @@ test.describe('phone chat header', () => {
       && badge.y < icon.y + icon.height && badge.y + badge.height > icon.y
     expect(overlaps, `dot ${JSON.stringify(badge)} floats off the ⋯ icon ${JSON.stringify(icon)}`).toBe(true)
 
+    await archive.tap()
+    const confirm = page.getByRole('dialog', { name: 'Archive chat' })
+    await expect(confirm).toBeVisible()
+    await confirm.getByRole('button', { name: 'Cancel' }).click()
+    await expect(confirm).toBeHidden()
+    await expect(page).toHaveURL(/\/chat\/alpha-chat-1$/)
+
     await openChatDetails(page)
     await expect(page.locator('#chat-work-rail .chat-repo-section')).toBeVisible()
     await expect(page.locator('#chat-work-rail .chat-repo-section .chat-repo-row').first()).toBeVisible()
   })
 
-  test('the ⋯ menu holds Chat details, Notifications, Archive and Back', async ({ page }) => {
+  test('the ⋯ menu holds Chat details, Notifications and Back', async ({ page }) => {
     // Back needs in-app history, so reach the chat from Home through the inbox
     // (its row navigates), not by a full load.
     await seedInbox(page, {
@@ -88,7 +105,7 @@ test.describe('phone chat header', () => {
     const names = menu.getByRole('menuitem')
     await expect(names.filter({ hasText: 'Chat details' })).toBeVisible()
     await expect(names.filter({ hasText: 'Notifications' })).toBeVisible()
-    await expect(names.filter({ hasText: 'Archive' })).toBeVisible()
+    await expect(names.filter({ hasText: 'Archive' })).toHaveCount(0)
     await expect(names.filter({ hasText: /^Back to/ })).toBeVisible()
     for (const item of await names.all()) {
       expect((await item.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)

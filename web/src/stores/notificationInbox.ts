@@ -103,7 +103,7 @@ export const useNotificationInboxStore = defineStore('notificationInbox', () => 
       if (!inWorkspace.has(chat.project_id)) continue
       const id = chat.chat_id
       const needsInput = projects.chatNeedsInput(id)
-      const failed = projects.chatFailed(id)
+      const failed = projects.chatNeedsManualRetry(chat) && projects.chatFailed(id)
       const needsYou = projects.chatNeedsYou(id)
       const unread = projects.chatUnread(id) > 0
       // Perf only: the projection would emit no row for a chat with no flag.

@@ -9,6 +9,7 @@ import {
   type UploadProgressHandler,
 } from '../lib/chatAttachments'
 import { buildFixPrompt } from '../lib/fixError'
+import { hasAutomaticRetry } from '../lib/homeLanes'
 import { isCareChat } from '../lib/automationWorkspace'
 import { isPlausibleFilePath } from '../lib/filePaths'
 import { activityLines, permissionActivityLine } from '../lib/chatActivity'
@@ -1878,10 +1879,14 @@ export const useProjectStore = defineStore('projects', () => {
     return !chatIsWorking(chatId)
   }
 
+  function chatNeedsManualRetry(chat: ChatInfo): boolean {
+    if (chat.archived || hasAutomaticRetry(chat) || chatIsRunning(chat.chat_id)) return false
+    return Boolean(chat.retry?.status === 'pending' && chat.retry.manual_only) || chatFailed(chat.chat_id)
+  }
+
   // Whether the user is the one this chat is waiting on: a live question or
-  // permission card (`chatNeedsInput`), a chat whose last turn failed
-  // (`chatFailed`, until a new turn starts or a newer run of its routine
-  // supersedes it), or a delegated board task whose agent stopped for them — it
+  // permission card (`chatNeedsInput`), an idle chat that needs a manual
+  // retry, or a delegated board task whose agent stopped for them — it
   // reported needs input or blocked, or ended without a report. The reply goes
   // in the chat either way, so Home files these under "Needs you" and all count
   // as attention. Deliberately separate from `chatNeedsInput`, which drives the
@@ -1894,10 +1899,10 @@ export const useProjectStore = defineStore('projects', () => {
     // announce and is intentionally not counted here.
     if (chatIsMemoryPass(chatId)) return false
     if (chatNeedsInput(chatId)) return true
-    if (chatFailed(chatId)) return true
     if (chatActions.value[chatId]?.length) return true
     const chat = chats.value.find(c => c.chat_id === chatId)
-    if (!chat) return false
+    if (!chat || chat.archived) return false
+    if (chatNeedsManualRetry(chat)) return true
     // Only the loaded workspace's tasks are held, and slugs collide across
     // workspaces: another workspace's chat must not resolve against them.
     const workspace = projects.value.find(p => p.project_id === chat.project_id)?.workspace
@@ -2955,7 +2960,7 @@ export const useProjectStore = defineStore('projects', () => {
     return p
   }
 
-  async function updateProject(projectId: string, updates: { name?: string; context?: string; repo_path?: string }) {
+  async function updateProject(projectId: string, updates: { name?: string; context?: string; repo_path?: string; require_canonical_repo?: boolean }) {
     const p = await api.patch<ProjectInfo>(`/api/projects/${projectId}`, updates)
     const idx = projects.value.findIndex(x => x.project_id === projectId)
     if (idx >= 0) projects.value[idx] = p
@@ -7723,7 +7728,7 @@ export const useProjectStore = defineStore('projects', () => {
     streamingTextFor, liveSubagentActivityFor, streamingThinkingFor, queuedFor, timelineFor,
     deniedToolUseIdsFor, streamStartedAtFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
     isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,
-    chatUnread, chatNeedsInput, chatFailed, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead,
+    chatUnread, chatNeedsInput, chatFailed, chatNeedsManualRetry, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead,
     recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, workspaceIsStreaming, projectFor,
     chatPostprocess,
     memoryPassNeedsAttention, memoryInsightRows,

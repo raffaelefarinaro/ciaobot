@@ -27,20 +27,21 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from stat import S_ISDIR, S_ISREG
-from typing import TYPE_CHECKING, Any, Callable, Iterable
+from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Iterable, Iterator
 
 # Imported lazily inside the handlers (see `_housekeeping_context`); only
 # the annotations need the name at module scope.
 if TYPE_CHECKING:
     from ciao import operator_actions
 
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, quote, urlsplit
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from starlette.datastructures import QueryParams
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from ciao.claude_trim import catalog_payload
 from ciao.git_proc import EXACT_BYTES
@@ -1449,6 +1450,9 @@ async def project_detail(request: Request) -> JSONResponse:
     repo_path = body.get("repo_path")
     if repo_path is not None and not isinstance(repo_path, str):
         return JSONResponse({"error": "repo_path must be a string"}, status_code=400)
+    require_canonical_repo = body.get("require_canonical_repo", False)
+    if not isinstance(require_canonical_repo, bool):
+        return JSONResponse({"error": "require_canonical_repo must be a boolean"}, status_code=400)
     try:
         project = pcm.update_project(
             project_id,
@@ -1456,7 +1460,10 @@ async def project_detail(request: Request) -> JSONResponse:
             context=body.get("context"),
             vault_folder=body.get("vault_folder"),
             repo_path=repo_path,
+            require_canonical_repo=require_canonical_repo,
         )
+    except repo_link.RepoPathConfirmationRequired as exc:
+        return JSONResponse({"error": str(exc), "canonical_repo_path": exc.canonical_path}, status_code=409)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     if project is None:
@@ -3307,6 +3314,9 @@ _WORKSPACE_FILE_EXTS = frozenset({
 # sample secrets. The viewer is a read-only inspector and should not serve
 # them even though they are under workspace_root.
 _WORKSPACE_FILE_MAX_BYTES = 2 * 1024 * 1024  # 2 MB
+_WORKSPACE_FILE_DISPLAY_BYTES = 10 * 1024 * 1024
+_WORKSPACE_FILE_LARGE_DISPLAY_BYTES = 50 * 1024 * 1024
+_HTML_FILE_EXTS = frozenset({".html", ".htm"})
 _LINE_SUFFIX_RE = re.compile(r":\d+$")
 
 # Images embedded in vault markdown docs (e.g. `![](images/foo.png)`) are
@@ -3656,7 +3666,7 @@ def _mention_file_path(canon: Path) -> str | None:
     """The canonical path if it is a regular file the viewers serve, within its size cap."""
     suffix = canon.suffix.lower()
     if suffix in _WORKSPACE_FILE_EXTS:
-        cap = _WORKSPACE_FILE_MAX_BYTES
+        cap = _WORKSPACE_FILE_MAX_BYTES if suffix in _HTML_FILE_EXTS else _WORKSPACE_FILE_LARGE_DISPLAY_BYTES
     elif suffix in _WORKSPACE_IMAGE_EXTS:
         cap = _WORKSPACE_IMAGE_MAX_BYTES
     elif suffix in _WORKSPACE_BINARY_EXTS:
@@ -3902,6 +3912,9 @@ async def workspace_file(request: Request) -> Response:
     config = request.app.state.config
     raw = request.query_params.get("path", "").strip()
     roots = _allowed_roots(config)
+    display = request.query_params.get("display")
+    if display == "large" and not Path(raw).is_absolute():
+        return JSONResponse({"error": "large preview requires the resolved file path"}, status_code=400)
     # `exact=1` turns the fuzzy fallback off. Fuzzy resolution ends in a bare
     # filename match against the primary root, which is right for a link a
     # model emitted with an approximate path and wrong for a caller naming one
@@ -3909,13 +3922,17 @@ async def workspace_file(request: Request) -> Response:
     # would otherwise serve `personal/AGENTS.md` with a 200, and the caller
     # cannot tell. The sidebar's guide card probes with it for that reason.
     exact = request.query_params.get("exact", "").strip().lower() in {"1", "true", "yes"}
-    result = _resolve_workspace_path(roots, raw, allow_fuzzy=not exact)
+    result = _resolve_workspace_path(roots, raw, allow_fuzzy=not exact and display != "large")
     if isinstance(result, Response):
         return result
     resolved = result
+    if display == "large" and resolved != Path(raw):
+        return JSONResponse({"error": "file location changed"}, status_code=404)
 
     if resolved.suffix.lower() not in _WORKSPACE_FILE_EXTS:
         return JSONResponse({"error": "unsupported type"}, status_code=415)
+    if resolved.suffix.lower() not in _HTML_FILE_EXTS and display in {"normal", "large"}:
+        return _workspace_text_display(resolved, large=display == "large", head=request.method == "HEAD")
     if resolved.stat().st_size > _WORKSPACE_FILE_MAX_BYTES:
         return JSONResponse({"error": "file too large"}, status_code=413)
 
@@ -3933,6 +3950,55 @@ async def workspace_file(request: Request) -> Response:
         media_type="text/plain; charset=utf-8",
         headers={"Cache-Control": "no-cache"},
     )
+
+
+class _TextDisplayResponse(StreamingResponse):
+    def __init__(self, stream: BinaryIO, size: int, headers: dict[str, str]):
+        self._stream = stream
+        super().__init__(self._chunks(size), media_type="text/plain; charset=utf-8", headers=headers)
+
+    def _chunks(self, remaining: int) -> Iterator[bytes]:
+        while remaining:
+            chunk = self._stream.read(min(64 * 1024, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+            yield chunk
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._stream.close()
+
+
+def _workspace_text_display(path: Path, *, large: bool, head: bool) -> Response:
+    limit = _WORKSPACE_FILE_LARGE_DISPLAY_BYTES if large else _WORKSPACE_FILE_DISPLAY_BYTES
+    headers = {"Cache-Control": "no-store"}
+    try:
+        stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
+    except OSError:
+        return JSONResponse({"error": "file unavailable"}, status_code=404, headers=headers)
+    response: _TextDisplayResponse | None = None
+    try:
+        info = os.fstat(stream.fileno())
+        if not S_ISREG(info.st_mode):
+            return JSONResponse({"error": "file unavailable"}, status_code=404, headers=headers)
+        if info.st_size > limit:
+            if not large and info.st_size <= _WORKSPACE_FILE_LARGE_DISPLAY_BYTES:
+                headers["X-Ciao-Display-Path"] = quote(path.as_posix(), safe="", errors="surrogateescape")
+            return JSONResponse({"error": "file too large"}, status_code=413, headers=headers)
+        if large or info.st_size > _WORKSPACE_FILE_MAX_BYTES:
+            headers["X-Ciao-Plain-Text"] = "1"
+        if head:
+            return Response(headers=headers, media_type="text/plain; charset=utf-8")
+        response = _TextDisplayResponse(stream, info.st_size, headers)
+    except OSError:
+        return JSONResponse({"error": "file unavailable"}, status_code=404, headers=headers)
+    finally:
+        if response is None:
+            stream.close()
+    return response
 
 
 async def workspace_file_path(request: Request) -> Response:

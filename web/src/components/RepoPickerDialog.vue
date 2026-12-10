@@ -6,6 +6,7 @@
         <DialogTitle as="p" class="repo-title">{{ currentPath ? 'Change repository' : 'Link a repository' }}</DialogTitle>
         <DialogDescription as="p" class="repo-hint">
           Chats in this project keep working in the workspace and also get the repository's AGENTS.md and skills.
+          <template v-if="suggestedPath"> Review the folder proposed for {{ projectName }}. Chats can write to the linked checkout when their permission mode allows it.</template>
         </DialogDescription>
 
         <p id="repo-picker-found" class="repo-label">Found on this computer</p>
@@ -49,7 +50,7 @@
           <p v-if="saveError" id="repo-picker-error" class="repo-note repo-note--error" role="alert">{{ saveError }}</p>
           <div class="repo-actions">
             <DialogClose as-child>
-              <button type="button" class="repo-action repo-action--cancel">Cancel</button>
+              <button ref="cancelButton" type="button" class="repo-action repo-action--cancel">Cancel</button>
             </DialogClose>
             <button type="submit" class="repo-action repo-action--primary" :disabled="!canSubmit">
               {{ saving ? 'Saving…' : (currentPath ? 'Change' : 'Link') }}
@@ -73,10 +74,17 @@ import {
 } from 'reka-ui'
 import { computed, nextTick, ref, watch } from 'vue'
 import { api } from '../lib/api'
+import { errorPayload } from '../lib/errorMessage'
 import { useProjectStore } from '../stores/projects'
 import type { RepoCandidate } from '../lib/types'
 
-const props = defineProps<{ open: boolean; projectId: string; currentPath: string | null }>()
+const props = defineProps<{
+  open: boolean
+  projectId: string
+  projectName?: string
+  currentPath: string | null
+  suggestedPath?: string
+}>()
 const emit = defineEmits<{ close: []; linked: [] }>()
 
 const store = useProjectStore()
@@ -87,6 +95,7 @@ const pathDraft = ref('')
 const saving = ref(false)
 const saveError = ref('')
 const pathInput = ref<HTMLInputElement | null>(null)
+const cancelButton = ref<HTMLButtonElement | null>(null)
 let loadSeq = 0
 
 async function loadCandidates() {
@@ -122,10 +131,18 @@ async function submit() {
   saving.value = true
   saveError.value = ''
   try {
-    await store.updateProject(props.projectId, { repo_path: pathDraft.value.trim() })
+    await store.updateProject(props.projectId, {
+      repo_path: pathDraft.value.trim(),
+      ...(props.suggestedPath ? { require_canonical_repo: true } : {}),
+    })
     emit('linked')
     emit('close')
   } catch (e) {
+    const canonical = errorPayload(e)?.canonical_repo_path
+    if (typeof canonical === 'string' && canonical !== pathDraft.value) {
+      pathDraft.value = canonical
+      await nextTick()
+    }
     saveError.value = e instanceof Error ? e.message : 'Could not link the repository.'
   } finally {
     saving.value = false
@@ -136,14 +153,14 @@ watch(pathDraft, () => { saveError.value = '' })
 
 function onOpenAutoFocus(event: Event) {
   event.preventDefault()
-  void nextTick(() => pathInput.value?.focus())
+  void nextTick(() => (props.suggestedPath ? cancelButton.value : pathInput.value)?.focus())
 }
 
 watch(
   () => props.open,
-  value => {
-    if (!value) return
-    pathDraft.value = props.currentPath ?? ''
+  open => {
+    if (!open) return
+    pathDraft.value = props.suggestedPath ?? props.currentPath ?? ''
     saveError.value = ''
     saving.value = false
     void loadCandidates()

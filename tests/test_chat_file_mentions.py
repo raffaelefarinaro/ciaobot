@@ -358,10 +358,10 @@ def test_line_suffix_and_file_type_size_rules(tmp_path):
 
     text = _write(vault / "big.md")
     with text.open("r+b") as f:
-        f.truncate(2 * 1024 * 1024)
+        f.truncate(50 * 1024 * 1024)
     over_text = _write(vault / "over.md")
     with over_text.open("r+b") as f:
-        f.truncate(2 * 1024 * 1024 + 1)
+        f.truncate(50 * 1024 * 1024 + 1)
     image = _write(vault / "pic.png")
     with image.open("r+b") as f:
         f.truncate(15 * 1024 * 1024)

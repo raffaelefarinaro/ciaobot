@@ -3,7 +3,7 @@
     ref="root"
     class="title-rail"
     :class="{ 'title-rail--settled': !moving }"
-    :style="{ paddingLeft: `${pad.left}px`, paddingRight: `${pad.right}px`, '--pad-l': `${pad.left}px`, '--pad-r': `${pad.right}px` }"
+    :style="{ '--pad-l': `${pad.left}px`, '--pad-r': `${pad.right}px` }"
     role="group"
     :aria-label="`${groupLabel}, ${neighbours.index + 1} of ${items.length}`"
     @pointerdown="onPointerDown"
@@ -421,13 +421,21 @@ onBeforeUnmount(() => {
 /* The current title is centred in the space between close and the header actions,
    with its project under it. The position is a segmented track on the header's
    bottom edge, so nothing but the title and project sits on the text lines. */
-.title-rail { touch-action: pinch-zoom; position: relative; display: flex; flex-direction: column; justify-content: center; min-width: 0; flex: 1 1 auto; }
+.title-rail {
+  --title-rail-pad-left: var(--pad-l);
+  --title-rail-pad-right: var(--pad-r);
+  --title-rail-item-align: center;
+  padding-left: var(--title-rail-pad-left);
+  padding-right: var(--title-rail-pad-right);
+  touch-action: pinch-zoom; position: relative; display: flex; flex-direction: column;
+  justify-content: center; min-width: 0; flex: 1 1 auto;
+}
 /* Never make this strip user-scrollable (overflow auto or scroll): on iOS 26+ a native
    scroller near the top edge gets the system's soft scroll-edge blur over the title.
    Swipes are handled by the pointer and wheel handlers; scrollLeft still moves it. */
 .title-rail-strip { position: relative; display: flex; overflow: hidden; touch-action: pinch-zoom; min-width: 0; }
 .title-rail-item { flex: 0 0 100%; min-height: var(--touch); min-width: 0;
-  padding: 0 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; border: 0; background: none; color: var(--fg);
+  padding: 0 8px; display: flex; flex-direction: column; align-items: var(--title-rail-item-align); justify-content: center; border: 0; background: none; color: var(--fg);
   font: inherit; text-align: center; cursor: default; }
 .title-rail-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius-xs); }
 .title-rail-line { flex: none; display: flex; align-items: center; justify-content: center; gap: 6px; max-width: 100%; min-width: 0; }
@@ -447,7 +455,7 @@ onBeforeUnmount(() => {
 }
 /* On the header's bottom edge: the measured drop sets `bottom`; this fallback is the
    61px desktop header with the rail centred in it. */
-.title-rail-track { --gap: 3px; position: absolute; left: calc(var(--pad-l, 0px) + (100% - var(--pad-l, 0px) - var(--pad-r, 0px)) / 2); bottom: calc((var(--touch) - 61px) / 2); transform: translateX(-50%);
+.title-rail-track { --gap: 3px; position: absolute; left: calc(var(--title-rail-pad-left) + (100% - var(--title-rail-pad-left) - var(--title-rail-pad-right)) / 2); bottom: calc((var(--touch) - 61px) / 2); transform: translateX(-50%);
   width: min(60%, calc(var(--n) * 31px)); height: 2px; display: flex; gap: var(--gap); pointer-events: none; }
 .title-rail-seg { flex: 1 1 0; min-width: 4px; height: 2px; border-radius: 1px; background: var(--border-strong); }
 .title-rail-seg-current { position: absolute; top: 0; left: 0; height: 2px; border-radius: 1px; background: var(--fg);

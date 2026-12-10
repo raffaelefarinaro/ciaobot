@@ -108,7 +108,7 @@ edited text or sends mail.
 | POST | `/api/chats/{chat_id}/images` | Upload chat images; a HEIC/HEIF photo becomes a JPEG (macOS), or else returns a `file_ref` plus `notice` instead of a `ref`. A refused image is still a 200 entry, `{error, filename}` (e.g. `Larger than the 10 MB image limit.`); clients must show it rather than send without the image |
 | POST | `/api/chats/{chat_id}/attachments` | Save original files in the active project folder; the browser receives opaque `file_refs`, not server paths |
 | GET | `/api/images/{ref}` | Read uploaded image blob |
-| GET | `/api/workspace-file` | Read allowed text file |
+| GET | `/api/workspace-file` | Read allowed text file (2 MiB by default). Non-HTML previews allow 10 MiB with `display=normal`. A 413 with `X-Ciao-Display-Path` offers **Display anyway**: request that percent-encoded canonical path with `display=large` (50 MiB, exact lookup). `X-Ciao-Plain-Text: 1` selects read-only plain text. |
 | GET | `/api/workspace-file-path?path=...` | Canonical absolute identity of a pinnable file (relative paths anchor to `workspace_root`, exact match only, text-viewer extensions and MP4). A caller holding a viewer path resolves it here before pinning it to a chat, because a pin anchors relative paths to the chat agent root. 400 bad path, 404 missing, 415 unsupported type |
 | GET | `/api/system-prompt` | The Ciaobot core (`ciao/system_prompt.md`) that every provider receives: OpenCode as a system instruction, ACP agents (Claude, Codex) at the head of each session's first prompt. `{text, chars}`. Read-only; shown in Chat details → Always loaded |
 | GET | `/api/chats/{chat_id}/file-path?path=...` | Resolve an allowlisted chat file to its canonical absolute identity, relative to the chat agent root; fuzzy-matched only inside the chat's agent and vault roots |
@@ -545,6 +545,8 @@ curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/proje
   -d '{"context":"Track the kitchen rebuild"}'
 
 # Link a local git checkout (must be the checkout's top level; 400 with the reason otherwise).
+# The app's MCP review passes require_canonical_repo: true. If resolving the
+# path changes it, PATCH returns 409 with canonical_repo_path and changes nothing.
 curl -sS -b /tmp/ciao.jar -X PATCH "http://localhost:${PWA_PORT:-8443}/api/projects/$PID" \
   -H 'content-type: application/json' \
   -d '{"repo_path":"/Users/me/repos/myapp"}'
@@ -1624,7 +1626,7 @@ A managed `schedule` call (MCP `create` or `update`) whose result saved a schedu
 
 Membership is the registered workspace of the chat's project, and nothing else. A missing project, an empty or unregistered workspace, or an invalid root never falls back to the primary workspace or the install root. The workspace's agent root and nested vault are searched, never the install root, so legacy install-relative spellings such as `memory-vault/work/README.md` are not discovered; use the vault-relative path or an absolute path inside the vault. A vault that equals or contains the install root, a root shared by two workspaces, or a root that contains another workspace's vault fails closed. Legacy installs with `vault_root="."` therefore get all-null rows by design.
 
-Matching is exact: no fuzzy, basename, stem, recursive or case-insensitive search, and no environment or percent expansion. Relative inputs resolve against each root and must stay inside it. Absolute paths and `~/` paths are accepted only when their canonical form is inside a root. `~otheruser`, UNC, device, network-share and foreign drive forms are null. A single final `:line` (1 through 2147483647) is stripped, and a malformed, zero or overflowing suffix is null. Only regular files with the viewers' extensions and caps are returned: text 2 MiB, image 15 MiB, binary 50 MiB. Excluded: `.env`, `.example`, extensionless files, directories and special files. A file is never read or converted. A repo is searched only in code mode, never for a memory-pass chat, and a recorded worktree that is gone or belongs to another repo is unavailable, with no main-checkout substitute. Nothing about the repo is published. The GET `/file-path` and `/api/workspace-file` viewer policy is unchanged; the viewers still serve allowlisted absolute host paths by design.
+Matching is exact: no fuzzy, basename, stem, recursive or case-insensitive search, and no environment or percent expansion. Relative inputs resolve against each root and must stay inside it. Absolute paths and `~/` paths are accepted only when their canonical form is inside a root. `~otheruser`, UNC, device, network-share and foreign drive forms are null. A single final `:line` (1 through 2147483647) is stripped, and a malformed, zero or overflowing suffix is null. Only regular files with the viewers' extensions and caps are returned: HTML 2 MiB, other text 50 MiB with **Display anyway** above 10 MiB, image 15 MiB, binary 50 MiB. Excluded: `.env`, `.example`, extensionless files, directories and special files. A file is never read or converted. A repo is searched only in code mode, never for a memory-pass chat, and a recorded worktree that is gone or belongs to another repo is unavailable, with no main-checkout substitute. Nothing about the repo is published. The viewers still serve allowlisted absolute host paths by design.
 
 **Folder listing (`GET /api/workspace-dir`)**
 

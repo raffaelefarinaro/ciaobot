@@ -186,7 +186,7 @@ export function guideRoutes(state: GuideStoryState): FixtureRoute[] {
 export function viewerRoutes(guidePath: string): FixtureRoute[] {
   return [
     { method: 'GET', path: '/api/vault-markdown-paths', respond: () => new Response(JSON.stringify({ paths: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }) },
-    { method: 'GET', path: `/api/workspace-file?path=${encodeURIComponent(guidePath)}`, respond: () => plainText(defaultGuideBody()) },
+    { method: 'GET', path: `/api/workspace-file?path=${encodeURIComponent(guidePath)}&display=normal`, respond: () => plainText(defaultGuideBody()) },
   ]
 }
 

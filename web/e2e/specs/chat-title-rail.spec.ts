@@ -66,7 +66,7 @@ test.describe('chat title rail, desktop', () => {
       strip.scrollLeft += strip.clientWidth * 0.3
       strip.dispatchEvent(new Event('scroll'))
     })
-    await page.setViewportSize({ width: 700, height: 800 })
+    await page.setViewportSize({ width: 820, height: 800 })
     const title = page.locator('.title-rail-item[aria-current="page"] .title-rail-title')
     const column = page.locator('.messages-content')
     await expect.poll(async () => {
@@ -74,6 +74,15 @@ test.describe('chat title rail, desktop', () => {
       return Math.abs((titleBox!.x + titleBox!.width / 2) - (columnBox!.x + columnBox!.width / 2))
     }).toBeLessThanOrEqual(2)
     await page.screenshot({ path: 'test-results/title-rail-resize-recenter.png' })
+
+    // Crossing into the phone layout anchors the same title to the left.
+    await page.setViewportSize({ width: 700, height: 800 })
+    const strip = page.locator('.title-rail-strip')
+    await expect.poll(async () => {
+      const [titleBox, stripBox] = await Promise.all([title.boundingBox(), strip.boundingBox()])
+      return Math.abs(titleBox!.x - stripBox!.x - 8)
+    }).toBeLessThanOrEqual(2)
+    await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
   })
 
   test('a large wheel fling advances one chat and ignores momentum while it loads', async ({ page }) => {

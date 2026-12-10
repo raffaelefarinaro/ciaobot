@@ -92,6 +92,45 @@ describe('PinnedFilePanel', () => {
     wrapper.unmount()
   })
 
+  it('keeps the approved large preview on refresh and clears it when the pin changes', async () => {
+    const wrapper = await mountPanel({ filePath: '/vault/first.txt' })
+    const canonical = '/vault/large.txt'
+    const select = '/vault/alias.txt'
+    const requests: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname !== '/api/workspace-file') return new Response('{}', { status: 404 })
+      const path = url.searchParams.get('path')
+      const mode = url.searchParams.get('display')
+      requests.push(`${path}:${mode}`)
+      if (path === select) {
+        return new Response('', { status: 413, headers: { 'X-Ciao-Display-Path': encodeURIComponent(canonical) } })
+      }
+      return new Response(path === canonical ? 'large text' : 'other text', {
+        headers: mode === 'large' ? { 'X-Ciao-Plain-Text': '1' } : {},
+      })
+    }))
+    await wrapper.setProps({ filePath: select })
+    await flushPromises()
+    await wrapper.get('button.file-download-recovery').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('pre').text()).toBe('large text')
+
+    const store = useProjectStore()
+    store.streaming = { 'chat-1': true }
+    await nextTick()
+    store.streaming = { 'chat-1': false }
+    await flushPromises()
+    expect(wrapper.get('pre').text()).toBe('large text')
+
+    await wrapper.setProps({ filePath: '/vault/other.txt' })
+    await flushPromises()
+    expect(requests).toEqual([
+      `${select}:normal`, `${canonical}:large`, `${canonical}:large`, '/vault/other.txt:normal',
+    ])
+    wrapper.unmount()
+  })
+
   it('uses a non-stealing focus scope for the pinned read popover', async () => {
     const wrapper = await mountPanel({ attach: true })
     const store = useProjectStore()

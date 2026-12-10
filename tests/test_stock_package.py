@@ -199,7 +199,7 @@ def _stock_instruction_files() -> list[tuple[str, str]]:
 #: Backticked data fields that share a managed tool's prefix but are not tools.
 _FIELD_NAMES = {
     "chat_id", "note_exists", "note_staleness_scan_failed", "note_type", "project_closure",
-    "project_id", "task_completion", "task_id", "vault_hygiene", "vault_root",
+    "project_id", "repo_path", "task_completion", "task_id", "vault_hygiene", "vault_root",
 }
 #: A stock file may say a command does not exist.
 _DENIED_COMMANDS = {("skills/ciao-capabilities/references/terminal.md", "terminal")}

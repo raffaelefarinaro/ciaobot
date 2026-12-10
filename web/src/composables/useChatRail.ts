@@ -27,7 +27,7 @@ export function useChatRail(currentChatId: () => string, openBeside?: (chatId: s
     const tierOf = new Map(orderedHomeChats(groupHomeTiers(
       chats,
       id => store.chatNeedsYou(id),
-      id => store.chatIsWorking(id),
+      id => store.chatIsRunning(id),
       id => store.chatUnread(id) > 0,
     )).map(e => [e.chat.chat_id, e.tier]))
     return sidebarProjectOrder(store.workspaceProjects).flatMap(p => store.projectChats(p.project_id)

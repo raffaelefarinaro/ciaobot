@@ -626,15 +626,14 @@ async def _op_project(service: CiaoMcpService, action: str, name: str = "", cont
     """Create, update, or restore a project in the active workspace.
 
     action:
-        "create"  — `name` is required; `context` and `repo_path` are optional.
-        "update"  — `project_id` (id or case-insensitive name; omit for the
-            active project). Only the fields you pass change: `name`,
-            `context`, `vault_folder` (a safe vault-folder binding),
-            `repo_path` ("" unlinks).
-        "restore" — restore the completed vault project `stem` into the active
-            workspace.
+        "create" — `name` is required; `context` is optional.
+        "update" — pass `repo_path` on its own and optionally `project_id`
+            (id or name; omit for the active project). Returns a review link.
+            Present that link to the user so they can confirm the repository
+            in the app. Opening the link does not change the project.
 
-    `repo_path` is the absolute top level of a local git checkout. A name may
+    `repo_path` is the absolute top level of a local git checkout. To link a
+    repo for a new project, create the project first. A name may
     not hold path separators, control characters or only dots. A run the user
     did not type creates at most 20 chats, tasks and projects.
     """
@@ -651,6 +650,12 @@ async def _op_project(service: CiaoMcpService, action: str, name: str = "", cont
             creates=True,
         )
     if action == "update":
+        if repo_path and not (name or context or vault_folder is not None):
+            return await service._invoke(
+                "project",
+                lambda cp, p: cp.project_repo_link_review(p, project_id, repo_path),
+                requires_input_execution=True,
+            )
         return await service._invoke(
             "project",
             lambda cp, p: cp.project_update(

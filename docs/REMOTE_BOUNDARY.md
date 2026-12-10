@@ -76,7 +76,7 @@ carried by the session.
   Schedule, loop, and webhook writes, and the chat, project and task control
   tools (`chat_create`, `chat_update`, `chat_send`, `chat_continue`,
   `chat_retry`, `chat_handover`, `chat_stop`, `file_surface`,
-  `project` create, `project_action complete`, `task_create`, `task_delegate`,
+   `project` create, repository-link review, `project_action complete`, `task_create`, `task_delegate`,
   `task_link_chat`, `task_report`, `task_add_update`, `task_attempt_action`),
   require a current active execution
   grant for the grant's own live chat and the same workspace and permission
@@ -97,7 +97,13 @@ carried by the session.
   and a project name must name a vault folder: no path separators, control,
   invisible or line-separator characters, or dot-only names, in the app and through MCP alike. Managed
   `chat_delete` and `project_action delete` only return the item's address
-  for the user to confirm deletion in the app. A loop wake can omit the loop ID to stop its current dispatch.
+   for the user to confirm deletion in the app. `project` with `action=update`
+   and only `repo_path` returns a same-workspace review link for an active
+   grant, including plan mode. The app pre-fills the requested path, then
+   validates and links it only on the signed-in user's explicit confirmation.
+   If the checkout resolves to a different path, its canonical path replaces
+   the suggestion and requires another explicit confirmation.
+   A loop wake can omit the loop ID to stop its current dispatch.
   Unattended `memory_update` is available during the initial
   canonical workspace-scoped system Care dispatch: the live bearer, execution,
   admitted turn, persisted workspace lifetime and stop generation must still

@@ -63,11 +63,16 @@ const text = (body: string, status = 200) => new Response(body, {
 const held = () => new Promise<never>(() => {})
 
 export function workspaceFileRoute(path: string, body: string): FixtureRoute {
-  return { method: 'GET', path: `/api/workspace-file?path=${encodeURIComponent(path)}`, respond: () => text(body) }
+  return { method: 'GET', path: filePreviewPath(path), respond: () => text(body) }
 }
 
 export function workspaceFileStatusRoute(path: string, status: number): FixtureRoute {
-  return { method: 'GET', path: `/api/workspace-file?path=${encodeURIComponent(path)}`, respond: () => json({ error: `synthetic ${status}` }, status) }
+  return { method: 'GET', path: filePreviewPath(path), respond: () => json({ error: `synthetic ${status}` }, status) }
+}
+
+function filePreviewPath(path: string): string {
+  const url = `/api/workspace-file?path=${encodeURIComponent(path)}`
+  return /\.html?$/i.test(path) ? url : `${url}&display=normal`
 }
 
 export function workspaceImageRoute(path: string, status: number): FixtureRoute {
