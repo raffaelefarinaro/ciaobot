@@ -6,6 +6,7 @@
         <DialogTitle as="p" class="repo-title">{{ currentPath ? 'Change repository' : 'Link a repository' }}</DialogTitle>
         <DialogDescription as="p" class="repo-hint">
           Chats in this project keep working in the workspace and also get the repository's AGENTS.md and skills.
+          <template v-if="suggestedPath"> Review the folder proposed for {{ projectName }}. Chats can work in a linked checkout.</template>
         </DialogDescription>
 
         <p id="repo-picker-found" class="repo-label">Found on this computer</p>
@@ -49,7 +50,7 @@
           <p v-if="saveError" id="repo-picker-error" class="repo-note repo-note--error" role="alert">{{ saveError }}</p>
           <div class="repo-actions">
             <DialogClose as-child>
-              <button type="button" class="repo-action repo-action--cancel">Cancel</button>
+              <button ref="cancelButton" type="button" class="repo-action repo-action--cancel">Cancel</button>
             </DialogClose>
             <button type="submit" class="repo-action repo-action--primary" :disabled="!canSubmit">
               {{ saving ? 'Saving…' : (currentPath ? 'Change' : 'Link') }}
@@ -76,7 +77,13 @@ import { api } from '../lib/api'
 import { useProjectStore } from '../stores/projects'
 import type { RepoCandidate } from '../lib/types'
 
-const props = defineProps<{ open: boolean; projectId: string; currentPath: string | null }>()
+const props = defineProps<{
+  open: boolean
+  projectId: string
+  projectName?: string
+  currentPath: string | null
+  suggestedPath?: string
+}>()
 const emit = defineEmits<{ close: []; linked: [] }>()
 
 const store = useProjectStore()
@@ -87,6 +94,7 @@ const pathDraft = ref('')
 const saving = ref(false)
 const saveError = ref('')
 const pathInput = ref<HTMLInputElement | null>(null)
+const cancelButton = ref<HTMLButtonElement | null>(null)
 let loadSeq = 0
 
 async function loadCandidates() {
@@ -136,14 +144,14 @@ watch(pathDraft, () => { saveError.value = '' })
 
 function onOpenAutoFocus(event: Event) {
   event.preventDefault()
-  void nextTick(() => pathInput.value?.focus())
+  void nextTick(() => (props.suggestedPath ? cancelButton.value : pathInput.value)?.focus())
 }
 
 watch(
   () => props.open,
-  value => {
-    if (!value) return
-    pathDraft.value = props.currentPath ?? ''
+  open => {
+    if (!open) return
+    pathDraft.value = props.suggestedPath ?? props.currentPath ?? ''
     saveError.value = ''
     saving.value = false
     void loadCandidates()

@@ -178,8 +178,10 @@
           <RepoPickerDialog
             :open="repoPickerOpen"
             :project-id="project.project_id"
+            :project-name="project.name"
             :current-path="project.repo?.path ?? null"
-            @close="repoPickerOpen = false"
+            :suggested-path="repoSuggestion || undefined"
+            @close="closeRepoPicker"
           />
         </section>
 
@@ -851,18 +853,40 @@ async function saveContext() {
 
 // ── Repository ─────────────────────────────────────────────────────────
 const repoPickerOpen = ref(false)
+const repoSuggestion = ref('')
 const repoBusy = ref(false)
 const repoError = ref('')
-// Auto-managed projects only show the section when something (the CLI) linked one.
-const showRepoSection = computed(() => Boolean(project.value && (!project.value.is_auto || project.value.repo)))
+// Auto-managed projects show the section when linked or reviewing a link.
+const showRepoSection = computed(() => Boolean(project.value && (!project.value.is_auto || project.value.repo || repoSuggestion.value)))
 
 watch(() => props.projectId, () => {
-  repoPickerOpen.value = false
+  closeRepoPicker()
   repoError.value = ''
   // A completion sheet belongs to the project it was opened on.
   closureOpen.value = false
   closureProjectId.value = ''
 })
+
+watch(
+  () => [project.value?.project_id, router.currentRoute?.value.fullPath],
+  () => {
+    const route = router.currentRoute?.value
+    const proposed = route?.query.linkRepo
+    if (!project.value || repoPickerOpen.value || route?.name !== 'project' || route.params.projectId !== project.value.project_id
+      || typeof proposed !== 'string' || !proposed.startsWith('/') || proposed.length > 4096) return
+    repoSuggestion.value = proposed
+    openRepoPicker()
+    const query = { ...route.query }
+    delete query.linkRepo
+    void router.replace({ path: route.path, query, hash: route.hash })
+  },
+  { immediate: true },
+)
+
+function closeRepoPicker() {
+  repoPickerOpen.value = false
+  repoSuggestion.value = ''
+}
 
 function openRepoPicker() {
   repoError.value = ''

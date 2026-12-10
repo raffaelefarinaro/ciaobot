@@ -203,6 +203,12 @@ def _check_project_delete_review(world: World, data: dict[str, Any]) -> None:
     assert world.pcm.get_project(world.project.project_id) is not None
 
 
+def _check_repo_link_review(world: World, data: dict[str, Any]) -> None:
+    assert data["state"] == "review_required"
+    assert data["href"] == f"/project/{world.project.project_id}?linkRepo=%2FUsers%2Fme%2Frepos%2Fmy%20app"
+    assert not world.pcm.get_project(world.project.project_id).repo_path
+
+
 def _check_complete(world: World, data: dict[str, Any]) -> None:
     assert world.pcm.get_project(world.project.project_id) is None
 
@@ -247,6 +253,10 @@ CASES = [
     Case("project_delete", "project_action",
          lambda w, f: {"action": "delete", "project_id": (w.foreign_project if f else w.project).project_id},
          _check_project_delete_review, "project_not_found", writes=False),
+    Case("repo_link_review", "project",
+         lambda w, f: {"action": "update", "project_id": (w.foreign_project if f else w.project).project_id,
+                       "repo_path": "/Users/me/repos/my app"},
+         _check_repo_link_review, "project_not_found", writes=False),
     Case("chat_update", "chat_update", lambda w, f: {"chat_id": _target(w, f), "title": "Renamed"},
          _check_update, "chat_not_found"),
     Case("chat_send", "chat_send", lambda w, f: {"chat_id": _target(w, f), "prompt": "Summarise the notes."},
