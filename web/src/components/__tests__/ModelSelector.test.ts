@@ -514,10 +514,10 @@ describe('ModelSelector', () => {
     const header = wrapper.get('.model-selector__header')
     expect(header.find('.picker-heading').text()).toBe('Choose a model to retry immediately')
     // The heading comes before the search field and the options.
+    const search = wrapper.get('.model-selector__search-wrap')
     const listbox = wrapper.get('.model-selector__listbox')
-    const children = Array.from(listbox.element.children)
-    expect(children[0]?.classList.contains('model-selector__header')).toBe(true)
-    expect(children[1]?.classList.contains('model-selector__search-wrap')).toBe(true)
+    expect(header.element.nextElementSibling).toBe(search.element)
+    expect(search.element.nextElementSibling).toBe(listbox.element)
   })
 })
 
@@ -737,7 +737,7 @@ describe('ModelSelector list keyboard and selection', () => {
     expect(wrapper.get('.model-selector__popover').text()).not.toMatch(/[✓▾×]/)
   })
 
-  it('offers an optional refresh button that asks the caller to reload models', async () => {
+  it('offers an optional refresh icon beside the search input without clearing the query', async () => {
     const wrapper = mountSelector({ triggerless: true })
     await flushPromises()
     expect(wrapper.find('.model-selector__refresh').exists()).toBe(false)
@@ -745,10 +745,15 @@ describe('ModelSelector list keyboard and selection', () => {
 
     const refreshable = mountSelector({ triggerless: true, refreshable: true })
     await flushPromises()
-    const refresh = refreshable.get('.model-selector__refresh')
+    const search = refreshable.get('.model-selector__search-wrap')
+    const input = search.get('input')
+    await input.setValue('sonnet')
+    const refresh = search.get('.model-selector__refresh')
     expect(refresh.attributes('aria-label')).toBe('Refresh models')
+    expect(refresh.find('svg').exists()).toBe(true)
     await refresh.trigger('click')
     expect(refreshable.emitted('refresh')).toEqual([[]])
+    expect(input.element.value).toBe('sonnet')
     refreshable.unmount()
   })
 
@@ -758,7 +763,7 @@ describe('ModelSelector list keyboard and selection', () => {
     const refresh = wrapper.get('.model-selector__refresh')
     expect(refresh.attributes('disabled')).toBeDefined()
     expect(refresh.attributes('aria-busy')).toBe('true')
-    expect(refresh.text()).toContain('Refreshing')
+    expect(refresh.attributes('aria-label')).toBe('Refreshing models')
     wrapper.unmount()
   })
 })

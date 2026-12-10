@@ -95,6 +95,10 @@
       <path d="M6 6l12 12M18 6 6 18" />
     </template>
 
+    <template v-else-if="name === 'refresh'">
+      <path d="M20 10a8 8 0 1 0-1.5 7M20 4v6h-6" />
+    </template>
+
     <!-- Terminal: a window with a prompt chevron and a cursor line. -->
     <template v-else-if="name === 'terminal'">
       <rect x="3" y="4" width="18" height="16" />
@@ -196,6 +200,7 @@ export type AppIconName =
   | 'spark'
   | 'check'
   | 'close'
+  | 'refresh'
   | 'terminal'
   | 'arrow'
   | 'external-link'

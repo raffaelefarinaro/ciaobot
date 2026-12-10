@@ -136,11 +136,12 @@ const composerRender: Story['render'] = (args) => ({
 })
 
 export const ComposerManyModels: Story = {
-  args: { triggerless: true, placement: 'top-start', modelValue: 'sonnet', sections: MANY_SECTIONS },
+  args: { triggerless: true, refreshable: true, placement: 'top-start', modelValue: 'sonnet', sections: MANY_SECTIONS },
   render: composerRender,
   play: async ({ canvas }) => {
     expect(canvas.getByText('Claude Code')).toBeTruthy()
     expect(canvas.getByText('OpenCode')).toBeTruthy()
+    expect(canvas.getByRole('button', { name: 'Refresh models' })).toBeTruthy()
     expect(document.querySelector('.model-selector__popover')!.textContent).not.toMatch(/\bdefault\b/i)
     expect(canvas.getByRole('option', { name: /Sonnet/ }).getAttribute('aria-selected')).toBe('true')
     // The list is the roomy part: it holds far more than a hundred pixels of rows.
@@ -174,7 +175,7 @@ export const ComposerFilteredEmpty: Story = {
 }
 export const ComposerPhoneSheet: Story = {
   globals: { viewport: { value: 'narrow' } },
-  args: { triggerless: true, mobileSheet: true, placement: 'top-start', modelValue: 'sonnet', sections: MANY_SECTIONS },
+  args: { triggerless: true, refreshable: true, mobileSheet: true, placement: 'top-start', modelValue: 'sonnet', sections: MANY_SECTIONS },
   render: composerRender,
   play: async ({ canvas }) => {
     expect(canvas.getByText('Choose model')).toBeTruthy()

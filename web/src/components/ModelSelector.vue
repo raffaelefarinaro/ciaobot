@@ -519,38 +519,40 @@ onMounted(() => {
               @click.stop="close('close')"
             ><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg></button>
           </div>
-          <div v-if="refreshable" class="model-selector__toolbar">
-            <button
-              type="button"
-              class="btn-small model-selector__refresh"
-              :aria-label="refreshing ? 'Refreshing…' : 'Refresh models'"
-              :aria-busy="refreshing ? 'true' : undefined"
-              :disabled="disabled || refreshing"
-              @click.stop="emit('refresh')"
-            >{{ refreshing ? 'Refreshing…' : 'Refresh' }}</button>
-          </div>
-          <div
-            class="model-selector__listbox"
-          role="listbox"
-          :aria-multiselectable="multiple"
-          :aria-labelledby="labelledBy || undefined"
-        >
           <div v-if="$slots.header" class="model-selector__header">
             <slot name="header" />
           </div>
 
-          <div v-if="searchable" class="model-selector__search-wrap">
+          <div v-if="searchable || refreshable" class="model-selector__search-wrap">
             <input
+              v-if="searchable"
               ref="searchRef"
               v-model="query"
               type="text"
               class="model-selector__search"
+              :class="{ 'model-selector__search--with-refresh': refreshable }"
               placeholder="Search models"
               :aria-describedby="describedBy || undefined"
               @keydown="onKeydown"
             />
+            <button
+              v-if="refreshable"
+              type="button"
+              class="model-selector__refresh"
+              :aria-label="refreshing ? 'Refreshing models' : 'Refresh models'"
+              :title="refreshing ? 'Refreshing models' : 'Refresh models'"
+              :aria-busy="refreshing ? 'true' : undefined"
+              :disabled="disabled || refreshing"
+              @click.stop="emit('refresh')"
+            ><AppIcon name="refresh" :size="14" /></button>
           </div>
 
+          <div
+            class="model-selector__listbox"
+            role="listbox"
+            :aria-multiselectable="multiple"
+            :aria-labelledby="labelledBy || undefined"
+          >
           <div
             v-if="hasAnyModels"
             ref="listRef"
@@ -723,31 +725,6 @@ onMounted(() => {
   overflow: hidden;
 }
 
-.model-selector__toolbar {
-  display: flex;
-  justify-content: flex-end;
-  flex: 0 0 auto;
-  padding: 8px;
-  border-bottom: 1px solid var(--border);
-}
-
-.model-selector__refresh {
-  min-height: 44px;
-}
-
-.model-selector__refresh:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.model-selector__refresh:disabled,
-.model-selector__refresh:disabled:hover {
-  background: transparent;
-  border-color: var(--border);
-  color: var(--fg3);
-  cursor: not-allowed;
-}
-
 .model-selector__listbox {
   display: flex;
   flex-direction: column;
@@ -757,12 +734,17 @@ onMounted(() => {
 }
 
 .model-selector__search-wrap {
+  --refresh-target: 28px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
   padding: 8px;
   border-bottom: 1px solid var(--border);
   flex: 0 0 auto;
 }
 
 .model-selector__search {
+  grid-area: 1 / 1;
   width: 100%;
   box-sizing: border-box;
   padding: 7px 10px;
@@ -774,9 +756,55 @@ onMounted(() => {
   font-size: 14px;
 }
 
+.model-selector__search--with-refresh {
+  min-height: calc(var(--refresh-target) + 2px);
+  padding-inline-end: calc(var(--refresh-target) + 8px);
+}
+
 .model-selector__search:focus {
   outline: none;
   border-color: var(--accent);
+}
+
+.model-selector__refresh {
+  grid-area: 1 / 1;
+  justify-self: end;
+  display: grid;
+  place-items: center;
+  width: var(--refresh-target);
+  height: var(--refresh-target);
+  margin-inline-end: 1px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg2);
+  cursor: pointer;
+}
+
+.model-selector__refresh:hover:not(:disabled) {
+  background: var(--bg3);
+  color: var(--fg);
+}
+
+.model-selector__refresh:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+}
+
+.model-selector__refresh:disabled {
+  color: var(--fg3);
+  cursor: not-allowed;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .model-selector__refresh[aria-busy='true'] .app-icon {
+    animation: model-refresh-spin 1s linear infinite;
+  }
+}
+
+@keyframes model-refresh-spin {
+  to { transform: rotate(360deg); }
 }
 
 .model-selector__list {
@@ -868,8 +896,9 @@ onMounted(() => {
 
 /* Must stay below the base .model-selector__* rules it overrides. */
 @media (pointer: coarse) {
+  .model-selector__search-wrap { --refresh-target: var(--touch, 44px); }
   .model-selector__item { min-height: var(--touch, 44px); }
-  .model-selector__search { min-height: var(--touch, 44px); }
+  .model-selector__search:not(.model-selector__search--with-refresh) { min-height: var(--touch, 44px); }
   .model-selector__trigger { min-height: var(--touch, 44px); }
 }
 
