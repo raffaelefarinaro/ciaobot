@@ -3307,6 +3307,8 @@ _WORKSPACE_FILE_EXTS = frozenset({
 # sample secrets. The viewer is a read-only inspector and should not serve
 # them even though they are under workspace_root.
 _WORKSPACE_FILE_MAX_BYTES = 2 * 1024 * 1024  # 2 MB
+_WORKSPACE_FILE_DISPLAY_BYTES = 10 * 1024 * 1024
+_WORKSPACE_FILE_LARGE_DISPLAY_BYTES = 50 * 1024 * 1024
 _LINE_SUFFIX_RE = re.compile(r":\d+$")
 
 # Images embedded in vault markdown docs (e.g. `![](images/foo.png)`) are
@@ -3916,8 +3918,17 @@ async def workspace_file(request: Request) -> Response:
 
     if resolved.suffix.lower() not in _WORKSPACE_FILE_EXTS:
         return JSONResponse({"error": "unsupported type"}, status_code=415)
-    if resolved.stat().st_size > _WORKSPACE_FILE_MAX_BYTES:
-        return JSONResponse({"error": "file too large"}, status_code=413)
+    html = resolved.suffix.lower() in {".html", ".htm"}
+    display = request.query_params.get("display") if not html else None
+    limits = {"normal": _WORKSPACE_FILE_DISPLAY_BYTES, "large": _WORKSPACE_FILE_LARGE_DISPLAY_BYTES}
+    limit = limits.get(display or "", _WORKSPACE_FILE_MAX_BYTES)
+    stat = resolved.stat()
+    size = stat.st_size
+    if size > limit:
+        headers = {"Cache-Control": "no-store"}
+        if display == "normal" and size <= _WORKSPACE_FILE_LARGE_DISPLAY_BYTES:
+            headers["X-Ciao-Display-Anyway"] = "1"
+        return JSONResponse({"error": "file too large"}, status_code=413, headers=headers)
 
     # Force revalidation on every load. Without this, browsers fall back to
     # heuristic freshness (~10% of file age since Last-Modified). Two consequences
@@ -3928,10 +3939,14 @@ async def workspace_file(request: Request) -> Response:
     #   2. Markdown previews kept showing pre-edit content for minutes/hours.
     # ETag + Last-Modified are still emitted by FileResponse, so a 304 path
     # remains available; we only change *whether* the browser asks.
+    headers = {"Cache-Control": "no-cache"}
+    if size > _WORKSPACE_FILE_MAX_BYTES:
+        headers["X-Ciao-Plain-Text"] = "1"
     return FileResponse(
         resolved,
         media_type="text/plain; charset=utf-8",
-        headers={"Cache-Control": "no-cache"},
+        stat_result=stat,
+        headers=headers,
     )
 
 

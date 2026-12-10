@@ -168,6 +168,24 @@ def test_file_too_large_returns_413(workspace: Path) -> None:
     assert resp.status_code == 413
 
 
+def test_large_text_display_requires_explicit_override(workspace: Path, monkeypatch) -> None:
+    monkeypatch.setattr("ciao.web.routes_api._WORKSPACE_FILE_DISPLAY_BYTES", 16, raising=False)
+    monkeypatch.setattr("ciao.web.routes_api._WORKSPACE_FILE_LARGE_DISPLAY_BYTES", 32, raising=False)
+    file = workspace / "log.txt"
+    file.write_text("a" * 20)
+    client = _make_client(workspace)
+    params = {"path": "log.txt"}
+    normal = client.get("/api/workspace-file", params={**params, "display": "normal"})
+    assert normal.status_code == 413
+    assert normal.headers["X-Ciao-Display-Anyway"] == "1"
+    explicit = client.get("/api/workspace-file", params={**params, "display": "large"})
+    assert explicit.text == "a" * 20
+    file.write_text("b" * 33)
+    large = client.get("/api/workspace-file", params={**params, "display": "large"})
+    assert large.status_code == 413
+    assert "X-Ciao-Display-Anyway" not in large.headers
+
+
 def test_directory_path_returns_404(workspace: Path) -> None:
     client = _make_client(workspace)
     resp = client.get("/api/workspace-file", params={"path": "docs"})

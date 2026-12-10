@@ -4,7 +4,7 @@ import { api } from '../lib/api'
 import { isPinnableFilePath } from '../lib/pinnableFile'
 export { isPinnableFilePath }
 import { askConfirm } from '../lib/confirm'
-import { fileLoadErrorMessage } from '../lib/fileLoadError'
+import { fileLoadErrorMessage, workspaceFileDisplayUrl } from '../lib/fileLoadError'
 import { isImageFilePath } from '../lib/chatActivity'
 import { hasKnownFileExtension, looksLikeFolderPath } from '../lib/filePaths'
 import { fetchWorkspaceDir, folderErrorMessage } from '../lib/folderBrowserDriver'
@@ -51,6 +51,8 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
   const content = ref('')
   const loading = ref(false)
   const error = ref('')
+  const canDisplayAnyway = ref(false)
+  const plainTextDisplay = ref(false)
   const loadToken = ref(0)
   // Generation counter for file/source FETCHES, deliberately separate from
   // `loadToken` (which reloads the html frame and is bumped for unrelated
@@ -204,6 +206,8 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     heading.value = ''
     content.value = ''
     error.value = ''
+    canDisplayAnyway.value = false
+    plainTextDisplay.value = false
     loading.value = false
     editing.value = false
     editBuffer.value = ''
@@ -291,29 +295,10 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
         content.value = ''
         return true
       }
-      const url = `/api/workspace-file?path=${encodeURIComponent(resolvedPath)}`
-      const [resp] = await Promise.all([
-        fetch(url, { credentials: 'same-origin' }),
+      await Promise.all([
+        loadText(resolvedPath, seq),
         pathsPromise,
       ])
-      // Every write below belongs to `filePath`, not to whatever is open when
-      // the response lands. A slow fetch used to repaint the viewer with the
-      // file the user had already navigated away from — and since saveEdits
-      // posts `content` to `path`, the next save then wrote one file's bytes
-      // to another file's path. Anything that no longer matches is discarded.
-      if (seq !== fetchSeq) return true
-      if (!resp.ok) {
-        if (resp.status === 413 || (resp.status === 415 && hasKnownFileExtension(resolvedPath))) {
-          downloadPath.value = resolvedPath
-        }
-        if (resp.status === 403 || resp.status === 404) downloadPath.value = ''
-        error.value = fileLoadErrorMessage(resp.status)
-        return true
-      }
-      const text = await resp.text()
-      if (seq !== fetchSeq) return true
-      content.value = text
-      downloadPath.value = resolvedPath
     } catch (e) {
       if (seq === fetchSeq) error.value = e instanceof Error ? e.message : String(e)
     } finally {
@@ -324,6 +309,42 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     return true
   }
 
+  async function loadText(resolvedPath: string, seq: number, large = false): Promise<void> {
+    const resp = await fetch(workspaceFileDisplayUrl(resolvedPath, large), { credentials: 'same-origin' })
+    if (seq !== fetchSeq) return
+    if (!resp.ok) {
+      if (resp.status === 413 || (resp.status === 415 && hasKnownFileExtension(resolvedPath))) {
+        downloadPath.value = resolvedPath
+      }
+      if (resp.status === 403 || resp.status === 404) downloadPath.value = ''
+      canDisplayAnyway.value = resp.status === 413 && resp.headers?.get('X-Ciao-Display-Anyway') === '1'
+      error.value = fileLoadErrorMessage(resp.status, large ? '50 MB' : '10 MB')
+      return
+    }
+    const text = await resp.text()
+    if (seq !== fetchSeq) return
+    plainTextDisplay.value = resp.headers?.get('X-Ciao-Plain-Text') === '1'
+    content.value = text
+    downloadPath.value = resolvedPath
+  }
+
+  async function displayAnyway(): Promise<void> {
+    if (!canDisplayAnyway.value || loading.value) return
+    const seq = ++fetchSeq
+    loading.value = true
+    error.value = ''
+    canDisplayAnyway.value = false
+    try {
+      await loadText(path.value, seq, true)
+    } catch (e) {
+      if (seq === fetchSeq) {
+        error.value = e instanceof Error ? e.message : String(e)
+        canDisplayAnyway.value = true
+      }
+    } finally {
+      if (seq === fetchSeq) loading.value = false
+    }
+  }
   /**
    * Open a file as the chat's shared-pin surface (the narrow opener, or the
    * split panel). Marks the open so a remote unpin/replacement can reconcile it,
@@ -617,6 +638,8 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     content,
     loading,
     error,
+    canDisplayAnyway,
+    plainTextDisplay,
     loadToken,
     chatId,
     sharedPinChatId,
@@ -637,6 +660,7 @@ export const useFileViewerStore = defineStore('fileViewer', () => {
     sourceLoaded,
     // actions
     open,
+    displayAnyway,
     openImage,
     openImageUrl,
     openLink,

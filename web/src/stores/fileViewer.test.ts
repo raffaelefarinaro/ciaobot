@@ -30,7 +30,7 @@ describe('file viewer kind detection', () => {
     await store.open('memory-vault/draft.md', null, 'chat-work')
     expect(api.get).toHaveBeenCalledWith('/api/chats/chat-work/file-path?path=memory-vault%2Fdraft.md')
     expect(store.path).toBe('/install/work/memory-vault/draft.md')
-    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/workspace-file?path=%2Finstall%2Fwork%2Fmemory-vault%2Fdraft.md')
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/workspace-file?path=%2Finstall%2Fwork%2Fmemory-vault%2Fdraft.md&display=normal')
     expect(store.content).toBe('Draft')
   })
   test('classifies files by extension', () => {
@@ -40,6 +40,25 @@ describe('file viewer kind detection', () => {
     expect(fileViewerKindForPath('Workspace/dashboard.html')).toBe('html')
     expect(fileViewerKindForPath('Workspace/legacy.HTM')).toBe('html')
     expect(fileViewerKindForPath('Workspace/report.html:12')).toBe('html')
+  })
+
+  test('uses the larger read-only display only after an explicit retry', async () => {
+    const fetchMock = vi.fn(async (url: string) => url.endsWith('display=large')
+      ? new Response('large log', { headers: { 'X-Ciao-Plain-Text': '1' } })
+      : new Response('', { status: 413, headers: { 'X-Ciao-Display-Anyway': '1' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const store = useFileViewerStore()
+    await store.open('logs/build.txt')
+    expect(store.canDisplayAnyway).toBe(true)
+    expect(store.content).toBe('')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    await store.displayAnyway()
+
+    expect(store.content).toBe('large log')
+    expect(store.plainTextDisplay).toBe(true)
+    expect(store.canDisplayAnyway).toBe(false)
+    expect(store.downloadPath).toBe('logs/build.txt')
   })
 
   test('opens a chat MP4 in the standalone viewer without a text fetch', async () => {
@@ -862,7 +881,7 @@ describe('opening links', () => {
     await store.openLink('docs/Makefile', null, '')
     const urls = fetchMock.mock.calls.map(call => String(call[0]))
     expect(urls.some(url => url.startsWith('/api/workspace-dir'))).toBe(false)
-    expect(urls[0]).toBe('/api/workspace-file?path=docs%2FMakefile')
+    expect(urls[0]).toBe('/api/workspace-file?path=docs%2FMakefile&display=normal')
   })
 
   test("a missing folder falls back to the viewer's not-found message", async () => {
