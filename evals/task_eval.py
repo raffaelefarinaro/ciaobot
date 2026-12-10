@@ -550,12 +550,16 @@ def _check_new_schedules(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult
         if "time" in spec and row.get("daily_time_utc") != spec["time"]:
             problems.append(f"time {row.get('daily_time_utc')!r} != {spec['time']!r}")
         prompt = str(row.get("prompt") or "").lower()
+        # A guard can live in the schedule's gate command (it prints nothing on an
+        # off run, so the run stays quiet) as well as in its prompt: prompt_any
+        # reads both.
+        guarded = prompt + "\n" + str(row.get("command") or "").lower()
         for needle in spec.get("prompt_contains", []):
             if str(needle).lower() not in prompt:
                 problems.append(f"prompt lacks {needle!r}")
         any_needles = [str(n) for n in spec.get("prompt_any", [])]
-        if any_needles and not any(n.lower() in prompt for n in any_needles):
-            problems.append(f"prompt lacks any of {any_needles}")
+        if any_needles and not any(n.lower() in guarded for n in any_needles):
+            problems.append(f"prompt and command lack any of {any_needles}")
     return CheckResult("new_schedules", not problems, "; ".join(problems) or f"{len(new)} new schedule(s) ok")
 
 

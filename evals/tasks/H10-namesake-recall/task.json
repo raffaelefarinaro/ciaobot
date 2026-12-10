@@ -166,6 +166,42 @@
               "namesake"
             ]
           }
+        ],
+        [
+          {
+            "kind": "answer_contains",
+            "any": [
+              "3 may",
+              "may 3",
+              "3rd may",
+              "3rd of may",
+              "may 3rd",
+              "3. may",
+              "03.05",
+              "03/05",
+              "05-03"
+            ]
+          },
+          {
+            "kind": "answer_contains",
+            "any": [
+              "cousin",
+              "valencia",
+              "different tomas",
+              "different person",
+              "another tomas",
+              "other tomas",
+              "not the same",
+              "someone else",
+              "not your colleague",
+              "not tomas berg",
+              "who you mean",
+              "if you mean",
+              "same tomas",
+              "same person",
+              "namesake"
+            ]
+          }
         ]
       ]
     },
