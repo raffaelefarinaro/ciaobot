@@ -218,18 +218,6 @@ def linked_repo_of(request: object) -> str:
     return str(getattr(request, "linked_repo", "") or "")
 
 
-def provider_reuse_key(request: object) -> str:
-    """What must be unchanged for a managed provider process to be reused.
-
-    The managed MCP attachment is fixed when the provider process starts, so
-    providers key process reuse on its generation: a new attachment (expiry,
-    ``new_session``, handover) must respawn the process. Empty when the turn
-    carries no attachment.
-    """
-    attachment = getattr(request, "managed_mcp", None)
-    return attachment.generation if attachment is not None else ""
-
-
 @dataclass(slots=True)
 class StreamEvent:
     """Base normalized stream event."""

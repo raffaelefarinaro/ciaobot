@@ -1095,10 +1095,11 @@ async def test_delegation_first_turn_preserves_the_selected_runtime(
                 "fable" if selection == "confirmed" or followup else adapter_default
             )},
         ],
+        # The follow-up turn reuses the same agent process, so it reads the next script.
         prompts=[{"steps": [{"update": {
             "sessionUpdate": "agent_message_chunk",
             "content": {"type": "text", "text": "Synthetic answer."},
-        }}]}],
+        }}]}] * 2,
     )
     # A wrong provider must be observable without ever starting a real adapter.
     selected_class, other_class = (
@@ -1195,7 +1196,9 @@ async def test_delegation_first_turn_preserves_the_selected_runtime(
         if default:
             assert model_sets == []
         else:
-            assert [call["params"]["value"] for call in model_sets] == [model]
+            # Back to the default on the reused session restores the model it opened with.
+            restored = [adapter_default] if selection == "return_to_default" else []
+            assert [call["params"]["value"] for call in model_sets] == [model, *restored]
             assert wire.index(model_sets[0]) < wire.index(prompts[0])
         messages = manager._transcripts.current_messages(ChatContext.for_web(chat.chat_id), provider)
         replies = [

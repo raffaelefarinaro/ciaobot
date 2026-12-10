@@ -10360,6 +10360,24 @@ describe('queue entries and settings events', () => {
     expect(store.queuedMessages[chatId][0]).toMatchObject({ id: 'w', waiting: true })
   })
 
+  it('an idle send the engine queues becomes a waiting chip, not a send stuck on Thinking', async () => {
+    const { store, socket } = await setup()
+    store.streaming[chatId] = false
+    store.messages[chatId] = []
+    expect(store.sendMessage(chatId, 'run the build')).toBe(true)
+    const [sent] = frames(socket, 'message')
+    expect(sent.mode).toBeUndefined()
+    expect(store.isChatStreaming(chatId)).toBe(true)
+    expect(store.messages[chatId].filter(m => m.role === 'user')).toHaveLength(1)
+    // Background work holds the chat: the engine acknowledges with a waiting entry.
+    emit(socket, { type: 'queued', id: 'q-held', text: 'run the build', send_id: sent.send_id, waiting: true })
+    expect(store.messages[chatId].filter(m => m.role === 'user')).toHaveLength(0)
+    expect(store.isChatStreaming(chatId)).toBe(false)
+    expect(store.queuedFor(chatId)).toEqual([
+      expect.objectContaining({ id: 'q-held', text: 'run the build', waiting: true }),
+    ])
+  })
+
   it('a queued event is live, and a queue_state entry can be waiting', async () => {
     const { store, socket } = await setup()
     emit(socket, { type: 'queued', id: 'n', text: 'new', waiting: false })

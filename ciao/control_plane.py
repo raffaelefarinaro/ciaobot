@@ -1101,13 +1101,27 @@ class CiaoControlPlane:
         # callers and no second spelling of the fallback to drift from it.
         return self.workspace_vault_root(self._workspace(principal))
 
+    def _provenance_turns(self, chat: Any) -> list[str]:
+        """The turns whose authority a tool call may carry: the current one, and
+        every earlier turn whose background work may still be running.
+
+        A person's turn now runs beside background shells and subagents an
+        earlier turn started, under the same agent process and MCP credential.
+        A call those make lands on the current grant, so provenance and run
+        limits take the least-trusted of all these turns.
+        """
+        current = max(0, int(chat.user_turn_count) - 1)
+        floor_of = getattr(self.pcm, "background_turn_floor", None)
+        floor = floor_of(chat.chat_id) if callable(floor_of) else None
+        start = current if floor is None else max(0, min(int(floor), current))
+        return [str(index) for index in range(start, current + 1)]
+
     def _unattended_turn(self, principal: AgentPrincipal) -> bool:
-        """Read the current turn's automation flag for provenance and run limits."""
+        """Read the automation flag for provenance and run limits (any carried turn's counts)."""
         chat = self.pcm.get_chat(principal.chat_id) if principal.chat_id else None
         if chat is None:
             return False
-        current_turn = str(max(0, int(chat.user_turn_count) - 1))
-        return bool(chat.user_turn_unattended.get(current_turn))
+        return any(chat.user_turn_unattended.get(turn) for turn in self._provenance_turns(chat))
 
     #: Turn origins a person's own message produces. ``retry`` replays an
     #: earlier prompt. Callers check the automation flag separately to tell a
@@ -1126,12 +1140,14 @@ class CiaoControlPlane:
         helper = chat.helper if isinstance(chat.helper, dict) else {}
         if helper.get("kind") in self._ENGINE_HELPER_KINDS:
             return False
-        current_turn = str(max(0, int(chat.user_turn_count) - 1))
-        origin = str(chat.user_turn_origin.get(current_turn) or "")
-        if int(chat.user_turn_hops.get(current_turn, 0) or 0) > 0:
-            # An agent wrote this turn's text, whatever it displays as.
-            return False
-        return origin in self._PERSON_TURN_ORIGINS
+        for turn in self._provenance_turns(chat):
+            origin = str(chat.user_turn_origin.get(turn) or "")
+            if int(chat.user_turn_hops.get(turn, 0) or 0) > 0:
+                # An agent wrote this turn's text, whatever it displays as.
+                return False
+            if origin not in self._PERSON_TURN_ORIGINS:
+                return False
+        return True
 
     def _agent_turn(self, principal: AgentPrincipal) -> TurnProvenance:
         """The provenance of a turn this caller's tool call starts in some chat.
@@ -1143,8 +1159,7 @@ class CiaoControlPlane:
         chat = self.pcm.get_chat(principal.chat_id) if principal.chat_id else None
         hops = 1
         if chat is not None:
-            current_turn = str(max(0, int(chat.user_turn_count) - 1))
-            hops += int(chat.user_turn_hops.get(current_turn, 0) or 0)
+            hops += max(int(chat.user_turn_hops.get(turn, 0) or 0) for turn in self._provenance_turns(chat))
         if hops > MAX_AGENT_HOPS:
             raise ControlPlaneError(
                 "agent_hop_limit",

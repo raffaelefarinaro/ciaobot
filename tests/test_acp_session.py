@@ -649,7 +649,9 @@ async def test_private_idle_checkpoint_follows_late_delivery(
 
 
 @pytest.mark.asyncio
-async def test_private_idle_checkpoint_waits_for_end_notice(tmp_path: Path, monkeypatch: Any) -> None:
+async def test_private_idle_checkpoint_does_not_wait_for_background_work(tmp_path: Path, monkeypatch: Any) -> None:
+    # Background work never holds the next prompt: the checkpoint fires while
+    # the child still runs, and again after its end notice is consumed.
     async with _started(tmp_path, spec_quiet_period_s=0.02) as harness:
         session = harness.session
         entered = asyncio.Event()
@@ -673,8 +675,10 @@ async def test_private_idle_checkpoint_waits_for_end_notice(tmp_path: Path, monk
         session._end_background_work("child", "child", "", 0, None, subagent=True)
         await entered.wait()
         session.on_update({"sessionId": session.session_id, "sessionUpdate": "usage_update", "used": 1, "size": 10})
-        await asyncio.sleep(0.06)
-        assert not checkpoint.is_set()
+        await asyncio.wait_for(checkpoint.wait(), 2)
+        assert session.background_shells_running
+        assert not session.late_followups_pending
+        checkpoint.clear()
         release.set()
         await asyncio.wait_for(checkpoint.wait(), 2)
         assert any(isinstance(event, ShellFinishedEvent) for event in seen)
@@ -774,7 +778,7 @@ async def test_checkpoint_fenced_by_session_teardown(
 
 
 @pytest.mark.asyncio
-async def test_foreground_stop_old_end_task_rechecks_new_execution_checkpoint(
+async def test_foreground_stop_old_end_task_does_not_hold_the_checkpoint(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     async with _started(tmp_path) as harness:
@@ -802,10 +806,9 @@ async def test_foreground_stop_old_end_task_rechecks_new_execution_checkpoint(
         session._prompt_active = False
         await _collect(harness)
         assert session.background_shells_running
-        assert not checkpoint.is_set()
-        release.set()
         await asyncio.wait_for(checkpoint.wait(), 2)
-        assert not session.background_shells_running
+        release.set()
+        await asyncio.sleep(0)
         reader.cancel()
         with pytest.raises(asyncio.CancelledError):
             await reader
@@ -1694,7 +1697,7 @@ def _bare_session(tmp_path: Path, spec: Any = None) -> AcpSession:
 
 
 @pytest.mark.asyncio
-async def test_checkpoint_waits_for_reassigned_child_without_transcript_result(tmp_path: Path) -> None:
+async def test_checkpoint_does_not_wait_for_reassigned_child_without_transcript_result(tmp_path: Path) -> None:
     from dataclasses import replace
     from ciao.providers.acp.agents import OPENCODE, OpencodeAcpProvider
     from ciao.providers.acp.normalize import UpdateNormalizer
@@ -1734,7 +1737,8 @@ async def test_checkpoint_waits_for_reassigned_child_without_transcript_result(t
     feed({**created, "params": {**created["params"], "status": "completed"}})
     await asyncio.sleep(0.1)
     assert session.running_agents == 1
-    assert not checkpoint.is_set()
+    assert checkpoint.is_set()
+    checkpoint.clear()
     feed({**created, "params": {**child_b, "status": "completed"}})
     await asyncio.wait_for(checkpoint.wait(), 2)
     ends = [event for event in seen if isinstance(event, ShellFinishedEvent)]
@@ -1955,3 +1959,35 @@ async def test_discard_closes_when_delete_is_not_advertised_and_never_raises(
     await session.discard()  # no raise
     assert "secret-path" not in caplog.text and "sk-123" not in caplog.text
     assert "RuntimeError" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_closes_a_progress_only_late_turn_with_no_result_row(tmp_path: Path) -> None:
+    from ciao.models import AssistantTextDelta
+
+    session = _bare_session(tmp_path)
+    # A background subagent's nested reply between turns: progress, not the agent's own reply.
+    session._touch_late([AssistantTextDelta(type="text_delta", text="child says", parent_tool_use_id="call")],
+                        substantive=True)
+    assert session.late_turn_open and not session.own_late_turn_open
+    session._begin_prompt("person")
+    assert not session.late_turn_open
+    queued = []
+    while not session._late_queue.empty():
+        queued.append(session._late_queue.get_nowait())
+    assert not any(isinstance(event, ResultEvent) for event in queued)
+    assert "task-notification" not in session._journal.path.read_text()
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_still_closes_the_agents_own_late_reply_with_its_result(tmp_path: Path) -> None:
+    from ciao.models import AssistantTextDelta
+
+    session = _bare_session(tmp_path)
+    session._touch_late([AssistantTextDelta(type="text_delta", text="my own reply")], substantive=True)
+    assert session.own_late_turn_open
+    session._begin_prompt("person")
+    queued = []
+    while not session._late_queue.empty():
+        queued.append(session._late_queue.get_nowait())
+    assert any(isinstance(event, ResultEvent) and event.origin == "task-notification" for event in queued)
