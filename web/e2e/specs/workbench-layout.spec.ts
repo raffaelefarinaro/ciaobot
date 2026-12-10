@@ -283,6 +283,40 @@ test.describe('sidebar shell navigation', () => {
     })
   }
 
+  test('the new-chat picker keeps a long project list inside the window', async ({ page }) => {
+    await longSidebarFixture(page)
+    await boot(page)
+    const trigger = page.getByRole('button', { name: /^Choose a project for the new chat/ })
+    const dialog = page.getByRole('dialog', { name: 'New chat' })
+    const projects = dialog.getByRole('listbox')
+    const first = projects.getByRole('option', { name: 'General' })
+    const last = projects.getByRole('option', { name: 'Project 34' })
+
+    for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 430 }]) {
+      await page.setViewportSize(viewport)
+      await trigger.click()
+      await expect(first).toBeFocused()
+      const bounds = (await dialog.boundingBox())!
+      expect(bounds.y).toBeGreaterThan(0)
+      expect(bounds.y + bounds.height).toBeLessThan(viewport.height)
+      expect(bounds.x).toBeGreaterThan(0)
+      expect(bounds.x + bounds.width).toBeLessThan(viewport.width)
+      if (viewport.width === 1280) expect(bounds.width).toBeGreaterThanOrEqual(520)
+      await expect(last).not.toBeInViewport()
+
+      await page.keyboard.press('ArrowUp')
+      await expect(last).toBeFocused()
+      await expect(last).toBeInViewport({ ratio: 1 })
+      await expect(dialog.getByText('New chat', { exact: true })).toBeInViewport({ ratio: 1 })
+      await expect(projects.evaluate(el => el.scrollTop)).resolves.toBeGreaterThan(0)
+      await page.keyboard.press('ArrowDown')
+      await expect(first).toBeInViewport({ ratio: 1 })
+
+      await page.keyboard.press('Escape')
+      await expect(trigger).toBeFocused()
+    }
+  })
+
   test('Home intake and the supported new-chat chord remain available from Settings', async ({ page }) => {
     await page.route('**/api/projects/alpha-general/chats', route => route.fulfill({ json: {
       chat_id: 'home-new-chat', project_id: 'alpha-general', title: 'New Chat',

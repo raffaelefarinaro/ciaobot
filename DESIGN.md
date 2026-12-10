@@ -183,6 +183,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 
 - Reuse the closest shared pattern, component, primitive or token. Extend shared primitives with a named variant rather than restyling them per container. Use `AppIcon.vue` for icons and one shared component for a shared fact or action. Keep destructive actions distinct and clearly named; confirm irreversible consequences where appropriate.
 - Home and chat use the same composer surface and attachment controls. Home's additional project chip names where the first message will go; attaching something there does not send it.
+- The New chat project picker fits inside the available viewport. Its title and workspace hint stay visible while the list scrolls independently; arrow-key focus brings the selected project into view.
 - On the host Mac, **Use in place** inserts editable file and folder paths at the composer selection. **Attach a copy** stages an attachment.
 - Keep Home's drop hint visible as a file drag moves among composer controls. Clear it when the drag leaves or ends, without clearing the draft.
 - Home keeps its unsent prompt and staged files for the current app session, scoped to their workspace, when navigating to another chat and back.
