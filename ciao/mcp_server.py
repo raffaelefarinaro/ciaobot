@@ -265,13 +265,15 @@ class AgentSessionRegistry:
 
         An agent lists a session's tools once, not per turn. When a turn reuses
         the live process and session, the grant linked to its credential is
-        discovered if that credential already listed the tools.
+        discovered if that credential already listed the tools and has not
+        been refused since.
         """
         with self._lock:
             item = self._by_token.get(token)
             if (
                 item is None or self._links.get(credential) != token
-                or credential not in self._discovered_links or item.expires_at <= int(time.time())
+                or credential not in self._discovered_links or credential in self._rejected_links
+                or item.expires_at <= int(time.time())
             ):
                 return False
             item.discovered = True
@@ -305,10 +307,12 @@ class AgentSessionRegistry:
                 claims=item.principal.to_claims(),
             )
 
-    def mark_discovered(self, presented: str) -> bool:
-        """Record that the agent listed the tools with *presented* (a grant, or a linked credential)."""
+    def mark_discovered(self, presented: str, *, expected_token: str | None = None) -> bool:
+        """Record discovery for the grant that admitted the list, if specified."""
         with self._lock:
             token = self._links.get(presented, presented)
+            if expected_token is not None and token != expected_token:
+                return False
             item = self._by_token.get(token)
             if item is None or item.expires_at <= int(time.time()):
                 return False

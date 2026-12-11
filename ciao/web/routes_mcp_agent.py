@@ -138,8 +138,8 @@ class ManagedMcpEndpoint:
         access = await service.registry.verify_token(token) if token else None
         if access is None or "ciaobot" not in access.scopes:
             if presented and service.registry.note_rejected(presented):
-                # Background work called a tool between turns. The next turn
-                # respawns an idle process so the agent re-attaches the server.
+                # A request between turns invalidates discovery reuse until
+                # a fresh list succeeds or the next turn starts a new process.
                 logger.info("Refused a managed agent request with no current turn grant.")
             await reject(401)
             return
@@ -221,7 +221,7 @@ class ManagedMcpEndpoint:
                     if (isinstance(response, dict) and response.get("id") == request_id
                             and isinstance(response.get("result"), dict)
                             and isinstance(response["result"].get("tools"), list)):
-                        service.registry.mark_discovered(presented)
+                        service.registry.mark_discovered(presented, expected_token=token)
                 except (ValueError, TypeError):
                     pass
 

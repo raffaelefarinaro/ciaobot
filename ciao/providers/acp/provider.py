@@ -77,6 +77,7 @@ _CATALOG_REQUEST_TIMEOUT_S = 45.0
 _MANAGED_MCP_SESSION_TIMEOUT_S = 30.0
 _MANAGED_MCP_DISCOVERY_TIMEOUT_S = 10.0
 _MANAGED_MCP_DISCOVERY_POLL_S = 0.05
+_MANAGED_MCP_DISCOVERY_ERROR = "Managed MCP discovery failed."
 # Successful probes only: a failed refresh keeps the last good rows and is retried.
 _catalog_cache: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
 _catalog_probes: dict[
@@ -542,6 +543,7 @@ class AcpProvider(BaseProvider):
         notified = False
         phase = "grant"
         discovery_outcome: str | None = None
+        preserve_on_discovery_timeout = False
         started_at = time.monotonic()
 
         def set_phase(value: str) -> None:
@@ -561,11 +563,11 @@ class AcpProvider(BaseProvider):
             link = self._mcp_link
             if (
                 attachment is not None and self._connection is not None and link is not None
-                and link[0].link_rejected(link[1]) and not self.background_work_outstanding
+                and link[0].link_rejected(link[1])
+                and not (self.background_work_outstanding or self.native_followups_unsettled)
             ):
-                # The agent was refused between turns and may have dropped the
-                # Ciaobot server. Nothing runs in the background, so a fresh
-                # process re-attaches it instead of trusting earlier discovery.
+                # Nothing is running or unread, so a fresh process can
+                # re-attach the server after the earlier refusal.
                 await self.disconnect()
             if self._connection is not None and (self._key != key or not self._connection.alive):
                 await self.disconnect()
@@ -623,17 +625,25 @@ class AcpProvider(BaseProvider):
             if attachment is not None:
                 phase = "discovery"
                 assert registry is not None and self._mcp_link is not None
+                credential = self._mcp_link[1]
                 if session is previous_session:
                     # The agent listed this session's tools on an earlier turn.
-                    registry.adopt_discovery(self._mcp_link[1], attachment.bearer)
+                    registry.adopt_discovery(credential, attachment.bearer)
                 deadline = asyncio.get_running_loop().time() + _MANAGED_MCP_DISCOVERY_TIMEOUT_S
                 while not registry.is_discovered(attachment.bearer):
                     if not connection.alive:
                         discovery_outcome = "disconnected"
-                        raise ManagedMcpError("Managed MCP discovery failed.")
+                        raise ManagedMcpError(_MANAGED_MCP_DISCOVERY_ERROR)
                     if asyncio.get_running_loop().time() >= deadline:
                         discovery_outcome = "timeout"
-                        raise ManagedMcpError("Managed MCP discovery failed.")
+                        preserve_on_discovery_timeout = (
+                            session is previous_session is self._session
+                            and connection is self._connection
+                            and self._managed_attachment is attachment
+                            and registry.link_rejected(credential)
+                            and (self.background_work_outstanding or self.native_followups_unsettled)
+                        )
+                        raise ManagedMcpError(_MANAGED_MCP_DISCOVERY_ERROR)
                     await asyncio.sleep(_MANAGED_MCP_DISCOVERY_POLL_S)
             if replaced:
                 prepend_stable_context(request)
@@ -747,7 +757,13 @@ class AcpProvider(BaseProvider):
                     int((time.monotonic() - started_at) * 1000),
                     str(connection_alive).lower(),
                 )
-                await self.disconnect()
+                if preserve_on_discovery_timeout:
+                    # The live session can still finish or drain its earlier work.
+                    assert registry is not None
+                    registry.revoke(attachment.bearer)
+                    self._managed_attachment = None
+                else:
+                    await self.disconnect()
             else:
                 logger.exception("%s turn failed", self.spec.id)
             unsent = phase not in _PROMPT_PHASES
@@ -762,7 +778,8 @@ class AcpProvider(BaseProvider):
                 result=(
                     f"{self.spec.id} could not reach its provider: the network is unavailable. The turn did not run."
                     if network else " ".join(filter(None, (
-                        f"{self.spec.id} could not complete the turn.", _failure_reason(exc),
+                        f"{self.spec.id} could not complete the turn.",
+                        _MANAGED_MCP_DISCOVERY_ERROR if discovery_outcome is not None else _failure_reason(exc),
                     )))
                 ),
                 prompt_not_sent=unsent,
