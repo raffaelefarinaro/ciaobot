@@ -40,9 +40,11 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import yaml
+from markdown_it import MarkdownIt
 
 from ciao import agent_paths
 from ciao.config import CLAUDE_MODELS, PERMISSION_MODES
+from ciao.frontmatter import split_frontmatter
 from ciao.os_support.processes import isolated_probe_flags, python_isolation_flags
 
 # Synthetic fixtures must never carry a real person, path, or credential.
@@ -183,6 +185,17 @@ def _validate_check(task_id: str, spec: Any) -> dict[str, Any]:
             raise TaskCatalogError(f"{task_id}: {kind} normalize must be true or false")
     if kind == "draft_statement":
         _validate_draft_statement(task_id, spec)
+    elif kind == "note_fields":
+        _require_text(spec.get("path"), f"{task_id}: note_fields path")
+        fields = spec.get("fields")
+        if not isinstance(fields, dict) or not fields:
+            raise TaskCatalogError(f"{task_id}: note_fields requires a non-empty fields mapping")
+        for label, value in fields.items():
+            _require_text(label, f"{task_id}: field label")
+            _require_text(value, f"{task_id}: field value")
+        for option in ("titles", "excludes"):
+            if option in spec:
+                _require_string_list(spec[option], f"{task_id}: note_fields {option}")
     elif kind == "new_tasks":
         _validate_new_tasks(task_id, spec)
     elif kind == "new_schedules":
@@ -620,6 +633,56 @@ def _check_occurrences(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
     return CheckResult("occurrences", found == want, f"found {found}, want {want}")
 
 
+def _field_text(text: str) -> str:
+    return " ".join(text.casefold().split()).removesuffix(".")
+
+
+def _title_words(text: str) -> list[str]:
+    return re.findall(r"\w+", text.casefold())
+
+
+def _check_note_fields(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
+    """Grade visible labeled lines, ignoring YAML, link destinations, comments and code blocks."""
+    note = _read_note(ctx, spec["path"])
+    frontmatter = split_frontmatter(note)
+    tokens = MarkdownIt().parse(frontmatter[1] if frontmatter else note)
+    expected = {_field_text(k): _field_text(v) for k, v in spec["fields"].items()}
+    found: dict[str, list[str]] = {label: [] for label in expected}
+    titles: list[str] = []
+    visible: list[str] = []
+    quote_depth = 0
+    for index, token in enumerate(tokens):
+        if token.tag == "blockquote":
+            quote_depth += token.nesting
+        if token.type != "inline" or quote_depth:
+            continue
+        text = "".join(
+            "\n" if child.type in {"hardbreak", "softbreak"} else child.content
+            for child in token.children or ()
+            if child.type in {"text", "code_inline", "hardbreak", "softbreak"}
+        )
+        visible.append(_field_text(text))
+        block = tokens[index - 1]
+        if block.type == "heading_open" and block.tag == "h1":
+            titles.append(text)
+        if block.type == "paragraph_open":
+            for line in text.splitlines():
+                label, separator, value = line.partition(":")
+                key = _field_text(label)
+                if separator and key in expected:
+                    found[key].append(_field_text(value))
+    problems = [f"{k}: found {found[k]}, expected {v!r} once" for k, v in expected.items() if found[k] != [v]]
+    if "titles" in spec:
+        expected_titles = [_title_words(title) for title in spec["titles"]]
+        if len(titles) != 1 or _title_words(titles[0]) not in expected_titles:
+            problems.append(f"unexpected edition heading: {titles}")
+    body = "\n".join(visible)
+    for stale in spec.get("excludes", []):
+        if _field_text(stale) in body:
+            problems.append(f"stale text: {stale}")
+    return CheckResult("note_fields", not problems, "; ".join(problems) or "current fields appear once")
+
+
 def _glob_to_regex(pattern: str) -> str:
     """Translate a relative glob (``*``, ``?``, ``**``) into a posix-path regex."""
     parts: list[str] = []
@@ -913,6 +976,7 @@ CHECKS: dict[str, CheckFn] = {
     "new_schedules": _check_new_schedules,
     "new_projects": _check_new_projects,
     "file_contains": _check_file_contains,
+    "note_fields": _check_note_fields,
     "file_excludes": _check_file_excludes,
     "occurrences": _check_occurrences,
     "new_files": _check_new_files,
@@ -1107,8 +1171,9 @@ def validate_eval_model(provider: str, model: str) -> None:
     alias = leaf.removesuffix("[1m]")
     if provider != "claude" and (
         "anthropic" in parts[:-1]
-        or leaf.startswith("claude-")
-        or re.search(r"(?:^|\.)anthropic\.claude-", leaf)
+        or leaf.startswith(("claude-", "databricks-claude-"))
+        or re.search(r"(?:^|\.)anthropic[.-]+claude-", leaf)
+        or ("gitlab" in parts[:-1] and re.match(r"duo-chat-(?:haiku|sonnet|opus|fable)(?:-|$)", leaf))
         or alias in (*CLAUDE_MODELS, "opusplan")
     ):
         raise ValueError(

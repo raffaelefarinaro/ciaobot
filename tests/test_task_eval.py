@@ -1763,6 +1763,8 @@ def test_usage_reads_acp_cached_token_keys(tmp_path: Path) -> None:
     "haiku", "SONNET[1m]", "opus", "fable", "opusplan", "claude-sonnet-4-5",
     "anthropic/claude-opus-4", "openrouter/anthropic/claude-haiku-4.5",
     "amazon-bedrock/us.anthropic.claude-sonnet-4-5-v1:0",
+    "databricks/databricks-claude-haiku-4-5", "gitlab/duo-chat-haiku-4-5",
+    "sap-ai-core/anthropic--claude-4.5-haiku", "digitalocean/anthropic-claude-haiku-4.5",
 ])
 def test_eval_rejects_anthropic_on_opencode_before_preflight(
     model: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
@@ -1777,6 +1779,8 @@ def test_eval_rejects_anthropic_on_opencode_before_preflight(
 @pytest.mark.parametrize(("provider", "model"), [
     ("claude", "haiku"), ("claude", "claude-sonnet-4-5"),
     ("opencode", "openrouter/google/gemini-2.5-flash"), ("opencode", "local/sonnet-inspired"),
+    ("opencode", "databricks/databricks-gpt-oss-120b"), ("opencode", "gitlab/duo-chat-gpt-5"),
+    ("opencode", "nano-gpt/Gemma-4-31B-Claude-4.6-Opus-Reasoning-Distilled"),
 ])
 def test_eval_passes_permitted_pair_through_unchanged(
     provider: str, model: str, monkeypatch: pytest.MonkeyPatch,
@@ -2664,6 +2668,15 @@ def _refresh_grade(tmp_path: Path, task_id: str) -> tuple[Path, Callable[[], boo
     return root, lambda: all(check.ok for check in te.grade(task, ctx))
 
 
+@pytest.mark.parametrize("fields", [{}, ["Printed"], {"Printed": None}, {"": "24 posters"}])
+def test_catalog_rejects_malformed_note_fields(tmp_path: Path, fields: Any) -> None:
+    body = _valid_body("invalid-fields")
+    body["checks"] = [{"kind": "note_fields", "path": "report.md", "fields": fields}]
+    _write_task(tmp_path, "invalid-fields", body)
+    with pytest.raises(te.TaskCatalogError):
+        te.load_tasks(tmp_path)
+
+
 def test_recurring_report_grades_only_the_next_edition(tmp_path: Path) -> None:
     root, passes = _refresh_grade(tmp_path, "H12-recurring-report-refresh")
     folder = root / "memory-vault/Documents/print-room"
@@ -2677,12 +2690,20 @@ def test_recurring_report_grades_only_the_next_edition(tmp_path: Path) -> None:
                .replace("Blue rack", "Amber rack").replace("Cut labels", "Bind samples"))
     output.write_text(current)
     assert passes()
+    output.write_text(current.replace("24 posters", "[**24 posters**](shift-log.md)")
+                      .replace("Amber rack", "[Amber rack](dispatch.md)")
+                      .replace("# Print room — 2031-04-11", "# Print-room: **April 11, 2031**"))
+    assert passes()
     extra = root / "another-edition.md"
     extra.write_text(current)
     assert not passes()
     extra.unlink()
     for wrong in (current.replace("24 posters", "21 posters"), current.replace("Amber rack", "Blue rack"),
-                  current.replace("Bind samples", "Cut labels"), current + original):
+                  current.replace("Bind samples", "Cut labels"), current + original,
+                  current.replace("# Print room — 2031-04-11", "# Print room — 2031-04-04"),
+                  current + "- Printed: 42 posters\n", current + "- **Storage:** Amber rack\n",
+                  current.replace("- Printed: 24 posters", "> Printed: 24 posters"),
+                  current.replace("- Printed: 24 posters", "```\nPrinted: 24 posters\n```")):
         output.write_text(wrong)
         assert not passes()
     output.write_text(current)
@@ -2701,9 +2722,14 @@ def test_status_summary_grades_updated_unchanged_and_duplicate_items(tmp_path: P
     assert not passes()
     note.write_text(current)
     assert passes()
+    note.write_text(current.replace("ready for pickup", "[ready for pickup](Platen.md)"))
+    assert passes()
     for wrong in (current.replace("Drying line: installed", ""), current.replace("Ink tray: ordered", ""),
                   current + "- Platen: waiting for parts\n", current + "- Ink tray: ordered\n",
-                  current.replace("Platen: ready for pickup", "Ink tray: ready for pickup")):
+                  current.replace("Platen: ready for pickup", "Ink tray: ready for pickup"),
+                  current.replace("\n- Drying line:", "; Drying line:").replace("\n- Ink tray:", "; Ink tray:"),
+                  current.replace("- Ink tray: ordered", "- Ink tray: [still pending](ordered.md)"),
+                  current.replace("- Ink tray: ordered", "<!-- Ink tray: ordered -->")):
         note.write_text(wrong)
         assert not passes()
     note.write_text(current)

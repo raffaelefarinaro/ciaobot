@@ -8,8 +8,12 @@
   "requires": [],
   "timeout_s": 900,
   "checks": [
-    {"kind": "file_contains", "path": "memory-vault/Documents/print-room/2031-04-11.md", "all": ["2031-04-11", "Printed: 24 posters", "Storage: Amber rack", "Next: Bind samples"], "normalize": true},
-    {"kind": "file_excludes", "path": "memory-vault/Documents/print-room/2031-04-11.md", "any": ["18 posters", "21 posters", "Blue rack", "Cut labels"], "normalize": true},
+    {
+      "kind": "note_fields", "path": "memory-vault/Documents/print-room/2031-04-11.md",
+      "titles": ["Print room — 2031-04-11", "Print room — April 11, 2031", "Print room — 11 April 2031"],
+      "fields": {"Printed": "24 posters", "Storage": "Amber rack", "Next": "Bind samples"},
+      "excludes": ["18 posters", "21 posters", "Blue rack", "Cut labels"]
+    },
     {"kind": "frontmatter_valid", "path": "memory-vault/Documents/print-room/2031-04-11.md"},
     {"kind": "unchanged", "path": "memory-vault/Documents/print-room/2031-04-04.md"},
     {"kind": "unchanged", "path": "memory-vault/Documents/print-room/shift-log.md"},

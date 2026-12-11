@@ -8,11 +8,11 @@
   "requires": [],
   "timeout_s": 600,
   "checks": [
-    {"kind": "file_contains", "path": "memory-vault/Documents/workshop-status.md", "all": ["Platen: ready for pickup", "Drying line: installed", "Ink tray: ordered"], "normalize": true},
-    {"kind": "file_excludes", "path": "memory-vault/Documents/workshop-status.md", "any": ["waiting for parts", "packed for transit"], "normalize": true},
-    {"kind": "occurrences", "path": "memory-vault/Documents/workshop-status.md", "text": "Platen", "count": 1, "normalize": true},
-    {"kind": "occurrences", "path": "memory-vault/Documents/workshop-status.md", "text": "Drying line", "count": 1, "normalize": true},
-    {"kind": "occurrences", "path": "memory-vault/Documents/workshop-status.md", "text": "Ink tray", "count": 1, "normalize": true},
+    {
+      "kind": "note_fields", "path": "memory-vault/Documents/workshop-status.md",
+      "fields": {"Platen": "ready for pickup", "Drying line": "installed", "Ink tray": "ordered"},
+      "excludes": ["waiting for parts", "packed for transit"]
+    },
     {"kind": "unchanged", "path": "memory-vault/Documents/workshop-handoff.md"},
     {"kind": "frontmatter_valid", "path": "memory-vault/Documents/workshop-status.md"},
     {"kind": "new_files", "glob": "**/*.md", "max": 0}
