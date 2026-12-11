@@ -99,21 +99,31 @@ export function readLocalTheme(): Theme {
   }
 }
 
+const DARK_SCHEME = '(prefers-color-scheme: dark)'
+
+function paintTheme(theme: Theme, scheme?: MediaQueryList): void {
+  const light = theme === 'light' || (theme === 'system' && !(scheme ?? window.matchMedia(DARK_SCHEME)).matches)
+  document.documentElement.classList.toggle('theme-light', light)
+}
+
+/** Restore before mount without writing the paint cache. */
+export function installTheme(): void {
+  const scheme = window.matchMedia(DARK_SCHEME)
+  paintTheme(readLocalTheme(), scheme)
+  scheme.addEventListener('change', () => {
+    try {
+      const choice = localStorage.getItem(THEME_STORAGE_KEY)
+      if (!isTheme(choice) || choice === 'system') paintTheme('system', scheme)
+    } catch { /* blocked storage: keep the engine's current choice */ }
+  })
+}
+
 /** Applies a theme choice: toggles `theme-light` and keeps the local cache. */
 export function applyTheme(theme: Theme): void {
   try {
     localStorage.setItem(THEME_STORAGE_KEY, theme)
   } catch { /* localStorage blocked */ }
-  const classes = document.documentElement.classList
-  if (theme === 'light') {
-    classes.add('theme-light')
-  } else if (theme === 'dark') {
-    classes.remove('theme-light')
-  } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-    classes.remove('theme-light')
-  } else {
-    classes.add('theme-light')
-  }
+  paintTheme(theme)
 }
 
 export function writeAppearanceCache(value: AppearancePayload): void {
