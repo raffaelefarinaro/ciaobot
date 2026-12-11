@@ -1,0 +1,23 @@
+{
+  "id": "H12-recurring-report-refresh",
+  "tier": "hard",
+  "category": "report_refresh",
+  "prompt": "Prepare the April 11 print-room report as Documents/print-room/2031-04-11.md. Follow last Friday's format, including its field labels and units. Use the latest reading for each field from the shift log and the dispatch note. Keep only the current figures and plans in this edition. Leave the prior edition and source notes alone.",
+  "entry": {"kind": "prompt"},
+  "setup": [],
+  "requires": [],
+  "timeout_s": 900,
+  "checks": [
+    {
+      "kind": "note_fields", "path": "memory-vault/Documents/print-room/2031-04-11.md",
+      "titles": ["Print room — 2031-04-11", "Print room — April 11, 2031", "Print room — 11 April 2031"],
+      "fields": {"Printed": "24 posters", "Storage": "Amber rack", "Next": "Bind samples"},
+      "excludes": ["18 posters", "21 posters", "Blue rack", "Cut labels"]
+    },
+    {"kind": "frontmatter_valid", "path": "memory-vault/Documents/print-room/2031-04-11.md"},
+    {"kind": "unchanged", "path": "memory-vault/Documents/print-room/2031-04-04.md"},
+    {"kind": "unchanged", "path": "memory-vault/Documents/print-room/shift-log.md"},
+    {"kind": "unchanged", "path": "memory-vault/Documents/print-room/dispatch.md"},
+    {"kind": "new_files", "glob": "**/*.md", "count": 1}
+  ]
+}

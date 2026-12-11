@@ -37,6 +37,11 @@ def _tasks_command(args: argparse.Namespace) -> int:
                 print(f"{row['id']}\t{row['tier']}\t{row['category']}\t{','.join(row['requires']) or '-'}")
         return 0
     if action == "run":
+        try:
+            task_eval.validate_eval_model(args.provider, args.model)
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 2
         mismatch = task_eval.cli_package_mismatch()
         if mismatch:
             print(mismatch, file=sys.stderr)

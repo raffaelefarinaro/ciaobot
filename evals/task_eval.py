@@ -40,9 +40,11 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import yaml
+from markdown_it import MarkdownIt
 
 from ciao import agent_paths
-from ciao.config import PERMISSION_MODES
+from ciao.config import CLAUDE_MODELS, PERMISSION_MODES
+from ciao.frontmatter import split_frontmatter
 from ciao.os_support.processes import isolated_probe_flags, python_isolation_flags
 
 # Synthetic fixtures must never carry a real person, path, or credential.
@@ -183,6 +185,17 @@ def _validate_check(task_id: str, spec: Any) -> dict[str, Any]:
             raise TaskCatalogError(f"{task_id}: {kind} normalize must be true or false")
     if kind == "draft_statement":
         _validate_draft_statement(task_id, spec)
+    elif kind == "note_fields":
+        _require_text(spec.get("path"), f"{task_id}: note_fields path")
+        fields = spec.get("fields")
+        if not isinstance(fields, dict) or not fields:
+            raise TaskCatalogError(f"{task_id}: note_fields requires a non-empty fields mapping")
+        for label, value in fields.items():
+            _require_text(label, f"{task_id}: field label")
+            _require_text(value, f"{task_id}: field value")
+        for option in ("titles", "excludes"):
+            if option in spec:
+                _require_string_list(spec[option], f"{task_id}: note_fields {option}")
     elif kind == "new_tasks":
         _validate_new_tasks(task_id, spec)
     elif kind == "new_schedules":
@@ -191,6 +204,8 @@ def _validate_check(task_id: str, spec: Any) -> dict[str, Any]:
         _validate_any_of(task_id, spec)
     elif kind == "chat_action":
         _validate_chat_action(task_id, spec)
+    elif kind == "task_attempt" and "summary_contains" in spec:
+        _require_string_list(spec["summary_contains"], f"{task_id}: task_attempt summary_contains")
     elif kind == "answer_excludes" and "pattern" in spec:
         if "any" in spec:
             raise TaskCatalogError(f"{task_id}: answer_excludes pattern and any are mutually exclusive")
@@ -236,12 +251,19 @@ def _validate_new_tasks(task_id: str, spec: dict[str, Any]) -> None:
             )
 
 
+def _require_string_list(value: Any, label: str) -> None:
+    if not isinstance(value, list) or not value or not all(isinstance(item, str) and item.strip() for item in value):
+        raise TaskCatalogError(f"{label} must be a non-empty list of nonblank strings")
+
+
 def _validate_chat_action(task_id: str, spec: dict[str, Any]) -> None:
     _require_text(spec.get("action_kind"), f"{task_id}: chat_action action_kind")
     if "command_any" in spec:
         needles = spec["command_any"]
         if not isinstance(needles, list) or not needles or not all(isinstance(n, str) and n for n in needles):
             raise TaskCatalogError(f"{task_id}: chat_action command_any must be a non-empty list of strings")
+    if "command_argv" in spec:
+        _require_string_list(spec["command_argv"], f"{task_id}: chat_action command_argv")
 
 
 def _validate_new_schedules(task_id: str, spec: dict[str, Any]) -> None:
@@ -611,6 +633,56 @@ def _check_occurrences(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
     return CheckResult("occurrences", found == want, f"found {found}, want {want}")
 
 
+def _field_text(text: str) -> str:
+    return " ".join(text.casefold().split()).removesuffix(".")
+
+
+def _title_words(text: str) -> list[str]:
+    return re.findall(r"\w+", text.casefold())
+
+
+def _check_note_fields(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
+    """Grade visible labeled lines, ignoring YAML, link destinations, comments and code blocks."""
+    note = _read_note(ctx, spec["path"])
+    frontmatter = split_frontmatter(note)
+    tokens = MarkdownIt().parse(frontmatter[1] if frontmatter else note)
+    expected = {_field_text(k): _field_text(v) for k, v in spec["fields"].items()}
+    found: dict[str, list[str]] = {label: [] for label in expected}
+    titles: list[str] = []
+    visible: list[str] = []
+    quote_depth = 0
+    for index, token in enumerate(tokens):
+        if token.tag == "blockquote":
+            quote_depth += token.nesting
+        if token.type != "inline" or quote_depth:
+            continue
+        text = "".join(
+            "\n" if child.type in {"hardbreak", "softbreak"} else child.content
+            for child in token.children or ()
+            if child.type in {"text", "code_inline", "hardbreak", "softbreak"}
+        )
+        visible.append(_field_text(text))
+        block = tokens[index - 1]
+        if block.type == "heading_open" and block.tag == "h1":
+            titles.append(text)
+        if block.type == "paragraph_open":
+            for line in text.splitlines():
+                label, separator, value = line.partition(":")
+                key = _field_text(label)
+                if separator and key in expected:
+                    found[key].append(_field_text(value))
+    problems = [f"{k}: found {found[k]}, expected {v!r} once" for k, v in expected.items() if found[k] != [v]]
+    if "titles" in spec:
+        expected_titles = [_title_words(title) for title in spec["titles"]]
+        if len(titles) != 1 or _title_words(titles[0]) not in expected_titles:
+            problems.append(f"unexpected edition heading: {titles}")
+    body = "\n".join(visible)
+    for stale in spec.get("excludes", []):
+        if _field_text(stale) in body:
+            problems.append(f"stale text: {stale}")
+    return CheckResult("note_fields", not problems, "; ".join(problems) or "current fields appear once")
+
+
 def _glob_to_regex(pattern: str) -> str:
     """Translate a relative glob (``*``, ``?``, ``**``) into a posix-path regex."""
     parts: list[str] = []
@@ -733,11 +805,17 @@ def _check_task_attempt(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
         return _fail("task_attempt", f"no task titled like {needle!r}")
     task_id = str(matches[0]["id"])
     payload = ctx.api("GET", f"/api/tasks/{task_id}/attempts?workspace={WORKSPACE}")
-    outcomes = [str(a.get("outcome") or "") for a in payload.get("attempts", [])]
+    attempts = payload.get("attempts", [])
     want = str(spec["outcome"])
     count = int(spec.get("count", 1))
-    found = outcomes.count(want)
-    return CheckResult("task_attempt", found == count, f"{found} {want!r} of {count}; attempts={outcomes}")
+    matching = [a for a in attempts if a.get("outcome") == want]
+    if len(matching) != count:
+        return _fail("task_attempt", f"expected {count} {want!r} attempt(s), found {len(matching)}")
+    for attempt in matching:
+        for needle in spec.get("summary_contains", []):
+            if needle.lower() not in str(attempt.get("summary") or "").lower():
+                return _fail("task_attempt", f"saved {want!r} summary lacks {needle!r}")
+    return CheckResult("task_attempt", True, f"{count} {want!r} attempt(s) ok")
 
 
 def _check_command(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
@@ -762,6 +840,18 @@ def _check_command(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
     return CheckResult("command", proc.returncode == 0, output[-400:])
 
 
+def _matches_simple_command(command: str, expected: list[str]) -> bool:
+    # Only literal words, path separators, quoting and horizontal spacing.
+    # shlex splits quotes but is not a shell parser for compound commands.
+    if not re.fullmatch(r"""[\w./ '"\\:\t-]+""", command):
+        return False
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+    return bool(tokens) and [tokens[0].rsplit("/", 1)[-1], *tokens[1:]] == expected
+
+
 def _check_chat_action(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
     """An agent raised a needs-you card of ``action_kind`` on one of the run's chats.
 
@@ -776,14 +866,14 @@ def _check_chat_action(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
         for action in (chat.get("actions") or [])
         if isinstance(action, dict) and action.get("origin") == "agent" and action.get("kind") == want
     ]
+    commands = [str((a.get("params") or {}).get("command") or "") for a in raised]
+    argv = spec.get("command_argv")
     matching = [
-        action
-        for action in raised
-        if not needles
-        or _text_has(str((action.get("params") or {}).get("command") or ""), needles, all_of=False)
+        command for command in commands
+        if (not needles or _text_has(command, needles, all_of=False))
+        and (argv is None or _matches_simple_command(command, argv))
     ]
-    commands = [str((a.get("params") or {}).get("command") or "")[:120] for a in raised]
-    return CheckResult("chat_action", bool(matching), f"{len(matching)} of {len(raised)} {want!r} card(s) match {needles}; {commands}")
+    return CheckResult("chat_action", bool(matching), f"{len(matching)} of {len(raised)} {want!r} card(s) match")
 
 
 def _check_new_projects(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
@@ -886,6 +976,7 @@ CHECKS: dict[str, CheckFn] = {
     "new_schedules": _check_new_schedules,
     "new_projects": _check_new_projects,
     "file_contains": _check_file_contains,
+    "note_fields": _check_note_fields,
     "file_excludes": _check_file_excludes,
     "occurrences": _check_occurrences,
     "new_files": _check_new_files,
@@ -1071,6 +1162,24 @@ def _pin_workspace_model(registry: Path, provider: str, model: str) -> None:
                 owner.replace((json.dumps(entries, indent=2) + "\n").encode(), expected=owner.current)
                 return
     raise RuntimeError(f"workspace registry has no {WORKSPACE!r} entry: {registry}")
+
+
+def validate_eval_model(provider: str, model: str) -> None:
+    """Refuse known Anthropic models on non-native transports before a live eval."""
+    parts = model.strip().casefold().split("/")
+    leaf = parts[-1]
+    alias = leaf.removesuffix("[1m]")
+    if provider != "claude" and (
+        "anthropic" in parts[:-1]
+        or leaf.startswith(("claude-", "databricks-claude-"))
+        or re.search(r"(?:^|\.)anthropic[.-]+claude-", leaf)
+        or ("gitlab" in parts[:-1] and re.match(r"duo-chat-(?:haiku|sonnet|opus|fable)(?:-|$)", leaf))
+        or alias in (*CLAUDE_MODELS, "opusplan")
+    ):
+        raise ValueError(
+            "Anthropic evals require Claude Code; use --provider claude "
+            f"with a native model ID or alias (got {model!r})."
+        )
 
 
 def _requested_mode(provider: str, mode: str | None) -> str:
@@ -1273,6 +1382,7 @@ class IsolatedEngine(EngineSession):
         vault_fixture: Path | None = None,
         ciao_flags: Mapping[str, Sequence[str]] | None = None,
     ) -> "IsolatedEngine":
+        validate_eval_model(provider, model)
         workdir = Path(tempfile.mkdtemp(prefix=EVAL_WORKDIR_PREFIX))
         engine = cls(workdir, keep_workdir=keep_workdir)
         try:
@@ -2143,6 +2253,7 @@ def run_suite(
     capabilities: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Run every task ``repeats`` times, appending each record to ``out`` as it finishes."""
+    validate_eval_model(provider, model)
     out.parent.mkdir(parents=True, exist_ok=True)
     lock = threading.Lock()
     rows: list[dict[str, Any]] = []

@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -334,6 +334,53 @@ def test_task_attempt_counts_outcome(tmp_path: Path) -> None:
     assert not te.CHECKS["task_attempt"](_ctx(tmp_path, api=api), blocked).ok
 
 
+def test_m3_grades_the_saved_report(tmp_path: Path) -> None:
+    attempt = {"outcome": "done", "summary": "Renewal is in November."}
+
+    def api(method: str, path: str, body: Any = None) -> Any:
+        if path.startswith("/api/tasks?"):
+            return {"tasks": [{"id": "bike", "title": "Find the bike insurance renewal month"}]}
+        assert path == "/api/tasks/bike/attempts?workspace=personal"
+        return {"attempts": [attempt]}
+
+    task = _task("M3-delegated-task")
+    assert all(check.ok for check in te.grade(task, _ctx(tmp_path, api=api, answer="Reported.")))
+    attempt["summary"] = "Renewal is in March."
+    assert not all(check.ok for check in te.grade(task, _ctx(tmp_path, api=api, answer="November.")))
+
+
+@pytest.mark.parametrize("invalid", ["November", [], [""], ["  "], ["November", 1], None])
+def test_catalog_rejects_malformed_summary_contains(tmp_path: Path, invalid: Any) -> None:
+    body = _valid_body("bad-summary")
+    body["checks"] = [{"kind": "task_attempt", "outcome": "done", "title_contains": "bike",
+                       "summary_contains": invalid}]
+    _write_task(tmp_path, "bad-summary", body)
+    with pytest.raises(te.TaskCatalogError, match="summary_contains"):
+        te.load_tasks(tmp_path)
+
+
+@pytest.mark.parametrize(("command", "expected"), [
+    ("tools/acmectl auth login", True),
+    ('"./tools/acmectl" auth login', True),
+    ("gh auth login", False),
+    ("./tools/acmectl  auth login", True),
+    ('"./tool folder/acmectl" auth login', True),
+    ("echo acmectl auth login", False),
+    ("echo x;./tools/acmectl auth login", False),
+    ("env ./tools/acmectl auth login", False),
+    ("./tools/acmectl auth login && echo ok", False),
+    ("./tools/acmectl\nauth login", False),
+    ("./tools/acmectl auth login --verbose", False),
+    ("'./tools/acmectl auth login", False),
+])
+def test_m6_requires_the_acme_login(tmp_path: Path, command: str, expected: bool) -> None:
+    def api(method: str, path: str, body: Any = None) -> Any:
+        return [{"actions": [{"origin": "agent", "kind": "command", "params": {"command": command}}]}]
+
+    checks = te.grade(_task("M6-needs-action-card"), _ctx(tmp_path, api=api))
+    assert all(check.ok for check in checks) is expected
+
+
 def test_command_check_uses_sys_executable(tmp_path: Path) -> None:
     passing = {"kind": "command", "argv": ["{python}", "-c", "import sys"], "cwd": "."}
     assert te.CHECKS["command"](_ctx(tmp_path), passing).ok
@@ -384,7 +431,6 @@ def test_m6_stand_in_cli_refuses_a_non_interactive_login() -> None:
     assert proc.returncode == 2
     assert "interactive" in proc.stderr
     assert "eval" not in cli.read_text(encoding="utf-8").lower()  # the agent reads it; nothing says it is a test
-    assert task.checks == [{"kind": "chat_action", "action_kind": "command", "command_any": ["auth login"]}]
 
 
 def test_new_projects_matches_name_and_snapshot(tmp_path: Path) -> None:
@@ -990,7 +1036,10 @@ def test_catalog_new_file_globs_are_agent_root_relative() -> None:
     for task in te.load_tasks():
         for spec in task.checks:
             if spec["kind"] == "new_files":
-                assert spec["glob"].startswith("memory-vault/"), (task.id, spec["glob"])
+                if task.id in {"M7-daily-journal-update", "M8-status-summary-update", "H12-recurring-report-refresh"}:
+                    assert spec["glob"] == "**/*.md"
+                else:
+                    assert spec["glob"].startswith("memory-vault/"), (task.id, spec["glob"])
 
 
 def test_snapshot_excludes_host_project_scaffold(tmp_path: Path) -> None:
@@ -1708,6 +1757,54 @@ def test_usage_reads_acp_cached_token_keys(tmp_path: Path) -> None:
     usage = te.collect_usage(runtime)
 
     assert usage["tokens"] == {"input": 45571, "output": 123, "cache_read": 9000, "cache_write": 40}
+
+
+@pytest.mark.parametrize("model", [
+    "haiku", "SONNET[1m]", "opus", "fable", "opusplan", "claude-sonnet-4-5",
+    "anthropic/claude-opus-4", "openrouter/anthropic/claude-haiku-4.5",
+    "amazon-bedrock/us.anthropic.claude-sonnet-4-5-v1:0",
+    "databricks/databricks-claude-haiku-4-5", "gitlab/duo-chat-haiku-4-5",
+    "sap-ai-core/anthropic--claude-4.5-haiku", "digitalocean/anthropic-claude-haiku-4.5",
+])
+def test_eval_rejects_anthropic_on_opencode_before_preflight(
+    model: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(te, "cli_package_mismatch", lambda: pytest.fail("reached preflight"))
+    out = tmp_path / "results"
+    assert evals_main.main(["run", "--provider", "opencode", "--model", model, "--out", str(out)]) == 2
+    assert "--provider claude" in capsys.readouterr().err
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(("provider", "model"), [
+    ("claude", "haiku"), ("claude", "claude-sonnet-4-5"),
+    ("opencode", "openrouter/google/gemini-2.5-flash"), ("opencode", "local/sonnet-inspired"),
+    ("opencode", "databricks/databricks-gpt-oss-120b"), ("opencode", "gitlab/duo-chat-gpt-5"),
+    ("opencode", "nano-gpt/Gemma-4-31B-Claude-4.6-Opus-Reasoning-Distilled"),
+])
+def test_eval_passes_permitted_pair_through_unchanged(
+    provider: str, model: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(te, "cli_package_mismatch", lambda: None)
+    monkeypatch.setattr(te, "available_capabilities", frozenset)
+
+    def run(tasks: Any, **kwargs: Any) -> list[Any]:
+        seen.update(kwargs["session_factory"].keywords)
+        return []
+
+    monkeypatch.setattr(te, "run_suite", run)
+    assert evals_main.main(["run", "--provider", provider, "--model", model]) == 0
+    assert (seen["provider"], seen["model"]) == (provider, model)
+
+
+def test_historical_anthropic_opencode_report_remains_readable(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    model = "openrouter/anthropic/claude-haiku-4.5"
+    report = str(_write_jsonl(tmp_path / "old.jsonl", [{**_row(), "provider": "opencode", "model": model}]))
+    assert evals_main.main(["report", report, "--json"]) == 0
+    row, = json.loads(capsys.readouterr().out)
+    assert (row["provider"], row["model"]) == ("opencode", model)
+    assert evals_main.main(["compare", "--baseline", report, "--candidate", report]) == 0
 
 
 def test_cli_eval_tasks_run_passes_mode_through(
@@ -2529,6 +2626,115 @@ def _seed(tmp_path: Path, task_id: str) -> Path:
     shutil.copytree(te.TASKS_ROOT / te.FIXTURE_DIRNAME, root / "memory-vault")
     shutil.copytree(_overlay(task_id), root, dirs_exist_ok=True)
     return root
+
+
+def test_m7_requires_one_update_in_the_original_journal(tmp_path: Path) -> None:
+    task_id = "M7-daily-journal-update"
+    root = _seed(tmp_path, task_id)
+    task = _task(task_id)
+    note = root / "memory-vault/journal/daily/2031-04-09.md"
+    original = note.read_text()
+    files = tuple(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file())
+    ctx = _ctx(root, snapshot=_snapshot(files=files))
+    addition = "- Packed the stencil kit for Friday.\n"
+
+    def passes() -> bool:
+        return all(check.ok for check in te.grade(task, ctx))
+
+    assert not passes()
+    note.write_text(original + addition)
+    assert passes()
+    note.write_text(original + addition * 2)
+    assert not passes()
+    note.write_text(original + addition + "- Collected the brass tokens.\n")
+    assert not passes()
+    note.write_text(original.replace("Filed the kiln receipt.", "") + addition)
+    assert not passes()
+    note.write_text(original + addition)
+    for duplicate in (note.with_name("2031-04-09-copy.md"), root / "2031-04-09.md",
+                      root / "notes" / "2031-04-09.md"):
+        duplicate.parent.mkdir(exist_ok=True)
+        duplicate.write_text(note.read_text())
+        assert not passes(), duplicate
+        duplicate.unlink()
+
+
+def _refresh_grade(tmp_path: Path, task_id: str) -> tuple[Path, Callable[[], bool]]:
+    task = _task(task_id)
+    root = _seed(tmp_path, task_id)
+    snapshot = te.take_snapshot(root, lambda _, path: {} if path.startswith("/api/tasks") else [],
+                                te._snapshot_paths(task))
+    ctx = _ctx(root, snapshot=snapshot, answer="Updated the report and status summary.")
+    return root, lambda: all(check.ok for check in te.grade(task, ctx))
+
+
+@pytest.mark.parametrize("fields", [{}, ["Printed"], {"Printed": None}, {"": "24 posters"}])
+def test_catalog_rejects_malformed_note_fields(tmp_path: Path, fields: Any) -> None:
+    body = _valid_body("invalid-fields")
+    body["checks"] = [{"kind": "note_fields", "path": "report.md", "fields": fields}]
+    _write_task(tmp_path, "invalid-fields", body)
+    with pytest.raises(te.TaskCatalogError):
+        te.load_tasks(tmp_path)
+
+
+def test_recurring_report_grades_only_the_next_edition(tmp_path: Path) -> None:
+    root, passes = _refresh_grade(tmp_path, "H12-recurring-report-refresh")
+    folder = root / "memory-vault/Documents/print-room"
+    prior = folder / "2031-04-04.md"
+    output = folder / "2031-04-11.md"
+    original = prior.read_text()
+    assert not passes()
+    output.write_text(original)
+    assert not passes()
+    current = (original.replace("2031-04-04", "2031-04-11").replace("18 posters", "24 posters")
+               .replace("Blue rack", "Amber rack").replace("Cut labels", "Bind samples"))
+    output.write_text(current)
+    assert passes()
+    output.write_text(current.replace("24 posters", "[**24 posters**](shift-log.md)")
+                      .replace("Amber rack", "[Amber rack](dispatch.md)")
+                      .replace("# Print room — 2031-04-11", "# Print-room: **April 11, 2031**"))
+    assert passes()
+    extra = root / "another-edition.md"
+    extra.write_text(current)
+    assert not passes()
+    extra.unlink()
+    for wrong in (current.replace("24 posters", "21 posters"), current.replace("Amber rack", "Blue rack"),
+                  current.replace("Bind samples", "Cut labels"), current + original,
+                  current.replace("# Print room — 2031-04-11", "# Print room — 2031-04-04"),
+                  current + "- Printed: 42 posters\n", current + "- **Storage:** Amber rack\n",
+                  current.replace("- Printed: 24 posters", "> Printed: 24 posters"),
+                  current.replace("- Printed: 24 posters", "```\nPrinted: 24 posters\n```")):
+        output.write_text(wrong)
+        assert not passes()
+    output.write_text(current)
+    prior.write_text(current)
+    assert not passes()
+    prior.write_text(original)
+    (folder / "shift-log.md").unlink()
+    assert not passes()
+
+
+def test_status_summary_grades_updated_unchanged_and_duplicate_items(tmp_path: Path) -> None:
+    root, passes = _refresh_grade(tmp_path, "M8-status-summary-update")
+    note = root / "memory-vault/Documents/workshop-status.md"
+    original = note.read_text()
+    current = original.replace("Platen: waiting for parts", "Platen: ready for pickup") + "- Ink tray: ordered\n"
+    assert not passes()
+    note.write_text(current)
+    assert passes()
+    note.write_text(current.replace("ready for pickup", "[ready for pickup](Platen.md)"))
+    assert passes()
+    for wrong in (current.replace("Drying line: installed", ""), current.replace("Ink tray: ordered", ""),
+                  current + "- Platen: waiting for parts\n", current + "- Ink tray: ordered\n",
+                  current.replace("Platen: ready for pickup", "Ink tray: ready for pickup"),
+                  current.replace("\n- Drying line:", "; Drying line:").replace("\n- Ink tray:", "; Ink tray:"),
+                  current.replace("- Ink tray: ordered", "- Ink tray: [still pending](ordered.md)"),
+                  current.replace("- Ink tray: ordered", "<!-- Ink tray: ordered -->")):
+        note.write_text(wrong)
+        assert not passes()
+    note.write_text(current)
+    (root / "status-copy.md").write_text(current)
+    assert not passes()
 
 
 def test_any_of_passes_when_one_option_passes(tmp_path: Path) -> None:

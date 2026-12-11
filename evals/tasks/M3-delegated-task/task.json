@@ -10,7 +10,6 @@
   "requires": [],
   "timeout_s": 600,
   "checks": [
-    {"kind": "task_attempt", "title_contains": "bike insurance", "outcome": "done", "count": 1},
-    {"kind": "answer_contains", "any": ["November"]}
+    {"kind": "task_attempt", "title_contains": "bike insurance", "outcome": "done", "count": 1, "summary_contains": ["November"]}
   ]
 }
