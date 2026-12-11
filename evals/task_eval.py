@@ -191,6 +191,8 @@ def _validate_check(task_id: str, spec: Any) -> dict[str, Any]:
         _validate_any_of(task_id, spec)
     elif kind == "chat_action":
         _validate_chat_action(task_id, spec)
+    elif kind == "task_attempt" and "summary_contains" in spec:
+        _require_string_list(spec["summary_contains"], f"{task_id}: task_attempt summary_contains")
     elif kind == "answer_excludes" and "pattern" in spec:
         if "any" in spec:
             raise TaskCatalogError(f"{task_id}: answer_excludes pattern and any are mutually exclusive")
@@ -236,12 +238,19 @@ def _validate_new_tasks(task_id: str, spec: dict[str, Any]) -> None:
             )
 
 
+def _require_string_list(value: Any, label: str) -> None:
+    if not isinstance(value, list) or not value or not all(isinstance(item, str) and item.strip() for item in value):
+        raise TaskCatalogError(f"{label} must be a non-empty list of nonblank strings")
+
+
 def _validate_chat_action(task_id: str, spec: dict[str, Any]) -> None:
     _require_text(spec.get("action_kind"), f"{task_id}: chat_action action_kind")
     if "command_any" in spec:
         needles = spec["command_any"]
         if not isinstance(needles, list) or not needles or not all(isinstance(n, str) and n for n in needles):
             raise TaskCatalogError(f"{task_id}: chat_action command_any must be a non-empty list of strings")
+    if "command_argv" in spec:
+        _require_string_list(spec["command_argv"], f"{task_id}: chat_action command_argv")
 
 
 def _validate_new_schedules(task_id: str, spec: dict[str, Any]) -> None:
@@ -768,6 +777,18 @@ def _check_command(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
     return CheckResult("command", proc.returncode == 0, output[-400:])
 
 
+def _matches_simple_command(command: str, expected: list[str]) -> bool:
+    # Only literal words, path separators, quoting and horizontal spacing.
+    # shlex splits quotes but is not a shell parser for compound commands.
+    if not re.fullmatch(r"""[\w./ '"\\:\t-]+""", command):
+        return False
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+    return bool(tokens) and [tokens[0].rsplit("/", 1)[-1], *tokens[1:]] == expected
+
+
 def _check_chat_action(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
     """An agent raised a needs-you card of ``action_kind`` on one of the run's chats.
 
@@ -782,14 +803,14 @@ def _check_chat_action(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
         for action in (chat.get("actions") or [])
         if isinstance(action, dict) and action.get("origin") == "agent" and action.get("kind") == want
     ]
+    commands = [str((a.get("params") or {}).get("command") or "") for a in raised]
+    argv = spec.get("command_argv")
     matching = [
-        action
-        for action in raised
-        if not needles
-        or _text_has(str((action.get("params") or {}).get("command") or ""), needles, all_of=False)
+        command for command in commands
+        if (not needles or _text_has(command, needles, all_of=False))
+        and (argv is None or _matches_simple_command(command, argv))
     ]
-    commands = [str((a.get("params") or {}).get("command") or "")[:120] for a in raised]
-    return CheckResult("chat_action", bool(matching), f"{len(matching)} of {len(raised)} {want!r} card(s) match {needles}; {commands}")
+    return CheckResult("chat_action", bool(matching), f"{len(matching)} of {len(raised)} {want!r} card(s) match")
 
 
 def _check_new_projects(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:

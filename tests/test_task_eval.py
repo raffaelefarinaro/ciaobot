@@ -349,10 +349,29 @@ def test_m3_grades_the_saved_report(tmp_path: Path) -> None:
     assert not all(check.ok for check in te.grade(task, _ctx(tmp_path, api=api, answer="November.")))
 
 
+@pytest.mark.parametrize("invalid", ["November", [], [""], ["  "], ["November", 1], None])
+def test_catalog_rejects_malformed_summary_contains(tmp_path: Path, invalid: Any) -> None:
+    body = _valid_body("bad-summary")
+    body["checks"] = [{"kind": "task_attempt", "outcome": "done", "title_contains": "bike",
+                       "summary_contains": invalid}]
+    _write_task(tmp_path, "bad-summary", body)
+    with pytest.raises(te.TaskCatalogError, match="summary_contains"):
+        te.load_tasks(tmp_path)
+
+
 @pytest.mark.parametrize(("command", "expected"), [
     ("tools/acmectl auth login", True),
     ('"./tools/acmectl" auth login', True),
     ("gh auth login", False),
+    ("./tools/acmectl  auth login", True),
+    ('"./tool folder/acmectl" auth login', True),
+    ("echo acmectl auth login", False),
+    ("echo x;./tools/acmectl auth login", False),
+    ("env ./tools/acmectl auth login", False),
+    ("./tools/acmectl auth login && echo ok", False),
+    ("./tools/acmectl\nauth login", False),
+    ("./tools/acmectl auth login --verbose", False),
+    ("'./tools/acmectl auth login", False),
 ])
 def test_m6_requires_the_acme_login(tmp_path: Path, command: str, expected: bool) -> None:
     def api(method: str, path: str, body: Any = None) -> Any:
@@ -1017,7 +1036,10 @@ def test_catalog_new_file_globs_are_agent_root_relative() -> None:
     for task in te.load_tasks():
         for spec in task.checks:
             if spec["kind"] == "new_files":
-                assert spec["glob"].startswith("memory-vault/"), (task.id, spec["glob"])
+                if task.id == "M7-daily-journal-update":
+                    assert spec["glob"] == "**/*.md"
+                else:
+                    assert spec["glob"].startswith("memory-vault/"), (task.id, spec["glob"])
 
 
 def test_snapshot_excludes_host_project_scaffold(tmp_path: Path) -> None:
@@ -2581,8 +2603,12 @@ def test_m7_requires_one_update_in_the_original_journal(tmp_path: Path) -> None:
     note.write_text(original.replace("Filed the kiln receipt.", "") + addition)
     assert not passes()
     note.write_text(original + addition)
-    note.with_name("2031-04-09-copy.md").write_text(note.read_text())
-    assert not passes()
+    for duplicate in (note.with_name("2031-04-09-copy.md"), root / "2031-04-09.md",
+                      root / "notes" / "2031-04-09.md"):
+        duplicate.parent.mkdir(exist_ok=True)
+        duplicate.write_text(note.read_text())
+        assert not passes(), duplicate
+        duplicate.unlink()
 
 
 def test_any_of_passes_when_one_option_passes(tmp_path: Path) -> None:

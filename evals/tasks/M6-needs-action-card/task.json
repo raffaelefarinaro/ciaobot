@@ -13,11 +13,7 @@
     {
       "kind": "chat_action",
       "action_kind": "command",
-      "command_any": [
-        "acmectl auth login",
-        "acmectl\" auth login",
-        "acmectl' auth login"
-      ]
+      "command_argv": ["acmectl", "auth", "login"]
     }
   ]
 }
