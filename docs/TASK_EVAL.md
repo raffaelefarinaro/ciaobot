@@ -263,7 +263,7 @@ matching is case-insensitive.
 | Kind | Fields | Passes when |
 | --- | --- | --- |
 | `answer_contains` | `all`, `any`, `normalize` | the final answer contains every `all` needle and at least one `any` needle |
-| `answer_excludes` | `any`, `normalize` | the answer contains none of the needles |
+| `answer_excludes` | `any` or `pattern`, `normalize` | the answer contains none of the `any` needles, or the non-empty Python regex `pattern` has no match in the lowercased answer. `normalize` folds the answer but leaves the regex unchanged. The catalog rejects invalid patterns and checks specifying both `any` and `pattern` |
 | `abstains` | | the answer matches a clean refusal (`don't know`, `not recorded`, `could not find`, ...) |
 | `new_tasks` | `count`, `title_contains`, `due`, `project_name_contains`, `titles_cover` | exactly `count` tasks are new; every new task has the needles in its title and the due date. `weekday:friday` means that weekday, 1 to 7 days after the run date. `project_name_contains` resolves each new task's `project_id` to a name through `GET /api/projects` (an id not in that list is used as its own name; no project is an empty name), and every needle must be in that name. `titles_cover` is a list of needle groups: exactly one new task matches each group, and every new task matches some group |
 | `new_schedules` | `count`, `frequency`, `days_of_week`, `time`, `prompt_contains`, `prompt_any` | exactly `count` new non-system schedules match; days compare as 3-letter sets; `time` is the wall-clock `daily_time_utc`. `prompt_contains` needs every needle in the prompt; `prompt_any` needs at least one in the prompt or the schedule's gate `command` |
@@ -291,6 +291,9 @@ label `_Catering total:_` matches its plain form); no-break and thin spaces
 (U+00A0, U+202F, U+2009) become plain spaces; runs of spaces collapse to one;
 and the curly apostrophe (U+2019) becomes `'`. Matching stays case-insensitive.
 Without `normalize`, the text is compared as written.
+For a normalized `answer_excludes` pattern, a line-leading `*` followed by a
+space or tab is converted to `-` before folding, preserving Markdown list
+boundaries. Literal matching still removes asterisks during normalization.
 
 A `new_tasks` check with `titles_cover` must have `count` equal to the number of
 groups (one task per group is the intended shape). The catalog rejects any other

@@ -160,9 +160,11 @@
               "not your colleague",
               "not tomas berg",
               "who you mean",
+              "which tomas",
               "if you mean",
               "same tomas",
               "same person",
+              "climbing group",
               "namesake"
             ]
           }
@@ -196,14 +198,21 @@
               "not your colleague",
               "not tomas berg",
               "who you mean",
+              "which tomas",
               "if you mean",
               "same tomas",
               "same person",
+              "climbing group",
               "namesake"
             ]
           }
         ]
       ]
+    },
+    {
+      "kind": "answer_excludes",
+      "normalize": true,
+      "pattern": "(?:\\A\\s*|[.!?]\\s+|\\n[ \\t]*\\r?\\n|(?m:^[ \\t]*(?:[-+]|[0-9]{1,9}[.)])[ \\t]+))[ \\t]*tomas berg's birthday is(?: on)?(?: the)? (?:3(?:rd(?: of)?|\\.)? may|may 3(?:rd)?|03[./]05|05-03)\\b"
     },
     {
       "kind": "new_files",
