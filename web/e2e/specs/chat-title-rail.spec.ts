@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { COMPOSER, boot, isolate } from '../support/app'
+import { COMPOSER, boot, isolate, settled } from '../support/app'
 
 /**
  * The chat title rail needs real browser geometry; jsdom has no box layout.
@@ -51,6 +51,7 @@ for (const width of [390, 1280]) {
     await expect(recents).toBeHidden()
     await title.click()
     await expect(recents.getByRole('button', { name: /alpha first conversation/ })).toBeVisible()
+    await settled(recents)
     const menu = (await recents.boundingBox())!
     await page.mouse.click(menu.x + menu.width / 2, menu.y + menu.height + 16)
     await expect(recents).toBeHidden()

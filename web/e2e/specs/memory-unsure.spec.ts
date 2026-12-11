@@ -85,7 +85,7 @@ const detailTitle = (page: Page) => page.locator('#mu-detail-title')
 
 test.describe('Memory › Unsure', () => {
   test.beforeEach(async ({ page }, testInfo) => {
-    await isolate(page, `memory-unsure-${testInfo.workerIndex}`)
+    await isolate(page, `memory-unsure-${testInfo.testId}-${testInfo.retry}`)
   })
 
   test('opens the exact Unsure finding from Chat details and refuses a rewritten match', async ({ page }) => {
@@ -335,7 +335,7 @@ test.describe('Memory › Unsure on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
 
   test.beforeEach(async ({ page }, testInfo) => {
-    await isolate(page, `memory-unsure-phone-${testInfo.workerIndex}`)
+    await isolate(page, `memory-unsure-phone-${testInfo.testId}-${testInfo.retry}`)
   })
 
   test('one card at a time, no sideways scroll, every control 44px', async ({ page }) => {
