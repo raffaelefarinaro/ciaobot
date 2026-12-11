@@ -17,6 +17,7 @@ import os
 import sqlite3
 import sys
 import threading
+import unicodedata
 import uuid
 from collections.abc import Callable, Coroutine, Iterator, Mapping
 from dataclasses import asdict, dataclass, replace
@@ -1771,7 +1772,14 @@ class CiaoControlPlane:
         """Prepare an app review without reading the proposed path or linking it."""
         project = self._resolve_project(principal, project_id)
         proposed = repo_path.strip()
-        if not proposed.startswith("/") or len(proposed) > 4096 or not proposed.isprintable():
+        # Allow Unicode spaces in filenames; controls are invalid and surrogates cannot be UTF-8 encoded.
+        # A trailing BOM survives Python's strip but the JavaScript picker would trim it.
+        if (
+            not proposed.startswith("/")
+            or len(proposed) > 4096
+            or proposed.endswith("\ufeff")
+            or any(unicodedata.category(char) in {"Cc", "Cs"} for char in proposed)
+        ):
             raise ControlPlaneError("invalid_input", "Provide an absolute repository folder path.")
         return _ok({
             "state": "review_required",
