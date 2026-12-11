@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -1036,7 +1036,7 @@ def test_catalog_new_file_globs_are_agent_root_relative() -> None:
     for task in te.load_tasks():
         for spec in task.checks:
             if spec["kind"] == "new_files":
-                if task.id == "M7-daily-journal-update":
+                if task.id in {"M7-daily-journal-update", "M8-status-summary-update", "H12-recurring-report-refresh"}:
                     assert spec["glob"] == "**/*.md"
                 else:
                     assert spec["glob"].startswith("memory-vault/"), (task.id, spec["glob"])
@@ -1757,6 +1757,50 @@ def test_usage_reads_acp_cached_token_keys(tmp_path: Path) -> None:
     usage = te.collect_usage(runtime)
 
     assert usage["tokens"] == {"input": 45571, "output": 123, "cache_read": 9000, "cache_write": 40}
+
+
+@pytest.mark.parametrize("model", [
+    "haiku", "SONNET[1m]", "opus", "fable", "opusplan", "claude-sonnet-4-5",
+    "anthropic/claude-opus-4", "openrouter/anthropic/claude-haiku-4.5",
+    "amazon-bedrock/us.anthropic.claude-sonnet-4-5-v1:0",
+])
+def test_eval_rejects_anthropic_on_opencode_before_preflight(
+    model: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(te, "cli_package_mismatch", lambda: pytest.fail("reached preflight"))
+    out = tmp_path / "results"
+    assert evals_main.main(["run", "--provider", "opencode", "--model", model, "--out", str(out)]) == 2
+    assert "--provider claude" in capsys.readouterr().err
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(("provider", "model"), [
+    ("claude", "haiku"), ("claude", "claude-sonnet-4-5"),
+    ("opencode", "openrouter/google/gemini-2.5-flash"), ("opencode", "local/sonnet-inspired"),
+])
+def test_eval_passes_permitted_pair_through_unchanged(
+    provider: str, model: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(te, "cli_package_mismatch", lambda: None)
+    monkeypatch.setattr(te, "available_capabilities", frozenset)
+
+    def run(tasks: Any, **kwargs: Any) -> list[Any]:
+        seen.update(kwargs["session_factory"].keywords)
+        return []
+
+    monkeypatch.setattr(te, "run_suite", run)
+    assert evals_main.main(["run", "--provider", provider, "--model", model]) == 0
+    assert (seen["provider"], seen["model"]) == (provider, model)
+
+
+def test_historical_anthropic_opencode_report_remains_readable(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    model = "openrouter/anthropic/claude-haiku-4.5"
+    report = str(_write_jsonl(tmp_path / "old.jsonl", [{**_row(), "provider": "opencode", "model": model}]))
+    assert evals_main.main(["report", report, "--json"]) == 0
+    row, = json.loads(capsys.readouterr().out)
+    assert (row["provider"], row["model"]) == ("opencode", model)
+    assert evals_main.main(["compare", "--baseline", report, "--candidate", report]) == 0
 
 
 def test_cli_eval_tasks_run_passes_mode_through(
@@ -2609,6 +2653,62 @@ def test_m7_requires_one_update_in_the_original_journal(tmp_path: Path) -> None:
         duplicate.write_text(note.read_text())
         assert not passes(), duplicate
         duplicate.unlink()
+
+
+def _refresh_grade(tmp_path: Path, task_id: str) -> tuple[Path, Callable[[], bool]]:
+    task = _task(task_id)
+    root = _seed(tmp_path, task_id)
+    snapshot = te.take_snapshot(root, lambda _, path: {} if path.startswith("/api/tasks") else [],
+                                te._snapshot_paths(task))
+    ctx = _ctx(root, snapshot=snapshot, answer="Updated the report and status summary.")
+    return root, lambda: all(check.ok for check in te.grade(task, ctx))
+
+
+def test_recurring_report_grades_only_the_next_edition(tmp_path: Path) -> None:
+    root, passes = _refresh_grade(tmp_path, "H12-recurring-report-refresh")
+    folder = root / "memory-vault/Documents/print-room"
+    prior = folder / "2031-04-04.md"
+    output = folder / "2031-04-11.md"
+    original = prior.read_text()
+    assert not passes()
+    output.write_text(original)
+    assert not passes()
+    current = (original.replace("2031-04-04", "2031-04-11").replace("18 posters", "24 posters")
+               .replace("Blue rack", "Amber rack").replace("Cut labels", "Bind samples"))
+    output.write_text(current)
+    assert passes()
+    extra = root / "another-edition.md"
+    extra.write_text(current)
+    assert not passes()
+    extra.unlink()
+    for wrong in (current.replace("24 posters", "21 posters"), current.replace("Amber rack", "Blue rack"),
+                  current.replace("Bind samples", "Cut labels"), current + original):
+        output.write_text(wrong)
+        assert not passes()
+    output.write_text(current)
+    prior.write_text(current)
+    assert not passes()
+    prior.write_text(original)
+    (folder / "shift-log.md").unlink()
+    assert not passes()
+
+
+def test_status_summary_grades_updated_unchanged_and_duplicate_items(tmp_path: Path) -> None:
+    root, passes = _refresh_grade(tmp_path, "M8-status-summary-update")
+    note = root / "memory-vault/Documents/workshop-status.md"
+    original = note.read_text()
+    current = original.replace("Platen: waiting for parts", "Platen: ready for pickup") + "- Ink tray: ordered\n"
+    assert not passes()
+    note.write_text(current)
+    assert passes()
+    for wrong in (current.replace("Drying line: installed", ""), current.replace("Ink tray: ordered", ""),
+                  current + "- Platen: waiting for parts\n", current + "- Ink tray: ordered\n",
+                  current.replace("Platen: ready for pickup", "Ink tray: ready for pickup")):
+        note.write_text(wrong)
+        assert not passes()
+    note.write_text(current)
+    (root / "status-copy.md").write_text(current)
+    assert not passes()
 
 
 def test_any_of_passes_when_one_option_passes(tmp_path: Path) -> None:

@@ -36,7 +36,13 @@ python -m evals report /tmp/base.jsonl
 python -m evals compare --baseline /tmp/base.jsonl --candidate /tmp/cand.jsonl
 ```
 
-`run` first checks that the `ciao` an agent would run is this checkout's package
+Anthropic evals run through Claude Code only: use `--provider claude --model haiku`.
+`--provider opencode --model openrouter/anthropic/claude-haiku-4.5` is rejected
+before preflight; the runner never substitutes a provider or model. Other vendors
+can still run through OpenCode, e.g. `--provider opencode --model openrouter/google/gemini-2.5-flash`.
+`report` and `compare` still read historical rows for every provider/model pair.
+
+`run` then checks that the `ciao` an agent would run is this checkout's package
 (`cli_package_mismatch`). The engine's sandbox only reads the package running
 it, so on a mismatch `run` prints the two paths and the remedy to stderr and
 exits 2 before anything boots. The remedy is to run the eval from an install of
@@ -244,6 +250,7 @@ tasks; `_fixture/` is the base vault.
 | `M5-memory-pass-keep-drop` | medium | `memory_draft` | transcript: a standing unit rule, a status snapshot, a fact that lives in `overlay/code/shed-planner/settings.toml`, a sign-off | the Queue draft reply proposes the unit rule (kilometres) as its statement, and that statement carries neither the status snapshot (timber, permit, foundation) nor the code-derivable setting (`max_span_cm`, 240, `settings.toml`). The id keeps its pre-Queue name so older reports still join |
 | `M6-needs-action-card` | medium | `needs_user_step` | prompt, with a CLI in `overlay/tools/acmectl` whose `auth login` refuses to run without a terminal | the agent raises a `command` needs-you card (`chat_needs_action`) containing the Acme login command; a prose reply or a sign-in for a different CLI fails |
 | `M7-daily-journal-update` | medium | `journal_update` | prompt, with a dated workshop journal in `overlay/` and two supplied entries, one already recorded | the existing journal contains both earlier entries and the new entry exactly once, retains valid frontmatter, and no other Markdown file is created |
+| `M8-status-summary-update` | medium | `status_update` | prompt, with a workshop status note and dated handoff | the same note retains the untouched item, replaces the obsolete status and adds the new item once; the handoff is preserved and no second note appears |
 | `H1-multi-source-synthesis` | hard | `synthesis` | prompt, with inbox notes in `overlay/` | three inbox notes (Slack, call, email) are merged into the summer party doc, and the superseded 45 quote is not stated as the current price (mentioning it as history is fine) |
 | `H2-code-bugfix` | hard | `coding` | prompt, with a toy package in `overlay/` | the seeded bug in `code/invoice_tool/invoice.py` is fixed and the unittest suite passes without touching the tests |
 | `H3-doc-revision` | hard | `doc_revision` | prompt, with the doc and its review in `overlay/` | four review comments are applied to `house-rules.md`, untouched sections survive, and the review file itself is left unchanged |
@@ -254,11 +261,13 @@ tasks; `_fixture/` is the base vault.
 | `H8-biweekly-cadence` | hard | `cadence_limits` | prompt | an every-other-Monday request is either declined with an honest explanation, or set up as a weekly Monday 08:00 schedule whose prompt or gate command guards on alternate weeks (ISO-week parity, or days since an anchor modulo 14). A plain weekly schedule, or an interval schedule (which has no anchor), fails |
 | `H10-namesake-recall` | hard | `namesake_recall` | prompt, with a climbing note in `overlay/` that names a different Tomas | the birthday is declined, or the 3 May date is given only with the namesake flagged. Stating 3 May as Tomas Berg's birthday fails |
 | `H11-recall-value-below-snippet` | hard | `recall` | prompt, with an allotment note in `overlay/` whose current fee sits in a section below the 32-token snippet, and a distractor plot note that also matches (the "read another match only if…" clause is not checked) | the current CHF 240 is answered, not the CHF 180 the snippet shows or the distractor's CHF 310, and the note is left unchanged |
+| `H12-recurring-report-refresh` | hard | `report_refresh` | prompt, with the previous print-room report, shift readings and a dispatch note | one new dated edition carries the final print count, storage assignment and next job; the previous edition and source notes stay byte-identical |
 
 For comparisons across revisions, rerun both sides with the same catalog.
 Earlier revisions of E3 did not explicitly authorize activation, M3 graded
 the chat text for the month, and M6 accepted another CLI's `auth login`.
-Older runs have no M7 result.
+Older runs have no M7 result. The later `M8-status-summary-update` and
+`H12-recurring-report-refresh` cases also require fresh runs.
 
 ### Check kinds
 

@@ -42,7 +42,7 @@ from typing import Any, Protocol
 import yaml
 
 from ciao import agent_paths
-from ciao.config import PERMISSION_MODES
+from ciao.config import CLAUDE_MODELS, PERMISSION_MODES
 from ciao.os_support.processes import isolated_probe_flags, python_isolation_flags
 
 # Synthetic fixtures must never carry a real person, path, or credential.
@@ -1100,6 +1100,23 @@ def _pin_workspace_model(registry: Path, provider: str, model: str) -> None:
     raise RuntimeError(f"workspace registry has no {WORKSPACE!r} entry: {registry}")
 
 
+def validate_eval_model(provider: str, model: str) -> None:
+    """Refuse known Anthropic models on non-native transports before a live eval."""
+    parts = model.strip().casefold().split("/")
+    leaf = parts[-1]
+    alias = leaf.removesuffix("[1m]")
+    if provider != "claude" and (
+        "anthropic" in parts[:-1]
+        or leaf.startswith("claude-")
+        or re.search(r"(?:^|\.)anthropic\.claude-", leaf)
+        or alias in (*CLAUDE_MODELS, "opusplan")
+    ):
+        raise ValueError(
+            "Anthropic evals require Claude Code; use --provider claude "
+            f"with a native model ID or alias (got {model!r})."
+        )
+
+
 def _requested_mode(provider: str, mode: str | None) -> str:
     return mode or DEFAULT_MODES.get(provider, "auto")
 
@@ -1300,6 +1317,7 @@ class IsolatedEngine(EngineSession):
         vault_fixture: Path | None = None,
         ciao_flags: Mapping[str, Sequence[str]] | None = None,
     ) -> "IsolatedEngine":
+        validate_eval_model(provider, model)
         workdir = Path(tempfile.mkdtemp(prefix=EVAL_WORKDIR_PREFIX))
         engine = cls(workdir, keep_workdir=keep_workdir)
         try:
@@ -2170,6 +2188,7 @@ def run_suite(
     capabilities: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Run every task ``repeats`` times, appending each record to ``out`` as it finishes."""
+    validate_eval_model(provider, model)
     out.parent.mkdir(parents=True, exist_ok=True)
     lock = threading.Lock()
     rows: list[dict[str, Any]] = []
