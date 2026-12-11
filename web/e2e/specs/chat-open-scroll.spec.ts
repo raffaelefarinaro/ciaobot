@@ -51,11 +51,12 @@ test('a phone reconnect lands on the answer below a prompt older than the latest
   await isolate(page, `long-turn-${info.project.name}-${info.workerIndex}`)
   const history = '**/api/chats/alpha-chat-1/messages*'
   const prompt = 'Check the mobile chat layout'
+  const sentAt = '2026-12-11T19:36:07Z'
   const answer = 'The menu and composer both passed the browser checks.'
   const rows = [
     { role: 'user', content: 'What should we check?', turn_index: 0 },
     { role: 'assistant', content: 'The phone layout.', sent_at: '2026-12-11T16:57:24Z' },
-    { role: 'user', content: prompt, turn_index: 1, sent_at: '2026-12-11T19:36:07Z' },
+    { role: 'user', content: prompt, turn_index: 1, sent_at: sentAt },
     ...Array.from({ length: 83 }, (_, n) => ({ role: 'system', tool_name: '_activity', content: `Check ${n}` })),
     { role: 'assistant', content: answer, sent_at: '2026-12-11T19:43:45Z' },
   ].map((row, i) => ({ ...row, i }))
@@ -75,7 +76,7 @@ test('a phone reconnect lands on the answer below a prompt older than the latest
   await expect(transcript.getByText('The phone layout.')).toBeVisible()
   await page.request.post('/__fixture__/chat-frame', { data: {
     chat_id: 'alpha-chat-1',
-    frames: [{ type: 'user_echo', text: prompt, turn_index: 1, sent_at: rows[2].sent_at }],
+    frames: [{ type: 'user_echo', text: prompt, turn_index: 1, sent_at: sentAt }],
   } })
   await expect(transcript.getByText(prompt)).toBeVisible()
   total = rows.length
