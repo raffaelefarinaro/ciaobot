@@ -52,66 +52,7 @@
           <svg v-else width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11l8-7 8 7v9H4z" /></svg>
           <span>{{ pullY >= PULL_CLOSE_PX ? `Release for ${pullHint}` : pullHint }}</span>
         </div>
-        <!-- Split view when a file is pinned and holds the slot -->
-        <template v-if="fileInTile">
-          <ChatPanel v-if="store.activeChat" ref="chatPanelRef" :key="store.activeChat.chat_id" :chat-id="store.activeChat.chat_id" file-pinned :inactive="besideInTile && focusedPane === 'beside'" @close="closeChat" :rise-for-instance="risingMain?.instance ?? null" @pane-mounted="onMainPaneMounted" @pane-unmounted="onMainPaneUnmounted" :style="pullStyle" @pull="onItemPull" @pull-end="onItemPullEnd" @open-sidebar="sidebarCollapsed = false" />
-          <!-- The route names a chat the catalog has not delivered yet: the
-               pane is on its way, so it shows the skeleton rather than
-               nothing (#1651). -->
-          <ChatPaneSkeleton v-else-if="chatRoutePending" />
-          <div v-else-if="!store.bootstrapped" class="empty-shell home-boot" aria-busy="true">
-            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
-            <div class="home-boot-body">
-              <!-- Skeleton of the home screen this will become (lane header
-                   with the status row inside it, housekeeping tile, chat
-                   rows) — a spinner pill read as "nothing is coming", while
-                   the shapes promise the layout that is about to land. -->
-              <div class="home-boot-skeleton" role="status" aria-live="polite" aria-label="Loading your workspaces">
-                <div class="boot-tile" aria-hidden="true">
-                  <span class="boot-line boot-shimmer" style="width: 38%"></span>
-                  <span class="boot-line boot-shimmer" style="width: 88%"></span>
-                  <span class="boot-line boot-shimmer" style="width: 62%"></span>
-                </div>
-                <div class="boot-lane" aria-hidden="true">
-                  <div class="boot-lane-header">
-                    <span class="boot-chip boot-shimmer"></span>
-                    <span class="boot-line boot-shimmer" style="width: 26%"></span>
-                    <span class="boot-pill boot-shimmer"></span>
-                  </div>
-                  <div class="boot-status">
-                    <span class="boot-line boot-shimmer" style="width: 46%" aria-hidden="true"></span>
-                  </div>
-                  <div class="boot-row"><span class="boot-line boot-shimmer" style="width: 52%"></span><span class="boot-meta boot-shimmer"></span></div>
-                  <div class="boot-row"><span class="boot-line boot-shimmer" style="width: 68%"></span><span class="boot-meta boot-shimmer"></span></div>
-                  <div class="boot-row"><span class="boot-line boot-shimmer" style="width: 44%"></span><span class="boot-meta boot-shimmer"></span></div>
-                </div>
-              </div>
-            </div>
-          </div>
-          <!-- On mobile, the sidebar already lists every active chat. Showing the
-               homepage behind it after closing a chat would just duplicate the
-               same list. Hide the empty-state whenever the mobile sidebar is open. -->
-          <div v-else-if="!(isMobile && !sidebarCollapsed)" class="empty-shell">
-            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
-            <div class="empty-state">
-              <div class="home-workbench">
-                <div class="home-main">
-                  <HousekeepingStrip />
-                  <HomeNoticeReopen />
-                  <HomeIntake />
-                  <HomeOnboardingResume />
-                  <HomeWelcomeCard />
-                  <HomeSetupCard />
-                  <HomeRecentChats ref="homeRecentRef" @choose-new-chat="chooseNewChat" />
-                </div>
-                <div class="home-rail">
-                  <HomeReviewSummary />
-                </div>
-              </div>
-            </div>
-          </div>
-        </template>
-        <template v-else>
+        <template v-if="!fileInTile && viewMode !== 'chat'">
           <SettingsView v-if="viewMode === 'settings'" @open-sidebar="sidebarCollapsed = false" />
           <SchedulePanel
             v-else-if="viewMode === 'schedules'"
@@ -150,9 +91,12 @@
             @pull-end="onItemPullEnd"
             @open-sidebar="sidebarCollapsed = false"
           />
-          <template v-else-if="store.activeChat">
-            <ChatPanel ref="chatPanelRef" :key="store.activeChat.chat_id" :chat-id="store.activeChat.chat_id" :inactive="besideInTile && focusedPane === 'beside'" @close="closeChat" :rise-for-instance="risingMain?.instance ?? null" @pane-mounted="onMainPaneMounted" @pane-unmounted="onMainPaneUnmounted" :style="pullStyle" @pull="onItemPull" @pull-end="onItemPullEnd" @open-sidebar="sidebarCollapsed = false">
-              <template #below-header>
+        </template>
+        <template v-else>
+          <!-- A split change replaces the main pane; its rise belongs to the old instance. -->
+          <template v-if="store.activeChat">
+            <ChatPanel ref="chatPanelRef" :key="`${fileInTile}:${store.activeChat.chat_id}`" :chat-id="store.activeChat.chat_id" :file-pinned="fileInTile" :inactive="besideInTile && focusedPane === 'beside'" @close="closeChat" :rise-for-instance="risingMain?.instance ?? null" @pane-mounted="onMainPaneMounted" @pane-unmounted="onMainPaneUnmounted" :style="pullStyle" @pull="onItemPull" @pull-end="onItemPullEnd" @open-sidebar="sidebarCollapsed = false">
+              <template v-if="!fileInTile" #below-header>
                 <!-- Narrow shared pin: a compact native opener for the chat's
                      server-owned pin, not a forced split pane and never an
                      auto-opened modal. -->
@@ -184,54 +128,18 @@
                is on its way, so it shows the skeleton rather than nothing
                (#1651). -->
           <ChatPaneSkeleton v-else-if="chatRoutePending" />
-          <div v-else-if="!store.bootstrapped" class="empty-shell home-boot" aria-busy="true">
-            <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
-            <div class="home-boot-body">
-              <!-- Same skeleton as the split-view copy above; only one is ever
-                   mounted, so the two must stay identical. -->
-              <div class="home-boot-skeleton" role="status" aria-live="polite" aria-label="Loading your workspaces">
-                <div class="boot-tile" aria-hidden="true">
-                  <span class="boot-line boot-shimmer" style="width: 38%"></span>
-                  <span class="boot-line boot-shimmer" style="width: 88%"></span>
-                  <span class="boot-line boot-shimmer" style="width: 62%"></span>
-                </div>
-                <div class="boot-lane" aria-hidden="true">
-                  <div class="boot-lane-header">
-                    <span class="boot-chip boot-shimmer"></span>
-                    <span class="boot-line boot-shimmer" style="width: 26%"></span>
-                    <span class="boot-pill boot-shimmer"></span>
-                  </div>
-                  <div class="boot-status">
-                    <span class="boot-line boot-shimmer" style="width: 46%" aria-hidden="true"></span>
-                  </div>
-                  <div class="boot-row"><span class="boot-line boot-shimmer" style="width: 52%"></span><span class="boot-meta boot-shimmer"></span></div>
-                  <div class="boot-row"><span class="boot-line boot-shimmer" style="width: 68%"></span><span class="boot-meta boot-shimmer"></span></div>
-                  <div class="boot-row"><span class="boot-line boot-shimmer" style="width: 44%"></span><span class="boot-meta boot-shimmer"></span></div>
-                </div>
-              </div>
-            </div>
-          </div>
           <!-- On mobile, the sidebar already lists every active chat. Showing the
                homepage behind it after closing a chat would just duplicate the
                same list. Hide the empty-state whenever the mobile sidebar is open. -->
-          <div v-else-if="!(isMobile && !sidebarCollapsed)" class="empty-shell">
+          <div
+            v-else-if="!store.bootstrapped || !isMobile || sidebarCollapsed"
+            class="empty-shell"
+            :class="{ 'home-boot': !store.bootstrapped }"
+            :aria-busy="!store.bootstrapped || undefined"
+          >
             <PaneHeader page-tag="Home" compact-desktop @open-sidebar="sidebarCollapsed = false" />
-            <div class="empty-state">
-              <div class="home-workbench">
-                <div class="home-main">
-                  <HousekeepingStrip />
-                  <HomeNoticeReopen />
-                  <HomeIntake />
-                  <HomeOnboardingResume />
-                  <HomeWelcomeCard />
-                  <HomeSetupCard />
-                  <HomeRecentChats ref="homeRecentRef" @choose-new-chat="chooseNewChat" />
-                </div>
-                <div class="home-rail">
-                  <HomeReviewSummary />
-                </div>
-              </div>
-            </div>
+            <HomeBootSkeleton v-if="!store.bootstrapped" />
+            <HomeSurface v-else ref="homeRef" @choose-new-chat="chooseNewChat" />
           </div>
         </template>
       </div>
@@ -287,7 +195,6 @@
 <script setup lang="ts">
 import { automationsPageFor, automationsPagePath, isAutomationsPath } from '../lib/automationsNav'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import HomeNoticeReopen from './HomeNoticeReopen.vue'
 import { useRoute, useRouter, type RouteLocationNormalized } from 'vue-router'
 import { useProjectStore } from '../stores/projects'
 import { terminalPanelWanted } from '../lib/terminalPanel'
@@ -305,6 +212,8 @@ import type ChatPanelComponent from './ChatPanel.vue'
 import type PinnedFilePanelComponent from './PinnedFilePanel.vue'
 import { loadChatPanel, loadFileViewerModal, loadPinnedFilePanel, prefetchChatPanelForRoute } from '../lib/chatComponents'
 import ChatPaneSkeleton from './ChatPaneSkeleton.vue'
+import HomeBootSkeleton from './HomeBootSkeleton.vue'
+import { chunkError } from './chunkError'
 import { PULL_CLOSE_PX, usePullToClose } from '../composables/usePullToClose'
 import { prefersReducedMotion } from '../lib/motion'
 // The destinations behind the rail are loaded on first visit, not on boot.
@@ -322,6 +231,13 @@ const SchedulePanel = defineAsyncComponent(() => import('./SchedulePanel.vue'))
 const TaskBoardView = defineAsyncComponent(() => import('./TaskBoardView.vue'))
 const SettingsView = defineAsyncComponent(() => import('./SettingsView.vue'))
 const UsageView = defineAsyncComponent(() => import('./UsageView.vue'))
+const loadHome = () => import('./HomeSurface.vue')
+const HomeSurface = defineAsyncComponent({
+  loader: loadHome,
+  loadingComponent: HomeBootSkeleton,
+  errorComponent: chunkError('Home'),
+  delay: 0,
+})
 // The chat chunk is the biggest one, and the first chat opened after an
 // update is exactly when it has to be fetched: the hashed assets change with
 // every build, so nothing is warm. `defineAsyncComponent` renders nothing
@@ -354,13 +270,6 @@ const FileViewerModal = defineAsyncComponent(loadFileViewerModal)
 // are the chat chunk's named entry points.
 const ItemPeekHost = defineAsyncComponent(() => import('./ItemPeekHost.vue'))
 import PaneHeader from './PaneHeader.vue'
-import HomeRecentChats from './HomeRecentChats.vue'
-import HomeIntake from './HomeIntake.vue'
-import HomeReviewSummary from './HomeReviewSummary.vue'
-import HousekeepingStrip from './HousekeepingStrip.vue'
-import HomeSetupCard from './HomeSetupCard.vue'
-import HomeOnboardingResume from './HomeOnboardingResume.vue'
-import HomeWelcomeCard from './HomeWelcomeCard.vue'
 import { formatDocumentTitle, settingsTabTitle } from '../lib/appTitle'
 import { pendingConfirm } from '../lib/confirm'
 import { pendingPrompt } from '../lib/prompt'
@@ -390,12 +299,7 @@ watch(() => itemPeek.isOpen, (open) => {
 // Refs into the active ChatPanel, used by the global keyboard shortcuts to
 // reach composer-owned actions (archive).
 //
-// The template declares ChatPanel and HomeRecentChats twice, once under
-// `v-if="fileInTile"` (split view) and once under the `v-else` (no pinned
-// file in the tile). Both copies must carry the ref: only one is ever mounted, so the ref
-// holds whichever that is, but tagging only the split-view copy left
-// Cmd+Backspace and the home arrow keys silently dead in the far more common
-// no-pinned-file layout. The second chat beside it has its own ref.
+// The second chat beside it has its own ref.
 const chatPanelRef = ref<InstanceType<typeof ChatPanelComponent> | null>(null)
 const besidePanelRef = ref<InstanceType<typeof ChatPanelComponent> | null>(null)
 /** The pane the keyboard belongs to: the chat chords act on it. */
@@ -403,8 +307,7 @@ const focusedPanel = computed(() => (besideInTile.value && focusedPane.value ===
   ? besidePanelRef.value
   : chatPanelRef.value))
 const pinnedFilePanelRef = ref<InstanceType<typeof PinnedFilePanelComponent> | null>(null)
-// Ref into HomeRecentChats for arrow-key navigation on the home screen.
-const homeRecentRef = ref<InstanceType<typeof HomeRecentChats> | null>(null)
+const homeRef = ref<InstanceType<typeof HomeSurface> | null>(null)
 const projectSidebarRef = ref<InstanceType<typeof ProjectSidebar> | null>(null)
 const schedulePanelRef = ref<any>(null)
 // ProjectView is loaded on first visit, so the ref is typed by what is called on it.
@@ -582,7 +485,9 @@ const notificationInbox = useNotificationInboxStore()
 const memoryMapStore = useMemoryMapStore()
 const route = useRoute()
 const router = useRouter()
-prefetchChatPanelForRoute(route.path, route.params.chatId as string | undefined)
+// Fetch the initial pane in parallel with the workspace catalog.
+if (isHomeRoute(route.path)) void loadHome().catch(() => {})
+else prefetchChatPanelForRoute(route.path, route.params.chatId as string | undefined)
 const projectIdParam = computed(() => (route.params.projectId as string) || '')
 // The route names a chat, but the catalog has not caught up with it yet:
 // `activeChat` is still null while the selection and the URL already point at
@@ -1616,7 +1521,7 @@ function onUnreservedKeydown(e: KeyboardEvent) {
     // lane's project menu moved the menu's focus *and* roamed the chat grid,
     // leaving the menu open with focus somewhere else entirely.
     if (e.defaultPrevented) return
-    if (homeRecentRef.value?.onArrow?.(e.key)) e.preventDefault()
+    if (homeRef.value?.onArrow?.(e.key)) e.preventDefault()
     return
   }
 
@@ -1949,244 +1854,6 @@ onBeforeUnmount(() => {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-}
-
-/* fetchAll() (workspaces/projects/chats) is still in flight here — a bare
-   header over an empty flex area used to read as broken rather than loading. */
-.home-boot-body {
-  flex: 1;
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding: var(--space-4);
-}
-
-/* Skeleton of the home screen while workspaces load: the same vertical
-   rhythm as the real thing (status line, tile, lane header, chat rows) so
-   the handover from skeleton to content is a fill-in, not a jump. */
-.home-boot-skeleton {
-  width: 100%;
-  max-width: var(--home-max);
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  animation: home-boot-enter 220ms ease-out both;
-}
-
-.boot-shimmer {
-  background: linear-gradient(90deg, var(--bg2) 0%, var(--bg3) 50%, var(--bg2) 100%);
-  background-size: 200% 100%;
-  animation: home-boot-shimmer 1.4s ease-in-out infinite;
-}
-
-.boot-line {
-  display: block;
-  height: 13px;
-  border-radius: var(--radius-pill);
-}
-
-.boot-status {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  /* The promised status row sits inside the lane, under its header, in the
-     muted register the real row uses (HomeRecentChats.vue). */
-  padding: var(--space-2) 0;
-}
-
-.boot-status .boot-line {
-  margin: 8px 0;
-}
-
-.boot-tile {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-}
-
-.boot-lane {
-  display: flex;
-  flex-direction: column;
-}
-
-.boot-lane-header {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding-bottom: var(--space-2);
-  border-bottom: 1px solid var(--border);
-}
-
-.boot-chip {
-  width: 22px;
-  height: 22px;
-  flex: 0 0 auto;
-  border-radius: var(--radius-sm);
-}
-
-.boot-pill {
-  width: 64px;
-  height: 28px;
-  margin-left: auto;
-  flex: 0 0 auto;
-  border-radius: var(--radius-sm);
-  border: 1px dashed var(--border-strong);
-  background: none;
-  animation: none;
-}
-
-.boot-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-3) 0;
-  border-bottom: 1px solid var(--border);
-}
-
-.boot-row:last-child {
-  border-bottom: none;
-}
-
-.boot-row .boot-line {
-  flex: 0 1 auto;
-}
-
-.boot-meta {
-  width: 72px;
-  height: 11px;
-  flex: 0 0 auto;
-  border-radius: var(--radius-pill);
-}
-
-@keyframes home-boot-shimmer {
-  from { background-position: 200% 0; }
-  to { background-position: -200% 0; }
-}
-
-@keyframes home-boot-enter {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .home-boot-skeleton {
-    animation: none;
-  }
-  .boot-shimmer {
-    animation: none;
-  }
-}
-
-/* Home is top-aligned: nothing here is vertically centred, so the composer and
-   the lists under it do not move when a row of "Needs you" appears, resolves or
-   is hidden. The workbench carries the page gutter itself (--page-gutter), so
-   the shell only keeps the device safe-area insets. */
-.empty-state {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: flex-start;
-  gap: var(--space-3);
-  color: var(--fg2);
-  padding: var(--space-2) var(--safe-right) 0 var(--safe-left);
-  text-align: left;
-  overflow-y: auto;
-}
-
-/* Workbench composition (prototype A): the request column keeps the readable
-   measure, and the memory pulse sits in a quiet side rail on wide panes
-   instead of stacking another full-width band under the prompt. The rail holds
-   At a glance only; the single "Needs you" list sits in the main column above
-   the composer. */
-.home-workbench {
-  box-sizing: border-box;
-  width: 100%;
-  max-width: var(--page-max);
-  margin: 0 auto;
-  padding: 48px var(--page-gutter) 18px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--page-rail);
-  align-items: start;
-  gap: 48px;
-}
-
-/* One column, one gap. Every section root here used to carry its own top
-   margin, and the result was three different distances between the composer
-   and the next thing depending on which notices were open — 12px next to a
-   notice, 42px down to the recent list, and the two summed wherever both
-   applied. The gap lives here; the roots below hand theirs back. */
-.home-main {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-}
-
-/* Section roots give up their *block* margins so the gap is the only thing
-   separating them — `margin-block`, not `margin`: these are flex items, and
-   inline `auto` margins on a flex item absorb all the free space on the cross
-   axis, which re-centres the chip and shrinks the setup card to fit-content.
-   Their own inline margins (the three capped shells) stay as they were.
-   `:deep()` because these are other components' root elements (and
-   HousekeepingStrip's are a fragment, which inherits no scope id). Card,
-   heading and row spacing inside each section is untouched. */
-.home-main > :deep(.needs-you),
-.home-main > :deep(.home-welcome),
-.home-main > :deep(.home-setup),
-.home-main > :deep(.home-notice-reopen),
-.home-main > :deep(.home-recent) {
-  margin-block: 0;
-}
-
-.home-workbench .home-main > .home-intake {
-  width: 100%;
-  max-width: none;
-}
-
-/* Not sticky itself: a rail taller than the viewport would hide its own
-   bottom (At a glance) until the end of the page. It stretches to the row
-   height instead, and only the glance stays pinned. */
-.home-rail {
-  width: 100%;
-  min-width: 0;
-  margin: 0;
-  align-self: stretch;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-}
-
-/* The glance stays in view while the page scrolls. */
-.home-rail > :deep(.home-review-summary) {
-  position: sticky;
-  top: var(--space-2);
-}
-
-/* Keyed to the pane, not the viewport: with the resizable sidebar open, a
-   1280px window leaves the pane well under 980px, and a viewport query kept
-   the rail beside a request column too narrow for its own chips. */
-@container chat-pane (max-width: 940px) {
-  .home-workbench {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-5);
-    padding: var(--space-5) var(--page-gutter) var(--space-4);
-  }
-
-  .home-rail > :deep(.home-review-summary) {
-    position: static;
-  }
-}
-
-@container chat-pane (max-width: 700px) {
-  .home-workbench {
-    padding-top: var(--space-3);
-  }
 }
 
 .sidebar-backdrop {

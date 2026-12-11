@@ -133,7 +133,7 @@ describe('ChatLayout', () => {
         },
       },
     })
-    await flushPromises()
+    await vi.dynamicImportSettled()
 
     expect(wrapper.find('.home-lane-status-text').text()).toBe('1 chat needs your attention. no agents working.')
     // The greeting face is the first-run only header; with activity it stays
@@ -198,10 +198,8 @@ describe('ChatLayout', () => {
         },
       },
     })
-    await flushPromises()
+    await vi.dynamicImportSettled()
 
-    // The strip renders once per home branch. Only the no-pinned-file branch
-    // is mounted here (no pinned file), so exactly one strip is on screen.
     expect(wrapper.findAll('.needs-you')).toHaveLength(1)
     expect(wrapper.find('.needs-you').text()).toContain('A condition needs you')
     wrapper.unmount()
@@ -283,7 +281,7 @@ describe('ChatLayout', () => {
           },
         },
       })
-      await flushPromises()
+      await vi.dynamicImportSettled()
       return wrapper
     }
 
@@ -383,7 +381,7 @@ describe('ChatLayout', () => {
         },
       },
     })
-    await flushPromises()
+    await vi.dynamicImportSettled()
 
     expect(wrapper.find('.home-lane-status-text').text()).toBe('nothing needs your attention. no agents working. 1 updating memory.')
     wrapper.unmount()
@@ -826,7 +824,7 @@ describe('ChatLayout', () => {
         },
       },
     })
-    await flushPromises()
+    await vi.dynamicImportSettled()
 
     const event = new KeyboardEvent('keydown', { key: 'n', code: 'KeyN', altKey: true, cancelable: true })
     window.dispatchEvent(event)
@@ -2792,7 +2790,7 @@ describe('ChatLayout home arrow navigation', () => {
         },
       },
     })
-    await flushPromises()
+    await vi.dynamicImportSettled()
     await nextTick()
     return wrapper
   }

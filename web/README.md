@@ -13,6 +13,13 @@ An attended search creation never shares its result with a Home creation: a Home
 
 Vue 3 + Vite + Pinia + TypeScript. Built output goes to `ciao/web/static/`, served by the same Starlette server as the API. See `../README.md` for the repo-wide layout and `../PWA_API.md` for backend routes.
 
+`ChatLayout` starts the selected pane's import alongside the workspace catalog.
+Keep Home-only dependencies in `HomeSurface.vue` so a direct chat skips them.
+`chat-file-open.spec.ts` measures the compressed assets requested by each route.
+The collapsed update and expanded trace in `ChatPanel` share a 100 ms window
+for growing Markdown. Replacements and completed steps appear immediately;
+only settled text belongs in the transcript cache.
+
 If the engine rejects a message, **Not sent** shows the reason. **Retry send**
 preserves its text, file references, images and send ID, even after a tab reload.
 If a connection drops before the engine answers, the PWA checks for that ID
