@@ -606,7 +606,7 @@
           </div>
         </div>
         <div
-          v-if="liveTraceOpen && (view.currentTimeline.length || liveUpdateStreaming || liveThinking)"
+          v-if="liveTraceOpen && (view.currentTimeline.length || liveUpdateStreaming || hasLiveThinking)"
           ref="liveTraceBodyEl"
           class="trace-body"
           @click="onLiveTraceBodyClick"
@@ -685,7 +685,7 @@
               <div class="trace-text" v-html="renderMarkdown(entry.content)"></div>
             </div>
           </template>
-          <div v-if="liveThinking" class="trace-step trace-step--thought trace-step--now">
+          <div v-if="hasLiveThinking" class="trace-step trace-step--thought trace-step--now">
             <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9V16h7v-2.1A6 6 0 0 0 12 3z" /></svg></span>
             <div class="thinking-block">
               <button
@@ -4345,8 +4345,12 @@ const liveTraceMetaParts = computed(() => {
 const openPermissionLines = computed(() => new Set(
   pendingApprovals.value.flatMap(p => activityLines(permissionActivityLine(p.tool_name, p.message))),
 ))
+// The Working line and toggle need only presence. Keep hidden deltas out
+// of the prefix comparison and timer; opening either disclosure reads now.
+const hasLiveThinking = computed(() => Boolean(view.currentStreamingThinking))
+const thinkingSource = computed(() => liveTraceOpen.value && thinkingExpanded.value ? view.currentStreamingThinking : '')
 const liveStepLabel = computed(() => {
-  if (view.currentStreamingThinking) return ''
+  if (hasLiveThinking.value) return ''
   const last = view.currentTimeline[view.currentTimeline.length - 1]
   if (!last) return ''
   if (last.kind === 'filecard' && last.file_path) return `Editing ${fileCardBasename(last.file_path)}`
@@ -4360,7 +4364,7 @@ const LIVE_STEP_PLACEHOLDER = '…'
 // (a later event committed it to the timeline, or a subagent spoke since),
 // or a subagent's events are the latest while its card is the last step.
 const liveIsWaiting = computed(() => {
-  if (view.currentStreamingThinking) return false
+  if (hasLiveThinking.value) return false
   const subagentActive = Boolean(view.currentSubagentActivity)
   if (view.currentStreamingText) return subagentActive
   const last = view.currentTimeline[view.currentTimeline.length - 1]
@@ -4405,7 +4409,7 @@ const liveWaitingPreview = computed(() => {
   return 'Waiting…'
 })
 const liveStepPreview = computed(() => {
-  if (view.currentStreamingThinking) return 'Thinking…'
+  if (hasLiveThinking.value) return 'Thinking…'
   if (liveIsWaiting.value) return liveWaitingPreview.value
   if (view.currentStreamingText) return 'Writing response…'
   const last = view.currentTimeline[view.currentTimeline.length - 1]
@@ -4417,7 +4421,7 @@ const liveStepPreview = computed(() => {
 // repeated same-label tools, and the line index covers providers with no IDs.
 // Live phases get a stable key, so token additions and clock ticks never slide.
 const liveStepIdentity = computed(() => {
-  if (view.currentStreamingThinking) return 'phase:thinking'
+  if (hasLiveThinking.value) return 'phase:thinking'
   if (liveIsWaiting.value) return `phase:waiting:${liveWaitingPreview.value}`
   if (view.currentStreamingText) return 'phase:response'
   const last = view.currentTimeline[view.currentTimeline.length - 1]
@@ -4461,16 +4465,16 @@ const liveCommittedCount = computed(() => liveCommittedText.value.count)
 // replacements, commits and chat/turn boundaries must be visible immediately.
 const LIVE_UPDATE_RENDER_MS = 100
 const liveText = ref('')
-const liveThinking = ref('')
+const visibleThinking = ref('')
 let liveUpdateTimer: ReturnType<typeof setTimeout> | null = null
 function flushLiveUpdate(): void {
   if (liveUpdateTimer !== null) clearTimeout(liveUpdateTimer)
   liveUpdateTimer = null
   liveText.value = view.isStreaming ? view.currentStreamingText : ''
-  liveThinking.value = view.isStreaming ? view.currentStreamingThinking : ''
+  visibleThinking.value = view.isStreaming ? thinkingSource.value : ''
 }
 watch(
-  [() => props.chatId, () => view.isStreaming, liveCommittedCount, () => view.currentStreamingText, () => view.currentStreamingThinking],
+  [() => props.chatId, () => view.isStreaming, liveCommittedCount, () => view.currentStreamingText, thinkingSource],
   ([id, streaming, count, text, thinking], [oldId, wasStreaming, oldCount, oldText, oldThinking]) => {
     if (!streaming || !wasStreaming || id !== oldId || count !== oldCount
       || (text !== oldText && (!oldText?.trim() || !text.startsWith(oldText)))
@@ -4492,7 +4496,7 @@ const liveUpdateSource = computed(() => {
   return entry?.kind === 'text' ? entry.content : ''
 })
 // Never fill the settled trace cache with partial prefixes.
-const liveThinkingHtml = computed(() => renderTraceMarkdown(liveThinking.value))
+const liveThinkingHtml = computed(() => renderTraceMarkdown(visibleThinking.value))
 const liveUpdateHtml = computed(() => {
   const text = liveUpdateSource.value
   if (!text) return ''
@@ -4835,7 +4839,6 @@ function holdTraceOpen() {
 }
 
 // Keep the live trace body on its newest step unless the user scrolled up in it.
-const visibleThinking = computed(() => liveTraceOpen.value && thinkingExpanded.value ? liveThinking.value : '')
 watch(
   [
     liveTraceBodyEl,

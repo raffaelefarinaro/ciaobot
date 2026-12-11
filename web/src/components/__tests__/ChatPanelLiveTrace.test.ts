@@ -993,6 +993,39 @@ describe('ChatPanel live trace', () => {
     wrapper.unmount()
   })
 
+  it('skips hidden thinking updates and reveals the latest words immediately at either disclosure', async () => {
+    vi.useFakeTimers()
+    const { wrapper, store, messagesEl } = await streamingPanel(false)
+    const summary = wrapper.get('.trace-block.live .trace-summary')
+    store.streamingThinking['chat-1'] = 'Consider'
+    await flushPromises()
+    const timers = vi.getTimerCount()
+    store.streamingThinking['chat-1'] += ' this'
+    await flushPromises()
+    expect(vi.getTimerCount()).toBe(timers)
+    await summary.trigger('click')
+    const toggle = wrapper.get('.thinking-toggle')
+    if (toggle.attributes('aria-expanded') === 'true') await toggle.trigger('click')
+    const body = wrapper.get('.trace-block.live .trace-body').element
+    stubMetrics(body, { scrollHeight: 700, clientHeight: 300, scrollTop: 400 })
+    stubMetrics(messagesEl, { scrollHeight: 900, clientHeight: 300, scrollTop: 600 })
+    const collapsedTimers = vi.getTimerCount()
+    store.streamingThinking['chat-1'] += ' option'
+    await flushPromises()
+    expect(vi.getTimerCount()).toBe(collapsedTimers)
+    expect(body.scrollTop).toBe(400)
+    expect(messagesEl.scrollTop).toBe(600)
+    await toggle.trigger('click')
+    expect(wrapper.get('.trace-thinking').text()).toBe('Consider this option')
+    expect(body.scrollTop).toBe(700)
+    await summary.trigger('click')
+    store.streamingThinking['chat-1'] += ' first'
+    await flushPromises()
+    await summary.trigger('click')
+    expect(wrapper.get('.trace-thinking').text()).toBe('Consider this option first')
+    wrapper.unmount()
+  })
+
   it('throttles expanded thinking and keeps partial renders out of the settled cache', async () => {
     vi.useFakeTimers()
     const { wrapper, store, send } = await mountWithSocket()
