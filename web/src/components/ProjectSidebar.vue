@@ -1013,7 +1013,7 @@ import { projectDeleteMessage, projectDeleteToastBody } from '../lib/projectDele
 import { useArchiveChat } from '../composables/useArchiveChat'
 import { workspaceLabel } from '../lib/workspaceLabel'
 import { askPrompt } from '../lib/prompt'
-import { writeClipboard } from '../lib/codeCopy'
+import { useChatActions } from '../composables/useChatActions'
 import { homeNewChatProjectId, openNewChatPicker } from '../lib/newChat'
 
 const SettingsSidebarNav = defineAsyncComponent({
@@ -1058,6 +1058,7 @@ function canOpenChatBeside(chat: { chat_id: string; local?: boolean }): boolean 
 }
 
 const store = useProjectStore()
+const chatActions = useChatActions()
 const chatSearchOpen = ref(false)
 const chatSearchMounted = ref(false)
 watch(chatSearchOpen, open => { if (open) chatSearchMounted.value = true }, { flush: 'sync' })
@@ -1552,21 +1553,7 @@ const chatMenuChat = computed<ChatInfo | null>(() => {
   return store.chats.find(c => c.chat_id === cid) || null
 })
 
-const moveTargets = computed<ProjectInfo[]>(() => {
-  const cid = chatMenu.value
-  if (!cid) return []
-  const chat = store.chats.find(c => c.chat_id === cid)
-  if (!chat) return []
-  return store.workspaceProjects
-    .filter(p => p.project_id !== chat.project_id)
-    .slice()
-    .sort((a, b) => {
-      // Pin "General" first, then alphabetical.
-      if (a.name === 'General') return -1
-      if (b.name === 'General') return 1
-      return a.name.localeCompare(b.name)
-    })
-})
+const moveTargets = computed(() => chatActions.moveTargets(chatMenuChat.value))
 
 function contextReference(event: MouseEvent): MenuReference {
   const x = event.clientX
@@ -1666,11 +1653,8 @@ async function doMoveChat(targetProjectId: string) {
 }
 
 async function moveChatToProject(chatId: string, targetProjectId: string) {
-  try {
-    await store.moveChat(chatId, targetProjectId)
+  if (await chatActions.moveChat(chatId, targetProjectId)) {
     expandedProjects.add(targetProjectId)
-  } catch (e) {
-    store.pushErrorToast('Could not move chat', `${errorMessage(e)}`)
   }
 }
 
@@ -2002,17 +1986,7 @@ async function doRenameChat() {
 
 async function copyChatId(chatId: string) {
   closeChatMenus()
-  try {
-    const copied = await writeClipboard(chatId)
-    if (!copied) throw new Error('copy failed')
-    store.pushToast({
-      chat_id: chatId,
-      title: 'Chat ID copied',
-      body: chatId,
-    })
-  } catch (e) {
-    store.pushErrorToast('Could not copy chat ID', `${errorMessage(e)}`)
-  }
+  await chatActions.copyChatId(chatId)
 }
 
 async function doMarkUnread(chatId: string) {
@@ -2036,43 +2010,17 @@ async function doArchiveChat(chatId: string) {
 
 async function setRetry(chatId: string) {
   closeChatMenus()
-  if (!await askConfirm('This schedules the last request and its images again, and may repeat actions already performed.', {
-    title: 'Schedule literal rerun?', confirmLabel: 'Schedule rerun',
-  })) return
-  try {
-    await store.loadMessages(chatId)
-    const lastUser = [...(store.messages[chatId] || [])].reverse().find(m => m.role === 'user')
-    const text = lastUser?.content?.trim()
-    if (!text) {
-      store.pushToast({ chat_id: '', title: 'Nothing to retry', body: 'Open the chat or send a message first — there is no user turn to retry.' })
-      return
-    }
-    await store.setChatRetry(chatId, text, lastUser?.images)
-  } catch (e) {
-    store.pushErrorToast('Could not schedule rerun', `The retry slot may have changed. Inspect the saved schedule. ${errorMessage(e)}`)
-  }
+  await chatActions.setRetry(chatId)
 }
 
 async function stopLiteralRetry(chatId: string, scheduleId: string) {
   closeChatMenus()
-  if (!await askConfirm('Stop this scheduled prompt? A replacement schedule will not be stopped.', {
-    title: 'Stop scheduled prompt?', confirmLabel: 'Stop trying',
-  })) return
-  try { await store.stopChatRetry(chatId, scheduleId) }
-  catch (e) { store.pushErrorToast('Could not stop scheduled prompt', `The schedule may have changed. Inspect it before trying again. ${errorMessage(e)}`) }
+  await chatActions.stopLiteralRetry(chatId, scheduleId)
 }
 
 async function confirmDeleteChat(chatId: string) {
   closeChatMenus()
-  if (!await askConfirm('Delete this chat permanently? It cannot be recovered.', {
-    title: 'Delete chat',
-    confirmLabel: 'Delete chat',
-  })) return
-  try {
-    await store.deleteChat(chatId)
-  } catch (e) {
-    store.pushErrorToast('Could not delete chat', errorMessage(e))
-  }
+  await chatActions.deleteChat(chatId)
 }
 </script>
 

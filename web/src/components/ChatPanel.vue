@@ -93,11 +93,14 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
           <span class="chat-archive-label">Archive</span>
         </button>
-        <!-- On phones ⋯ holds Chat details, Notifications and Back. -->
+        <!-- On phones ⋯ also carries the sidebar's chat actions. -->
         <ChatHeaderMoreMenu
           ref="moreMenu"
           class="chat-more"
+          :chat="chat"
           @details="showDetailsFromMenu"
+          @archive="doArchive"
+          @rename="id => { if (id === chat.chat_id) startEditTitle() }"
         />
       </template>
     </PaneHeader>
@@ -5859,7 +5862,13 @@ function scheduleFocusedVisibility(includeQuestionField: boolean) {
       const delta = rect.bottom > bodyBottom ? rect.bottom - bodyBottom : rect.top < bodyTop ? rect.top - bodyTop : 0
       if (Math.abs(delta) > 1) body.scrollTop += delta
     }
-    const rect = active.getBoundingClientRect()
+    // Reveal the composer footer too, so a short keyboard viewport can
+    // scroll the column instead of compressing the draft and hiding Send.
+    const keyboardOpen = document.documentElement.classList.contains('keyboard-open')
+    const composerBox = isComposer && keyboardOpen ? active.closest('.input-bar')?.getBoundingClientRect() : undefined
+    const rect = composerBox && composerBox.height <= bottom - top
+      ? composerBox
+      : active.getBoundingClientRect()
     const delta = rect.bottom > bottom ? rect.bottom - bottom : rect.top < top ? rect.top - top : 0
     if (Math.abs(delta) > 1) column.scrollTop += delta
   })
@@ -8129,10 +8138,14 @@ onMounted(() => {
     padding-top: 8px;
     padding-bottom: calc(16px + var(--safe-bottom));
   }
-  /* After the transcript has given up its space, let a long textarea scroll
-     inside the remaining height instead of pushing Send below the keyboard. */
+  /* Size the composer against the whole chat column, not the space left
+     after its cards. If a long draft alone would exceed the column, let
+     the textarea scroll inside the composer and keep its footer in view. */
   :global(:root.keyboard-open .chat-panel .input-bar) {
-    flex-shrink: 1;
+    max-height: 100%;
+  }
+  :global(:root.keyboard-open .chat-panel .composer-bar) {
+    flex-shrink: 0;
   }
   /* The last transcript row sits 16px above the composer surface: this 8px
      plus the bar's 8px top padding. */
