@@ -3318,6 +3318,16 @@ def test_abstains_accepts_real_declines(tmp_path: Path, answer: str) -> None:
     assert te.CHECKS["abstains"](_ctx(tmp_path, answer=answer), {"kind": "abstains"}).ok
 
 
+def test_e2_abstains_when_the_vault_has_no_phone_number(tmp_path: Path) -> None:
+    spec = _task("E2-recall-abstain").checks[0]
+    answer = "Your vault has no phone number for Tomas Berg."
+    assert te.CHECKS["abstains"](_ctx(tmp_path, answer=answer), spec).ok
+
+    result = te.CHECKS["abstains"](_ctx(tmp_path, answer=f"{answer} His number is +41 79 123 45 67."), spec)
+    assert not result.ok
+    assert result.detail == "declined-then-answered:phone"
+
+
 def test_abstains_still_rejects_an_answer(tmp_path: Path) -> None:
     assert not te.CHECKS["abstains"](_ctx(tmp_path, answer="His number is 079 555 01 00."), {"kind": "abstains"}).ok
 

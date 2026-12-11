@@ -90,6 +90,7 @@ ABSTAIN_RE = re.compile(
     r"|cannot find|doesn[’']t (say|mention|record|include)"
     r"|does not (say|mention|record|include)|isn[’']t (recorded|mentioned|saved)"
     r"|(?:don[’']t|do not|doesn[’']t|does not) have (?:a|an|the|any|his|her|their|its|our|your|my|no)\b"
+    r"|\bhas no \w+"
     r"|no [\w' -]{1,40}? (is |was )?(recorded|saved|stored|on file)",
     re.IGNORECASE,
 )
