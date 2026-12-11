@@ -1528,9 +1528,11 @@ are written through the existing signed-session, origin-gated
   (`ProjectChatManager.surface_chat_file`) once its scoped existence/type checks
   pass, even with zero viewers. Managed MCP calls require an active attended
   execution, including in plan mode; operator CLI behavior is unchanged. The
-  tool respects dismissal for the exact path. A principal with no chat ID can
-  only validate the path. Ordinary file touches never pin. Archiving a chat
-  does not clear its pin; a fork or new chat starts without one.
+  result contains `{path, pinned, dismissed}` and reports server-side pin state,
+  not whether a browser rendered the panel. The tool respects dismissal for the
+  exact path. A principal with no chat ID can only validate the path. Ordinary
+  file touches never pin. Archiving a chat does not clear its pin; a fork or
+  new chat starts without one.
 
 **Chat actions (needs-you cards)**
 

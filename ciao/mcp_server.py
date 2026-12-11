@@ -1631,12 +1631,11 @@ async def _op_file_surface(service: CiaoMcpService, path: str) -> dict[str, Any]
 
     Use it for a file you produced or want to highlight, even one you only
     read or a subagent wrote; writing or editing a file does not open the
-    panel. `viewers` and `stream_state` are not proof that the panel opened or
-    failed: say you called file_surface, and if the user reports nothing
-    happened, do not claim you confirmed a failure. `pinned` says whether the
-    chat's pin now names this file. `dismissed: true` means the user closed
-    this file's panel earlier, so it was skipped: tell them it did not open
-    and that they can pin it from the file viewer's ⋯ menu.
+    panel. On `pinned: true`, say the file was pinned and continue without
+    asking the user to check the panel. The tool does not verify that the
+    browser rendered it. On `dismissed: true`, say it was skipped because they
+    closed it earlier and can pin it from the file viewer's ⋯ menu. If both
+    are false, the file was not pinned.
     """
     return await service._invoke(
         "file_surface", lambda cp, p: cp.file_surface(p, path),

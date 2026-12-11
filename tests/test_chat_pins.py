@@ -1084,8 +1084,11 @@ def test_surface_without_viewers_persists_and_honors_path_dismissal(
     result = plane.file_surface(_principal(chat.chat_id), "first.md")
 
     assert result["ok"] is True
-    # No viewer is attached at all, and the pin is still there.
-    assert result["data"]["viewers"] == 0
+    assert result["data"] == {
+        "path": "first.md",
+        "pinned": True,
+        "dismissed": False,
+    }
     assert manager.get_chat(chat.chat_id).pinned_file_path == first.resolve().as_posix()
     assert manager.get_chat(chat.chat_id).pin_revision == 1
 
