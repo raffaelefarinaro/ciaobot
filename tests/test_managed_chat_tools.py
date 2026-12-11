@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -25,7 +26,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 from ciao.config import CiaoConfig, WorkspaceConfig
-from ciao.control_plane import CiaoControlPlane
+from ciao.control_plane import AgentPrincipal, CiaoControlPlane, ControlPlaneError
 from ciao.models import ResultEvent
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
@@ -325,6 +326,76 @@ async def test_tool_refuses_without_an_active_execution(tmp_path, monkeypatch, c
 
 
 # ---- tool-specific rules ----------------------------------------------
+
+
+async def test_repo_link_review_preserves_narrow_no_break_space(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    project_id = world.project.project_id
+    async with _session(world) as session:
+        payload = await _call(session, "project", {
+            "action": "update",
+            "project_id": project_id,
+            "repo_path": "/Users/me/repos/my\u202fapp",
+        })
+    assert payload["ok"] is True, payload
+    assert payload["data"]["state"] == "review_required"
+    assert payload["data"]["href"] == f"/project/{project_id}?linkRepo=%2FUsers%2Fme%2Frepos%2Fmy%E2%80%AFapp"
+    assert not world.pcm.get_project(project_id).repo_path
+
+
+@pytest.mark.parametrize("control", ["\x00", "\n", "\x85"], ids=["nul", "c0-newline", "c1-next-line"])
+async def test_repo_link_review_rejects_control_characters(tmp_path, monkeypatch, control: str) -> None:
+    world = _world(tmp_path, monkeypatch)
+    project_id = world.project.project_id
+    quote = Mock()
+    async with _session(world) as session:
+        monkeypatch.setattr("ciao.control_plane.quote", quote)
+        payload = await _call(session, "project", {
+            "action": "update",
+            "project_id": project_id,
+            "repo_path": f"/Users/me/repos/my{control}app",
+        })
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "invalid_input"
+    quote.assert_not_called()
+    assert not world.pcm.get_project(project_id).repo_path
+
+
+async def test_repo_link_review_rejects_trailing_bom(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    project_id = world.project.project_id
+    quote = Mock()
+    async with _session(world) as session:
+        monkeypatch.setattr("ciao.control_plane.quote", quote)
+        payload = await _call(session, "project", {
+            "action": "update",
+            "project_id": project_id,
+            "repo_path": "/Users/me/repos/myapp\ufeff",
+        })
+    assert payload["ok"] is False, payload
+    assert payload["error"]["code"] == "invalid_input"
+    quote.assert_not_called()
+    assert not world.pcm.get_project(project_id).repo_path
+
+
+def test_repo_link_review_rejects_lone_surrogate(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    project_id = world.project.project_id
+    principal = AgentPrincipal(
+        token_id="test-token",
+        chat_id=world.caller.chat_id,
+        project_id=world.caller_project.project_id,
+        workspace="personal",
+        provider=world.caller.provider,
+    )
+    # The MCP SDK cannot serialize a lone surrogate.
+    quote = Mock()
+    monkeypatch.setattr("ciao.control_plane.quote", quote)
+    with pytest.raises(ControlPlaneError) as error:
+        world.plane.project_repo_link_review(principal, project_id, "/Users/me/repos/my\ud800app")
+    assert error.value.code == "invalid_input"
+    quote.assert_not_called()
+    assert not world.pcm.get_project(project_id).repo_path
 
 
 async def test_chat_continue_reopens_an_archived_chat_in_scope_only(tmp_path, monkeypatch) -> None:
