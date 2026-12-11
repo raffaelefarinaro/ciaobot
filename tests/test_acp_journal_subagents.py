@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 from ciao.web import transcript_service
@@ -29,6 +30,37 @@ def _call(call_id: str, summary: str, tool: str = "Agent", parent: str | None = 
 
 def _result(call_id: str, **flags: object) -> dict:
     return {"type": "tool_result", "tool_name": "", "tool_use_id": call_id, **flags}
+
+
+def test_repeated_edits_resolve_once_per_render(tmp_path, monkeypatch) -> None:
+    agent = tmp_path / "repo"
+    agent.mkdir()
+    link = agent / "current"
+    link.symlink_to("first")
+    records = [
+        {**_call(str(i), "", "Edit"), "file_touch": {"file_path": "current", "action": "edited"}}
+        for i in range(3)
+    ]
+    resolved = []
+    original = Path.resolve
+
+    def resolve(path, *args, **kwargs):
+        resolved.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+
+    def paths():
+        rows = transcript_service._render_acp_journal(
+            records, CHAT, start_user_idx=0, workspace_root=tmp_path, agent_root=agent,
+        )
+        return [row["file_path"] for row in rows]
+
+    assert paths() == ["repo/first"] * 3
+    assert len(resolved) == 3  # workspace, agent, target
+    link.unlink()
+    link.symlink_to("second")
+    assert paths() == ["repo/second"] * 3
 
 
 def test_old_journal_shape_renders_one_card_with_no_description() -> None:

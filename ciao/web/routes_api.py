@@ -2373,13 +2373,11 @@ async def list_all_chats(request: Request) -> JSONResponse:
     # `?active_only=1` skips archived chats. The PWA's frequent syncLatest poll
     # uses it: the archive can be huge (thousands of rows) and is not needed to
     # keep the sidebar/home in sync — archived rows are already held locally and
-    # loaded on demand. Filter BEFORE the per-chat `is_session_local` probe
-    # (filesystem stat) so the poll never touches the archived rows at all.
+    # loaded on demand. Filter before sorting and skip session probes.
     active_only = request.query_params.get("active_only") in {"1", "true"}
     if active_only:
-        chats = [c for c in pcm.list_chats() if not c.archived]
         rows = []
-        for chat in chats:
+        for chat in pcm.list_chats(active_only=True):
             row = chat.to_dict(local=True)
             source = _chat_memory_source(pcm, chat)
             if source is not None:
@@ -3104,10 +3102,9 @@ def _messages_json_response(
         offset = 0
     offset = max(0, offset)
 
-    wire = transcript_service._prune_rows_for_wire(rows)
     end = max(0, total - offset)
     start = max(0, end - limit)
-    items = wire[start:end]
+    items = transcript_service._prune_rows_for_wire(rows[start:end], start=start)
     has_more = start > 0
     return JSONResponse({
         "items": items,

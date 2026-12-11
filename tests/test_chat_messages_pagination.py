@@ -15,12 +15,13 @@ from types import SimpleNamespace
 
 import pytest
 from starlette.requests import Request
+from starlette.datastructures import QueryParams
 
 from ciao.config import CiaoConfig
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.project_chats import MAX_SEND_IDS_PER_TURN, SEND_ID_HISTORY_TURNS, ProjectChatManager
-from ciao.web.routes_api import chat_message_part, chat_messages
+from ciao.web.routes_api import _messages_json_response, chat_message_part, chat_messages
 
 
 def _make_manager(tmp_path: Path) -> ProjectChatManager:
@@ -103,6 +104,20 @@ _SIX = [
 ]
 
 _SEGMENTS = {"a0764c30-d9b6-57fb-a0ea-c0b1a04c9f50": _SIX}
+
+
+def test_only_visible_thinking_rows_are_pruned() -> None:
+    class OffPageText(str):
+        def __len__(self):
+            raise AssertionError("measured off-page thinking")
+
+    hidden = {"tool_name": "_thinking", "content": OffPageText("hidden")}
+    visible = {"tool_name": "_thinking", "content": "x" * 10000}
+    rows = [hidden, visible, hidden]
+    page = json.loads(_messages_json_response(QueryParams("limit=1&offset=1"), rows).body)
+    assert page["items"][0]["i"] == 1
+    assert page["items"][0]["lazy"] is True
+    assert "i" not in visible
 
 
 async def test_requested_send_receipts_use_chat_ownership_not_transcript_text(tmp_path: Path) -> None:

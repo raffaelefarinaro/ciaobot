@@ -471,6 +471,7 @@ def _extract_assistant_blocks(
     raw: object,
     workspace_root: Path | None = None,
     agent_root: Path | None = None,
+    resolved_paths: dict[str, Path] | None = None,
 ) -> list[dict]:
     """Return ordered text/tool_use blocks for an assistant message.
 
@@ -527,6 +528,7 @@ def _extract_assistant_blocks(
                 extract_file_touches(name, tinput),
                 workspace_root,
                 agent_root=agent_root,
+                resolved_paths=resolved_paths,
             )
             entry = {"kind": "tool_use", "name": name, "summary": summary}
             # Kept so the history builder can match this call against its
@@ -1062,6 +1064,8 @@ def _render_acp_journal(
         if call_id:
             line_at[call_id] = (run, len(run.lines) - 1)
 
+    resolved_paths: dict[str, Path] = {}
+
     def file_steps(record: dict, tool: str, call_id: str) -> list[dict] | None:
         raw_touches = record.get("file_touches") or (
             [record["file_touch"]] if record.get("file_touch") else []
@@ -1070,6 +1074,7 @@ def _render_acp_journal(
             [t for t in raw_touches if isinstance(t, dict) and t.get("file_path")],
             workspace_root,
             agent_root=agent_root,
+            resolved_paths=resolved_paths,
         )
         if not touches:
             return None
@@ -1847,7 +1852,7 @@ def _read_session_segment(session_id: str, directories: list[str]) -> list:
 _THINKING_KEEP_CHARS = 512
 
 
-def _prune_rows_for_wire(rows: list[dict]) -> list[dict]:
+def _prune_rows_for_wire(rows: list[dict], *, start: int = 0) -> list[dict]:
     """Annotate every row with its absolute index and prune oversized rows.
 
     Only ``_thinking`` rows are truncated today (head+tail with a lazy marker);
@@ -1855,7 +1860,7 @@ def _prune_rows_for_wire(rows: list[dict]) -> list[dict]:
     The unpruned row stays fetchable via the part endpoint using index ``i``.
     """
     out: list[dict] = []
-    for idx, row in enumerate(rows):
+    for idx, row in enumerate(rows, start=start):
         item = dict(row)
         item["i"] = idx
         if item.get("tool_name") == "_thinking":
@@ -2018,12 +2023,14 @@ async def _assemble_chat_messages(
     failed_tool_ids = _failed_tool_use_ids(msgs)
     # Where the reply to the last Monitor event starts, until the next user record ends it.
     progress_start: int | None = None
+    resolved_paths: dict[str, Path] = {}
     for m in msgs:
         if m.type == "assistant":
             blocks = _extract_assistant_blocks(
                 m.message,
                 workspace_root=config.workspace_root,
                 agent_root=session_root,
+                resolved_paths=resolved_paths,
             )
             # Drop the CLI's "No response requested." sentinel that marks
             # interrupted turns. If the message contained ONLY that sentinel
