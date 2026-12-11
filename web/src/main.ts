@@ -5,44 +5,12 @@ import App from './App.vue'
 import { installViewportPlumbing } from './lib/viewport'
 import { installTapHaptics } from './lib/pwaPlatform'
 import { listenForInstallPrompt, probeInstalledApp } from './lib/installPrompt'
-import { restoreAppearanceFromCache } from './lib/appearance'
+import { installTheme, restoreAppearanceFromCache } from './lib/appearance'
 import { DEFAULT_FONT_SCALE, FONT_SCALE_STORAGE_KEY } from './composables/useFontScale'
 
 // Restore theme, font scale and appearance paint caches from localStorage as early as possible
 try {
-  const savedTheme = localStorage.getItem('ciao-theme') || 'system'
-  if (savedTheme === 'light') {
-    document.documentElement.classList.add('theme-light')
-  } else if (savedTheme === 'system') {
-    const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches
-    if (!isDark) {
-      document.documentElement.classList.add('theme-light')
-    }
-  }
-
-  // Set up global media query listener for system theme changes
-  const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
-  const listener = (e: { matches: boolean }) => {
-    try {
-      const currentTheme = localStorage.getItem('ciao-theme') || 'system'
-      if (currentTheme === 'system') {
-        if (e.matches) {
-          document.documentElement.classList.remove('theme-light')
-        } else {
-          document.documentElement.classList.add('theme-light')
-        }
-      }
-    } catch { /* localStorage blocked: leave the class as it is */ }
-  }
-  if (mediaQuery.addEventListener) {
-    mediaQuery.addEventListener('change', listener)
-  } else {
-    // Safari before 14 only has the deprecated MediaQueryList.addListener.
-    type LegacyMediaQueryList = MediaQueryList & {
-      addListener(cb: (event: { matches: boolean }) => void): void
-    }
-    (mediaQuery as LegacyMediaQueryList).addListener(listener)
-  }
+  installTheme()
 
   // Applied before Vue mounts so the first paint is already at the user's
   // size. useFontScale owns the key and the default; this only restores.

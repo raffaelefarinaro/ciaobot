@@ -9,6 +9,7 @@ import {
   DEFAULT_APPEARANCE,
   applyAppearanceToRoot,
   applyTheme,
+  installTheme,
   readLocalTheme,
   restoreAppearanceFromCache,
   writeAppearanceCache,
@@ -115,6 +116,22 @@ describe('theme', () => {
     expect(readLocalTheme()).toBe('system')
     localStorage.setItem('ciao-theme', 'bogus')
     expect(readLocalTheme()).toBe('system')
+  })
+
+  it('follows the system from first paint until an explicit choice takes over', () => {
+    const scheme = Object.assign(new EventTarget(), { matches: false })
+    vi.stubGlobal('matchMedia', () => scheme)
+    installTheme()
+    const classes = document.documentElement.classList
+    expect(classes.contains('theme-light')).toBe(true)
+    expect(localStorage.getItem('ciao-theme')).toBeNull()
+    scheme.matches = true
+    scheme.dispatchEvent(new Event('change'))
+    expect(classes.contains('theme-light')).toBe(false)
+    applyTheme('dark')
+    scheme.matches = false
+    scheme.dispatchEvent(new Event('change'))
+    expect(classes.contains('theme-light')).toBe(false)
   })
 })
 

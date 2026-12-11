@@ -134,6 +134,26 @@ test('Back closes the file viewer and leaves the chat where it was', async ({ br
   }
 })
 
+function compressedBytes(assets: Set<string>) {
+  // The fixture serves uncompressed assets. Measure bytes independently of runner speed.
+  return [...assets].reduce((total, path) => {
+    const asset = new URL(`../../../ciao/web/static${path}`, import.meta.url)
+    return total + gzipSync(readFileSync(asset)).byteLength
+  }, 0)
+}
+
+test('a direct chat stays below the cost of also loading Home', async ({ page }, testInfo) => {
+  await isolate(page, `direct-chat-${testInfo.workerIndex}`)
+  const assets = new Set<string>()
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (/^\/assets\/.*\.(?:js|css)$/.test(path)) assets.add(path)
+  })
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  await expect(page.locator('.messages')).toHaveAttribute('aria-busy', 'false')
+  expect(compressedBytes(assets)).toBeLessThan(430_000)
+})
+
 test('Home loads chat and file code only when the user needs it', async ({ page }, testInfo) => {
   await isolate(page, `optional-code-${testInfo.workerIndex}`)
   const optionalRequests: string[] = []
@@ -146,13 +166,10 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
     }
   })
   await boot(page)
+  // The sidebar can be ready before the Home composer has loaded.
+  await expect(page.getByRole('button', { name: /Model for the new chat/ })).toBeVisible()
   expect(optionalRequests).toEqual([])
-  // The fixture does not compress responses. Measure the actual build files
-  // to keep this byte budget independent of the browser or runner's speed.
-  const compressedHomeBytes = [...homeAssets].reduce((total, path) => {
-    const asset = new URL(`../../../ciao/web/static${path}`, import.meta.url)
-    return total + gzipSync(readFileSync(asset)).byteLength
-  }, 0)
+  const compressedHomeBytes = compressedBytes(homeAssets)
   // 280,000 bytes (~273 KiB) since 2026-10-26. It was 270,000 earlier that day,
   // 260,000 from 2026-10-22,
   // before that 250,000, set when the page-load work landed. The notification

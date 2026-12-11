@@ -4454,10 +4454,13 @@ class ProjectChatManager:
 
     # ── Chat CRUD ────────────────────────────────────────────────────────
 
-    def list_chats(self, project_id: str | None = None) -> list[ChatInfo]:
-        chats = list(self._chats.values())
-        if project_id:
-            chats = [c for c in chats if c.project_id == project_id]
+    def list_chats(
+        self, project_id: str | None = None, *, active_only: bool = False
+    ) -> list[ChatInfo]:
+        chats = [
+            c for c in self._chats.values()
+            if (not active_only or not c.archived) and (not project_id or c.project_id == project_id)
+        ]
         chats.sort(key=lambda c: c.created_at)
         return chats
 

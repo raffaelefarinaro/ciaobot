@@ -453,6 +453,7 @@ def normalize_file_touch_paths(
     workspace_root: Path | None = None,
     *,
     agent_root: Path | None = None,
+    resolved_paths: dict[str, Path] | None = None,
 ) -> list[dict]:
     """Canonicalise file-card paths and discard invalid surface requests.
 
@@ -473,8 +474,19 @@ def normalize_file_touch_paths(
     """
     if not touches:
         return touches
-    root = workspace_root.resolve() if workspace_root is not None else None
-    base = agent_root.resolve() if agent_root is not None else root
+
+    def resolve(path: Path) -> Path:
+        # History replays many edits in one synchronous render. Never retain
+        # resolutions between renders or across live tool events.
+        if resolved_paths is None:
+            return path.resolve()
+        key = str(path)
+        if key not in resolved_paths:
+            resolved_paths[key] = path.resolve()
+        return resolved_paths[key]
+
+    root = resolve(workspace_root) if workspace_root is not None else None
+    base = resolve(agent_root) if agent_root is not None else root
     normalized: list[dict] = []
     seen: set[str] = set()
     for touch in touches:
@@ -487,7 +499,7 @@ def normalize_file_touch_paths(
         if not raw_path.is_absolute() and base is not None:
             target = base / raw_path
         try:
-            resolved = target.resolve()
+            resolved = resolve(target)
         except (OSError, RuntimeError):
             resolved = target
 

@@ -1005,6 +1005,7 @@ import { AUTOMATIONS_PAGES, automationsPageFor, automationsPagePath, type Automa
 import { useWebhookStore } from '../stores/webhooks'
 import SidebarRow from './SidebarRow.vue'
 import SidebarListSkeleton from './SidebarListSkeleton.vue'
+import { chunkError } from './chunkError'
 import { listAnchor, roamFocus } from '../lib/listRoaming'
 import { activeWorkspaceAccent, workspaceAccent } from '../lib/workspaceColors'
 import { ARCHIVE_MENU_LABEL } from '../lib/archiveCopy'
@@ -1020,21 +1021,7 @@ const SettingsSidebarNav = defineAsyncComponent({
   loader: () => import('./SettingsSidebarNav.vue'),
   delay: 0,
   loadingComponent: { render: () => h('div', { class: 'settings-nav-list', role: 'status' }, 'Loading settings navigation…') },
-  errorComponent: {
-    render: () => h('div', { class: 'settings-nav-list', role: 'alert' }, [
-      'Settings navigation could not load.',
-      h('button', {
-        type: 'button',
-        class: 'btn-small',
-        onClick: async () => {
-          if (await askConfirm('Reload Ciaobot? Unsaved changes in this page will be lost.', {
-            title: 'Reload Ciaobot',
-            confirmLabel: 'Reload',
-          })) window.location.reload()
-        },
-      }, 'Reload Ciaobot'),
-    ]),
-  },
+  errorComponent: chunkError('Settings navigation', 'settings-nav-list'),
 })
 const ChatSearchDialog = defineAsyncComponent(() => import('./ChatSearchDialog.vue'))
 const props = defineProps<{

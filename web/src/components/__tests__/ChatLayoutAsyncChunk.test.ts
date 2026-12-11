@@ -18,11 +18,18 @@ import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
 import { useTerminalStore } from '../../stores/terminal'
 import { api } from '../../lib/api'
+import { pendingConfirm } from '../../lib/confirm'
 
 // A loader that never settles: the chunk is "in flight" for the whole test,
 // which is the window the skeleton exists to cover. The rise test swaps in one
 // resolution for a single mount.
 const neverResolvingLoad = vi.fn((): Promise<unknown> => new Promise(() => {}))
+
+const homeIntakeLoaded = vi.hoisted(() => vi.fn())
+vi.mock('../HomeIntake.vue', () => {
+  homeIntakeLoaded()
+  return { default: { template: '<div class="home-intake" />' } }
+})
 
 vi.mock('../../lib/chatComponents', () => ({
   loadChatPanel: () => neverResolvingLoad(),
@@ -76,6 +83,55 @@ describe('ChatLayout while the chat chunk is in flight', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('defers Home dependencies on direct chat and keeps a skeleton until Home arrives', async () => {
+    const { default: ChatLayout } = await import('../ChatLayout.vue')
+    const wrapper = mount(ChatLayout, {
+      global: { plugins: [router], stubs: {
+        ProjectSidebar: EmptyStub, FileViewerModal: EmptyStub, PaneHeader: EmptyStub,
+        HomeRecentChats: EmptyStub, HomeReviewSummary: EmptyStub, HousekeepingStrip: EmptyStub,
+      } },
+    })
+    try {
+      await flushPromises()
+      expect(homeIntakeLoaded).not.toHaveBeenCalled()
+      await router.push('/')
+      expect(wrapper.find('.home-boot-skeleton').exists()).toBe(true)
+      await vi.waitFor(() => expect(wrapper.find('.home-intake').exists()).toBe(true))
+      expect(wrapper.find('.home-boot-skeleton').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('offers a confirmed reload if Home fails to load and keeps the alert on cancel', async () => {
+    vi.doMock('../HomeSurface.vue', () => { throw new Error('Chunk unavailable') })
+    const { default: ChatLayout } = await import('../ChatLayout.vue')
+    const wrapper = mount(ChatLayout, {
+      global: {
+        plugins: [router],
+        config: { errorHandler: vi.fn() },
+        stubs: { ProjectSidebar: EmptyStub, FileViewerModal: EmptyStub, PaneHeader: EmptyStub },
+      },
+    })
+    try {
+      await flushPromises()
+      await router.push('/')
+      await vi.dynamicImportSettled()
+      expect(wrapper.find('.home-boot-skeleton').exists()).toBe(false)
+      const alert = wrapper.get('[role="alert"]')
+      expect(alert.text()).toContain('Home could not load.')
+      await alert.get('button').trigger('click')
+      expect(pendingConfirm.value?.message).toMatch(/unsaved changes/i)
+      pendingConfirm.value?.resolve(false)
+      await flushPromises()
+      expect(wrapper.get('[role="alert"] button').text()).toBe('Reload Ciaobot')
+    } finally {
+      pendingConfirm.value?.resolve(false)
+      vi.doUnmock('../HomeSurface.vue')
+      wrapper.unmount()
+    }
   })
 
   // The acceptance criterion: the placeholder is on screen from the first

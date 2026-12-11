@@ -7,7 +7,7 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from ciao.web.project_chats import ChatInfo
+from ciao.web.project_chats import ChatInfo, ProjectChatManager
 from ciao.web.routes_api import chat_detail, list_all_chats, project_chats
 
 
@@ -20,17 +20,28 @@ def catalog():
     memory = ChatInfo(chat_id="memory", project_id="p1", helper={"kind": "memory_pass", "source_chat_id": "old-022"})
     rows = [active, memory, *archived]
     manager = SimpleNamespace(
-        list_chats=lambda project_id=None: [c for c in rows if project_id is None or c.project_id == project_id],
+        _chats={c.chat_id: c for c in rows},
         get_chat=lambda chat_id: next((c for c in rows if c.chat_id == chat_id), None),
         get_project=lambda project_id: object() if project_id == "p1" else None,
         is_session_local=Mock(return_value=True),
     )
+    manager.list_chats = ProjectChatManager.list_chats.__get__(manager)
     app = Starlette(routes=[Route("/api/chats", list_all_chats),
                             Route("/api/chats/{chat_id}", chat_detail),
                             Route("/api/projects/{project_id}/chats", project_chats)])
     app.state.project_chat_manager = manager
     with TestClient(app) as client:
         yield client, manager
+
+
+def test_startup_sorts_only_active_chats(catalog):
+    client, manager = catalog
+    # This archive has no sortable timestamp and isn't a memory source.
+    manager._chats["old-000"].created_at = Mock()
+    manager._chats["active"].created_at = "2026-12-02"
+    manager._chats["memory"].created_at = "2026-12-01"
+    rows = client.get("/api/chats?active_only=true").json()
+    assert [row["chat_id"] for row in rows] == ["memory", "active"]
 
 
 def test_startup_omits_archives_but_preserves_memory_source(catalog):
