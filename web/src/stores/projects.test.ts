@@ -9151,6 +9151,36 @@ describe('envelope history window', () => {
     ])
   })
 
+  test.each([83, 285])('a resumed turn with %i activity rows keeps its reply below its prompt', async activityCount => {
+    const store = useProjectStore()
+    const chatId = 'chat-long-resume'
+    const rows: ServerRow[] = [
+      { i: 0, role: 'user', content: 'earlier question', turn_index: 0 },
+      { i: 1, role: 'assistant', content: 'earlier answer', sent_at: '2026-12-11T16:57:24Z' },
+    ]
+    apiGet.mockImplementation(async (path: string) => {
+      const params = new URL(path, 'https://example.test').searchParams
+      const limit = Math.min(200, Number(params.get('limit')))
+      const offset = Number(params.get('offset'))
+      const end = rows.length - offset
+      const start = Math.max(0, end - limit)
+      return { items: rows.slice(start, end), total: rows.length, offset, limit, hasMore: start > 0, nextOffset: start ? offset + limit : null }
+    })
+    await store.loadMessages(chatId)
+    const prompt = { role: 'user' as const, content: 'review these', turn_index: 1, images: ['one', 'two', 'three'] }
+    store.messages[chatId].push({ ...prompt, timestamp: '2026-12-11T19:36:07Z' })
+    rows.push({ ...prompt, i: 2, sent_at: '2026-12-11T19:36:07Z' })
+    for (let n = 0; n < activityCount; n++) {
+      rows.push({ i: rows.length, role: 'system', tool_name: '_activity', content: `step ${n}` })
+    }
+    rows.push({ i: rows.length, role: 'assistant', content: 'review ready', sent_at: '2026-12-11T19:43:45Z' })
+    await store.loadMessages(chatId, { background: true })
+    expect(store.messages[chatId].filter(row => row.role !== 'system').map(row => row.content))
+      .toEqual(['earlier question', 'earlier answer', 'review these', 'review ready'])
+    expect(store.messages[chatId].map(row => row.i)).toEqual(rows.map(row => row.i))
+    expect(store.messages[chatId][2].images).toEqual(prompt.images)
+  })
+
   test('merges by absolute index across un-indexed local rows', async () => {
     const store = useProjectStore()
     const chatId = 'chat-unindexed-local-row'
@@ -9725,6 +9755,23 @@ describe('older history pages', () => {
       })
     }
   }
+
+  test('a growing history keeps the gap aligned and older pages reachable on resume', async () => {
+    const store = useProjectStore()
+    const chatId = 'chat-resumed-growing'
+    let total = 70
+    apiGet.mockImplementation((path: string) => {
+      if (path.includes('offset=') && total === 150) total += 2
+      return pagedHistory(() => total)(path)
+    })
+    await store.loadMessages(chatId)
+    total = 150
+    await store.loadMessages(chatId)
+    expect(store.messages[chatId].map(row => row.i)).toEqual(Array.from({ length: 130 }, (_, i) => i + 20))
+    await store.loadOlderMessages(chatId)
+    await store.loadMessages(chatId)
+    expect(store.messages[chatId].map(row => row.i)).toEqual(Array.from({ length: 152 }, (_, i) => i))
+  })
 
   test('prepends the previous page when the history is unchanged', async () => {
     const store = useProjectStore()
