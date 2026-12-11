@@ -96,6 +96,59 @@ test('a pinned note and sidebar leave room for the provider, Attach and Send', a
 test.describe('short touch viewport', () => {
   test.use({ viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true })
 
+  test('the chat header offers the conversation actions on a phone', async ({ page }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await isolate(page, `chat-header-actions-${info.project.name}-${info.workerIndex}`)
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    const more = page.getByRole('button', { name: /More chat actions/ })
+    await more.tap()
+    const menu = page.getByRole('menu').filter({ has: page.getByRole('menuitem', { name: 'Chat details' }) })
+    for (const name of ['Copy chat ID', 'Rename', 'Move to...', 'Schedule literal rerun…', 'Mark unread', 'Archive', 'Delete']) {
+      await expect(menu.getByRole('menuitem', { name, exact: true })).toBeVisible()
+    }
+    await page.screenshot({ path: info.outputPath('chat-header-actions.png') })
+    await menu.getByRole('menuitem', { name: 'Move to...' }).tap()
+    const move = page.getByRole('menu', { name: 'Move to...' })
+    await expect(move.getByRole('menuitem', { name: /^alpha-notes/ })).toBeInViewport({ ratio: 1 })
+    await expect(move.getByRole('menuitem', { name: /beta-notes|General|Memory/ })).toHaveCount(0)
+    await move.getByRole('menuitem', { name: 'Back', exact: true }).tap()
+    await expect(menu.getByRole('menuitem', { name: 'Move to...' })).toBeFocused()
+    await menu.getByRole('menuitem', { name: 'Delete', exact: true }).tap()
+    const confirm = page.getByRole('dialog', { name: 'Delete chat' })
+    await expect(confirm).toBeVisible()
+    await confirm.getByRole('button', { name: 'Cancel' }).tap()
+    await more.tap()
+    await menu.getByRole('menuitem', { name: 'Rename', exact: true }).tap()
+    await expect(page.locator('.title-input')).toBeFocused()
+  })
+
+  test('a two-line draft stays inside the composer above the keyboard and restart card', async ({ page }, info) => {
+    // Keep portrait orientation when shrinking the viewport so WebKit does
+    // not mistake the emulated keyboard for a rotation.
+    await page.setViewportSize({ width: 280, height: 844 })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await isolate(page, `composer-restart-${info.project.name}-${info.workerIndex}`)
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    const response = await page.request.post('/__fixture__/chat-action', { data: {
+      chat_id: 'alpha-chat-1',
+      kind: 'restart',
+      params: { reason: 'update', note: 'An update is on disk. Apply the update when the active evaluation can be interrupted.' },
+    } })
+    expect(response.ok()).toBe(true)
+    await expect(page.locator('.needs-you-card')).toBeVisible()
+    const draft = page.locator(COMPOSER)
+    await draft.focus()
+    await page.setViewportSize({ width: 280, height: 285 })
+    await expect(page.locator('html')).toHaveClass(/keyboard-open/)
+    await draft.fill('OK\nAll')
+    const send = page.getByRole('button', { name: 'Send message' })
+    await expect(send).toBeInViewport({ ratio: 1 })
+    expect(await draft.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1)
+    await expect(draft).toBeFocused()
+    await page.screenshot({ path: info.outputPath('composer-restart.png') })
+  })
+
   test('Home returns to its compact height after clearing a draft in a narrow layout', async ({ page }, info) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await isolate(page, `home-composer-height-${info.project.name}-${info.workerIndex}`)

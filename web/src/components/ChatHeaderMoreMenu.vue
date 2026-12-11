@@ -37,6 +37,61 @@
                 <span v-if="inbox.count > 0" class="chat-more-count" aria-hidden="true">{{ inbox.badgeText }}</span>
               </button>
             </DropdownMenuItem>
+            <template v-if="chat && !chat.archived">
+              <DropdownMenuSeparator class="chat-more-sep" />
+              <DropdownMenuItem as-child @select="actions.copyChatId(chat.chat_id)">
+                <button type="button"><span class="chat-more-label">Copy chat ID</span></button>
+              </DropdownMenuItem>
+              <DropdownMenuItem as-child @select="queueRename">
+                <button type="button"><span class="chat-more-label">Rename</span></button>
+              </DropdownMenuItem>
+              <DropdownMenuSub v-if="moveTargets.length" v-model:open="moveOpen">
+                <DropdownMenuSubTrigger as-child>
+                  <button ref="moveTrigger" type="button">
+                    <span class="chat-more-label">Move to...</span>
+                    <svg class="chat-more-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+                  </button>
+                </DropdownMenuSubTrigger>
+                <DropdownMenuPortal>
+                  <DropdownMenuSubContent as-child :collision-padding="8" :side-offset="4">
+                    <div class="chat-more-menu">
+                      <DropdownMenuItem
+                        v-for="project in moveTargets"
+                        :key="project.project_id"
+                        as-child
+                        @select="actions.moveChat(chat.chat_id, project.project_id)"
+                      >
+                        <button type="button" :title="project.name"><span class="chat-more-label">{{ project.name }}</span></button>
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator class="chat-more-sep" />
+                      <DropdownMenuItem as-child @select.prevent="closeMoveMenu">
+                        <button type="button"><span class="chat-more-label">Back</span></button>
+                      </DropdownMenuItem>
+                    </div>
+                  </DropdownMenuSubContent>
+                </DropdownMenuPortal>
+              </DropdownMenuSub>
+              <template v-if="chat.retry?.status === 'pending'">
+                <DropdownMenuItem v-if="chat.retry.mode !== 'continue_recovery' && chat.retry.schedule_id" as-child @select="actions.stopLiteralRetry(chat.chat_id, chat.retry.schedule_id!)">
+                  <button type="button"><span class="chat-more-label">Stop trying</span></button>
+                </DropdownMenuItem>
+                <DropdownMenuItem v-else as-child disabled>
+                  <button type="button" disabled><span class="chat-more-label">Inspect schedule in chat</span></button>
+                </DropdownMenuItem>
+              </template>
+              <DropdownMenuItem v-else as-child @select="actions.setRetry(chat.chat_id)">
+                <button type="button"><span class="chat-more-label">Schedule literal rerun…</span></button>
+              </DropdownMenuItem>
+              <DropdownMenuItem as-child @select="store.markUnread(chat.chat_id)">
+                <button type="button"><span class="chat-more-label">Mark unread</span></button>
+              </DropdownMenuItem>
+              <DropdownMenuItem as-child @select="emit('archive')">
+                <button type="button"><span class="chat-more-label">{{ ARCHIVE_MENU_LABEL }}</span></button>
+              </DropdownMenuItem>
+              <DropdownMenuItem as-child @select="actions.deleteChat(chat.chat_id)">
+                <button type="button" class="chat-more-delete"><span class="chat-more-label">Delete</span></button>
+              </DropdownMenuItem>
+            </template>
             <template v-if="historyNav.canBack.value">
               <DropdownMenuSeparator class="chat-more-sep" />
               <DropdownMenuItem as-child @select="historyNav.back">
@@ -64,22 +119,36 @@ import {
   DropdownMenuPortal,
   DropdownMenuRoot,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from 'reka-ui'
 import { computed, nextTick, ref } from 'vue'
 import NotificationBell from './NotificationBell.vue'
 import { useNotificationInboxStore } from '../stores/notificationInbox'
 import { useHistoryNav } from '../composables/useHistoryNav'
+import { useChatActions } from '../composables/useChatActions'
+import { useProjectStore } from '../stores/projects'
+import { ARCHIVE_MENU_LABEL } from '../lib/archiveCopy'
+import type { ChatInfo } from '../lib/types'
 
-const emit = defineEmits<{ details: [] }>()
+const props = defineProps<{ chat?: ChatInfo }>()
+const emit = defineEmits<{ details: []; archive: []; rename: [chatId: string] }>()
 
 const inbox = useNotificationInboxStore()
 const historyNav = useHistoryNav()
+const store = useProjectStore()
+const actions = useChatActions()
+const moveTargets = computed(() => actions.moveTargets(props.chat))
 
 const menuOpen = ref(false)
+const moveOpen = ref(false)
+const moveTrigger = ref<HTMLButtonElement | null>(null)
 const triggerEl = ref<HTMLButtonElement | null>(null)
 const bell = ref<InstanceType<typeof NotificationBell> | null>(null)
 let sheetRequested = false
+let renameChatId: string | undefined
 
 const triggerLabel = computed(() => [
   'More chat actions',
@@ -93,7 +162,23 @@ function requestSheet() {
   sheetRequested = true
 }
 
+function queueRename() {
+  renameChatId = props.chat?.chat_id
+}
+
+function closeMoveMenu() {
+  moveOpen.value = false
+  moveTrigger.value?.focus()
+}
+
 function onCloseAutoFocus(event: Event) {
+  if (renameChatId) {
+    const chatId = renameChatId
+    renameChatId = undefined
+    event.preventDefault()
+    emit('rename', chatId)
+    return
+  }
   if (!sheetRequested) return
   sheetRequested = false
   event.preventDefault()
@@ -125,10 +210,13 @@ defineExpose({ focusTrigger })
 .chat-more-menu {
   z-index: 100;
   box-sizing: border-box;
-  min-width: 220px;
+  min-width: min(220px, calc(100vw - 2 * var(--space-2)));
   /* A menu, not a sheet: capped, and never wider than the screen less the 8px
      the popper keeps from each edge and the safe-area insets. */
   max-width: min(320px, calc(100vw - 2 * var(--space-2) - var(--safe-left) - var(--safe-right)));
+  max-height: var(--reka-popper-available-height);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--space-1);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
@@ -154,6 +242,9 @@ defineExpose({ focusTrigger })
   flex-shrink: 0;
   color: var(--fg2);
 }
+.chat-more-chevron { flex: none; margin-inline-start: auto; color: var(--fg2); }
+.chat-more-menu .chat-more-delete { color: var(--error-text); }
+.chat-more-menu button:disabled { color: var(--fg3); }
 /* One line each; a long Back label gives up its tail rather than widening the menu. */
 .chat-more-label {
   flex: 0 1 auto;
