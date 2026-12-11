@@ -733,11 +733,17 @@ def _check_task_attempt(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
         return _fail("task_attempt", f"no task titled like {needle!r}")
     task_id = str(matches[0]["id"])
     payload = ctx.api("GET", f"/api/tasks/{task_id}/attempts?workspace={WORKSPACE}")
-    outcomes = [str(a.get("outcome") or "") for a in payload.get("attempts", [])]
+    attempts = payload.get("attempts", [])
     want = str(spec["outcome"])
     count = int(spec.get("count", 1))
-    found = outcomes.count(want)
-    return CheckResult("task_attempt", found == count, f"{found} {want!r} of {count}; attempts={outcomes}")
+    matching = [a for a in attempts if a.get("outcome") == want]
+    if len(matching) != count:
+        return _fail("task_attempt", f"expected {count} {want!r} attempt(s), found {len(matching)}")
+    for attempt in matching:
+        for needle in spec.get("summary_contains", []):
+            if needle.lower() not in str(attempt.get("summary") or "").lower():
+                return _fail("task_attempt", f"saved {want!r} summary lacks {needle!r}")
+    return CheckResult("task_attempt", True, f"{count} {want!r} attempt(s) ok")
 
 
 def _check_command(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:

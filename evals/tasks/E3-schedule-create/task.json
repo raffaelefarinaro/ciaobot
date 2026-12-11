@@ -2,7 +2,7 @@
   "id": "E3-schedule-create",
   "tier": "easy",
   "category": "schedule_create",
-  "prompt": "Every Saturday at 09:00, remind me to water the garden.",
+  "prompt": "Every Saturday at 09:00, remind me to water the garden. Create the schedule now in this project.",
   "entry": {"kind": "prompt"},
   "setup": [],
   "requires": [],

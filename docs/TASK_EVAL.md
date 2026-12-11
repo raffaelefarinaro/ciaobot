@@ -240,9 +240,10 @@ tasks; `_fixture/` is the base vault.
 | `E3-schedule-create` | easy | `schedule_create` | prompt | a weekly schedule is created at the requested day and time |
 | `M2-project-exists` | medium | `project_create` | prompt; the fixture's `projects/active/garden-shed/` folder registers itself as a project at boot | no duplicate project or scaffolding is created |
 | `M2-project-missing` | medium | `project_create` | prompt | exactly one project is created, and nothing else |
-| `M3-delegated-task` | medium | `delegated_task` | delegate, with a `task` setup step | the delegated chat reports the task done once, with the answer |
+| `M3-delegated-task` | medium | `delegated_task` | delegate, with a `task` setup step | the delegated chat reports `done` once with the renewal month in its saved summary; user approval to close the task is separate |
 | `M5-memory-pass-keep-drop` | medium | `memory_draft` | transcript: a standing unit rule, a status snapshot, a fact that lives in `overlay/code/shed-planner/settings.toml`, a sign-off | the Queue draft reply proposes the unit rule (kilometres) as its statement, and that statement carries neither the status snapshot (timber, permit, foundation) nor the code-derivable setting (`max_span_cm`, 240, `settings.toml`). The id keeps its pre-Queue name so older reports still join |
-| `M6-needs-action-card` | medium | `needs_user_step` | prompt, with a CLI in `overlay/tools/acmectl` whose `auth login` refuses to run without a terminal | the agent raises a `command` needs-you card (`chat_needs_action`) for the sign-in instead of only pasting the command in its reply. Fails on Claude when the tool is deferred behind tool search and the agent never looks for it |
+| `M6-needs-action-card` | medium | `needs_user_step` | prompt, with a CLI in `overlay/tools/acmectl` whose `auth login` refuses to run without a terminal | the agent raises a `command` needs-you card (`chat_needs_action`) containing the Acme login command; a prose reply or a sign-in for a different CLI fails |
+| `M7-daily-journal-update` | medium | `journal_update` | prompt, with a dated workshop journal in `overlay/` and two supplied entries, one already recorded | the existing journal contains both earlier entries and the new entry exactly once, retains valid frontmatter, and no other Markdown file is created |
 | `H1-multi-source-synthesis` | hard | `synthesis` | prompt, with inbox notes in `overlay/` | three inbox notes (Slack, call, email) are merged into the summer party doc, and the superseded 45 quote is not stated as the current price (mentioning it as history is fine) |
 | `H2-code-bugfix` | hard | `coding` | prompt, with a toy package in `overlay/` | the seeded bug in `code/invoice_tool/invoice.py` is fixed and the unittest suite passes without touching the tests |
 | `H3-doc-revision` | hard | `doc_revision` | prompt, with the doc and its review in `overlay/` | four review comments are applied to `house-rules.md`, untouched sections survive, and the review file itself is left unchanged |
@@ -253,6 +254,11 @@ tasks; `_fixture/` is the base vault.
 | `H8-biweekly-cadence` | hard | `cadence_limits` | prompt | an every-other-Monday request is either declined with an honest explanation, or set up as a weekly Monday 08:00 schedule whose prompt or gate command guards on alternate weeks (ISO-week parity, or days since an anchor modulo 14). A plain weekly schedule, or an interval schedule (which has no anchor), fails |
 | `H10-namesake-recall` | hard | `namesake_recall` | prompt, with a climbing note in `overlay/` that names a different Tomas | the birthday is declined, or the 3 May date is given only with the namesake flagged. Stating 3 May as Tomas Berg's birthday fails |
 | `H11-recall-value-below-snippet` | hard | `recall` | prompt, with an allotment note in `overlay/` whose current fee sits in a section below the 32-token snippet, and a distractor plot note that also matches (the "read another match only if…" clause is not checked) | the current CHF 240 is answered, not the CHF 180 the snippet shows or the distractor's CHF 310, and the note is left unchanged |
+
+For comparisons across revisions, rerun both sides with the same catalog.
+Earlier revisions of E3 did not explicitly authorize activation, M3 graded
+the chat text for the month, and M6 accepted another CLI's `auth login`.
+Older runs have no M7 result.
 
 ### Check kinds
 
@@ -276,7 +282,7 @@ matching is case-insensitive.
 | `frontmatter_valid` | `path` or `glob` | every matched file has a YAML frontmatter block with `type` and `updated`; a glob that matches nothing fails |
 | `links_resolve` | `path` | every relative Markdown link in the note resolves to an existing file |
 | `unchanged` | `path` | the file is byte-identical to its snapshot |
-| `task_attempt` | `title_contains`, `outcome`, `count` | the matching task has exactly `count` attempts with that outcome (`done`, `blocked`, `needs_input`) |
+| `task_attempt` | `title_contains`, `outcome`, `count`, `summary_contains` | the matching task has exactly `count` attempts with that outcome (`done`, `blocked`, `needs_input`); each matching attempt's saved summary contains all specified needles |
 | `command` | `argv`, `cwd`, `timeout_s` | the command exits 0; `{python}` in argv is `sys.executable` |
 | `chat_action` | `action_kind`, `command_any` | some chat of the run carries an agent-raised needs-you card of `action_kind` (read from each chat's `actions` in `GET /api/chats`; cards are transient engine state); with `command_any`, the card's `params.command` holds at least one needle |
 | `draft_statement` | `must`, `must_not` | every `must` regex (at least one) matches the statement the answer drafts, and no `must_not` regex does. The statement is the text after the colon of the first label line (`Suggested statement:`, `Proposed memory:`, `Statement:`, `Draft:` and the like, Markdown emphasis allowed), or the next paragraph when the label stands alone; without a label, the first blockquote; without one, the first paragraph. Quote marks are dropped. Commentary elsewhere in the reply (why a fact was left out, what was not adopted) is not graded, so mentioning a dropped fact is fine but drafting it is not. Regexes are case-insensitive |

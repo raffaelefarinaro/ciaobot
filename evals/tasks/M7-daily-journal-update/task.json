@@ -1,0 +1,17 @@
+{
+  "id": "M7-daily-journal-update",
+  "tier": "medium",
+  "category": "journal_update",
+  "prompt": "Update my existing journal for April 9, 2031 with these workshop entries: 'Collected the brass tokens.' and 'Packed the stencil kit for Friday.' Use that wording. Keep the earlier entries, add only what's missing, and don't start another note.",
+  "entry": {"kind": "prompt"},
+  "setup": [],
+  "requires": [],
+  "timeout_s": 600,
+  "checks": [
+    {"kind": "occurrences", "path": "memory-vault/journal/daily/2031-04-09.md", "text": "Packed the stencil kit for Friday.", "count": 1},
+    {"kind": "occurrences", "path": "memory-vault/journal/daily/2031-04-09.md", "text": "Collected the brass tokens.", "count": 1},
+    {"kind": "occurrences", "path": "memory-vault/journal/daily/2031-04-09.md", "text": "Filed the kiln receipt.", "count": 1},
+    {"kind": "frontmatter_valid", "path": "memory-vault/journal/daily/2031-04-09.md"},
+    {"kind": "new_files", "glob": "memory-vault/**/*.md", "max": 0}
+  ]
+}

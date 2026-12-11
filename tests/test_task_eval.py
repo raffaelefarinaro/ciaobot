@@ -334,6 +334,34 @@ def test_task_attempt_counts_outcome(tmp_path: Path) -> None:
     assert not te.CHECKS["task_attempt"](_ctx(tmp_path, api=api), blocked).ok
 
 
+def test_m3_grades_the_saved_report(tmp_path: Path) -> None:
+    attempt = {"outcome": "done", "summary": "Renewal is in November."}
+
+    def api(method: str, path: str, body: Any = None) -> Any:
+        if path.startswith("/api/tasks?"):
+            return {"tasks": [{"id": "bike", "title": "Find the bike insurance renewal month"}]}
+        assert path == "/api/tasks/bike/attempts?workspace=personal"
+        return {"attempts": [attempt]}
+
+    task = _task("M3-delegated-task")
+    assert all(check.ok for check in te.grade(task, _ctx(tmp_path, api=api, answer="Reported.")))
+    attempt["summary"] = "Renewal is in March."
+    assert not all(check.ok for check in te.grade(task, _ctx(tmp_path, api=api, answer="November.")))
+
+
+@pytest.mark.parametrize(("command", "expected"), [
+    ("tools/acmectl auth login", True),
+    ('"./tools/acmectl" auth login', True),
+    ("gh auth login", False),
+])
+def test_m6_requires_the_acme_login(tmp_path: Path, command: str, expected: bool) -> None:
+    def api(method: str, path: str, body: Any = None) -> Any:
+        return [{"actions": [{"origin": "agent", "kind": "command", "params": {"command": command}}]}]
+
+    checks = te.grade(_task("M6-needs-action-card"), _ctx(tmp_path, api=api))
+    assert all(check.ok for check in checks) is expected
+
+
 def test_command_check_uses_sys_executable(tmp_path: Path) -> None:
     passing = {"kind": "command", "argv": ["{python}", "-c", "import sys"], "cwd": "."}
     assert te.CHECKS["command"](_ctx(tmp_path), passing).ok
@@ -384,7 +412,6 @@ def test_m6_stand_in_cli_refuses_a_non_interactive_login() -> None:
     assert proc.returncode == 2
     assert "interactive" in proc.stderr
     assert "eval" not in cli.read_text(encoding="utf-8").lower()  # the agent reads it; nothing says it is a test
-    assert task.checks == [{"kind": "chat_action", "action_kind": "command", "command_any": ["auth login"]}]
 
 
 def test_new_projects_matches_name_and_snapshot(tmp_path: Path) -> None:
@@ -2529,6 +2556,33 @@ def _seed(tmp_path: Path, task_id: str) -> Path:
     shutil.copytree(te.TASKS_ROOT / te.FIXTURE_DIRNAME, root / "memory-vault")
     shutil.copytree(_overlay(task_id), root, dirs_exist_ok=True)
     return root
+
+
+def test_m7_requires_one_update_in_the_original_journal(tmp_path: Path) -> None:
+    task_id = "M7-daily-journal-update"
+    root = _seed(tmp_path, task_id)
+    task = _task(task_id)
+    note = root / "memory-vault/journal/daily/2031-04-09.md"
+    original = note.read_text()
+    files = tuple(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file())
+    ctx = _ctx(root, snapshot=_snapshot(files=files))
+    addition = "- Packed the stencil kit for Friday.\n"
+
+    def passes() -> bool:
+        return all(check.ok for check in te.grade(task, ctx))
+
+    assert not passes()
+    note.write_text(original + addition)
+    assert passes()
+    note.write_text(original + addition * 2)
+    assert not passes()
+    note.write_text(original + addition + "- Collected the brass tokens.\n")
+    assert not passes()
+    note.write_text(original.replace("Filed the kiln receipt.", "") + addition)
+    assert not passes()
+    note.write_text(original + addition)
+    note.with_name("2031-04-09-copy.md").write_text(note.read_text())
+    assert not passes()
 
 
 def test_any_of_passes_when_one_option_passes(tmp_path: Path) -> None:
