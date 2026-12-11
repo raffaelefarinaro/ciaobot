@@ -606,7 +606,7 @@
           </div>
         </div>
         <div
-          v-if="liveTraceOpen && (view.currentTimeline.length || view.currentStreamingText || view.currentStreamingThinking)"
+          v-if="liveTraceOpen && (view.currentTimeline.length || liveUpdateStreaming || liveThinking)"
           ref="liveTraceBodyEl"
           class="trace-body"
           @click="onLiveTraceBodyClick"
@@ -685,7 +685,7 @@
               <div class="trace-text" v-html="renderMarkdown(entry.content)"></div>
             </div>
           </template>
-          <div v-if="view.currentStreamingThinking" class="trace-step trace-step--thought trace-step--now">
+          <div v-if="liveThinking" class="trace-step trace-step--thought trace-step--now">
             <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9V16h7v-2.1A6 6 0 0 0 12 3z" /></svg></span>
             <div class="thinking-block">
               <button
@@ -696,12 +696,12 @@
               >
                 <span>{{ thinkingExpanded ? 'Thinking' : 'Thinking (collapsed)' }}</span>
               </button>
-              <div v-if="thinkingExpanded" class="trace-text trace-thinking trace-streaming" v-html="renderMarkdown(view.currentStreamingThinking)"></div>
+              <div v-if="thinkingExpanded" class="trace-text trace-thinking trace-streaming" v-html="liveThinkingHtml"></div>
             </div>
           </div>
-          <div v-if="view.currentStreamingText" class="trace-step trace-step--note trace-step--now">
+          <div v-if="liveUpdateStreaming" class="trace-step trace-step--note trace-step--now">
             <span class="trace-step-icon" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z" /></svg></span>
-            <div class="trace-text trace-streaming" v-html="renderMarkdown(view.currentStreamingText)"></div>
+            <div class="trace-text trace-streaming" v-html="liveUpdateHtml"></div>
           </div>
         </div>
       </div>
@@ -4185,21 +4185,18 @@ const MAX_MD_CACHE_SIZE = 500
 // from the cache (ChatTranscriptTurns, which ChatPanel re-renders no longer
 // reach) would keep the stale rendering.
 const mdCacheEpoch = ref(0)
-// Rendered output depends on the known-file-path set (for linkification), so
-// drop the cache whenever that set actually changes — keying on text alone is
-// then safe, and avoids a stale render when paths change without the text.
-watch(() => knownFilePaths.value.join('|'), () => {
+// Invalidate once per batch of changes to file links, chat links or the
+// chat that owns local links, even when the message text stays the same.
+watch([() => knownFilePaths.value.join('|'), knownChatLinksKey, () => props.chatId], () => {
   mdCache.clear()
   userMdCache.clear()
   assistantMdCache.clear()
   mdCacheEpoch.value += 1
 })
-watch(knownChatLinksKey, () => {
-  mdCache.clear()
-  userMdCache.clear()
-  assistantMdCache.clear()
-  mdCacheEpoch.value += 1
-})
+
+function renderTraceMarkdown(text: string): string {
+  return renderSafeMarkdown(text, knownFilePaths.value, knownChatLinks.value, { openLocal: true, chatId: props.chatId })
+}
 
 function renderMarkdown(text: string): string {
   if (!text) return ''
@@ -4207,7 +4204,7 @@ function renderMarkdown(text: string): string {
   const cached = mdCache.get(text)
   if (cached !== undefined) return cached
 
-  const rendered = renderSafeMarkdown(text, knownFilePaths.value, knownChatLinks.value, { openLocal: true, chatId: props.chatId })
+  const rendered = renderTraceMarkdown(text)
   if (mdCache.size >= MAX_MD_CACHE_SIZE) {
     // Plain FIFO eviction — fine for chat scroll-back.
     const firstKey = mdCache.keys().next().value
@@ -4460,47 +4457,46 @@ const liveCommittedText = computed(() => {
 })
 const liveCommittedIndex = computed(() => liveCommittedText.value.last)
 const liveCommittedCount = computed(() => liveCommittedText.value.count)
-const liveUpdateStreaming = computed(() => Boolean(view.currentStreamingText.trim()))
+// Both disclosures consume the same snapshot. Only growing prefixes wait;
+// replacements, commits and chat/turn boundaries must be visible immediately.
+const LIVE_UPDATE_RENDER_MS = 100
+const liveText = ref('')
+const liveThinking = ref('')
+let liveUpdateTimer: ReturnType<typeof setTimeout> | null = null
+function flushLiveUpdate(): void {
+  if (liveUpdateTimer !== null) clearTimeout(liveUpdateTimer)
+  liveUpdateTimer = null
+  liveText.value = view.isStreaming ? view.currentStreamingText : ''
+  liveThinking.value = view.isStreaming ? view.currentStreamingThinking : ''
+}
+watch(
+  [() => props.chatId, () => view.isStreaming, liveCommittedCount, () => view.currentStreamingText, () => view.currentStreamingThinking],
+  ([id, streaming, count, text, thinking], [oldId, wasStreaming, oldCount, oldText, oldThinking]) => {
+    if (!streaming || !wasStreaming || id !== oldId || count !== oldCount
+      || (text !== oldText && (!oldText?.trim() || !text.startsWith(oldText)))
+      || (thinking !== oldThinking && (!oldThinking || !thinking.startsWith(oldThinking)))) {
+      flushLiveUpdate()
+    } else if (liveUpdateTimer === null) {
+      liveUpdateTimer = setTimeout(flushLiveUpdate, LIVE_UPDATE_RENDER_MS)
+    }
+  }, { immediate: true },
+)
+onBeforeUnmount(() => { if (liveUpdateTimer !== null) clearTimeout(liveUpdateTimer) })
+const liveUpdateStreaming = computed(() => Boolean(liveText.value.trim()))
 // Which text step this is: its place among the turn's text steps. A streaming
 // step keeps the same key once committed, so it does not remount or re-fade.
 const liveUpdateKey = computed(() => liveUpdateStreaming.value ? liveCommittedCount.value : liveCommittedCount.value - 1)
-const liveUpdateRaw = computed(() => {
-  if (liveUpdateStreaming.value) return view.currentStreamingText
+const liveUpdateSource = computed(() => {
+  if (liveUpdateStreaming.value) return liveText.value
   const entry = view.currentTimeline[liveCommittedIndex.value]
   return entry?.kind === 'text' ? entry.content : ''
 })
-// Streaming text re-renders at most every LIVE_UPDATE_RENDER_MS rather than
-// per token, and outside the markdown cache, which would fill with prefixes.
-const LIVE_UPDATE_RENDER_MS = 100
-const liveUpdateSource = ref('')
-const liveUpdateSourceStreaming = ref(false)
-let liveUpdateTimer: ReturnType<typeof setTimeout> | null = null
-// Whether the update on screen was text still being written: at the turn's
-// end that text is the reply, and the reply takes its place on screen.
-let liveUpdateShownStreaming = false
-function flushLiveUpdate(): void {
-  if (liveUpdateTimer) clearTimeout(liveUpdateTimer)
-  liveUpdateTimer = null
-  liveUpdateSource.value = liveUpdateRaw.value
-  liveUpdateSourceStreaming.value = liveUpdateStreaming.value
-  if (liveUpdateSource.value) liveUpdateShownStreaming = liveUpdateSourceStreaming.value
-  nextTick(measureLiveUpdate)
-}
-watch([liveUpdateRaw, liveUpdateKey], ([text, key], [, previousKey]) => {
-  const growing = liveUpdateStreaming.value && key === previousKey && Boolean(liveUpdateSource.value) && text.startsWith(liveUpdateSource.value)
-  if (!growing) {
-    flushLiveUpdate()
-    return
-  }
-  if (!liveUpdateTimer) liveUpdateTimer = setTimeout(flushLiveUpdate, LIVE_UPDATE_RENDER_MS)
-}, { immediate: true })
-onBeforeUnmount(() => { if (liveUpdateTimer) clearTimeout(liveUpdateTimer) })
+// Never fill the settled trace cache with partial prefixes.
+const liveThinkingHtml = computed(() => renderTraceMarkdown(liveThinking.value))
 const liveUpdateHtml = computed(() => {
   const text = liveUpdateSource.value
   if (!text) return ''
-  return liveUpdateSourceStreaming.value
-    ? renderSafeMarkdown(text, knownFilePaths.value, knownChatLinks.value, { openLocal: true, chatId: props.chatId })
-    : renderMarkdown(text)
+  return liveUpdateStreaming.value ? renderTraceMarkdown(text) : renderMarkdown(text)
 })
 // An open trace already shows the update as its newest text step.
 const showLiveUpdate = computed(() => view.isStreaming && !liveTraceOpen.value && Boolean(liveUpdateSource.value))
@@ -4525,10 +4521,9 @@ function measureLiveUpdate(): void {
 useResizeObserver(liveUpdateBodyEl, measureLiveUpdate)
 
 // A new text step replaces the old one collapsed.
-watch(() => [props.chatId, liveUpdateKey.value] as const, () => {
+watch([() => props.chatId, liveUpdateKey], () => {
   liveUpdateExpanded.value = false
   liveUpdateOverflows.value = false
-  nextTick(measureLiveUpdate)
 })
 // Announced once per text step, when it is finished rather than per token.
 // Opening another chat is not a new step: its latest one is on screen,
@@ -4543,14 +4538,14 @@ watch(() => [props.chatId, liveCommittedIndex.value] as const, ([chatId, index],
   const clipped = words.length > LIVE_UPDATE_ANNOUNCE_CHARS ? `${words.slice(0, LIVE_UPDATE_ANNOUNCE_CHARS).trimEnd()}…` : words
   liveUpdateAnnouncement.value = clipped ? `Update: ${clipped}` : ''
 })
-watch(showLiveUpdate, shown => { if (shown) nextTick(measureLiveUpdate) })
+watch([liveUpdateBodyEl, () => showLiveUpdate.value ? liveUpdateSource.value : ''], measureLiveUpdate, { flush: 'post' })
 
 // Where the streaming update's text starts in the transcript viewport, read
 // before the turn's end re-renders, so the reply can start at the same place.
 function liveUpdateHandoverTop(): number | null {
   const el = messagesEl.value
   const body = liveUpdateBodyEl.value
-  if (!el || !body || !el.contains(body) || !liveUpdateShownStreaming) return null
+  if (!el || !body || !el.contains(body) || !body.classList.contains('trace-streaming')) return null
   return body.getBoundingClientRect().top - el.getBoundingClientRect().top
 }
 
@@ -4840,31 +4835,35 @@ function holdTraceOpen() {
 }
 
 // Keep the live trace body on its newest step unless the user scrolled up in it.
+const visibleThinking = computed(() => liveTraceOpen.value && thinkingExpanded.value ? liveThinking.value : '')
 watch(
-  () => [view.currentTimeline.length, view.currentStreamingText, view.currentStreamingThinking],
+  [
+    liveTraceBodyEl,
+    () => liveTraceOpen.value ? view.currentTimeline.length : 0,
+    () => liveTraceOpen.value ? liveStepIdentity.value : '',
+    () => liveTraceOpen.value ? liveText.value : '',
+    visibleThinking,
+  ],
   () => {
-    nextTick(() => {
-      const body = liveTraceBodyEl.value
-      if (body && liveBodyAtBottom.value) body.scrollTop = body.scrollHeight
-    })
+    const body = liveTraceBodyEl.value
+    if (body && liveBodyAtBottom.value) body.scrollTop = body.scrollHeight
   },
+  { flush: 'post' },
 )
 
 // Auto-scroll only when the user is already near the bottom.
 // Use direct scrollTop assignment instead of scrollIntoView — the latter
 // can stop short of the absolute bottom with smooth scrolling, especially
 // inside flex containers where the anchor is a zero-height child.
-let prevStreaming = view.isStreaming
-let prevStreamingChatId = props.chatId
 watch(
-  () => [view.activeMessages.length, view.currentStreamingText, view.currentActivity.length, view.isStreaming],
-  () => {
-    const streaming = view.isStreaming
-    // A chat switch also flips isStreaming; that is not a turn end.
-    const justFinished = prevStreaming && !streaming && prevStreamingChatId === props.chatId
-    prevStreaming = streaming
-    prevStreamingChatId = props.chatId
-    if (justFinished) {
+  [
+    () => props.chatId, () => view.isStreaming, () => view.activeMessages.length,
+    liveUpdateSource, visibleThinking, liveStepIdentity,
+  ],
+  ([id, streaming], [previousId, wasStreaming]) => {
+    // The switch watcher owns that landing, even when streaming also flips.
+    if (id !== previousId) return
+    if (wasStreaming && !streaming) {
       // Read before this render removes the live block.
       const handoverTop = liveUpdateHandoverTop()
       if (liveTraceReading.value && (!isNearBottom.value || (liveTraceOpen.value && !liveBodyAtBottom.value))) {
@@ -4886,7 +4885,6 @@ watch(
       checkScroll()
     })
   },
-  { deep: true }
 )
 
 function handleInput(): void {

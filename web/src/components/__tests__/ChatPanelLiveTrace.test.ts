@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h } from 'vue'
 import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
 import { api } from '../../lib/api'
+import * as markdown from '../../lib/safeMarkdown'
 import type { ChatInfo, ProjectInfo } from '../../lib/types'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
@@ -950,7 +951,73 @@ describe('ChatPanel live trace', () => {
     expect(wrapper.findAll('.trace-block.open').length).toBe(0)
   })
 
+  it('shares the text render across disclosure changes and only scrolls for painted chunks', async () => {
+    vi.useFakeTimers()
+    const { wrapper, store, messagesEl } = await streamingPanel(false)
+    store.streamingText['chat-1'] = 'First'
+    await flushPromises()
+    stubMetrics(messagesEl, { scrollHeight: 900, clientHeight: 300, scrollTop: 600 })
+    store.streamingText['chat-1'] += ' words'
+    await flushPromises()
+    expect(wrapper.get('.live-update-body').text()).toBe('First')
+    expect(messagesEl.scrollTop).toBe(600)
+    await vi.advanceTimersByTimeAsync(50)
+    await wrapper.get('.trace-block.live .trace-summary').trigger('click')
+    const body = wrapper.get('.trace-block.live .trace-body').element
+    stubMetrics(body, { scrollHeight: 700, clientHeight: 300, scrollTop: 400 })
+    store.streamingText['chat-1'] += ' here'
+    await vi.advanceTimersByTimeAsync(49)
+    expect(body.textContent?.trim()).toBe('First')
+    expect(body.scrollTop).toBe(400)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(body.textContent?.trim()).toBe('First words here')
+    expect(body.scrollTop).toBe(700)
+    wrapper.unmount()
+  })
+
+  it('immediately replaces a pending prefix when switching between streaming chats', async () => {
+    vi.useFakeTimers()
+    const { wrapper, store } = await streamingPanel(false)
+    store.streamingText['chat-1'] = 'Checking'
+    await flushPromises()
+    store.streamingText['chat-1'] += ' one'
+    await flushPromises()
+    store.chats.push(makeChat('chat-2'))
+    store.messages['chat-2'] = turnMessages().slice(0, 1)
+    store.streaming['chat-2'] = true
+    store.streamingText['chat-2'] = 'Checking two'
+    await wrapper.setProps({ chatId: 'chat-2' })
+    expect(wrapper.get('.live-update-body').text()).toBe('Checking two')
+    await vi.advanceTimersByTimeAsync(100)
+    expect(wrapper.get('.live-update-body').text()).toBe('Checking two')
+    wrapper.unmount()
+  })
+
+  it('throttles expanded thinking and keeps partial renders out of the settled cache', async () => {
+    vi.useFakeTimers()
+    const { wrapper, store, send } = await mountWithSocket()
+    send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'tool-a' })
+    await flushPromises()
+    await wrapper.get('.trace-block.live .trace-summary').trigger('click')
+    const render = vi.spyOn(markdown, 'renderMarkdown')
+    store.streamingThinking['chat-1'] = 'Consider'
+    await flushPromises()
+    if (!wrapper.find('.trace-thinking').exists()) await wrapper.get('.thinking-toggle').trigger('click')
+    store.streamingThinking['chat-1'] += ' this'
+    await vi.advanceTimersByTimeAsync(99)
+    expect(wrapper.get('.trace-thinking').text()).toBe('Consider')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(wrapper.get('.trace-thinking').text()).toBe('Consider this')
+    render.mockClear()
+    send({ type: 'text_delta', text: 'Answer' })
+    await flushPromises()
+    expect(wrapper.get('.trace-thinking').classes()).not.toContain('trace-streaming')
+    expect(render.mock.calls.filter(([text]) => text === 'Consider this')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
   it('follows the live trace tail again after the user closed and reopened it', async () => {
+    vi.useFakeTimers()
     const { wrapper, store } = await streamingPanel(true, true)
     store.streamingText['chat-1'] = 'working on it'
     await flushPromises()
@@ -968,8 +1035,9 @@ describe('ChatPanel live trace', () => {
     stubMetrics(body, { scrollHeight: 900, clientHeight: 300, scrollTop: 0 })
     store.streamingText['chat-1'] = 'working on it, more'
     await flushPromises()
-
+    await vi.advanceTimersByTimeAsync(100)
     expect((body as HTMLElement).scrollTop).toBe(900)
+    wrapper.unmount()
   })
 
   it('keeps a reading hold in place through the turn-end background reload', async () => {
