@@ -1147,11 +1147,6 @@ async def _run_server_locked(
     # Needs-you handlers reach app singletons (terminal sessions) through this.
     pcm.actions_runtime.bind_app_state(app.state)
 
-    from ciao.web.connection_tracker import ConnectionTracker
-
-    connection_tracker = ConnectionTracker()
-    app.state.connection_tracker = connection_tracker
-
     # Git sync operates on the repo containing the vault root: the workspace
     # root for the default vault-inside-workspace layout (and as fallback),
     # or the vault's own repo when it lives elsewhere. Every instance works
@@ -1174,7 +1169,6 @@ async def _run_server_locked(
             schedule_manager=schedule_manager,
             app_settings=app_settings,
             startup_tracker=tracker,
-            connection_tracker=connection_tracker,
         )
         mcp_service.bind(control_plane)
         pcm._mcp_service = mcp_service

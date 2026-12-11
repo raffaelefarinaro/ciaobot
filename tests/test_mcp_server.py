@@ -1724,21 +1724,17 @@ def test_operation_table_declares_destructive_operations() -> None:
     assert destructive, "no _DESTRUCTIVE operations found"
 
 
-class _StreamPcm:
-    """Fake pcm exposing only what `_file_surface_signal` and `file_surface` use.
+class _SurfacePcm:
+    """Fake manager recording calls to `surface_chat_file`.
 
     `surface_chat_file` is recorded rather than stubbed to a no-op: the plane
     calls it after its own scoped validation, and a test that could not see the
     call could not tell whether the canonical path was ever persisted.
     """
 
-    def __init__(self, stream: Any = None) -> None:
-        self._stream = stream
+    def __init__(self) -> None:
         self.surfaced: list[tuple[str, str]] = []
         self.dismissed: list[str] = []
-
-    def get_active_stream(self, chat_id: str) -> Any:
-        return self._stream
 
     def surface_chat_file(self, chat_id: str, path: str) -> dict[str, Any]:
         self.surfaced.append((chat_id, path))
@@ -1747,17 +1743,7 @@ class _StreamPcm:
         return {"path": "", "dismissed_paths": list(self.dismissed), "revision": 1}
 
 
-def _fake_ws(host: str) -> SimpleNamespace:
-    return SimpleNamespace(client=SimpleNamespace(host=host, port=1), headers={})
-
-
-def _file_surface_plane(
-    tmp_path: Path,
-    *,
-    stream: Any = None,
-    connection_tracker: Any = None,
-    pcm: Any = None,
-) -> CiaoControlPlane:
+def _file_surface_plane(tmp_path: Path) -> CiaoControlPlane:
     workspace = tmp_path / "workspace"
     workspace.mkdir(exist_ok=True)
     # `file_surface` roots at the principal's agent root (the workspace
@@ -1769,46 +1755,9 @@ def _file_surface_plane(
     )
     return CiaoControlPlane(
         config,
-        project_chat_manager=_StreamPcm(stream) if pcm is None else pcm,
+        project_chat_manager=_SurfacePcm(),
         schedule_manager=SimpleNamespace(),
-        connection_tracker=connection_tracker,
     )
-
-
-def test_file_surface_signal_distinguishes_states(tmp_path: Path) -> None:
-    """The old bug collapsed "no stream", "stream with a stuck/absent
-    client", and "stream with a real client" into one int. The caller must
-    now be able to tell them apart."""
-    from ciao.web.connection_tracker import ConnectionTracker
-
-    tracker = ConnectionTracker()
-    conn_id = tracker.register(_fake_ws("10.0.0.5"), "chat", chat_id="chat-1")
-
-    # No active stream, empty chat_id: the plain zero case.
-    plane = _file_surface_plane(tmp_path, stream=None, connection_tracker=tracker)
-    assert plane._file_surface_signal("") == (0, "none")
-
-    # No active stream, but a real client socket for this chat.
-    assert plane._file_surface_signal("chat-1") == (1, "none")
-
-    # Active stream, but the tracker sees nobody for THIS chat_id: the
-    # orphaned-subscriber case that used to read as "viewers: 0" no matter
-    # which chat the real client was stuck watching.
-    plane = _file_surface_plane(tmp_path, stream=object(), connection_tracker=tracker)
-    assert plane._file_surface_signal("chat-2") == (0, "active")
-
-    # Active stream AND a real client for this chat: the healthy case.
-    assert plane._file_surface_signal("chat-1") == (1, "active")
-
-    tracker.unregister(conn_id)
-    assert plane._file_surface_signal("chat-1") == (0, "active")
-
-
-def test_file_surface_signal_without_connection_tracker(tmp_path: Path) -> None:
-    """A lifecycle path that never wired a tracker must degrade to 0
-    viewers, not raise."""
-    plane = _file_surface_plane(tmp_path, stream=object(), connection_tracker=None)
-    assert plane._file_surface_signal("chat-1") == (0, "active")
 
 
 def _chat_principal(chat_id: str) -> McpPrincipal:
@@ -1821,29 +1770,34 @@ def _chat_principal(chat_id: str) -> McpPrincipal:
     )
 
 
-def test_file_surface_returns_honest_signal_fields(tmp_path: Path) -> None:
-    from ciao.web.connection_tracker import ConnectionTracker
-
-    tracker = ConnectionTracker()
-    tracker.register(_fake_ws("10.0.0.5"), "chat", chat_id="chat-1")
-    plane = _file_surface_plane(tmp_path, stream=object(), connection_tracker=tracker)
+def test_file_surface_mcp_reports_pin_without_client_diagnostics(tmp_path: Path) -> None:
+    service, _ = _service(tmp_path)
+    plane = _file_surface_plane(tmp_path)
+    plane.pcm = SimpleNamespace(
+        get_chat=lambda _: SimpleNamespace(
+            project_id="project-1", provider="opencode", archived=False,
+        ),
+        get_project=lambda _: SimpleNamespace(workspace="personal"),
+        surface_chat_file=plane.pcm.surface_chat_file,
+    )
+    service.bind(plane)
     (plane.config.workspace_root / "note.md").write_text("hi", encoding="utf-8")
 
-    principal = McpPrincipal(
-        token_id="t",
-        chat_id="chat-1",
-        project_id="p",
-        workspace="personal",
-        provider="opencode",
-    )
-    result = plane.file_surface(principal, "note.md")
-    assert result["ok"] is True
-    assert result["data"] == {
-        "path": "note.md",
-        "viewers": 1,
-        "stream_state": "active",
-        "pinned": True,
-        "dismissed": False,
+    tool = service.tool_for(service.operation_table["file_surface"])
+    description = " ".join(tool.description.split())
+    assert (
+        "On `pinned: true`, say the file was pinned and continue without "
+        "asking the user to check the panel."
+    ) in description
+
+    result = _dispatcher_call(service, "file_surface", {"path": "note.md"})
+
+    assert result == {
+        "status": 200,
+        "envelope": {
+            "ok": True,
+            "data": {"path": "note.md", "pinned": True, "dismissed": False},
+        },
     }
 
 
@@ -1857,9 +1811,9 @@ def test_file_surface_persists_the_canonical_path_only_for_a_chat_principal(
     workspace-relative string would never match. A principal with no chat has
     nothing to pin, so it validates and reports without mutating any chat.
     """
-    plane = _file_surface_plane(tmp_path, stream=None, connection_tracker=None)
+    plane = _file_surface_plane(tmp_path)
     pcm = plane.pcm
-    assert isinstance(pcm, _StreamPcm)
+    assert isinstance(pcm, _SurfacePcm)
     root = plane.config.workspace_root
     (root / "reports").mkdir(parents=True)
     (root / "reports" / "october.md").write_text("b", encoding="utf-8")
@@ -1871,8 +1825,7 @@ def test_file_surface_persists_the_canonical_path_only_for_a_chat_principal(
     assert chat_result["data"]["pinned"] is True
     assert chat_result["data"]["dismissed"] is False
 
-    # No chat principal: validation and the honest signal fields still happen,
-    # but no chat's pin state is touched.
+    # No chat principal: the path is validated without touching any chat's pin.
     result = plane.file_surface(_chat_principal(""), "reports/october.md")
     assert result["ok"] is True
     assert result["data"]["path"] == "reports/october.md"
@@ -1890,9 +1843,9 @@ def test_file_surface_reports_a_dismissed_path(tmp_path: Path) -> None:
     agent must be able to tell it did not pin, so it can ask the user to pin
     the file themselves.
     """
-    plane = _file_surface_plane(tmp_path, stream=None, connection_tracker=None)
+    plane = _file_surface_plane(tmp_path)
     pcm = plane.pcm
-    assert isinstance(pcm, _StreamPcm)
+    assert isinstance(pcm, _SurfacePcm)
     root = plane.config.workspace_root
     (root / "note.md").write_text("hi", encoding="utf-8")
     pcm.dismissed = [(root / "note.md").as_posix()]
@@ -1909,9 +1862,9 @@ def test_file_surface_does_not_pin_a_rejected_path(tmp_path: Path) -> None:
     Otherwise a `file_not_found` miss would leave a pin on a path that does not
     exist, which is the state a user then has to dismiss by hand.
     """
-    plane = _file_surface_plane(tmp_path, stream=None, connection_tracker=None)
+    plane = _file_surface_plane(tmp_path)
     pcm = plane.pcm
-    assert isinstance(pcm, _StreamPcm)
+    assert isinstance(pcm, _SurfacePcm)
     (plane.config.workspace_root / "reports").mkdir(parents=True)
 
     with pytest.raises(ControlPlaneError):
@@ -1930,7 +1883,7 @@ def test_file_surface_suggests_nearest_paths_on_a_miss(tmp_path: Path) -> None:
     The caller can offer a concrete correction instead of guessing, so the
     18–32% `file_not_found` rate is not a dead end on either surface.
     """
-    plane = _file_surface_plane(tmp_path, stream=None, connection_tracker=None)
+    plane = _file_surface_plane(tmp_path)
     root = plane.config.workspace_root
     (root / "reports").mkdir(parents=True)
     (root / "logs").mkdir(parents=True)

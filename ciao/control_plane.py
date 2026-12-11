@@ -756,7 +756,6 @@ class CiaoControlPlane:
         schedule_manager: Any,
         app_settings: Any | None = None,
         startup_tracker: Any | None = None,
-        connection_tracker: Any | None = None,
     ) -> None:
         self.config = config
         self.pcm = project_chat_manager
@@ -764,9 +763,6 @@ class CiaoControlPlane:
         self.app_settings = app_settings
         self.startup_tracker = startup_tracker
         self._deferred_actions: dict[str, dict[str, Any]] = {}
-        # Optional: the app-wide ConnectionTracker, used by file_surface to
-        # report real connected clients instead of a per-turn stream proxy.
-        self.connection_tracker = connection_tracker
         #: The turn watchers this process is waiting on, held strongly.
         #: See :meth:`_schedule_watch` — the loop keeps only a weak reference, and
         #: a collected watcher would never settle its attempt.
@@ -6325,15 +6321,6 @@ class CiaoControlPlane:
         call. A dismissal the user recorded for that exact path wins, and an
         unscoped principal mutates no chat at all.
 
-        ``viewers`` is how many `/ws/chat/{chat_id}` sockets are open for this
-        chat right now, from the connection tracker. It reflects real client
-        presence and is independent of whether a turn is streaming.
-
-        ``stream_state`` is ``"active"`` when a turn is currently streaming for
-        this chat, or ``"none"`` otherwise. Neither field proves anything about
-        the panel actually rendering: the pin is what the panel reads, and a
-        zero-viewer surface is still persisted.
-
         On a ``file_not_found`` miss the error carries ``error.suggestions`` —
         up to three nearest existing paths under the workspace root, ranked by
         basename similarity to the requested path — so the caller can offer a
@@ -6373,12 +6360,9 @@ class CiaoControlPlane:
             if isinstance(pin, dict):
                 pinned = pin.get("path") == canonical
                 dismissed = canonical in (pin.get("dismissed_paths") or [])
-        viewers, stream_state = self._file_surface_signal(principal.chat_id)
         return _ok(
             {
                 "path": target.relative_to(root).as_posix(),
-                "viewers": viewers,
-                "stream_state": stream_state,
                 "pinned": pinned,
                 "dismissed": dismissed,
             }
@@ -6415,48 +6399,4 @@ class CiaoControlPlane:
             logger.debug("file_surface suggestions: workspace walk failed", exc_info=True)
         candidates.sort(key=lambda item: (-item[0], len(item[1]), item[1]))
         return [path for _score, path in candidates[:3]]
-
-    def _file_surface_signal(self, chat_id: str) -> tuple[int, str]:
-        """Client-presence and stream-state signal for ``file_surface``.
-
-        ``viewers`` used to be ``ChatStream.subscriber_count``, a value
-        scoped to one turn, sampled once, to answer a question scoped to one
-        connection ("is a client attached to this chat"). That mismatch made
-        it flaky by construction, not just wrong on one code path:
-
-        - Every turn boundary has a real gap. `_attach_streams`
-          (ciao/web/routes_chat.py) polls the broker for a new stream every
-          `_ATTACH_POLL_SECONDS` (0.5s, routes_chat.py:57), so a healthy,
-          fully-attached client reads 0 subscribers on the new stream for up
-          to half a second after it is registered, before flipping to 1 with
-          no state change on the client's end. Observed in production: two
-          `file_surface` calls minutes apart on one unbroken connection
-          returned 0, 0, then a third returned 1 — consistent with sampling
-          landing in that gap twice, then past it.
-        - A worse, longer-lived version of the same mismatch: a client can be
-          stuck relaying a superseded `ChatStream` that was replaced in the
-          broker without `finish()` being called on it, because
-          `_attach_streams` only re-polls after its current stream forward
-          returns (see the orphaned-stream note on `ChatStreamBroker.register`,
-          ciao/web/chat_broker.py). That client shows 0 subscribers on the
-          new stream indefinitely, not just for one poll window.
-
-        Both are symptoms of the same design error: a per-turn object cannot
-        answer a per-connection question. Counting live `/ws/chat/{chat_id}`
-        sockets via the connection tracker fixes this structurally — the
-        socket's lifetime already matches the question being asked, so
-        neither turn boundaries nor broker replacement can make it flicker.
-        """
-        viewers = 0
-        if chat_id and self.connection_tracker is not None:
-            viewers = self.connection_tracker.chat_client_count(chat_id)
-        stream_state = "none"
-        if chat_id:
-            try:
-                stream = self.pcm.get_active_stream(chat_id)
-            except Exception:
-                stream = None
-            if stream is not None:
-                stream_state = "active"
-        return viewers, stream_state
 

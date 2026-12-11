@@ -253,7 +253,6 @@ ciao/                          Python backend (Starlette).
     routes_helpers.py          Shared route helpers (api_error envelope, workspace path resolution, git sync).
     agent_assets.py            Agent-facing instruction/subagent/command asset endpoints and OS audit.
     commands.py                Slash-command listing and rate-limit endpoints.
-    connection_tracker.py      Tracks live WebSocket connections; `chat_client_count` answers how many browsers have a given chat open.
     chat_broker.py             Chat WebSocket broker, file-touch tagging, snapshot scheduling.
     project_chats.py           ProjectChatManager: project/chat lifecycle coordinator. Its streaming, scheduled-dispatch, and archive-postprocess lifecycles are being extracted as collaborators one at a time (#499); the manager keeps admission, persistence, archive APIs, and announcement policy rather than the transient state those lifecycles own. Admission stages retry reset, eligible memory helper/source transitions, cards and turn/send-ID metadata synchronously and commits them in one `_save` before registering the stream or changing retry/drain tasks. A precommit failure restores only staged fields in place, retaining ChatInfo/container identities and the complete send-ID history, without a compensating save. The existing exclusive state lock still encloses latest-read/field-level-merge/replacement. Successful sibling-temp replacement is the commit point: the independent local diff baseline advances immediately, and escaping audit/cleanup/unlock failures become `_RegistryCommittedError(OSError)` rather than undoing a committed admission. This is atomic replacement, not a stronger power-loss or task-allocation guarantee.
     chat_service.py            Chat-workflow domain logic behind ProjectChatManager: provider-error retry classification, fork/handover transcript trimming, chat-title derivation, project-doc frontmatter description writes, project-file upload policy, and scheduled-run grading (`ScheduleRunOutcome`). project_chats.py and routes_api.py import it as a module; the manager keeps the state file, the live streams, and the background tasks.
@@ -548,11 +547,10 @@ bumps the per-chat revision; a no-op does neither. The `/ws/events` snapshot
 carries `chat_pins` for every persisted chat, including unpinned and archived
 ones, so a reconnecting client can close stale state. `file_surface` is the only
 place agent intent becomes a pin — replaying browser tool traces is deliberately
-not a second writer — and its `viewers`/`stream_state` fields still say nothing
-about whether a panel actually rendered. Its `pinned`/`dismissed` fields report
-what the pin write did, so a surface skipped by a dismissal is visible to the
-agent. Vault-backed project IDs are
-deterministic for newly discovered `(workspace, vault_folder)` pairs. At
+not a second writer. The result's `pinned` and `dismissed` fields describe the
+server's pin state; the tool cannot tell whether a browser rendered the panel.
+Vault-backed project IDs are deterministic for newly discovered
+`(workspace, vault_folder)` pairs. At
 startup, archive discovery resolves both display names and vault-folder slugs;
 missing active rows are reconstructed from normalized runtime transcripts only
 when a surviving provider session or a non-deleted audit record proves they

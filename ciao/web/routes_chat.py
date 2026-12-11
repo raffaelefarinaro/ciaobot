@@ -29,7 +29,6 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from ciao.jsonio import loads_untrusted
 from ciao.web.auth import authorize_websocket
 from ciao.web.chat_broker import STREAM_KEEPALIVE_SECONDS, ChatStream
-from ciao.web.connection_tracker import ConnectionTracker
 from ciao.models import ImageAttachment
 from ciao.web.project_chats import ChatInfo, ChatTurnClosingError, ProjectChatManager, RestartDrainingError
 
@@ -217,11 +216,6 @@ async def ws_chat(websocket: WebSocket) -> None:
         await websocket.send_json({"type": "error", "message": "chat not found"})
         await websocket.close(code=4004)
         return
-
-    tracker: ConnectionTracker | None = getattr(
-        websocket.app.state, "connection_tracker", None
-    )
-    conn_id = tracker.register(websocket, "chat", chat_id=chat_id) if tracker else ""
 
     is_focused = False
 
@@ -525,8 +519,6 @@ async def ws_chat(websocket: WebSocket) -> None:
         # so a later reconnect can resume it.
         if not forward_task.done():
             forward_task.cancel()
-        if tracker and conn_id:
-            tracker.unregister(conn_id)
 
 
 async def ws_events(websocket: WebSocket) -> None:
@@ -621,11 +613,6 @@ async def ws_events(websocket: WebSocket) -> None:
         subscription.close()
         raise
 
-    tracker: ConnectionTracker | None = getattr(
-        websocket.app.state, "connection_tracker", None
-    )
-    conn_id = tracker.register(websocket, "events") if tracker else ""
-
     sub_task: asyncio.Task | None = None
 
     async def _pump_events() -> None:
@@ -651,5 +638,3 @@ async def ws_events(websocket: WebSocket) -> None:
         subscription.close()
         if sub_task is not None and not sub_task.done():
             sub_task.cancel()
-        if tracker and conn_id:
-            tracker.unregister(conn_id)
