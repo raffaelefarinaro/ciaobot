@@ -1419,6 +1419,57 @@ async def test_discovery_not_marked_when_response_send_fails(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_discovery_response_only_marks_the_grant_that_admitted_it(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    service, _ = _service(tmp_path)
+    registry = service.registry
+    scope = dict(chat_id="chat", project_id="project", workspace="workspace", provider="provider")
+    first, _ = registry.issue(**scope)
+    credential = "process-credential"
+    registry.link(credential, first)
+    app = create_app(SimpleNamespace(pwa_auth_token="secret"), mcp_service=service)
+    sending_first = asyncio.Event()
+    finish_first = asyncio.Event()
+
+    async def delayed_send_app(scope, receive, send):
+        async def delayed_send(message):
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                sending_first.set()
+                await finish_first.wait()
+            await send(message)
+
+        await app(scope, receive, delayed_send)
+
+    headers = {"Authorization": f"Bearer {credential}", "Accept": "application/json, text/event-stream"}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    async with app.router.lifespan_context(app):
+        async with (
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=delayed_send_app)) as delayed,
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as client,
+        ):
+            async with asyncio.TaskGroup() as tasks:
+                pending = tasks.create_task(delayed.post(service.mcp_url, headers=headers, json=body))
+                try:
+                    await asyncio.wait_for(sending_first.wait(), timeout=5)
+                    assert registry.revoke(first)
+                    assert (await client.post(service.mcp_url, headers=headers, json=body)).status_code == 401
+                    second, _ = registry.issue(**scope, fresh=True)
+                    registry.link(credential, second)
+                finally:
+                    finish_first.set()
+
+            assert isinstance(pending.result().json()["result"]["tools"], list)
+            assert not registry.is_discovered(second)
+            assert registry.link_rejected(credential)
+
+            response = await client.post(service.mcp_url, headers=headers, json=body)
+            assert isinstance(response.json()["result"]["tools"], list)
+            assert registry.is_discovered(second)
+            assert not registry.link_rejected(credential)
+
+
+@pytest.mark.asyncio
 async def test_tools_list_marks_only_chat_needs_action_always_load(tmp_path, monkeypatch) -> None:
     """Claude Code loads a tool upfront when its wire entry carries `_meta["anthropic/alwaysLoad"]`."""
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)

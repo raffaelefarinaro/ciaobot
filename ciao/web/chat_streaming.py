@@ -2553,13 +2553,15 @@ class ChatStreaming:
                         if chat_now is not None:
                             chat_now.last_activity_at = chat_service._now_iso()
                             chat_now.last_snippet = snippet
-                            chat_now.last_response = text[
-                                -chat_service._PROVIDER_HANDOVER_MAX_CHARS :
-                            ]
-                            chat_now.last_response_status = "success"
-                            chat_now.last_error = ""
-                            chat_now.failure_id = ""
-                            chat_now.failure_resend = {}
+                            # This earlier work can announce normally without
+                            # replacing an unsent foreground turn's Retry.
+                            if not chat_now.failure_resend:
+                                chat_now.last_response = text[
+                                    -chat_service._PROVIDER_HANDOVER_MAX_CHARS :
+                                ]
+                                chat_now.last_response_status = "success"
+                                chat_now.last_error = ""
+                                chat_now.failure_id = ""
                             self._host._save()
                         title = chat_now.title if chat_now else "Ciaobot"
                         if settled:
@@ -2575,7 +2577,7 @@ class ChatStreaming:
                                 chat_id, project_id, title, snippet
                             )
                     else:
-                        if chat_now is not None:
+                        if chat_now is not None and not chat_now.failure_resend:
                             # Not worth announcing is a notification decision,
                             # not an outcome one: the result still ended a turn,
                             # so its status is persisted here exactly as the
@@ -2595,7 +2597,6 @@ class ChatStreaming:
                             )
                             chat_now.last_error = last_error
                             chat_now.failure_id = uuid.uuid4().hex if is_error else ""
-                            chat_now.failure_resend = {}
                             self._host._save()
                         if settled:
                             self._host._flush_result_announce(chat_id)

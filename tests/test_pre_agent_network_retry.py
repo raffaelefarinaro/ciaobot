@@ -29,7 +29,7 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from ciao.models import ResultEvent
+from ciao.models import ChatContext, ResultEvent
 from ciao.providers import reachability
 from ciao.providers.acp.provider import pre_agent_failure_cause
 from ciao.providers.acp.session import ManagedMcpError
@@ -326,6 +326,77 @@ async def test_non_network_unsent_failure_arms_nothing_and_offers_a_resend(tmp_p
     assert payload["recovery_eligible"] is False
     reloaded = _make_manager(tmp_path).get_chat(chat.chat_id)
     assert reloaded.failure_resend == updated.failure_resend
+
+
+@pytest.mark.parametrize("native_error", [False, True], ids=["announced-success", "error"])
+async def test_unsent_failure_remains_retryable_after_native_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_error: bool,
+) -> None:
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("retry", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="retry after native drain")
+    chat.session_id = "sess-old"
+    sent: list[str] = []
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
+        sent.append(prompt)
+        if len(sent) == 1:
+            yield _unsent_failure(chat.model)
+        else:
+            yield ResultEvent(type="result", result="The replay succeeded.", session_id=chat.session_id)
+
+    monkeypatch.setattr(pcm, "stream_chat", fake_stream_chat)
+    published: list[dict] = []
+    pushes: list[tuple] = []
+    monkeypatch.setattr(pcm._events, "publish", published.append)
+    monkeypatch.setattr(pcm, "_schedule_push", lambda *args: pushes.append(args))
+
+    prompt = "Summarise the inbox."
+    await asyncio.wait_for(_consume(pcm.start_stream(chat.chat_id, prompt)), timeout=10)
+    failure_id = chat.failure_id
+    assert failure_id and chat.to_dict()["resend_eligible"]
+    failed_response, failed_error = chat.last_response, chat.last_error
+    published.clear()
+    pushes.clear()
+    native_result = "The earlier background task finished." if not native_error else "The earlier task failed."
+
+    class FakeProvider:
+        can_drain = True
+        background_work_outstanding = False
+
+        async def drain_events(self):
+            yield ResultEvent(
+                type="result", result=native_result, session_id=chat.session_id, is_error=native_error,
+                origin="task-notification", wake_notice="An earlier background task returned.",
+            )
+
+    pcm._providers[chat.chat_id] = FakeProvider()  # type: ignore[assignment]
+    await pcm._drain_between_turns(chat.chat_id, project.project_id)
+
+    [done] = [event for event in published if event["type"] == "chat_streaming_done"]
+    assert done["is_error"] is native_error
+    ready = [event["snippet"] for event in published if event["type"] == "chat_result_ready"]
+    assert ready == ([] if native_error else [native_result])
+    assert [push[2] for push in pushes] == ready
+    history = pcm._transcripts._load_current(ChatContext.for_web(chat.chat_id), chat.provider)
+    assert any(turn["response"] == native_result for turn in history["turns"])
+
+    reloaded = _make_manager(tmp_path).get_chat(chat.chat_id)
+    assert reloaded is not None
+    for stored in (chat, reloaded):
+        assert stored.to_dict()["resend_eligible"]
+        assert stored.failure_id == failure_id
+        assert stored.failure_resend == {"prompt": prompt, "images": [], "unattended": False}
+        assert (stored.last_response_status, stored.last_response, stored.last_error) == (
+            "error", failed_response, failed_error,
+        )
+
+    replay = pcm.resend_unsent_failure(chat.chat_id, failure_id)
+    assert replay is not None
+    await asyncio.wait_for(_consume(replay), timeout=10)
+    assert sent == [prompt, prompt]
+    assert chat.last_response_status == "success"
+    assert not chat.to_dict()["resend_eligible"]
 
 
 async def test_a_failure_after_the_prompt_was_sent_offers_no_resend(tmp_path: Path) -> None:

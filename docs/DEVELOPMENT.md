@@ -1362,12 +1362,16 @@ A subsequent turn runs beside background shells and subagents: it reuses the
 agent process, whose fixed MCP credential is linked to the new turn's grant;
 each turn's grant is revoked on completion. Tool calls made by earlier turns'
 background work carry the least-trusted provenance of every turn since the
-oldest one with work outstanding (`background_turn_floor`). Known limitation:
-a call refused between turns (background work calling a tool with no turn
-running) may make the agent drop the Ciaobot server. The next turn respawns
-the process when nothing runs in the background; while background work still
-runs it keeps the process and trusts the earlier discovery, so that turn can
-find the Ciaobot tools missing.
+oldest one with work outstanding (`background_turn_floor`). A request refused
+between turns invalidates earlier discovery. The next turn respawns the process
+if no background work or unread native follow-ups remain. If it reuses the
+live session, the process must list the Ciaobot tools successfully on the new
+grant before the prompt is sent. A discovery timeout closes the new grant
+and leaves the prompt unsent. The live process is kept while earlier work is
+outstanding or still needs to drain. Its follow-up results still appear in
+the chat and can announce; they preserve the unsent foreground failure and
+the stored request for Retry. Replaying it after the work settles and drains
+can respawn the process and rediscover the tools.
 Verify native permission policies and discovery behavior before expanding the
 candidate or claiming background parity.
 

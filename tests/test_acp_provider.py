@@ -504,6 +504,9 @@ async def test_managed_candidate_missing_discovery_never_prompts(
     assert "outcome=timeout" in caplog.text
     assert "connection_alive=true" in caplog.text
     assert token not in caplog.text
+    assert events[-1].prompt_not_sent
+    assert not service.can_drain
+    assert service.provider._connection is None
     await service.disconnect()
 
 
@@ -532,6 +535,9 @@ async def test_managed_discovery_disconnected_is_distinct(
     assert "phase=discovery outcome=disconnected" in caplog.text
     assert "connection_alive=false" in caplog.text
     assert token not in caplog.text
+    assert events[-1].prompt_not_sent
+    assert not service.can_drain
+    assert service.provider._connection is None
     await service.disconnect()
 
 
@@ -702,11 +708,15 @@ async def test_stop_during_managed_discovery_prevents_later_execution(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["first_turn", "rediscovery", "unread_followups"])
 async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str,
 ) -> None:
+    import httpx
     import uvicorn
+    from ciao.providers.acp import provider as acp_provider
     from ciao.web.app import create_app
+    from tests.test_acp_subagent_sessions import ROOT, _steps, _turns
     from tests.test_context_capsule import _make_manager
     from tests.test_mcp_server import _FakeControlPlane
 
@@ -715,8 +725,15 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
     manager = _make_manager(tmp_path)
     project = manager.create_project("Candidate", workspace="work")
     chat = manager.create_chat(project.project_id)
-    config, calls = _install(monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}},
-                             discover_managed_mcp=True, prompts=[_text_turn("done")])
+    release = tmp_path / "release"
+    first, between, _, _ = _turns()
+    config, calls = _install(
+        monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}},
+        discover_managed_mcp=True, sessions=[ROOT], spec_subagent_sessions=True, spec_quiet_period_s=0.05,
+        prompts=[_text_turn("done") if case == "first_turn" else {"steps": _steps(first)}, _text_turn("again")],
+        after_prompt=_steps(between) if case == "unread_followups" else [],
+        after_prompt_release_file=str(release),
+    )
     chat.provider = "fake"
     mcp = CiaoMcpService(manager._config)
     control_plane = _FakeControlPlane()
@@ -731,6 +748,8 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
     server = uvicorn.Server(uvicorn.Config(app, log_level="critical", lifespan="on"))
     task = asyncio.create_task(server.serve(sockets=[listener]))
     provider = ProviderService(config)  # type: ignore[arg-type]
+    checkpoint = asyncio.Event()
+    provider.set_idle_checkpoint_hook(checkpoint.set)
     try:
         await _until(lambda: server.started)
         events = await _turn(provider, request)
@@ -740,6 +759,101 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
         assert not getattr(control_plane, "memory_updates", [])
         assert request.managed_mcp is not None
         assert await mcp.registry.verify_token(request.managed_mcp.bearer) is None
+        if case == "first_turn":
+            return
+
+        assert provider.running_agents == 1 and provider.background_work_outstanding
+        assert not provider.native_followups_unsettled
+        [server_config] = _methods(calls, "session/new")[0]["mcpServers"]
+        headers = {header["name"]: header["value"] for header in server_config["headers"]}
+        headers["Accept"] = "application/json, text/event-stream"
+        credential = headers["Authorization"].removeprefix("Bearer ")
+        body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "context_get", "arguments": {}}}
+        registry = mcp.registry
+        async with httpx.AsyncClient(headers=headers) as http:
+            assert (await http.post(mcp.mcp_url, json=body)).status_code == 401
+            assert registry.link_rejected(credential)
+            request = replace(manager.build_agent_request(chat, prompt="try again"), resume_session=ROOT)
+            assert request.managed_mcp is not None
+            bearer = request.managed_mcp.bearer
+            polling = asyncio.Event()
+            expire = asyncio.Event()
+
+            async def wait_for_expiry(_seconds: float) -> None:
+                polling.set()
+                await expire.wait()
+
+            with monkeypatch.context() as patch:
+                if case == "unread_followups":
+                    # Advance only the provider's discovery clock. The fake
+                    # subprocess and the late queue still use the real loop.
+                    clock = SimpleNamespace(time=lambda: float(expire.is_set()))
+                    patch.setattr(acp_provider, "asyncio", SimpleNamespace(**(vars(asyncio) | {
+                        "get_running_loop": lambda: clock,
+                        "sleep": wait_for_expiry,
+                    })))
+                    patch.setattr(acp_provider, "_MANAGED_MCP_DISCOVERY_TIMEOUT_S", 1)
+                async with (
+                    aclosing(provider.execute_streaming(request)) as stream,
+                    asyncio.TaskGroup() as tasks,
+                ):
+                    first_event = tasks.create_task(anext(stream))
+                    await _until(lambda: registry.resolve(credential) == bearer)
+                    assert not registry.is_discovered(bearer)
+                    assert not first_event.done() and _count(calls, "session/prompt") == 1
+                    if case == "rediscovery":
+                        response = await http.post(mcp.mcp_url, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+                        assert isinstance(response.json()["result"]["tools"], list)
+                        await _until(lambda: not registry.link_rejected(credential))
+                        events = [await first_event, *[event async for event in stream]]
+                        assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+                        assert _count(calls, "initialize") == 1 and _count(calls, "session/prompt") == 2
+                        assert [call["result"]["data"]["chat_id"] for call in _methods(calls, "mcp/context_get")] == [
+                            chat.chat_id, chat.chat_id,
+                        ]
+                        return
+                    await asyncio.wait_for(polling.wait(), timeout=5)
+                    release.write_text("go")
+                    await _until(lambda: not provider.background_work_outstanding and provider.native_followups_unsettled)
+                    expire.set()
+                    failure = await asyncio.wait_for(first_event, timeout=5)
+                    assert isinstance(failure, ResultEvent) and failure.is_error and failure.prompt_not_sent
+                    assert failure.result == "fake could not complete the turn. Managed MCP discovery failed."
+                    assert not failure.network_unavailable
+                    assert await registry.verify_token(bearer) is None
+                    assert provider.can_drain and provider.native_followups_unsettled
+                    assert registry.link_rejected(credential) and _count(calls, "session/prompt") == 1
+
+        retry = replace(manager.build_agent_request(chat, prompt="retry"), resume_session=ROOT)
+        assert retry.managed_mcp is not None
+        monkeypatch.setattr("ciao.providers.acp.provider._MANAGED_MCP_DISCOVERY_TIMEOUT_S", 0)
+        # Without the host's entry checkpoint gate, the reconnect check must
+        # still keep the unread events on the same live session.
+        provider.set_idle_checkpoint_hook(None)
+        events = await _turn(provider, retry)
+        assert isinstance(events[-1], ResultEvent) and events[-1].prompt_not_sent
+        assert await registry.verify_token(retry.managed_mcp.bearer) is None
+        assert provider.can_drain and provider.native_followups_unsettled
+        assert _count(calls, "initialize") == 1 and _count(calls, "session/prompt") == 1
+
+        provider.set_idle_checkpoint_hook(checkpoint.set)
+
+        async def drain() -> None:
+            async for _ in provider.drain_events():
+                pass
+
+        reader = asyncio.create_task(drain())
+        try:
+            await asyncio.wait_for(checkpoint.wait(), timeout=5)
+        finally:
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
+        assert not provider.native_followups_unsettled
+        retry = replace(manager.build_agent_request(chat, prompt="retry after drain"), resume_session=ROOT)
+        events = await _turn(provider, retry)
+        assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+        assert _count(calls, "initialize") == 2 and _count(calls, "session/prompt") == 2
     finally:
         await provider.disconnect()
         server.should_exit = True
@@ -1896,26 +2010,42 @@ async def test_a_refused_credential_respawns_only_an_idle_process(
         return opened
 
     monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
-    first, first_principal = registry.issue(chat_id="chat", project_id="project", workspace="work", provider="fake")
-    await _turn(service, _request(managed_mcp=ManagedMcpAttachment(
-        "http://127.0.0.1:123/mcp", first_principal.token_id, first, registry)))
-    session = service.provider._session
-    credential = service.provider._mcp_link[1]
-    # Background work called a tool between turns and was refused.
-    assert registry.note_rejected(credential) and registry.link_rejected(credential)
-    if background:
-        monkeypatch.setattr(AcpSession, "background_shells_running", property(lambda self: True))
-    second, second_principal = registry.issue(
-        chat_id="chat", project_id="project", workspace="work", provider="fake", fresh=True,
-    )
-    events = await _turn(service, _request(
-        "next", resume_session=session.session_id, managed_mcp=ManagedMcpAttachment(
-            "http://127.0.0.1:123/mcp", second_principal.token_id, second, registry,
-        ),
-    ))
-    assert isinstance(events[-1], ResultEvent) and not events[-1].is_error, events[-1]
-    # An idle process is replaced so the agent re-attaches the server; one
-    # running background work is kept (documented limitation).
-    assert _count(calls, "initialize") == (1 if background else 2)
-    assert (service.provider._mcp_link[1] == credential) is background
-    await service.disconnect()
+    scope = dict(chat_id="chat", project_id="project", workspace="work", provider="fake")
+    try:
+        first, first_principal = registry.issue(**scope)
+        events = await _turn(service, _request(managed_mcp=ManagedMcpAttachment(
+            "http://127.0.0.1:123/mcp", first_principal.token_id, first, registry)))
+        assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+        session = service.provider._session
+        connection = service.provider._connection
+        credential = service.provider._mcp_link[1]
+        assert registry.note_rejected(credential) and registry.link_rejected(credential)
+
+        async def next_turn() -> tuple[ResultEvent, str]:
+            token, principal = registry.issue(**scope, fresh=True)
+            events = await _turn(service, _request(
+                "next", resume_session=session.session_id, managed_mcp=ManagedMcpAttachment(
+                    "http://127.0.0.1:123/mcp", principal.token_id, token, registry,
+                ),
+            ))
+            assert isinstance(events[-1], ResultEvent)
+            return events[-1], token
+
+        if background:
+            with monkeypatch.context() as patch:
+                patch.setattr(AcpSession, "background_shells_running", property(lambda self: True))
+                patch.setattr("ciao.providers.acp.provider._MANAGED_MCP_DISCOVERY_TIMEOUT_S", 0)
+                result, rejected_grant = await next_turn()
+                assert result.is_error and result.prompt_not_sent
+                assert result.result == "fake could not complete the turn. Managed MCP discovery failed."
+                assert not result.network_unavailable
+                assert await registry.verify_token(rejected_grant) is None
+                assert _count(calls, "initialize") == 1 and _count(calls, "session/prompt") == 1
+                assert service.provider._connection is connection and service.provider._session is session
+                assert registry.resolve(credential) == rejected_grant and registry.link_rejected(credential)
+        result, _ = await next_turn()
+        assert not result.is_error
+        assert _count(calls, "initialize") == 2 and _count(calls, "session/prompt") == 2
+        assert service.provider._mcp_link[1] != credential
+    finally:
+        await service.disconnect()
