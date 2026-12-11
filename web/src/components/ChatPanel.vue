@@ -221,8 +221,10 @@
           >{{ starter }}</button>
         </div>
       </section>
-      <template v-if="!blockingHistoryLoad">
-      <template v-for="(item, i) in renderItems" :key="item.key">
+      <!-- Settled turns render inside ChatTranscriptTurns so a streamed chunk or
+           the live turn's clock tick, which re-render ChatPanel, skip them. -->
+      <ChatTranscriptTurns v-if="!blockingHistoryLoad" :items="renderItems">
+      <template #default="{ item, i }">
         <!-- Reasoning trace: intermediate assistant text + tool calls grouped.
              Rendering lives in ChatTurnActivity; ChatPanel keeps the open/closed
              map, the markdown cache and the file-viewer wiring. -->
@@ -498,7 +500,7 @@
           <div class="message-content" v-html="renderMarkdown(item.msg.content)"></div>
         </div>
       </template>
-      </template>
+      </ChatTranscriptTurns>
 
       <div v-if="store.unknownRecoveryOutcomes[chat.chat_id] || store.recoveryOutcomeStorageUnavailable" class="message-wrap" role="alert">
         The recovery outcome is unknown. It may already be scheduled or have run. Check its status and reconcile the chat before trying again.
@@ -538,7 +540,8 @@
            only appears after the result event. -->
       <!-- The live turn starts as one expandable activity line. Full steps stay
            in its timeline; the answer bubble appears only after the result. -->
-      <div v-if="view.isStreaming" class="trace-block live" :class="{ open: liveTraceOpen }">
+      <ChatLiveTurn v-if="view.isStreaming">
+      <div class="trace-block live" :class="{ open: liveTraceOpen }">
         <button
           type="button"
           class="trace-summary"
@@ -702,6 +705,7 @@
           </div>
         </div>
       </div>
+      </ChatLiveTurn>
 
       <div ref="scrollAnchor"></div>
 
@@ -1498,6 +1502,8 @@ import { useTerminalStore } from '../stores/terminal'
 import AgentContextSection from './AgentContextSection.vue'
 import { latestContextUsage } from '../lib/contextUsage'
 import ChatTurnActivity from './ChatTurnActivity.vue'
+import ChatTranscriptTurns from './ChatTranscriptTurns.vue'
+import ChatLiveTurn from './ChatLiveTurn.vue'
 import ChatLoopChip from './ChatLoopChip.vue'
 import { isOwnedLoop, loopEndsLabel } from '../lib/loops'
 import SubagentCard from './SubagentCard.vue'
@@ -4174,6 +4180,11 @@ const userMdCache = new Map<string, string>()
 const assistantMdCache = new Map<string, string>()
 let assistantCacheTargets: FileMentionTargets | null = null
 const MAX_MD_CACHE_SIZE = 500
+// Bumped on every cache clear and read by each renderer before its lookup: a
+// cache hit reads nothing else reactive, so without it a component that drew
+// from the cache (ChatTranscriptTurns, which ChatPanel re-renders no longer
+// reach) would keep the stale rendering.
+const mdCacheEpoch = ref(0)
 // Rendered output depends on the known-file-path set (for linkification), so
 // drop the cache whenever that set actually changes — keying on text alone is
 // then safe, and avoids a stale render when paths change without the text.
@@ -4181,15 +4192,18 @@ watch(() => knownFilePaths.value.join('|'), () => {
   mdCache.clear()
   userMdCache.clear()
   assistantMdCache.clear()
+  mdCacheEpoch.value += 1
 })
 watch(knownChatLinksKey, () => {
   mdCache.clear()
   userMdCache.clear()
   assistantMdCache.clear()
+  mdCacheEpoch.value += 1
 })
 
 function renderMarkdown(text: string): string {
   if (!text) return ''
+  void mdCacheEpoch.value
   const cached = mdCache.get(text)
   if (cached !== undefined) return cached
 
@@ -4205,6 +4219,7 @@ function renderMarkdown(text: string): string {
 
 function renderAssistantMarkdown(text: string): string {
   if (!text) return ''
+  void mdCacheEpoch.value
   // Read before the cache lookup so a confirmed target re-renders the text.
   const targets = fileMentions.targets.value
   if (targets !== assistantCacheTargets) {
@@ -4228,6 +4243,7 @@ function userText(content: string) { return splitAttachmentBlock(content || '').
 
 function renderUserMessage(text: string): string {
   if (!text) return ''
+  void mdCacheEpoch.value
   const cached = userMdCache.get(text)
   if (cached !== undefined) return cached
 
