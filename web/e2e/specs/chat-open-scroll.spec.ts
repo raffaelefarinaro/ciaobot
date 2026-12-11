@@ -110,8 +110,12 @@ test('keeps the reader’s place while a lost connection recovers', async ({ pag
   // before taking the reader's position, since focus can scroll the page.
   await expect(page.locator(COMPOSER)).toBeFocused()
   await page.evaluate(() => document.fonts.ready.then(() => undefined))
-  await transcript.dispatchEvent('keydown', { key: 'PageUp' })
-  await transcript.evaluate(el => { el.scrollTop = el.scrollHeight / 2 })
+  // Keep the simulated PageUp and its movement in one browser task so a
+  // slow Playwright round trip cannot outlast the reader-input window.
+  await transcript.evaluate(el => {
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true, cancelable: true, composed: true }))
+    el.scrollTop = el.scrollHeight / 2
+  })
   await expect(page.getByRole('button', { name: 'Scroll to bottom', exact: true })).toBeVisible()
 
   await page.context().setOffline(true)
