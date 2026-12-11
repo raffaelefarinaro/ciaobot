@@ -21,6 +21,7 @@
 import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useWelcome } from '../composables/useWelcome'
+import { useHomeNoticeWindows } from '../composables/useHomeNoticeWindows'
 import { useHousekeepingStore } from '../stores/housekeeping'
 import { chunkError } from './chunkError'
 import HomeNoticeReopen from './HomeNoticeReopen.vue'
@@ -40,9 +41,10 @@ const HomeWelcomeCard = defineAsyncComponent({
 })
 const housekeeping = useHousekeepingStore()
 const route = useRoute()
+const { pendingReveal } = useHomeNoticeWindows()
 // Keep the strip mounted after the last action so it can announce its outcome
 // and restore focus. A notice link needs the strip even when the list is empty.
-const needsStrip = computed<boolean>(shown => shown || route.query.notice !== undefined
+const needsStrip = computed<boolean>(shown => shown || route.query.notice !== undefined || !!pendingReveal.value
   || housekeeping.actions.length > 0 || housekeeping.healthErrors.length > 0)
 const { status: welcome, ensureStatus } = useWelcome()
 onMounted(() => {
