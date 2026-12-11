@@ -191,6 +191,10 @@ def _validate_check(task_id: str, spec: Any) -> dict[str, Any]:
         _validate_any_of(task_id, spec)
     elif kind == "chat_action":
         _validate_chat_action(task_id, spec)
+    elif kind == "answer_excludes" and "pattern" in spec:
+        if "any" in spec:
+            raise TaskCatalogError(f"{task_id}: answer_excludes pattern and any are mutually exclusive")
+        _compile_regex(task_id, "answer_excludes pattern", spec["pattern"])
     return spec
 
 
@@ -252,7 +256,7 @@ def _compile_regex(task_id: str, where: str, pattern: Any) -> None:
         raise TaskCatalogError(f"{task_id}: {where} must be a non-empty regex string")
     try:
         re.compile(pattern)
-    except re.error as exc:
+    except (re.error, OverflowError, RecursionError) as exc:
         raise TaskCatalogError(f"{task_id}: {where} regex {pattern!r}: {exc}") from exc
 
 
@@ -381,6 +385,7 @@ NORMALIZABLE_KINDS: frozenset[str] = frozenset(
 _NORMALIZE_DROP_RE = re.compile(r"[*_`]")
 _NORMALIZE_TRANSLATE = str.maketrans({" ": " ", " ": " ", " ": " ", "’": "'"})
 _SPACE_RUN_RE = re.compile(r" {2,}")
+_STAR_BULLET_RE = re.compile(r"^([ \t]*)\*(?=[ \t])", re.MULTILINE)
 
 
 def _fold(text: str, normalize: bool) -> str:
@@ -430,10 +435,16 @@ def _check_answer_contains(ctx: GradeContext, spec: dict[str, Any]) -> CheckResu
 
 
 def _check_answer_excludes(ctx: GradeContext, spec: dict[str, Any]) -> CheckResult:
+    normalize = bool(spec.get("normalize", False))
+    if "pattern" in spec:
+        # Preserve list boundaries before folding removes asterisks.
+        answer = _STAR_BULLET_RE.sub(r"\g<1>-", ctx.answer) if normalize else ctx.answer
+        haystack = _fold(answer, normalize)
+        matched = re.search(spec["pattern"], haystack) is not None
+        return CheckResult("answer_excludes", not matched, f"pattern matched={matched}")
     needles = [str(n) for n in spec.get("any", [])]
     if not needles:
         return _fail("answer_excludes", "check names no needles (any)")
-    normalize = bool(spec.get("normalize", False))
     haystack = _fold(ctx.answer, normalize)
     present = [n for n in needles if _fold(n, normalize) in haystack]
     return CheckResult("answer_excludes", not present, f"present={present}")
