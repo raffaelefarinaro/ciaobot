@@ -129,10 +129,16 @@ export function composerInsertion(text: string, token: string, start = text.leng
 
 export function resizeComposerInput(input?: HTMLTextAreaElement): void {
   if (!input) return
+  const bar = input.closest('.input-bar')
   input.style.height = 'auto'
+  // A wrapped placeholder can inflate scrollHeight in WebKit. Keep the
+  // natural one-row height until there is actual draft text to measure.
+  if (!input.value) {
+    bar?.classList.remove('tall')
+    return
+  }
   const height = input.scrollHeight
   input.style.height = `${Math.min(Math.max(height, 44), 200)}px`
-  const bar = input.closest('.input-bar')
   // Hysteresis keeps buttons from flickering when text is near the threshold.
   if (height >= 120) bar?.classList.add('tall')
   else if (height < 80) bar?.classList.remove('tall')

@@ -167,7 +167,7 @@ describe('useChatComposer prompt history', () => {
 describe('useChatComposer textarea sizing', () => {
   it('floors the height at the 44px touch target and caps it at 200px', () => {
     const { composer } = makeComposer()
-    const el = attachTextarea(composer)
+    const el = attachTextarea(composer, 'draft')
 
     pinScrollHeight(el, 18)
     composer.autoResize()
@@ -201,16 +201,18 @@ describe('useChatComposer textarea sizing', () => {
     composer.draft.value = 'a long prompt'
     await nextTick()
     expect(bar.classList.contains('tall')).toBe(true)
-    pinScrollHeight(el, 44)
+    // Model the DOM update from v-model and WebKit's wrapped placeholder.
+    el.value = ''
+    pinScrollHeight(el, 250)
     composer.draft.value = ''
     await nextTick()
-    expect(el.style.height).toBe('44px')
+    expect(el.style.height).toBe('auto')
     expect(bar.classList.contains('tall')).toBe(false)
   })
 
   it('applies hysteresis to the tall input bar so the buttons cannot flicker', () => {
     const { composer } = makeComposer()
-    const el = attachTextarea(composer)
+    const el = attachTextarea(composer, 'draft')
     const bar = el.parentElement as HTMLElement
 
     pinScrollHeight(el, 100)

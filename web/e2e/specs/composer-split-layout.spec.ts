@@ -96,6 +96,25 @@ test('a pinned note and sidebar leave room for the provider, Attach and Send', a
 test.describe('short touch viewport', () => {
   test.use({ viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true })
 
+  test('Home returns to its compact height after clearing a draft in a narrow layout', async ({ page }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await isolate(page, `home-composer-height-${info.project.name}-${info.workerIndex}`)
+    const prompt = page.getByRole('textbox', { name: 'Ask Ciao to do something' })
+    await boot(page, '/', '#home-intake-prompt')
+    const height = () => prompt.evaluate(input => input.getBoundingClientRect().height)
+    const compact = await height()
+    await prompt.fill('A draft with enough lines to grow\n'.repeat(12))
+    expect(await height()).toBeGreaterThan(compact)
+
+    // Simulate a transient width where WebKit wraps the placeholder into many
+    // lines. Widening again must not leave the empty field at its draft height.
+    const narrow = await page.addStyleTag({ content: '#home-intake-prompt { width: 40px; }' })
+    await prompt.fill('')
+    await narrow.evaluate(style => { style.parentNode?.removeChild(style) })
+    await page.locator('.home-intake-form').screenshot({ path: info.outputPath('home-composer-cleared.png') })
+    expect(await height()).toBe(compact)
+  })
+
   test('a growing draft with an image keeps Send above the phone keyboard', async ({ page }, info) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await isolate(page, `composer-keyboard-${info.project.name}-${info.workerIndex}`)
