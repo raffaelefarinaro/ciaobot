@@ -45,6 +45,48 @@ test.describe('on a phone', () => {
   })
 })
 
+test('a phone reconnect lands on the answer below a prompt older than the latest page', async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await isolate(page, `long-turn-${info.project.name}-${info.workerIndex}`)
+  const history = '**/api/chats/alpha-chat-1/messages*'
+  const prompt = 'Check the mobile chat layout'
+  const sentAt = '2026-12-11T19:36:07Z'
+  const answer = 'The menu and composer both passed the browser checks.'
+  const rows = [
+    { role: 'user', content: 'What should we check?', turn_index: 0 },
+    { role: 'assistant', content: 'The phone layout.', sent_at: '2026-12-11T16:57:24Z' },
+    { role: 'user', content: prompt, turn_index: 1, sent_at: sentAt },
+    ...Array.from({ length: 83 }, (_, n) => ({ role: 'system', tool_name: '_activity', content: `Check ${n}` })),
+    { role: 'assistant', content: answer, sent_at: '2026-12-11T19:43:45Z' },
+  ].map((row, i) => ({ ...row, i }))
+  let total = 2
+  await page.route(history, route => {
+    const params = new URL(route.request().url()).searchParams
+    const limit = Number(params.get('limit') ?? 50)
+    const offset = Number(params.get('offset'))
+    const end = total - offset
+    const start = Math.max(0, end - limit)
+    return route.fulfill({ json: {
+      items: rows.slice(start, end), total, offset, limit, hasMore: start > 0, nextOffset: start ? offset + limit : null,
+    } })
+  })
+  await boot(page, '/chat/alpha-chat-1', COMPOSER)
+  const transcript = page.locator('.chat-panel .messages')
+  await expect(transcript.getByText('The phone layout.')).toBeVisible()
+  await page.request.post('/__fixture__/chat-frame', { data: {
+    chat_id: 'alpha-chat-1',
+    frames: [{ type: 'user_echo', text: prompt, turn_index: 1, sent_at: sentAt }],
+  } })
+  await expect(transcript.getByText(prompt)).toBeVisible()
+  total = rows.length
+  await page.request.post('/__fixture__/drop-ws')
+  await expect(transcript.getByText(answer)).toBeInViewport()
+  await expect(transcript.getByText(prompt)).toHaveCount(1)
+  await expect(transcript.locator('.message').last()).toContainText(answer)
+  await page.screenshot({ path: info.outputPath('phone-reply-order.png') })
+})
+
 test('keeps the reader’s place while a lost connection recovers', async ({ page }, testInfo) => {
   await isolate(page, `reader-reconnect-${testInfo.workerIndex}`)
   const transcript = page.locator('.chat-panel .messages')

@@ -3912,8 +3912,16 @@ export const useProjectStore = defineStore('projects', () => {
       items: ServerRow[]; total: number; offset: number; limit: number; hasMore: boolean; nextOffset: number | null
       send_receipts?: Record<string, { pending?: boolean; turn_index?: number }>
     }
-    const fetchPage = async (ids: string[], limit: number) => {
+    const indexedEnd = (rows: ChatMessage[]) => {
+      for (let p = rows.length - 1; p >= 0; p--) {
+        const index = rows[p].i
+        if (index != null) return index + 1
+      }
+      return 0
+    }
+    const fetchPage = async (ids: string[], limit: number, offset = 0) => {
       const query = new URLSearchParams({ limit: String(limit) })
+      if (offset) query.set('offset', String(offset))
       for (const id of ids) query.append('send_id', id)
       const page = await api.get<ServerRow[] | ServerEnvelope>(`/api/chats/${chatId}/messages?${query}`)
       if (!Array.isArray(page)) {
@@ -3944,6 +3952,39 @@ export const useProjectStore = defineStore('projects', () => {
       // discard a draft nor prevent the successful history read from rendering.
       const serverMsgs = await fetchPage(ids.splice(0, 100), 50)
       while (ids.length) await fetchPage(ids.splice(0, 100), 1).catch(() => {})
+      // A suspended tab can miss more than a page of activity. Without
+      // the intervening user row the merge would put the answer in the
+      // preceding turn, above the still-unindexed local prompt. Bridge
+      // only the gap to the cached server rows, before applying any page.
+      if (!Array.isArray(serverMsgs) && serverMsgs.hasMore) {
+        const cached = messages.value[chatId] ?? []
+        const cachedEnd = indexedEnd(cached)
+        let boundary = serverMsgs.items[0]?.i
+        if (cachedEnd && boundary != null && boundary > cachedEnd) {
+          const pages = [serverMsgs.items]
+          let total = serverMsgs.total
+          while (boundary > cachedEnd) {
+            if (requestSeq < (messageRequestsApplied.get(chatId) || 0)) return
+            const limit = Math.min(200, boundary - cachedEnd)
+            let page = await fetchPage([], limit, total - boundary)
+            if (Array.isArray(page) || page.total < serverMsgs.total) return
+            // Offsets count back from the live end. Correct once if new
+            // rows arrived while fetching this page (as in loadOlderMessages).
+            if (page.total !== total) {
+              page = await fetchPage([], limit, page.total - boundary)
+              if (Array.isArray(page) || page.total < serverMsgs.total) return
+            }
+            const start = page.items[0]?.i
+            if (start == null || start >= boundary || page.items.at(-1)?.i !== boundary - 1) return
+            pages.push(page.items)
+            boundary = start
+            total = page.total
+          }
+          serverMsgs.items = pages.reverse().flat()
+          serverMsgs.hasMore = cached[0].i !== 0
+          serverMsgs.nextOffset = serverMsgs.hasMore ? serverMsgs.total - (cached[0].i ?? boundary) : null
+        }
+      }
       if (requestSeq < (messageRequestsApplied.get(chatId) || 0)) return
       messageRequestsApplied.set(chatId, requestSeq)
       if (activityAtRequest === undefined) historySyncedActivity.delete(chatId)
@@ -4026,10 +4067,7 @@ export const useProjectStore = defineStore('projects', () => {
         // How far the cache claims to reach, from its last INDEXED row: rows
         // added locally (a failed-send notice, say) carry no index and must not
         // inflate it, or a shrink check built on length would discard them.
-        let cachedEnd = 0
-        for (const row of local) {
-          if (typeof row.i === 'number' && row.i + 1 > cachedEnd) cachedEnd = row.i + 1
-        }
+        const cachedEnd = indexedEnd(local)
         if (
           !local.length ||
           // A local cache holding only un-indexed rows (the optimistic user
