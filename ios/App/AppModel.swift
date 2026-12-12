@@ -9,10 +9,16 @@ final class AppModel: ObservableObject {
     static let shared = AppModel()
 
     @Published private(set) var servers: [Server] = []
-    @Published var selectedID: UUID?
-    @Published var showingAddServer = false
+    @Published var selectedID: UUID? {
+        didSet { if oldValue != selectedID { webViews.stopVoice() } }
+    }
+    @Published var showingAddServer = false {
+        didSet { if showingAddServer { webViews.stopVoice() } }
+    }
     @Published private(set) var addServerStart: AddServerStart = .scan
-    @Published var showingServers = false
+    @Published var showingServers = false {
+        didSet { if showingServers { webViews.stopVoice() } }
+    }
     @Published var sidebarServers = Set<UUID>()
     @Published private(set) var streamStatus: [UUID: EventStream.Status] = [:]
     /// The last chat feed per server, for the switcher's counts.
@@ -115,6 +121,7 @@ final class AppModel: ObservableObject {
     /// The server can't show its page (down, or a gateway error): cover the
     /// web view with the reason and Try Again, even if it had loaded before.
     func pageFailed(_ reason: String, for serverID: UUID) {
+        if selected?.id == serverID { webViews.stopVoice() }
         pageState[serverID] = .failed(reason)
     }
 
@@ -255,6 +262,7 @@ final class AppModel: ObservableObject {
                 }
             }
         case .background:
+            webViews.stopVoice()
             isActive = false
             // Keep the sockets for the short grace iOS gives, so a turn that
             // finishes right after you leave still reaches its notification

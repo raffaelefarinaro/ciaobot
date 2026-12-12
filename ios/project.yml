@@ -47,6 +47,8 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight, UIInterfaceOrientationPortraitUpsideDown]
         NSCameraUsageDescription: Ciaobot uses the camera to scan the QR code shown in Settings → Devices on your Ciaobot server.
+        NSMicrophoneUsageDescription: Ciaobot uses the microphone when you dictate a chat message.
+        NSSpeechRecognitionUsageDescription: Ciaobot turns your speech into chat text on this device.
         ITSAppUsesNonExemptEncryption: false
         UIBackgroundModes: [fetch]
         BGTaskSchedulerPermittedIdentifiers: [com.raffaelefarinaro.ciaobot.refresh]
