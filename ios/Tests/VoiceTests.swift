@@ -1,7 +1,81 @@
+import AVFoundation
 import XCTest
 @testable import Ciaobot
 
 final class VoiceTests: XCTestCase {
+    func testPlaybackControlsDuringInterruptDelivery() {
+        let promoted = PlaybackPhase(speaking: false, conversational: true)
+        XCTAssertEqual(promoted.control("stop"), .end)
+        XCTAssertEqual(promoted.control("monitor", enabled: false), .end)
+        XCTAssertNil(promoted.control("monitor", enabled: true))
+        let speaking = PlaybackPhase(speaking: true, conversational: true)
+        XCTAssertEqual(speaking.control("monitor", enabled: false), .monitor(false))
+        XCTAssertEqual(speaking.control("monitor", enabled: true), .monitor(true))
+        let standalone = PlaybackPhase(speaking: true, conversational: false)
+        XCTAssertNil(standalone.control("monitor", enabled: true))
+        XCTAssertNil(standalone.control("monitor", enabled: false))
+        XCTAssertEqual(standalone.control("stop"), .end)
+        let dictating = PlaybackPhase(speaking: false, conversational: false)
+        XCTAssertNil(dictating.control("monitor", enabled: false))
+        XCTAssertNil(dictating.control("stop"))
+    }
+
+    func testInterruptionRequiresOneFullSecond() {
+        var gate = SpeechGate(spoken: "Your answer")
+        gate.heard("wait please")
+        gate.sample(level: 0.5, seconds: 0.99)
+        XCTAssertNil(gate.interruption)
+        gate.sample(level: 0.5, seconds: 0.01)
+        XCTAssertEqual(gate.interruption, "wait please")
+    }
+
+    func testBriefWordFollowedByContinuousNoiseCannotInterrupt() {
+        var gate = SpeechGate(spoken: "Your answer")
+        gate.sample(level: 0.5, seconds: 0.2)
+        gate.heard("hey")
+        for _ in 0..<20 { gate.sample(level: 0.6, seconds: 0.1) }
+        XCTAssertNil(gate.interruption)
+    }
+
+    func testLevelsReflectActualAudio() {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 256)!
+        buffer.frameLength = 256
+        func level(_ amplitude: Float) -> Float {
+            buffer.floatChannelData![0].update(repeating: amplitude, count: 256)
+            return VoiceMeter.level(buffer)
+        }
+        XCTAssertEqual(level(0), 0)
+        XCTAssertLessThan(level(0.01), level(0.1))
+        XCTAssertEqual(level(1), 1)
+    }
+
+    func testNoiseEchoAndShortSpeechCannotInterrupt() {
+        var gate = SpeechGate(spoken: "Here is your answer.")
+        for _ in 0..<15 { gate.sample(level: 0.7, seconds: 0.1) }
+        XCTAssertNil(gate.interruption)
+        gate.heard("Here is your answer")
+        XCTAssertNil(gate.interruption)
+        gate.sample(level: 0, seconds: 0.5)
+        gate.heard("wait please")
+        for _ in 0..<5 { gate.sample(level: 0.7, seconds: 0.1) }
+        XCTAssertNil(gate.interruption)
+        gate.sample(level: 0, seconds: 0.5)
+        for _ in 0..<15 { gate.sample(level: 0.7, seconds: 0.1) }
+        XCTAssertNil(gate.interruption)
+    }
+
+    func testSustainedSpeechPreservesOpeningWordsAcrossBriefPause() {
+        var gate = SpeechGate(spoken: "Here is your answer.")
+        for _ in 0..<5 { gate.sample(level: 0.5, seconds: 0.1) }
+        gate.heard("Actually")
+        gate.sample(level: 0, seconds: 0.15)
+        gate.heard("Actually I meant")
+        XCTAssertNil(gate.interruption)
+        for _ in 0..<6 { gate.sample(level: 0.5, seconds: 0.1) }
+        XCTAssertEqual(gate.interruption, "Actually I meant")
+    }
+
     func testFinishDuringPermissionDoesNotWaitForAudio() {
         var phase = DictationPhase.authorizing
         XCTAssertEqual(phase.finish(at: .now), .completeEmpty)

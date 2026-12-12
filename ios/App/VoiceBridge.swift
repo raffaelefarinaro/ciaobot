@@ -1,4 +1,5 @@
 import AVFoundation
+import Accelerate
 import Speech
 import WebKit
 
@@ -45,10 +46,84 @@ enum DictationPhase {
     }
 }
 
+struct PlaybackPhase {
+    enum Control: Equatable { case end, monitor(Bool) }
+    let speaking: Bool
+    let conversational: Bool
+
+    // JS may still consider this playback while `interrupt` crosses WebKit.
+    func control(_ op: String, enabled: Bool? = nil) -> Control? {
+        switch op {
+        case "stop" where speaking || conversational: return .end
+        case "monitor" where speaking && conversational: return enabled.map(Control.monitor)
+        case "monitor" where conversational && enabled == false: return .end
+        default: return nil
+        }
+    }
+}
+
+enum VoiceMeter {
+    static func level(_ buffer: AVAudioPCMBuffer) -> Float {
+        guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
+        var rms: Float = 0
+        vDSP_rmsqv(samples, vDSP_Stride(buffer.stride), &rms, vDSP_Length(buffer.frameLength))
+        // Map -60...0 dBFS onto the display range.
+        return rms > 0 ? min(1, max(0, 1 + log10(rms) / 3)) : 0
+    }
+}
+
+/// Count captured audio rather than elapsed time between recognition callbacks.
+/// Silence invalidates the hypothesis, but short gaps between words are fine.
+struct SpeechGate {
+    private let spoken: String
+    private var active = 0.0
+    private var quiet = 0.0
+    private var candidate: String?
+    private var discarded = ""
+    private var latest = ""
+
+    init(spoken: String) { self.spoken = Self.words(spoken) }
+
+    private static func words(_ text: String) -> String {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+    }
+
+    mutating func sample(level: Float, seconds: Double) {
+        if level > 0.24 {
+            active += seconds
+            quiet = 0
+        } else {
+            quiet += seconds
+            if quiet >= 0.4 {
+                active = 0
+                discarded = latest
+                candidate = nil
+            }
+        }
+    }
+
+    func transcript(_ text: String) -> String {
+        guard !discarded.isEmpty, text.hasPrefix(discarded) else { return text }
+        return text.dropFirst(discarded.count).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    mutating func heard(_ text: String, speechDuration: Double = 0, segmentCount: Int = 0) {
+        latest = text
+        let phrase = transcript(text)
+        let words = Self.words(phrase)
+        // Partial hypotheses often have zero-duration segments. Require more
+        // than a stray word unless the recognizer timed a sustained utterance.
+        let sustained = words.contains(" ") || (discarded.isEmpty && (segmentCount > 1 || speechDuration >= 0.8))
+        candidate = sustained && !words.isEmpty && !spoken.contains(words) ? phrase : nil
+    }
+
+    var interruption: String? { active >= 1.0 ? candidate : nil }
+}
+
 /// A pooled page can outlive its time on screen. Bind each operation to both
 /// its document and a native token, even if a later page reuses the same JS id.
 @MainActor
-final class VoiceBridge: NSObject, WKScriptMessageHandler, AVSpeechSynthesizerDelegate {
+final class VoiceBridge: NSObject, WKScriptMessageHandler {
     private let server: Server
     private weak var view: WKWebView?
     private var location: URL?
@@ -61,7 +136,14 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, AVSpeechSynthesizerDe
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognition: SFSpeechRecognitionTask?
     private var speaker: AVSpeechSynthesizer?
-    private var utterance: AVSpeechUtterance?
+    private var player: AVAudioPlayerNode?
+    private var queued = 0
+    private var rendered = false
+    private var language = "auto"
+    private var spoken = ""
+    private var conversational = false
+    private var gate: SpeechGate?
+    private var captureToken = UUID()
 
     init(server: Server) {
         self.server = server
@@ -96,9 +178,16 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, AVSpeechSynthesizerDe
               let key = body["id"] as? String, !key.isEmpty,
               let op = body["op"] as? String else { return }
         switch op {
-        case "finish" where key == id:
+        case "monitor" where key == id, "stop" where key == id:
+            let phase = PlaybackPhase(speaking: speaker != nil, conversational: conversational)
+            switch phase.control(op, enabled: body["enabled"] as? Bool) {
+            case .end: complete("end")
+            case .monitor(let enabled): monitor(enabled)
+            case nil: break
+            }
+        case "finish" where key == id && speaker == nil:
             finish()
-        case "cancel" where key == id && speaker == nil, "stop" where key == id && speaker != nil:
+        case "cancel" where key == id && speaker == nil:
             stop()
         case "listen", "speak":
             guard page.window?.windowScene?.activationState == .foregroundActive else { return }
@@ -111,7 +200,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, AVSpeechSynthesizerDe
                 dictation = .authorizing
                 Task { [weak self, token] in await self?.listen(language, token: token) }
             } else {
-                speak(body["text"] as? String ?? "", language: language, rate: body["rate"] as? Float)
+                speak(body["text"] as? String ?? "", language: language, rate: body["rate"] as? Float,
+                      monitor: body["monitor"] as? Bool)
             }
         default: break
         }
@@ -121,10 +211,12 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, AVSpeechSynthesizerDe
         if id != nil && location != url { stop() }
     }
 
-    private func emit(_ type: String, text: String? = nil) {
+    private func emit(_ type: String, text: String? = nil, mic: Float? = nil, output: Float? = nil) {
         guard let id, let view, let location, view.url == location else { return }
-        var detail = ["id": id, "type": type]
+        var detail: [String: Any] = ["id": id, "type": type]
         detail["text"] = text
+        detail["mic"] = mic
+        detail["output"] = output
         view.callAsyncJavaScript("""
             if (location.href === expected) window.dispatchEvent(new CustomEvent('ciao-voice', {detail}));
             """, arguments: ["expected": location.absoluteString, "detail": detail],
@@ -143,12 +235,27 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, AVSpeechSynthesizerDe
         timer = nil
         dictation = nil
         token = UUID()
+        stopPlayback()
         endAudio()
+        captureToken = UUID()
         recognition?.cancel()
         recognition = nil
-        utterance = nil
+        gate = nil
+        conversational = false
+    }
+
+    private func stopPlayback() {
+        guard speaker != nil else { return }
         speaker?.stopSpeaking(at: .immediate)
         speaker = nil
+        if let player {
+            player.stop()
+            engine?.mainMixerNode.removeTap(onBus: 0)
+            self.player = nil
+        }
+        spoken = ""
+        queued = 0
+        rendered = false
     }
 
     private func finish() {
@@ -179,7 +286,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, AVSpeechSynthesizerDe
 
     private func endAudio() {
         engine?.stop()
-        engine?.inputNode.removeTap(onBus: 0)
+        if request != nil { engine?.inputNode.removeTap(onBus: 0) }
         self.engine = nil
         request?.endAudio()
         request = nil
@@ -195,11 +302,28 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, AVSpeechSynthesizerDe
     }
 
     // AVAudioEngine invokes the tap on its audio thread, outside the main actor.
-    private nonisolated static func installTap(_ input: AVAudioInputNode, format: AVAudioFormat,
-                                               request: SFSpeechAudioBufferRecognitionRequest) {
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-            request.append(buffer)
+    private nonisolated static func installTap(_ node: AVAudioNode,
+                                               request: SFSpeechAudioBufferRecognitionRequest? = nil,
+                                               report: @escaping @MainActor (Float, Double) -> Void) {
+        node.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+            request?.append(buffer)
+            let level = VoiceMeter.level(buffer)
+            let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
+            DispatchQueue.main.async { report(level, seconds) }
         }
+    }
+
+    private func configureSession(_ category: AVAudioSession.Category, mode: AVAudioSession.Mode) throws {
+        let session = AVAudioSession.sharedInstance()
+        if restoreAudioSession == nil {
+            let old = (session.category, session.mode, session.categoryOptions)
+            restoreAudioSession = {
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+                try? session.setCategory(old.0, mode: old.1, options: old.2)
+            }
+        }
+        try session.setCategory(category, mode: mode, options: category == .playAndRecord ? [.defaultToSpeaker] : [])
+        try session.setActive(true)
     }
 
     private func listen(_ language: String, token: UUID) async {
@@ -222,44 +346,13 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, AVSpeechSynthesizerDe
             return
         }
 
-        let session = AVAudioSession.sharedInstance()
         do {
-            let category = session.category
-            let mode = session.mode
-            let options = session.categoryOptions
-            try session.setCategory(.record, mode: .measurement)
-            // Deactivation alone leaves the app in a record-only category.
-            restoreAudioSession = {
-                try? session.setActive(false, options: .notifyOthersOnDeactivation)
-                try? session.setCategory(category, mode: mode, options: options)
-            }
-            try session.setActive(true)
+            try configureSession(.record, mode: .measurement)
             let engine = AVAudioEngine()
-            let input = engine.inputNode
-            let format = input.outputFormat(forBus: 0)
-            guard format.sampleRate > 0, format.channelCount > 0 else {
+            self.engine = engine
+            guard capture(engine, recognizer: recognizer) else {
                 complete("error", text: "No microphone available.")
                 return
-            }
-            let request = Self.dictationRequest()
-            Self.installTap(input, format: format, request: request)
-            self.engine = engine
-            self.request = request
-            recognition = recognizer.recognitionTask(with: request) { [weak self] result, error in
-                DispatchQueue.main.async {
-                    guard let self, self.token == token else { return }
-                    if let result, result.isFinal {
-                        self.complete("final", text: result.bestTranscription.formattedString)
-                    } else if error != nil {
-                        self.complete("error", text: "On-device dictation failed.")
-                    } else if let result {
-                        let text = result.bestTranscription.formattedString
-                        self.emit("partial", text: text)
-                        if self.dictation?.partial(text, at: .now) != nil {
-                            self.scheduleDeadline()
-                        }
-                    }
-                }
             }
             try engine.start()
             dictation = .recording(started: .now)
@@ -269,25 +362,173 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, AVSpeechSynthesizerDe
         }
     }
 
-    private func speak(_ text: String, language: String, rate: Float?) {
+    private func capture(_ engine: AVAudioEngine, recognizer: SFSpeechRecognizer) -> Bool {
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else { return false }
+        let request = Self.dictationRequest()
+        self.request = request
+        Self.installTap(input, request: request) { [weak self, captureToken] level, seconds in
+            guard let self, self.captureToken == captureToken, self.request != nil else { return }
+            self.emit("level", mic: level)
+            if self.speaker != nil {
+                self.gate?.sample(level: level, seconds: seconds)
+                self.checkInterruption()
+            }
+        }
+        recognition = recognizer.recognitionTask(with: request) { [weak self, captureToken] result, error in
+            DispatchQueue.main.async {
+                guard let self, self.captureToken == captureToken else { return }
+                self.recognized(result, failed: error != nil)
+            }
+        }
+        return true
+    }
+
+    private func recognized(_ result: SFSpeechRecognitionResult?, failed: Bool) {
+        let raw = result?.bestTranscription.formattedString
+        if speaker != nil {
+            if let raw, let segments = result?.bestTranscription.segments {
+                gate?.heard(raw, speechDuration: segments.reduce(0) { $0 + $1.duration }, segmentCount: segments.count)
+                checkInterruption()
+            }
+            if speaker != nil {
+                if failed || result?.isFinal == true { monitor(false) }
+                return
+            }
+            if result?.isFinal != true && !failed { return }
+        }
+        let text = raw.map { gate?.transcript($0) ?? $0 }
+        if let text, result?.isFinal == true {
+            complete("final", text: text)
+        } else if failed {
+            complete("error", text: "On-device dictation failed.")
+        } else if let text {
+            partial(text)
+        }
+    }
+
+    private func partial(_ text: String) {
+        emit("partial", text: text)
+        if dictation?.partial(text, at: .now) != nil { scheduleDeadline() }
+    }
+
+    private func checkInterruption() {
+        guard let text = gate?.interruption else { return }
+        // Leave the input tap, recognition task and operation id intact.
+        stopPlayback()
+        dictation = .recording(started: .now)
+        emit("level", output: 0)
+        emit("interrupt", text: text)
+        partial(text)
+    }
+
+    private func monitor(_ enabled: Bool) {
+        guard let engine, enabled != (request != nil) else { return }
+        if !enabled {
+            captureToken = UUID()
+            engine.inputNode.isVoiceProcessingInputMuted = true
+            engine.inputNode.removeTap(onBus: 0)
+            request?.endAudio()
+            request = nil
+            recognition?.cancel()
+            recognition = nil
+            gate = nil
+            emit("level", mic: 0)
+            return
+        }
+        // Only explicit dictation asks for permission. Never prompt during playback.
+        let locale = language == "auto" ? Locale.current : Locale(identifier: language)
+        guard AVAudioApplication.shared.recordPermission == .granted,
+              SFSpeechRecognizer.authorizationStatus() == .authorized,
+              let recognizer = SFSpeechRecognizer(locale: locale), recognizer.supportsOnDeviceRecognition,
+              let view, visible(view), view.window?.windowScene?.activationState == .foregroundActive else { return }
+        let running = engine.isRunning
+        if running { engine.pause() }
+        do {
+            try configureSession(.playAndRecord, mode: .voiceChat)
+            let input = engine.inputNode
+            if !input.isVoiceProcessingEnabled { try input.setVoiceProcessingEnabled(true) }
+            if capture(engine, recognizer: recognizer) {
+                input.isVoiceProcessingInputMuted = false
+                gate = SpeechGate(spoken: spoken)
+            } else {
+                input.isVoiceProcessingInputMuted = true
+            }
+            if running { try engine.start() }
+        } catch {
+            monitor(false)
+            do {
+                try configureSession(.playback, mode: .spokenAudio)
+                if running { try engine.start() }
+            } catch { complete("end") }
+        }
+    }
+
+    private func speak(_ text: String, language: String, rate: Float?, monitor: Bool?) {
         guard !text.isEmpty else { complete("end"); return }
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: language == "auto" ? nil : language)
         let speed = AVSpeechUtteranceDefaultSpeechRate * (rate ?? 1)
         utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate, max(AVSpeechUtteranceMinimumSpeechRate, speed))
         let speaker = AVSpeechSynthesizer()
-        speaker.usesApplicationAudioSession = false
-        speaker.delegate = self
         self.speaker = speaker
-        self.utterance = utterance
-        speaker.speak(utterance)
+        self.language = language
+        spoken = text
+        engine = AVAudioEngine()
+        do { try configureSession(.playback, mode: .spokenAudio) }
+        catch { complete("end"); return }
+        // Omitted means standalone Listen. Explicit false allows a later unmute.
+        conversational = monitor != nil
+        if monitor == true { self.monitor(true) }
+        Self.render(speaker, utterance: utterance) { [weak self, token] buffer in
+            guard let self, self.token == token, self.speaker != nil else { return }
+            self.enqueue(buffer)
+        }
     }
 
-    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in if self.utterance === utterance { self.complete("end") } }
+    private nonisolated static func render(_ speaker: AVSpeechSynthesizer, utterance: AVSpeechUtterance,
+                                           receive: @escaping @MainActor (AVAudioPCMBuffer?) -> Void) {
+        speaker.write(utterance) { buffer in
+            DispatchQueue.main.async { receive(buffer as? AVAudioPCMBuffer) }
+        }
     }
 
-    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        Task { @MainActor in if self.utterance === utterance { self.complete("end") } }
+    // Synthesis runs ahead of the speaker. Meter the rendered mixer and wait for
+    // the last buffer to reach the device before handing the turn back to JS.
+    private func enqueue(_ buffer: AVAudioPCMBuffer?) {
+        guard let engine else { return }
+        guard let buffer, buffer.frameLength > 0 else {
+            rendered = true
+            if queued == 0 { complete("end") }
+            return
+        }
+        if player == nil {
+            let node = AVAudioPlayerNode()
+            engine.attach(node)
+            engine.connect(node, to: engine.mainMixerNode, format: buffer.format)
+            player = node
+            Self.installTap(engine.mainMixerNode) { [weak self, token] level, _ in
+                guard let self, self.token == token, self.player != nil else { return }
+                self.emit("level", output: level)
+            }
+            do { try engine.start() }
+            catch { complete("end"); return }
+        }
+        guard let player else { return }
+        queued += 1
+        Self.schedule(buffer, on: player) { [weak self, token] in
+            guard let self, self.token == token, self.player != nil else { return }
+            self.queued -= 1
+            if self.rendered && self.queued == 0 { self.complete("end") }
+        }
+        if !player.isPlaying { player.play() }
+    }
+
+    private nonisolated static func schedule(_ buffer: AVAudioPCMBuffer, on player: AVAudioPlayerNode,
+                                             played: @escaping @MainActor @Sendable () -> Void) {
+        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { @Sendable _ in
+            DispatchQueue.main.async { played() }
+        }
     }
 }
