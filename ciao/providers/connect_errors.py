@@ -63,6 +63,10 @@ _REAUTH_MARKERS = (
     "invalid_grant",
     "refresh token is invalid",
     "refresh_token_reused",
+    # OpenCode's own words, and Ciaobot's fixed sentence for an ACP
+    # `auth_required` answer (`ciao/providers/acp/provider.py`, #4034).
+    "sign-in has expired or was revoked",
+    "sign-in needs to be renewed",
 )
 
 _DNS_MARKERS = (

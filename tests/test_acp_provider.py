@@ -1334,6 +1334,11 @@ async def test_unexpected_turn_exception_yields_fixed_error_and_logs(
         ),
         (RequestError.internal_error({"errorKind": "something_new"}), "fake could not complete the turn."),
         (TimeoutError(), "fake could not complete the turn. The turn timed out."),
+        (
+            # #4034: OpenCode answers an expired ChatGPT sign-in with ACP auth_required.
+            RequestError.auth_required({}),
+            "fake could not complete the turn. The provider sign-in needs to be renewed.",
+        ),
     ],
 )
 async def test_turn_failure_names_the_adapter_reason_without_its_message(
@@ -1908,6 +1913,8 @@ async def test_an_adapter_that_is_not_ready_says_why_in_the_result(
         (RequestError(-32603, "x", {"errorName": "\n%\x1b", "errorKind": "rate_limit"}), "RequestError:rate_limit"),
         (RequestError(-32603, "x", {"errorName": "ünïcode"}), "RequestError:ncode"),
         (RequestError(-32603, "x", None), "RequestError"),
+        (RequestError.auth_required({}), "RequestError:auth_required"),
+        (RequestError(-32000, "x", {"errorKind": "rate_limit"}), "RequestError:rate_limit"),
     ],
 )
 def test_error_kind_names_failure_without_message(exc: BaseException, expected: str) -> None:

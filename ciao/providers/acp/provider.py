@@ -207,6 +207,11 @@ _DESCRIPTION_MAX = 80
 _ERROR_KIND_KEYS = ("errorName", "errorKind", "codexErrorInfo")
 
 
+# ACP's `auth_required` JSON-RPC code. OpenCode answers a prompt with it when
+# the provider sign-in it holds has expired or was revoked (#4034).
+_ACP_AUTH_REQUIRED = -32000
+
+
 def _error_kind(exc: BaseException) -> str:
     """Name a failure for the log without its message, which can carry private text."""
     kind = type(exc).__name__
@@ -218,6 +223,8 @@ def _error_kind(exc: BaseException) -> str:
                 name = "".join(ch for ch in value if ch.isascii() and (ch.isalnum() or ch in "._-"))[:64]
                 if name:
                     return f"{kind}:{name}"
+    if isinstance(exc, RequestError) and exc.code == _ACP_AUTH_REQUIRED:
+        return f"{kind}:auth_required"
     return kind
 
 
@@ -231,6 +238,11 @@ _FAILURE_REASONS = {
     "incomplete_tool_call": "The agent stopped in the middle of a tool call.",
 }
 
+# The fixed sentence for an ACP `auth_required` answer. It matches the
+# `reauth` markers in `connect_errors`, so the chat error also names the
+# provider and the remedy (#2648, #4034).
+_AUTH_REQUIRED_REASON = "The provider sign-in needs to be renewed."
+
 
 def _failure_reason(exc: BaseException) -> str | None:
     """A fixed sentence naming why a turn failed, when the adapter said, else None."""
@@ -239,8 +251,10 @@ def _failure_reason(exc: BaseException) -> str | None:
     data = getattr(exc, "data", None) if isinstance(exc, RequestError) else None
     if isinstance(data, Mapping):
         kind = data.get("errorKind")
-        if isinstance(kind, str):
-            return _FAILURE_REASONS.get(kind)
+        if isinstance(kind, str) and kind in _FAILURE_REASONS:
+            return _FAILURE_REASONS[kind]
+    if isinstance(exc, RequestError) and exc.code == _ACP_AUTH_REQUIRED:
+        return _AUTH_REQUIRED_REASON
     return None
 
 
