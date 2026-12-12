@@ -2488,7 +2488,7 @@ class ChatStreaming:
                     stream.admitted_turn = drain_turn
                     stream.start_execution(drain_turn)
                     if drain_chat is not None:
-                        drain_chat.archive_activity_generation += 1
+                        drain_chat.archive_drain_generation += 1
                     self._host._broker.register(chat_id, stream)
                     self._host._events.publish(
                         {

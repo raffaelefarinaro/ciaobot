@@ -47,15 +47,15 @@ BROWSER_OR_INTERNAL_ROUTES: dict[str, str] = {
     "/api/auth/logout": "browser logout; clears the session cookie",
     "/api/chats/{chat_id}/actions/{action_id}/start": (
         "Needs-you card buttons (Sign in / Not now / Continue); signed session, browser-only. "
-        "Agents raise actions with `chat_needs_action` but never start, dismiss or continue them"
+        "Agents raise actions with `request_action` but never start, dismiss or continue them"
     ),
     "/api/chats/{chat_id}/actions/{action_id}/dismiss": (
         "Needs-you card buttons (Sign in / Not now / Continue); signed session, browser-only. "
-        "Agents raise actions with `chat_needs_action` but never start, dismiss or continue them"
+        "Agents raise actions with `request_action` but never start, dismiss or continue them"
     ),
     "/api/chats/{chat_id}/actions/{action_id}/continue": (
         "Needs-you card buttons (Sign in / Not now / Continue); signed session, browser-only. "
-        "Agents raise actions with `chat_needs_action` but never start, dismiss or continue them"
+        "Agents raise actions with `request_action` but never start, dismiss or continue them"
     ),
     "/api/chats/{chat_id}/actions/{action_id}/answer": (
         "Needs-you input submission; signed browser session and matching Origin, no agent verb"

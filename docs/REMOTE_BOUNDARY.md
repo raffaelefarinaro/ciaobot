@@ -64,24 +64,30 @@ carried by the session.
   confers no MCP access. Declared and streamed bodies
   are capped at 1,048,576 bytes; malformed or excessively nested JSON is refused
   before SDK dispatch. Discovery and calls recheck the live grant.
-  `memory_update`, `note_create`, and `chat_archive` require the exact grant attached to the current,
+  `memory` region edits, `vault {action:'create_note'}`, and `chat {action:'archive'}` require the exact grant attached to the current,
   unstopped stream and the same persisted workspace lifetime captured when
   that attachment was issued. Workspace registry ownership is held through
-  the synchronous admission. Managed `chat_archive` only queues the caller's
+  the synchronous admission. Managed `chat {action:'archive'}` only queues the caller's
   own chat outside plan mode, regardless of turn origin. The deferred request
   must still match the workspace lifetime and the same successfully completed
   turn with no Stop, newer send, queued messages, or outstanding background
   work. The engine checks again under registry ownership at the metadata
   commit, before disconnecting the provider or consuming the live transcript.
+  `after_background:true` instead requests one conditional review turn while
+  a person’s turn has tracked background work. A native drain may finish
+  during that wait; it receives no grant. The engine rechecks the original
+  execution, session, workspace lifetime and absence of newer user activity
+  before starting the review with its own grant. Only a separate ordinary
+  archive request can commit an archive.
   Schedule, loop, and webhook writes, and the chat, project and task control
-  tools (`chat_create`, `chat_update`, `chat_send`, `chat_continue`,
-  `chat_retry`, `chat_handover`, `chat_stop`, `file_surface`,
-   `project` create, repository-link review, `project_action complete`, `task_create`, `task_delegate`,
-  `task_link_chat`, `task_report`, `task_add_update`, `task_attempt_action`),
+  tools (`chat {action:'create'}`, `chat {action:'update'}`, `chat {action:'send'}`, `chat {action:'continue'}`,
+  `chat {action:'retry'}`, `chat {action:'handover'}`, `chat {action:'stop'}`, `file_surface`,
+  `project` create, name-only rename, repository-link review, `project {action:'complete'}`, `task {action:'create'}`, `task {action:'delegate'}`,
+  `task {action:'link'}`, `task {action:'report'}`, `task {action:'add_update'}`, `task` (stop, resume, retry, detach)),
   require a current active execution
   grant for the grant's own live chat and the same workspace and permission
   mode checks regardless of how the turn started. A chat in another workspace
-  answers `chat_not_found`, like one that does not exist. `chat_send` turns
+  answers `chat_not_found`, like one that does not exist. `chat {action:'send'}` turns
   are tagged `agent_send` and never count as a person-typed turn. Turns an
   agent starts are limited to 3 hops in a row from a person, 10
   turn-starting calls per run (a turn plus the wakes, resumes and retries
@@ -92,11 +98,11 @@ carried by the session.
   10 per workspace, 5-minute minimum interval, paused after 288 runs; agent
   webhook triggers: 10 per workspace, 48 launches a day, 288 in all) until a person resumes
   or re-enables it. A run the person did not type creates at most 20
-  chats, tasks and projects (`create_limit`). A `chat_create` model must be
+  chats, tasks and projects (`create_limit`). A `chat {action:'create'}` model must be
   a configured id (for a provider with its own catalog, a well-formed one),
   and a project name must name a vault folder: no path separators, control,
   invisible or line-separator characters, or dot-only names, in the app and through MCP alike. Managed
-  `chat_delete` and `project_action delete` only return the item's address
+  `chat {action:'delete'}` and `project {action:'delete'}` only return the item's address
    for the user to confirm deletion in the app. `project` with `action=update`
    and only `repo_path` returns a same-workspace review link for an active
    grant, including plan mode. The app pre-fills the requested path, then
@@ -104,7 +110,7 @@ carried by the session.
    If the checkout resolves to a different path, its canonical path replaces
    the suggestion and requires another explicit confirmation.
    A loop wake can omit the loop ID to stop its current dispatch.
-  Unattended `memory_update` is available during the initial
+  Unattended `memory` region editing is available during the initial
   canonical workspace-scoped system Care dispatch: the live bearer, execution,
   admitted turn, persisted workspace lifetime and stop generation must still
   match that dispatch. Registry ownership is held through the synchronous edit.
@@ -225,7 +231,7 @@ carried by the session.
   shell startup files run. The explicit CLI update action in Home and Settings
   starts a fresh shell and sends the provider's verified update line over its
   granted socket. Session creation still accepts no command or path.
-- **Workspace diagnostics stop at the workspace.** `context_logs` and a
+- **Workspace diagnostics stop at the workspace.** `context {action:'logs'}` and a
   user schedule's `{{ISSUE_REPORT}}` see only failed background-job runs
   whose recorded `extra.workspace` is exactly the caller's/target's
   workspace. That value is the execution ownership captured at run time, not
@@ -235,7 +241,7 @@ carried by the session.
   provenance, so they are omitted from both surfaces even on an install with
   one workspace: there is no content, path, count or "only one workspace"
   heuristic, and no fallback to current ownership or archived folders.
-  `context_logs` keeps `version`, `lines` and the three log fields for API
+  `context {action:'logs'}` keeps `version`, `lines` and the three log fields for API
   compatibility, but each field is always an empty string and `scope` /
   `omitted` state the reason; `failed_jobs` keeps only exact matches, and each
   returned job error is redacted, capped and fenced as untrusted data. A user
@@ -282,7 +288,7 @@ carried by the session.
   `/api/workspace-open`, starting a `system_setting` needs-you card (which runs `open` on a constant System Settings URL), and `POST /api/desktop-drop` with `mode: "in_place"` (the Mac app's *Use in place*, whose reply carries real paths; the grant itself can only be written on this machine) check the loopback peer only. Each refuses a non-host
   peer; Connect answers a remote browser 403 `not_on_host` with the sign-in
   `command` to run on the host.
-- **Usage statistics are session-gated and workspace-checked.** `GET /api/stats` is an ordinary session-gated route, not loopback-only; its `workspace` query value is checked against the registry. The `usage_stats` agent operation is principal-scoped and takes no workspace argument. Both return aggregates, project names and ids only, never transcript text.
+- **Usage statistics are session-gated and workspace-checked.** `GET /api/stats` is an ordinary session-gated route, not loopback-only; its `workspace` query value is checked against the registry. The `context {action:'usage'}` agent operation is principal-scoped and takes no workspace argument. Both return aggregates, project names and ids only, never transcript text.
 
 
 A second device installs its own engine and reads `GET /api/addresses` to find

@@ -1316,6 +1316,8 @@ class ChatInfo:
     # Process-local fence for deferred archive requests. Also changes for
     # compaction and queue admission, which need not increment user_turn_count.
     archive_activity_generation: int = field(default=0, init=False, repr=False, compare=False)
+    # A native drain invalidates an archive, but not a request to review it after the drain.
+    archive_drain_generation: int = field(default=0, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.title_origin not in TITLE_ORIGINS:

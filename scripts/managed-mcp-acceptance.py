@@ -107,7 +107,7 @@ def normal_provider_environment(base, provider, paths, *, codex_home=None,
 
 
 NORMAL_SMOKE_PROMPTS = {
-    "mcp": ("Call the managed Ciaobot MCP context_get tool exactly once. Do not run the ciao CLI "
+    "mcp": ("Call the managed Ciaobot MCP context tool with action=get exactly once. Do not run the ciao CLI "
             "or use any other tool. Reply with only the chat_id and provider returned, separated by a space."),
 }
 

@@ -52,14 +52,14 @@ async def test_mcp_provider_settings_requires_active_execution(tmp_path, monkeyp
             async with streamable_http_client(service.mcp_url, http_client=http) as (read, write, _):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
-                    assert "request_provider_settings" in {tool.name for tool in (await session.list_tools()).tools}
+                    assert "request_action" in {tool.name for tool in (await session.list_tools()).tools}
                     if phase != "before":
                         assert service.registry.begin_execution(
                             token, unattended=phase == "unattended"
                         )
                     if phase == "after":
                         service.registry.end_execution(token)
-                    result = (await session.call_tool("request_provider_settings", {"destination": destination})).structuredContent
+                    result = (await session.call_tool("request_action", {"action": "provider_settings", "destination": destination})).structuredContent
     if phase in {"attended", "unattended"}:
         assert result["ok"] is True
         assert result["data"]["status"] == "pending"

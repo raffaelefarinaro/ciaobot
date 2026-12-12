@@ -1075,8 +1075,7 @@ def test_an_agent_cannot_raise_the_retired_mcp_auth_kind(tmp_path: Path) -> None
 def test_a_needs_action_cannot_target_another_chat(tmp_path: Path) -> None:
     """A sibling chat id in the arguments changes nothing.
 
-    The schema has no chat argument, so an extra one is ignored and the offer
-    lands on the calling chat — the only chat the caller may offer to.
+    The schema has no chat argument. Reject the entire offer on extra fields.
     """
     service, manager, _config = _offer_service(tmp_path)
     project, chat = _offer_chat(manager)
@@ -1094,8 +1093,9 @@ def test_a_needs_action_cannot_target_another_chat(tmp_path: Path) -> None:
                 "path": "/etc/passwd",
             },
         )
-    assert response.status_code == 200
-    assert response.json()["data"]["chat_id"] == chat.chat_id
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_request"
+    assert manager.get_chat(chat.chat_id).actions == []
     assert manager.get_chat(sibling.chat_id).actions == []
 
 

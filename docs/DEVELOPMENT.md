@@ -768,9 +768,9 @@ exempt — flagging an inbox for being an inbox is noise). `find_stale_notes`,
 the Memory Map's `stale` flag and the vault-review `unverified` signal all call
 it, so the three cannot disagree. The map additionally leaves `stale` off notes that `memory_audit.never_aged` names (`Workspace/` paths, templates, `projects/completed/`). Like `superseded_state_candidates` these findings are informational: they surface in `os-audit`'s memory section, the Memory Map, and the weekly `system-memory-curation` re-check.
 
-### Creating a note: `note_create`
+### Creating a note: `vault {action:'create_note'}`
 
-The managed `note_create` tool is the one way an agent makes a vault note
+The managed `vault {action:'create_note'}` tool is the one way an agent makes a vault note
 (`ciao/note_create.py`, `control_plane.note_create`, the `note_create` operation,
 `_WRITE` so plan mode refuses it). The type is checked against the vault's
 category registry (`load_entity_types` on the agent vault root); the note lands
@@ -780,7 +780,7 @@ and body come from files inside the workspace (`--description-file`,
 `--body-file`), confined by `_safe_relative` and capped at
 `MAX_NOTE_FILE_BYTES`, so prose never travels as an argument. The file is opened
 exclusively: an existing note is `note_exists`, never overwritten. The search
-index is not refreshed; `vault_search` indexes on every query. Tests:
+index is not refreshed; `vault {action:'search'}` indexes on every query. Tests:
 `tests/test_note_create.py`, `tests/test_agent_surface.py`.
 
 `ciao memory-audit` reads one file and skips the vault scan, so the daily
@@ -1051,7 +1051,7 @@ provider session; handovers use a separate bounded excerpt. Claude and OpenCode
 receive the same compact Ciaobot core, while their native
 The `AGENTS.md` guide loaders remain the only source of bounded memory.
 `memory_tool.py` prunes valid expired entries before provider startup and
-exposes `memory_status`/`memory_update` without creating a second memory store.
+exposes `memory` (status, add, replace, remove) without creating a second memory store.
 
 #### Shared-brain recall acceptance (opt-in)
 
@@ -1210,7 +1210,7 @@ attestations, and never print provider error text.
 
 The harness signs in via pinned loopback HTTPS, creates a fresh synthetic chat,
 records its empty before-state, and submits exactly one synthetic turn asking
-for `context_get`. It requires exactly one successful receipt for that chat and
+for `context {action:'get'}`. It requires exactly one successful receipt for that chat and
 surface, no other managed dispatches during the case, and a signed transcript
 whose single successful assistant answer matches the chat and provider, with
 matching successful persisted state and session. MCP expectation also refuses
@@ -1294,8 +1294,8 @@ missing evidence, unavailable providers and quota/timeouts remain blocked.
 Deterministic tests do not replace these runs or the platform and full-suite gates.
 
 An active execution grant permits these scoped managed writes:
-inactive `schedule_draft` proposals, synchronous `memory_update` on the
-workspace guide, `note_create` in the workspace vault, and `chat_reload`:
+inactive `schedule {action:'draft'}` proposals, synchronous `memory` region edits on the
+workspace guide, `vault {action:'create_note'}` in the workspace vault, and `chat {action:'reload'}`:
 memory comes only from something the person produced, and a draft is a card
 for the person. A
 self-reload's continuation keeps the reloading run's turn-start budget.
@@ -1306,23 +1306,25 @@ note-only generation immediately before its first filesystem mutation, under
 workspace registry ownership. Replacing or finishing the source stream,
 replacing its attachment, and changing chat scope invalidate queued effects;
 Stop prevents an unstarted effect, not one already started.
-An unattended loop wake can also use `loop_stop` for its own scheduler
+An unattended loop wake can also use `loop {action:'stop'}` for its own scheduler
 dispatch, and cannot stop another loop.
 
 Chat, project and task control tools take an active
 execution grant regardless of origin, still refused
-in plan mode and limited to the grant's workspace: `task_create`, `project`
-create (without a linked repository), `chat_create` (including an initial
-prompt, which starts at no higher a mode than the caller's), `file_surface`, `task_report` from the chat that owns the live task attempt,
-`task_add_update` with a current revision and live-attempt or linked-chat
-authority, `chat_update` (mode can only
-be lowered, below both the caller's and the target's own mode), `chat_send`
+in plan mode and limited to the grant's workspace: `task {action:'create'}`, `project`
+create (without a linked repository), `project {action:'update', name:'…'}`
+(display name only; repository links require separate signed-in review),
+`chat {action:'create'}` (including an initial
+prompt, which starts at no higher a mode than the caller's), `file_surface`, `task {action:'report'}` from the chat that owns the live task attempt,
+`task {action:'add_update'}` with a current revision and live-attempt or linked-chat
+authority, `chat {action:'update'}` (mode can only
+be lowered, below both the caller's and the target's own mode), `chat {action:'send'}`
 (never to the calling chat; the turn is tagged `agent_send` for provenance),
-`chat_continue`, `chat_retry` (a replay is attended only when the
+`chat {action:'continue'}`, `chat {action:'retry'}` (a replay is attended only when the
 person typed the arming turn in that chat; `kind=network` only for the
-calling chat), `chat_handover`, `chat_stop` (never the calling chat),
-`project_action complete`, `task_delegate`, `task_link_chat` and
-`task_attempt_action`. Delegated task completion needs board approval: an agent that stopped or released a delegated run
+calling chat), `chat {action:'handover'}`, `chat {action:'stop'}` (never the calling chat),
+`project {action:'complete'}`, `task {action:'delegate'}`, `task {action:'link'}` and
+`task` (stop, resume, retry, detach). Delegated task completion needs board approval: an agent that stopped or released a delegated run
 (`agent_released` on the attempt, kept across an agent's retry) cannot
 complete that task, and an agent cannot stop a result waiting for review.
 Agent-started turns are bounded: at most 3 hops in a row from a person
@@ -1330,28 +1332,28 @@ Agent-started turns are bounded: at most 3 hops in a row from a person
 chat as `agent_turn_starts`: a self-reload, a shell or task wake, a restart
 resume and an agent's or unattended retry continue the run and keep the count,
 any other turn starts it over;
-`chat_send`, prompted `chat_create`, `chat_retry set`, `task_delegate`,
-attempt resume/retry, `loop_start`, `schedule` create and run, and
-`webhook_create`), at most 20 `chat_create`, `task_create` and `project`
+`chat {action:'send'}`, prompted `chat {action:'create'}`, `chat {action:'retry', retry_action:'set'}`, `task {action:'delegate'}`,
+attempt resume/retry, `loop {action:'start'}`, `schedule` create and run, and
+`webhook {action:'create'}`), at most 20 `chat {action:'create'}`, `task {action:'create'}` and `project`
 create calls per run the person did not type (`create_limit`, counted on the
 chat as `agent_creates` and reset with the turn starts), never above the calling chat's mode (rechecked when a
 queued send flushes or an armed retry fires: an entry whose chat was raised
-above its sender waits for the user instead; `chat_update` of a model setting,
-the project or the mode, and `chat_stop`, are refused on a higher-mode chat,
-while a title and `chat_retry stop` stay open and a chat may lower its own
+above its sender waits for the user instead; `chat {action:'update'}` of a model setting,
+the project or the mode, and `chat {action:'stop'}`, are refused on a higher-mode chat,
+while a title and `chat {action:'retry', retry_action:'stop'}` stay open and a chat may lower its own
 mode), and never counted as typed by
 the person. An agent-armed retry counts against its cap until the person
 types in that chat, even across successful replays. A schedule, loop or webhook an agent arms records the
 depth its runs start at (`agent_hops`): 0 when the person asked for it on a
 turn they typed, otherwise one more than the asking turn; at a depth above 0
-it is capped like a loop (see `docs/AGENT_CONTROL_PLANE.md`, Loops). `chat_delete` and `project_action delete` delete nothing: like
-`task_delete`, they return the item's address, where the user confirms deletion
-in the app. `chat_needs_action` raises a card on the calling chat from its
+it is capped like a loop (see `docs/AGENT_CONTROL_PLANE.md`, Loops). `chat {action:'delete'}` and `project {action:'delete'}` delete nothing: like
+`task {action:'delete'}`, they return the item's address, where the user confirms deletion
+in the app. `request_action` raises a card on the calling chat from its
 current live turn; the card is the request, and only the user raises
 a permission mode. A self-reload waits until the current
 turn ends and preserves the provider session; another in-scope chat can reload
 only while idle. Existing plan, workspace and runtime guards still apply. For
-existing task edits, scoped `task_get` supplies the canonical `/tasks/{id}`
+existing task edits, scoped `task {action:'get'}` supplies the canonical `/tasks/{id}`
 editor link. A prompted child runs with its own mode, permissions
 and grant. If its launch fails after creation, `send_status: "unknown"` retains
 the child id; inspect that chat rather than retrying creation. Other mutations
@@ -1376,7 +1378,7 @@ Verify native permission policies and discovery behavior before expanding the
 candidate or claiming background parity.
 
 The candidate's packaged Workspace Care prompt preflights the scoped
-`memory_status`, `note_related`, `vault_search` and `memory_update` tools.
+`memory` (status and region edits) and `vault` (related and search) tools.
 Only the status read is called during preflight. Active Care steps use those
 tools for managed operations; audits, index rebuilds, decision-rule utilities
 and proposal checks still use the local CLI. The parent runs and verifies the
@@ -1415,7 +1417,9 @@ scoped workspace/project/chat access, and has focused domain tests.
 Self-affecting operations must defer until the caller chat drains.
 
 Managed chats discover Ciaobot operations through MCP, the only agent
-transport. Do not add a grant to telemetry arguments.
+transport. `ciao/mcp_domains.py` maps public tools and their flat `action` selectors
+to internal operations; keep that mapping, discovery and prompt examples in sync.
+Do not add a grant to telemetry arguments.
 
 See `docs/AGENT_CONTROL_PLANE.md` for the operation registry and provider configuration.
 

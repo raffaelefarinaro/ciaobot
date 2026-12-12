@@ -16,31 +16,12 @@ from starlette.types import Message, Receive, Scope, Send
 
 from ciao.agent_surface import AgentDispatcher
 from ciao.jsonio import loads_untrusted
+from ciao.mcp_domains import domain_tools, resolve_call
 from ciao.web.auth import is_loopback_client
 
 MAX_BODY_BYTES = 1_048_576
 logger = logging.getLogger(__name__)
 _bearer: contextvars.ContextVar[str] = contextvars.ContextVar("mcp_bearer", default="")
-_MCP_DESCRIPTIONS = {
-    "task_delete": (
-        "Prepare a signed Ciaobot confirmation for permanent task deletion when the person asks. "
-        "Use the task id and current revision from task_get, then share the returned href. "
-        "This tool does not delete the task. The person must confirm deletion in Ciaobot."
-    ),
-    "task_action": (
-        "Complete an ordinary task when the person explicitly says it is done. Use "
-        'action="complete", the revision from task_get, and the person’s reason. '
-        "Linked or delegated tasks require board approval: share task_get's href to the signed-in task editor. "
-        "For other field edits use task_update."
-    ),
-}
-# Claude Code defers MCP tools behind its tool search; a tool whose `_meta` carries
-# `anthropic/alwaysLoad` loads upfront. Keep this set tiny: each upfront tool costs
-# context on every turn. `chat_needs_action` is here because the agent has to reach for
-# it when it would otherwise only paste a command the user must run; deferred, it is
-# easy to forget. Other providers ignore the key.
-_ALWAYS_LOAD_TOOLS = frozenset({"chat_needs_action"})
-_ALWAYS_LOAD_META = {"anthropic/alwaysLoad": True}
 
 
 def make_manager(service: Any) -> StreamableHTTPSessionManager:
@@ -53,15 +34,7 @@ def make_manager(service: Any) -> StreamableHTTPSessionManager:
         if access is None or "ciaobot" not in access.scopes:
             raise McpError(types.ErrorData(code=types.INVALID_REQUEST, message="Request rejected."))
         try:
-            tools = []
-            for operation in service.operation_table.values():
-                tool = service.tool_for(operation)
-                tools.append(types.Tool(
-                    name=tool.name, description=_MCP_DESCRIPTIONS.get(tool.name, tool.description),
-                    inputSchema=tool.parameters, annotations=tool.annotations,
-                    _meta=dict(_ALWAYS_LOAD_META) if tool.name in _ALWAYS_LOAD_TOOLS else None,
-                ))
-            return types.ServerResult(types.ListToolsResult(tools=tools))
+            return types.ServerResult(types.ListToolsResult(tools=domain_tools(service, claims=access.claims)))
         except McpError:
             raise
         except Exception:
@@ -70,12 +43,11 @@ def make_manager(service: Any) -> StreamableHTTPSessionManager:
     async def call_tool(request: types.CallToolRequest) -> types.ServerResult:
         from mcp.shared.exceptions import McpError
         token = _bearer.get()
-        name = request.params.name
-        if name not in service.operation_table:
-            raise McpError(types.ErrorData(code=types.INVALID_PARAMS, message="Unknown tool."))
-        status, result = await AgentDispatcher(service).dispatch(
-            token, name, request.params.arguments or {}
-        )
+        try:
+            name, arguments = resolve_call(service, request.params.name, request.params.arguments or {})
+        except ValueError:
+            raise McpError(types.ErrorData(code=types.INVALID_PARAMS, message="Unknown tool or action.")) from None
+        status, result = await AgentDispatcher(service).dispatch(token, name, arguments)
         if status == 500:
             raise McpError(types.ErrorData(code=types.INTERNAL_ERROR, message="Tool execution failed."))
         if status in (400, 401, 403, 404):

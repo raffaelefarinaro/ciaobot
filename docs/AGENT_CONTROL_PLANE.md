@@ -24,7 +24,8 @@ flowchart LR
 - **Delivery.** Ciaobot attaches a bearer grant to the managed provider's MCP
   connection. `AgentSessionRegistry` issues one grant per chat and provider;
   the managed chat shell receives no Ciaobot token or URL.
-- **Dispatch.** `routes_mcp_agent` hands each tool call to
+- **Dispatch.** `routes_mcp_agent` resolves the public tool and action through
+  `ciao/mcp_domains.py`, then hands the internal operation and its arguments to
   `AgentDispatcher.dispatch`, which verifies the token with
   `AgentSessionRegistry`, checks the grant's tool scope, resolves the operation
   from the shared table in `ciao/mcp_server.py`, validates the arguments
@@ -61,9 +62,19 @@ flowchart LR
 - An operation cannot stop its own active turn. Operations that would disconnect
   the caller — current-chat session reset/handover/archive, restart, or
   package update — are queued until that chat is idle.
-- `chat_archive` queues only the calling chat, including in an automated turn. A
+- `chat {action:'archive'}` queues only the calling chat, including in an automated turn. A
   queued receipt is provisional: the turn must finish successfully, with no
   Stop, newer send, or queued or background work.
+  For a conditional request such as “merge after CI passes, then archive”,
+  call `chat {action:'archive', after_background:true}` in the original
+  managed turn before yielding to a background worker. This requests one
+  follow-up, **not** a pending archive. A native late reply has no managed
+  grant. The follow-up runs with its own grant and checks the original
+  instruction and outcome before requesting ordinary self-archive. A failed
+  merge, missing evidence or unresolved blocker must leave the chat open.
+  Arm the check only from a person’s live turn with tracked work outstanding.
+  It expires after 30 minutes, does not survive restart and is cancelled by
+  Stop, a newer send or a change of session or workspace.
 - Operation telemetry is appended to `.runtime/mcp_tool_calls.jsonl` with
   `surface: "mcp"`; provider tool selection is appended to
   `.runtime/agent_tool_calls.jsonl`. Neither file records arguments. A provider
@@ -96,14 +107,14 @@ action, target and conditions. A wake, external payload or agent-written
 instruction cannot grant new authority. This rule guides the model; it does
 not turn chat text into a provider shell approval.
 
-For a future host action, `schedule_draft` can propose a `command` with
+For a future host action, `schedule {action:'draft'}` can propose a `command` with
 `target_current_chat: true`. The signed-in operator approves the exact command
 and creates the schedule. The scheduler can then run it without a provider
 approval card; it checks that the command, prompt, schedule timing, and
 original chat and workspace still match the approved setup. For a PR watcher,
 pin the repository, PR, base and reviewed head in the command, and have the
 command check CI before merging. Use the prompt to report the confirmed merge
-and request `chat_archive`; the current turn must finish successfully for the
+and request `chat {action:'archive'}`; the current turn must finish successfully for the
 archive to take effect.
 
 ## Managed provider configuration
@@ -124,8 +135,35 @@ terminal without a chat token.
 
 ## Operation registry
 
-`OPERATIONS` in `ciao/mcp_server.py` defines operation names and schemas.
-Managed MCP discovery lists the tools available to the calling chat.
+Managed MCP discovery exposes twelve tools. For the ten below, pass `action`
+alongside its fields, e.g. `task {action:'get', task_id:'…'}`. `request_input`
+and `file_surface` take their own arguments without an action.
+
+| Tool | Actions |
+| --- | --- |
+| `chat` | list, get, create, update, send, archive, continue, stop, handover, reload, retry, delete |
+| `task` | list, get, create, update, delete, delegate, report, add_update, link, complete, stop, resume, retry, detach |
+| `project` | list, get, repo_candidates, create, update, complete, delete |
+| `schedule` | list, draft, preview, create, update, pause, resume, run, delete |
+| `loop` | list, start, stop |
+| `webhook` | list, create, update, rotate, delete |
+| `memory` | status, add, replace, remove, ask, get_question |
+| `vault` | search, create_note, related |
+| `context` | get, logs, usage, workspaces |
+| `request_action` | command, permission_mode, device_code, system_setting, restart, provider_settings |
+
+`chat {action:'retry'}` takes `retry_action` (`set`, `stop` or `try_now`).
+Use `task {action:'link'}` with `remove:true` to unlink. Attempt controls
+take `attempt_id` and the action itself, e.g. `task {action:'resume', attempt_id:'…'}`.
+To rename a project pass `project {action:'update', project_id:'…', name:'…'}`.
+This changes only the display name. Engine-owned projects and the reserved
+names General, Automations and Claude Code CLI are protected. Restore a
+completed project in the app.
+
+`ciao/mcp_domains.py` builds discovery schemas from the internal operations
+in `ciao/mcp_server.py`. Each call is validated against the selected operation,
+not the union of all fields in its domain. Operation names remain internal
+to dispatch and telemetry.
 Browser-session administration, login/OAuth secrets, and raw server deploy
 endpoints remain PWA/operator-only. Make changes to managed operations in the
 registry and its focused MCP tests (`tests/test_mcp_server.py`,
@@ -134,16 +172,16 @@ registry and its focused MCP tests (`tests/test_mcp_server.py`,
 Memory is written directly, and what the agent is unsure of goes on `Workspace/Unsure.md`. A skill edit, a guide edit, an upstream issue or a note retirement is a proposal file under `Workspace/Proposals/` that the agent writes and checks with the local `ciao proposal-check FILE [--json]` utility (required front matter, per-type target, evidence, body, credential-shaped text; it prints every problem and never edits the file); a person files the issue or applies the edit from the file.
 
 Managed chats can save a structured memory clarification with
-`memory_queue_question_ask`. It accepts question text, optional choices and
+`memory {action:'ask'}`. It accepts question text, optional choices and
 vault note references, and an optional exact Unsure line ID. Share the returned
 `href` so the person can answer in the signed-in Memory Queue. In a later
-person-typed attended turn, `memory_queue_question_get` reads the question and
+person-typed attended turn, `memory {action:'get_question'}` reads the question and
 its answer by ID from the same workspace lifetime. Answering does not start a
 chat turn or authorize a memory edit.
 
 ## Loops
 
-`loop_start`, `loop_list` and `loop_stop` are the one way a chat asks for an
+`loop {action:'start'}`, `loop {action:'list'}` and `loop {action:'stop'}` are the one way a chat asks for an
 interval that wakes it again. A loop is a chat-owned interval schedule, not a
 `schedule` entry: the chat is the bearer token's principal, so no argument can
 aim a loop at another chat. The engine enforces the bounds (one-minute floor,
@@ -156,7 +194,7 @@ start at (`agent_hops`): 0 when the person asked for it on a turn they typed,
 otherwise one more than the asking turn. Creating one counts against the
 run's budget of 10 turn-starting calls and is refused past 3 agent hops
 (`agent_hop_limit`), so a wake-up can start another loop only until that
-chain reaches the limit. `loop_list` and `loop_stop` stay available from a
+chain reaches the limit. `loop {action:'list'}` and `loop {action:'stop'}` stay available from a
 wake-up, because stopping is the point.
 
 A schedule or webhook trigger at a depth above 0 is bounded like a loop
@@ -176,7 +214,7 @@ person's routines have none of these bounds.
 A run the person did not type (unattended, or a turn an agent started) may
 also create at most 20 chats, tasks and projects together
 (`MAX_CREATES_PER_RUN`, `create_limit`), counted on the chat with the turn
-starts. A model passed to `chat_create` must be a configured id, or a
+starts. A model passed to `chat {action:'create'}` must be a configured id, or a
 well-formed one for a provider with its own catalog, and a project name may
 not hold path separators, control, invisible-format or line-separator
 characters (Unicode `Cc`, `Cf`, `Zl`, `Zp`) or only dots; the app's routes
@@ -185,12 +223,16 @@ loads.
 
 ## Requests for the user
 
-`chat_needs_action` puts a request in front of the user in the calling chat: a
+`request_action` puts a request in front of the user in the calling chat: a
 card the user acts on. The kinds are the engine's `AGENT_ACTION_KINDS` in
 `ciao/chat_actions.py`: `command`, `permission_mode`, `device_code`,
 `system_setting` and `restart`. `limit` is the engine's own and is never
-agent-raisable. The tool takes `kind` and a `params` object holding that kind's
-values as strings.
+agent-raisable. Pass the kind as `action` and its string values in `params`,
+e.g. `request_action {action:'command', params:{command:'…', note:'why'}}`.
+For provider settings use `action:'provider_settings'` with a top-level
+`destination` (`cli_mcp` or, for a Claude.ai connector in Claude,
+`claude_hosted_connectors`) instead of `params`. Opening settings does not
+confirm sign-in.
 
 Five properties decide the shape of the surface.
 

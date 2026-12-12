@@ -2240,11 +2240,11 @@ async def test_candidate_delegation_and_resume_use_mcp_report_guidance(tmp_path:
     plane, pcm = _world(tmp_path)
     task = _create(plane, title="Candidate reporting")
     first = _delegate(plane, task)
-    assert "task_report" in _starts(pcm)[0][1]
+    assert "`task` tool with action `report`" in _starts(pcm)[0][1]
     assert "ciao task report" not in _starts(pcm)[0][1]
     await _act(plane, first["attempt"]["attempt_id"], "stop")
     await _act(plane, first["attempt"]["attempt_id"], "resume")
-    assert "task_report" in _starts(pcm)[-1][1]
+    assert "`task` tool with action `report`" in _starts(pcm)[-1][1]
     assert "ciao task report" not in _starts(pcm)[-1][1]
     await _end_turns(pcm)
 

@@ -40,6 +40,7 @@ class AgentDispatcher:
         from pydantic import ValidationError
 
         from ciao.control_plane import AgentPrincipal, ControlPlaneError
+        from ciao.mcp_domains import denied_operations
         from ciao.mcp_server import safe_mcp_error
 
         service = self._service
@@ -56,6 +57,8 @@ class AgentDispatcher:
         operation = service.operation_table.get(op)
         if operation is None:
             return 404, _envelope_error("unknown_operation", f"Unknown Ciaobot operation '{op}'.")
+        if op in denied_operations(service, access.claims or {}):
+            return 403, _envelope_error("forbidden", "This operation is disabled for this workspace.")
         if not isinstance(arguments, dict):
             return 400, _envelope_error("invalid_request", "Arguments must be a JSON object.")
 

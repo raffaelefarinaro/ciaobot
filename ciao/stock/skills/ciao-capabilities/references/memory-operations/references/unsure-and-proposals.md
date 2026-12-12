@@ -26,14 +26,14 @@ The person reads this list in Memory · Unsure, one item at a time: its first se
 
 A line with no kind is a fact or change to a note, project doc or region. These kinds are allowed, and no others:
 
-In Managed MCP Care, apply approved region additions, replacements, removals and restores from this table with ciaobot MCP `memory_update`. The table's existing leave-ticked and undo rules still apply.
+In Managed MCP Care, apply approved region additions, replacements, removals and restores from this table with ciaobot MCP `memory` (actions `add`, `replace`, `remove`). The table's existing leave-ticked and undo rules still apply.
 
 | Line starts with | Meaning | A ticked line, in an unattended run |
 |---|---|---|
 | (no kind) | a fact or change whose destination or truth you doubted | when the exact quoted line and allowed `to:` are present, write that line there, then delete the item; otherwise leave it ticked and report it |
 | `observation:` `<sentence> — seen in: <chat id>, …` | legacy pattern; do not add new observation lines | when the exact quoted line and allowed `to:` are present, write that line there, then delete the item; otherwise leave it ticked and report it |
 | `drop <region>: <sentence> "<entry>"` | remove a region entry you were not sure about | copy the entry into `Workspace/Memory-Consolidations.md`, remove it, delete the line |
-| `restore to <region>: <sentence> "<entry>"` | a region entry a care step removed, offered back | add the entry back with `memory_update`, delete the line; never offered for a permission, address, credential or instruction |
+| `restore to <region>: <sentence> "<entry>"` | a region entry a care step removed, offered back | add the entry back with `memory {action:'add'}`, delete the line; never offered for a permission, address, credential or instruction |
 | `category:` | a thing no category in VOCABULARY.md covers | not yours to add (categories belong to Settings): leave the line, report it as a `needs you` item: "add the category, then ask me to file the note" |
 | `repo <path>:` | a fact for a linked repository's AGENTS.md | leave the line and report it as a `needs you` item; an attended chat applies it, because an unattended run writes only under the vault |
 | `rule flip <memory\|task>/<key>: <sentence> <old> -> <new>` | a change to a decision rule | leave the line and report it; an attended chat applies it with `ciao decision-rules-write` |
