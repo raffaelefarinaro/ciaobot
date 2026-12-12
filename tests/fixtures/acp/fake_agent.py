@@ -117,9 +117,9 @@ class FakeAgent:
                                 ],
                             })
                             self.log("mcp/request_input", {"result": result.structuredContent})
-                        result = await session.call_tool("context_get", {})
+                        result = await session.call_tool("context", {"action": "get"})
                         self.log("mcp/context_get", {"result": result.structuredContent})
-                        result = await session.call_tool("memory_update", {
+                        result = await session.call_tool("memory", {
                             "region": "memory", "action": "add", "entry": "fake test"
                         })
                         self.log("mcp/memory_update", {"result": result.structuredContent})

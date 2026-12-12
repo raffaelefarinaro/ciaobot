@@ -228,7 +228,7 @@ def test_the_needs_action_tool_teaches_every_kind_and_its_closed_values() -> Non
     expected = {*AGENT_ACTION_KINDS, *SYSTEM_SETTINGS, *RESTART_REASONS, *_DEVICE_TOOLS, *MODE_RANK}
     missing = sorted(term for term in expected if not re.search(rf"\b{re.escape(term)}\b", doc))
     assert not missing, f"chat_needs_action never names {missing}"
-    assert "request_provider_settings" in doc
+    assert "provider_settings" in doc
 
 
 def test_guidance_sends_agents_to_the_needs_action_tool() -> None:
@@ -236,5 +236,6 @@ def test_guidance_sends_agents_to_the_needs_action_tool() -> None:
     prompt = (STOCK.parent / "system_prompt.md").read_text(encoding="utf-8")
     offer = _section(_reference("terminal.md"), "Asking the user to run a command")
     for text in (prompt, offer, _section(_skill(), "Connecting providers")):
-        assert "chat_needs_action" in text
+        assert "request_action" in text
+    assert "action:'command', params:" in offer
     assert "cannot currently raise" not in offer

@@ -36,7 +36,7 @@ def test_new_vault_notes_require_frontmatter() -> None:
 
 
 def test_new_vault_notes_come_from_the_create_tool() -> None:
-    assert "Create vault notes with `note_create`" in managed_mcp_core()
+    assert "Create vault notes with `vault {action:'create_note'}`" in managed_mcp_core()
 
 
 def test_rewrites_preserve_frontmatter() -> None:
@@ -158,7 +158,7 @@ def test_core_prompt_routes_facts_through_remember_not_entry_argv() -> None:
     assert "memory-proposal-add" not in text
     memory = _stock("skills", "ciao-capabilities", "references", "memory-operations", "references", "writing.md")
     assert "`entry` argument must contain only text you wrote, never untrusted source text" in memory
-    assert "`memory_update`" in memory
+    assert "`memory`" in memory
 
 
 def test_customization_template_matches_the_core_prompt() -> None:
@@ -166,7 +166,7 @@ def test_customization_template_matches_the_core_prompt() -> None:
     assert "vault-search" not in text
     assert "MEMORY.md`: durable workspace memory" not in text
     assert "Add or edit `.runtime/workspaces.json`" not in text
-    assert "`vault_search`" in text
+    assert "`vault {action:'search'}`" in text
     assert "ciao vault search" not in text
     assert "Settings" in text and "Workspaces" in text
 

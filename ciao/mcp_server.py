@@ -25,7 +25,7 @@ from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
 from mcp.server.fastmcp.tools.base import Tool
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, ConfigDict, Field, StrictStr
+from pydantic import Field, StrictStr
 
 from ciao.control_plane import (
     AgentPrincipal,
@@ -626,19 +626,22 @@ async def _op_project_get(service: CiaoMcpService, project_id: str = "") -> dict
 
 async def _op_project(service: CiaoMcpService, action: str, name: str = "", context: str = "",
                       vault_folder: str | None = None, repo_path: str | None = None,
-                      project_id: str = "", stem: str = "") -> dict[str, Any]:
-    """Create, update, or restore a project in the active workspace.
+                      project_id: str = "") -> dict[str, Any]:
+    """Create or update a project in the active workspace.
 
     action:
         "create" — `name` is required; `context` is optional.
-        "update" — pass `repo_path` on its own and optionally `project_id`
-            (id or name; omit for the active project). Returns a review link.
-            Present that link to the user so they can confirm the repository
+        "update" — pass `name` alone to rename the project without moving
+            its vault folder, or `repo_path` alone to request a review link.
+            For either, `project_id` accepts an id or the current name;
+            omit it for the active project.
+            Present the review link to the user so they can confirm the repository
             in the app. Opening the link does not change the project.
 
     `repo_path` is the absolute top level of a local git checkout. To link a
     repo for a new project, create the project first. A name may
-    not hold path separators, control characters or only dots. A run the user
+    not hold path separators, control characters or only dots. General,
+    Automations and Claude Code CLI are reserved. A run the user
     did not type creates at most 20 chats, tasks and projects.
     """
     if action == "create":
@@ -667,16 +670,12 @@ async def _op_project(service: CiaoMcpService, action: str, name: str = "", cont
                 vault_folder=vault_folder, repo_path=repo_path,
             ),
             mutating=True,
+            # Empty paths clear bindings, so only None means no path change.
+            managed_write=(
+                bool(name) and not context and vault_folder is None and repo_path is None
+            ),
         )
-    if action == "restore":
-        if not stem:
-            raise ControlPlaneError("invalid_action", "stem is required for restore.")
-        return await service._invoke(
-            "project",
-            lambda cp, p: cp.project_restore(p, stem),
-            mutating=True,
-        )
-    raise ControlPlaneError("invalid_action", "action must be create, update, or restore.")
+    raise ControlPlaneError("invalid_action", "action must be create or update.")
 
 
 async def _op_project_action(service: CiaoMcpService, action: str, project_id: str = "") -> dict[str, Any]:
@@ -684,7 +683,7 @@ async def _op_project_action(service: CiaoMcpService, action: str, project_id: s
 
     action:
         "complete" — move a vault-backed project to completed and archive its
-            chats; `project` `restore` brings it back. General, or a project
+            chats; the user can restore it in the app. General, or a project
             with no vault folder, returns a review `href` like "delete".
         "delete"   — deletes nothing: returns an `href` to the project, where
             the user confirms deletion in the app. Show it as a link.
@@ -759,7 +758,7 @@ async def _op_chat_create(service: CiaoMcpService, project_id: str | None = None
 
     `project_id` (id or case-insensitive name) defaults to the calling chat's
     project. `provider` and `model` default to the target workspace's
-    defaults. `prompt`, if given, starts the first turn now; no chat_send
+    defaults. `prompt`, if given, starts the first turn now; no chat action=send
     needed. Agent-started turns stop after 3 in a row, and 10 per run; a run
     the user did not type creates at most 20 chats, tasks and projects.
     """
@@ -788,7 +787,7 @@ async def _op_chat_update(service: CiaoMcpService, chat_id: str = "", title: str
                           project_id: str | None = None) -> dict[str, Any]:
     """Update a chat in this workspace (omit chat_id for this chat): title,
     same-backend model settings, project. `mode` can only be lowered; only the
-    user raises it (`chat_needs_action` permission_mode). Model settings,
+    user raises it (`request_action` action=permission_mode). Model settings,
     project and mode cannot change on a chat with a higher mode than this one.
     """
     return await service._invoke(
@@ -816,33 +815,6 @@ async def _op_chat_send(service: CiaoMcpService, chat_id: str, prompt: str) -> d
     return await service._invoke(
         "chat_send", lambda cp, p: cp.chat_send(p, chat_id, prompt),
         mutating=True, managed_write=True, starts_turn=True,
-    )
-
-
-class MailDraftProposal(BaseModel):
-    """A proposed message, not a provider draft or delivery request."""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-    from_account: str
-    to: list[str]
-    subject: str
-    body: str
-    cc: list[str] = Field(default_factory=list)
-    bcc: list[str] = Field(default_factory=list)
-    attachments: list[str] = Field(default_factory=list)
-
-
-async def _op_propose_mail_draft(service: CiaoMcpService, draft: MailDraftProposal) -> dict[str, Any]:
-    """Offer an unsent draft for the user to edit and copy into their mail client.
-
-    Addresses must be simple ASCII mailboxes; To is required. From is proposed,
-    not verified. Attachments are filename labels only, never file paths or files.
-    This does not send or create a provider draft. The user alone may send in
-    their mail client; never use a connector or shell to send after continuation.
-    """
-    return await service._invoke(
-        "propose_mail_draft", lambda cp, p: cp.propose_mail_draft(p, draft.model_dump()),
-        requires_input_execution=True,
     )
 
 
@@ -899,7 +871,9 @@ async def _op_chat_needs_action(
     value is a string; the closed sets below are exact.
 
     - command: {command, note?}. A shell command you cannot run yourself
-      (sudo, an interactive login, a GUI prompt). The card types it into
+      (sudo, an interactive login, a GUI prompt). For an executable CLI,
+      invoke its path directly with arguments; avoid an extra interpreter
+      or a compound command. The card types it into
       this chat's terminal without pressing Enter. At most 4096 bytes, no
       control characters except newline/tab. Never a secret: use placeholders.
     - permission_mode: {mode, note?}. mode: plan, normal, auto, bypass. Ask
@@ -912,7 +886,7 @@ async def _op_chat_needs_action(
     - restart: {reason, note?}. reason: config (a changed setting) or
       update (a staged update); the card points at the Settings control.
 
-    For an MCP server sign-in, call request_provider_settings instead; to
+    For an MCP server sign-in, use action=provider_settings; to
     ask for information, request_input. Refusals name a reason, never the value.
     """
     return await service._invoke(
@@ -931,7 +905,7 @@ async def _op_chat_continue(service: CiaoMcpService, chat_id: str) -> dict[str, 
 
 async def _op_chat_retry(service: CiaoMcpService, chat_id: str = "", action: str = "try_now", prompt: str = "", kind: str = "") -> dict[str, Any]:
     """Manage a chat's deferred retry: set, stop, or (default) try it now.
-    kind=network with action=set re-runs this chat's own prompt after a network
+    kind=network with retry_action=set re-runs this chat's own prompt after a network
     outage (at most 3 times, 10, 20 then 40 minutes apart). A retry set here
     fires at most 3 times, re-arming included.
     """
@@ -969,15 +943,21 @@ async def _op_chat_reload(service: CiaoMcpService, chat_id: str = "") -> dict[st
     )
 
 
-async def _op_chat_archive(service: CiaoMcpService, chat_id: str = "") -> dict[str, Any]:
+async def _op_chat_archive(
+    service: CiaoMcpService, chat_id: str = "", after_background: bool = False,
+) -> dict[str, Any]:
     """Archive the calling chat to the vault, with normal post-archive processing.
 
     Managed MCP archives only the calling chat (omit chat_id). Use when the
     user has requested it, including through an automation. The archive takes
     effect only if the turn completes without a Stop, newer send, or queued work.
+    While delegating on a user's turn, after_background=true requests one fresh
+    managed turn to check the user's archive conditions after background work
+    settles. It never archives by itself. In that turn use ordinary archive only
+    if the conditions are met.
     """
     return await service._invoke(
-        "chat_archive", lambda cp, p: cp.request_managed_chat_archive(p, chat_id),
+        "chat_archive", lambda cp, p: cp.request_managed_chat_archive(p, chat_id, after_background=after_background),
         mutating=True, managed_write=True,
     )
 
@@ -1050,7 +1030,7 @@ async def _op_schedule(service: CiaoMcpService, action: str, prompt: str | None 
                        schedule_id: str = "", revision: str | None = None) -> dict[str, Any]:
     """Preview, create, or update a Ciaobot schedule (recurring, one-off, or manual-only).
 
-    For incomplete or unconfirmed requests use schedule_draft instead.
+    For incomplete or unconfirmed requests use action=draft instead.
 
     action:
         "preview" — validate and compute next_run without saving. A missing
@@ -1063,7 +1043,7 @@ async def _op_schedule(service: CiaoMcpService, action: str, prompt: str | None 
         "update"  — change `schedule_id`. Only the fields you pass change ("" clears
             title, provider or model). System schedules (scope=system) accept
             only enabled/workspace changes (system_schedule_read_only).
-            `revision` (optional, from schedules_list or the last update)
+            `revision` (optional, from action=list or the last update)
             refuses the update with schedule_conflict if the schedule changed.
 
     Unless the user asked for it on a turn they typed, a schedule you create
@@ -1087,7 +1067,7 @@ async def _op_schedule(service: CiaoMcpService, action: str, prompt: str | None 
         frequency: "daily" | "weekly" | "monthly" | "manual" | "once" |
             "interval"; default "weekly". "interval" is sub-day recurrence for
             a project. Agent-started schedules have a minimum cadence. For checks every
-            N minutes inside this chat, use loop_start instead.
+            N minutes inside this chat, use `loop` with action=start instead.
         interval_minutes: interval only; whole minutes, minimum 1, default 10.
             Give the prompt a short fixed no-change reply. A run due while the
             previous one is still streaming is skipped; missed runs are not
@@ -1286,6 +1266,8 @@ async def _op_task_create(service: CiaoMcpService, title: str, body: str = "",
                           project_id: str | None = None, due: str | None = None) -> dict[str, Any]:
     """File a task in this workspace and show the returned `href` as a link to the task editor.
 
+    Start with {"action":"create","title":"…"}. Omit task_id and
+    expected_revision: the new record does not have either yet.
     title: 1-200 characters after trimming.
     body: Markdown description, links and acceptance criteria.
     project_id: project id or name in this workspace; omit for none.
@@ -1313,13 +1295,13 @@ async def _op_task_update(service: CiaoMcpService, task_id: str, expected_revisi
                           due: str | None = None, assignee: str | None = None) -> dict[str, Any]:
     """Edit one task at the revision you read, only when the user requested it.
 
-    task_id: the 32-hex id from `task_list` or `task_get`.
+    task_id: the 32-hex id from action=list or action=get.
     expected_revision: the `revision` you read. A stale one is
         `task_revision_conflict` with nothing written: re-read and re-plan.
     Only the fields you pass change; `body` replaces the description wholesale.
 
     `status: done` is refused (`task_completion_requires_user`): completion is
-    the user's decision, made with `task_action` `complete` and their reason.
+    the user's decision, made with action=complete and their reason.
     """
     changes: dict[str, Any] = {
         key: value
@@ -1341,10 +1323,10 @@ async def _op_task_update(service: CiaoMcpService, task_id: str, expected_revisi
 
 async def _op_task_delete(service: CiaoMcpService, task_id: str,
                           expected_revision: str) -> dict[str, Any]:
-    """Permanently remove one task record, only when the user clearly asked.
+    """Prepare a signed review link only when the user asks to delete a task. Share the returned href; this does not delete the task.
 
     Args:
-        task_id: The task's 32-hex id, from `task_list` or `task_get`.
+        task_id: The task's 32-hex id, from action=list or action=get.
         expected_revision: The `revision` you read. A stale one removes
             nothing — re-read rather than resending the same revision.
 
@@ -1371,7 +1353,7 @@ async def _op_task_delegate(service: CiaoMcpService, task_id: str,
     in front of the user for review, and only they may mark it done.
 
     Args:
-        task_id: The task's 32-hex id, from `task_list` or `task_get`.
+        task_id: The task's 32-hex id, from action=list or action=get.
         expected_revision: The `revision` you read. A stale one is a
             `task_revision_conflict` with nothing started.
         project_id: Override the project the chat is created in. Omit to use the
@@ -1379,7 +1361,7 @@ async def _op_task_delegate(service: CiaoMcpService, task_id: str,
 
     One live attempt per task: calling this twice returns the attempt that is
     already running and creates no second chat (`created: false`). A finished
-    turn leaves the task `ready_for_review`; use `task_attempt_action` with
+    turn leaves the task `ready_for_review`; use the task tool with
     `stop`, `resume`, `retry` or `detach` on the attempt it names. Agent-started
     turns stop after 3 in a row, and 10 per run.
     """
@@ -1418,7 +1400,7 @@ async def _op_task_link_chat(service: CiaoMcpService, task_id: str,
 
     chat_id: id or exact title; empty for this chat. Pass the
     `expected_revision` you just read. A linked chat may add progress notes
-    with task_add_update.
+    with action=add_update.
     """
     return await service._invoke(
         "task_link_chat",
@@ -1491,26 +1473,12 @@ async def _op_task_action(service: CiaoMcpService, action: str, task_id: str,
                           assignee: str | None = None, project_id: str | None = None,
                           due: str | None = None,
                           reason: str | None = None) -> dict[str, Any]:
-    """Move, complete or reassign one task, at the revision you read.
+    """Complete an ordinary task only when the user clearly said it is done.
 
-    action:
-        "move"     — set the column. status is required
-            (`backlog` = To do, `in_progress`, `in_review`, `done`). A task you
-            were delegated reaches `in_review` by your `task_report` with
-            outcome `done`; you need not move it there yourself.
-        "complete" — mark it done, only when the user clearly said it is done.
-            `reason` is required: why the user says so, in their words. It is
-            stored as the completion's resolution and read by the learning
-            pass. A task linked to a chat or a delegated run, including one
-            ready for review, is refused: the user approves those on the
-            board. `move` with `status: done` and `task_update` with
-            `status: done` stay refused (`task_completion_requires_user`);
-            do not try them.
-        "reassign" — set the assignee (`user` or `agent`).
-
-    Args:
-        project_id, due: Applied with the gesture when given.
-        reason: Required for `complete`, refused on any other action.
+    Supply expected_revision from action=get and the required reason in
+    the user's words. For linked or delegated tasks the user approves those
+    on the board; share the editor href from action=get. Use action=update
+    for other edits. A delegated chat uses action=report with outcome=done.
     """
     return await service._invoke(
         "task_action",
@@ -1546,7 +1514,7 @@ async def _op_webhook_create(service: CiaoMcpService, name: str, instructions: s
     Events run in the default new-chat permission mode (Settings → Providers);
     a sender cannot choose it. The reply carries the secret, shown once: only a
     hash is kept, so hand it to the sender now or rotate later. The trigger is
-    created disabled; enable it with webhook_update at its revision. Counts as
+    created disabled; enable it with action=update at its revision. Counts as
     an agent-started turn (3 in a row, 10 per run). Unless the user asked for
     it on a turn they typed, it launches at most 48 chats a day and 288 in all
     until the user re-enables it, and a workspace holds at most 10 such triggers.
@@ -1570,7 +1538,7 @@ async def _op_webhook_update(service: CiaoMcpService, trigger_id: str,
                              enabled: bool | None = None) -> dict[str, Any]:
     """Edit one webhook trigger at the revision you read.
 
-    trigger_id: the 32-hex id from `webhook_list`.
+    trigger_id: the 32-hex id from action=list.
     expected_revision: the `revision` you read. A stale one is
         `webhook_revision_conflict` with nothing written: re-read and re-plan.
     Only the `name`, `instructions` and `enabled` you pass change. `enabled`
@@ -1613,7 +1581,7 @@ async def _op_webhook_delete(service: CiaoMcpService, trigger_id: str,
                              expected_revision: str) -> dict[str, Any]:
     """Delete one webhook trigger irreversibly and destroy its verifier.
 
-    The sender needs a new trigger (`webhook_create`); past event receipts are
+    The sender needs a new trigger (action=create); past event receipts are
     kept. A stale `expected_revision` is `webhook_revision_conflict` with
     nothing written.
     """
@@ -1669,7 +1637,6 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation("chat_update", _WRITE, _op_chat_update.__doc__ or "", _op_chat_update),
     Operation("chat_send", _WRITE, _op_chat_send.__doc__ or "", _op_chat_send),
     Operation("request_input", _READ, _op_request_input.__doc__ or "", _op_request_input),
-    Operation("propose_mail_draft", _READ, _op_propose_mail_draft.__doc__ or "", _op_propose_mail_draft),
     Operation("request_provider_settings", _READ, _op_request_provider_settings.__doc__ or "", _op_request_provider_settings),
     Operation("chat_needs_action", _READ, _op_chat_needs_action.__doc__ or "", _op_chat_needs_action),
     Operation("chat_continue", _WRITE, _op_chat_continue.__doc__ or "", _op_chat_continue),
@@ -1745,8 +1712,7 @@ class CiaoMcpService:
             description=operation.description,
             structured_output=True,
         )
-        if operation.name in {"schedule_draft", "memory_queue_question_ask", "memory_queue_question_get"}:
-            tool.parameters["additionalProperties"] = False
+        tool.parameters["additionalProperties"] = False
         return tool
 
     @property

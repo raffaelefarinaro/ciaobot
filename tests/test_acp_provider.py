@@ -769,7 +769,7 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
         headers["Accept"] = "application/json, text/event-stream"
         credential = headers["Authorization"].removeprefix("Bearer ")
         body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                "params": {"name": "context_get", "arguments": {}}}
+                "params": {"name": "context", "arguments": {"action": "get"}}}
         registry = mcp.registry
         async with httpx.AsyncClient(headers=headers) as http:
             assert (await http.post(mcp.mcp_url, json=body)).status_code == 401

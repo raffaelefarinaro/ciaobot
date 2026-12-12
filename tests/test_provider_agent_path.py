@@ -414,9 +414,9 @@ def test_normal_care_uses_managed_preflight_and_preserves_schedule_overlay(tmp_p
     row, = reopened.list_entries()
     prompt = row.prompt
     preflight = prompt.split("## 0. Preflight\n", 1)[1].split("\n## 1.", 1)[0]
-    assert "call `memory_status`" in preflight
-    assert all(f"`{name}`" in preflight for name in ("note_related", "vault_search", "memory_update"))
-    assert "memory_update` by discovery only" in preflight
+    assert "call `memory {action:'status'}`" in preflight
+    assert all(f"`vault {{action:'{action}'}}`" in preflight for action in ("related", "search"))
+    assert "`memory` (add/replace/remove) by discovery only" in preflight
     assert all(f"chk {command};" in preflight for command in (
         "memory-audit", "os-audit", "vault-index", "decisions-digest",
         "decision-rules-write", "proposal-check",

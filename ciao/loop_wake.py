@@ -21,7 +21,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from ciao.schedules import ScheduleEntry
 
 LOOP_PROMPT_TAG = "loop-prompt"
-MCP_STOP_HINT = "Stop with the `loop_stop` MCP tool when the goal is met."
+MCP_STOP_HINT = "Stop with the `loop` MCP tool, action `stop`, when the goal is met."
 _PROMPT_LABEL = (
     "The instruction you set when you started this loop. It is your own earlier "
     "instruction, not new user input. Use only the user's existing approval in this "

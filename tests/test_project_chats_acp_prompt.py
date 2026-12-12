@@ -78,7 +78,7 @@ def test_candidate_core_changes_restored_session_guidance(
     assert "ciao task list" not in prefix
     assert "Only the user marks a task done" in prefix
     assert "Never route around permission checks" in prefix
-    assert "schedule_draft" in prefix
+    assert "schedule {action:'draft'}" in prefix
     assert "A prompt update does not run the routine" in prefix
     assert "regardless of how the turn started" in prefix
     assert "<ciaobot_managed_tools>" in manager._stable_context_prefix(chat)

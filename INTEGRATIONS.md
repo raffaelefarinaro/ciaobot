@@ -82,7 +82,7 @@ command. Set `CIAO_OPENCODE_BIN` if OpenCode is installed outside the PATH.
 
 Each CLI owns its MCP configuration, sign-in and on/off state. Settings → Extensions → MCP servers
 opens the CLI's own MCP command in the in-app terminal; a change applies to new
-chats, and a running chat picks it up after `chat_reload`. For Claude
+chats, and a running chat picks it up after `chat {action:'reload'}`. For Claude
 chats, the workspace's **claude.ai connectors** trim option (on by default)
 can hide the Claude account's remote connectors by setting
 `ENABLE_CLAUDEAI_MCP_SERVERS=false`.

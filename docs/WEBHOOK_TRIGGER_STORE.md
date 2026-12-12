@@ -8,7 +8,7 @@
 > endpoint that records a durable receipt for an accepted event (A3), the
 > dispatch that launches that event as an ordinary project chat (A4), the
 > Automations page that manages the triggers (A5), and the agent's own
-> management surface — the `webhook_*` MCP tools —
+> management surface — the `webhook` MCP tool —
 > together with the user/sender recipes and the capability text that describes it
 > (A6), and the session-authenticated **receipt-history read** over the same
 > journal, with a per-trigger history in that Automations page (#1044). What the
@@ -424,7 +424,7 @@ have taken.
   checked is the control plane (`workspace_webhook_*`), which refuses an
   unregistered workspace name before it reaches the store at all.
 - **A principal, a session or a login.** There is none. Management is
-  session-authenticated (`/api/*`) or agent-scoped (the `webhook_*` MCP tools); ingress is
+  session-authenticated (`/api/*`) or agent-scoped (the `webhook` MCP tool); ingress is
   authorized by one trigger's own secret. No surface turns a webhook secret into
   a user, a session or a permission.
 - **Outbound callbacks, provider-specific signature adapters, public tunnels and
@@ -467,7 +467,7 @@ have taken.
   added that read and this section's per-trigger history under the row (see **The
   receipt history** above).
 - **A6 — the agent surface, the recipes and the capabilities text.** Scoped
-  management from a chat: `webhook_list|create|update|rotate|delete`
+  management from a chat: `webhook` with action `list`, `create`, `update`, `rotate` or `delete`
   over `workspace_webhook_*` (`ciao/control_plane.py`), the five operations in the shared table (`ciao/mcp_server.py`) — each
   revision-checked exactly as the routes are, each returning the public record
   and, for create and rotate only, the one-time secret, which is never logged or

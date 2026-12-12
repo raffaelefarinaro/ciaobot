@@ -1413,12 +1413,12 @@ MAX_PROGRESS_PROMPT_CHARS = 20000
 #: How the agent says how far it got (#1064), named in full in every prompt,
 #: because a turn that ends without it is read as unfinished.
 MCP_REPORT_COMMAND = (
-    "the ciaobot MCP task_report tool with task_id `{task_id}`, outcome "
+    "the ciaobot MCP `task` tool with action `report`, task_id `{task_id}`, outcome "
     "`done`, `blocked`, or `needs_input`, and a Markdown summary"
 )
 MCP_PROGRESS_COMMAND = (
-    "call the ciaobot MCP task_get tool with task_id `{task_id}`, then call "
-    "task_add_update with that task_id, the returned revision as expected_revision, "
+    "call the ciaobot MCP `task` tool with action `get` and task_id `{task_id}`, then call "
+    "`task` with action `add_update`, that task_id, the returned revision as expected_revision, "
     "and the progress note as inline Markdown text"
 )
 

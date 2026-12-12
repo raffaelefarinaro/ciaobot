@@ -29,7 +29,7 @@ Use one active-execution check for these writes. Remove source-based denials and
 special-case grants that become redundant for these operations. Reuse the
 current MCP operations and control-plane validators. Update the tool and core
 instructions so an explicit automation request uses the appropriate direct
-operation. Keep `schedule_draft` available when the caller requests a proposal
+operation. Keep `schedule {action:'draft'}` available when the caller requests a proposal
 or the change is incomplete.
 
 ## Boundaries

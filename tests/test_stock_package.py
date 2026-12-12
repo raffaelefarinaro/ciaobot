@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from ciao.mcp_server import OPERATIONS
+from ciao.mcp_domains import domain_tools
+from ciao.mcp_server import CiaoMcpService
 from ciao.skills_inventory import MAX_SKILL_BYTES
 
 
@@ -175,12 +176,12 @@ def test_pyproject_packages_stock_data() -> None:
 
 _CARE_REFERENCES = "skills/ciao-capabilities/references/memory-operations/references/"
 _MCP_CARE_REFERENCE_TOOLS = {
-    "step-preamble.md": ("memory_update",),
-    "unsure-and-proposals.md": ("memory_update",),
-    "curation-pass-1-unsure.md": ("memory_status",),
-    "curation-pass-2-regions.md": ("memory_status", "memory_update"),
-    "curation-pass-3-stale-notes.md": ("note_related",),
-    "curation-pass-6-hygiene.md": ("note_related", "vault_search"),
+    "step-preamble.md": ("memory", "add", "replace", "remove"),
+    "unsure-and-proposals.md": ("memory", "add", "replace", "remove"),
+    "curation-pass-1-unsure.md": ("memory {action:'status'}",),
+    "curation-pass-2-regions.md": ("memory {action:'status'}", "memory", "replace", "remove"),
+    "curation-pass-3-stale-notes.md": ("vault {action:'related'}",),
+    "curation-pass-6-hygiene.md": ("vault {action:'related'}", "vault {action:'search'}"),
 }
 _MCP_CARE_PREFIX = "In Managed MCP Care,"
 
@@ -205,8 +206,9 @@ _FIELD_NAMES = {
 _DENIED_COMMANDS = {("skills/ciao-capabilities/references/terminal.md", "terminal")}
 
 
-def test_stock_instructions_name_only_real_commands_and_tools() -> None:
+def test_stock_instructions_name_only_real_commands_and_tools(tmp_path: Path) -> None:
     """A `ciao …` command must be one `ciao/cli.py` parses; a managed operation is named by its MCP tool."""
+    from types import SimpleNamespace
     from ciao.cli import build_parser
 
     commands = {
@@ -214,17 +216,21 @@ def test_stock_instructions_name_only_real_commands_and_tools() -> None:
         for action in build_parser()._actions if isinstance(getattr(action, "choices", None), dict)
         for name in action.choices
     }
-    tools = {op.name for op in OPERATIONS}
-    assert "task-rules" in commands and "vault_search" in tools
-    prefixes = "|".join(sorted({name.split("_")[0] for name in tools}))
-    tool_like = re.compile(rf"`((?:{prefixes})_[a-z_]+)`")
+    service = CiaoMcpService(SimpleNamespace(state_path=tmp_path / "state"))
+    tools = {tool.name: tool for tool in domain_tools(service)}
+    assert "task-rules" in commands and "vault" in tools
+    prefixes = "|".join(sorted({name.split("_")[0] for name in service.operation_table}))
+    tool_like = re.compile(rf"`((?:{prefixes})_[a-z_*]+)`")
     problems = []
-    for relative, text in _stock_instruction_files():
+    for relative, text in [*_stock_instruction_files(), ("system_prompt.md", (_REPO / "ciao/system_prompt.md").read_text())]:
         for command in set(re.findall(r"`ciao ([a-z][a-z-]*)", text)) - commands:
             if (relative, command) not in _DENIED_COMMANDS:
                 problems.append(f"{relative}: `ciao {command}` is not a command")
-        for name in set(tool_like.findall(text)) - tools - _FIELD_NAMES:
+        for name in set(tool_like.findall(text)) - tools.keys() - _FIELD_NAMES:
             problems.append(f"{relative}: `{name}` is not an MCP tool")
+        for name, action in re.findall(r"`(\w+) \{action:'(\w+)'", text):
+            if name not in tools or action not in tools[name].inputSchema["properties"].get("action", {}).get("enum", []):
+                problems.append(f"{relative}: unknown MCP action {name} {action}")
         if "agent CLI" in text and "open-source agent CLI" not in text:
             problems.append(f"{relative}: names the removed agent CLI")
     assert not problems, problems
