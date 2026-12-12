@@ -118,6 +118,7 @@ app_entitlements=$output/widget-app-entitlements.plist
 widget_entitlements=$output/widget-extension-entitlements.plist
 share_entitlements=$output/share-extension-entitlements.plist
 plutil -create xml1 "$app_entitlements"
+/usr/libexec/PlistBuddy -c "Add :com.apple.security.device.audio-input bool true" "$app_entitlements"
 cp release/widget-sandbox.plist "$widget_entitlements"
 cp release/share-sandbox.plist "$share_entitlements"
 for entitlements in "$app_entitlements" "$widget_entitlements" "$share_entitlements"; do

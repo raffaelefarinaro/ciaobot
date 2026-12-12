@@ -1,0 +1,134 @@
+import AVFoundation
+import Speech
+
+@MainActor
+protocol VoiceRecording {
+    func finish()
+    func cancel()
+}
+
+/// One permission sequence, audio tap and recognition task per listen. Cancellation
+/// also invalidates permission replies: a system prompt can outlive the page.
+@MainActor
+final class AppleRecording: VoiceRecording {
+    private let result: NativeVoice.RecognitionCallback
+    private var work: Task<Void, Never>?
+    private var engine: AVAudioEngine?
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var recognition: SFSpeechRecognitionTask?
+
+    init(language: String, result: @escaping NativeVoice.RecognitionCallback) {
+        self.result = result
+        work = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            // A bare SwiftPM executable lacks the privacy strings; asking TCC
+            // for access in that case would terminate the entire app.
+            guard Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil,
+                  Bundle.main.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") != nil else {
+                result(.error("Dictation requires the Ciaobot app bundle."))
+                return
+            }
+            let locale = language == "auto" ? Locale.current : Locale(identifier: language)
+            guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.supportsOnDeviceRecognition else {
+                result(.error("On-device dictation is unavailable for this language."))
+                return
+            }
+            let status = await withCheckedContinuation { continuation in
+                SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
+            }
+            guard !Task.isCancelled else { return }
+            guard status == .authorized else {
+                result(.error("Allow Speech Recognition in System Settings."))
+                return
+            }
+            let allowed = await AVCaptureDevice.requestAccess(for: .audio)
+            guard !Task.isCancelled else { return }
+            guard allowed else {
+                result(.error("Allow Microphone access in System Settings."))
+                return
+            }
+            self?.start(recognizer)
+        }
+    }
+
+    static func makeRequest() -> SFSpeechAudioBufferRecognitionRequest {
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.requiresOnDeviceRecognition = true
+        request.shouldReportPartialResults = true
+        return request
+    }
+
+    private func start(_ recognizer: SFSpeechRecognizer) {
+        guard recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else {
+            result(.error("On-device dictation is unavailable."))
+            return
+        }
+        let engine = AVAudioEngine()
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            result(.error("No microphone is available."))
+            return
+        }
+        let request = Self.makeRequest()
+        self.request = request
+        self.engine = engine
+        Self.installTap(input, request: request)
+        do {
+            try engine.start()
+        } catch {
+            result(.error("Could not start the microphone."))
+            return
+        }
+        recognition = recognizer.recognitionTask(with: request) { [weak self] response, error in
+            let text = response?.bestTranscription.formattedString
+            let final = response?.isFinal == true
+            DispatchQueue.main.async {
+                if let text, final { self?.result(.final(text)) }
+                else if error != nil { self?.result(.error("On-device dictation failed.")) }
+                else if let text { self?.result(.partial(text)) }
+            }
+        }
+        work = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(60)) } catch { return }
+            self?.finish()
+        }
+    }
+
+    // The audio thread must not inherit main-actor isolation.
+    private nonisolated static func installTap(_ input: AVAudioInputNode, request: SFSpeechAudioBufferRecognitionRequest) {
+        input.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+            request.append(buffer)
+        }
+    }
+
+    private func endAudio() {
+        work?.cancel()
+        work = nil
+        engine?.stop()
+        engine?.inputNode.removeTap(onBus: 0)
+        engine = nil
+        request?.endAudio()
+        request = nil
+    }
+
+    func finish() {
+        guard recognition != nil else {
+            cancel()
+            result(.final(""))
+            return
+        }
+        guard engine != nil else { return }
+        endAudio()
+        work = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            self?.result(.error("Dictation timed out."))
+        }
+    }
+
+    func cancel() {
+        endAudio()
+        recognition?.cancel()
+        recognition = nil
+    }
+}

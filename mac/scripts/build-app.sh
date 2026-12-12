@@ -230,6 +230,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>$minimum_system_version</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Ciaobot uses the microphone when you dictate a chat message.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Ciaobot transcribes your dictation on this Mac using on-device speech recognition.</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 $update_plist
 </dict></plist>
