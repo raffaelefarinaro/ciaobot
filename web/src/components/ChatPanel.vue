@@ -465,6 +465,20 @@
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-6 3-12 7"/></svg>
                 <span>{{ forkLoadingKey === `assistant-${i}` ? 'Forking…' : 'Fork' }}</span>
               </button>
+              <button
+                v-if="voice.canRead"
+                type="button"
+                class="message-action-btn"
+                :class="{ 'voice-playing': voice.playing === voiceKey(item) }"
+                :aria-label="voice.playing === voiceKey(item) ? 'Stop reading' : 'Listen to message'"
+                @click.stop="voice.read(voiceKey(item), item.msg.content)"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect v-if="voice.playing === voiceKey(item)" x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/>
+                  <path v-else d="M3 9h4l5-4v14l-5-4H3ZM16 8q4 4 0 8m3-11q7 7 0 14"/>
+                </svg>
+                <span>{{ voice.playing === voiceKey(item) ? 'Stop' : 'Listen' }}</span>
+              </button>
               </template>
               <!-- One footer per turn, on its last bubble: the merged answer
                    carries the model and token usage, the turn's last row the
@@ -1099,6 +1113,21 @@
           </div>
         </div>
       </template>
+      <ChatVoiceDock
+        v-else-if="voice.open"
+        v-model:follow="voice.follow"
+        v-model:language="voice.language"
+        v-model:rate="voice.rate"
+        :phase="voice.phase"
+        :caption="voice.caption"
+        :muted="voice.muted"
+        :sound="voice.sound"
+        @mute="voice.mute"
+        @sound="voice.toggleSound"
+        @end="voice.end"
+        @submit="voice.submit"
+        @interrupt="voice.interrupt"
+      />
       <template v-else>
         <!-- The command surface: staged attachments, the prompt, then one bar
              with the model, attach and the forward action. Same
@@ -1307,7 +1336,14 @@
             />
             <span v-if="inputText.trim()" class="composer-kbd" aria-hidden="true"><kbd>{{ sendChordLabel }}</kbd> send</span>
             <!-- While streaming: empty composer → stop; any draft → queue. -->
+            <ChatVoiceButtons
+              v-if="voice.available && !showStopAction && !hasComposerContent && !voiceState.blocked"
+              :available="!voiceState.loading"
+              @dictate="voice.start(true)"
+              @start="voice.start()"
+            />
             <button
+              v-else
               class="send-btn"
               :class="{ 'is-stop': showStopAction }"
               :disabled="!showStopAction && !canSend"
@@ -1538,6 +1574,9 @@ import ComposerAttachmentChip from './ComposerAttachmentChip.vue'
 import ComposerDropOverlay from './ComposerDropOverlay.vue'
 import ComposerImageChip from './ComposerImageChip.vue'
 import ComposerSurface from './ComposerSurface.vue'
+import ChatVoiceButtons from './ChatVoiceButtons.vue'
+import ChatVoiceDock from './ChatVoiceDock.vue'
+import { useChatVoice } from '../composables/useChatVoice'
 import { markChatRailArrival, takeChatRailArrival, useChatRail } from '../composables/useChatRail'
 import { chatDetailsClosed, rememberChatDetails } from '../lib/chatDetailsPref'
 import { useChatView } from '../composables/useChatView'
@@ -4776,6 +4815,50 @@ const assistantBubbleMessages = computed(() => renderItems.value
 const fileMentions = useFileMentions(() => fileMentionContext.value, () => assistantBubbleMessages.value, () => view.isStreaming)
 const transcriptEmpty = computed(() => renderItems.value.length === 0)
 
+// Server history can replace the optimistic timestamp. Keep the turn and
+// reply fingerprint stable across navigation without retaining conversation text.
+const voiceKeys = new WeakMap<ChatMessage, { text: string; hash: number }>()
+function voiceKey(item: RenderItem & { kind: 'assistant' }) {
+  const text = item.msg.content
+  const cached = voiceKeys.get(item.msg)
+  if (cached?.text === text) return `${item.turnIndex}:${cached.hash}`
+  let hash = 0
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash, 31) + text.charCodeAt(i) | 0
+  voiceKeys.set(item.msg, { text, hash })
+  return `${item.turnIndex}:${hash}`
+}
+const lastVoiceReply = computed(() => {
+  const items = renderItems.value
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]
+    if (item.kind === 'assistant' && !item.msg.is_error && item.msg.content?.trim()) {
+      return { key: voiceKey(item), text: item.msg.content }
+    }
+  }
+  return undefined
+})
+const voiceState = {
+  get active() { return !props.inactive && !!chat.value },
+  get blocked() {
+    return !!chat.value?.archived || hasComposerContent.value || uploadsInFlight.value || modeWritePending.value
+      || store.chatNeedsInput(props.chatId) || !!activeCapabilityQuestions.value.length || !!needsYouActions.value.length
+  },
+  get loading() { return view.messageHistoryLoading },
+  get streaming() { return view.isStreaming },
+  get reply() { return lastVoiceReply.value },
+}
+const voice = useChatVoice(props.chatId, voiceState, text => {
+  if (voiceState.blocked || view.isStreaming) return false
+  inputText.value = text
+  return !!send()
+}, text => {
+  if (!inputText.value) inputText.value = text
+  nextTick(() => { autoResize(); inputEl.value?.focus() })
+}, () => store.stopChat(props.chatId))
+watch(() => voice.error, body => {
+  if (body) store.pushToast({ chat_id: props.chatId, title: 'Listen', body })
+})
+
 // One consistent full-screen state for "this chat isn't ready to show yet" —
 // previously this forked three ways depending on whether stale cached
 // messages happened to already be in the store (full skeleton vs. a small
@@ -5046,6 +5129,7 @@ function send() {
       requestAnimationFrame(() => scrollToBottom())
     })
   })
+  return true
 }
 
 
@@ -6714,6 +6798,10 @@ onMounted(() => {
 
 .message-action-btn:disabled {
   cursor: default;
+}
+.message-wrap .message-actions > .message-action-btn.voice-playing {
+  color: var(--accent);
+  opacity: 1;
 }
 
 /* Touch: the row keeps its 28px visual but each button grows a 44px hit
