@@ -539,6 +539,14 @@ In a narrow chat split, the composer hides the send shortcut hint to make
 room for its controls. The provider label can ellipsise if space is still
 tight; the model button retains its full accessible name and tooltip.
 
+### Native chat voice
+
+The Mac and iPhone apps expose `window.webkit.messageHandlers.ciaoVoice`. Regular browsers show no voice controls, even when browser speech synthesis is available. **Dictate** saves the composer selection before the textarea unmounts and restores an editable draft. **Listen** beside **Fork** plays one answer without enabling the microphone. **Start voice mode** (Control–Option–V) uses the existing chat send path and pauses for questions and approvals.
+
+For an automatic reply, `speak` carries `monitor: true` or `false` according to mic mute. Standalone playback omits the field. `level` events drive the two traces; volume alone never changes turns. A native `interrupt` event promotes the same recognition session, preserving the opening words. A late playback `end` cannot end that capture.
+
+For device QA, try a short clap and then a full sentence over a spoken reply. Check the speaker at normal volume as well as headphones. The clap and speaker echo should leave playback running; sustained speech should stop it and submit the sentence once, including its first word. Repeat while muted and with standalone **Listen**: neither should capture speech.
+
 ### Chat permission mode picker
 
 The normal chat composer model picker changes the saved permission mode for that chat through the existing chat update API. The control is `PermissionModeMenu.vue`, a Reka radio menu button (the shared `MenuSelect.vue`, which the narrow footer's Thinking control also uses) under the model list: the button names the current mode and what it allows, the menu lists the four modes, and the button is `aria-disabled` while a write is pending. A pick with a pointer keeps the picker open: `ModelSelector` ignores outside-interaction events that come from a menu layer or from a menu item already unmounted by the pick. `model-picker-footer.spec.ts` picks with a mouse and a tap. Changes apply to subsequent turns, not a reply already running; queued or external turns may start before the write settles. The picker shows that as one line (*Applies to your next message, not a reply already running.*) and keeps the full sentence as the button's `aria-describedby` and the line's tooltip. While pending, ordinary sends from that composer are paused without clearing the draft, while Stop and recovery remain available. `touch-targets.spec.ts` covers the picker and its menu at constrained viewport sizes, a 195px-wide (200% zoom) phone and touch targets; component coverage lives in `ChatPanelRetry.test.ts`, `PermissionModeMenu.test.ts`, `ModelSelector.test.ts` and `ComposerModelPickerLayout.test.ts`.

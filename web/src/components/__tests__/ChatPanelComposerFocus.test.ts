@@ -174,7 +174,73 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   document.body.innerHTML = ''
+})
+
+test.each([true, false])('Listen beside Fork requires a native bridge (native: %s)', async native => {
+  vi.stubGlobal('speechSynthesis', {})
+  if (native) vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage: vi.fn() } } })
+  const { wrapper, store } = await mountLayout()
+  store.messages[CHAT_ID] = [{ role: 'assistant', content: 'Ready', timestamp: '2026-11-13T09:00:05Z' }]
+  await flushPromises()
+  const fork = wrapper.get('[aria-label="Fork conversation from here"]')
+  const listen = wrapper.find('[aria-label="Listen to message"]')
+  expect(listen.exists()).toBe(native)
+  if (native) expect(fork.element.nextElementSibling).toBe(listen.element)
+  wrapper.unmount()
+})
+
+describe('native composer dictation', () => {
+  const postMessage = vi.fn()
+  beforeEach(() => {
+    vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
+  })
+
+  test.each([
+    ['inserts at the caret', 'one three', 4, 4],
+    ['replaces the selection', 'one old three', 4, 7],
+    ['appends without a caret', 'one', null, null],
+  ] as const)('%s and restores focus without sending attachments', async (_, draft, start, end) => {
+    const { wrapper, store } = await mountLayout()
+    const send = vi.spyOn(store, 'sendMessage')
+    expect(wrapper.find('[aria-label="Start voice mode"]').exists()).toBe(true)
+    store.addPendingFiles(CHAT_ID, [{ ref: `drop_${'a'.repeat(32)}`, name: 'brief.pdf' }])
+    await nextTick()
+    expect(wrapper.find('[aria-label="Start voice mode"]').exists()).toBe(false)
+    const input = wrapper.get<HTMLTextAreaElement>('textarea.chat-input')
+    await input.setValue(draft)
+    input.element.setSelectionRange(start ?? 0, end ?? 0)
+    if (start === null) input.element.blur()
+    expect(wrapper.get('.composer-bar .send-btn').attributes('disabled')).toBeUndefined()
+    await wrapper.get('[aria-label="Dictate"]').trigger('click')
+    const listen = postMessage.mock.calls.find(([message]) => message.op === 'listen')?.[0]
+    expect(listen).toBeDefined()
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id: listen.id, type: 'final', text: 'two' } }))
+    await flushPromises()
+    const restored = wrapper.get<HTMLTextAreaElement>('textarea.chat-input').element
+    expect(restored.value).toBe(start === null ? 'one two' : 'one two three')
+    expect(document.activeElement).toBe(restored)
+    expect([restored.selectionStart, restored.selectionEnd]).toEqual([7, 7])
+    expect(wrapper.get('.file-chip').text()).toContain('brief.pdf')
+    expect(send).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  test('cancel restores the selected draft', async () => {
+    const { wrapper } = await mountLayout()
+    const input = wrapper.get<HTMLTextAreaElement>('textarea.chat-input')
+    await input.setValue('keep this')
+    input.element.setSelectionRange(5, 9)
+    await wrapper.get('[aria-label="Dictate"]').trigger('click')
+    await wrapper.get('[aria-label="Cancel"]').trigger('click')
+    await flushPromises()
+    const restored = wrapper.get<HTMLTextAreaElement>('textarea.chat-input').element
+    expect(restored.value).toBe('keep this')
+    expect(document.activeElement).toBe(restored)
+    expect([restored.selectionStart, restored.selectionEnd]).toEqual([5, 9])
+    wrapper.unmount()
+  })
 })
 
 describe('composer focus on opening a chat', () => {

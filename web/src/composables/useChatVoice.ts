@@ -6,11 +6,18 @@ type Phase = 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'e
 type VoiceState = {
   active: boolean
   blocked: boolean
+  hasDraft: boolean
   streaming: boolean
   loading: boolean
   reply?: { key: string; text: string }
 }
 type NativeVoice = { postMessage: (message: Record<string, unknown>) => void }
+type VoiceEvent = { id: string; type: string; text?: string; mic?: number | string; output?: number | string }
+function appendLevel(history: number[], value: number | string | undefined) {
+  if (value === undefined || !Number.isFinite(Number(value))) return
+  history.push(Math.max(0, Math.min(1, Number(value))))
+  if (history.length > 38) history.shift()
+}
 type Session = { heard: string; muted: boolean; waiting: false | 'queued' | 'running' }
 // A navigation can remount a panel. A fresh app launch must never open a microphone.
 const sessions = new Map<string, Session>()
@@ -43,7 +50,8 @@ export function useChatVoice(
     .webkit?.messageHandlers?.ciaoVoice
   const visible = ref(!document.hidden)
   const voice = reactive({
-    available: !!bridge, canRead: !!bridge || !!window.speechSynthesis,
+    available: !!bridge, canRead: !!bridge,
+    levels: { mic: [] as number[], output: [] as number[] },
     open: false, phase: 'paused' as Phase, caption: '', muted: false, playing: '', error: '',
     sound: useStorage('ciao.voice.sound', true), follow: useStorage('ciao.voice.follow', true),
     language: useStorage('ciao.voice.language', 'auto'), rate: useStorage('ciao.voice.rate', 1),
@@ -52,23 +60,25 @@ export function useChatVoice(
   let session: Session | undefined
   let current = ''
   let capture = false
+  let automaticReply = false
   let chunks: string[] = []
   let afterSpeech: (() => void) | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   const active = () => state.active && visible.value
-  const ready = () => active() && !state.blocked && !state.loading
+  const ready = (dictation = false) => active() && !state.blocked && !state.loading && (dictation || !state.hasDraft)
   const latest = () => state.reply?.key ?? ''
 
   function cancel() {
     clearTimeout(timer)
     const id = current
     current = ''
+    automaticReply = false
+    voice.levels.mic.length = voice.levels.output.length = 0
     chunks = []
     afterSpeech = undefined
     voice.playing = ''
     if (!id) return
-    if (bridge) bridge.postMessage({ op: capture ? 'cancel' : 'stop', id })
-    else window.speechSynthesis?.cancel()
+    bridge?.postMessage({ op: capture ? 'cancel' : 'stop', id })
   }
   function leave() {
     cancel()
@@ -89,7 +99,7 @@ export function useChatVoice(
   }
   function listen(dictation = false) {
     cancel()
-    if (!bridge || !ready() || state.streaming) return
+    if (!bridge || !ready(dictation) || state.streaming) return
     if (voice.muted) {
       voice.phase = 'paused'
       voice.caption = 'Microphone muted'
@@ -116,19 +126,12 @@ export function useChatVoice(
       voice.phase = 'speaking'
       voice.caption = text
     }
-    if (bridge) {
-      bridge.postMessage({ op: 'speak', id, text, language: voice.language, rate: voice.rate })
-    } else {
-      const utterance = new SpeechSynthesisUtterance(text)
-      if (voice.language !== 'auto') utterance.lang = voice.language
-      utterance.rate = voice.rate
-      utterance.onend = () => receive({ id, type: 'end' })
-      utterance.onerror = () => receive({ id, type: 'error' })
-      window.speechSynthesis.speak(utterance)
-    }
+    bridge?.postMessage({ op: 'speak', id, text, language: voice.language, rate: voice.rate,
+      ...(automaticReply ? { monitor: !voice.muted } : {}) })
   }
-  function speak(id: string, text: string, done: () => void) {
+  function speak(id: string, text: string, done: () => void, conversational = false) {
     cancel()
+    automaticReply = conversational
     voice.error = ''
     voice.playing = id
     chunks = speechChunks(text)
@@ -159,7 +162,7 @@ export function useChatVoice(
         if (voice.follow) listen()
         else end()
       }
-      if (voice.sound) speak(reply.key, reply.text, finish)
+      if (voice.sound) speak(reply.key, reply.text, finish, true)
       else finish()
     } else if (session.waiting === 'running') {
       session.waiting = false
@@ -174,7 +177,7 @@ export function useChatVoice(
     } else if (!current) listen()
   }
   function start(dictation = false) {
-    if (!bridge || !ready() || state.streaming) return
+    if (!bridge || !ready(dictation) || state.streaming) return
     sessions.delete(key)
     leave()
     voice.open = true
@@ -185,17 +188,37 @@ export function useChatVoice(
     }
     listen(dictation)
   }
-  function receive({ id, type, text }: { id: string; type: string; text?: string }) {
+  function receive({ id, type, text, mic, output }: VoiceEvent) {
     if (!id || current !== id || !active()) return
+    if (type === 'level') {
+      if (!voice.muted && (capture || automaticReply)) appendLevel(voice.levels.mic, mic)
+      if (!capture && voice.open) appendLevel(voice.levels.output, output)
+      return
+    }
+    if (type === 'interrupt') {
+      if (!automaticReply || !session || voice.muted || !ready() || state.streaming) return
+      // Native keeps the same recognizer and ID so the first second isn't lost.
+      session.heard = voice.playing
+      voice.playing = ''
+      chunks = []
+      afterSpeech = undefined
+      automaticReply = false
+      capture = true
+      voice.levels.output.length = 0
+      voice.phase = 'listening'
+      voice.caption = text ?? ''
+      return
+    }
     if (type === 'error') { fail(text || 'Audio unavailable. Check device permissions.'); return }
     if (!capture && type === 'end') { current = ''; nextChunk(); return }
-    if (!capture || !ready() || state.streaming || voice.muted) return
+    if (!capture || !ready(!session) || state.streaming || voice.muted) return
     if (type === 'partial') {
       voice.caption = text || ''
       return
     }
     if (type !== 'final') return
     current = ''
+    voice.levels.mic.length = 0
     clearTimeout(timer)
     const words = text?.trim()
     if (!words) { fail('No speech detected. Try again.'); return }
@@ -227,6 +250,10 @@ export function useChatVoice(
   function mute() {
     if (!session) return
     session.muted = voice.muted = !voice.muted
+    if (automaticReply && current) {
+      voice.levels.mic.length = 0
+      bridge?.postMessage({ op: 'monitor', id: current, enabled: !voice.muted })
+    }
     if (!voice.playing && voice.phase !== 'thinking') listen()
   }
   function toggleSound() {
@@ -246,8 +273,13 @@ export function useChatVoice(
       else start()
     }
   }
-  watch([active, () => state.blocked, () => state.loading, () => state.streaming, latest], () => {
+  watch([active, () => state.blocked, () => state.loading, () => state.hasDraft, () => state.streaming, latest], () => {
     if (!active() || state.blocked || state.loading) { leave(); return }
+    if (voice.open && !session && state.streaming) { leave(); return }
+    if (state.hasDraft) {
+      if (session) leave()
+      return
+    }
     if (!session) {
       session = sessions.get(key)
       if (!session) return

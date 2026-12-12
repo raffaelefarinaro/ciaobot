@@ -7,9 +7,9 @@ import { useChatVoice } from './useChatVoice'
 const post = vi.fn()
 const send = vi.fn(() => true)
 const draft = vi.fn()
-function pane(key: string) {
-  vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage: post } } })
-  const state = reactive({ active: true, blocked: false, loading: false, streaming: false,
+function pane(key: string, native = true) {
+  if (native) vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage: post } } })
+  const state = reactive({ active: true, blocked: false, hasDraft: false, loading: false, streaming: false,
     reply: { key: 'old', text: 'Old reply' } })
   let voice!: ReturnType<typeof useChatVoice>
   const wrapper = mount(defineComponent({ setup() {
@@ -23,6 +23,83 @@ function event(type: string, text = '', id = last().id) {
   window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text } }))
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks() })
+
+test('browser speech synthesis does not expose native-only Listen', () => {
+  vi.stubGlobal('speechSynthesis', { speak: vi.fn() })
+  const p = pane('browser', false)
+  expect(p.voice.canRead).toBe(false)
+  p.close()
+})
+
+test('a draft allows dictating but blocks automatic voice submissions', () => {
+  const p = pane('draft')
+  p.state.hasDraft = true
+  p.voice.start()
+  expect(p.voice.open).toBe(false)
+  p.voice.start(true)
+  event('final', 'a phrase')
+  expect(draft).toHaveBeenCalledWith('a phrase')
+  expect(send).not.toHaveBeenCalled()
+  p.close()
+})
+
+test('an incoming turn releases an active dictation without editing the draft', async () => {
+  const p = pane('incoming')
+  p.state.hasDraft = true
+  p.voice.start(true)
+  const id = last().id
+  p.state.streaming = true
+  await nextTick()
+  expect(last()).toEqual({ op: 'cancel', id })
+  event('final', 'late', id)
+  expect(draft).not.toHaveBeenCalled()
+  p.close()
+})
+
+test('muting while waiting suppresses reply monitoring and automatic capture', async () => {
+  const p = pane('muted')
+  p.voice.start()
+  event('final', 'Hello')
+  p.voice.mute()
+  p.state.reply = { key: 'next', text: 'Hello again' }
+  await nextTick()
+  expect(last().op).toBe('speak')
+  expect(last().monitor).toBe(false)
+  event('end')
+  expect(p.voice.phase).toBe('paused')
+  p.voice.end()
+  p.close()
+})
+
+test('only confirmed interruptions take over a reply, retaining the first words', async () => {
+  const p = pane('duplex')
+  p.voice.start()
+  event('final', 'Explain')
+  p.state.reply = { key: 'r', text: 'A long answer' }
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', monitor: true })
+  const id = last().id
+  window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'level', mic: '0.6', output: 0.9 } }))
+  expect(p.voice.levels.mic.at(-1)).toBe(0.6)
+  expect(p.voice.levels.output.at(-1)).toBe(0.9)
+  expect(p.voice.phase).toBe('speaking')
+  p.voice.mute()
+  expect(last()).toEqual({ op: 'monitor', id, enabled: false })
+  event('interrupt', 'Noise')
+  expect(p.voice.phase).toBe('speaking')
+  p.voice.mute()
+  expect(last()).toEqual({ op: 'monitor', id, enabled: true })
+  event('interrupt', 'Actually')
+  event('end')
+  expect(p.voice.caption).toBe('Actually')
+  expect(p.voice.phase).toBe('listening')
+  expect(p.voice.levels.output).toHaveLength(0)
+  event('final', 'Actually stop')
+  expect(send.mock.calls).toEqual([['Explain'], ['Actually stop']])
+  expect(p.voice.phase).toBe('thinking')
+  p.voice.end()
+  p.close()
+})
 
 test('dictation edits only; late recognition cannot send after closing', () => {
   const p = pane('dictate')
@@ -68,6 +145,9 @@ test('one-off Listen never enables the microphone and can be stopped', () => {
   const p = pane('single')
   p.voice.read('a', 'Hello')
   expect(last().op).toBe('speak')
+  expect(last()).not.toHaveProperty('monitor')
+  event('interrupt', 'noise')
+  expect(p.voice.playing).toBe('a')
   event('end')
   expect(p.voice.playing).toBe('')
   p.voice.read('a', 'Hello')

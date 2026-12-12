@@ -5,8 +5,23 @@ import ChatVoiceDock from '../ChatVoiceDock.vue'
 
 const props = {
   phase: 'listening' as const, caption: '', muted: false, sound: true,
-  follow: true, language: 'auto', rate: 1,
+  follow: true, language: 'auto', rate: 1, levels: { mic: [] as number[], output: [] as number[] },
 }
+
+it('renders separate live input and output traces and clears the mic when muted', async () => {
+  const dock = mount(ChatVoiceDock, { props: { ...props, phase: 'speaking' } })
+  const trace = (name: string) => dock.get(`.waves .${name}`).attributes('d')
+  const silent = trace('mic')
+  await dock.setProps({ levels: { mic: [0.4], output: [0.9] } })
+  expect(trace('mic')).not.toBe(silent)
+  const output = trace('output')
+  await dock.setProps({ muted: true })
+  expect(trace('mic')).toBe(silent)
+  expect(trace('output')).toBe(output)
+  await dock.setProps({ phase: 'listening', muted: false })
+  expect(dock.find('.waves .output').exists()).toBe(false)
+  dock.unmount()
+})
 
 it('can finish capture before the first partial and interrupt a turn independently of mute', async () => {
   const dock = mount(ChatVoiceDock, { props })

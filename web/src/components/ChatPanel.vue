@@ -1119,6 +1119,7 @@
         v-model:language="voice.language"
         v-model:rate="voice.rate"
         :phase="voice.phase"
+        :levels="voice.levels"
         :caption="voice.caption"
         :muted="voice.muted"
         :sound="voice.sound"
@@ -1337,13 +1338,14 @@
             <span v-if="inputText.trim()" class="composer-kbd" aria-hidden="true"><kbd>{{ sendChordLabel }}</kbd> send</span>
             <!-- While streaming: empty composer → stop; any draft → queue. -->
             <ChatVoiceButtons
-              v-if="voice.available && !showStopAction && !hasComposerContent && !voiceState.blocked"
+              v-if="showVoiceButtons"
+              :has-draft="hasComposerContent"
               :available="!voiceState.loading"
-              @dictate="voice.start(true)"
+              @dictate="startDictation"
               @start="voice.start()"
             />
             <button
-              v-else
+              v-if="!showVoiceButtons || hasComposerContent"
               class="send-btn"
               :class="{ 'is-stop': showStopAction }"
               :disabled="!showStopAction && !canSend"
@@ -4839,22 +4841,61 @@ const lastVoiceReply = computed(() => {
 })
 const voiceState = {
   get active() { return !props.inactive && !!chat.value },
+  get hasDraft() { return hasComposerContent.value },
   get blocked() {
-    return !!chat.value?.archived || hasComposerContent.value || uploadsInFlight.value || modeWritePending.value
+    return !!chat.value?.archived || uploadsInFlight.value || modeWritePending.value
       || store.chatNeedsInput(props.chatId) || !!activeCapabilityQuestions.value.length || !!needsYouActions.value.length
   },
   get loading() { return view.messageHistoryLoading },
   get streaming() { return view.isStreaming },
   get reply() { return lastVoiceReply.value },
 }
+// The voice dock unmounts the textarea, so save its range before opening it.
+let dictation: { text: string; start: number; end: number } | undefined
+function startDictation() {
+  const el = inputEl.value
+  const text = inputText.value
+  const focused = el && document.activeElement === el
+  dictation = {
+    text,
+    start: focused ? el.selectionStart : text.length,
+    end: focused ? el.selectionEnd : text.length,
+  }
+  voice.start(true)
+  if (!voice.open) dictation = undefined
+}
 const voice = useChatVoice(props.chatId, voiceState, text => {
-  if (voiceState.blocked || view.isStreaming) return false
+  if (voiceState.blocked || voiceState.hasDraft || view.isStreaming) return false
   inputText.value = text
   return !!send()
 }, text => {
-  if (!inputText.value) inputText.value = text
-  nextTick(() => { autoResize(); inputEl.value?.focus() })
+  if (!dictation) {
+    // A deferred hands-free send already left its text in the composer.
+    if (!inputText.value) inputText.value = text
+    nextTick(() => { autoResize(); focusComposer() })
+    return
+  }
+  const current = inputText.value
+  const range = current === dictation.text ? dictation : undefined
+  const before = current.slice(0, range?.start ?? current.length)
+  const after = current.slice(range?.end ?? current.length)
+  const inserted = before + (/\S$/.test(before) ? ' ' : '') + text
+  inputText.value = inserted + (/^[^\s.,!?;:]/.test(after) ? ' ' : '') + after
+  dictation = { text: inputText.value, start: inserted.length, end: inserted.length }
 }, () => store.stopChat(props.chatId))
+const showVoiceButtons = computed(() => voice.available && !voiceState.streaming && !voiceState.blocked)
+watch(() => voice.open, async open => {
+  if (open || !dictation) return
+  const range = dictation
+  dictation = undefined
+  // Wait for v-model to populate the remounted textarea before setting its range.
+  await nextTick()
+  const el = inputEl.value
+  if (!el || !voiceState.active || document.hidden) return
+  autoResize()
+  el.focus()
+  if (inputText.value === range.text) el.setSelectionRange(range.start, range.end)
+})
 watch(() => voice.error, body => {
   if (body) store.pushToast({ chat_id: props.chatId, title: 'Listen', body })
 })

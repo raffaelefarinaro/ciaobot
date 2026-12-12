@@ -1,7 +1,7 @@
 <template>
   <ComposerSurface class="voice-dock" role="group" :aria-label="dictating ? 'Dictation' : 'Voice mode'">
     <div class="row top">
-      <span class="status" role="status" :class="{ error: phase === 'error' }">{{ status }}</span>
+      <span class="status" role="status" :class="phase">{{ status }}</span>
       <button v-if="!dictating" type="button" class="btn-icon" :aria-label="soundLabel" :title="soundLabel" @click="emit('sound')">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M3 9h4l5-4v14l-5-4H3Z" />
@@ -40,8 +40,11 @@
         </DialogPortal>
       </DialogRoot>
     </div>
-    <div class="waves" aria-hidden="true" :class="{ quiet: !active }">
-      <i v-for="(height, index) in bars" :key="index" :style="{ height: `${height}px` }" />
+    <div class="waves" aria-hidden="true">
+      <svg viewBox="0 0 450 60" preserveAspectRatio="none">
+        <path v-if="phase === 'speaking'" class="output" :d="trace(levels.output, -1)" />
+        <path class="mic" :d="trace(muted ? [] : levels.mic, phase === 'speaking' ? 1 : 0)" />
+      </svg>
     </div>
     <div class="caption" aria-live="polite">{{ micPaused ? 'Unmute to continue.' : caption }}</div>
     <div class="row actions">
@@ -84,6 +87,7 @@ import SettingsSwitch from './settings/SettingsSwitch.vue'
 const props = defineProps<{
   phase: 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
   caption: string
+  levels: { mic: number[]; output: number[] }
   muted: boolean
   sound: boolean
   follow: boolean
@@ -104,7 +108,6 @@ const languages = {
 const rates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
 const dictating = computed(() => props.phase === 'dictating')
 const micPaused = computed(() => props.muted && (props.phase === 'listening' || props.phase === 'paused'))
-const active = computed(() => props.phase === 'speaking' || (!props.muted && (props.phase === 'listening' || dictating.value)))
 const status = computed(() => micPaused.value ? 'Microphone muted' : ({
   listening: 'Listening…',
   dictating: 'Dictating…', thinking: 'Thinking…', speaking: 'Speaking…', paused: 'Paused', error: 'Voice unavailable',
@@ -118,13 +121,18 @@ const submitLabel = computed(() => {
   return dictating.value ? 'Use text' : 'Send'
 })
 
-// Decorative phase indicator, not microphone level data.
-const bars = computed(() => Array.from({ length: 75 }, (_, i) => {
-  const x = i / 74
-  const envelope = Math.sin(Math.PI * x) ** 1.6
-  const wave = Math.abs(Math.sin(x * 14 + (props.phase === 'speaking' ? 2 : 0)))
-  return 3 + Math.round(49 * envelope * (0.18 + 0.82 * wave) * (0.32 + 0.68 * Math.abs(Math.sin(i * 12.3))))
-}))
+// Mirror recent samples out from the centre. During playback keep the two
+// channels on opposite sides of the baseline so neither obscures the other.
+function trace(samples: number[], side: -1 | 0 | 1) {
+  let path = ''
+  for (let i = -37; i <= 37; i++) {
+    const age = Math.abs(i)
+    const amplitude = Math.round((samples.at(-1 - age) ?? 0) * 25 * Math.min(1, (38 - age) / 8))
+    const y = side ? 30 + side * 2 : 30 - amplitude
+    path += `M${225 + 6 * i} ${y}v${side ? side * amplitude : 2 * amplitude}`
+  }
+  return path
+}
 </script>
 
 <style scoped>
@@ -142,12 +150,15 @@ const bars = computed(() => Array.from({ length: 75 }, (_, i) => {
 .status.error { color: var(--error-text); }
 .status.error::before { background: currentColor; }
 .top .btn-icon, .end { color: var(--fg2); }
-.voice-dock svg:not(.app-icon) {
+.voice-dock button svg:not(.app-icon) {
   width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: square;
 }
-.waves { display: flex; height: 54px; align-items: center; justify-content: center; gap: min(3px, 0.66cqi); }
-.waves i { width: 3px; border-radius: var(--radius-pill); background: var(--accent); }
-.waves.quiet i { max-height: 3px; }
+.voice-dock { --voice-output: color-mix(in srgb, var(--accent2) 55%, var(--fg)); }
+.status.speaking::before { background: var(--voice-output); }
+.waves { height: 54px; margin: 0 auto; width: min(100%, 450px); }
+.waves svg { width: 100%; height: 100%; fill: none; stroke-width: 3; stroke-linecap: round; }
+.mic { stroke: var(--accent); }
+.output { stroke: var(--voice-output); }
 .caption {
   text-align: center; text-wrap: balance; overflow-wrap: anywhere; font-size: calc(var(--text-lg) * 1.18);
   line-height: 1.35; margin: 0 auto 12px; max-width: 570px; min-height: 48px;
@@ -166,8 +177,6 @@ const bars = computed(() => Array.from({ length: 75 }, (_, i) => {
 .voice-sheet select { max-width: 100%; min-height: var(--touch); width: auto; }
 .done { color: var(--accent); font-weight: 600; }
 @container voice (max-width: 450px) {
-  .waves i:nth-child(-n+13), .waves i:nth-last-child(-n+13) { display: none; }
-  .waves { gap: min(3px, 1cqi); }
   .caption { font-size: calc(var(--text-lg) * 1.06); }
 }
 @container voice (max-width: 230px) {
