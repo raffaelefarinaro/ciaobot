@@ -6,10 +6,16 @@ import { boot, COMPOSER, isolate } from '../support/app'
 // user's message, no reply) while the fresh history is on its way. The client
 // here still believes the turn runs (the events snapshot keeps listing it),
 // which is the case where the live UI used to put that stale tail on screen.
-test('reopening a chat whose turn finished elsewhere shows the loading state, then the reply', async ({ page, browserName }, testInfo) => {
+for (const refreshList of [false, true]) {
+  test(`reopening a finished chat ${refreshList ? 'after' : 'before'} the list refresh shows loading, then the reply`, async ({ page, browserName }, testInfo) => {
+    await checkReopen(page, browserName, testInfo.workerIndex, refreshList)
+  })
+}
+
+async function checkReopen(page: import('@playwright/test').Page, browserName: string, workerIndex: number, refreshList: boolean) {
   test.skip(browserName === 'webkit', 'Home with a running chat stalls headless WebKit')
   await page.setViewportSize({ width: 1280, height: 800 })
-  await isolate(page, `chat-open-fresh-${testInfo.workerIndex}`)
+  await isolate(page, `chat-open-fresh-${workerIndex}`)
   const PROMPT = 'yes install with the new model'
   const REPLY = 'Installed, and the new model is live.'
   let finished = false
@@ -33,7 +39,7 @@ test('reopening a chat whose turn finished elsewhere shows the loading state, th
   await page.route('**/api/chats?active_only=1', async route => {
     const response = await route.fetch()
     const chats = await response.json() as Array<{ chat_id: string; last_activity_at?: string }>
-    if (finished) {
+    if (finished && refreshList) {
       for (const chat of chats) if (chat.chat_id === 'alpha-chat-1') chat.last_activity_at = '2026-11-01T12:20:01Z'
     }
     await route.fulfill({ response, json: chats })
@@ -46,11 +52,13 @@ test('reopening a chat whose turn finished elsewhere shows the loading state, th
   await page.getByRole('link', { name: /alpha second conversation/ }).first().click()
   await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
 
-  // The turn ends; the chat list (and only the list) hears of it.
+  // The turn ends. A quick switch can beat even the chat list update.
   finished = true
-  const listed = page.waitForResponse(response => response.url().includes('/api/chats?active_only=1'))
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
-  await listed
+  if (refreshList) {
+    const listed = page.waitForResponse(response => response.url().includes('/api/chats?active_only=1'))
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await listed
+  }
 
   await page.getByRole('link', { name: /alpha first conversation/ }).first().click()
   await expect(page).toHaveURL(/\/chat\/alpha-chat-1$/)
@@ -64,4 +72,4 @@ test('reopening a chat whose turn finished elsewhere shows the loading state, th
   await expect(transcript.locator('.trace-block.live')).toHaveCount(0)
   await expect(transcript.getByText(PROMPT)).toBeVisible()
   await expect(transcript.locator('.history-skeleton-stack')).toHaveCount(0)
-})
+}

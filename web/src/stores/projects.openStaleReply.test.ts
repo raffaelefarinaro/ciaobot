@@ -192,12 +192,13 @@ function gateHistory(chatId: string) {
   const base = apiGet.getMockImplementation()!
   apiGet.mockImplementation((url: string) => {
     if (url.startsWith(`/api/chats/${chatId}/messages`)) {
+      apiGet.mockImplementation(base)
       const rows = history[chatId] || []
       return gate.then(() => envelope(rows))
     }
     return base(url)
   })
-  return { release: () => { release(); apiGet.mockImplementation(base) } }
+  return { release }
 }
 const historyCalls = (chatId: string) =>
   apiGet.mock.calls.filter(([url]) => String(url).startsWith(`/api/chats/${chatId}/messages`)).length
@@ -215,6 +216,38 @@ test('a turn that finished while the chat was closed is not painted from the sta
   expect(store.messagesFor('B')).toEqual([])
   expect(store.isMessageHistoryLoading('B')).toBe(true)
 
+  gate.release()
+  await open
+  expect(store.messagesFor('B').at(-1)?.content).toBe(REPLY)
+})
+
+test('an older refresh cannot reveal a prompt while the reopen is waiting for its answer', async () => {
+  const store = await leaveBMidTurnAndLetItFinish()
+  history.B = finishedTurn.slice(0, 3)
+  const old = gateHistory('B')
+  const refresh = store.loadMessages('B', { background: true })
+  history.B = finishedTurn
+  const fresh = gateHistory('B')
+  const open = store.switchChat('B')
+  await vi.waitFor(() => expect(store.activeChatId).toBe('B'))
+  old.release()
+  await refresh
+  expect(store.messagesFor('B')).toEqual([])
+  fresh.release()
+  await open
+  expect(store.messagesFor('B').at(-1)?.content).toBe(REPLY)
+})
+
+test('a newer refresh can show the reply before a stalled reopen returns', async () => {
+  const store = await leaveBMidTurnAndLetItFinish()
+  history.B = finishedTurn.slice(0, 3)
+  const gate = gateHistory('B')
+  const open = store.switchChat('B')
+  await vi.waitFor(() => expect(store.activeChatId).toBe('B'))
+  history.B = finishedTurn
+  await store.loadMessages('B', { background: true })
+  expect(store.messagesFor('B').at(-1)?.content).toBe(REPLY)
+  expect(store.isMessageHistoryLoading('B')).toBe(false)
   gate.release()
   await open
   expect(store.messagesFor('B').at(-1)?.content).toBe(REPLY)
@@ -369,7 +402,14 @@ test('a fresh page whose newest turn is settled ends a stream the events socket 
   // No chat_streaming_done: the socket missed it.
   expect(store.isChatStreaming('D')).toBe(true)
 
-  await store.switchChat('D')
+  // The list also hasn't refreshed. A remembered stream is not evidence
+  // that the prompt left in memory is still the latest row.
+  const gate = gateHistory('D')
+  const open = store.switchChat('D')
+  await vi.waitFor(() => expect(store.activeChatId).toBe('D'))
+  expect(store.messagesFor('D')).toEqual([])
+  gate.release()
+  await open
   expect(store.isChatStreaming('D')).toBe(false)
   expect(store.streaming.D).toBeFalsy()
   expect(dReply(store)).toBe(true)

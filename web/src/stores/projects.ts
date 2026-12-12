@@ -319,7 +319,7 @@ export const useProjectStore = defineStore('projects', () => {
   // separate from `messages` so cached text can render immediately while the
   // authoritative session history is still on the way.
   const loadingMessages = ref<Record<string, boolean>>({})
-  const messageLoadGenerations = new Map<string, number>()
+  const messageLoadGenerations = new Map<string, symbol>()
   // The chat activity stamp (`last_activity_at`, else `created_at`) each
   // cached transcript reflects: the value the chat list held when the newest
   // applied /messages request was issued. cachedHistoryIsCurrent compares it
@@ -2535,7 +2535,8 @@ export const useProjectStore = defineStore('projects', () => {
    *    under (the server moves it on every send, finished turn and
    *    engine-started turn), and
    *  - the cache does not end mid-turn: its last row is a settled reply or
-   *    notice, or the turn is streaming live and the live UI owns the tail.
+   *    notice. A remembered streaming flag can outlive the turn if the
+   *    events socket missed its end and the list hasn't refreshed yet.
    * Anything else (a turn that finished while the chat was closed, a cache
    * this page never synced) waits for the fresh first page. With nothing
    * cached there is nothing stale to paint. `trustLiveState: false` is for a
@@ -2548,7 +2549,6 @@ export const useProjectStore = defineStore('projects', () => {
     if (!trustLiveState) return false
     const chat = chatById(chatId)
     if (!chat || historySyncedActivity.get(chatId) !== chatActivity(chat)) return false
-    if (isChatStreaming(chatId)) return true
     return isSettledHistoryRow(cached[cached.length - 1])
   }
 
@@ -3852,12 +3852,22 @@ export const useProjectStore = defineStore('projects', () => {
     chatId: string,
     opts?: { background?: boolean; waitForSettledReply?: boolean },
   ) {
-    const generation = (messageLoadGenerations.get(chatId) || 0) + 1
-    messageLoadGenerations.set(chatId, generation)
-    if (!opts?.background) loadingMessages.value[chatId] = true
+    // Only a refresh started during this open can finish it early, and
+    // only if it actually applied a completed transcript.
+    const generation = opts?.background ? messageLoadGenerations.get(chatId) : Symbol()
+    if (!opts?.background && generation) {
+      messageLoadGenerations.set(chatId, generation)
+      loadingMessages.value[chatId] = true
+    }
+    let reveal = !opts?.background
     try {
-      await loadMessagesFromServer(chatId)
-      if (opts?.waitForSettledReply && !opts?.background) {
+      const applied = await loadMessagesFromServer(chatId)
+      if (opts?.background) {
+        reveal = Boolean(applied && messages.value[chatId]?.length && hasSettledHistory(chatId))
+        return
+      }
+      if (applied === false) return
+      if (opts?.waitForSettledReply) {
         // A direct chat link starts history and metadata in parallel. Wait for
         // the small catalog/detail response before deciding whether a missing
         // tail belongs to a live stream; archived chats never receive result WS.
@@ -3866,7 +3876,7 @@ export const useProjectStore = defineStore('projects', () => {
           await sleep(delay)
         }
       }
-      if (opts?.waitForSettledReply && !opts?.background && !isArchivedChat(chatId)) {
+      if (opts?.waitForSettledReply && !isArchivedChat(chatId)) {
         const last = (messages.value[chatId] || []).at(-1)
         // Anything that is not a settled row leaves the turn's answer missing:
         // the trailing user bubble of an unanswered question, or a trace-only
@@ -3880,6 +3890,7 @@ export const useProjectStore = defineStore('projects', () => {
           for (const delay of [300, 700, 1500, 3000]) {
             if (messageLoadGenerations.get(chatId) !== generation) return
             await sleep(delay)
+            if (messageLoadGenerations.get(chatId) !== generation) return
             await loadMessagesFromServer(chatId)
             if (hasSettledHistory(chatId) || streaming.value[chatId] || projectStreaming.value[chatId]) break
           }
@@ -3889,7 +3900,9 @@ export const useProjectStore = defineStore('projects', () => {
       // A refresh can overlap a chat switch or a reconnect. Only the newest
       // request owns the loading flag, otherwise an older response can hide
       // the indicator while the current history is still pending.
-      if (messageLoadGenerations.get(chatId) === generation) {
+      if (generation && messageLoadGenerations.get(chatId) === generation && reveal) {
+        // Reveal the final rows together, falling back to the cache on failure.
+        delete staleHistoryHidden.value[chatId]
         delete loadingMessages.value[chatId]
         messageLoadGenerations.delete(chatId)
       }
@@ -4263,7 +4276,7 @@ export const useProjectStore = defineStore('projects', () => {
           clearStreamingState(chatId)
         }
         reconcileQueuedWithMessages(chatId)
-        return
+        return true
       }
 
       let normalizedServer = normalizeMessages(serverMsgs.map(toChatMessage))
@@ -4378,13 +4391,10 @@ export const useProjectStore = defineStore('projects', () => {
         clearStreamingState(chatId)
       }
       reconcileQueuedWithMessages(chatId)
+      return true
     } catch {
       // Server may not have history yet, that's fine
-    } finally {
-      // Any answer (or a failed request) ends the hold an open placed: the
-      // rows are now the server's, and after a failure the cache beats an
-      // empty "Start with a request" that would claim the chat has none.
-      if (staleHistoryHidden.value[chatId]) delete staleHistoryHidden.value[chatId]
+      return false
     }
   }
 
