@@ -1,10 +1,72 @@
 import Speech
+import AVFoundation
 import WebKit
 import XCTest
 @testable import CiaobotMac
 
 @MainActor
 final class NativeVoiceTests: XCTestCase {
+    func testPlaybackNeedsRecentTranscriptNotJustAClick() {
+        var gate = VoiceActivation()
+        let now = Date()
+        gate.record(now: now)
+        XCTAssertFalse(gate.canMonitor(now: now))
+        gate.completed("final", text: "hello", now: now)
+        XCTAssertTrue(gate.canMonitor(now: now))
+        XCTAssertFalse(gate.canMonitor(now: now.addingTimeInterval(301)))
+        gate.completed("interrupt", now: now)
+        XCTAssertFalse(gate.consume(now: now.addingTimeInterval(2)))
+    }
+
+    func testMeterTracksPCMAndClamps() throws {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2))
+        buffer.frameLength = 2
+        let samples = try XCTUnwrap(buffer.floatChannelData)[0]
+        samples[0] = 0
+        samples[1] = 0
+        XCTAssertEqual(VoiceMeter.level(buffer), 0)
+        samples[1] = -0.03
+        let quiet = VoiceMeter.level(buffer)
+        XCTAssertGreaterThan(quiet, 0)
+        samples[1] = 2
+        XCTAssertGreaterThan(VoiceMeter.level(buffer), quiet)
+        XCTAssertEqual(VoiceMeter.level(buffer), 1)
+    }
+
+    func testNoiseEchoAndSeparatedBurstsDoNotInterrupt() {
+        var gate = BargeIn(reply: "This is my answer.")
+        for _ in 0..<20 { gate.sample(level: 0.7, seconds: 0.1) }
+        XCTAssertNil(gate.confirm("this is my answer"))
+        for _ in 0..<4 { gate.sample(level: 0, seconds: 0.1) }
+        for _ in 0..<6 { gate.sample(level: 0.6, seconds: 0.1) }
+        XCTAssertNil(gate.confirm("wait"))
+        for _ in 0..<4 { gate.sample(level: 0, seconds: 0.1) }
+        for _ in 0..<6 { gate.sample(level: 0.6, seconds: 0.1) }
+        XCTAssertNil(gate.confirm("wait please"))
+        for _ in 0..<5 { gate.sample(level: 0.6, seconds: 0.1) }
+        XCTAssertEqual(gate.confirm("wait please stop"), "wait please stop")
+    }
+
+    func testBargeInRequiresAtLeastOneSecondOfVoicedInput() {
+        var gate = BargeIn(reply: "Welcome")
+        gate.sample(level: 0.7, seconds: 0.75)
+        XCTAssertNil(gate.confirm("please stop"))
+        XCTAssertNil(gate.sample(level: 0.7, seconds: 0.24))
+        XCTAssertNil(gate.confirm("please stop now"), "0.99 seconds is too early")
+        XCTAssertEqual(gate.sample(level: 0.7, seconds: 0.01), "please stop now")
+        XCTAssertEqual(gate.confirm("please stop now"), "please stop now")
+    }
+
+    func testRecentSpeechCanCrossThresholdBetweenRecognitionUpdates() {
+        var gate = BargeIn(reply: "Hello there")
+        for _ in 0..<8 { gate.sample(level: 0.7, seconds: 0.1) }
+        XCTAssertNil(gate.confirm("can we pause"))
+        XCTAssertEqual(gate.sample(level: 0.7, seconds: 0.2), "can we pause")
+        var stale = BargeIn(reply: "Welcome")
+        XCTAssertNil(stale.confirm("hmm"))
+        for _ in 0..<12 { XCTAssertNil(stale.sample(level: 0.7, seconds: 0.1)) }
+    }
     func testInterruptionRevokesFollowUpButPreservesOnlyAFreshGesture() {
         let now = Date()
         var gate = VoiceActivation()
@@ -56,6 +118,94 @@ final class NativeVoiceTests: XCTestCase {
         var cancelled = false
         func finish() { finishes += 1 }
         func cancel() { cancelled = true }
+    }
+
+    private final class Playback: VoicePlayback {
+        var stopped = false
+        var callbacks = [NativeVoice.RecognitionCallback]()
+        var recordings = [Recording]()
+        var output: ((PlaybackEvent) -> Void)?
+        func start(_ text: String, language: String, rate: Float, event: @escaping @MainActor (PlaybackEvent) -> Void) {
+            output = event
+        }
+        func monitor(language: String, result: @escaping NativeVoice.RecognitionCallback) -> VoiceRecording? {
+            callbacks.append(result)
+            let recording = Recording()
+            recordings.append(recording)
+            return recording
+        }
+        func stop() { stopped = true }
+    }
+
+    func testStopOrMuteRacingWithInterruptReleasesCapture() {
+        for op in ["stop", "monitor"] {
+            var events = [[String: String]]()
+            let playback = Playback()
+            let voice = NativeVoice(emit: { events.append($0) }, playback: { playback })
+            voice.receive(["op": "speak", "id": "a", "language": "auto", "text": "Hello", "monitor": true], activated: true)
+            let callback = playback.callbacks[0]
+            for _ in 0..<11 { callback(.level(0.6, 0.1)) }
+            callback(.partial("one more thing"))
+            var message: [String: Any] = ["op": op, "id": "a"]
+            if op == "monitor" { message["enabled"] = false }
+            voice.receive(message, activated: false)
+            callback(.final("late"))
+            XCTAssertTrue(playback.recordings[0].cancelled)
+            XCTAssertEqual(events.last?["type"], op == "stop" ? "partial" : "end")
+        }
+    }
+
+    func testMutedReplyCanUnmuteAndRefreshAnExpiredRecognizerWithoutEndingAudio() {
+        let playback = Playback()
+        let voice = NativeVoice(emit: { _ in }, playback: { playback })
+        voice.receive(["op": "speak", "id": "a", "language": "auto", "text": "Hello", "monitor": false], activated: true)
+        let enable: [String: Any] = ["op": "monitor", "id": "a", "enabled": true]
+        voice.receive(enable, activated: false)
+        XCTAssertTrue(playback.callbacks.isEmpty)
+        voice.receive(enable, activated: true)
+        playback.callbacks[0](.limit)
+        XCTAssertTrue(playback.recordings[0].cancelled)
+        XCTAssertEqual(playback.callbacks.count, 2)
+        XCTAssertFalse(playback.stopped)
+        playback.output?(.end)
+        XCTAssertTrue(playback.recordings[1].cancelled)
+    }
+
+    func testMonitoredPlaybackKeepsRecognitionAndSuppressesLateEnd() {
+        var events = [[String: String]]()
+        let playback = Playback()
+        let voice = NativeVoice(emit: { events.append($0) }, playback: { playback })
+        var speak: [String: Any] = ["op": "speak", "id": "a", "language": "auto", "text": "Welcome"]
+        let enable: [String: Any] = ["op": "monitor", "id": "a", "enabled": true]
+        voice.receive(speak, activated: true)
+        voice.receive(enable, activated: true)
+        XCTAssertTrue(playback.callbacks.isEmpty)
+        speak["monitor"] = true
+        voice.receive(speak, activated: false)
+        XCTAssertTrue(playback.callbacks.isEmpty)
+        voice.receive(speak, activated: true)
+        playback.stopped = false
+        playback.output?(.level(0.5))
+        XCTAssertEqual(events.last?["output"], "0.5")
+        voice.receive(["op": "monitor", "id": "a", "enabled": false], activated: false)
+        XCTAssertTrue(playback.recordings[0].cancelled)
+        voice.receive(enable, activated: true)
+        playback.callbacks[0](.final("late"))
+        let callback = playback.callbacks[1]
+        for _ in 0..<11 { callback(.level(0.6, 0.1)) }
+        XCTAssertEqual(events.last?["mic"], "0.6")
+        callback(.partial("welcome"))
+        XCTAssertFalse(playback.stopped)
+        callback(.partial("please change"))
+        XCTAssertTrue(playback.stopped)
+        XCTAssertFalse(playback.recordings[1].cancelled)
+        playback.output?(.end)
+        callback(.final("please change it"))
+        XCTAssertEqual(events.suffix(3), [
+            ["id": "a", "type": "interrupt", "text": "please change"],
+            ["id": "a", "type": "partial", "text": "please change"],
+            ["id": "a", "type": "final", "text": "please change it"]
+        ])
     }
 
     func testNoCloudRecognitionRequest() {

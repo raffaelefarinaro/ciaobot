@@ -16,6 +16,21 @@ final class AppleRecording: VoiceRecording {
     private var engine: AVAudioEngine?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognition: SFSpeechRecognitionTask?
+    private var shared = false
+
+    // A reply can reuse prior permission, never request it. The playback graph
+    // supplies the echo reference; refuse to monitor without voice processing.
+    init?(language: String, playback: AVAudioEngine, result: @escaping NativeVoice.RecognitionCallback) {
+        let locale = language == "auto" ? Locale.current : Locale(identifier: language)
+        guard let recognizer = SFSpeechRecognizer(locale: locale),
+              recognizer.supportsOnDeviceRecognition, recognizer.isAvailable,
+              playback.inputNode.isVoiceProcessingEnabled,
+              playback.inputNode.outputFormat(forBus: 0).sampleRate > 0,
+              playback.inputNode.outputFormat(forBus: 0).channelCount > 0 else { return nil }
+        self.result = result
+        shared = true
+        start(recognizer, engine: playback)
+    }
 
     init(language: String, result: @escaping NativeVoice.RecognitionCallback) {
         self.result = result
@@ -58,12 +73,11 @@ final class AppleRecording: VoiceRecording {
         return request
     }
 
-    private func start(_ recognizer: SFSpeechRecognizer) {
+    private func start(_ recognizer: SFSpeechRecognizer, engine: AVAudioEngine = AVAudioEngine()) {
         guard recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else {
             result(.error("On-device dictation is unavailable."))
             return
         }
-        let engine = AVAudioEngine()
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
@@ -73,9 +87,10 @@ final class AppleRecording: VoiceRecording {
         let request = Self.makeRequest()
         self.request = request
         self.engine = engine
-        Self.installTap(input, request: request)
+        if shared { input.isVoiceProcessingInputMuted = false }
+        Self.installTap(input, request: request, result: result)
         do {
-            try engine.start()
+            if !shared { try engine.start() }
         } catch {
             result(.error("Could not start the microphone."))
             return
@@ -91,21 +106,26 @@ final class AppleRecording: VoiceRecording {
         }
         work = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(60)) } catch { return }
-            self?.finish()
+            self?.result(.limit)
         }
     }
 
     // The audio thread must not inherit main-actor isolation.
-    private nonisolated static func installTap(_ input: AVAudioInputNode, request: SFSpeechAudioBufferRecognitionRequest) {
+    private nonisolated static func installTap(_ input: AVAudioInputNode, request: SFSpeechAudioBufferRecognitionRequest,
+                                               result: @escaping NativeVoice.RecognitionCallback) {
         input.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
             request.append(buffer)
+            let level = VoiceMeter.level(buffer)
+            let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
+            DispatchQueue.main.async { result(.level(level, seconds)) }
         }
     }
 
     private func endAudio() {
         work?.cancel()
         work = nil
-        engine?.stop()
+        if shared { engine?.inputNode.isVoiceProcessingInputMuted = true }
+        else { engine?.stop() }
         engine?.inputNode.removeTap(onBus: 0)
         engine = nil
         request?.endAudio()

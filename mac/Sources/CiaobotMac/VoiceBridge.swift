@@ -15,6 +15,8 @@ struct VoiceActivation {
 
     mutating func completed(_ type: String?, text: String? = nil, now: Date = Date()) {
         switch type {
+        case "interrupt":
+            clear()
         case "final":
             followUp = text?.isEmpty == false ? now : nil
         case "end" where followUp != nil:
@@ -26,6 +28,10 @@ struct VoiceActivation {
     mutating func consume(now: Date = Date()) -> Bool {
         defer { clear() }
         if gesture.isPending(generation: 0, now: now) { return true }
+        return canMonitor(now: now)
+    }
+
+    func canMonitor(now: Date = Date()) -> Bool {
         guard let followUp else { return false }
         return (0...Self.followUpInterval).contains(now.timeIntervalSince(followUp))
     }
@@ -115,7 +121,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             })
         }
         if op == "speak" && !visible { return }
-        let activated = op == "listen" && visible && activation.consume()
+        let activated = visible && (op == "listen" ? activation.consume() :
+            (op == "speak" || op == "monitor") && activation.canMonitor())
         activation.interrupt(op)
         voice?.receive(body, activated: activated)
     }
