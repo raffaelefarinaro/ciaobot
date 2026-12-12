@@ -118,15 +118,37 @@ def test_catalog_rejects_unknown_check_kind(tmp_path: Path) -> None:
         pytest.param({"pattern": ""}, id="empty"),
         pytest.param({"pattern": "birthday", "any": ["May"]}, id="conflicting-forms"),
         pytest.param({"pattern": "a{4294967296}"}, id="compiler-overflow"),
-        pytest.param(
-            {"pattern": "(" * sys.getrecursionlimit() + "a" + ")" * sys.getrecursionlimit()},
-            id="compiler-recursion",
-        ),
     ],
 )
 def test_catalog_rejects_invalid_answer_excludes_pattern(tmp_path: Path, fields: dict[str, Any]) -> None:
     body = _valid_body("bad-check")
     body["checks"] = [{"kind": "answer_excludes", **fields}]
+    _write_task(tmp_path, "bad-check", body)
+
+    with pytest.raises(te.TaskCatalogError, match="answer_excludes"):
+        te.load_tasks(tmp_path)
+
+
+def test_catalog_rejects_pattern_the_compiler_cannot_nest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A RecursionError from the compiler is a catalog error.
+
+    Simulated: driving the real compiler to the recursion limit also starves
+    unrelated finalizers on the same xdist worker, which pytest reports as
+    unraisable exceptions and fails the test at random.
+    """
+    deep = "(" * 50 + "a" + ")" * 50
+    real_compile = te.re.compile
+
+    def compile_or_recurse(pattern: Any, flags: int = 0) -> Any:
+        if pattern == deep:
+            raise RecursionError("maximum recursion depth exceeded")
+        return real_compile(pattern, flags)
+
+    monkeypatch.setattr(te.re, "compile", compile_or_recurse)
+    body = _valid_body("bad-check")
+    body["checks"] = [{"kind": "answer_excludes", "pattern": deep}]
     _write_task(tmp_path, "bad-check", body)
 
     with pytest.raises(te.TaskCatalogError, match="answer_excludes"):
