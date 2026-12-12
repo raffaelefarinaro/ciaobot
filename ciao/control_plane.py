@@ -810,6 +810,7 @@ class CiaoControlPlane:
         *,
         waiting: Callable[[], bool] | None = None,
         cancelled: Callable[[], bool] | None = None,
+        on_finish: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Return before applying a mutation that would tear down its own tool caller."""
         action_id = f"action-{uuid.uuid4().hex[:8]}"
@@ -853,6 +854,8 @@ class CiaoControlPlane:
                 record["error"] = str(exc)
             finally:
                 record["completed_at"] = datetime.now(UTC).isoformat()
+                if on_finish is not None:
+                    on_finish()
 
         asyncio.create_task(_run(), name=action_id)
         return _ok({
@@ -2372,6 +2375,7 @@ class CiaoControlPlane:
         stop_count = self.pcm._stop_count(target_id)
         activity_generation = chat.archive_activity_generation
         drain_generation = chat.archive_drain_generation
+        expected_turn = turn
 
         def changed() -> bool:
             return bool(
@@ -2381,17 +2385,20 @@ class CiaoControlPlane:
                 or self.chat_mode(principal) == "plan"
                 or self.pcm._stop_count(target_id) != stop_count
                 or chat.archive_activity_generation != activity_generation
-                or chat.turn_reference(chat.user_turn_count - 1) != turn
+                or chat.turn_reference(turn[0]) != turn
+                or chat.turn_reference(chat.user_turn_count - 1) != expected_turn
                 or chat.pending_queue or stream.has_pending or chat.pending_question or chat.pending_permission
                 or any(action.state in ("open", "working", "waiting") for action in chat.actions)
                 or chat.retry_status == "pending"
             )
 
-        def busy() -> bool:
-            return self._chat_is_working(target_id) or self.pcm._background_followups_blocked(target_id)
+        def busy(*, delivering: bool = False) -> bool:
+            return self._chat_is_working(target_id) or self.pcm._background_followups_blocked(
+                target_id, delivering=delivering,
+            )
 
         @contextlib.contextmanager
-        def commit_guard() -> Iterator[None]:
+        def commit_guard(*, delivering: bool = False) -> Iterator[None]:
             try:
                 with acquire_workspace_registry(self.config) as owner, registry_owner_scope(owner):
                     ensure_registry_current(self.config)
@@ -2399,7 +2406,7 @@ class CiaoControlPlane:
                     if (
                         owner.current is None or workspace is None or not workspace._lifetime_persisted
                         or workspace.lifetime_id != lifetime
-                        or changed() or busy()
+                        or changed() or busy(delivering=delivering)
                         or (not after_background and chat.archive_drain_generation != drain_generation)
                         or not stream.done or stream.completed_execution != execution
                     ):
@@ -2439,30 +2446,71 @@ class CiaoControlPlane:
                 raise ControlPlaneError("chat_busy", "A live user turn with tracked background work is required.")
             loop = asyncio.get_running_loop()
             deadline = loop.time() + chat_service.SCHEDULE_FOLLOW_UP_MAX_S
+            review_prompt = (
+                "Background work has settled. Review the original user request and verify its "
+                "archive conditions against the actual outcome. Call chat(action='archive') only if "
+                "the user requested it and all conditions are satisfied. Otherwise leave the chat "
+                "open. Do not request another archive check."
+            )
+            delivered = False
+            previous = stream
 
             def cancelled() -> bool:
-                return bool(
+                if delivered:
+                    return False
+                if (
                     loop.time() >= deadline or scope_changed()
-                    or (stream.completed_execution != execution if stream.done
-                        else self.pcm._broker.get(target_id) is not stream)
-                )
+                    or (stream.done and stream.completed_execution != execution)
+                ):
+                    return True
+                if not previous.done:
+                    return self.pcm._broker.get(target_id) is not previous
+                return previous.completed_execution is None or previous.completed_execution.turn != expected_turn
+
+            def detach() -> None:
+                if chat.archive_review is deliver_with_notice:
+                    chat.archive_review = None
+
+            def deliver_with_notice(prompt: str, hops: int) -> bool:
+                """Only PCM's synchronous host wake may advance the review's turn fence."""
+                nonlocal delivered, previous, expected_turn, activity_generation
+                if delivered or cancelled() or not previous.done:
+                    return False
+                if busy(delivering=True):
+                    # An intermediate result gets its ordinary wake. Require that exact
+                    # admission and its success before considering another notice.
+                    previous = self.pcm.start_stream(target_id, prompt, origin="background_run", hops=hops)
+                    expected_turn = previous.admitted_turn
+                    activity_generation += 1
+                    return True
+                try:
+                    with commit_guard(delivering=True):
+                        self.pcm.start_stream(
+                            target_id, f"{prompt}\n\n{review_prompt}", origin="background_run", hops=hops,
+                        )
+                        delivered = True
+                        detach()
+                        return True
+                except ControlPlaneError:
+                    # Refusing a stale review must not swallow the ordinary notice.
+                    return False
 
             def check_archive() -> dict[str, Any]:
+                if delivered:
+                    return {"chat_id": target_id, "delivery": "started"}
                 with commit_guard():
                     if cancelled():
                         raise ControlPlaneError("chat_busy", "The archive check is no longer current.")
+                    detach()
                     delivery = self.pcm._deliver_wake(
-                        chat,
-                        "Background work has settled. Review the original user request and verify its "
-                        "archive conditions against the actual outcome. Call chat(action='archive') only if "
-                        "the user requested it and all conditions are satisfied. Otherwise leave the chat "
-                        "open. Do not request another archive check.",
-                        count=1, origin="background_run", report=False,
+                        chat, review_prompt, count=1, origin="background_run", report=False,
                     )
                 return {"chat_id": target_id, "delivery": delivery}
 
+            chat.archive_review = deliver_with_notice
             return self._defer_until_chat_idle(
-                principal, "chat_archive_check", check_archive, waiting=busy, cancelled=cancelled,
+                principal, "chat_archive_check", check_archive, waiting=lambda: not delivered and busy(),
+                cancelled=cancelled, on_finish=detach,
             )
 
         async def archive() -> dict[str, Any]:

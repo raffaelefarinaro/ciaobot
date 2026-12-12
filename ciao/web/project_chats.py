@@ -1318,6 +1318,8 @@ class ChatInfo:
     archive_activity_generation: int = field(default=0, init=False, repr=False, compare=False)
     # A native drain invalidates an archive, but not a request to review it after the drain.
     archive_drain_generation: int = field(default=0, init=False, repr=False, compare=False)
+    # Process-local, one-shot admission for a managed completion wake, never a queued user send.
+    archive_review: Callable[[str, int], bool] | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.title_origin not in TITLE_ORIGINS:
@@ -7718,10 +7720,10 @@ class ProjectChatManager:
         service = self._providers.get(chat_id)
         return bool(service is not None and getattr(service, "native_followups_unsettled", False))
 
-    def _background_followups_blocked(self, chat_id: str) -> bool:
+    def _background_followups_blocked(self, chat_id: str, *, delivering: bool = False) -> bool:
         """Whether native work or a turn it may still bring holds the chat (reload, archive, teardown)."""
         return (
-            self._native_followups_unsettled(chat_id) or self._follow_up_pending(chat_id)
+            self._native_followups_unsettled(chat_id) or self._follow_up_pending(chat_id, delivering=delivering)
             or self._wake_holds_foreground(chat_id)
         )
 
@@ -10649,7 +10651,7 @@ class ProjectChatManager:
             return None
         return floor
 
-    def _follow_up_pending(self, chat_id: str) -> bool:
+    def _follow_up_pending(self, chat_id: str, *, delivering: bool = False) -> bool:
         """True while background work may still give the chat another turn.
 
         The provider reports work running, or a finished shell's (or
@@ -10665,7 +10667,9 @@ class ProjectChatManager:
             or bool(self._shell_finished_waiting.get(chat_id))
             or bool(self._claimed_notices.get(chat_id))
             or chat_id in self._unsent_echo
-            or chat_id in self._shell_finished_flushes
+            # The flush delivering the last notice is not another pending result.
+            or (chat_id in self._shell_finished_flushes
+                and not (delivering and self._shell_finished_flushes[chat_id] is asyncio.current_task()))
         )
 
     def _stop_count(self, chat_id: str) -> int:
@@ -10771,8 +10775,12 @@ class ProjectChatManager:
                 await asyncio.sleep(max(nearest - now, 0.0))
                 continue
             stream = self._broker.get(chat_id)
+            chat = self._chats.get(chat_id)
+            # A review needs the successful terminal result before the notice
+            # can carry it. Do not splice this wake into the requesting stream.
             if self._native_followups_unsettled(chat_id) or (
-                stream is not None and not stream.background and not stream.accepting_queue
+                stream is not None and not stream.background
+                and (not stream.accepting_queue or (chat is not None and chat.archive_review is not None))
             ):
                 # A checkpoint or foreground terminal will re-arm the window.
                 self._shell_finished_flushes.pop(chat_id, None)
@@ -10984,7 +10992,9 @@ class ProjectChatManager:
             # deny approval requests, and a chat waking up to merge branches or
             # act on a finished script should still raise approval cards. The
             # user may well be watching.
-            self.start_stream(parent.chat_id, prompt, origin=origin, hops=hops)
+            review = parent.archive_review if origin == "background_run" else None
+            if review is None or not review(prompt, hops):
+                self.start_stream(parent.chat_id, prompt, origin=origin, hops=hops)
             delivery = "started"
         if report:
             self._events.publish({

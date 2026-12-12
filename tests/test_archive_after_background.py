@@ -16,8 +16,9 @@ from tests.test_acp_provider import _text_turn, _until
 from tests.test_chat_teardown_refusal import _chat, _make_manager
 
 
-@pytest.mark.parametrize("late_call", [False, True], ids=["reuse", "rediscover"])
-async def test_native_reply_then_fresh_archive_review(tmp_path, monkeypatch, late_call):
+@pytest.mark.parametrize("path", ["reuse", "rediscover", "host"])
+async def test_fresh_archive_review_after_completion(tmp_path, monkeypatch, path):
+    late_call = path == "rediscover"
     pcm = _make_manager(tmp_path)
     pcm._config.persist_workspace_registry()
     _, chat = _chat(pcm)
@@ -94,11 +95,14 @@ async def test_native_reply_then_fresh_archive_review(tmp_path, monkeypatch, lat
             gates[0].set()
             await _until(lambda: first.done and pcm._broker.get(cid) is None)
             assert await service.registry.verify_token(first.managed_mcp.bearer) is None
+            if path == "host":
+                monkeypatch.setattr("ciao.web.project_chats.SHELL_FINISHED_WINDOW_S", 0)
             native.on_ext(_CHILD, _child_status("ses_child", "completed"), provider.provider.ext_update)
-            await _until(lambda: cid in pcm._shell_finished_pending)
-            native.on_update({"sessionId": "ses_root", **_text_turn("CI passed")["steps"][0]})
-            await _until(lambda: pcm._broker.get(cid) is not None)
-            assert pcm._broker.get(cid).background
+            if path != "host":
+                await _until(lambda: cid in pcm._shell_finished_pending)
+                native.on_update({"sessionId": "ses_root", **_text_turn("CI passed")["steps"][0]})
+                await _until(lambda: pcm._broker.get(cid) is not None)
+                assert pcm._broker.get(cid).background
             if late_call:
                 # A rejected process credential forces a respawn. Its script starts at prompt zero.
                 scenario("Verified green", new_session="unexpected_new_session")
@@ -110,6 +114,9 @@ async def test_native_reply_then_fresh_archive_review(tmp_path, monkeypatch, lat
             wake = pcm._broker.get(cid)
             assert wake is not None, chat.last_response
             assert wake.foreground_origin == "background_run" and not wake.background
+            assert wake.prompt_text.count("archive conditions") == 1
+            if path == "host":
+                assert "background run finished" in wake.prompt_text
             assert len(credentials) == (2 if late_call else 1)
             assert provider.current_session_id == chat.session_id == "ses_root"
             assert wake.managed_mcp.generation != first.managed_mcp.generation
@@ -124,7 +131,9 @@ async def test_native_reply_then_fresh_archive_review(tmp_path, monkeypatch, lat
             assert chat.archived and len(sessions) == 2
             assert await service.registry.verify_token(wake.managed_mcp.bearer) is None
             transcript = (tmp_path / chat.archive_path).read_text()
-            assert "CI passed" in transcript and "Verified green" in transcript
+            assert "Verified green" in transcript
+            if path != "host":
+                assert "CI passed" in transcript
         finally:
             for gate in gates:
                 gate.set()

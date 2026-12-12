@@ -31,10 +31,12 @@ from tests.test_task_delegation import (
 )
 
 
-@pytest.mark.parametrize("case", ["wake", "immediate", "error", "stop", "queue_removed", "workspace", "plan",
+@pytest.mark.parametrize("case", ["wake", "host", "host_multiple", "host_stop", "host_queue", "host_error",
+                                  "host_new_send", "host_early",
+                                  "immediate", "error", "stop", "queue_removed", "workspace", "plan",
                                   "provider", "session", "question", "timeout", "new_turn", "wake_origin", "idle"])
 async def test_managed_archive_check_after_background(tmp_path, monkeypatch, case):
-    from ciao.models import ResultEvent
+    from ciao.models import ResultEvent, ShellFinishedEvent
     from ciao.web.chat_broker import ChatStream
 
     pcm = _make_manager(tmp_path)
@@ -84,17 +86,52 @@ async def test_managed_archive_check_after_background(tmp_path, monkeypatch, cas
             request()
     assert len(plane._deferred_actions) == 1
     action = plane._deferred_actions[receipt["action_id"]]
-    if case == "queue_removed":
+    if case in {"queue_removed", "host_queue"}:
         assert pcm.queue_message(chat_id, "New request", entry_id="msg")
         assert pcm.remove_queue(chat_id, "msg")
-    if case != "error":
+    async def finish_shell(call_id):
+        pcm._note_shell_finished(chat_id, ShellFinishedEvent(
+            type="shell_finished", tool_use_id=call_id, command="check-ci", exit_code=0,
+        ))
+        await pcm._shell_finished_flushes[chat_id]
+
+    monkeypatch.setattr("ciao.web.project_chats.SHELL_FINISHED_WINDOW_S", 0)
+    if case == "host_early":
+        provider.background_work_outstanding = False
+        await finish_shell("final")
+        assert not stream.has_pending and not starts
+    if case not in {"error", "host_error"}:
         stream.completed_execution = stream.execution
     stream.finish()
     pcm._broker.clear(chat_id, stream)
     if case != "immediate":
         await asyncio.sleep(0)
     assert not starts
-    if case in {"wake", "immediate"}:
+    if case.startswith("host"):
+        if case == "host_new_send":
+            newer = pcm.start_stream(chat_id, "New request")
+            assert starts.pop()["prompt"] == "New request"
+            newer.completed_execution = newer.start_execution(newer.admitted_turn)
+            newer.finish()
+            pcm._broker.clear(chat_id, newer)
+        if case == "host_multiple":
+            await finish_shell("first")
+            first, = starts
+            assert "archive" not in first["prompt"]
+            earlier = first["stream"]
+            earlier.completed_execution = earlier.start_execution(earlier.admitted_turn)
+            earlier.finish()
+            pcm._broker.clear(chat_id, earlier)
+        if case == "host_stop":
+            pcm._stop_counts[chat_id] = 1
+        provider.background_work_outstanding = False
+        if case == "host_early":
+            pcm._background_followup_terminal(chat_id, park=False)
+            await pcm._shell_finished_flushes[chat_id]
+        else:
+            await finish_shell("final")
+        assert "check-ci" in starts[-1]["prompt"]
+    elif case in {"wake", "immediate"}:
         await pcm._drain_between_turns(chat_id, project.project_id)
         assert chat.last_response == "CI has finished"
         provider.background_work_outstanding = False
@@ -117,11 +154,13 @@ async def test_managed_archive_check_after_background(tmp_path, monkeypatch, cas
         while not action["completed_at"]:
             await asyncio.sleep(0.01)
     assert not chat.archived
-    if case == "wake":
+    assert chat.archive_review is None
+    if case in {"wake", "host", "host_multiple", "host_early"}:
         assert action["status"] == "completed", action
-        wake, = starts
+        assert len(starts) == (2 if case == "host_multiple" else 1)
+        wake = starts[-1]
         assert wake["chat_id"] == chat_id and wake["stream"].foreground_origin == "background_run"
-        assert chat.user_turn_count == 2 and chat.user_turn_origin["1"] == "background_run"
+        assert chat.user_turn_count == len(starts) + 1 and chat.user_turn_origin["1"] == "background_run"
         assert not wake["stream"].background and wake["stream"].followup_scope is not None
         prompt = wake["prompt"]
         assert "archive" in prompt and "only if" in prompt
@@ -130,7 +169,11 @@ async def test_managed_archive_check_after_background(tmp_path, monkeypatch, cas
         assert "chat changed" in action["error"]
     else:
         assert action["status"] == "cancelled", action
-        assert not starts
+        if case.startswith("host"):
+            wake, = starts
+            assert "archive" not in wake["prompt"]
+        else:
+            assert not starts
 
 
 @pytest.mark.parametrize("case", ["success", "error", "stopped", "stop_during_render",
