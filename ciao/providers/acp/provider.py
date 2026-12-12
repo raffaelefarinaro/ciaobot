@@ -207,8 +207,8 @@ _DESCRIPTION_MAX = 80
 _ERROR_KIND_KEYS = ("errorName", "errorKind", "codexErrorInfo")
 
 
-# ACP's `auth_required` JSON-RPC code. OpenCode answers a prompt with it when
-# the provider sign-in it holds has expired or was revoked (#4034).
+# OpenCode uses ACP's `auth_required` code for both authentication timeouts
+# and expired sign-ins (#4034), with no detail distinguishing them.
 _ACP_AUTH_REQUIRED = -32000
 
 
@@ -238,10 +238,9 @@ _FAILURE_REASONS = {
     "incomplete_tool_call": "The agent stopped in the middle of a tool call.",
 }
 
-# The fixed sentence for an ACP `auth_required` answer. It matches the
-# `reauth` markers in `connect_errors`, so the chat error also names the
-# provider and the remedy (#2648, #4034).
-_AUTH_REQUIRED_REASON = "The provider sign-in needs to be renewed."
+_AUTH_REQUIRED_REASON = (
+    "Provider authentication failed. Try again. If the error persists, reconnect the provider."
+)
 
 
 def _failure_reason(exc: BaseException) -> str | None:

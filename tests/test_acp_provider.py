@@ -1335,9 +1335,10 @@ async def test_unexpected_turn_exception_yields_fixed_error_and_logs(
         (RequestError.internal_error({"errorKind": "something_new"}), "fake could not complete the turn."),
         (TimeoutError(), "fake could not complete the turn. The turn timed out."),
         (
-            # #4034: OpenCode answers an expired ChatGPT sign-in with ACP auth_required.
-            RequestError.auth_required({}),
-            "fake could not complete the turn. The provider sign-in needs to be renewed.",
+            # OpenCode sends the same empty auth_required error for timeouts and expired sign-ins.
+            RequestError(-32000, "Authentication required: provider authentication required", {}),
+            "fake could not complete the turn. Provider authentication failed. "
+            "Try again. If the error persists, reconnect the provider.",
         ),
     ],
 )
