@@ -59,6 +59,7 @@ ChatActionErrorReason = Literal[
     "too_long", "invalid_characters", "invalid_url",
     "invalid_body",          # a start body the kind does not accept (E1 command steps)
     "invalid_state",         # start/continue in the wrong state
+    "dismissed",             # the user previously declined this command
     "not_local",             # J: a host-only start from a non-loopback caller
 ]
 
