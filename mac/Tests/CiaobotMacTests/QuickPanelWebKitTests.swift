@@ -396,6 +396,38 @@ final class QuickPanelWebKitTests: XCTestCase {
         XCTAssertEqual(requests.first, FilePanelRequest(allowsMultipleSelection: true, allowsDirectories: true, isMainFrame: true))
     }
 
+    /// The presenter's one-picker lock is released when the panel's sheet is
+    /// ended as cancelled, so the main window's Attach is not refused later.
+    func testFilePanelPresenterReleasesItsLockWhenTheSheetIsCancelled() {
+        var pending: [([URL]?) -> Void] = []
+        var windows: [NSWindow?] = []
+        let presenter = FilePanelPresenter { _, window, finish in
+            windows.append(window)
+            pending.append(finish)
+        }
+        let request = FilePanelRequest(allowsMultipleSelection: false, allowsDirectories: false, isMainFrame: true)
+        let sheetHost = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+
+        var first: [URL]?? = .none
+        presenter.present(request, attachedTo: sheetHost) { first = .some($0) }
+        XCTAssertTrue(presenter.isActive)
+        XCTAssertTrue(windows.first.flatMap { $0 } === sheetHost)
+
+        var refused: [URL]?? = .none
+        presenter.present(request) { refused = .some($0) }
+        XCTAssertEqual(refused, .some(nil), "A second picker is refused while one is open")
+        XCTAssertEqual(pending.count, 1)
+
+        // `endSheet(_:returnCode: .cancel)` runs the sheet's completion with no selection.
+        pending[0](nil)
+        XCTAssertEqual(first, .some(nil))
+        XCTAssertFalse(presenter.isActive)
+
+        presenter.present(request) { _ in }
+        XCTAssertEqual(pending.count, 2, "The main window's picker is not refused after the panel's sheet was ended")
+        XCTAssertNil(windows.last.flatMap { $0 })
+    }
+
     func testQuickLinkBuildsAndRecognisesOnlyTheQuickRoute() {
         XCTAssertEqual(QuickPanelLink.url(origin: origin)?.absoluteString, "https://example.com/quick")
         XCTAssertTrue(QuickPanelLink.isQuickURL(quickURL, origin: origin))

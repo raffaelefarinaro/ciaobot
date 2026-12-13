@@ -93,7 +93,19 @@ typealias FilePanelHandler = (FilePanelRequest, @escaping ([URL]?) -> Void) -> V
 final class FilePanelPresenter {
     static let shared = FilePanelPresenter()
 
+    /// Runs one open panel and calls back once with its selection (nil when
+    /// cancelled). A test seam: production builds and begins an `NSOpenPanel`.
+    typealias Runner = (OpenPanelConfiguration, NSWindow?, @escaping ([URL]?) -> Void) -> Void
+
+    private let run: Runner
     private var active = false
+
+    /// One picker at a time, shared by the main window and the New Chat panel.
+    var isActive: Bool { active }
+
+    init(run: @escaping Runner = FilePanelPresenter.runOpenPanel) {
+        self.run = run
+    }
 
     func present(_ request: FilePanelRequest, completion: @escaping ([URL]?) -> Void) {
         present(request, attachedTo: nil, completion: completion)
@@ -107,21 +119,27 @@ final class FilePanelPresenter {
             return
         }
         active = true
-        let configuration = OpenPanelConfiguration(request)
+        run(OpenPanelConfiguration(request), window) { urls in
+            self.active = false
+            completion(urls)
+        }
+    }
+
+    static func runOpenPanel(_ configuration: OpenPanelConfiguration, attachedTo window: NSWindow?,
+                             finish: @escaping ([URL]?) -> Void) {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = configuration.allowsMultipleSelection
         panel.canChooseDirectories = configuration.canChooseDirectories
         panel.canChooseFiles = configuration.canChooseFiles
         panel.canCreateDirectories = false
         panel.resolvesAliases = true
-        let finish: (NSApplication.ModalResponse) -> Void = { response in
-            self.active = false
-            completion(response == .OK ? panel.urls : nil)
+        let done: (NSApplication.ModalResponse) -> Void = { response in
+            finish(response == .OK ? panel.urls : nil)
         }
         if let window {
-            panel.beginSheetModal(for: window, completionHandler: finish)
+            panel.beginSheetModal(for: window, completionHandler: done)
         } else {
-            panel.begin(completionHandler: finish)
+            panel.begin(completionHandler: done)
         }
     }
 }

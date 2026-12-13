@@ -247,6 +247,7 @@ enum QuickPanelState: Equatable {
 @MainActor
 protocol QuickPanelHosting: AnyObject {
     var isVisible: Bool { get }
+    var isKey: Bool { get }
     var onResignKey: (() -> Void)? { get set }
     var onCancel: (() -> Void)? { get set }
     var onOpenCiaobot: (() -> Void)? { get set }
@@ -260,6 +261,9 @@ protocol QuickPanelHosting: AnyObject {
     /// Page: the page view is first responder; otherwise the content view, so
     /// Escape reaches `cancelOperation`. A no-op before the panel exists.
     func focus(page: Bool)
+    /// Ends an attached sheet (the open panel) as cancelled, so its
+    /// completion runs and the picker lock is released.
+    func endSheet()
     /// Orders the panel out only.
     func dismiss()
 }
@@ -293,6 +297,7 @@ final class QuickEntryPanelHost: NSObject, QuickPanelHosting, NSWindowDelegate {
     private var stateRow: NSStackView?
 
     var isVisible: Bool { panel?.isVisible ?? false }
+    var isKey: Bool { panel?.isKeyWindow ?? false }
 
     func setPage(_ view: NSView?) {
         if pageView !== view { pageView?.removeFromSuperview() }
@@ -337,6 +342,11 @@ final class QuickEntryPanelHost: NSObject, QuickPanelHosting, NSWindowDelegate {
         } else {
             panel.makeFirstResponder(panel.contentView)
         }
+    }
+
+    func endSheet() {
+        guard let panel, let sheet = panel.attachedSheet else { return }
+        panel.endSheet(sheet, returnCode: .cancel)
     }
 
     func dismiss() {
@@ -554,7 +564,7 @@ final class QuickPanelController {
             self.receive(message)
         }, filePicker: { [weak self] open in
             guard let self, self.pageGeneration == generation else { return }
-            self.pickerOpen = open
+            self.pickerChanged(open: open)
         })
         let page = pages.makePage(origin: origin, store: store, tlsIdentity: session.tlsIdentity, bridge: bridge,
                                   onLoadFailure: { [weak self] in
@@ -585,7 +595,9 @@ final class QuickPanelController {
     }
 
     /// Orders the panel out only; the page, its draft and any pending send stay.
+    /// An open picker is ended first, or its sheet would be orphaned.
     func hide() {
+        endPicker()
         host?.dismiss()
     }
 
@@ -699,6 +711,7 @@ final class QuickPanelController {
     private func tearDownPage() {
         cancelHelloTimer()
         cancelSendTimer()
+        endPicker()
         host?.setPage(nil)
         page?.tearDown()
         page = nil
@@ -706,6 +719,23 @@ final class QuickPanelController {
         pageAlive = false
         sendPending = false
         pickerOpen = false
+    }
+
+    private func pickerChanged(open: Bool) {
+        pickerOpen = open
+        guard !open else { return }
+        // Key returns to the panel only after the sheet ends; if the user
+        // clicked another app meanwhile, hide as a resign-key would.
+        _ = scheduler.schedule(after: 0) { [weak self] in
+            guard let self, !self.pickerOpen, self.isVisible, self.host?.isKey == false else { return }
+            self.hide()
+        }
+    }
+
+    private func endPicker() {
+        guard pickerOpen else { return }
+        pickerOpen = false
+        host?.endSheet()
     }
 
     private func cancelHelloTimer() {

@@ -16,6 +16,10 @@ private final class QuickPanelEventLog {
 private final class FakeQuickPanelHost: QuickPanelHosting {
     private let log: QuickPanelEventLog
     var isVisible = false
+    var isKey = false
+    /// Stands in for the sheet's cancelled completion running.
+    var onEndSheet: (() -> Void)?
+    private(set) var endSheetCount = 0
     var onResignKey: (() -> Void)?
     var onCancel: (() -> Void)?
     var onOpenCiaobot: (() -> Void)?
@@ -42,6 +46,7 @@ private final class FakeQuickPanelHost: QuickPanelHosting {
     func present() {
         presentCount += 1
         isVisible = true
+        isKey = true
         log.events.append("host.present")
     }
 
@@ -50,9 +55,16 @@ private final class FakeQuickPanelHost: QuickPanelHosting {
         log.events.append("host.focus(\(page))")
     }
 
+    func endSheet() {
+        endSheetCount += 1
+        log.events.append("host.endSheet")
+        onEndSheet?()
+    }
+
     func dismiss() {
         dismissCount += 1
         isVisible = false
+        isKey = false
         log.events.append("host.dismiss")
     }
 }
@@ -463,6 +475,75 @@ final class QuickPanelControllerTests: XCTestCase {
         host.onResignKey?()
         XCTAssertFalse(controller.isVisible, "After the picker closes, losing key hides the panel again")
         XCTAssertEqual(page.tearDownCount, 0)
+    }
+
+    func testHidingWhileThePickerIsOpenEndsTheSheetFirst() throws {
+        let controller = makeController()
+        controller.show()
+        page.send(.hello(state: .ready))
+        page.picker(open: true)
+        host.onEndSheet = { [unowned self] in self.page.picker(open: false) }
+        log.events.removeAll()
+        controller.toggle()
+        let end = try XCTUnwrap(index(of: "host.endSheet"))
+        let dismiss = try XCTUnwrap(log.events.lastIndex(of: "host.dismiss"))
+        XCTAssertLessThan(end, dismiss)
+        XCTAssertEqual(host.endSheetCount, 1)
+        XCTAssertFalse(controller.pickerOpen)
+        XCTAssertFalse(controller.isVisible)
+        XCTAssertEqual(page.tearDownCount, 0)
+    }
+
+    func testHidingWithoutAPickerEndsNoSheet() {
+        let controller = makeController()
+        controller.show()
+        page.send(.hello(state: .ready))
+        controller.toggle()
+        page.send(.close)
+        XCTAssertEqual(host.endSheetCount, 0)
+    }
+
+    func testDisconnectWhileThePickerIsOpenEndsTheSheetBeforeTeardown() throws {
+        let controller = makeController()
+        controller.show()
+        page.send(.hello(state: .ready))
+        page.picker(open: true)
+        log.events.removeAll()
+        session.reportDisconnected()
+        let end = try XCTUnwrap(index(of: "host.endSheet"))
+        let tearDown = try XCTUnwrap(index(of: "page.tearDown"))
+        let dismiss = try XCTUnwrap(index(of: "host.dismiss"))
+        XCTAssertLessThan(end, tearDown)
+        XCTAssertLessThan(end, dismiss)
+        XCTAssertFalse(controller.pickerOpen)
+    }
+
+    func testPickerClosingAfterThePanelLostKeyHidesIt() {
+        let controller = makeController()
+        controller.show()
+        page.send(.hello(state: .ready))
+        page.picker(open: true)
+        host.isKey = false
+        host.onResignKey?()
+        XCTAssertTrue(controller.isVisible)
+        let scheduledBefore = scheduler.scheduled.count
+        page.picker(open: false)
+        XCTAssertEqual(scheduler.scheduled.count, scheduledBefore + 1, "Key settles after the sheet ends; check on the next turn")
+        XCTAssertEqual(scheduler.delays.last, 0)
+        scheduler.fire(scheduler.scheduled.last!)
+        XCTAssertFalse(controller.isVisible, "The user clicked elsewhere while the picker was open")
+        XCTAssertEqual(page.tearDownCount, 0)
+    }
+
+    func testPickerClosingWhileThePanelIsKeyKeepsIt() {
+        let controller = makeController()
+        controller.show()
+        page.send(.hello(state: .ready))
+        page.picker(open: true)
+        page.picker(open: false)
+        scheduler.fire(scheduler.scheduled.last!)
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(host.dismissCount, 0)
     }
 
     func testTearingDownThePageClearsAnOpenPicker() {
