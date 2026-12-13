@@ -9773,6 +9773,32 @@ describe('older history pages', () => {
     expect(store.messages[chatId].map(row => row.i)).toEqual(Array.from({ length: 152 }, (_, i) => i))
   })
 
+  test('an older page arriving after a background refresh preserves the new reply and paging boundary', async () => {
+    const store = useProjectStore()
+    const chatId = 'chat-older-in-flight'
+    let total = 101 // m100 is the unanswered prompt.
+    const page = pagedHistory(() => total)
+    apiGet.mockImplementation(page)
+    await store.loadMessages(chatId)
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    apiGet.mockImplementationOnce(async (path: string) => {
+      const older = await page(path)
+      await held
+      return older
+    })
+    const loading = store.loadOlderMessages(chatId)
+    total++
+    await store.loadMessages(chatId, { background: true })
+    expect(store.messages[chatId].at(-1)?.content).toBe('m101')
+    release()
+    await loading
+    expect(store.messages[chatId].at(-1)?.content).toBe('m101')
+    await store.loadOlderMessages(chatId)
+    expect(apiGet.mock.calls.at(-1)?.[0]).toContain('offset=101')
+    expect(store.messages[chatId].map(row => row.i)).toEqual(Array.from({ length: total }, (_, i) => i))
+  })
+
   test('prepends the previous page when the history is unchanged', async () => {
     const store = useProjectStore()
     const chatId = 'chat-older-stable'
