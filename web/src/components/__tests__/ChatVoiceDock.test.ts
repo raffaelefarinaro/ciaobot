@@ -161,6 +161,9 @@ it('follows new lines smoothly, yields to manual scrolling, and resumes at the b
     expect(el.scrollTop).toBe(100)
     await dock.setProps({ phase: 'speaking', caption: 'reply' })
     expect(dock.get('.caption').element.scrollTop).toBe(0)
+    dock.get('.caption').element.scrollTop = 100
+    await dock.setProps({ caption: 'Next spoken chunk' })
+    expect(dock.get('.caption').element.scrollTop).toBe(0)
   } finally {
     dock.unmount()
     vi.useRealTimers()

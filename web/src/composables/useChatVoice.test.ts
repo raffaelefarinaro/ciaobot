@@ -350,6 +350,21 @@ test('dictates a queued draft while the agent is working without starting voice 
   p.close()
 })
 
+test('an empty failed follow-up restores the conversation hold while waiting', async () => {
+  const p = pane('follow-up-error')
+  p.voice.start()
+  event('final', 'First')
+  p.state.streaming = true
+  await nextTick()
+  p.voice.dictateFollowUp()
+  conversation.mockClear()
+  event('error', 'No speech')
+  expect(p.voice.phase).toBe('thinking')
+  expect(conversation).toHaveBeenCalledWith({ op: 'conversation', active: true })
+  p.voice.end()
+  p.close()
+})
+
 test('a manual follow-up owns capture until sent, even if the agent finishes mid-edit', async () => {
   const p = pane('follow-up')
   p.voice.start()

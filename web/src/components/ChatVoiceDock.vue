@@ -241,7 +241,7 @@ function advance() {
   writtenTop = el.scrollTop
   frame = requestAnimationFrame(advance)
 }
-watch([captionEl, () => props.phase], ([el]) => {
+watch([captionEl, () => props.phase, () => props.phase === 'speaking' && visibleCaption.value], ([el]) => {
   stopScroll()
   following = true
   if (el) el.scrollTop = capturing.value ? el.scrollHeight - el.clientHeight : 0

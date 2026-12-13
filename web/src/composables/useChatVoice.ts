@@ -448,6 +448,12 @@ export function useChatVoice(
     listen(dictation)
   }
   function receive({ id, type, text, mic, output, reason }: VoiceEvent) {
+    // Native releases its idle hold on errors, even when the conversation
+    // survives (a failed progress cue, follow-up, or editable take).
+    if (type === 'error' && conversationActive && id && (id === current || id === cue?.id)) {
+      conversationActive = false
+      if (voice.reviewing || voice.followUp || id === cue?.id) setConversation(true)
+    }
     if (cue && id === cue.id) {
       if (type === 'ready') voice.caption = cue.text
       if (type === 'level') appendLevel(voice.levels.output, output)
