@@ -1,5 +1,5 @@
 <template>
-  <section class="home-intake" aria-labelledby="home-intake-title">
+  <section class="home-intake" :class="{ 'home-intake--quick': quick }" aria-labelledby="home-intake-title">
     <!-- The composer is the page's subject, so it carries no visible headline;
          the heading stays for the document outline and screen readers. -->
     <h1 id="home-intake-title" class="sr-only">Start new work</h1>
@@ -19,6 +19,8 @@
       @highlight="slash.highlight.value = $event"
     />
 
+    <p v-if="quick && quickError" role="alert" class="hint home-intake-quick-error">{{ quickError }}</p>
+    <p v-if="quick && quickNotice" role="status" class="hint home-intake-quick-notice">{{ quickNotice }}</p>
     <ComposerSurface
       as="form"
       class="home-intake-form"
@@ -133,6 +135,7 @@
 
         <input ref="fileInput" class="composer-attach-input" type="file" multiple hidden @change="composer.handleFileSelect" />
         <ComposerAttachButton
+          v-if="!quick"
           :in-place-available="composer.dropHost === 'native'"
           :disabled="starting"
           @copy="fileInput?.click()"
@@ -146,10 +149,11 @@
         <button
           type="submit"
           class="send-btn"
-          :disabled="starting || inPlacePending > 0 || !hasProjects"
-          :aria-label="starting ? 'Opening…' : hasDraft ? 'Send' : 'New chat'"
+          :disabled="starting || inPlacePending > 0 || !hasProjects || (quick && !prompt.trim())"
+          :aria-label="starting ? 'Opening…' : quick || hasDraft ? 'Send' : 'New chat'"
           :aria-keyshortcuts="hasDraft ? sendKeyshortcuts : undefined"
-          :title="hasDraft ? `Send (${sendChord})` : 'New chat'"
+          :aria-describedby="quick && staged.length && !prompt.trim() ? 'home-intake-quick-hint' : undefined"
+          :title="quick && !prompt.trim() ? 'Type a message to send' : hasDraft ? `Send (${sendChord})` : 'New chat'"
         >
           <span v-if="starting" class="home-intake-spinner" aria-hidden="true" />
           <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -159,6 +163,7 @@
         </button>
       </div>
     </ComposerSurface>
+    <p v-if="quick && staged.length && !prompt.trim()" id="home-intake-quick-hint" class="hint">Add a message to send the attachments.</p>
     <template v-if="modelRequested">
       <p v-if="store.workspaceRegistryStatus === 'error'" role="alert">Workspace list unavailable.
         <button type="button" class="btn-small" aria-label="Retry workspace list for new chat models" @click="store.fetchWorkspaces()">Retry</button>
@@ -185,6 +190,14 @@ interface HomeDraft {
   preferredProjectId: string
   selectedModel: NewChatRuntime | null
   starting: boolean
+  /** Quick variant: the chat a failed send created, kept for a retry with the
+   *  same project and model, with the staged items (by id) already uploaded into it. */
+  quickRetry: {
+    chatId: string
+    projectId: string
+    runtimeKey: string
+    uploaded: Record<number, { imageRefs: string[]; files: AttachedFile[] }>
+  } | null
 }
 
 // Home unmounts when a chat opens. Keep drafts for the lifetime of the
@@ -199,7 +212,7 @@ function homeDraftFor(store: ReturnType<typeof useProjectStore>, workspace: stri
   }
   let draft = drafts.get(workspace)
   if (!draft) {
-    draft = reactive({ prompt: '', staged: [], attachmentSequence: 0, preferredProjectId: '', selectedModel: null, starting: false })
+    draft = reactive({ prompt: '', staged: [], attachmentSequence: 0, preferredProjectId: '', selectedModel: null, starting: false, quickRetry: null })
     drafts.set(workspace, draft)
   }
   return draft
@@ -217,7 +230,17 @@ import { inCodeMode, projectCodeTitle } from '../lib/repo'
 import CodeMark from './CodeMark.vue'
 import type { ModelSection } from '../lib/modelSections'
 import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
-import { importDesktopDrop, isImageUpload, readDesktopPaths, uploadChatAttachments, type UploadProgressHandler } from '../lib/chatAttachments'
+import {
+  importDesktopDrop,
+  isImageUpload,
+  postFormWithProgress,
+  readDesktopPaths,
+  uploadChatAttachments,
+  type AttachedFile,
+  type FormPoster,
+  type UploadProgressHandler,
+} from '../lib/chatAttachments'
+import { QUICK_SIGN_IN_REQUIRED_EVENT } from '../lib/quickPanelBridge'
 import { writeChatDraft } from '../lib/chatDrafts'
 import { dragHasFiles, type NativeDropGrant } from '../lib/nativeDrop'
 import { composerInsertion, resizeComposerInput, useComposerFileInputs, useComposerUploads } from '../composables/useComposerInputs'
@@ -235,6 +258,15 @@ const ModelSelector = defineAsyncComponent(() => import('./ModelSelector.vue'))
 const ComposerDropOverlay = defineAsyncComponent(() => import('./ComposerDropOverlay.vue'))
 const ComposerImageChip = defineAsyncComponent(() => import('./ComposerImageChip.vue'))
 const ComposerUploadProgress = defineAsyncComponent(() => import('./ComposerUploadProgress.vue'))
+
+// `quick` is the composer alone on /quick (Ciaobot for Mac's New Chat panel):
+// Send needs text, the first message goes over HTTP so its acceptance is known,
+// and nothing is staged in or written to the store's shared localStorage maps.
+const props = withDefaults(defineProps<{ variant?: 'home' | 'quick' }>(), { variant: 'home' })
+const emit = defineEmits<{ sending: []; sendFailed: []; created: [chatId: string] }>()
+const quick = computed(() => props.variant === 'quick')
+const quickError = ref('')
+const quickNotice = ref('')
 
 const store = useProjectStore()
 const draft = shallowRef(homeDraftFor(store, store.activeWorkspace))
@@ -265,6 +297,7 @@ const { uploads, trackUpload } = useComposerUploads()
 const promptEl = ref<HTMLTextAreaElement>()
 watch(prompt, () => resizeComposerInput(promptEl.value), { flush: 'post' })
 const slash = useSlashCommands({ draft: prompt, input: promptEl })
+watch(prompt, () => { quickError.value = '' })
 const incoming = ref<SharedContent | null>(null)
 const shareError = ref('')
 let mounted = true
@@ -457,12 +490,14 @@ const dropOverlay = ref<InstanceType<typeof ComposerDropOverlay>>()
 
 function stageFiles(files: File[]): void {
   if (starting.value) return
+  quickError.value = ''
   for (const file of files) {
     staged.value.push({ id: ++draft.value.attachmentSequence, name: file.name || 'pasted image', image: isImageUpload(file), file })
   }
 }
 
 function removeStaged(id: number): void {
+  quickError.value = ''
   staged.value = staged.value.filter(item => item.id !== id)
 }
 
@@ -648,6 +683,106 @@ async function attachStaged(chatId: string, projectId: string, items: StagedItem
   return ok
 }
 
+// ── Quick variant ────────────────────────────────────────────────────
+function discardQuickRetry(): void {
+  const retry = draft.value.quickRetry
+  draft.value.quickRetry = null
+  quickError.value = ''
+  // The engine keeps empty chats; delete the abandoned one only if still empty.
+  if (retry) void store.discardEmptyChat(retry.chatId)
+}
+
+/** Trigger (b): the bar closes (Escape) while the failure line is showing. */
+function discardFailedSend(): void {
+  if (quick.value && quickError.value) discardQuickRetry()
+}
+
+// Trigger (c): the person cleared the composer, so nothing is left to retry.
+watch(() => !prompt.value.trim() && !staged.value.length, empty => {
+  if (quick.value && empty && draft.value.quickRetry && !starting.value) discardQuickRetry()
+})
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : 'The request failed.'
+}
+
+function chatGone(error: unknown): boolean {
+  const { status, payload } = (error ?? {}) as { status?: number; payload?: { archived?: unknown } }
+  return status === 404 || (status === 409 && payload?.archived === true)
+}
+
+type QuickRetry = NonNullable<HomeDraft['quickRetry']>
+interface QuickUpload {
+  ok: boolean
+  error: string
+  notices: string[]
+  imageRefs: string[]
+  files: AttachedFile[]
+  chatGone: boolean
+  signInRequired: boolean
+}
+
+/** Upload the staged items into the quick chat, one item per request, without
+ *  staging anything in the store. Items already uploaded into this chat are
+ *  reused. Never throws. */
+async function uploadQuickStaged(retry: QuickRetry, projectId: string, items: StagedItem[]): Promise<QuickUpload> {
+  const result: QuickUpload = { ok: true, error: '', notices: [], imageRefs: [], files: [], chatGone: false, signInRequired: false }
+  // XHR uploads and desktop drops bypass api.ts's 401 handler: watch their status.
+  const noteStatus = (status: number | undefined) => {
+    if (status === 401) result.signInRequired = true
+    if (status === 404) result.chatGone = true
+  }
+  const watchedPost: FormPoster = async (url, form, onProgress) => {
+    const response = await postFormWithProgress(url, form, onProgress)
+    noteStatus(response.status)
+    return response
+  }
+  const watchedFetch: typeof fetch = async (input, init) => {
+    const response = await fetch(input, init)
+    noteStatus(response.status)
+    return response
+  }
+  const failed = (name: string, reason: string) => {
+    if (result.ok) result.error = `Could not attach ${name}. ${reason}`
+    result.ok = false
+  }
+  for (const item of items) {
+    if (retry.uploaded[item.id]) continue
+    try {
+      if (item.file && item.image) {
+        const file = item.file
+        const upload = await trackUpload(item.name, file.size, onProgress => store.uploadImagesUnstaged(retry.chatId, [file], onProgress))
+        result.notices.push(...upload.notices.map(notice => `${notice.filename} attached as a file: ${notice.message}`))
+        if (upload.failures.length) failed(upload.failures[0].filename, upload.failures[0].error)
+        else if (upload.refs.length + upload.files.length !== 1) failed(item.name, 'The upload did not finish.')
+        else retry.uploaded[item.id] = { imageRefs: upload.refs, files: upload.files }
+      } else if (item.file) {
+        const file = item.file
+        const upload = await trackUpload(item.name, file.size, onProgress => uploadChatAttachments(retry.chatId, [file], onProgress, watchedPost))
+        if (upload.failures.length) failed(upload.failures[0].filename, upload.failures[0].error)
+        else retry.uploaded[item.id] = { imageRefs: [], files: upload.files }
+      } else if (item.grantId) {
+        const grantId = item.grantId
+        const upload = await trackUpload(item.name, 0, () => importDesktopDrop(grantId, { chatId: retry.chatId, projectId }, watchedFetch))
+        result.notices.push(...upload.notices.map(notice => `${notice.filename} attached as a file: ${notice.message}`))
+        if (upload.failures.length) failed(upload.failures[0].filename, upload.failures[0].error)
+        else retry.uploaded[item.id] = { imageRefs: upload.imageRefs, files: upload.files }
+      }
+    } catch (error) {
+      noteStatus((error as { status?: number } | null)?.status)
+      failed(item.name, errorText(error))
+    }
+  }
+  if (result.signInRequired) result.error = 'Sign in to Ciaobot to send.'
+  for (const item of items) {
+    const uploaded = retry.uploaded[item.id]
+    if (!uploaded) continue
+    result.imageRefs.push(...uploaded.imageRefs)
+    result.files.push(...uploaded.files)
+  }
+  return result
+}
+
 function onSubmit(): void {
   void startWork()
 }
@@ -694,11 +829,14 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
   if (starting.value || inPlacePending.value || !hasProjects.value) return
   const workspace = options.workspace || store.activeWorkspace
   const submitted = homeDraftFor(store, workspace)
+  // The engine refuses an empty first prompt, so the quick bar needs text.
+  if (quick.value && !options.rememberOnly && !submitted.prompt.trim()) return
   const text = submitted.prompt
   const message = options.rememberOnly ? '' : text.trim()
   const items = submitted.staged.slice()
   const runtime = submitted.selectedModel ?? undefined
   const stillHere = () => mounted && store.activeWorkspace === workspace
+  let sendingEmitted = false
   submitted.starting = true
   try {
     // The chip already names where this chat goes, so sending uses it
@@ -715,6 +853,50 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
     if (options.rememberOnly) {
       preferredProjectId.value = projectId
       return
+    }
+
+    if (quick.value) {
+      const project = store.projects.find(p => p.project_id === projectId)
+      if (project?.workspace !== workspace) return
+      quickError.value = ''
+      quickNotice.value = ''
+      emit('sending')
+      sendingEmitted = true
+      const runtimeKey = JSON.stringify(runtime ?? null)
+      const fail = (message: string) => { quickError.value = message; emit('sendFailed') }
+      if (submitted.quickRetry && (submitted.quickRetry.projectId !== projectId || submitted.quickRetry.runtimeKey !== runtimeKey)) {
+        discardQuickRetry() // trigger (a): a different project or model
+        quickError.value = ''
+      }
+      // A second pass runs only when a reused retry chat turned out to be gone.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        let retry = submitted.quickRetry
+        const reused = !!retry
+        if (!retry) {
+          try {
+            const chat = await store.createChat(projectId, undefined, undefined, runtime, { deferOpen: true })
+            retry = submitted.quickRetry = { chatId: chat.chat_id, projectId, runtimeKey, uploaded: {} }
+          } catch (error) { return fail(`Could not start the chat. ${errorText(error)}`) }
+        }
+        const upload = await uploadQuickStaged(retry, projectId, items)
+        if (upload.notices.length) quickNotice.value = upload.notices.join(' ')
+        if (upload.chatGone && reused && attempt === 0) { submitted.quickRetry = null; continue }
+        if (upload.signInRequired) window.dispatchEvent(new Event(QUICK_SIGN_IN_REQUIRED_EVENT))
+        if (!upload.ok) return fail(upload.error)
+        try {
+          await store.submitPrompt(retry.chatId, message, { imageRefs: upload.imageRefs, files: upload.files })
+        } catch (error) {
+          if (reused && attempt === 0 && chatGone(error)) { submitted.quickRetry = null; continue }
+          return fail(`Message not sent. ${errorText(error)}`)
+        }
+        submitted.staged = submitted.staged.filter(item => !items.includes(item))
+        submitted.quickRetry = null
+        if (submitted.prompt === text) submitted.prompt = ''
+        slash.dismiss()
+        emit('created', retry.chatId)
+        return
+      }
+      return fail('Message not sent. The chat is no longer available.')
     }
 
     if (items.length) {
@@ -742,14 +924,31 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
     if (submitted.prompt === text) submitted.prompt = ''
     if (stillHere()) slash.dismiss()
   } catch (error) {
-    store.pushErrorToast(
-      'Could not start the work',
-      error instanceof Error ? error.message : 'The request failed.',
-    )
+    if (quick.value) {
+      quickError.value = `Could not start the chat. ${errorText(error)}`
+      if (sendingEmitted) emit('sendFailed')
+    } else {
+      store.pushErrorToast(
+        'Could not start the work',
+        error instanceof Error ? error.message : 'The request failed.',
+      )
+    }
   } finally {
     submitted.starting = false
   }
 }
+
+function focus(): void {
+  promptEl.value?.focus()
+}
+
+defineExpose({
+  focus,
+  discardFailedSend,
+  escapeTaken: computed(() => slash.visible.value || showModelPicker.value || modelPickerPending.value || starting.value),
+  layerOpen: computed(() => showModelPicker.value || modelPickerPending.value),
+  sending: computed(() => starting.value),
+})
 </script>
 
 <style scoped>
@@ -773,6 +972,10 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
   width: min(100%, 920px);
   margin: 0 auto;
   text-align: left;
+}
+.home-intake--quick {
+  width: 100%;
+  margin: 0;
 }
 
 .home-intake-commands {

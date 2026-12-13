@@ -1,0 +1,225 @@
+<template>
+  <main ref="root" class="quick-entry" aria-label="New chat">
+    <HomeIntake
+      v-if="state === 'ready'"
+      ref="intake"
+      variant="quick"
+      @sending="postQuickSending"
+      @send-failed="postQuickSendFailed"
+      @created="onCreated"
+    />
+    <p v-else-if="state === 'loadFailed'" role="alert" class="quick-entry-alert">
+      Could not load your projects.
+      <button type="button" class="btn-small" @click="start">Try again</button>
+    </p>
+    <p v-else-if="state === 'unreachable'" role="alert" class="quick-entry-alert">
+      Ciaobot isn't reachable right now.
+      <button type="button" class="btn-small" @click="start">Try again</button>
+    </p>
+  </main>
+</template>
+
+<script setup lang="ts">
+// The quick entry page (/quick): Home's composer alone, for Ciaobot for Mac's
+// New Chat panel. It runs on the main window's data store, so it never reuses
+// fetchAll or any persisting store writer: it writes no ciao-* localStorage key.
+// It checks the session itself and never shows a login form inside the panel.
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import HomeIntake from './HomeIntake.vue'
+import { useAuthStore } from '../stores/auth'
+import { useProjectStore } from '../stores/projects'
+import { useKeyboardSettings } from '../composables/useKeyboardSettings'
+import { pendingNewChat } from '../lib/newChat'
+import { pendingConfirm } from '../lib/confirm'
+import { pendingPrompt } from '../lib/prompt'
+import {
+  QUICK_ENTRY_PATH,
+  QUICK_PANEL_LAYER_HEIGHT,
+  QUICK_PANEL_SHOWN_EVENT,
+  QUICK_SIGN_IN_REQUIRED_EVENT,
+  hasQuickPanel,
+  postQuickClose,
+  postQuickCreated,
+  postQuickHello,
+  postQuickNeedsSignIn,
+  postQuickResize,
+  postQuickSendFailed,
+  postQuickSending,
+  type QuickPageState,
+} from '../lib/quickPanelBridge'
+
+const QUICK_PROBE_TIMEOUT_MS = 4000
+const QUICK_BOOT_TIMEOUT_MS = 10000
+
+const router = useRouter()
+const store = useProjectStore()
+const state = ref<QuickPageState>('checking')
+const root = ref<HTMLElement | null>(null)
+const intake = ref<InstanceType<typeof HomeIntake> | null>(null)
+let runs = 0
+let signInPending = false
+let observer: ResizeObserver | null = null
+
+function setState(next: QuickPageState): void {
+  state.value = next
+  postQuickHello(next)
+}
+
+/** Raw fetch, not the auth store (it reads a network failure as signed out)
+ *  nor api.get (its 401 hook): a timer-driven abort so fake timers drive it. */
+async function probe(): Promise<'ok' | 'signIn' | 'unreachable'> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), QUICK_PROBE_TIMEOUT_MS)
+  try {
+    const res = await fetch('/api/auth/check', {
+      credentials: 'same-origin',
+      redirect: 'manual',
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+    if (res.ok) {
+      useAuthStore().authenticated = true
+      return 'ok'
+    }
+    // 401 includes first-run "setup required": the main window shows the wizard.
+    return res.status === 401 || res.status === 403 ? 'signIn' : 'unreachable'
+  } catch {
+    return 'unreachable'
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Timed out')), ms)
+    promise.then(resolve, reject).finally(() => clearTimeout(timer))
+  })
+}
+
+/** Check the session and load the composer. A re-check keeps the current state
+ *  until its result is known; only the latest run applies; nothing changes while a send is in flight. */
+async function start(): Promise<void> {
+  const mine = ++runs
+  const result = await probe()
+  if (mine !== runs) return
+  if (intake.value?.sending) {
+    postQuickHello(state.value)
+    return
+  }
+  if (result === 'signIn') {
+    enterSignIn()
+    return
+  }
+  if (result === 'unreachable') {
+    setState('unreachable')
+    return
+  }
+  void useKeyboardSettings().load().catch(() => {})
+  try {
+    await withTimeout(store.bootstrapQuickEntry(), QUICK_BOOT_TIMEOUT_MS)
+  } catch {
+    if (mine === runs && !intake.value?.sending) setState('loadFailed')
+    return
+  }
+  if (mine !== runs) return
+  if (intake.value?.sending) {
+    postQuickHello(state.value)
+    return
+  }
+  setState('ready')
+  await nextTick()
+  intake.value?.focus()
+}
+
+function enterSignIn(): void {
+  // Invalidate any check in flight so a late answer cannot override sign-in.
+  runs++
+  if (intake.value?.sending) {
+    signInPending = true
+    return
+  }
+  setState('signIn')
+  if (hasQuickPanel()) postQuickNeedsSignIn()
+  else void router.replace({ name: 'login', query: { returnTo: QUICK_ENTRY_PATH } })
+}
+
+watch(() => intake.value?.sending, sending => {
+  if (!sending && signInPending) {
+    signInPending = false
+    enterSignIn()
+  }
+})
+
+function onShown(): void {
+  intake.value?.focus()
+  if (intake.value?.sending) {
+    postQuickHello(state.value)
+    return
+  }
+  void start()
+}
+
+function reportHeight(): void {
+  if (!hasQuickPanel()) return
+  if (pendingNewChat.value || pendingConfirm.value || pendingPrompt.value || intake.value?.layerOpen) {
+    postQuickResize(QUICK_PANEL_LAYER_HEIGHT)
+    return
+  }
+  if (root.value) postQuickResize(root.value.getBoundingClientRect().height)
+}
+watch(() => [pendingNewChat.value, pendingConfirm.value, pendingPrompt.value, intake.value?.layerOpen], reportHeight)
+
+/** Capture phase on window, so it runs before every other handler sees the key.
+ *  The inner layer (a list, a picker, a dialog, a send in flight) owns Escape first. */
+function onEscape(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+  if (!hasQuickPanel()) return
+  if (pendingNewChat.value || pendingConfirm.value || pendingPrompt.value) return
+  if (intake.value?.escapeTaken) return
+  intake.value?.discardFailedSend()
+  postQuickClose()
+  event.preventDefault()
+}
+
+function onCreated(chatId: string): void {
+  if (hasQuickPanel()) postQuickCreated(chatId)
+  else void router.replace({ name: 'chat-detail', params: { chatId } })
+}
+
+onMounted(() => {
+  postQuickHello('checking')
+  void start()
+  window.addEventListener('keydown', onEscape, true)
+  window.addEventListener(QUICK_PANEL_SHOWN_EVENT, onShown)
+  window.addEventListener(QUICK_SIGN_IN_REQUIRED_EVENT, enterSignIn)
+  if (typeof ResizeObserver !== 'undefined' && root.value) {
+    observer = new ResizeObserver(reportHeight)
+    observer.observe(root.value)
+  }
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onEscape, true)
+  window.removeEventListener(QUICK_PANEL_SHOWN_EVENT, onShown)
+  window.removeEventListener(QUICK_SIGN_IN_REQUIRED_EVENT, enterSignIn)
+  observer?.disconnect()
+  observer = null
+})
+</script>
+
+<style scoped>
+/* Content-sized, so the measured height is the composer's. */
+.quick-entry {
+  flex: 0 0 auto;
+  padding: var(--space-3);
+}
+.quick-entry-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+}
+</style>
