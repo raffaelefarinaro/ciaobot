@@ -25,7 +25,7 @@ function event(type: string, text = '', id = last().id) {
 }
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); localStorage.clear() })
 
-test('iPhone leaves three visible seconds after filtering short pauses', () => {
+test('Mac and iPhone leave three visible seconds after filtering short pauses', () => {
   vi.useFakeTimers()
   const p = pane('phone')
   p.voice.start(true)

@@ -357,8 +357,8 @@ final class NativeVoiceTests: XCTestCase {
         XCTAssertEqual(events.suffix(6), [
             ["id": "a", "type": "interrupt", "text": "please change"],
             ["id": "a", "type": "partial", "text": "please change"],
-            ["id": "a", "type": "silence", "text": "2500"],
-            ["id": "a", "type": "silence", "text": "2500"],
+            ["id": "a", "type": "silence", "text": "3350"],
+            ["id": "a", "type": "silence", "text": "3350"],
             ["id": "a", "type": "silence", "text": "0"],
             ["id": "a", "type": "final", "text": "please change it"]
         ])
@@ -456,7 +456,7 @@ final class NativeVoiceTests: XCTestCase {
         callback(.partial("one"))
         callback(.final("one"))
         XCTAssertEqual(recording.rearms, 1)
-        try await Task.sleep(for: .milliseconds(2000))
+        try await Task.sleep(for: .milliseconds(2900))
         callback(.level(0.15, 0.1))
         try await Task.sleep(for: .milliseconds(700))
         XCTAssertEqual(recording.finishes, 0)
@@ -480,7 +480,7 @@ final class NativeVoiceTests: XCTestCase {
         try await Task.sleep(for: .seconds(1))
         callback(.final("finished"))
         callback(.level(0.07, 0.1))
-        try await Task.sleep(for: .milliseconds(1800))
+        try await Task.sleep(for: .milliseconds(2700))
         XCTAssertEqual(recording.finishes, 1)
         XCTAssertEqual(events.last, ["id": "a", "type": "silence", "text": "0"])
         callback(.final(""))
@@ -498,9 +498,9 @@ final class NativeVoiceTests: XCTestCase {
         let listen = ["op": "listen", "id": "turn", "language": "auto"]
         voice.receive(listen, activated: true)
         callback?(.partial("One sentence", .init(text: "One sentence", start: 0, end: 2, settled: true)))
-        try await Task.sleep(for: .milliseconds(1850))
+        try await Task.sleep(for: .milliseconds(2850))
         voice.receive(["op": "extend", "id": "turn"], activated: false)
-        XCTAssertEqual(events.last, ["id": "turn", "type": "silence", "text": "2500"])
+        XCTAssertEqual(events.last, ["id": "turn", "type": "silence", "text": "3350"])
         try await Task.sleep(for: .milliseconds(900))
         XCTAssertEqual(recording.finishes, 0)
         voice.receive(["op": "finish", "id": "turn"], activated: false)
@@ -535,10 +535,10 @@ final class NativeVoiceTests: XCTestCase {
         voice.receive(["op": "extend", "id": "other"], activated: true)
         voice.receive(["op": "extend", "id": "a", "language": "auto"], activated: true)
         for _ in 0..<20 { callback(.level(0.7, 0.01)) }
-        XCTAssertEqual(updates, ["2500"])
+        XCTAssertEqual(updates, ["3350"])
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(updates.count, 2)
-        XCTAssertTrue((1..<2500).contains(Int(updates.last ?? "") ?? 0))
+        XCTAssertTrue((1..<3350).contains(Int(updates.last ?? "") ?? 0))
         callback(.level(0.1, 0.1))
         callback(.limit)
         voice.receive(extend, activated: true)
@@ -591,7 +591,7 @@ final class NativeVoiceTests: XCTestCase {
         callbacks[1](.error("late"))
         XCTAssertEqual(events, [
             ["id": "a", "type": "partial", "text": "one"],
-            ["id": "a", "type": "silence", "text": "2500"],
+            ["id": "a", "type": "silence", "text": "3350"],
             ["id": "a", "type": "silence", "text": "0"],
             ["id": "a", "type": "final", "text": "one two"]
         ])

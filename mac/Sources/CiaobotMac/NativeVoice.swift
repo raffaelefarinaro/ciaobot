@@ -255,7 +255,8 @@ final class NativeVoice {
         let now = ContinuousClock.now
         if resetIdle { idleLimit = now + .seconds(6) }
         guard let idleLimit else { return }
-        let deadline = min(now + .milliseconds(2500), idleLimit)
+        // Match iOS: 350 ms of quiet before the dock shows its three-second countdown.
+        let deadline = min(now + .milliseconds(3350), idleLimit)
         guard deadline != silenceDeadline else { return }
         silenceDeadline = deadline
         if silence == nil || immediate {
