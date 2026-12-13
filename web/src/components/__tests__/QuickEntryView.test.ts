@@ -388,6 +388,48 @@ describe('QuickEntryView', () => {
     expect(types().filter(type => type === 'needsSignIn')).toHaveLength(1)
   })
 
+  it('a re-check that answers 401 while signed out says hello once more and asks for sign-in once', async () => {
+    fetchMock.mockResolvedValueOnce(response(401))
+    await mountView()
+    expect(hellos()).toEqual(['checking', 'signIn'])
+    fetchMock.mockResolvedValueOnce(response(401))
+    window.dispatchEvent(new Event('ciaobot-quick-show'))
+    await flushPromises()
+    expect(hellos()).toEqual(['checking', 'signIn', 'signIn'])
+    expect(types().filter(type => type === 'needsSignIn')).toHaveLength(1)
+  })
+
+  it('a re-check whose bootstrap gets a 401 while signed out still says hello once', async () => {
+    fetchMock.mockResolvedValueOnce(response(401))
+    await mountView()
+    const before = messages.length
+    bootstrap.mockImplementation(async () => {
+      window.dispatchEvent(new Event('ciao:quick-sign-in-required'))
+      throw new Error('unauthorized')
+    })
+    window.dispatchEvent(new Event('ciaobot-quick-show'))
+    await flushPromises()
+    const after = messages.slice(before)
+    expect(after.filter(m => m.type === 'hello').map(m => m.state)).toEqual(['signIn'])
+    expect(after.filter(m => m.type === 'needsSignIn')).toEqual([])
+  })
+
+  it('leaves no timer behind after unmount', async () => {
+    vi.useFakeTimers()
+    fetchMock.mockImplementation(() => new Promise(() => {}))
+    const view = mount(QuickEntryView)
+    await vi.advanceTimersByTimeAsync(0)
+    view.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+
+    fetchMock.mockResolvedValue(response(200))
+    bootstrap.mockReturnValue(new Promise(() => {}))
+    const booting = mount(QuickEntryView)
+    await vi.advanceTimersByTimeAsync(0)
+    booting.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('does nothing for a check that settles after unmount', async () => {
     let answer!: (value: Response) => void
     fetchMock.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))

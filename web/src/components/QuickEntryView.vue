@@ -58,7 +58,11 @@ const state = ref<QuickPageState>('checking')
 const root = ref<HTMLElement | null>(null)
 const intake = ref<InstanceType<typeof HomeIntake> | null>(null)
 let runs = 0
+/** The run of the check still in flight (probe or bootstrap), 0 when none. */
+let liveRun = 0
 let signInPending = false
+let probeTimer: ReturnType<typeof setTimeout> | undefined
+let bootTimer: ReturnType<typeof setTimeout> | undefined
 let observer: ResizeObserver | null = null
 
 function setState(next: QuickPageState): void {
@@ -70,7 +74,7 @@ function setState(next: QuickPageState): void {
  *  nor api.get (its 401 hook): a timer-driven abort so fake timers drive it. */
 async function probe(): Promise<'ok' | 'signIn' | 'unreachable'> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), QUICK_PROBE_TIMEOUT_MS)
+  const timer = probeTimer = setTimeout(() => controller.abort(), QUICK_PROBE_TIMEOUT_MS)
   try {
     const res = await fetch('/api/auth/check', {
       credentials: 'same-origin',
@@ -93,7 +97,7 @@ async function probe(): Promise<'ok' | 'signIn' | 'unreachable'> {
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Timed out')), ms)
+    const timer = bootTimer = setTimeout(() => reject(new Error('Timed out')), ms)
     promise.then(resolve, reject).finally(() => clearTimeout(timer))
   })
 }
@@ -101,7 +105,15 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 /** Check the session and load the composer. A re-check keeps the current state
  *  until its result is known; only the latest run applies; nothing changes while a send is in flight. */
 async function start(): Promise<void> {
-  const mine = ++runs
+  const mine = liveRun = ++runs
+  try {
+    await check(mine)
+  } finally {
+    if (liveRun === mine) liveRun = 0
+  }
+}
+
+async function check(mine: number): Promise<void> {
   const result = await probe()
   if (mine !== runs) return
   if (intake.value?.sending) {
@@ -136,10 +148,15 @@ async function start(): Promise<void> {
 }
 
 function enterSignIn(): void {
+  const cancelled = liveRun !== 0 && liveRun === runs
   // Invalidate any check in flight so a late answer cannot override sign-in.
   runs++
-  // A second 401 (two bootstrap requests) must not post hello and needsSignIn again.
-  if (state.value === 'signIn') return
+  // A second 401 (two bootstrap requests) must not post hello and needsSignIn
+  // again; but a check this call cancelled still ends with its hello.
+  if (state.value === 'signIn') {
+    if (cancelled) postQuickHello('signIn')
+    return
+  }
   if (intake.value?.sending) {
     signInPending = true
     return
@@ -207,6 +224,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   // A check still in flight must not post or navigate once the page is gone.
   runs++
+  clearTimeout(probeTimer)
+  clearTimeout(bootTimer)
   window.removeEventListener('keydown', onEscape, true)
   window.removeEventListener(QUICK_PANEL_SHOWN_EVENT, onShown)
   window.removeEventListener(QUICK_SIGN_IN_REQUIRED_EVENT, enterSignIn)
