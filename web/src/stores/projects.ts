@@ -4416,8 +4416,7 @@ export const useProjectStore = defineStore('projects', () => {
     loadingOlder.value[chatId] = true
     type OlderPage = { items: Parameters<typeof toChatMessage>[0][]; total: number; limit: number; hasMore: boolean; nextOffset: number | null }
     try {
-      const local = messages.value[chatId] || []
-      const firstIndex = local.length ? local[0].i : undefined
+      const firstIndex = messages.value[chatId]?.[0]?.i
       const fetchPage = (offset: number) => api.get<OlderPage>(
         `/api/chats/${chatId}/messages?offset=${offset}&limit=${meta.limit}`
       )
@@ -4446,11 +4445,19 @@ export const useProjectStore = defineStore('projects', () => {
           if (Array.isArray(env)) return
         }
       }
+      // A reopen or background refresh can replace the timeline while this
+      // request is in flight. Prepend to the current rows only if the same
+      // boundary still exists, and keep the refresh's newer end offset.
+      const current = messages.value[chatId]
+      const latest = historyMeta.value[chatId]
+      if (!current || current[0]?.i !== firstIndex || !latest) return
+      if (latest !== meta && latest.total < meta.total) return
+      const total = latest === meta ? env.total : Math.max(latest.total, env.total)
       const older = normalizeMessages(env.items.map(toChatMessage))
       const pageMeta = {
-        total: env.total,
+        total,
         hasMore: Boolean(env.hasMore),
-        nextOffset: env.nextOffset ?? null,
+        nextOffset: env.nextOffset == null ? null : env.nextOffset + total - env.total,
         limit: env.limit || meta.limit,
       }
       if (!older.length || typeof firstIndex !== 'number') {
@@ -4462,7 +4469,7 @@ export const useProjectStore = defineStore('projects', () => {
       // refresh will resync — don't splice misaligned rows in.
       if (older[0].i === firstIndex - older.length) {
         historyMeta.value[chatId] = pageMeta
-        messages.value[chatId] = [...older, ...local]
+        messages.value[chatId] = [...older, ...current]
         persistMessages()
         return
       }
@@ -4470,7 +4477,7 @@ export const useProjectStore = defineStore('projects', () => {
       // previous `hasMore`/`nextOffset` so scrolling can try again. Adopting a
       // rejected page's `hasMore: false` is what made the remaining history
       // unreachable for the rest of the session.
-      historyMeta.value[chatId] = { ...meta, total: env.total }
+      historyMeta.value[chatId] = { ...latest, total }
     } catch {
       // Transient failure: leave state so the user can retry by scrolling.
     } finally {
