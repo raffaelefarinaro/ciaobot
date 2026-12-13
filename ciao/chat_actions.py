@@ -564,6 +564,13 @@ def action_key(kind: str, params: Mapping[str, str]) -> str:
     return ":".join([kind, *(params[name] for name in names)])
 
 
+def action_dismissal_key(kind: str, params: Mapping[str, str]) -> str:
+    """Remember the exact command without changing the single command slot."""
+    if kind == "command":
+        return f"command:{params['command']}"
+    return action_key(kind, params)
+
+
 def action_payload(action: ChatAction) -> dict[str, object]:
     """The wire shape of one action. A fresh dict and a fresh params dict."""
     payload: dict[str, object] = {

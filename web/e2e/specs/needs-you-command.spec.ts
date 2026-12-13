@@ -42,6 +42,12 @@ test.describe('the command card', () => {
     await expect(card.locator('.needs-you-card-title')).toHaveText(TITLE)
     await expect(card.locator('.needs-you-command-text code')).toHaveText('echo needs-you')
 
+    const copy = card.getByRole('button', { name: 'Copy', exact: true })
+    const dismiss = card.getByRole('button', { name: 'Not now', exact: true })
+    const [copyBox, dismissBox] = await Promise.all([copy.boundingBox(), dismiss.boundingBox()])
+    expect(dismissBox!.y).toBe(copyBox!.y)
+    expect(dismissBox!.x).toBeGreaterThan(copyBox!.x + copyBox!.width)
+
     await card.getByRole('button', { name: 'Type it in a terminal', exact: true }).click()
     await expect(page.locator('.terminal-pane')).toBeVisible()
     await expect.poll(() => pendingInputs(page)).toContain('echo needs-you')

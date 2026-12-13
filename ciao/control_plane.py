@@ -2173,6 +2173,8 @@ class CiaoControlPlane:
         try:
             payload = self.pcm.raise_action(chat.chat_id, kind, validated, origin="agent")
         except ChatActionError as exc:
+            if exc.reason == "dismissed":
+                return _ok({"chat_id": chat.chat_id, "status": "dismissed"})
             raise ControlPlaneError(
                 "invalid_action", f"The request was refused ({exc.reason})."
             ) from None

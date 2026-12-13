@@ -876,6 +876,8 @@ async def _op_chat_needs_action(
       or a compound command. The card types it into
       this chat's terminal without pressing Enter. At most 4096 bytes, no
       control characters except newline/tab. Never a secret: use placeholders.
+      `status: dismissed` means the user already declined this command.
+      Do not offer the same step again unless the user asks.
     - permission_mode: {mode, note?}. mode: plan, normal, auto, bypass. Ask
       the user to raise this chat's mode when it blocks the task.
     - device_code: {tool, note?}. tool: gh or az. A CLI device-code sign-in

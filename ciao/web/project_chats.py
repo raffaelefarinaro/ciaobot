@@ -339,6 +339,8 @@ from ciao.chat_actions import (
     ActionOrigin,
     ActionState,
     ChatAction,
+    ChatActionError,
+    action_dismissal_key,
     action_key,
     action_payload,
     check_agent_params,
@@ -4987,6 +4989,8 @@ class ProjectChatManager:
         if origin == "agent":
             check_agent_params(kind, params)
         validated = validate_params(kind, params)
+        if kind == "command" and action_dismissal_key(kind, validated) in chat.dismissed_action_keys:
+            raise ChatActionError("dismissed")
         key = action_key(kind, validated)
         for index, current in enumerate(chat.actions):
             if action_key(current.kind, current.params) != key:
@@ -5055,7 +5059,7 @@ class ProjectChatManager:
         return action_payload(updated)
 
     def dismiss_action(self, chat_id: str, action_id: str) -> dict[str, object] | None:
-        """Remove a card and remember its key, so detection does not raise it again."""
+        """Remove a card and remember its dismissal key for this session."""
         return self._remove_action(chat_id, action_id, remember=True)
 
     def remove_action(self, chat_id: str, action_id: str) -> dict[str, object] | None:
@@ -5072,7 +5076,7 @@ class ProjectChatManager:
         index, action = found
         del chat.actions[index]
         if remember:
-            chat.dismissed_action_keys.add(action_key(action.kind, action.params))
+            chat.dismissed_action_keys.add(action_dismissal_key(action.kind, action.params))
         self._publish_actions(chat)
         return action_payload(action)
 
