@@ -6,6 +6,145 @@ import XCTest
 
 @MainActor
 final class NativeVoiceTests: XCTestCase {
+    func testInstalledFluidSpeechPro() async throws {
+        guard let path = ProcessInfo.processInfo.environment["TEST_FLUID_AUDIO"] else {
+            throw XCTSkip("Requires the local model and the spoken fixture from docs/reference.md")
+        }
+        XCTAssertTrue(FluidSpeech.available())
+        let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat,
+                                                    frameCapacity: AVAudioFrameCount(file.length)))
+        try file.read(into: buffer)
+        var audio = VoiceSamples()
+        XCTAssertTrue(audio.append(buffer))
+        let text = try await FluidSpeech.shared.transcribe(audio)
+        let expected = ProcessInfo.processInfo.environment["TEST_FLUID_EXPECT"] ?? "meeting for tomorrow"
+        XCTAssertTrue(text.localizedCaseInsensitiveContains(expected), text)
+    }
+
+    func testOnlyExplicitFluidListenCapturesAndReplacesApplePreview() async throws {
+        var events = [[String: String]]()
+        var report: NativeVoice.RecognitionCallback!
+        let recording = Recording()
+        let final = expectation(description: "single Fluid final")
+        let voice = NativeVoice(emit: {
+            events.append($0)
+            if $0["type"] == "final" { final.fulfill() }
+        }, listen: { _, handler in
+            report = handler
+            return recording
+        }, fluidAvailable: { true }, transcribe: { audio in
+            XCTAssertEqual(audio.samples, [1, 2, 3, 4])
+            XCTAssertEqual(audio.rate, 48_000)
+            return "Fluid result."
+        })
+        var listen = ["op": "listen", "id": "a", "language": "auto"]
+        listen["recognizer"] = "unknown"
+        voice.receive(listen, activated: true)
+        XCTAssertNil(report)
+        for selection in [nil, "apple", "fluid"] {
+            listen["recognizer"] = selection
+            voice.receive(listen, activated: true)
+            XCTAssertEqual(recording.audio.capturing, selection == "fluid")
+        }
+        let input = recording.audio
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2))
+        buffer.frameLength = 2
+        input.replace(with: AppleRecording.makeRequest())
+        for i in [1, 3] {
+            buffer.floatChannelData![0][0] = Float(i)
+            buffer.floatChannelData![0][1] = Float(i + 1)
+            input.append(buffer)
+            if i == 1 {
+                report(.final("first"))
+                input.replace(with: AppleRecording.makeRequest(), after: 0.00001)
+            }
+        }
+        report(.partial("second"))
+        XCTAssertTrue(events.contains { $0["type"] == "silence" })
+        XCTAssertTrue(events.contains { $0["text"] == "first second" })
+        voice.receive(["op": "finish", "id": "a"], activated: true)
+        report(.final("second"))
+        await fulfillment(of: [final], timeout: 2)
+        XCTAssertEqual(events.last?["text"], "Fluid result.")
+    }
+
+    func testMissingFluidKeepsAppleAndReportsFallback() {
+        var events = [[String: String]]()
+        var report: NativeVoice.RecognitionCallback!
+        let voice = NativeVoice(emit: { events.append($0) }, listen: { _, handler in
+            report = handler
+            return Recording()
+        }, fluidAvailable: { false })
+        voice.receive(["op": "listen", "id": "a", "language": "auto", "recognizer": "fluid"], activated: true)
+        XCTAssertEqual(events.last?["type"], "fallback")
+        voice.receive(["op": "finish", "id": "a"], activated: true)
+        report(.final("Apple result"))
+        XCTAssertEqual(events.last?["text"], "Apple result")
+    }
+
+    func testUnsupportedFluidLocaleUsesAppleEvenWithModelInstalled() {
+        let recording = Recording()
+        var events = [[String: String]]()
+        let voice = NativeVoice(emit: { events.append($0) }, listen: { _, _ in recording },
+                                fluidAvailable: { true })
+        var request = ["op": "listen", "language": "tr-TR", "recognizer": "fluid", "id": "a"]
+        voice.receive(request, activated: true)
+        XCTAssertFalse(recording.audio.capturing)
+        XCTAssertEqual(events.last?["type"], "fallback")
+        request["language"] = "it-IT"
+        voice.receive(request, activated: true)
+        XCTAssertTrue(recording.audio.capturing)
+    }
+
+    func testFluidFailureKeepsPreviewAndCancelDropsLateResult() async throws {
+        var events = [[String: String]]()
+        var report: NativeVoice.RecognitionCallback!
+        let recording = Recording()
+        let final = expectation(description: "Apple fallback")
+        let error = expectation(description: "recover draft when both recognizers fail")
+        let cancelled = expectation(description: "cancelled transcription returned")
+        let voice = NativeVoice(emit: {
+            events.append($0)
+            if $0["type"] == "final" { final.fulfill() }
+            if $0["type"] == "error" { error.fulfill() }
+        }, listen: { _, handler in
+            report = handler
+            return recording
+        }, fluidAvailable: { true }, transcribe: { _ in
+            if Task.isCancelled {
+                cancelled.fulfill()
+                return "stale"
+            }
+            throw CocoaError(.fileReadCorruptFile)
+        })
+        let listen = ["op": "listen", "id": "a", "language": "auto", "recognizer": "fluid"]
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1))
+        buffer.frameLength = 1
+        buffer.floatChannelData![0][0] = 0.5
+        func startTurn(_ terminal: NativeVoice.Recognition) {
+            voice.receive(listen, activated: true)
+            recording.audio.replace(with: AppleRecording.makeRequest())
+            recording.audio.append(buffer)
+            report(.partial("keep me"))
+            voice.receive(["op": "finish", "id": "a"], activated: true)
+            report(terminal)
+            XCTAssertEqual(events.last?["type"], "loading")
+        }
+        startTurn(.final("keep me"))
+        await fulfillment(of: [final], timeout: 2)
+        XCTAssertEqual(events.suffix(2).compactMap { $0["type"] }, ["fallback", "final"])
+        startTurn(.error("Apple timed out"))
+        await fulfillment(of: [error], timeout: 2)
+        XCTAssertEqual(events.last?["text"], "Apple timed out")
+        startTurn(.final("discard me"))
+        voice.receive(["op": "cancel", "id": "a"], activated: true)
+        await fulfillment(of: [cancelled], timeout: 2)
+        XCTAssertEqual(events.filter { $0["type"] == "final" }.compactMap { $0["text"] }, ["keep me"])
+    }
+
     func testDuplexPlaybackStartsOnCurrentAudioRoute() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["TEST_DUPLEX_AUDIO"] == "1",
                           "Requires a Mac with an input and output device")
@@ -221,6 +360,7 @@ final class NativeVoiceTests: XCTestCase {
     }
 
     private final class Recording: VoiceRecording {
+        let audio = RecognitionInput()
         var finishes = 0
         var rearms = 0
         func rearm(after end: Double?) { rearms += 1 }

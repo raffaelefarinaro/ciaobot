@@ -14,6 +14,11 @@ final class NativeVoice {
     private let emit: ([String: String]) -> Void
     private let listen: Listen
     private var recording: VoiceRecording?
+    private let fluidAvailable: () -> Bool
+    private let transcribe: (VoiceSamples) async throws -> String
+    private var useFluid = false
+    private var decoding: Task<Void, Never>?
+    private var decodeTimeout: Task<Void, Never>?
     private var finishing = false
     private var id: String?
     private var generation = 0
@@ -38,10 +43,16 @@ final class NativeVoice {
 
     init(emit: @escaping ([String: String]) -> Void,
          listen: @escaping Listen = { AppleRecording(language: $0, result: $1) },
-         playback: @escaping @MainActor () -> VoicePlayback = { ApplePlayback() }) {
+         playback: @escaping @MainActor () -> VoicePlayback = { ApplePlayback() },
+         fluidAvailable: @escaping () -> Bool = FluidSpeech.available,
+         transcribe: @escaping (VoiceSamples) async throws -> String = {
+             try await FluidSpeech.shared.transcribe($0)
+         }) {
         self.emit = emit
         self.listen = listen
         makePlayback = playback
+        self.fluidAvailable = fluidAvailable
+        self.transcribe = transcribe
     }
 
     func reset() {
@@ -54,6 +65,11 @@ final class NativeVoice {
         monitoredPhrase = nil
         recording?.cancel()
         recording = nil
+        useFluid = false
+        decoding?.cancel()
+        decoding = nil
+        decodeTimeout?.cancel()
+        decodeTimeout = nil
         finishing = false
         promoted = false
         promotedEcho = nil
@@ -107,7 +123,9 @@ final class NativeVoice {
                 return
             }
             if op == "listen" {
-                guard payload.count == 3 else { return }
+                guard Set(payload.keys).isSubset(of: ["op", "id", "language", "recognizer"]),
+                      let recognizer = (payload["recognizer"] ?? "apple") as? String,
+                      ["apple", "fluid"].contains(recognizer) else { return }
                 guard activated else {
                     emit(["id": id, "type": "error", "reason": "activation",
                           "text": "Select the microphone to start dictation."])
@@ -118,6 +136,18 @@ final class NativeVoice {
                 recording = listen(language) { [weak self, generation] result in
                     guard let self, self.generation == generation else { return }
                     self.receive(result)
+                }
+                if recognizer == "fluid" {
+                    if !FluidSpeech.supports(language) {
+                        emit(["id": id, "type": "fallback",
+                              "text": "Fluid Speech Pro doesn’t support this language. Using Apple dictation."])
+                    } else if fluidAvailable() {
+                        useFluid = true
+                        recording?.audio.startCapture()
+                    } else {
+                        emit(["id": id, "type": "fallback",
+                              "text": "Fluid Speech Pro model unavailable. Using Apple dictation."])
+                    }
                 }
             } else {
                 let monitored = Self.boolean(payload["monitor"])
@@ -169,7 +199,7 @@ final class NativeVoice {
     }
 
     private func receive(_ result: Recognition) {
-        guard let id else { return }
+        guard let id, decoding == nil else { return }
         if playback != nil {
             switch result {
             case .limit:
@@ -227,8 +257,7 @@ final class NativeVoice {
                 }
                 return
             }
-            reset()
-            emit(["id": id, "type": "final", "text": text])
+            complete(id: id, fallback: ["id": id, "type": "final", "text": text])
         case .error(let text):
             // Ending a replacement request in silence can yield no speech
             // instead of a final. Keep the last usable transcription.
@@ -236,8 +265,50 @@ final class NativeVoice {
                 receive(.final(""))
                 return
             }
+            // An unconfirmed partial is a recoverable draft, not permission to
+            // send it if the second recognizer also fails.
+            complete(id: id, fallback: ["id": id, "type": "error", "text": text])
+        }
+    }
+
+    private func complete(id: String, fallback: [String: String]) {
+        guard useFluid, let recording else {
             reset()
-            emit(["id": id, "type": "error", "text": text])
+            emit(fallback)
+            return
+        }
+        // Apple may have failed before finish. Stop the tap and drain it before
+        // taking the snapshot. Keep the operation cancellable during inference.
+        finishing = true
+        clearSilence()
+        recording.cancel()
+        guard let audio = recording.audio.takeCapture(), !audio.samples.isEmpty else {
+            finishFluid(nil, fallback: fallback)
+            return
+        }
+        emit(["id": id, "type": "loading", "text": "Transcribing with Fluid Speech Pro…"])
+        decoding = Task { [weak self, generation, transcribe] in
+            let text = try? await transcribe(audio)
+            guard let self, generation == self.generation else { return }
+            self.finishFluid(text, fallback: fallback)
+        }
+        decodeTimeout = Task { [weak self, generation] in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            guard let self, generation == self.generation else { return }
+            self.finishFluid(nil, fallback: fallback)
+        }
+    }
+
+    private func finishFluid(_ result: String?, fallback: [String: String]) {
+        guard let id else { return }
+        reset()
+        if let text = result?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            emit(["id": id, "type": "final", "text": text])
+        } else {
+            if fallback["type"] == "final" {
+                emit(["id": id, "type": "fallback", "text": "Fluid Speech Pro failed. Using Apple dictation."])
+            }
+            emit(fallback)
         }
     }
 

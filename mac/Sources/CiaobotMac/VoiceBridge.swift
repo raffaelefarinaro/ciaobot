@@ -71,6 +71,11 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         self.coordinator = coordinator
         super.init()
         controller.add(self, name: "ciaoVoice")
+        if FluidSpeech.available() {
+            controller.addUserScript(WKUserScript(source: "window.ciaoFluidSpeechPro = true;",
+                                                  injectionTime: .atDocumentStart,
+                                                  forMainFrameOnly: true, in: .page))
+        }
         // Page scripts cannot manufacture activation by posting to the intent
         // handler. Record only actual clicks and the PWA's voice shortcut.
         let world = WKContentWorld.world(name: "CiaobotVoice")

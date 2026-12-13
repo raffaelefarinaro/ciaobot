@@ -3,6 +3,7 @@ import Speech
 
 @MainActor
 protocol VoiceRecording {
+    var audio: RecognitionInput { get }
     func rearm(after end: Double?)
     func finish()
     func cancel()
@@ -15,11 +16,27 @@ final class RecognitionInput: @unchecked Sendable {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var tail: [(start: Double, buffer: AVAudioPCMBuffer)] = []
     private var elapsed = 0.0
+    private var capture: VoiceSamples?
+
+    var capturing: Bool { lock.withLock { capture != nil } }
+
+    func startCapture() {
+        lock.withLock { capture = VoiceSamples() }
+    }
+
+    func takeCapture() -> VoiceSamples? {
+        lock.withLock {
+            defer { capture = nil }
+            return capture
+        }
+    }
 
     func append(_ buffer: AVAudioPCMBuffer) {
         lock.withLock {
             guard let request else { return }
             request.append(buffer)
+            // Replay goes directly to the next Apple request, never through here.
+            if capture?.append(buffer) == false { capture = nil }
             // Tap buffers may be reused as soon as the callback returns.
             if let copy = buffer.copy() as? AVAudioPCMBuffer {
                 tail.append((elapsed, copy))
@@ -61,7 +78,7 @@ final class AppleRecording: VoiceRecording {
     private let result: NativeVoice.RecognitionCallback
     private var work: Task<Void, Never>?
     private var engine: AVAudioEngine?
-    private let audio = RecognitionInput()
+    let audio = RecognitionInput()
     private var recognizer: SFSpeechRecognizer?
     private var generation = 0
     private var recognition: SFSpeechRecognitionTask?
