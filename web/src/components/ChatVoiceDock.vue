@@ -1,13 +1,16 @@
 <template>
   <ComposerSurface class="voice-dock" role="group" :aria-label="dictating ? 'Dictation' : 'Voice mode'">
     <div v-if="showPause" class="countdown" :style="{ animationDuration: `${countdown}ms` }" aria-hidden="true"></div>
-    <svg v-else-if="dictating || showMic || progressAudio" class="waves" aria-hidden="true"
+    <svg v-else-if="!editing && (dictating || showMic || progressAudio)" class="waves" aria-hidden="true"
       viewBox="0 0 600 14" preserveAspectRatio="none">
       <path v-if="phase === 'speaking' || progressAudio" class="output" :d="trace(levels.output, true)" />
       <path v-if="!progressAudio" class="mic" :d="trace(muted ? [] : levels.mic, false)" />
     </svg>
-    <div class="row top">
-      <component :is="canExtend ? 'button' : 'div'" class="transcript"
+    <div class="row top" :class="{ editing }">
+      <textarea v-if="editing" ref="editor" class="chat-input editor" rows="3" aria-label="Transcript"
+        :value="caption" autocorrect="off" autocapitalize="off" spellcheck="false"
+        @input="emit('update:caption', ($event.target as HTMLTextAreaElement).value)" />
+      <component v-else :is="canExtend ? 'button' : 'div'" class="transcript"
         :type="canExtend ? 'button' : undefined" :aria-label="canExtend ? 'Keep talking' : undefined"
         :title="canExtend ? (dictating ? 'Keep dictating' : 'Keep talking before sending') : undefined"
         @pointerdown="hold" @pointerup="release" @pointercancel="stopHolding" @lostpointercapture="stopHolding"
@@ -15,11 +18,23 @@
         @click="canExtend && !$event.detail && emit('extend')">
         <span class="status" role="status" :class="[phase, { 'sr-only': visibleCaption && !preparing && phase !== 'thinking' && phase !== 'error' }]">{{ status }}<span v-if="preparing || phase === 'thinking'" class="paused-note">Mic paused</span></span>
         <span v-if="visibleCaption" ref="captionEl" class="caption" aria-live="polite">{{ visibleCaption }}</span>
-        <span v-if="transcribing" class="pause-hint" role="status">Transcribing…</span>
-        <span v-else-if="showPause || holding" class="pause-hint">{{ holding ? 'Still listening…' : 'Speak or hold here' }}</span>
+        <span v-if="showPause || holding" class="pause-hint">{{ holding ? 'Still listening…' : 'Speak or hold here' }}</span>
       </component>
       <div class="controls">
-        <button v-if="showMic || micPaused" class="btn-icon" type="button" :aria-label="muteLabel" :title="muteLabel" @click="emit('mute')">
+        <button v-if="phase === 'thinking'" class="btn-icon" type="button"
+          aria-label="Dictate follow-up" title="Dictate follow-up" @click="emit('followUp')">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M2 2l20 20M9 9v3a3 3 0 0 0 5 2M15 10V5a3 3 0 0 0-6 0M5 11v1a7 7 0 0 0 12 5M12 19v3" />
+          </svg>
+        </button>
+        <button v-if="editing" class="btn-icon" type="button" aria-label="Continue dictating" title="Continue dictating" @click="emit('resume')">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3" />
+          </svg>
+        </button>
+        <button v-else-if="canExtend || reviewing" class="btn-icon" type="button" aria-label="Edit transcript"
+          @pointerdown="emit('extend')" @click="emit('edit')">Edit</button>
+        <button v-if="!reviewing && (showMic || micPaused)" class="btn-icon" type="button" :aria-label="muteLabel" :title="muteLabel" @click="emit('mute')">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path v-if="muted" d="M2 2l20 20M9 9v3a3 3 0 0 0 5 2M15 10V5a3 3 0 0 0-6 0M5 11v1a7 7 0 0 0 12 5M12 19v3" />
             <path v-else d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3" />
@@ -29,7 +44,7 @@
           aria-label="Interrupt" title="Skip narration" @click="emit('interrupt')">
           Skip
         </button>
-        <button v-else-if="phase !== 'thinking' && !dictating && !micPaused" type="button" class="btn-icon"
+        <button v-else-if="!reviewing && phase !== 'thinking' && !dictating && !micPaused" type="button" class="btn-icon"
           :aria-label="submitLabel" :title="submitLabel" @click="emit('submit')">
           <span v-if="phase === 'paused'">Resume</span>
           <AppIcon v-else-if="phase === 'error'" name="refresh" :size="18" />
@@ -49,30 +64,9 @@
                   <DialogClose class="btn-icon done">Done</DialogClose>
                 </div>
                 <DialogDescription>
-                  <template v-if="fluidAvailable">Apple shows live captions. Choose the model for your next recording’s final transcript.</template>
-                  <template v-else>Apple transcribes your speech and reads non-English replies.</template>
+                  Apple transcribes speech on this device and reads non-English replies.
                   Toby uses about 65 MB of local voice data (Phonon Q8).
                 </DialogDescription>
-                <label v-if="fluidAvailable" class="row">Transcription
-                  <select v-model="recognizer" aria-label="Transcription">
-                    <option value="fluid">Fluid Speech Pro · Core ML</option>
-                    <option value="apple">Apple Speech</option>
-                  </select>
-                </label>
-                <p v-if="boosting && projectName && recognizer === 'fluid' && supportsVoiceVocabulary(language)">
-                  Fluid uses names and common terms from Memory Care to recognize this project’s vocabulary.
-                </p>
-                <template v-if="textProcessing && recognizer === 'fluid'">
-                  <p>Say “scratch that” on its own to undo the last phrase.</p>
-                  <label v-if="projectName" class="aliases">
-                    Speech aliases for {{ projectName }}
-                    <span>Correct a misheard name with one heard = intended pair per line. Saved on this device.</span>
-                    <textarea v-model="aliasDraft" rows="3" placeholder="open code = OpenCode"
-                      autocapitalize="off" autocorrect="off" spellcheck="false"
-                      :aria-invalid="!!aliasError" />
-                    <span v-if="aliasError" role="alert">{{ aliasError }} Changes not saved.</span>
-                  </label>
-                </template>
                 <div v-if="!dictating" class="row">Spoken replies
                   <SettingsSwitch :aria-label="soundLabel" :checked="sound" @toggle="emit('sound')" />
                 </div>
@@ -99,12 +93,14 @@
             </DialogOverlay>
           </DialogPortal>
         </DialogRoot>
-        <template v-if="dictating">
+        <template v-if="dictating || editing">
           <button class="btn-icon" type="button" aria-label="Cancel" title="Cancel dictation" @click="emit('end')">
             <AppIcon name="close" :size="20" />
           </button>
-          <button class="btn-icon" type="button" aria-label="Use text" title="Insert text into draft" @click="emit('submit')">Use text</button>
-          <button class="btn-icon accept" type="button" aria-label="Send" title="Send message with dictation" @click="emit('send')">Send</button>
+          <template v-if="!reviewing || editing">
+            <button :disabled="emptyEdit" class="btn-icon" type="button" aria-label="Use text" title="Insert text into draft" @click="emit('submit')">Use text</button>
+            <button :disabled="emptyEdit" class="btn-icon accept" type="button" aria-label="Send" title="Send message with dictation" @click="emit('send')">Send</button>
+          </template>
         </template>
         <button v-else class="btn-icon end" type="button" aria-label="End voice mode" @click="emit('end')">End</button>
       </div>
@@ -118,22 +114,16 @@ import {
   DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle, DialogTrigger,
 } from 'reka-ui'
 import { useOverlayBackEntry } from '../composables/useOverlayBackEntry'
-import type { VoiceOutput, VoiceRecognizer } from '../composables/useChatVoice'
-import { supportsVoiceVocabulary } from '../composables/useVoiceVocabulary'
-import { voiceAliases } from '../lib/voiceAliases'
+import type { VoiceOutput } from '../composables/useChatVoice'
 import AppIcon from './AppIcon.vue'
 import ComposerSurface from './ComposerSurface.vue'
 import SettingsSwitch from './settings/SettingsSwitch.vue'
 
 const output = defineModel<VoiceOutput>('output', { required: true })
-const recognizer = defineModel<VoiceRecognizer>('recognizer')
-const aliases = defineModel<string>('aliases', { default: '' })
 const props = defineProps<{
-  fluidAvailable?: boolean
-  textProcessing?: boolean
-  boosting?: boolean
-  projectName?: string
-  transcribing?: boolean
+  followUp?: boolean
+  editing?: boolean
+  reviewing?: boolean
   phase: 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
   caption: string
   countdown?: number
@@ -145,22 +135,12 @@ const props = defineProps<{
   rate: number
 }>()
 const emit = defineEmits<{
+  edit: []; resume: []; followUp: []; 'update:caption': [string]
   mute: []; sound: []; end: []; submit: []; send: []; interrupt: []; extend: []
   'update:follow': [boolean]; 'update:language': [string]; 'update:rate': [number]
 }>()
 
 const settings = ref(false)
-const invalidDraft = ref<{ text: string; error: string }>()
-const aliasError = computed(() => invalidDraft.value?.error)
-const aliasDraft = computed({
-  get: () => invalidDraft.value?.text ?? aliases.value,
-  set(text: string) {
-    const { error } = voiceAliases(text)
-    invalidDraft.value = error ? { text, error } : undefined
-    if (!error) aliases.value = text
-  },
-})
-watch([aliases, settings, recognizer, () => props.projectName], () => { invalidDraft.value = undefined })
 useOverlayBackEntry(() => settings.value, async () => { settings.value = false; return true })
 const languages = {
   auto: 'Auto (device language)', 'en-US': 'English (US)', 'it-IT': 'Italian', 'tr-TR': 'Turkish',
@@ -168,7 +148,8 @@ const languages = {
 }
 const rates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
 const dictating = computed(() => props.phase === 'dictating')
-const canExtend = computed(() => !props.transcribing && (dictating.value || props.phase === 'listening') && !props.muted && !!props.caption.trim())
+const emptyEdit = computed(() => props.editing && !props.caption.trim())
+const canExtend = computed(() => !props.editing && (dictating.value || props.phase === 'listening') && !props.muted && !!props.caption.trim())
 const holding = ref(false)
 const showPause = computed(() => canExtend.value && !!props.countdown && !holding.value)
 let renewal: ReturnType<typeof setInterval> | undefined
@@ -198,8 +179,14 @@ const visibleCaption = computed(() => {
   if (props.phase === 'thinking' && !progressAudio.value) return ''
   return props.caption.trim()
 })
+const editor = ref<HTMLTextAreaElement>()
+watch(editor, el => {
+  if (!el) return
+  el.focus()
+  el.setSelectionRange(el.value.length, el.value.length)
+}, { flush: 'post' })
 const captionEl = ref<HTMLElement>()
-watch([visibleCaption, () => props.phase, () => props.transcribing, showPause, holding], () => {
+watch([visibleCaption, () => props.phase, () => props.editing, showPause, holding], () => {
   const el = captionEl.value
   if (!el) return
   // Keep new dictation in view, but start a spoken reply at its first line.
@@ -207,7 +194,7 @@ watch([visibleCaption, () => props.phase, () => props.transcribing, showPause, h
 }, { flush: 'post' })
 const status = computed(() => micPaused.value ? 'Microphone muted' : ({
   listening: 'Listening…',
-  dictating: 'Dictating…', thinking: 'Thinking ',
+  dictating: props.followUp ? 'Dictating follow-up…' : 'Dictating…', thinking: 'Thinking ',
   speaking: preparing.value ? 'Preparing ' : 'Speaking…',
   paused: 'Paused', error: 'Voice unavailable',
 })[props.phase])
@@ -306,14 +293,19 @@ button.transcript {
 .voice-sheet h2 { margin: 0; font-size: calc(var(--text-lg) * 1.25); }
 .voice-sheet p { color: var(--fg2); margin: 0 0 12px; line-height: 1.5; }
 .voice-sheet select { max-width: 100%; min-height: var(--touch); width: auto; }
-.aliases { display: grid; gap: 6px; overflow-wrap: anywhere; margin-bottom: 12px; }
-.aliases span { font-size: var(--text-sm); color: var(--fg2); line-height: 1.5; }
-.aliases textarea { width: 100%; min-width: 0; resize: vertical; font-size: max(16px, 1em); }
-.aliases [role="alert"] { color: var(--error-text); }
 .done { color: var(--accent); font-weight: 600; }
-@container voice (max-width: 400px) {
+.top.editing { grid-template-columns: minmax(0, 1fr); }
+.top .editor { font-size: max(16px, var(--text-base)); padding: 4px 8px 8px 0; }
+.editing .controls { padding-top: 6px; border-top: 1px solid var(--border); }
+.controls button:disabled { opacity: .5; cursor: default; }
+@container voice (max-width: 520px) {
   .top { grid-template-columns: minmax(0, 1fr); }
-  .controls { flex-wrap: wrap; min-width: 0; }
+  .controls { flex-wrap: wrap; min-width: 0; gap: 2px; }
+}
+@container voice (max-width: 290px) {
+  .controls { justify-content: space-between; gap: 0; }
+  .top .btn-icon { padding-inline: 2px; }
+  .top .accept { padding-inline: 6px; }
 }
 @container voice (max-width: 440px) {
   .transcript:has(.paused-note) .caption { display: none; }

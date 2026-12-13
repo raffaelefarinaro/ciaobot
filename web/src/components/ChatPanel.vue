@@ -1121,13 +1121,10 @@
         v-model:follow="voice.follow"
         v-model:language="voice.language"
         v-model:output="voice.output"
-        v-model:recognizer="voice.recognizer"
-        :fluid-available="voice.fluidAvailable"
-        :text-processing="voice.textProcessing"
-        :boosting="voice.boosting"
-        :project-name="voiceState.project?.name"
-        v-model:aliases="voice.aliases"
-        :transcribing="(voice.phase === 'dictating' || voice.phase === 'listening') && !!voice.progress"
+        :editing="voice.editing"
+        :reviewing="voice.reviewing"
+        :follow-up="voice.followUp"
+        @follow-up="voice.dictateFollowUp"
         v-model:rate="voice.rate"
         :phase="voice.phase"
         :levels="voice.levels"
@@ -1135,6 +1132,9 @@
         :countdown="voice.countdown"
         :muted="voice.muted"
         :sound="voice.sound"
+        @edit="voice.edit"
+        @update:caption="voice.updateTranscript"
+        @resume="voice.resumeDictation"
         @mute="voice.mute"
         @sound="voice.toggleSound"
         @end="voice.requestEnd"
@@ -4853,7 +4853,6 @@ const lastVoiceReply = computed(() => {
   return undefined
 })
 const voiceState = {
-  get project() { return project.value?.project_id === chat.value?.project_id ? project.value : undefined },
   get active() { return !props.inactive && !!chat.value },
   get hasDraft() { return hasComposerContent.value },
   get blocked() {
@@ -4862,6 +4861,7 @@ const voiceState = {
   },
   get loading() { return view.messageHistoryLoading },
   get streaming() { return view.isStreaming },
+  get queued() { return store.queuedFor(props.chatId).some(entry => !entry.waiting) },
   get liveText() { return view.isStreaming ? store.narrationFor(props.chatId) : '' },
   get reply() { return lastVoiceReply.value },
   get update() {
@@ -4890,6 +4890,11 @@ const voice = useChatVoice(props.chatId, voiceState, text => {
   return !!send()
 }, (text, action) => {
   if (!dictation) {
+    if (action === 'recover') {
+      inputText.value = [inputText.value, text].filter(Boolean).join(' ')
+      composer.persistDraft()
+      return
+    }
     // A deferred hands-free send already left its text in the composer.
     if (!inputText.value) inputText.value = text
     nextTick(() => { autoResize(); focusComposer() })
@@ -4906,7 +4911,7 @@ const voice = useChatVoice(props.chatId, voiceState, text => {
   if (action === 'send' && range && !voiceState.blocked) send()
 })
 const showVoiceButtons = computed(() => voice.available && !voiceState.blocked)
-const dictating = computed(() => voice.open && voice.phase === 'dictating')
+const dictating = computed(() => voice.open && (voice.phase === 'dictating' || voice.reviewing))
 const confirmDictationExit = () => voice.confirmDictationExit()
 watch(dictating, (active, _, cleanup) => {
   if (!active) return

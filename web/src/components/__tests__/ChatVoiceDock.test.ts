@@ -57,6 +57,8 @@ it('can finish capture before the first partial and interrupt a turn independent
   expect(dock.find('.waves').exists()).toBe(false)
   expect(dock.find('.caption').exists()).toBe(false)
   expect(dock.find('[aria-label="Mute"]').exists()).toBe(false)
+  await dock.get('[aria-label="Dictate follow-up"]').trigger('click')
+  expect(dock.emitted('followUp')).toEqual([[]])
   expect(dock.find('[aria-label="Stop response"]').exists()).toBe(false)
   expect(dock.get('[aria-label="End voice mode"]').text()).toBe('End')
   expect(dock.find('[aria-label="Send"]').exists()).toBe(false)
@@ -138,32 +140,6 @@ it('opens on-device preferences, emits typed updates and closes without ending v
     await flushPromises()
     const dialog = document.querySelector('[role="dialog"]')!
     expect(dialog.querySelector('[aria-label="Transcription"]')).toBeNull()
-    await dock.setProps({ fluidAvailable: true, recognizer: 'fluid' })
-    const recognizer = dialog.querySelector<HTMLSelectElement>('[aria-label="Transcription"]')!
-    expect(recognizer.value).toBe('fluid')
-    expect(dialog.querySelector('textarea')).toBeNull()
-    expect(dialog.textContent).not.toContain('Memory Care')
-    await dock.setProps({ textProcessing: true, boosting: true, projectName: 'CiaoBot', aliases: '' })
-    expect(dialog.textContent).toContain('Memory Care')
-    await dock.setProps({ language: 'it-IT' })
-    expect(dialog.textContent).not.toContain('Memory Care')
-    expect(dialog.querySelector('textarea')).not.toBeNull()
-    await dock.setProps({ language: 'auto' })
-    expect(dialog.textContent).toContain('Memory Care')
-    const editor = dialog.querySelector('textarea')!
-    for (const value of ['bad', `x = ${'x'.repeat(101)}`, Array.from({ length: 65 }, (_, i) => `${i} = a`).join('\n')]) {
-      editor.value = value
-      editor.dispatchEvent(new Event('input'))
-      await flushPromises()
-      expect(editor.getAttribute('aria-invalid')).toBe('true')
-      expect(dock.emitted('update:aliases')).toBeUndefined()
-    }
-    editor.value = 'chow bot = CiaoBot'
-    editor.dispatchEvent(new Event('input'))
-    expect(dock.emitted('update:aliases')).toEqual([[editor.value]])
-    recognizer.value = 'apple'
-    recognizer.dispatchEvent(new Event('change'))
-    expect(dock.emitted('update:recognizer')).toEqual([['apple']])
     expect(dialog.textContent).toContain('Apple')
     expect(dialog.textContent).toContain('65 MB')
     const output = dialog.querySelector<HTMLSelectElement>('[aria-label="Output"]')!

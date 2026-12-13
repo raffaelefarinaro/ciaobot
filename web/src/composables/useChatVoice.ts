@@ -2,18 +2,15 @@ import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { askConfirm, pendingConfirm } from '../lib/confirm'
 import { MAX_PLAIN_TEXT, plainText } from '../lib/searchText'
-import { voiceAliases } from '../lib/voiceAliases'
-import { supportsVoiceVocabulary, useVoiceVocabulary } from './useVoiceVocabulary'
 
 export type VoiceOutput = 'phonon' | 'apple'
-export type VoiceRecognizer = 'fluid' | 'apple'
 type Phase = 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
 type VoiceState = {
-  project?: { workspace: string; project_id: string; name: string } | null
   active: boolean
   blocked: boolean
   hasDraft: boolean
   streaming: boolean
+  queued?: boolean
   liveText?: string
   update?: string
   loading: boolean
@@ -90,20 +87,9 @@ export function useChatVoice(
   const bridge = (window as Window & { webkit?: { messageHandlers?: { ciaoVoice?: NativeVoice } } })
     .webkit?.messageHandlers?.ciaoVoice
   const visible = ref(!document.hidden)
-  const fluidAvailable = !!bridge && (window as Window & { ciaoFluidSpeechPro?: boolean }).ciaoFluidSpeechPro === true
-  const textProcessing = fluidAvailable && (window as Window & { ciaoVoiceTextProcessing?: boolean }).ciaoVoiceTextProcessing === true
-  const boosting = fluidAvailable && (window as Window & { ciaoVoiceBoosting?: boolean }).ciaoVoiceBoosting === true
-  const aliasKey = () => {
-    const p = state.project
-    return `ciao.voice.aliases.${JSON.stringify([p?.workspace, p?.project_id])}`
-  }
   const voice = reactive({
     available: !!bridge, canRead: !!bridge,
-    fluidAvailable, textProcessing, boosting,
-    aliases: useStorage(aliasKey, '', undefined, { flush: 'sync', writeDefaults: false }),
-    recognizer: useStorage<VoiceRecognizer>('ciao.voice.recognizer', 'fluid', undefined, {
-      serializer: { read: value => value === 'fluid' ? 'fluid' : 'apple', write: value => value },
-    }),
+    editing: false, reviewing: false, followUp: false, edit, updateTranscript, resumeDictation, dictateFollowUp,
     levels: { mic: [] as number[], output: [] as number[] },
     open: false, phase: 'paused' as Phase, caption: '', muted: false, playing: '', error: '',
     progress: '', countdown: 0,
@@ -118,6 +104,9 @@ export function useChatVoice(
   let session: Session | undefined
   let current = ''
   let capture = false
+  let prefix = ''
+  let edited = false
+  const hasTranscript = () => voice.open && (voice.phase === 'dictating' || voice.reviewing)
   let finishAction: 'draft' | 'send' | undefined
   let exitPrompt: typeof pendingConfirm.value = null
   let automaticReply = false
@@ -129,9 +118,6 @@ export function useChatVoice(
   let sentenceTimer: ReturnType<typeof setTimeout> | undefined
   let live: Narration | undefined
   const active = () => state.active && visible.value
-  const vocabularyFor = useVoiceVocabulary(() =>
-    boosting && active() && voice.recognizer === 'fluid' && supportsVoiceVocabulary(voice.language)
-      ? state.project : undefined)
   const ready = (dictation = false) => active() && !state.blocked && !state.loading && (dictation || !state.hasDraft)
   const latest = () => state.reply?.key ?? ''
 
@@ -185,7 +171,7 @@ export function useChatVoice(
     quietTimer = setTimeout(() => { voice.countdown = ms - delay }, delay)
   }
   function extend() {
-    if (!capture || !current || !voice.caption || !active() || voice.muted) return
+    if (voice.editing || !capture || !current || !voice.caption || !active() || voice.muted) return
     silence()
     bridge?.postMessage({ op: 'extend', id: current })
   }
@@ -210,9 +196,12 @@ export function useChatVoice(
     bridge?.postMessage({ op: capture ? 'cancel' : 'stop', id })
   }
   function leave(preserve = true) {
-    if (preserve && voice.open && voice.phase === 'dictating' && voice.caption.trim()) {
+    if (preserve && hasTranscript() && voice.caption.trim()) {
       draft(voice.caption.trim(), 'recover')
     }
+    if (voice.reviewing || voice.followUp) sessions.delete(key)
+    voice.editing = voice.reviewing = voice.followUp = false
+    prefix = ''
     live = undefined
     cancel()
     session = undefined
@@ -225,38 +214,50 @@ export function useChatVoice(
     bridge?.postMessage({ op: 'end' })
   }
   function saveDictation() {
-    if (!voice.open || voice.phase !== 'dictating') return
+    if (!hasTranscript()) return
     leave()
     bridge?.postMessage({ op: 'end' })
   }
   function requestEnd() {
-    if (voice.phase === 'dictating' && voice.caption.trim()) return confirmDictationExit(true)
+    if (hasTranscript() && voice.caption.trim()) return confirmDictationExit(true)
+    if (voice.followUp) return cancelFollowUp()
     end()
   }
   function confirmDictationExit(discard = false) {
-    if (!voice.open || voice.phase !== 'dictating') return
-    const id = current
+    if (!hasTranscript()) return
     // A native final can arrive while the dialog is open, even after Send.
     if (finishAction === 'send') finishAction = 'draft'
     const answer = discard
       ? askConfirm('Your dictated words will be lost. Your original draft will stay.', {
-          title: 'Discard dictation?', confirmLabel: 'Discard', cancelLabel: 'Keep dictating', destructive: true,
+          title: 'Discard dictation?', confirmLabel: 'Discard', cancelLabel: voice.reviewing ? 'Keep editing' : 'Keep dictating', destructive: true,
         })
       : askConfirm('The words recognized so far will stay in this chat as an unsent draft.', {
-          title: 'Stop dictation and leave?', confirmLabel: 'Stop and leave', cancelLabel: 'Keep dictating',
+          title: 'Stop dictation and leave?', confirmLabel: 'Stop and leave', cancelLabel: voice.reviewing ? 'Keep editing' : 'Keep dictating',
         })
     const prompt = exitPrompt = pendingConfirm.value
     return answer.then(confirmed => {
-      if (exitPrompt !== prompt || !id || id !== current) return false
+      if (exitPrompt !== prompt || !hasTranscript()) return false
       exitPrompt = null
       if (!confirmed) return false
-      if (discard) end()
+      if (discard && voice.followUp) cancelFollowUp()
+      else if (discard) end()
       else saveDictation()
       return true
     })
   }
   function fail(text: string) {
-    if (voice.open && voice.phase === 'dictating' && voice.caption.trim()) {
+    if (voice.followUp && !voice.caption.trim() && !voice.editing) {
+      cancelFollowUp()
+      voice.error = text
+      return
+    }
+    if (voice.reviewing) {
+      cancel()
+      voice.editing = true
+      voice.error = text
+      return
+    }
+    if (hasTranscript() && voice.caption.trim()) {
       saveDictation()
       voice.error = text
       return
@@ -275,17 +276,11 @@ export function useChatVoice(
       return
     }
     voice.phase = dictation ? 'dictating' : 'listening'
-    voice.caption = ''
+    voice.caption = prefix
+    edited = false
     capture = true
     current = requestID()
-    const aliases = (textProcessing || boosting) && voice.recognizer === 'fluid' && state.project
-      ? voiceAliases(voice.aliases, state.project.name).aliases : undefined
-    const vocabulary = vocabularyFor(aliases)
-    // Older native clients validate the entire payload, including its keys.
-    bridge.postMessage({ op: 'listen', id: current, language: voice.language,
-      ...(fluidAvailable ? { recognizer: voice.recognizer } : {}),
-      ...(textProcessing && aliases && Object.keys(aliases).length ? { aliases } : {}),
-      ...(vocabulary.length ? { vocabulary } : {}) })
+    bridge.postMessage({ op: 'listen', id: current, language: voice.language })
   }
   function nextChunk() {
     voice.progress = ''
@@ -320,12 +315,12 @@ export function useChatVoice(
   function read(id: string, text: string) {
     if (!active() || !voice.canRead) return
     if (voice.playing === id) { interrupt(); return }
-    if (voice.open && !session) leave()
+    if (voice.open && (!session || voice.reviewing || voice.followUp)) leave()
     speak(id, text, () => { if (session) reconcile() })
   }
   function narrate(stable = false) {
     clearTimeout(sentenceTimer)
-    if (!live || !session || !state.streaming || !ready() || !voice.sound || live.skipped) return
+    if (voice.reviewing || voice.followUp || !live || !session || !state.streaming || !ready() || !voice.sound || live.skipped) return
     const text = state.liveText ?? ''
     if (live.source && !text.startsWith(live.source)) {
       // A tool committed this step. ACP may include its entire text (even an
@@ -357,7 +352,17 @@ export function useChatVoice(
   }
   watch(() => voice.open && state.liveText, () => narrate(), { flush: 'post' })
   function reconcile() {
-    if (!session || !ready()) return
+    if (voice.reviewing || voice.followUp || !session || !ready()) return
+    if (session.waiting && state.queued && !state.streaming) {
+      // Between queued turns the store briefly has no active stream.
+      cancel()
+      session.heard = latest()
+      session.waiting = 'queued'
+      session.narration = live = undefined
+      voice.phase = 'thinking'
+      voice.caption = ''
+      return
+    }
     if (state.streaming) {
       if (live) { narrate(); return }
       live = session.narration ??= { prefix: '', source: '', prior: [], skipped: false }
@@ -441,22 +446,7 @@ export function useChatVoice(
       return
     }
     if (!id || current !== id || !active()) return
-    if (capture && type === 'cleared') {
-      current = ''
-      voice.caption = ''
-      if (!session) { end(); return }
-      session.needsGesture = true
-      cancel()
-      voice.phase = 'paused'
-      voice.caption = 'Select Resume to keep talking.'
-      return
-    }
-    if (capture && (type === 'loading' || type === 'fallback')) {
-      // Preserve the live transcript for draft recovery while the final pass runs.
-      voice.progress = type === 'loading' ? text || 'Transcribing…' : ''
-      if (type === 'fallback') voice.error = text || 'Fluid Speech Pro unavailable. Using Apple Speech.'
-      return
-    }
+    if (voice.editing && type !== 'final' && type !== 'error') return
     if (type === 'level') {
       if (!voice.muted && (capture || automaticReply)) appendLevel(voice.levels.mic, mic)
       if (!capture && voice.open) appendLevel(voice.levels.output, output)
@@ -486,7 +476,7 @@ export function useChatVoice(
       voice.caption = text ?? ''
       return
     }
-    if (type === 'error' && reason === 'activation' && session && capture) {
+    if (type === 'error' && reason === 'activation' && session && capture && !voice.reviewing && !voice.followUp) {
       current = ''
       session.needsGesture = true
       listen()
@@ -497,7 +487,7 @@ export function useChatVoice(
     if (!capture || !ready(!session) || voice.muted) return
     if (type === 'silence') { silence(Number(text)); return }
     if (type === 'partial') {
-      voice.caption = text || ''
+      voice.caption = appendTake(text)
       return
     }
     if (type !== 'final') return
@@ -505,14 +495,35 @@ export function useChatVoice(
     current = ''
     voice.levels.mic.length = 0
     clearTimeout(timer)
+    if (voice.reviewing) {
+      if (!edited && text?.trim()) voice.caption = appendTake(text)
+      voice.editing = true
+      return
+    }
     const words = text?.trim()
     if (!words) { fail('No speech detected. Try again.'); return }
-    if (!session) {
+    if (!session || (voice.followUp && (finishAction === 'draft' || exitPrompt))) {
       const action = exitPrompt ? 'recover' : finishAction === 'send' ? 'send' : undefined
       end()
       if (action) draft(words, action)
       else draft(words)
       return
+    }
+    sendVoice(words)
+  }
+  function sendVoice(words: string) {
+    if (!session) return
+    if (voice.followUp) {
+      voice.followUp = false
+      voice.muted = session.muted
+      session.heard = latest()
+      // If the old turn settled during capture, send starts a fresh turn.
+      // Otherwise ignore its eventual result and wait for the queued answer.
+      if (!state.streaming) session.narration = live = undefined
+      else {
+        live = session.narration ??= { prefix: '', source: '', prior: [], skipped: true }
+        live.skipped = true
+      }
     }
     session.waiting = 'queued'
     voice.phase = 'thinking'
@@ -520,7 +531,63 @@ export function useChatVoice(
     if (!send(words)) { end(); draft(words); return }
     reconcile()
   }
+  function dictateFollowUp() {
+    if (!session || voice.phase !== 'thinking' || !ready()) return
+    // This click authorizes just this recording. Keep the session's mute preference.
+    voice.followUp = true
+    voice.muted = false
+    session.needsGesture = false
+    listen(true)
+  }
+  function cancelFollowUp() {
+    if (!session) return
+    cancel()
+    voice.followUp = voice.editing = voice.reviewing = false
+    prefix = ''
+    voice.muted = session.muted
+    voice.phase = 'thinking'
+    voice.caption = ''
+    reconcile()
+    scheduleCue()
+  }
+  function appendTake(text = '') {
+    return prefix + (text && /\S$/.test(prefix) ? ' ' : '') + text
+  }
+  function edit() {
+    if (!current || !capture || voice.editing) return
+    // Take ownership before finish: even a pending Send must now return to review.
+    voice.reviewing = voice.editing = true
+    finishCapture('draft')
+  }
+  function updateTranscript(text: string) {
+    if (!voice.editing) return
+    // Let finish complete to preserve native follow-up activation, but ignore its text.
+    edited = true
+    voice.caption = text
+  }
+  function resumeDictation() {
+    if (!voice.editing || !ready(!session) || (session && !voice.followUp && state.streaming && !live?.skipped)) return
+    prefix = voice.caption
+    voice.editing = false
+    listen(!session || voice.followUp)
+  }
+  function acceptEdit(action: 'draft' | 'send') {
+    const words = voice.caption.trim()
+    if (!words || !ready(!session) || exitPrompt) return
+    if (session && action === 'send') {
+      cancel()
+      voice.reviewing = voice.editing = false
+      prefix = ''
+      session.heard = latest()
+      sendVoice(words)
+    } else {
+      end()
+      if (action === 'send') draft(words, action)
+      else draft(words)
+    }
+  }
   function sendDictation() {
+    if (voice.editing) return acceptEdit('send')
     if (voice.open && voice.phase === 'dictating') finishCapture('send')
   }
   function finishCapture(action: 'draft' | 'send') {
@@ -530,6 +597,7 @@ export function useChatVoice(
     bridge?.postMessage({ op: 'finish', id: current })
   }
   function submit() {
+    if (voice.editing) return acceptEdit('draft')
     if (voice.phase === 'error' || voice.phase === 'paused') {
       if (session) session.needsGesture = false
       if (voice.muted) mute()
@@ -579,7 +647,7 @@ export function useChatVoice(
       else start()
     }
   }
-  watch([active, () => state.blocked, () => state.loading, () => state.hasDraft, () => state.streaming, latest], () => {
+  watch([active, () => state.blocked, () => state.loading, () => state.hasDraft, () => state.streaming, () => state.queued, latest], () => {
     if (!active() || state.blocked || state.loading) { leave(); return }
     if (voice.open && !session) return
     if (state.hasDraft) {
@@ -595,11 +663,12 @@ export function useChatVoice(
     reconcile()
   }, { flush: 'post' })
   watch(() => voice.language, () => {
-    if (voice.open && voice.phase === 'dictating' && voice.caption.trim()) {
+    if (voice.reviewing) return
+    if (hasTranscript() && voice.caption.trim()) {
       saveDictation()
       return
     }
-    if (current && capture) listen(!session)
+    if (current && capture) listen(!session || voice.followUp)
   })
   onMounted(() => {
     window.addEventListener('ciao-voice', onEvent)

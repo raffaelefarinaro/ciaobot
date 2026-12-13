@@ -212,16 +212,40 @@ describe('native composer dictation', () => {
     return { ...layout, partial, id }
   }
 
-  test('a spoken reset returns to the original composer without recovering discarded words', async () => {
+  test('Edit keeps a corrected transcript in the dock until Use text', async () => {
     writeChatDraft(CHAT_ID, 'original')
     const { wrapper, id, partial } = await dictating()
-    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'cleared' } }))
+    await wrapper.get('[aria-label="Edit transcript"]').trigger('click')
+    const editor = wrapper.get<HTMLTextAreaElement>('textarea[aria-label="Transcript"]')
+    expect(document.activeElement).toBe(editor.element)
+    await editor.setValue('corrected')
     partial('stale words')
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'final', text: 'late' } }))
+    await wrapper.get('[aria-label="Use text"]').trigger('click')
     await flushPromises()
-    expect(wrapper.find('[aria-label="Dictate"]').exists()).toBe(true)
-    window.dispatchEvent(new Event('pagehide'))
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('original corrected')
     wrapper.unmount()
-    expect(readChatDraft(CHAT_ID)).toBe('original')
+  })
+
+  test('pagehide recovers a voice edit without sending or reopening capture', async () => {
+    const { wrapper, store } = await mountLayout()
+    const send = vi.spyOn(store, 'sendMessage')
+    await wrapper.get('[aria-label="Start voice mode"]').trigger('click')
+    const { id } = postMessage.mock.calls.at(-1)![0]
+    const result = (type: string) => window.dispatchEvent(new CustomEvent('ciao-voice', {
+      detail: { type, id, text: 'unrevised' },
+    }))
+    result('partial')
+    await nextTick()
+    await wrapper.get('[aria-label="Edit transcript"]').trigger('click')
+    await wrapper.get('textarea[aria-label="Transcript"]').setValue('revised')
+    window.dispatchEvent(new Event('pagehide'))
+    result('final')
+    await flushPromises()
+    expect(readChatDraft(CHAT_ID)).toBe('revised')
+    expect(send).not.toHaveBeenCalled()
+    expect(wrapper.find('.voice-dock').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   test.each(['Escape', 'route', 'chat', 'workspace'])('%s asks before leaving dictation', async action => {
