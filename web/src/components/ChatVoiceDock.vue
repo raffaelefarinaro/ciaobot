@@ -22,7 +22,10 @@
           :tabindex="canExtend ? undefined : 0" @scroll="trackScroll">{{ visibleCaption }}</span>
         <span v-if="showPause || holding" class="pause-hint">{{ holding ? 'Still listening…' : 'Speak or hold here' }}</span>
       </component>
-      <div class="controls">
+      <div class="controls" :class="{ 'draft-tools': dictating || editing }">
+        <button v-if="dictating || editing" class="btn-icon" type="button" aria-label="Cancel" title="Cancel dictation" @click="emit('end')">
+          <AppIcon name="close" :size="20" />
+        </button>
         <button v-if="phase === 'thinking'" class="btn-icon" type="button"
           aria-label="Dictate follow-up" title="Dictate follow-up" @click="emit('followUp')">
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -34,9 +37,18 @@
             <path d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3" />
           </svg>
         </button>
-        <button v-else-if="capturing || reviewing" class="btn-icon" type="button"
+        <button v-else-if="capturing || reviewing" class="btn-icon edit-action" type="button"
           :disabled="!reviewing && !caption.trim()" :aria-label="finishReview ? 'Finish dictation' : 'Edit transcript'"
-          @pointerdown="canExtend && emit('extend')" @click="emit('edit')">{{ finishReview ? 'Finish' : 'Edit' }}</button>
+          :title="finishReview ? 'Finish dictation' : 'Edit transcript'"
+          @pointerdown="canExtend && emit('extend')" @click="emit('edit')">
+          <template v-if="finishReview">Finish</template>
+          <template v-else>
+            <svg class="pencil" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M15 5l4 4M4 20l4.5-1L21 6.5a1.4 1.4 0 0 0 0-2l-1.5-1.5a1.4 1.4 0 0 0-2 0L5 15.5Z" />
+            </svg>
+            <span class="edit-text">Edit</span>
+          </template>
+        </button>
         <button v-if="!reviewing && (showMic || micPaused)" class="btn-icon" type="button" :aria-label="muteLabel" :title="muteLabel" @click="emit('mute')">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path v-if="muted" d="M2 2l20 20M9 9v3a3 3 0 0 0 5 2M15 10V5a3 3 0 0 0-6 0M5 11v1a7 7 0 0 0 12 5M12 19v3" />
@@ -97,15 +109,15 @@
           </DialogPortal>
         </DialogRoot>
         <template v-if="dictating || editing">
-          <button class="btn-icon" type="button" aria-label="Cancel" title="Cancel dictation" @click="emit('end')">
-            <AppIcon name="close" :size="20" />
-          </button>
-          <template v-if="!reviewing || editing">
-            <button :disabled="emptyEdit" class="btn-icon" :class="{ accept: standalone }" type="button"
+          <div v-if="!reviewing || editing" class="draft-actions">
+            <button :disabled="emptyEdit" class="btn-icon draft-action" :class="{ accept: standalone }" type="button"
               :aria-label="standalone ? 'Finish dictation' : 'Use text'" title="Insert text into draft"
               @click="emit('submit')">{{ standalone ? 'Finish' : 'Use text' }}</button>
-            <button :disabled="emptyEdit" class="btn-icon" :class="{ accept: !standalone }" type="button" aria-label="Send" title="Send message with dictation" @click="emit('send')">Send</button>
-          </template>
+            <button :disabled="emptyEdit" class="btn-icon send-action" :class="{ accept: !standalone }" type="button" aria-label="Send" title="Send message with dictation" @click="emit('send')">
+              <AppIcon class="up" name="arrow" :size="22" />
+              <span>Send</span>
+            </button>
+          </div>
         </template>
         <button v-else class="btn-icon end" type="button" aria-label="End voice mode" @click="emit('end')">End</button>
       </div>
@@ -301,6 +313,8 @@ function trace(samples: number[], output: boolean) {
 .status { flex: none; max-width: 100%; color: var(--fg2); overflow-wrap: anywhere; }
 .paused-note { display: block; font-size: var(--text-sm); }
 .controls { display: flex; gap: 6px; justify-content: flex-end; align-items: center; }
+.draft-actions { display: flex; gap: 6px; }
+.edit-action .pencil, .send-action .up { display: none; }
 .controls button { flex: none; min-width: var(--touch); min-height: var(--touch); white-space: nowrap; }
 .status.error { color: var(--error-text); }
 .top .btn-icon { color: var(--fg2); font-size: var(--text-base); padding-inline: 6px; }
@@ -361,6 +375,30 @@ button.transcript {
 @container voice (max-width: 520px) {
   .top { grid-template-columns: minmax(0, 1fr); }
   .controls { flex-wrap: wrap; min-width: 0; gap: 2px; }
+  .draft-tools {
+    justify-content: flex-start;
+    margin: 8px 0 0 -8px;
+    border-top: 1px solid var(--border);
+    padding-top: 8px;
+  }
+  .draft-tools .edit-text, .send-action span { display: none; }
+  .draft-tools .pencil, .draft-tools .send-action .up { display: block; }
+  .draft-actions { margin-inline-start: auto; gap: 8px; }
+  .draft-tools .draft-action {
+    background: var(--bg);
+    border: 1px solid var(--border-strong);
+    color: var(--fg);
+    font-weight: 600;
+    padding-inline: 14px;
+    border-radius: 999px;
+  }
+  .draft-tools .send-action {
+    background: var(--accent);
+    color: var(--on-accent);
+    border-radius: 50%;
+    width: var(--touch);
+    padding: 0;
+  }
 }
 @container voice (max-width: 290px) {
   .controls { justify-content: space-between; gap: 0; }
