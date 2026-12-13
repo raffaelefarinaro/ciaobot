@@ -1122,6 +1122,31 @@ def test_a_needs_action_raises_a_card_from_an_unattended_turn(tmp_path: Path) ->
     assert len(manager.get_chat(chat.chat_id).actions) == 1
 
 
+def test_a_dismissed_command_is_not_offered_again_in_the_same_chat(tmp_path: Path) -> None:
+    service, manager, _config = _offer_service(tmp_path)
+    project, chat = _offer_chat(manager)
+    token = _offer_token(service, chat, project)
+
+    with _client(service) as client:
+        first = _post(client, token, "chat_needs_action", {
+            "kind": "command", "params": {"command": "echo first"},
+        })
+        manager.dismiss_action(chat.chat_id, first.json()["data"]["action"]["id"])
+
+        repeated = _post(client, token, "chat_needs_action", {
+            "kind": "command", "params": {"command": "echo first", "note": "A different explanation"},
+        })
+        assert repeated.status_code == 200
+        assert repeated.json()["data"] == {"chat_id": chat.chat_id, "status": "dismissed"}
+        assert manager.chat_action_payloads(chat.chat_id) == []
+
+        different = _post(client, token, "chat_needs_action", {
+            "kind": "command", "params": {"command": "echo second"},
+        })
+        assert different.status_code == 200
+        assert manager.chat_action_payloads(chat.chat_id) == [different.json()["data"]["action"]]
+
+
 @pytest.mark.parametrize("origin", ["webhook", "task_delegation", "cli_task_wake", "restart_resume"])
 def test_a_needs_action_raises_a_card_from_an_engine_turn(
     tmp_path: Path, origin: str

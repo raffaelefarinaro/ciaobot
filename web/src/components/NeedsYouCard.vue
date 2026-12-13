@@ -252,6 +252,26 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 .needs-you-card-actions { display: contents; }
+/* The command and its explanation get the full width. Its buttons share the
+   card's wrapping action row, including Not now. */
+[data-kind="command"] .needs-you-card-controls {
+  column-gap: 8px;
+}
+[data-kind="command"] :deep(.needs-you-command),
+[data-kind="command"] :deep(.needs-you-command-actions) {
+  display: contents;
+}
+[data-kind="command"] :deep(.needs-you-command-text),
+[data-kind="command"] :deep(.needs-you-command-hint),
+[data-kind="command"] :deep(.needs-you-command-message),
+[data-kind="command"] :deep(.needs-you-command-error) {
+  flex: 0 0 100%;
+  min-width: 0;
+}
+[data-kind="command"] :deep(.needs-you-command-message),
+[data-kind="command"] :deep(.needs-you-command-error) {
+  order: 1;
+}
 .needs-you-card-meta {
   margin-left: auto;
   font-family: var(--font-mono);
@@ -287,6 +307,9 @@ onBeforeUnmount(() => {
 .needs-you-card :deep(.needs-you-btn--quiet) {
   border-color: transparent;
   color: var(--fg2);
+}
+[data-kind="command"] .needs-you-btn--quiet {
+  padding-inline: 8px;
 }
 .needs-you-card :deep(.needs-you-btn--quiet:hover:not(:disabled)) {
   background: color-mix(in srgb, var(--fg) 8%, transparent);
