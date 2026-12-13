@@ -1,4 +1,3 @@
 // Swift consumers of the Xcode-built module also need its transitive Clang modules.
-extern module Cmlx "../../.build/phonon-packages/checkouts/mlx-swift/Source/Cmlx/include/module.modulemap"
 extern module _NumericsShims "../../.build/phonon-packages/checkouts/swift-numerics/Sources/_NumericsShims/include/module.modulemap"
 extern module yyjson "../../.build/phonon-xcode/Build/Intermediates.noindex/GeneratedModuleMaps/yyjson.modulemap"

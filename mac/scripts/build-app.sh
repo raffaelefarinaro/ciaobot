@@ -70,7 +70,24 @@ version_patch=${version_rest#*.}
     || { echo "pyproject.toml version $short_version: minor and patch must each be below 100" >&2; exit 1; }
 bundle_build=$((version_major * 10000 + version_minor * 100 + version_patch))
 
-swift build -c release
+# Keep the Xcode-only dependencies out of ordinary SwiftPM tests and extensions.
+phonon=
+if [ -f Phonon/Package.swift ] && [ "$(uname -m)" = arm64 ] \
+    && xcrun swiftc -version | awk '/Swift version/ { split($4,v,"."); ok = v[1]+0 > 6 || (v[1] == 6 && v[2]+0 >= 3) } END { exit !ok }' \
+    && xcrun metal --version >/dev/null 2>&1; then
+    phonon=$(sh scripts/phonon.sh build)
+    swift build -c release --product CiaobotChatWidget
+    swift build -c release --product CiaobotShareExtension
+    swift build -c release --product CiaobotMac \
+        -Xswiftc -I -Xswiftc "$phonon" -Xswiftc -I -Xswiftc "$PWD/Phonon/Imports" \
+        -Xswiftc -I -Xswiftc "$build_dir/phonon-packages/checkouts/mlx-swift/Source/Cmlx/include" \
+        -Xswiftc -F -Xswiftc "$phonon/PackageFrameworks" \
+        -Xlinker -F -Xlinker "$phonon/PackageFrameworks" \
+        -Xlinker -framework -Xlinker CiaoPhonon
+else
+    echo "Building without Phonon (requires arm64, Swift 6.3 and the Metal toolchain)"
+    swift build -c release
+fi
 binary_dir=$(swift build -c release --show-bin-path)
 [ -d "$build_dir" ] && [ ! -L "$build_dir" ] \
     || { echo "refusing symlinked build directory: $build_dir" >&2; exit 1; }
@@ -123,6 +140,9 @@ mkdir -p "$frameworks"
 [ -d "$frameworks" ] && [ ! -L "$frameworks" ] \
     || { echo "Frameworks is not a real directory: $frameworks" >&2; exit 1; }
 scripts/install-sparkle-framework.sh "$xcframework" "$(uname -m)" "$frameworks" >/dev/null
+if [ -n "$phonon" ]; then
+    sh scripts/phonon.sh embed "$bundle/Contents" CiaobotMac
+fi
 
 command -v otool >/dev/null || { echo "otool is required to verify Sparkle linkage" >&2; exit 1; }
 otool -L "$bundle/Contents/MacOS/CiaobotMac" \
