@@ -69,7 +69,7 @@
         <path v-if="!progressAudio" class="mic" :d="trace(muted ? [] : levels.mic, phase === 'speaking' ? 1 : 0)" />
       </svg>
     </div>
-    <div v-if="visibleCaption" class="caption" aria-live="polite">{{ visibleCaption }}</div>
+    <div v-if="visibleCaption" ref="captionEl" class="caption" aria-live="polite">{{ visibleCaption }}</div>
     <div v-if="dictating" class="row actions">
       <button class="btn-icon" type="button" aria-label="Cancel" @click="emit('end')">
         <AppIcon name="close" :size="18" /> Cancel
@@ -82,7 +82,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle, DialogTrigger,
 } from 'reka-ui'
@@ -125,6 +125,13 @@ const visibleCaption = computed(() => {
   if (preparing.value || (props.phase === 'thinking' && !progressAudio.value)) return ''
   return props.caption.trim()
 })
+const captionEl = ref<HTMLElement>()
+watch([visibleCaption, () => props.phase], () => {
+  const el = captionEl.value
+  if (!el) return
+  // Keep new dictation in view, but start a spoken reply at its first line.
+  el.scrollTop = dictating.value || props.phase === 'listening' ? el.scrollHeight : 0
+}, { flush: 'post' })
 const status = computed(() => micPaused.value ? 'Microphone muted' : ({
   listening: 'Listening…',
   dictating: 'Dictating…', thinking: 'Thinking · Mic paused',
@@ -176,14 +183,14 @@ function trace(samples: number[], side: -1 | 0 | 1) {
 }
 .voice-dock { --voice-output: color-mix(in srgb, var(--accent2) 55%, var(--fg)); }
 .status.speaking::before { background: var(--voice-output); }
-.waves { height: 40px; margin: 0 auto; width: min(100%, 450px); }
-.waves svg { width: 100%; height: 100%; fill: none; stroke-width: 3; stroke-linecap: round; }
+.waves { height: 32px; margin: 0 auto; width: min(100%, 400px); }
+.waves svg { width: 100%; height: 100%; fill: none; stroke-width: 2.5; stroke-linecap: round; }
 .mic { stroke: var(--accent); }
 .output { stroke: var(--voice-output); }
 .caption {
-  text-align: center; text-wrap: balance; overflow-wrap: anywhere; font-size: calc(var(--text-lg) * 1.18);
-  line-height: 1.35; margin: 4px auto 8px; max-width: 570px;
-  max-height: 6.75em; overflow-y: auto; align-content: safe center;
+  text-align: center; overflow-wrap: anywhere; font-size: var(--text-base);
+  line-height: 1.5; margin: 4px auto 8px; max-width: 570px;
+  max-height: 2lh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
 }
 .actions { border-top: 1px solid var(--border-strong); padding-top: 8px; gap: 4px; flex-wrap: wrap; }
 .actions button { gap: 6px; font-size: var(--text-base); }
@@ -196,9 +203,6 @@ function trace(samples: number[], side: -1 | 0 | 1) {
 .voice-sheet p { color: var(--fg2); margin: 0 0 12px; line-height: 1.5; }
 .voice-sheet select { max-width: 100%; min-height: var(--touch); width: auto; }
 .done { color: var(--accent); font-weight: 600; }
-@container voice (max-width: 450px) {
-  .caption { font-size: calc(var(--text-lg) * 1.06); }
-}
 @container voice (max-width: 260px) {
   .status { flex-basis: 100%; }
   .top { flex-wrap: wrap; }
