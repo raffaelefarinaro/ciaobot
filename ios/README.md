@@ -35,11 +35,15 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
 ## How it works
 
 - **On-device recognition.** `{op: "listen", id, language}` uses the selected
-  language (`auto` uses the device locale). On iOS 26+ Apple SpeechAnalyzer
-  provides live captions and the final transcript when language assets are
-  installed. Otherwise, and for playback interruption monitoring, the app uses
-  Apple's legacy recognizer with on-device recognition required. The app
-  passes through the transcript without rewriting words or applying edits.
+  language (`auto` uses the device locale). On iOS 26+, dictation, conversation
+  and playback interruption detection use only Apple SpeechAnalyzer with an
+  installed language model. Only microphone permission is required. If the
+  model is unavailable, listening reports the affected locale and asks you
+  to choose an installed language. On iOS 18–25, Apple's legacy recognizer
+  requires on-device recognition and Speech Recognition permission, so the
+  app retains `NSSpeechRecognitionUsageDescription` for those versions.
+  Playback never prompts: without permission or a model the reply continues
+  without interruption detection.
 - **Foreground voice.** `{op: "conversation", active: true}` keeps the screen
   awake between turns, including while waiting for a reply. Send `active: false`
   on close. Capture and playback (including Listen) also keep the screen awake.
@@ -57,7 +61,9 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   resets the 3.35-second pause without starting the mic.
   Speech at or above −54 dBFS renews the countdown while recognition catches
   up, for at most six seconds after new words or an extension.
-  An early Apple final commits one phrase and starts a fresh on-device task
+  SpeechAnalyzer keeps one input stream across phrase boundaries and when
+  you interrupt a reply. Captions and the final transcript exclude playback
+  echo. On iOS 18–25, an early final commits one phrase and starts a fresh task
   on the same input tap, including after a playback interruption. With segment
   timings, up to 800 ms of audio after the last word can carry across the
   switch. The operation ID, countdown and original 60-second recording cap

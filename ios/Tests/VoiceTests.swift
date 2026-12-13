@@ -4,6 +4,73 @@ import WebKit
 @testable import Ciaobot
 
 final class VoiceTests: XCTestCase {
+    @MainActor
+    func testMissingModernModelNeverRequestsSpeechOrFallsBack() async {
+        for monitoring in [false, true] {
+            var attempted = false
+            do {
+                _ = try await VoiceRecognition.prepare(
+                    locale: Locale(identifier: "it-IT"), monitoring: monitoring, modern: true,
+                    microphone: { prompt in XCTAssertEqual(prompt, !monitoring); return true },
+                    speech: { _ in XCTFail("Legacy authorization"); return true },
+                    start: { locale, _ in
+                        XCTAssertEqual(locale.identifier, "it-IT")
+                        attempted = true
+                        return nil
+                    }, result: { _ in })
+                XCTFail("Expected unavailable language")
+            } catch {
+                XCTAssertTrue(attempted)
+                XCTAssertTrue(error.localizedDescription.contains("it-IT"))
+            }
+        }
+    }
+
+    @MainActor
+    func testPlaybackWithoutMicrophoneGrantDoesNotPromptOrStartRecognition() async {
+        for modern in [false, true] {
+            do {
+                _ = try await VoiceRecognition.prepare(
+                    locale: .current, monitoring: true, modern: modern,
+                    microphone: { prompt in XCTAssertFalse(prompt); return false },
+                    speech: { _ in XCTFail("Unexpected speech access"); return false },
+                    start: { _, _ in XCTFail("Unexpected analyzer"); return nil }, result: { _ in })
+                XCTFail("Expected microphone denial")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("microphone"))
+            }
+        }
+    }
+
+    @MainActor
+    func testLegacySpeechPermissionOnlyPromptsForExplicitCapture() async {
+        for monitoring in [false, true] {
+            do {
+                _ = try await VoiceRecognition.prepare(
+                    locale: .current, monitoring: monitoring, modern: false,
+                    microphone: { _ in true },
+                    speech: { prompt in XCTAssertEqual(prompt, !monitoring); return false },
+                    start: { _, _ in XCTFail("Unexpected analyzer"); return nil }, result: { _ in })
+                XCTFail("Expected speech denial")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("speech recognition"))
+            }
+        }
+    }
+
+    func testAnalyzerKeepsPlaybackOutOfRevisedCaptionsAndFinal() {
+        var gate = SpeechGate(spoken: "Here is your answer.")
+        var captions = LiveCaptions()
+        gate.heard(captions.update("Here is your answer.", final: true))
+        gate.sample(level: 0.5, seconds: 1)
+        XCTAssertNil(gate.interruption)
+        gate.heard(captions.update(" Wait please", final: false))
+        gate.sample(level: 0.5, seconds: 1)
+        XCTAssertEqual(gate.interruption, "Wait please")
+        XCTAssertEqual(gate.transcript(captions.update(" Wait please, stop.", final: true)), "Wait please, stop.")
+        XCTAssertEqual(gate.transcript(captions.settled), "Wait please, stop.")
+    }
+
     func testListenAcceptsLanguageAndOptionalContinuousFlag() {
         let body: [String: Any] = ["op": "listen", "id": "turn", "language": "it-IT"]
         XCTAssertEqual(VoiceBridge.listenLanguage(body), "it-IT")
@@ -494,6 +561,7 @@ final class VoiceTests: XCTestCase {
 
     @MainActor
     func testDictationRequiresLocalRecognition() {
+        guard #unavailable(iOS 26) else { return }
         let request = VoiceBridge.dictationRequest()
         XCTAssertTrue(request.requiresOnDeviceRecognition)
         XCTAssertTrue(request.shouldReportPartialResults)

@@ -44,6 +44,59 @@ extension ServerOrigin {
     }
 }
 
+enum VoiceRecognition {
+    case analyzer(LiveSpeechAnalyzer)
+    case legacy(SFSpeechRecognizer)
+
+    enum Failure: LocalizedError {
+        case microphone, speech, unavailable(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .microphone: return "Allow microphone access in Settings."
+            case .speech: return "Allow speech recognition in Settings."
+            case .unavailable(let language):
+                return "On-device speech recognition is unavailable for \(language). Choose a supported language installed on this device."
+            }
+        }
+    }
+
+    static var usesAnalyzer: Bool {
+        if #available(iOS 26, *) { return true }
+        return false
+    }
+
+    @MainActor
+    static func prepare(
+        locale: Locale, monitoring: Bool, modern: Bool = usesAnalyzer,
+        microphone: (Bool) async -> Bool = { prompt in
+            if prompt { return await AVAudioApplication.requestRecordPermission() }
+            return AVAudioApplication.shared.recordPermission == .granted
+        },
+        speech: (Bool) async -> Bool = { prompt in
+            if !prompt { return SFSpeechRecognizer.authorizationStatus() == .authorized }
+            return await withCheckedContinuation { continuation in
+                SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0 == .authorized) }
+            }
+        },
+        start: @MainActor (Locale, @escaping @MainActor (LiveSpeechAnalyzer.Event) -> Void) async -> LiveSpeechAnalyzer? = LiveSpeechAnalyzer.start,
+        result: @escaping @MainActor (LiveSpeechAnalyzer.Event) -> Void
+    ) async throws -> VoiceRecognition {
+        try Task.checkCancellation()
+        guard await microphone(!monitoring) else { throw Failure.microphone }
+        try Task.checkCancellation()
+        if modern {
+            guard let live = await start(locale, result) else { throw Failure.unavailable(locale.identifier) }
+            return .analyzer(live)
+        }
+        guard await speech(!monitoring) else { throw Failure.speech }
+        try Task.checkCancellation()
+        guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.supportsOnDeviceRecognition
+        else { throw Failure.unavailable(locale.identifier) }
+        return .legacy(recognizer)
+    }
+}
+
 enum DictationPhase {
     typealias Instant = ContinuousClock.Instant
     case authorizing
@@ -619,49 +672,62 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         try session.setActive(true)
     }
 
-    private func listen(_ language: String, continuous: Bool, token: UUID) async {
-        guard self.token == token else { return }
+    private func prepareRecognition(_ language: String, monitoring: Bool) async -> VoiceRecognition? {
+        let capture = captureToken
         let locale = language == "auto" ? Locale.current : Locale(identifier: language)
-        let status = await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
+        do {
+            let source = try await VoiceRecognition.prepare(locale: locale, monitoring: monitoring) { [weak self] event in
+                guard let self, self.captureToken == capture else { return }
+                self.analyzed(event)
+            }
+            guard captureToken == capture, !Task.isCancelled else {
+                if case .analyzer(let live) = source { live.cancel() }
+                return nil
+            }
+            preparing = nil
+            guard let view, visible(view), location == view.url,
+                  !monitoring || view.window?.windowScene?.activationState == .foregroundActive else {
+                if case .analyzer(let live) = source { live.cancel() }
+                if !monitoring { stop() }
+                return nil
+            }
+            return source
+        } catch {
+            guard captureToken == capture, !Task.isCancelled else { return nil }
+            preparing = nil
+            // A missing model or permission must not stop the spoken reply.
+            if !monitoring { complete("error", text: error.localizedDescription) }
+            return nil
         }
-        guard self.token == token else { return }
-        guard status == .authorized else { complete("error", text: "Allow speech recognition in Settings."); return }
-        let allowed = await AVAudioApplication.requestRecordPermission()
-        guard self.token == token else { return }
-        guard allowed else { complete("error", text: "Allow microphone access in Settings."); return }
-        let live = await LiveSpeechAnalyzer.start(locale: locale) { [weak self, captureToken] event in
-            guard let self, self.captureToken == captureToken else { return }
+    }
+
+    private func analyzed(_ event: LiveSpeechAnalyzer.Event) {
+        if speaker != nil {
             switch event {
             case .partial(let text):
-                self.caption = text
-                self.partial(text)
-            case .final(let text): self.complete("final", text: text)
-            case .error: self.complete("error", text: "On-device dictation failed.")
+                gate?.heard(text)
+                checkInterruption()
+            case .final: restartMonitor(failed: false)
+            case .error: restartMonitor(failed: true)
             }
-        }
-        guard self.token == token else { live?.cancel(); return }
-        analyzer = live
-        preparing = nil
-        guard let view, visible(view), location == view.url else {
-            stop()
             return
         }
+        switch event {
+        case .partial(let text):
+            caption = gate?.transcript(text) ?? text
+            partial(caption)
+        case .final(let text): complete("final", text: gate?.transcript(text) ?? text)
+        case .error: complete("error", text: "On-device dictation failed.")
+        }
+    }
 
+    private func listen(_ language: String, continuous: Bool, token: UUID) async {
+        guard self.token == token, let source = await prepareRecognition(language, monitoring: false) else { return }
         do {
             try configureSession(.record, mode: .measurement)
             let engine = AVAudioEngine()
             self.engine = engine
-            let started: Bool
-            if let live {
-                started = attach(engine, stream: DictationInput(keepTail: false, send: live.append))
-            } else if let recognizer = SFSpeechRecognizer(locale: locale), recognizer.supportsOnDeviceRecognition {
-                started = capture(engine, recognizer: recognizer)
-            } else {
-                complete("error", text: "On-device dictation is unavailable for this language.")
-                return
-            }
-            guard started else {
+            guard capture(engine, source: source) else {
                 complete("error", text: "No microphone available.")
                 return
             }
@@ -673,7 +739,14 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         }
     }
 
-    private func capture(_ engine: AVAudioEngine, recognizer: SFSpeechRecognizer) -> Bool {
+    private func capture(_ engine: AVAudioEngine, source: VoiceRecognition) -> Bool {
+        let recognizer: SFSpeechRecognizer
+        switch source {
+        case .analyzer(let live):
+            analyzer = live
+            return attach(engine, stream: DictationInput(keepTail: false, send: live.append))
+        case .legacy(let legacy): recognizer = legacy
+        }
         let request = Self.dictationRequest()
         let stream = DictationInput(send: request.append)
         guard attach(engine, stream: stream) else { return false }
@@ -760,8 +833,14 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
 
     @discardableResult
     private func checkInterruption() -> String? {
-        guard let opening = gate?.interruption, let hypothesis = monitoredHypothesis else { return nil }
-        let text = transcript.update(hypothesis, text: opening)
+        guard speaker != nil, let opening = gate?.interruption else { return nil }
+        let text: String
+        if analyzer != nil {
+            caption = opening
+            text = opening
+        } else if let hypothesis = monitoredHypothesis {
+            text = transcript.update(hypothesis, text: opening)
+        } else { return nil }
         monitoredHypothesis = nil
         // Leave the input tap, recognition task and operation id intact.
         stopPlayback()
@@ -781,11 +860,15 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     private func stopMonitoring() {
-        guard let engine, let request else { return }
         captureToken = UUID()
+        preparing?.cancel()
+        preparing = nil
+        analyzer?.cancel()
+        analyzer = nil
+        guard let engine, inputStream != nil else { return }
         engine.inputNode.isVoiceProcessingInputMuted = true
         engine.inputNode.removeTap(onBus: 0)
-        request.endAudio()
+        request?.endAudio()
         self.request = nil
         inputStream = nil
         recognizer = nil
@@ -807,13 +890,16 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             stopMonitoring()
             return
         }
-        guard let engine, request == nil else { return }
-        // Only explicit dictation asks for permission. Never prompt during playback.
-        let locale = language == "auto" ? Locale.current : Locale(identifier: language)
-        guard AVAudioApplication.shared.recordPermission == .granted,
-              SFSpeechRecognizer.authorizationStatus() == .authorized,
-              let recognizer = SFSpeechRecognizer(locale: locale), recognizer.supportsOnDeviceRecognition,
+        guard let engine, inputStream == nil, preparing == nil,
               let view, visible(view), view.window?.windowScene?.activationState == .foregroundActive else { return }
+        preparing = Task { [weak self, captureToken] in
+            guard let self, self.captureToken == captureToken,
+                  let source = await self.prepareRecognition(self.language, monitoring: true) else { return }
+            self.startMonitoring(engine, source: source, rearming: rearming)
+        }
+    }
+
+    private func startMonitoring(_ engine: AVAudioEngine, source: VoiceRecognition, rearming: Bool) {
         // A terminal recognition task doesn't require restarting the player.
         let paused = !rearming && engine.isRunning
         if paused { engine.pause() }
@@ -825,7 +911,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                 }
             }
             let input = engine.inputNode
-            if capture(engine, recognizer: recognizer) {
+            if capture(engine, source: source) {
                 input.isVoiceProcessingInputMuted = false
                 gate = SpeechGate(spoken: spoken)
             } else {
