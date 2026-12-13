@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import logging
 from pathlib import Path
+from types import SimpleNamespace
 
 from ciao.cli_envelopes import RELOAD_CONTINUE_PROMPT
-from ciao.models import ResultEvent
+from ciao.mcp_server import CiaoMcpService
+from ciao.models import ResultEvent, ShellFinishedEvent
+from ciao.provider_service import ProviderService
+from ciao.providers.acp.permissions import PermissionBroker
+from ciao.providers.acp.session import AcpSession, SessionJournal
+from ciao.web import project_chats
+from ciao.web.routes_chat import _admit_message
 from tests.test_project_chats_queue import _make_manager
 
 
@@ -27,6 +36,7 @@ class _FakeProvider:
     provider = None  # ProviderService.provider before a provider exists
     background_work_outstanding = False
     background_activity_age = 0.0
+    can_drain = False
 
     def __init__(self) -> None:
         self.disconnected = False
@@ -105,14 +115,18 @@ async def test_no_reload_after_a_user_stop(tmp_path: Path) -> None:
     assert provider.disconnected is False
 
 
-async def test_reload_skipped_while_background_work_outstanding(tmp_path: Path) -> None:
+async def test_reload_skipped_while_background_work_outstanding(tmp_path: Path, caplog) -> None:
+    caplog.set_level(logging.WARNING)
+
     def first(pcm, cid):
         _arm(pcm, cid)
         pcm._providers[cid].background_work_outstanding = True
 
-    pcm, _, provider, turn_calls, _, _ = await _run(tmp_path, first)
+    pcm, chat, provider, turn_calls, _, _ = await _run(tmp_path, first)
     assert turn_calls == ["initial"]
     assert provider.disconnected is False
+    assert f"Reload continuation for chat {chat.chat_id} dropped" in caplog.text
+    assert chat.chat_id not in pcm._reload_continuations
 
 
 async def test_a_stop_during_the_reload_runs_no_hidden_turn(tmp_path: Path) -> None:
@@ -135,3 +149,359 @@ async def test_a_stop_during_the_reload_runs_no_hidden_turn(tmp_path: Path) -> N
     assert turn_calls == ["initial"]
     assert provider.disconnected is True
     assert holder["stream"].user_stopped is False
+
+
+class _Impl:
+    """The provider instance the first ProviderService builds: it runs the turn that calls chat_reload."""
+
+    cli_connected = True
+    native_followups_unsettled = False
+    background_work_outstanding = False
+    background_activity_age = 0.0
+    seconds_since_activity = 0.0
+    can_drain = False
+    current_session_id = "native-session"
+    continuation_hook = shells_hook = idle_checkpoint_hook = None
+
+    def __init__(self, pcm, chat):
+        self.pcm, self.chat = pcm, chat
+
+    async def run_streaming(self, request, register_handle):
+        assert self.pcm.arm_reload_continuation(self.chat.chat_id)
+        yield ResultEvent(type="result", result="reloading", session_id="native-session")
+
+    async def disconnect(self):
+        return None
+
+
+def _manager(tmp_path):
+    pcm = _make_manager(tmp_path)
+    pcm._mcp_service = CiaoMcpService(pcm._config)
+    project = pcm.create_project("reload", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="reload")
+    chat.session_id = "native-session"
+    return pcm, chat
+
+
+async def _refused_reload(tmp_path, monkeypatch, before_entry=lambda chat: None, *, live_drain=False):
+    """Run a person's turn that calls chat_reload; the reloaded session has an unread late update."""
+    pcm, chat = _manager(tmp_path)
+    original = ProviderService._ensure_provider
+    h = SimpleNamespace(pcm=pcm, chat=chat, services=[], sessions=[], entered=[], refusals=[])
+
+    def ensure(self, provider):
+        if self._provider is not None:
+            return self._provider
+        h.services.append(self)
+        if len(h.services) == 1:
+            self._provider = _Impl(pcm, chat)
+            return self._provider
+        real = original(self, provider)
+        connection = SimpleNamespace(alive=True, agent_capabilities={})
+        real._connection = connection
+        real._session = session = AcpSession(
+            connection, real.spec, session_id=chat.session_id, config_options=[],
+            journal=SessionJournal(tmp_path / "native.jsonl"), broker=PermissionBroker(lambda _e: None),
+        )
+        h.sessions.append(session)
+        if live_drain:
+            # As `AcpProvider._session_for` wires a managed session: the late reader reports settling.
+            real.spec = session.spec = dataclasses.replace(real.spec, quiet_period_s=0.05)
+            session._managed = True
+            session._set_idle_checkpoint_hook(lambda: real.idle_checkpoint_hook())
+        run = real.run_streaming
+
+        async def recording_run(request, register_handle):
+            if not h.refusals:
+                # An update the adapter sent after the session load, before the prompt:
+                # the provider's own entry check (`_managed_entry_refusal`) refuses.
+                if live_drain:
+                    session.on_update({"sessionId": chat.session_id, "sessionUpdate": "session_info_update",
+                                       "title": "Reloaded"})
+                else:
+                    session._late_followups_pending = True
+                before_entry(chat)
+                async for event in run(request, register_handle):
+                    yield event
+                return
+            h.entered.append(request.prompt)
+            yield ResultEvent(type="result", result="continued", session_id=chat.session_id)
+
+        real.run_streaming = recording_run
+        return real
+
+    monkeypatch.setattr(ProviderService, "_ensure_provider", ensure)
+    cancelled = pcm.on_prompt_cancelled
+
+    def record_cancel(chat_id, stream, prompt, images, turn_index, *, not_started=None):
+        if not_started is not None:
+            h.refusals.append(not_started)
+        return cancelled(chat_id, stream, prompt, images, turn_index, not_started=not_started)
+
+    monkeypatch.setattr(pcm, "on_prompt_cancelled", record_cancel)
+    pcm.start_stream(chat.chat_id, "please reload")
+    await asyncio.wait_for(pcm._streaming._drive_tasks[chat.chat_id][1], 5)
+    assert len(h.services) == 2 and len(h.refusals) == 1
+    return h
+
+
+async def _settle(h) -> None:
+    h.sessions[0]._late_followups_pending = False
+    h.pcm._native_followups_settled(h.chat.chat_id, h.services[1])
+    await asyncio.sleep(0.2)
+
+
+async def test_refused_reload_continuation_runs_after_settle(tmp_path: Path, monkeypatch, caplog) -> None:
+    """Path B: the hidden turn is refused at the reloaded provider's entry check; settling runs it."""
+    caplog.set_level(logging.WARNING)
+    h = await _refused_reload(tmp_path, monkeypatch)
+    assert h.refusals[0].reason == "native_work_resumed"
+    invalidated: list[str] = []
+    monkeypatch.setattr(h.pcm.actions_runtime, "invalidate_input", invalidated.append)
+    await _settle(h)
+    assert len(h.entered) == 1 and RELOAD_CONTINUE_PROMPT in h.entered[0]
+    assert h.chat.user_turn_count == 1 and invalidated == []
+    assert "deferred" in caplog.text and h.chat.chat_id in caplog.text
+
+
+async def test_refused_reload_continuation_for_a_changed_scope_is_dropped(tmp_path, monkeypatch, caplog) -> None:
+    caplog.set_level(logging.WARNING)
+    h = await _refused_reload(tmp_path, monkeypatch, before_entry=lambda chat: setattr(chat, "model", "other"))
+    assert h.refusals[0].reason == "scope_changed"
+    assert "dropped: scope_changed" in caplog.text
+    await _settle(h)
+    assert h.entered == []
+
+
+async def test_pending_reload_continuation_is_dropped_when_the_scope_changes(tmp_path, monkeypatch, caplog) -> None:
+    caplog.set_level(logging.WARNING)
+    h = await _refused_reload(tmp_path, monkeypatch)
+    h.chat.model = "other"  # a mode or model switch, Stop or archive changes the follow-up scope
+    await _settle(h)
+    assert h.entered == [] and "dropped: scope changed" in caplog.text
+
+
+async def test_pending_reload_continuation_is_dropped_with_its_provider(tmp_path, monkeypatch, caplog) -> None:
+    caplog.set_level(logging.WARNING)
+    h = await _refused_reload(tmp_path, monkeypatch)
+    h.pcm._pop_provider(h.chat.chat_id)
+    await _settle(h)
+    assert h.entered == [] and "dropped: provider gone" in caplog.text
+
+
+async def test_held_message_supersedes_pending_reload_continuation(tmp_path, monkeypatch, caplog) -> None:
+    """A message typed while the reloaded session settles is held, then runs instead of the continuation."""
+    caplog.set_level(logging.INFO)
+    h = await _refused_reload(tmp_path, monkeypatch, live_drain=True)
+    reply = _admit_message(h.pcm, h.chat.chat_id, {"text": "hello?"}, "s1")
+    assert reply is not None and reply["type"] == "queued" and reply["waiting"] is True
+    await asyncio.sleep(0.5)  # the late turn goes quiet; the between-turns drain reads the checkpoint
+    assert [p.rsplit("\n", 1)[-1] for p in h.entered] == ["hello?"]
+    assert h.chat.pending_queue == [] and h.chat.chat_id not in h.pcm._reload_continuations
+    assert f"Holding a follow-up for chat {h.chat.chat_id}" in caplog.text
+
+
+# ── Path A and the races, on the `_run` harness above ──
+
+
+def _owe_reload(pcm, cid):
+    """Arm the reload; background shells are still running when the turn ends."""
+    _arm(pcm, cid)
+    pcm.get_chat(cid).session_id = "sess-x"
+    pcm._providers[cid].can_drain = False
+    pcm._providers[cid].background_work_outstanding = True
+
+
+async def _join(pcm, cid) -> None:
+    for _ in range(50):
+        entry = pcm._streaming._drive_tasks.get(cid)
+        if entry is not None:
+            await asyncio.wait_for(entry[1], 5)
+        await asyncio.sleep(0.02)
+        if pcm._streaming._drive_tasks.get(cid) is None:
+            return
+
+
+async def test_blocked_reload_runs_once_native_work_settles(tmp_path: Path, caplog) -> None:
+    """Path A: late native events block the reload at turn end; settling must run it."""
+    caplog.set_level(logging.WARNING)
+    pcm, chat = _manager(tmp_path)
+    service = SimpleNamespace(
+        provider=None, native_followups_unsettled=False, background_work_outstanding=False,
+        background_activity_age=0.0, can_drain=False, disconnected=False,
+    )
+
+    async def disconnect():
+        service.disconnected = True
+
+    service.disconnect = disconnect
+    pcm._providers[chat.chat_id] = service
+    prompts: list[str] = []
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
+        prompts.append(prompt)
+        if len(prompts) == 1:
+            assert pcm.arm_reload_continuation(chat_id)
+            service.native_followups_unsettled = True  # an update after the prompt ended
+        yield ResultEvent(type="result", result="ok", session_id=chat.session_id)
+
+    pcm.stream_chat = fake_stream_chat
+    pcm.start_stream(chat.chat_id, "please reload")
+    await asyncio.wait_for(pcm._streaming._drive_tasks[chat.chat_id][1], 5)
+    assert prompts == ["please reload"] and service.disconnected is False
+    assert f"Reload continuation for chat {chat.chat_id} deferred" in caplog.text
+
+    service.native_followups_unsettled = False
+    pcm._native_followups_settled(chat.chat_id)
+    await _join(pcm, chat.chat_id)
+    assert service.disconnected is True
+    assert prompts == ["please reload", RELOAD_CONTINUE_PROMPT]
+    assert chat.user_turn_count == 1 and chat.chat_id not in pcm._reload_continuations
+
+
+async def test_reload_deferred_while_background_work_outstanding(tmp_path: Path) -> None:
+    pcm, chat, provider, turn_calls, _, _ = await _run(tmp_path, _owe_reload)
+    assert turn_calls == ["initial"] and provider.disconnected is False
+    assert pcm._reload_continuations[chat.chat_id].needs_reload is True
+
+
+async def test_send_now_carries_the_owed_reload(tmp_path: Path) -> None:
+    pcm, chat, provider, turn_calls, _, _ = await _run(tmp_path, _owe_reload)
+    provider.background_work_outstanding = False
+    chat.pending_queue.append({"id": "q-go", "text": "go on", "images": [], "evidence_excluded": False})
+    assert await pcm.send_queued_now(chat.chat_id, ["q-go"]) is True
+    await _join(pcm, chat.chat_id)
+    assert turn_calls == ["initial", "go on", RELOAD_CONTINUE_PROMPT]
+    assert provider.disconnected is True and chat.chat_id not in pcm._reload_continuations
+
+
+async def test_shell_wake_carries_the_owed_reload(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(project_chats, "SHELL_FINISHED_WINDOW_S", 0)
+    pcm, chat, provider, turn_calls, _, _ = await _run(tmp_path, _owe_reload)
+    provider.background_work_outstanding = False
+    pcm._note_shell_finished(chat.chat_id, ShellFinishedEvent(
+        type="shell_finished", tool_use_id="sh-1", command="echo built",
+    ))
+    await asyncio.wait_for(pcm._shell_finished_flushes[chat.chat_id], 5)
+    await _join(pcm, chat.chat_id)
+    assert len(turn_calls) == 3 and "echo built" in turn_calls[1] and turn_calls[2] == RELOAD_CONTINUE_PROMPT
+    assert provider.disconnected is True and chat.chat_id not in pcm._reload_continuations
+
+
+async def test_shells_settling_without_a_wake_run_the_reload(tmp_path: Path, monkeypatch) -> None:
+    """No idle checkpoint and no wake (wakes paused): the end of the shell flush still runs it."""
+    monkeypatch.setattr(project_chats, "SHELL_FINISHED_WINDOW_S", 0)
+    pcm, chat, provider, turn_calls, _, _ = await _run(tmp_path, _owe_reload)
+    provider.background_work_outstanding = False
+    pcm._shell_wakes_paused[chat.chat_id] = chat.user_turn_count
+    pcm._note_shell_finished(chat.chat_id, ShellFinishedEvent(
+        type="shell_finished", tool_use_id="sh-1", command="echo built",
+    ))
+    await asyncio.wait_for(pcm._shell_finished_flushes[chat.chat_id], 5)
+    await _join(pcm, chat.chat_id)
+    assert turn_calls == ["initial", RELOAD_CONTINUE_PROMPT]
+    assert provider.disconnected is True and chat.user_turn_count == 1
+
+
+async def test_message_admitted_during_the_deferred_reload_runs_on_the_fresh_provider(tmp_path: Path) -> None:
+    pcm, chat, provider, turn_calls, seen, _ = await _run(tmp_path, _owe_reload)
+    provider.background_work_outstanding = False
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_disconnect():
+        entered.set()
+        await release.wait()
+        provider.disconnected = True
+
+    provider.disconnect = slow_disconnect
+    pcm._native_followups_settled(chat.chat_id)
+    await asyncio.wait_for(entered.wait(), 5)
+    assert chat.chat_id not in pcm._reload_continuations  # owned by the registered hidden stream
+    assert pcm.queue_message(chat.chat_id, "msg", send_id="s-msg") is True
+    release.set()
+    await _join(pcm, chat.chat_id)
+    assert turn_calls == ["initial", "msg"]
+    assert seen[1] == (True, False)  # the message ran after the disconnect, on a fresh provider
+
+
+async def test_hidden_start_announces_no_turn_and_echoes_nothing(tmp_path: Path) -> None:
+    pcm, chat, provider, turn_calls, _, _ = await _run(tmp_path, _owe_reload)
+    started: list[str] = []
+    pcm.on_turn_started(lambda cid, stream: started.append(cid))
+    provider.background_work_outstanding = False
+    pcm._native_followups_settled(chat.chat_id)
+    hidden = pcm._streaming._drive_tasks[chat.chat_id][0]
+    await _join(pcm, chat.chat_id)
+    assert turn_calls == ["initial", RELOAD_CONTINUE_PROMPT]
+    assert started == []
+    assert [e for e in hidden.buffered_events() if e.get("type") == "user_echo"] == []
+
+
+async def test_pending_retry_keeps_the_reload_continuation(tmp_path: Path, caplog) -> None:
+    caplog.set_level(logging.INFO)
+    pcm, chat, provider, turn_calls, _, _ = await _run(tmp_path, _owe_reload)
+    provider.background_work_outstanding = False
+    chat.retry_status, chat.retry_kind, chat.retry_prompt = "pending", "connection", "retry me"
+    pcm._native_followups_settled(chat.chat_id)
+    await asyncio.sleep(0.1)
+    assert turn_calls == ["initial"] and chat.retry_status == "pending"
+    assert chat.chat_id in pcm._reload_continuations
+    assert f"Reload continuation for chat {chat.chat_id} kept: retry pending" in caplog.text
+
+
+async def test_unattended_reload_continuation_stays_unattended(tmp_path: Path) -> None:
+    pcm, chat = _manager(tmp_path)
+    service = SimpleNamespace(
+        provider=None, native_followups_unsettled=False, background_work_outstanding=False,
+        background_activity_age=0.0, can_drain=False, disconnected=False,
+    )
+
+    async def disconnect():
+        service.disconnected = True
+
+    service.disconnect = disconnect
+    pcm._providers[chat.chat_id] = service
+    calls: list[tuple[str, bool]] = []
+
+    async def fake_stream_chat(chat_id, prompt, images=None, *, unattended=False, **_kwargs):
+        calls.append((prompt, unattended))
+        if len(calls) == 1:
+            assert pcm.arm_reload_continuation(chat_id)
+            service.native_followups_unsettled = True
+        yield ResultEvent(type="result", result="ok", session_id=chat.session_id)
+
+    pcm.stream_chat = fake_stream_chat
+    pcm.start_stream(chat.chat_id, "scheduled work", unattended=True, origin="schedule")
+    await asyncio.wait_for(pcm._streaming._drive_tasks[chat.chat_id][1], 5)
+    assert pcm._reload_continuations[chat.chat_id].unattended is True
+    service.native_followups_unsettled = False
+    pcm._native_followups_settled(chat.chat_id)
+    await _join(pcm, chat.chat_id)
+    assert calls == [("scheduled work", True), (RELOAD_CONTINUE_PROMPT, True)]
+
+
+async def test_failed_disconnect_still_runs_the_hidden_turn(tmp_path: Path, caplog) -> None:
+    caplog.set_level(logging.WARNING)
+
+    def first(pcm, cid):
+        _arm(pcm, cid)
+        provider = pcm._providers[cid]
+
+        async def failing_disconnect():
+            raise RuntimeError("agent process would not stop")
+
+        provider.disconnect = failing_disconnect
+
+    pcm, chat, _, turn_calls, _, _ = await _run(tmp_path, first)
+    await _join(pcm, chat.chat_id)
+    assert turn_calls == ["initial", RELOAD_CONTINUE_PROMPT]
+    assert chat.chat_id not in pcm._reload_continuations
+    assert f"Provider disconnect failed during the reload for chat {chat.chat_id}" in caplog.text
+
+
+async def test_compaction_does_not_supersede_the_reload_continuation(tmp_path: Path) -> None:
+    pcm, chat, provider, turn_calls, _, _ = await _run(tmp_path, _owe_reload)
+    pcm.start_stream(chat.chat_id, "/compact", compact=True)
+    await _join(pcm, chat.chat_id)
+    assert turn_calls == ["initial", "/compact"]
+    assert pcm._reload_continuations[chat.chat_id].needs_reload is True

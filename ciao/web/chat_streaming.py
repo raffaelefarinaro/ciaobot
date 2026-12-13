@@ -180,6 +180,8 @@ class ChatStreamingHost(Protocol):
 
     async def reload_provider(self, chat_id: str) -> bool: ...
 
+    def defer_reload_continuation(self, chat_id: str, *, needs_reload: bool, unattended: bool, reason: str) -> None: ...
+
     def on_prompt_cancelled(
         self,
         chat_id: str,
@@ -576,6 +578,7 @@ class ChatStreaming:
         is_retry: bool,
         unattended: bool,
         compact: bool = False,
+        hidden: bool = False,
     ) -> None:
         self._pre_entry[chat_id] = (stream, asyncio.Event())
         task = asyncio.create_task(
@@ -590,6 +593,7 @@ class ChatStreaming:
                 is_retry=is_retry,
                 unattended=unattended,
                 compact=compact,
+                hidden=hidden,
             )
         )
         self._drive_tasks[chat_id] = (stream, task)
@@ -606,7 +610,7 @@ class ChatStreaming:
                 self._pre_entry.pop(chat_id, None)
 
         task.add_done_callback(_clear)
-        if not unattended:
+        if not (unattended or hidden):
             try:
                 self._host.notify_turn_started(chat_id, stream)
             except Exception:
@@ -664,6 +668,7 @@ class ChatStreaming:
         is_retry: bool,
         unattended: bool,
         compact: bool = False,
+        hidden: bool = False,
     ) -> None:
         """Drive the admitted stream and every queued follow-up turn.
 
@@ -716,7 +721,11 @@ class ChatStreaming:
         # withdrawn, so the flag is consumed there.
         withdraw_pending = withdrawn and not compact
 
-        hidden_turn = False
+        hidden_turn = hidden
+        # A deferred reload continuation that still owes the reload runs no first
+        # pass: it goes straight to the tail, which reloads under this stream.
+        zero_pass = hidden and stream.reload_continue
+        ran_pass = False
         retry_armed = False
         # The failed turn's request when its prompt never reached the agent
         # (``ResultEvent.prompt_not_sent``): a Retry re-sends it as it was.
@@ -1088,7 +1097,10 @@ class ChatStreaming:
                                 text=turn_steps.text,
                             )
                         )
+                elif zero_pass:
+                    zero_pass = False
                 else:
+                    ran_pass = True
                     turn_task = stream.create_turn_task(
                         _run_turn,
                         generation=turn_publish_generation,
@@ -1257,6 +1269,13 @@ class ChatStreaming:
                     stream.turn_task = None
 
                 if not_started is not None:
+                    if hidden_turn and current_origin == "reload" and not stream.user_stopped:
+                        if not_started.reason == "native_work_resumed":
+                            self._host.defer_reload_continuation(
+                                chat_id, needs_reload=False, unattended=turn_unattended, reason=not_started.reason,
+                            )
+                        else:
+                            logger.warning("Reload continuation for chat %s dropped: %s", chat_id, not_started.reason)
                     if not stream.user_stopped and not_started.reason != "scope_changed":
                         self._host._defer_live_background_followups(chat_id, stream)
                     stream.accepting_queue = False
@@ -1301,6 +1320,14 @@ class ChatStreaming:
                 reloaded = False
                 if reload_requested and not park_rest:
                     reloaded = await self._host.reload_provider(chat_id)
+                    if not reloaded and chat_id not in self._host._providers:
+                        # The provider was popped but its disconnect failed: the next turn
+                        # builds a fresh one, which is the reload.
+                        logger.warning(
+                            "Provider disconnect failed during the reload for chat %s; continuing on a fresh provider",
+                            chat_id,
+                        )
+                        reloaded = True
                     if not reloaded:
                         logger.info(
                             "Provider reload skipped for chat %s: still in use", chat_id
@@ -1313,6 +1340,10 @@ class ChatStreaming:
                     if not (refresh_cancelled or stream.user_stopped):
                         self._host._defer_live_background_followups(chat_id, stream)
                         next_pending = self._next_queued(chat_id, stream)
+                        if reload_requested and not reloaded and next_pending is None:
+                            self._host.defer_reload_continuation(
+                                chat_id, needs_reload=True, unattended=turn_unattended, reason="provider busy",
+                            )
                         if reloaded and next_pending is None:
                             current_prompt = RELOAD_CONTINUE_PROMPT
                             current_images = None
@@ -1463,6 +1494,7 @@ class ChatStreaming:
             if (
                 prompt
                 and not began_compact
+                and not hidden
                 and chat_meta
                 and (
                     chat_meta.title == "New Chat"
@@ -1486,7 +1518,7 @@ class ChatStreaming:
                     self._save_at_turn_end(chat_id)
             # ``compact`` is still set only when the last pass was the
             # compaction, which leaves the previous reply as the last one.
-            if chat_meta is not None and not compact and not_started is None:
+            if chat_meta is not None and not compact and not_started is None and (ran_pass or not hidden):
                 chat_meta.last_response = last_assistant_text[
                     -chat_service._PROVIDER_HANDOVER_MAX_CHARS :
                 ]
@@ -1575,7 +1607,7 @@ class ChatStreaming:
                     self._host._clear_chat_retry(chat_now)
             elif (
                 turn_succeeded and not had_error and not is_retry and not turn_unattended
-                and not began_compact and not stream.network_retry_armed
+                and not began_compact and not stream.network_retry_armed and not hidden
             ):
                 # A person's own turn just succeeded while an earlier prompt waits
                 # out a provider failure: that failure no longer blocks the chat
@@ -1644,7 +1676,7 @@ class ChatStreaming:
                             logger.exception("Could not release recovery claim for %s", chat_id)
                     else:
                         self._host._clear_chat_retry(current_chat, status="stopped")
-            if (stream.network_retry_turn or is_retry) and not began_compact and owns_retry:
+            if (stream.network_retry_turn or is_retry) and not began_compact and owns_retry and not hidden:
                 self._host._settle_schedule_retry(
                     chat_id, succeeded=not had_error and bool(last_assistant_text.strip())
                 )
