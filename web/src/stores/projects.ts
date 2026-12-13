@@ -1229,6 +1229,10 @@ export const useProjectStore = defineStore('projects', () => {
   function isMessageHistoryLoading(chatId: string): boolean { return Boolean(loadingMessages.value[chatId]) }
   function isChatWakeStreaming(chatId: string): boolean { return Boolean(wakeStreaming.value[chatId]) }
   function streamingTextFor(chatId: string): string { return streamingText.value[chatId] || '' }
+  function narrationFor(chatId: string): string {
+    // ACP normally leaves phase unset. Explicit commentary uses the slower progress cues.
+    return streamingTextPhase.value[chatId] === 'commentary' ? '' : streamingTextFor(chatId)
+  }
   function liveSubagentActivityFor(chatId: string): string { return liveSubagentActivity.value[chatId] || '' }
   function streamingThinkingFor(chatId: string): string { return streamingThinking.value[chatId] || '' }
   function queuedFor(chatId: string): QueuedMessage[] { return queuedMessages.value[chatId] || [] }
@@ -7807,7 +7811,7 @@ export const useProjectStore = defineStore('projects', () => {
     // Computed
     workspaceProjects, workspaceOptions, activeChat, activeProject, activeMessages,
     isViewedChat, viewedChatIds, chatById, messagesFor, isMessageHistoryLoading, isChatWakeStreaming,
-    streamingTextFor, liveSubagentActivityFor, streamingThinkingFor, queuedFor, timelineFor,
+    streamingTextFor, narrationFor, liveSubagentActivityFor, streamingThinkingFor, queuedFor, timelineFor,
     deniedToolUseIdsFor, streamStartedAtFor, pendingImagesFor, pendingFilesFor, pendingCommentsFor, pendingChatCommentsFor,
     isStreaming, currentStreamingText, currentStreamingThinking, currentQueued, currentActivity, currentTimeline, currentDeniedToolUseIds, currentLiveUsage, currentStreamStartedAt, projectChats,
     chatUnread, chatNeedsInput, chatFailed, chatNeedsManualRetry, chatNeedsYou, chatPendingQuestion, chatLastSnippet, chatIsAttentionItem, projectNeedsInput, projectUnread, workspaceUnread, workspaceNeedsInput, totalUnread, attentionChatCount, clearUnread, markRead, markUnread, markAllRead,

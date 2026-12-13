@@ -1818,6 +1818,23 @@ describe('per-chat WS auto-reconnect', () => {
     expect(store.currentTimeline.some(e => e.kind === 'tool' && e.content.includes('Read'))).toBe(false)
   })
 
+  test('live narration follows main text, excluding commentary, thought and child deltas', () => {
+    const store = useProjectStore()
+    const id = 'live-voice'
+    store.connectWs(id)
+    const send = (event: Record<string, unknown>) => fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
+    send({ type: 'text_delta', text: 'Progress.', phase: 'commentary' })
+    expect(store.narrationFor(id)).toBe('')
+    send({ type: 'text_delta', text: 'Answer.', phase: 'final_answer' })
+    send({ type: 'text_delta', text: 'Other.', parent_tool_use_id: 'child' })
+    expect(store.narrationFor(id)).toBe('Answer.')
+    send({ type: 'tool_use', tool_name: 'Read', tool_input: '{}' })
+    send({ type: 'thinking', text: 'Thinking.' })
+    expect(store.narrationFor(id)).toBe('')
+    send({ type: 'text_delta', text: 'Untagged.' })
+    expect(store.narrationFor(id)).toBe('Untagged.')
+  })
+
   test('a subagent call is one card: its launch keeps it running and its children nest under it', () => {
     const store = useProjectStore()
     const chatId = 'c-subagent-card'

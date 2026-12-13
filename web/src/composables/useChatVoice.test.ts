@@ -10,7 +10,7 @@ const draft = vi.fn()
 function pane(key: string, native = true) {
   if (native) vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage: post } } })
   const state = reactive({ active: true, blocked: false, hasDraft: false, loading: false, streaming: false, update: '',
-    reply: { key: 'old', text: 'Old reply' } })
+    liveText: '', reply: { key: 'old', text: 'Old reply' } })
   let voice!: ReturnType<typeof useChatVoice>
   const wrapper = mount(defineComponent({ setup() {
     voice = useChatVoice(key, state, send, draft, vi.fn())
@@ -23,6 +23,176 @@ function event(type: string, text = '', id = last().id) {
   window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text } }))
 }
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); localStorage.clear() })
+
+test('streams finished sentences and hands off to the remaining result without replay', async () => {
+  const p = pane('sentences')
+  p.voice.start()
+  event('final', 'Check this')
+  p.state.streaming = true
+  p.state.liveText = 'Dr. Jones spent 3.'
+  await nextTick()
+  expect(post).toHaveBeenCalledTimes(1)
+  p.state.liveText += '50 euros. **Next'
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', text: 'Dr. Jones spent 3.50 euros.', monitor: true })
+  p.state.liveText += ' stop** is Rome. One'
+  await nextTick()
+  expect(post).toHaveBeenCalledTimes(2)
+  event('end')
+  expect(last().text).toBe('Next stop is Rome.')
+  const id = last().id
+  p.state.streaming = false
+  p.state.reply = { key: 'done', text: 'Dr. Jones spent 3.50 euros.\n\n**Next stop** is Rome. One more thing' }
+  await nextTick()
+  expect(last().id).toBe(id)
+  event('end')
+  expect(last().text).toBe('One more thing')
+  event('end')
+  expect(last().op).toBe('listen')
+  p.voice.end()
+  p.close()
+})
+
+test('starts on a stable sentence even if the next token is delayed', async () => {
+  vi.useFakeTimers()
+  const p = pane('stable')
+  p.voice.start()
+  event('final', 'What time?')
+  p.state.streaming = true
+  p.state.liveText = 'It starts at noon.'
+  await nextTick()
+  vi.advanceTimersByTime(350)
+  expect(last().text).toBe(p.state.liveText)
+  event('end')
+  p.state.streaming = false
+  p.state.reply = { key: 'done', text: p.state.liveText }
+  await nextTick()
+  expect(post.mock.calls.map(([m]) => m.op)).toEqual(['listen', 'speak', 'listen'])
+  p.voice.end()
+  p.close()
+})
+
+test('waiting between sentences never captures or repeats a committed progress note', async () => {
+  vi.useFakeTimers()
+  const p = pane('gap')
+  p.voice.start()
+  event('final', 'Find it')
+  p.state.streaming = true
+  p.state.liveText = 'Checking now. More'
+  await nextTick()
+  expect(last().text).toBe('Checking now.')
+  event('end')
+  p.state.update = p.state.liveText.trim()
+  p.state.liveText = ''
+  await nextTick()
+  vi.advanceTimersByTime(30000)
+  expect(post).toHaveBeenCalledTimes(2)
+  p.state.liveText = 'Found it! More'
+  await nextTick()
+  expect(last().text).toBe('Found it!')
+  p.state.streaming = false
+  p.state.reply = { key: 'done', text: 'Checking now. More\n\nFound it! More details.' }
+  await nextTick()
+  event('end')
+  expect(last().text).toBe('More details.')
+  p.voice.end()
+  p.close()
+})
+
+test('skipping during generation suppresses the rest, including the settled answer', async () => {
+  const p = pane('skip-stream')
+  p.voice.start()
+  event('final', 'Explain')
+  p.state.streaming = true
+  p.state.liveText = 'First. Second'
+  await nextTick()
+  p.voice.interrupt()
+  expect(last().op).toBe('stop')
+  p.state.active = false
+  await nextTick()
+  p.state.active = true
+  await nextTick()
+  p.state.liveText += '. Third.'
+  await nextTick()
+  p.state.streaming = false
+  p.state.reply = { key: 'done', text: p.state.liveText }
+  await nextTick()
+  expect(post.mock.calls.filter(([m]) => m.op === 'speak')).toHaveLength(1)
+  expect(last().op).toBe('listen')
+  p.voice.end()
+  p.close()
+})
+
+test('barge-in keeps native capture when the answer settles under it', async () => {
+  const p = pane('barge-stream')
+  p.voice.start()
+  event('final', 'Read')
+  p.state.streaming = true
+  p.state.liveText = 'First sentence. Second'
+  await nextTick()
+  event('interrupt', 'Wait')
+  p.state.streaming = false
+  p.state.reply = { key: 'done', text: p.state.liveText }
+  await nextTick()
+  expect(p.voice.caption).toBe('Wait')
+  event('final', 'Wait a moment')
+  expect(send).toHaveBeenLastCalledWith('Wait a moment')
+  p.voice.end()
+  p.close()
+})
+
+test('mute during a live interruption never leaves a cancelled recorder showing Listening', async () => {
+  const p = pane('mute-live')
+  p.voice.start()
+  event('final', 'Read')
+  p.state.streaming = true
+  p.state.liveText = 'First sentence. Second'
+  await nextTick()
+  event('interrupt', 'Wait')
+  p.voice.mute()
+  expect(last().op).toBe('cancel')
+  expect(p.voice.phase).toBe('paused')
+  p.voice.mute()
+  expect(last().op).toBe('listen')
+  p.voice.end()
+  p.close()
+})
+
+test('a follow-up sent before the old result queues only once and waits for its own reply', async () => {
+  const p = pane('queue-live')
+  p.voice.start()
+  event('final', 'Read')
+  p.state.streaming = true
+  p.state.liveText = 'Here we go. Next'
+  await nextTick()
+  event('interrupt', 'Wait')
+  event('final', 'Wait a moment')
+  expect(send.mock.calls).toEqual([['Read'], ['Wait a moment']])
+  p.state.streaming = false
+  p.state.reply = { key: 'first', text: p.state.liveText }
+  await nextTick()
+  expect(p.voice.phase).toBe('thinking')
+  p.state.liveText = ''
+  p.state.streaming = true
+  await nextTick()
+  p.state.reply = { key: 'second', text: 'Okay.' }
+  p.state.streaming = false
+  await nextTick()
+  expect(last().text).toBe('Okay.')
+  p.voice.end()
+  p.close()
+})
+
+test('dictates a queued draft while the agent is working without starting voice mode', () => {
+  const p = pane('queued-draft')
+  p.state.streaming = true
+  p.voice.start(true)
+  expect(last().op).toBe('listen')
+  event('final', 'Add this')
+  expect(draft).toHaveBeenCalledWith('Add this')
+  expect(send).not.toHaveBeenCalled()
+  p.close()
+})
 
 test('a slow turn speaks a committed update without opening the mic or delaying the real reply', async () => {
   vi.useFakeTimers()
@@ -96,16 +266,20 @@ test('a draft allows dictating but blocks automatic voice submissions', () => {
   p.close()
 })
 
-test('an incoming turn releases an active dictation without editing the draft', async () => {
+test('a turn starting and ending during dictation preserves the active draft capture', async () => {
   const p = pane('incoming')
   p.state.hasDraft = true
   p.voice.start(true)
   const id = last().id
   p.state.streaming = true
   await nextTick()
-  expect(last()).toEqual({ op: 'cancel', id })
-  event('final', 'late', id)
-  expect(draft).not.toHaveBeenCalled()
+  event('partial', 'more', id)
+  expect(p.voice.caption).toBe('more')
+  p.state.streaming = false
+  await nextTick()
+  event('final', 'more detail', id)
+  expect(draft).toHaveBeenCalledWith('more detail')
+  expect(send).not.toHaveBeenCalled()
   p.close()
 })
 

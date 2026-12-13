@@ -100,7 +100,7 @@ it('opens on-device preferences, emits typed updates and closes without ending v
     await flushPromises()
     const dialog = document.querySelector('[role="dialog"]')!
     expect(dialog.textContent).toContain('Apple')
-    expect(dialog.textContent).toContain('103 MB')
+    expect(dialog.textContent).toContain('65 MB')
     const output = dialog.querySelector<HTMLSelectElement>('[aria-label="Output"]')!
     expect(output.value).toBe('phonon')
     expect(Array.from(output.options, option => option.text)).toEqual(['Phonon · Toby (English)', 'Apple'])

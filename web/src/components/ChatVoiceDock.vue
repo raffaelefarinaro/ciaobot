@@ -46,7 +46,7 @@
                 </div>
                 <DialogDescription>
                   Apple transcribes your speech and reads non-English replies.
-                  If Phonon isn’t bundled with the app, this device downloads about 103 MB the first time you use it.
+                  Toby uses about 65 MB of local voice data (Phonon Q8).
                 </DialogDescription>
                 <div v-if="!dictating" class="row">Spoken replies
                   <SettingsSwitch :aria-label="soundLabel" :checked="sound" @toggle="emit('sound')" />

@@ -1343,13 +1343,13 @@
             <!-- While streaming: empty composer → stop; any draft → queue. -->
             <ChatVoiceButtons
               v-if="showVoiceButtons"
-              :has-draft="hasComposerContent"
+              :has-draft="hasComposerContent || view.isStreaming"
               :available="!voiceState.loading"
               @dictate="startDictation"
               @start="voice.start()"
             />
             <button
-              v-if="!showVoiceButtons || hasComposerContent"
+              v-if="!showVoiceButtons || hasComposerContent || view.isStreaming"
               class="send-btn"
               :class="{ 'is-stop': showStopAction }"
               :disabled="!showStopAction && !canSend"
@@ -4837,7 +4837,7 @@ const lastVoiceReply = computed(() => {
   const items = renderItems.value
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]
-    if (item.kind === 'assistant' && !item.msg.is_error && item.msg.content?.trim()) {
+    if (item.kind === 'assistant' && !item.msg.is_error && !item.msg.background_progress && item.msg.content?.trim()) {
       return { key: voiceKey(item), text: item.msg.content }
     }
   }
@@ -4852,6 +4852,7 @@ const voiceState = {
   },
   get loading() { return view.messageHistoryLoading },
   get streaming() { return view.isStreaming },
+  get liveText() { return view.isStreaming ? store.narrationFor(props.chatId) : '' },
   get reply() { return lastVoiceReply.value },
   get update() {
     if (!view.isStreaming) return ''
@@ -4874,7 +4875,7 @@ function startDictation() {
   if (!voice.open) dictation = undefined
 }
 const voice = useChatVoice(props.chatId, voiceState, text => {
-  if (voiceState.blocked || voiceState.hasDraft || view.isStreaming) return false
+  if (voiceState.blocked || voiceState.hasDraft) return false
   inputText.value = text
   return !!send()
 }, text => {
@@ -4892,7 +4893,7 @@ const voice = useChatVoice(props.chatId, voiceState, text => {
   inputText.value = inserted + (/^[^\s.,!?;:]/.test(after) ? ' ' : '') + after
   dictation = { text: inputText.value, start: inserted.length, end: inserted.length }
 }, () => store.stopChat(props.chatId))
-const showVoiceButtons = computed(() => voice.available && !voiceState.streaming && !voiceState.blocked)
+const showVoiceButtons = computed(() => voice.available && !voiceState.blocked)
 watch(() => voice.open, async open => {
   if (open || !dictation) return
   const range = dictation

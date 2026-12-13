@@ -9,6 +9,7 @@ type VoiceState = {
   blocked: boolean
   hasDraft: boolean
   streaming: boolean
+  liveText?: string
   update?: string
   loading: boolean
   reply?: { key: string; text: string }
@@ -20,7 +21,11 @@ function appendLevel(history: number[], value: number | string | undefined) {
   history.push(Math.max(0, Math.min(1, Number(value))))
   if (history.length > 38) history.shift()
 }
-type Session = { heard: string; muted: boolean; waiting: false | 'queued' | 'running'; needsGesture?: boolean }
+type Narration = { prefix: string; source: string; prior: string[]; skipped: boolean }
+type Session = {
+  heard: string; muted: boolean; waiting: false | 'queued' | 'running'
+  needsGesture?: boolean; narration?: Narration
+}
 // A navigation can remount a panel. A fresh app launch must never open a microphone.
 const sessions = new Map<string, Session>()
 // A request ID only correlates callbacks in this document. LAN HTTP origins
@@ -42,6 +47,35 @@ function speechChunks(text: string): string[] {
     text = text.slice(length)
   }
   return chunks
+}
+
+// Require a boundary after punctuation: a token ending in "3." may become "3.50".
+// The settled result flushes anything without a safe boundary.
+function completeSentences(text: string) {
+  let end = 0
+  for (const match of text.matchAll(/[.!?]+["'”’*_)]*(?=\s)|[。！？]/gu)) {
+    const offset = match.index!
+    const previous = text.slice(Math.max(0, offset - 12), offset)
+    if (match[0] === '.' && /(?:\b(?:Dr|Mr|Mrs|Ms|Prof|St|vs|e\.g|i\.e)|\b[A-Z]|(?:^|\n)\s*\d+)$/u.test(previous)) continue
+    end = offset + match[0].length
+  }
+  return text.slice(0, end)
+}
+
+// A result may contain just the answer or several preceding text steps, joined
+// with different paragraph spacing. Only consume a matching leading segment.
+function unspoken(text: string, narration: Narration) {
+  let rest = text.trimStart()
+  for (const part of [...narration.prior, narration.prefix]) {
+    let index = 0
+    for (const word of part.trim().split(/\s+/)) {
+      while (/\s/.test(rest.charAt(index))) index++
+      if (!rest.startsWith(word, index)) { index = 0; break }
+      index += word.length
+    }
+    if (index) rest = rest.slice(index).trimStart()
+  }
+  return rest
 }
 
 export function useChatVoice(
@@ -70,6 +104,8 @@ export function useChatVoice(
   let chunks: string[] = []
   let afterSpeech: (() => void) | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
+  let sentenceTimer: ReturnType<typeof setTimeout> | undefined
+  let live: Narration | undefined
   const active = () => state.active && visible.value
   const ready = (dictation = false) => active() && !state.blocked && !state.loading && (dictation || !state.hasDraft)
   const latest = () => state.reply?.key ?? ''
@@ -90,7 +126,7 @@ export function useChatVoice(
   }
   function scheduleCue() {
     if (!session || !ready() || !state.streaming || voice.phase !== 'thinking' || !voice.sound ||
-        cue || cueTimer !== undefined || session.needsGesture) return
+        cue || cueTimer !== undefined || session.needsGesture || live?.skipped || live?.prefix || live?.prior.length) return
     if (lastCue && (!state.update || state.update === lastCue)) return
     const delay = nextCueAt ? nextCueAt - Date.now() : 4000
     if (delay > 0) {
@@ -115,6 +151,7 @@ export function useChatVoice(
 
   function cancel() {
     clearCue()
+    clearTimeout(sentenceTimer)
     clearTimeout(timer)
     const id = current
     current = ''
@@ -128,6 +165,7 @@ export function useChatVoice(
     bridge?.postMessage({ op: capture ? 'cancel' : 'stop', id })
   }
   function leave() {
+    live = undefined
     cancel()
     session = undefined
     voice.open = false
@@ -146,7 +184,7 @@ export function useChatVoice(
   }
   function listen(dictation = false) {
     cancel()
-    if (!bridge || !ready(dictation) || state.streaming) return
+    if (!bridge || !ready(dictation) || (!dictation && state.streaming && !live?.skipped)) return
     if (voice.muted || session?.needsGesture) {
       voice.phase = 'paused'
       voice.caption = voice.muted ? 'Microphone muted' : 'Select Resume to keep talking.'
@@ -192,18 +230,65 @@ export function useChatVoice(
     if (voice.open && !session) end()
     speak(id, text, () => { if (session) reconcile() })
   }
+  function narrate(stable = false) {
+    clearTimeout(sentenceTimer)
+    if (!live || !session || !state.streaming || !ready() || !voice.sound || live.skipped) return
+    const text = state.liveText ?? ''
+    if (live.source && !text.startsWith(live.source)) {
+      // A tool committed this step. ACP may include its entire text (even an
+      // incomplete tail) before the next step in the result.
+      live.prior.push(live.source)
+      live.prefix = ''
+    }
+    live.source = text
+    // Backpressure: while native is playing, let further deltas accumulate in
+    // the chat store. Do not replace a speaking request on every text update.
+    if (current) return
+    const pending = text.slice(live.prefix.length)
+    const part = completeSentences(stable ? pending + ' ' : pending)
+    if (!part) {
+      // Allow time for a decimal, URL or punctuation split across deltas.
+      if (!stable && /[.!?]["'”’*_)]*$/.test(pending) && !/\d\.$/.test(pending)) {
+        sentenceTimer = setTimeout(() => narrate(true), 250)
+      }
+      return
+    }
+    live.prefix += part
+    clearCue(true)
+    speak('stream', part, () => {
+      voice.phase = 'thinking'
+      voice.caption = ''
+      voice.levels.mic.length = voice.levels.output.length = 0
+      narrate()
+    }, true)
+  }
+  watch(() => voice.open && state.liveText, () => narrate(), { flush: 'post' })
   function reconcile() {
     if (!session || !ready()) return
     if (state.streaming) {
-      if (session.waiting === 'running' && voice.phase === 'thinking') return
+      if (live) { narrate(); return }
+      live = session.narration ??= { prefix: '', source: '', prior: [], skipped: false }
       session.waiting = 'running'
       cancel()
       voice.phase = 'thinking'
       voice.caption = ''
+      narrate()
       scheduleCue()
       return
     }
     const reply = state.reply
+    const previous = session.narration
+    session.narration = undefined
+    live = undefined
+    if (previous?.skipped) {
+      session.heard = latest()
+      if (session.waiting === 'queued') { reconcile(); return }
+      session.waiting = false
+      if (capture && current) return
+      if (voice.follow) listen()
+      else end()
+      return
+    }
     if (reply && reply.key !== session.heard) {
       session.waiting = false
       const finish = () => {
@@ -215,8 +300,15 @@ export function useChatVoice(
       // Native speak replaces current playback atomically. An explicit Stop
       // here would revoke the next conversational microphone request.
       if (voice.sound) {
+        const remaining = previous ? unspoken(reply.text, previous) : reply.text
+        if (previous && automaticReply && current) {
+          voice.playing = reply.key
+          chunks.push(...speechChunks(remaining))
+          afterSpeech = finish
+          return
+        }
         clearCue(true)
-        speak(reply.key, reply.text, finish, true)
+        speak(reply.key, remaining, finish, true)
       }
       else finish()
     } else if (session.waiting === 'running') {
@@ -232,7 +324,7 @@ export function useChatVoice(
     } else if (!current) listen()
   }
   function start(dictation = false) {
-    if (!bridge || !ready(dictation) || state.streaming) return
+    if (!bridge || !ready(dictation) || (!dictation && state.streaming)) return
     sessions.delete(key)
     leave()
     voice.open = true
@@ -269,9 +361,10 @@ export function useChatVoice(
       return
     }
     if (type === 'interrupt') {
-      if (!automaticReply || !session || voice.muted || !ready() || state.streaming) return
+      if (!automaticReply || !session || voice.muted || !ready()) return
       // Native keeps the same recognizer and ID so the first second isn't lost.
-      session.heard = voice.playing
+      if (live) live.skipped = true
+      else session.heard = voice.playing
       voice.playing = ''
       voice.progress = ''
       chunks = []
@@ -291,7 +384,7 @@ export function useChatVoice(
     }
     if (type === 'error') { fail(text || 'Audio unavailable. Check device permissions.'); return }
     if (!capture && type === 'end') { current = ''; chunks.shift(); nextChunk(); return }
-    if (!capture || !ready(!session) || state.streaming || voice.muted) return
+    if (!capture || !ready(!session) || voice.muted) return
     if (type === 'partial') {
       voice.caption = text || ''
       return
@@ -319,6 +412,7 @@ export function useChatVoice(
     }
   }
   function interrupt() {
+    if (live && automaticReply) live.skipped = true
     if (voice.phase === 'thinking' && !current) {
       clearCue()
       voice.caption = ''
@@ -370,7 +464,7 @@ export function useChatVoice(
   }
   watch([active, () => state.blocked, () => state.loading, () => state.hasDraft, () => state.streaming, latest], () => {
     if (!active() || state.blocked || state.loading) { leave(); return }
-    if (voice.open && !session && state.streaming) { leave(); return }
+    if (voice.open && !session) return
     if (state.hasDraft) {
       if (session) leave()
       return
