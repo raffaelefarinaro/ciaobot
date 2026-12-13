@@ -64,14 +64,14 @@ async function typeIt(): Promise<void> {
 
 async function copy(): Promise<void> {
   error.value = ''
-  message.value = ''
+  const id = props.action.id
   copying.value = true
   try {
     const ok = await writeClipboard(commandText())
-    if (disposed) return
+    if (disposed || props.action.id !== id) return
     if (ok) {
       copiedOnce.value = true
-      message.value = 'Copied.'
+      store.pushToast({ chat_id: '', title: 'Command copied', body: '' })
     } else {
       error.value = 'The command could not be copied. Try again.'
     }
@@ -129,10 +129,11 @@ async function ran(): Promise<void> {
         @click="copy"
       >Copy</button>
       <button
-        v-if="action.state !== 'working' && copiedOnce"
+        v-if="action.state !== 'working'"
         type="button"
         class="needs-you-btn"
-        :disabled="marking"
+        :class="{ 'needs-you-command-ran-pending': !copiedOnce }"
+        :disabled="!copiedOnce || marking"
         @click="ran"
       >I ran it</button>
     </div>
@@ -184,5 +185,9 @@ async function ran(): Promise<void> {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+/* Revealing the follow-up must not push the wrapping action row onto a new line. */
+.needs-you-command-ran-pending {
+  visibility: hidden;
 }
 </style>

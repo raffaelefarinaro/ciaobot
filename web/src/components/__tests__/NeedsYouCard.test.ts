@@ -299,7 +299,7 @@ describe('NeedsYouCard', () => {
     await flushPromises()
 
     const row = card.get('.needs-you-card-controls')
-    expect(row.findAll('button').map(b => b.text())).toEqual(['Type it in a terminal', 'Copy', 'Not now'])
+    expect(row.findAll('button:not(:disabled)').map(b => b.text())).toEqual(['Type it in a terminal', 'Copy', 'Not now'])
     expect(card.get('.needs-you-card-error').element.closest('.needs-you-card-controls')).toBeNull()
   })
 
