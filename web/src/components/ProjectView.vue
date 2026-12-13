@@ -44,19 +44,17 @@
         </div>
       </template>
       <template #actions>
-        <!-- On a phone the header is one row like a chat's: New chat and
-             Complete fold into the ⋯ menu (headerFold.css), which every
-             project then has. -->
-        <button type="button" class="btn-small project-new-chat fold-wide" aria-haspopup="dialog" @click="newChat">New chat</button>
+        <!-- A narrow project pane folds New chat and Complete into ⋯. -->
+        <button type="button" class="btn-small project-new-chat project-action-inline" aria-haspopup="dialog" @click="newChat">New chat</button>
         <button
           v-if="canComplete"
-          class="btn-small fold-wide"
+          class="btn-small project-action-inline"
           @click="doComplete"
         >Complete</button>
         <div
           ref="projectActionsEl"
           class="project-actions"
-          :class="{ 'fold-phone': project.is_auto }"
+          :class="{ 'project-action-compact': project.is_auto }"
         >
           <button
             ref="projectActionsTrigger"
@@ -77,8 +75,8 @@
             aria-label="Project actions"
             @keydown="onProjectActionsKeydown"
           >
-            <button type="button" role="menuitem" class="fold-phone" aria-haspopup="dialog" @click="closeProjectActions(false); newChat()">New chat</button>
-            <button v-if="canComplete" type="button" role="menuitem" class="fold-phone" @click="closeProjectActions(false); doComplete()">Complete</button>
+            <button type="button" role="menuitem" class="project-action-compact" aria-haspopup="dialog" @click="closeProjectActions(false); newChat()">New chat</button>
+            <button v-if="canComplete" type="button" role="menuitem" class="project-action-compact" @click="closeProjectActions(false); doComplete()">Complete</button>
             <button v-if="!project.is_auto" type="button" role="menuitem" class="danger" @click="doDelete">Delete project</button>
           </div>
         </div>
@@ -751,7 +749,7 @@ function closeProjectActions(restoreFocus = false) {
   if (restoreFocus) void nextTick(() => projectActionsTrigger.value?.focus())
 }
 
-/** The menu's items as drawn: the phone-only ones (fold-phone) are in the DOM
+/** The menu's items as drawn: the compact actions are in the DOM
  *  at every width, but hidden on a wider pane, and focus must skip them. */
 function menuItems(): HTMLButtonElement[] {
   return Array.from(projectActionsMenu.value?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])
@@ -1086,7 +1084,6 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
 </script>
 
 <style scoped src="./railMotion.css"></style>
-<style scoped src="./headerFold.css"></style>
 
 <style scoped>
 .project-view {
@@ -1095,6 +1092,7 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
   flex-direction: column;
   overflow-y: auto;
   min-width: 0;
+  container: project-pane / inline-size;
 }
 
 .project-view fieldset {
@@ -1165,6 +1163,19 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
    cell only gives it the header's room. */
 .header-left { display: flex; align-items: center; min-width: 0; flex: 1; text-align: left; }
 
+@container project-pane (width >= 768px) {
+  .project-action-compact { display: none; }
+}
+@container project-pane (width < 768px) {
+  .project-action-inline { display: none; }
+  /* Center in the header space between the controls, without spending that
+     space on padding to line up with the reading column. */
+  .header-left :deep(.title-rail) {
+    --title-rail-pad-left: 0px;
+    --title-rail-pad-right: 0px;
+  }
+}
+
 /* The plain title is the shared .pane-title, as on a chat or an automation. */
 .project-title {
   margin: 0;
@@ -1185,6 +1196,7 @@ watch(() => [props.projectId, project.value?.vault_folder], async () => {
   padding: 4px 8px;
   font-family: var(--font);
   width: min(320px, 60vw);
+  min-width: 0;
 }
 
 .project-new-chat {
