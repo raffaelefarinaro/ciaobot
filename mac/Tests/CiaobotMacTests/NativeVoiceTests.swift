@@ -6,6 +6,39 @@ import XCTest
 
 @MainActor
 final class NativeVoiceTests: XCTestCase {
+    func testDuplexPlaybackStartsOnCurrentAudioRoute() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["TEST_DUPLEX_AUDIO"] == "1",
+                          "Requires a Mac with an input and output device")
+        for alreadyPlaying in [false, true] {
+            let engine = AVAudioEngine()
+            let player = AVAudioPlayerNode()
+            let speech = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 22050, channels: 1))
+            func connectPlayer() {
+                engine.attach(player)
+                engine.connect(player, to: engine.mainMixerNode, format: speech)
+            }
+            if alreadyPlaying {
+                connectPlayer()
+                try engine.start()
+                engine.stop()
+            }
+            try ApplePlayback.configureDuplex(engine)
+            XCTAssertTrue(engine.inputNode.isVoiceProcessingInputMuted)
+            engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { @Sendable _, _ in }
+            if !alreadyPlaying { connectPlayer() }
+            engine.mainMixerNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { @Sendable _, _ in }
+            defer {
+                engine.stop()
+                engine.inputNode.removeTap(onBus: 0)
+                engine.mainMixerNode.removeTap(onBus: 0)
+            }
+            XCTAssertEqual(engine.inputNode.outputFormat(forBus: 0).sampleRate,
+                           engine.outputNode.inputFormat(forBus: 0).sampleRate)
+            try engine.start()
+            XCTAssertTrue(engine.isRunning)
+        }
+    }
+
     func testPlaybackNeedsRecentTranscriptNotJustAClick() {
         var gate = VoiceActivation()
         let now = Date()

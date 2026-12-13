@@ -78,6 +78,30 @@ final class ApplePlayback: VoicePlayback {
     private var pending = 0
     private var written = false
 
+    static func configureDuplex(_ engine: AVAudioEngine) throws {
+        try engine.inputNode.setVoiceProcessingEnabled(true)
+        engine.inputNode.isVoiceProcessingInputMuted = true
+        // VoiceProcessingIO rejects differing client rates (-10875). An
+        // implicit mixer connection can select 44.1 kHz even on a 48 kHz
+        // route. Keep the speaker's channels, not the mic's reference buses.
+        let rate = engine.inputNode.outputFormat(forBus: 0).sampleRate
+        let output = engine.outputNode
+        let channels = output.inputFormat(forBus: 0).channelCount
+        guard rate > 0, channels > 0,
+              let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: channels) else {
+            try engine.inputNode.setVoiceProcessingEnabled(false)
+            throw CocoaError(.featureUnsupported)
+        }
+        engine.connect(engine.mainMixerNode, to: output, format: format)
+    }
+
+    private func installMeter(_ event: @escaping @MainActor (PlaybackEvent) -> Void) {
+        engine.mainMixerNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { @Sendable buffer, _ in
+            let level = VoiceMeter.level(buffer)
+            DispatchQueue.main.async { event(.level(level)) }
+        }
+    }
+
     func monitor(language: String, result: @escaping NativeVoice.RecognitionCallback) -> VoiceRecording? {
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
               SFSpeechRecognizer.authorizationStatus() == .authorized else { return nil }
@@ -85,9 +109,14 @@ final class ApplePlayback: VoicePlayback {
             return AppleRecording(language: language, playback: engine, result: result)
         }
         let running = engine.isRunning
-        if running { player.pause(); engine.stop() }
+        if running {
+            player.pause()
+            engine.stop()
+            engine.mainMixerNode.removeTap(onBus: 0)
+        }
         defer {
             if running {
+                if let event { installMeter(event) }
                 do {
                     try engine.start()
                     player.play()
@@ -97,9 +126,8 @@ final class ApplePlayback: VoicePlayback {
             }
         }
         do {
-            try engine.inputNode.setVoiceProcessingEnabled(true)
+            try Self.configureDuplex(engine)
         } catch { return nil }
-        engine.inputNode.isVoiceProcessingInputMuted = true
         return AppleRecording(language: language, playback: engine, result: result)
     }
 
@@ -134,10 +162,7 @@ final class ApplePlayback: VoicePlayback {
             engine.attach(player)
             engine.connect(player, to: engine.mainMixerNode, format: buffer.format)
             format = buffer.format
-            engine.mainMixerNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { @Sendable buffer, _ in
-                let level = VoiceMeter.level(buffer)
-                DispatchQueue.main.async { event(.level(level)) }
-            }
+            installMeter(event)
             do { try engine.start() }
             catch {
                 event(.error("Could not start playback."))

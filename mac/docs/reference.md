@@ -665,6 +665,8 @@ The shared scripts inject the historical constant `window.__CIAOBOT_DESKTOP__ = 
 
 **Voice (`ciaoVoice`).** The connected main window uses Apple on-device recognition and Apple speech synthesis. The first listen asks for Speech Recognition and Microphone access. Unsupported locales fail without cloud fallback. Audio stays on the Mac; the selected server's page receives the transcript, including partial results. The packaged app declares both privacy purposes and the main app's hardened-runtime audio-input entitlement.
 
+The mixer uses the microphone’s sample rate and the output device’s channel count for echo-cancelled playback. To test startup and mid-reply activation with muted input on the current Mac audio route, run `TEST_DUPLEX_AUDIO=1 swift test --filter NativeVoiceTests.testDuplexPlaybackStartsOnCurrentAudioRoute` from `mac/`.
+
 The committed main frame on the selected origin posts to `window.webkit.messageHandlers.ciaoVoice.postMessage`:
 
 - `{op:"listen", id, language}` begins capture. `language` is `"auto"` or a language tag such as `"en-US"`. `{op:"finish", id}` requests the final transcript; `{op:"cancel", id}` discards the recording. Capture finishes after 1.6 seconds without a new partial after speech starts, or at 60 seconds.
