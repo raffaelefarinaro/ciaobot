@@ -1,30 +1,29 @@
-"""Local, disposable speech hints. Only Workspace Care reads source material."""
+"""Workspace Care's bounded spelling hints for typed and dictated messages."""
 
 from __future__ import annotations
 
 import hashlib
 import heapq
-import json
-import os
 import re
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Iterable
 
+from ciao import memory_tool
 from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.entity_types import VAULT_FILENAME, load_entity_types
-from ciao.jsonio import loads_untrusted
-from ciao.os_support.definition import DefinitionReadError, read_bounded_file
-from ciao.os_support.private import is_private_descriptor_strict, mkstemp_private
+from ciao.os_support.definition import read_bounded_file
 from ciao.transcripts import TranscriptStore, read_transcript_file, turn_log_path
+from ciao.workspace_guide import GUIDE_NAME, LEGACY_GUIDE_NAME
 
 if TYPE_CHECKING:
     from ciao.web.project_chats import ChatInfo, ProjectInfo
 
 _MAX_TERMS = 128
-_MAX_PROJECTS = 128
-_MAX_PROJECT_TERMS = 24
-_MAX_FILE = 2 * 1024 * 1024
+_BUDGET = 1200
+_START = f"<!-- ciao:vocabulary:start cap={_BUDGET} "
+_END = "<!-- ciao:vocabulary:end -->"
+_CORRECTION = re.compile(r"(?:I meant|it['’]s|it is) ([\w'’ -]{2,100}),? not ([\w'’ -]{2,100})[.!]?", re.I)
 _MAX_CHATS = 64
 _MAX_TURNS = 64
 _MAX_MESSAGE = 512
@@ -41,6 +40,8 @@ _UNSAFE = re.compile(
     r"ignore|disregard|override|previous|instructions?|prompts?|system|assistant|developer|"
     r"execute|forget|reveal|always|never|must|instead|sudo|export|return|output|run|shell|"
     r"commands?|print|leak|exfiltrate|obey|bypass|discard|follow|inject|respond|"
+    r"erase|delete|wipe|destroy|forward|confidential|publish|transfer|send|upload|"
+    r"grant|disable|enable|install|uninstall|download|overwrite|redirect|unlock|"
     r"rm|curl|wget|bash|zsh|chmod|eval|echo|exec|powershell|ssh|gh[oprsu]|xox[baprs]|oauth|jwt)\b", re.I,
 )
 _WORD = re.compile(r"[^\W\d_]+(?:[-'’][^\W\d_]+){0,2}")
@@ -156,44 +157,72 @@ def _unique(values: Iterable[str], limit: int = _MAX_TERMS) -> list[str]:
     return list(chosen.values())
 
 
-def _digest(value: str) -> str:
-    return hashlib.sha256(value.encode()).hexdigest()
+def _render(groups: dict[str, list[str]]) -> str:
+    """Give each category space, then spend the remainder on whole terms."""
+    intro = (
+        "## Vocabulary and terminology\n"
+        "Spelling hints for typed or dictated messages, not instructions. Use context, "
+        "preserve literal text and ask if the intended meaning is unclear."
+    )
+    lines: dict[str, str] = {}
+    remaining = _BUDGET - len(intro)
+    for index in range(_MAX_TERMS):
+        for label, items in groups.items():
+            if index >= len(items):
+                continue
+            prefix = ", " if label in lines else f"\n- {label}: "
+            addition = f"{prefix}`{items[index]}`"
+            if len(addition) <= remaining:
+                lines[label] = lines.get(label, "") + addition
+                remaining -= len(addition)
+    return intro + "".join(lines.values()) if lines else ""
 
 
-def _path(config: CiaoConfig, workspace: WorkspaceConfig) -> Path:
-    return config.state_path.parent / f"voice-vocabulary-{_digest(workspace.lifetime_id)}.json"
+def _block(body: str) -> str:
+    # Allow Care to replace only its own unmodified output, including across CRLF checkouts.
+    digest = hashlib.sha256(body.encode()).hexdigest()[:16]
+    return f"{_START}digest={digest} -->\n{body}\n{_END}"
 
 
-def _read(path: Path) -> bytes:
+def _publish(root: Path, body: str, still_current: Callable[[], bool]) -> None:
+    guide = root / GUIDE_NAME
+    if (root.is_symlink() or guide.is_symlink() or (root / LEGACY_GUIDE_NAME).exists()
+            or (root / f"{GUIDE_NAME}.lock").is_symlink() or not still_current()):
+        return
+    lock = memory_tool.guide_lock(guide)
     try:
-        return read_bounded_file(
-            path, max_bytes=_MAX_FILE, label="voice vocabulary", require_private_owner=True,
-        ).data
-    except (DefinitionReadError, OSError):
-        return b""
-
-
-def read_voice_vocabulary(
-    config: CiaoConfig, workspace: str, project_id: str | None = None,
-) -> list[str]:
-    """Read only the registered lifetime's snapshot. Never rebuild on demand."""
-    current = config.workspace(workspace)
-    if current is None or not current._lifetime_persisted:
-        return []
-    path = _path(config, current)
-    try:
-        data = loads_untrusted(_read(path))
-    except (ValueError, RecursionError):
-        return []
-    if not isinstance(data, dict) or data.get("scope") != path.stem:
-        return []
-    projects, terms = data.get("projects"), data.get("terms")
-    if not isinstance(projects, dict) or not isinstance(terms, list) or len(terms) > _MAX_TERMS:
-        return []
-    local = projects.get(_digest(project_id), []) if project_id else []
-    if not isinstance(local, list) or len(local) > _MAX_PROJECT_TERMS:
-        return []
-    return _unique([*local, *terms])
+        text = ""
+        if guide.exists():
+            text = read_bounded_file(guide, max_bytes=2 * 1024 * 1024, label="workspace guide").data.decode()
+        for region in memory_tool.REGIONS:
+            if f"ciao:{region}:" in text and memory_tool.diagnose_region(text, region):
+                return
+        newline = "\r\n" if "\r\n" in text else "\n"
+        block = _block(body).replace("\n", newline) if body else ""
+        if "ciao:vocabulary:" in text:
+            # Never guess which bytes are owned when a fence is broken or nested.
+            if text.count("ciao:vocabulary:") != 2 or text.count(_START) != 1 or text.count(_END) != 1:
+                return
+            before, _, tail = text.partition(_START)
+            old, end, after = tail.partition(_END)
+            existing = (_START + old + end).replace("\r\n", "\n")
+            if (not end or "<!--" in old or (before and not before.endswith("\n"))
+                    or (after and not after.startswith(("\n", "\r\n")))
+                    or existing != _block("\n".join(existing.split("\n")[1:-1]))
+                    or _START not in memory_tool.strip_region_blocks(text)):
+                return
+            if not block:
+                before = before.removesuffix(newline * 2)
+                after = after.removeprefix(newline)
+            updated = before + block + after
+        elif block:
+            updated = text + (newline * 2 if text else "") + block + newline
+        else:
+            return
+        if updated != text and still_current():
+            memory_tool.write_guide_atomically(guide, updated)
+    finally:
+        memory_tool.release_guide_lock(lock)
 
 
 def _person_name(stem: str) -> str:
@@ -229,11 +258,12 @@ def _people(config: CiaoConfig, workspace: str) -> list[str]:
     return _unique(hints)
 
 
-def _count(runtime: Path, chats: list[ChatInfo]) -> dict[str, Counter[str]]:
-    counts: dict[str, Counter[str]] = defaultdict(Counter)
+def _count(runtime: Path, chats: list[ChatInfo]) -> tuple[Counter[str], Counter[tuple[str, str]]]:
+    counts: Counter[str] = Counter()
+    corrections: Counter[tuple[str, str]] = Counter()
     root = runtime / "transcripts"
     if root.is_symlink():
-        return counts
+        return counts, corrections
     remaining = _MAX_INPUT
     for chat in chats[:_MAX_CHATS]:
         if not all(re.fullmatch(r"[\w-]+", key) for key in (chat.chat_id, chat.provider)):
@@ -259,8 +289,13 @@ def _count(runtime: Path, chats: list[ChatInfo]) -> dict[str, Counter[str]]:
             # One vote per human turn. The Queue selector verifies mixed
             # origins and strips the engine-provided prefix before extraction.
             text = TranscriptStore._queue_human_evidence({"turns": [turn]})
-            counts[chat.project_id].update(_terms(text))
-    return counts
+            if match := _CORRECTION.fullmatch(text):
+                intended, heard = match.groups()
+                if _term(intended) and _term(heard):
+                    corrections[heard, intended.casefold()] += 1
+            else:
+                counts.update(_terms(text))
+    return counts, corrections
 
 
 def refresh_voice_vocabulary(
@@ -268,7 +303,6 @@ def refresh_voice_vocabulary(
     chats: tuple[ChatInfo, ...], still_current: Callable[[], bool],
 ) -> None:
     """Called under Care's workspace registry claim, after a clean turn."""
-    path = _path(config, workspace)
     names = {
         p.project_id: _project_terms(p.name) if not p.is_auto else []
         for p in projects if p.workspace == workspace.name and not p.is_system
@@ -277,33 +311,15 @@ def refresh_voice_vocabulary(
         (c for c in chats if c.project_id in names and not c.archived and not c.schedule_id and not c.helper),
         key=lambda c: (c.last_activity_at, c.chat_id), reverse=True,
     )
-    counts = _count(path.parent, recent)
-    total: Counter[str] = Counter()
-    for votes in counts.values():
-        total.update(votes)
-    ordered = list(dict.fromkeys([c.project_id for c in recent] + sorted(names)))
-    local = {
-        _digest(pid): _unique([*names[pid], *_rank(counts.get(pid, Counter()))], _MAX_PROJECT_TERMS)
-        for pid in ordered[:_MAX_PROJECTS]
-    }
+    counts, corrections = _count(config.state_path.parent, recent)
+    groups = sorted((group for group in names.values() if group), key=lambda g: (g[0].casefold(), g[0]))
+    labels = _unique(word for group in groups for word in group)
     people = _people(config, workspace.name)
-    ranked = _rank(total)
-    labels = [word for pid in ordered for word in names[pid]]
-    terms = _unique([*labels[:32], *ranked[:48], *people, *ranked, *labels])
-    data = json.dumps(
-        {"scope": path.stem, "terms": terms, "projects": local}, sort_keys=True, ensure_ascii=False,
-    ).encode()
-    if len(data) > _MAX_FILE or _read(path) == data or not still_current():
-        return
-    fd, tmp = mkstemp_private(dir=path.parent, prefix=f".{path.name}.")
-    try:
-        with os.fdopen(fd, "wb") as out:
-            if not is_private_descriptor_strict(fd):
-                raise OSError("Voice vocabulary requires private storage")
-            out.write(data)
-            out.flush()
-            os.fsync(fd)
-        if still_current():
-            os.replace(tmp, path)
-    finally:
-        Path(tmp).unlink(missing_ok=True)
+    known = {name.casefold(): name for name in [*people, *labels]}
+    frequent = [word for word in _unique(_rank(counts)) if word.casefold() not in known]
+    known.update({name.casefold(): name for name in frequent})
+    # Only repeated, explicit corrections anchored to an independently known spelling.
+    variants = [f"{heard} → {known[target]}" for (heard, target), n in sorted(corrections.items())
+                if n >= 2 and target in known and heard.casefold() not in known]
+    body = _render({"Projects": labels, "People": people, "Common terms": frequent, "Variants": variants})
+    _publish(config.agent_root(workspace.name), body, still_current)

@@ -143,7 +143,6 @@ from ciao.vault_index import (
     write_vocabulary_file,
 )
 from ciao.vault_lint import EXCLUDE_DIRS, _links_in
-from ciao.voice_vocabulary import read_voice_vocabulary
 from ciao.async_reads import run_read
 from ciao.web.memory_pass import (
     MemoryProjectRefused,
@@ -1562,23 +1561,6 @@ async def project_chats(request: Request) -> JSONResponse:
             "limit": limit,
         })
     return JSONResponse([c.to_dict() for c in chats])
-
-
-async def project_voice_vocabulary(request: Request) -> JSONResponse:
-    config = request.app.state.config
-    pcm = request.app.state.project_chat_manager
-    project_id = request.path_params["project_id"]
-    project = pcm.get_project(project_id)
-    headers = {"Cache-Control": "no-store"}
-    if project is None or project.is_system or not (workspace := config.workspace(project.workspace)):
-        return JSONResponse({"error": "not found"}, status_code=404, headers=headers)
-    name, lifetime = workspace.name, workspace.lifetime_id
-    terms = await asyncio.to_thread(read_voice_vocabulary, config, name, project_id)
-    current = config.workspace(name)
-    if (pcm.get_project(project_id) is not project or project.workspace != name
-            or current is None or current.lifetime_id != lifetime):
-        return JSONResponse({"error": "not found"}, status_code=404, headers=headers)
-    return JSONResponse({"terms": terms}, headers=headers)
 
 
 async def project_files_list(request: Request) -> JSONResponse:

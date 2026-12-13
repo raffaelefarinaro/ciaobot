@@ -133,7 +133,6 @@ from ciao.web.routes_api import (
     libreoffice_status_endpoint,
     project_restore,
     project_files_list,
-    project_voice_vocabulary,
     repo_candidates,
     memory_entity_types,
     run_schedule_now,
@@ -406,7 +405,6 @@ def create_app(config, app_settings=None, mcp_service=None) -> Starlette:
         Route("/api/projects/{project_id}/chats", project_chats, methods=["GET"]),
         Route("/api/projects/{project_id}/chats", create_project_chat, methods=["POST"]),
         Route("/api/projects/{project_id}/files", project_files_list, methods=["GET"]),
-        Route("/api/projects/{project_id}/voice-vocabulary", project_voice_vocabulary, methods=["GET"]),
         Route("/api/repos/candidates", repo_candidates, methods=["GET"]),
         Route("/api/desktop-drop", desktop_drop_import, methods=["POST"]),
         # Chats
