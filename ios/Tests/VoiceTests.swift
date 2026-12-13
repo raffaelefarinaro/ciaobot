@@ -253,11 +253,42 @@ final class VoiceTests: XCTestCase {
         let start = ContinuousClock.now
         var phase = DictationPhase.recording(started: start)
         XCTAssertEqual(phase.deadline, start + .seconds(60))
-        XCTAssertEqual(phase.partial("one", at: start), start + .milliseconds(1600))
-        XCTAssertEqual(phase.partial("one two", at: start + .seconds(1)), start + .milliseconds(2600))
+        XCTAssertEqual(phase.partial("one", at: start), start + .milliseconds(2500))
+        XCTAssertEqual(phase.partial("one two", at: start + .seconds(1)), start + .milliseconds(3500))
         XCTAssertNil(phase.partial("", at: start + .seconds(2)))
-        XCTAssertEqual(phase.deadline, start + .milliseconds(2600))
+        XCTAssertEqual(phase.deadline, start + .milliseconds(3500))
         XCTAssertEqual(phase.partial("last", at: start + .seconds(59)), start + .seconds(60))
+    }
+
+    func testSpeechBridgesRecognitionLagButNoiseCannotHoldTheMicOpen() {
+        let start = ContinuousClock.now
+        var phase = DictationPhase.recording(started: start)
+        phase.sample(level: 0.5, at: start)
+        XCTAssertEqual(phase.deadline, start + .seconds(60))
+        _ = phase.partial("one", at: start)
+        phase.sample(level: 0.05, at: start + .seconds(1))
+        XCTAssertEqual(phase.deadline, start + .milliseconds(2500))
+        phase.sample(level: 0.5, at: start + .seconds(2))
+        XCTAssertEqual(phase.deadline, start + .milliseconds(4500))
+        phase.sample(level: 0.5, at: start + .seconds(4))
+        XCTAssertNil(phase.partial("one", at: start + .seconds(4)))
+        XCTAssertEqual(phase.deadline, start + .seconds(5))
+        _ = phase.partial("one two", at: start + .seconds(4))
+        XCTAssertEqual(phase.deadline, start + .milliseconds(6500))
+        XCTAssertEqual(phase.finish(at: start + .seconds(4)), .endAudio)
+        phase.sample(level: 0.5, at: start + .seconds(5))
+        XCTAssertEqual(phase.deadline, start + .seconds(12))
+    }
+
+    func testPromotedWordsSurviveRecognitionResetWithoutPlaybackEcho() throws {
+        var gate = SpeechGate(spoken: "Here is your answer.")
+        gate.heard("Here is your answer wait please")
+        gate.sample(level: 0.5, seconds: 1)
+        var transcript = VoiceTranscript()
+        let first = try XCTUnwrap(gate.interruption)
+        XCTAssertEqual(transcript.update(first, start: 0, end: 2), "wait please")
+        XCTAssertEqual(transcript.update(gate.transcript("Change the topic."), start: 3, end: 4),
+                       "wait please Change the topic.")
     }
 
     func testOnlyPairedMainFrameCanUseVoice() {

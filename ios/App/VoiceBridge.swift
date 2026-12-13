@@ -51,23 +51,31 @@ extension ServerOrigin {
 enum DictationPhase {
     typealias Instant = ContinuousClock.Instant
     case authorizing
-    case recording(started: Instant, silence: Instant? = nil)
+    case recording(started: Instant, text: String = "", changed: Instant? = nil, activity: Instant? = nil)
     case finalizing(until: Instant)
 
     var deadline: Instant? {
         switch self {
         case .authorizing: return nil
-        case .recording(let start, let silence):
+        case .recording(let start, _, let changed, let activity):
             let limit = start + .seconds(60)
-            return min(silence ?? limit, limit)
+            guard let changed else { return limit }
+            // Bridge recognition lag, but give noise at most five seconds from the last new words.
+            return min((activity ?? changed) + .milliseconds(2500), changed + .seconds(5), limit)
         case .finalizing(let until): return until
         }
     }
 
     mutating func partial(_ text: String, at now: Instant) -> Instant? {
-        guard case .recording(let start, _) = self, !text.isEmpty else { return nil }
-        self = .recording(started: start, silence: now + .milliseconds(1600))
+        guard case .recording(let start, let previous, _, _) = self,
+              !text.isEmpty, text != previous else { return nil }
+        self = .recording(started: start, text: text, changed: now)
         return deadline
+    }
+
+    mutating func sample(level: Float, at now: Instant) {
+        guard level >= 0.25, case .recording(let start, let text, let changed?, _) = self else { return }
+        self = .recording(started: start, text: text, changed: changed, activity: now)
     }
 
     enum FinishAction { case completeEmpty, endAudio, waitForResult }
@@ -232,6 +240,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     private var spoken = ""
     private var conversational = false
     private var gate: SpeechGate?
+    private var monitoredHypothesis: VoiceTranscript.Hypothesis?
+    private var transcript = VoiceTranscript()
     private var captureToken = UUID()
 
     init(server: Server) {
@@ -330,6 +340,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         recognition?.cancel()
         recognition = nil
         gate = nil
+        monitoredHypothesis = nil
+        transcript = VoiceTranscript()
         conversational = false
     }
 
@@ -367,8 +379,12 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         guard let deadline = dictation?.deadline else { return }
         timer = Task { [weak self, token] in
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-            guard !Task.isCancelled, let self, self.token == token,
-                  self.dictation?.deadline == deadline else { return }
+            guard !Task.isCancelled, let self, self.token == token else { return }
+            // Audio can extend the deadline without recreating a timer on every buffer.
+            if self.dictation?.deadline != deadline {
+                self.scheduleDeadline()
+                return
+            }
             switch self.dictation {
             case .recording: self.finish()
             case .finalizing: self.complete("error", text: "Dictation timed out.")
@@ -460,6 +476,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { return false }
         let request = Self.dictationRequest()
+        transcript = VoiceTranscript()
         self.request = request
         Self.installTap(input, request: request) { [weak self, captureToken] level, seconds in
             guard let self, self.captureToken == captureToken, self.request != nil else { return }
@@ -467,6 +484,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             if self.speaker != nil {
                 self.gate?.sample(level: level, seconds: seconds)
                 self.checkInterruption()
+            } else {
+                self.dictation?.sample(level: level, at: .now)
             }
         }
         recognition = recognizer.recognitionTask(with: request) { [weak self, captureToken] result, error in
@@ -479,19 +498,21 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     private func recognized(_ result: SFSpeechRecognitionResult?, failed: Bool) {
-        let raw = result?.bestTranscription.formattedString
         if speaker != nil {
-            if let raw {
-                gate?.heard(raw)
-                checkInterruption()
+            if let result {
+                let hypothesis = VoiceTranscript.Hypothesis(result)
+                monitoredHypothesis = hypothesis
+                gate?.heard(hypothesis.text)
+                if let opening = checkInterruption() {
+                    if result.isFinal { complete("final", text: opening) }
+                    else if failed { complete("error", text: "On-device dictation failed.") }
+                    return
+                }
             }
-            if speaker != nil {
-                if failed || result?.isFinal == true { restartMonitor(failed: failed) }
-                return
-            }
-            if result?.isFinal != true && !failed { return }
+            if failed || result?.isFinal == true { restartMonitor(failed: failed) }
+            return
         }
-        let text = raw.map { gate?.transcript($0) ?? $0 }
+        let text = result.map { transcript.update($0, text: gate?.transcript($0.bestTranscription.formattedString)) }
         if let text, result?.isFinal == true {
             complete("final", text: text)
         } else if failed {
@@ -506,14 +527,18 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         if dictation?.partial(text, at: .now) != nil { scheduleDeadline() }
     }
 
-    private func checkInterruption() {
-        guard let text = gate?.interruption else { return }
+    @discardableResult
+    private func checkInterruption() -> String? {
+        guard let opening = gate?.interruption, let hypothesis = monitoredHypothesis else { return nil }
+        let text = transcript.update(hypothesis, text: opening)
+        monitoredHypothesis = nil
         // Leave the input tap, recognition task and operation id intact.
         stopPlayback()
         dictation = .recording(started: .now)
         emit("level", output: 0)
         emit("interrupt", text: text)
         partial(text)
+        return text
     }
 
     private func restartMonitor(failed: Bool) {
@@ -534,6 +559,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         recognition?.cancel()
         recognition = nil
         gate = nil
+        monitoredHypothesis = nil
         emit("level", mic: 0)
     }
 

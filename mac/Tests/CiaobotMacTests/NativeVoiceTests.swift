@@ -369,6 +369,46 @@ final class NativeVoiceTests: XCTestCase {
         XCTAssertTrue(playback.stopped)
     }
 
+    func testOneListenRetainsSentencesButReplacesCorrections() {
+        var transcript = VoiceTranscript()
+        XCTAssertEqual(transcript.update("Book a flight", start: 0.2, end: 1), "Book a flight")
+        XCTAssertEqual(transcript.update("Book a train", start: 0.22, end: 1.2), "Book a train")
+        XCTAssertEqual(transcript.update("To Paris", start: 2, end: 3), "Book a train To Paris")
+        XCTAssertEqual(transcript.update("to Zurich", start: 2, end: 3.5), "Book a train to Zurich")
+        XCTAssertEqual(transcript.update("And at this point", start: 5, end: 7), "Book a train to Zurich And at this point")
+        XCTAssertEqual(transcript.update("Book a train to Zurich, and at this point.", start: 0.2, end: 7),
+                       "Book a train to Zurich, and at this point.")
+    }
+
+    func testFinalOnlyIncludesCurrentTurnAndSurvivesAPause() async throws {
+        var callback: NativeVoice.RecognitionCallback?
+        var events = [[String: String]]()
+        let recording = Recording()
+        let voice = NativeVoice(emit: { events.append($0) }, listen: { _, handler in
+            callback = handler
+            return recording
+        })
+        let listen = ["op": "listen", "id": "turn", "language": "auto"]
+        voice.receive(listen, activated: true)
+        callback?(.partial("One sentence", .init(text: "One sentence", start: 0, end: 2, settled: true)))
+        try await Task.sleep(for: .milliseconds(1850))
+        XCTAssertEqual(recording.finishes, 0)
+        callback?(.final("Another sentence", .init(text: "Another sentence", start: 3, end: 5, settled: true)))
+        XCTAssertEqual(events.last?["text"], "One sentence Another sentence")
+        voice.receive(listen, activated: true)
+        callback?(.final("New message", .init(text: "New message", start: 7, end: 9, settled: true)))
+        XCTAssertEqual(events.last?["text"], "New message")
+    }
+
+    func testUntimedRecognitionBoundaryKeepsEarlierSentences() {
+        var transcript = VoiceTranscript()
+        _ = transcript.update("Yes", start: 0, end: 0, settled: true)
+        XCTAssertEqual(transcript.update("Yes please", start: 0, end: 0), "Yes please")
+        _ = transcript.update("Yes please", start: 0, end: 0, settled: true)
+        XCTAssertEqual(transcript.update("Next question", start: 0, end: 0), "Yes please Next question")
+        XCTAssertEqual(transcript.update("", start: nil, end: nil), "Yes please Next question")
+    }
+
     func testNoCloudRecognitionRequest() {
         let request = AppleRecording.makeRequest()
         XCTAssertTrue(request.requiresOnDeviceRecognition)

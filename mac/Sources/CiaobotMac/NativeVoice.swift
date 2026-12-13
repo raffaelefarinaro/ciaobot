@@ -5,7 +5,8 @@ import OSLog
 final class NativeVoice {
     private static let log = Logger(subsystem: "app.ciaobot.voice", category: "overlap")
     enum Recognition {
-        case partial(String), final(String), error(String), level(Float, Double), limit
+        case partial(String, VoiceTranscript.Hypothesis? = nil), final(String, VoiceTranscript.Hypothesis? = nil)
+        case error(String), level(Float, Double), limit
     }
     typealias RecognitionCallback = @MainActor (Recognition) -> Void
     typealias Listen = @MainActor (String, @escaping RecognitionCallback) -> VoiceRecording
@@ -27,6 +28,10 @@ final class NativeVoice {
     private var retry: Task<Void, Never>?
     private var retries = 0
     private var silence: Task<Void, Never>?
+    private var transcript = VoiceTranscript()
+    private var monitoredPhrase: VoiceTranscript.Hypothesis?
+    private var lastPartial: ContinuousClock.Instant?
+    private var lastActivity: ContinuousClock.Instant?
 
     init(emit: @escaping ([String: String]) -> Void,
          listen: @escaping Listen = { AppleRecording(language: $0, result: $1) },
@@ -41,6 +46,10 @@ final class NativeVoice {
         id = nil
         silence?.cancel()
         silence = nil
+        transcript = VoiceTranscript()
+        monitoredPhrase = nil
+        lastPartial = nil
+        lastActivity = nil
         recording?.cancel()
         recording = nil
         finishing = false
@@ -153,9 +162,10 @@ final class NativeVoice {
             case .level(let level, let seconds):
                 if let text = gate?.sample(level: level, seconds: seconds) {
                     promote(text, id: id)
-                    receive(.partial(text))
+                    receive(.partial(text, monitoredPhrase))
                 }
-            case .partial(let text), .final(let text):
+            case .partial(let text, let phrase), .final(let text, let phrase):
+                monitoredPhrase = phrase
                 guard let confirmed = gate?.confirm(text) else {
                     if case .final = result { restartMonitor(afterError: false) }
                     return
@@ -170,24 +180,42 @@ final class NativeVoice {
         case .limit:
             finish()
         case .level(let level, _):
-            if !finishing { emit(["id": id, "type": "level", "mic": String(level)]) }
-        case .partial(let raw):
-            let text = promotedEcho?.transcript(raw) ?? raw
+            guard !finishing else { return }
+            if level >= 0.24, lastPartial != nil { lastActivity = .now }
+            emit(["id": id, "type": "level", "mic": String(level)])
+        case .partial(let raw, let phrase):
+            let text = accumulate(raw, phrase)
             emit(["id": id, "type": "partial", "text": text])
             guard !finishing, !text.isEmpty else { return }
-            // The audio-buffer recognizer may wait for endAudio indefinitely.
-            silence?.cancel()
-            silence = Task { [weak self] in
-                do { try await Task.sleep(for: .milliseconds(1600)) } catch { return }
-                self?.finish()
-            }
-        case .final(let raw):
-            let text = promotedEcho?.transcript(raw) ?? raw
+            lastPartial = .now
+            lastActivity = lastPartial
+            if silence == nil { scheduleFinish() }
+        case .final(let raw, let phrase):
+            let text = accumulate(raw, phrase)
             reset()
             emit(["id": id, "type": "final", "text": text])
         case .error(let text):
             reset()
             emit(["id": id, "type": "error", "text": text])
+        }
+    }
+
+    private func accumulate(_ raw: String, _ phrase: VoiceTranscript.Hypothesis?) -> String {
+        let clean = promotedEcho?.transcript(raw) ?? raw
+        guard let phrase else { return clean }
+        return transcript.update(phrase, text: clean)
+    }
+
+    // Recognition can lag behind the speaker. Don't cut off live audio, but
+    // don't let a noisy room hold the turn open indefinitely either.
+    private func scheduleFinish() {
+        guard let lastPartial, let lastActivity else { return }
+        let deadline = min(lastActivity + .milliseconds(2500), lastPartial + .seconds(6))
+        if deadline <= .now { finish(); return }
+        silence = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.scheduleFinish()
         }
     }
 

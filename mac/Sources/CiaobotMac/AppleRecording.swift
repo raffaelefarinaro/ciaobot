@@ -96,12 +96,12 @@ final class AppleRecording: VoiceRecording {
             return
         }
         recognition = recognizer.recognitionTask(with: request) { [weak self] response, error in
-            let text = response?.bestTranscription.formattedString
+            let hypothesis = response.map { VoiceTranscript.Hypothesis($0) }
             let final = response?.isFinal == true
             DispatchQueue.main.async {
-                if let text, final { self?.result(.final(text)) }
+                if let hypothesis, final { self?.result(.final(hypothesis.text, hypothesis)) }
                 else if error != nil { self?.result(.error("On-device dictation failed.")) }
-                else if let text { self?.result(.partial(text)) }
+                else if let hypothesis { self?.result(.partial(hypothesis.text, hypothesis)) }
             }
         }
         work = Task { [weak self] in

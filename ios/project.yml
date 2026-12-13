@@ -23,6 +23,7 @@ targets:
       - path: App
       - path: ../mac/Sources/CiaobotMac/ForegroundPageReceipt.swift
       - path: ../mac/Sources/CiaobotMac/VoiceEcho.swift
+      - path: ../mac/Sources/CiaobotMac/VoiceTranscript.swift
       - path: Shared
       - path: ../mac/Sources/CiaobotWidgetData/CiaoRing.swift
       - path: ../mac/Sources/CiaobotWidgetData/GlanceGlyphs.swift
