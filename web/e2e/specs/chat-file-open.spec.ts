@@ -180,9 +180,16 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // and the row view is already a lazy chunk), which leaves roughly 6 KB of
   // headroom. The shared drag engine (useDragSort) that the sidebar
   // mounts on every page then took the build from 263,694 to 270,564 (#2079),
-  // so the budget moved to 280,000. Raise only with a measurement, not to
+  // so the budget moved to 280,000. On 2026-12-13 the quick entry page
+  // (/quick, #4051) took the build from 279,920 to 286,311: a second entry
+  // into the shared composer stack splits it out of ChatLayout and HomeSurface
+  // into about ten smaller chunks, about 6.4 KB of chunking overhead for code
+  // Home already loaded, plus about 0.6 KB of quick code in the shell (the
+  // quick send itself is a lazy chunk Home never loads). Grouping that stack
+  // with manualChunks measured 280,569 and grew the chat page and /quick, so
+  // the budget moved to 290,000. Raise only with a measurement, not to
   // silence a regression.
-  expect(compressedHomeBytes).toBeLessThan(280_000)
+  expect(compressedHomeBytes).toBeLessThan(290_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /Model for the new chat/ }).click()

@@ -804,6 +804,9 @@ describe('HomeIntake quick variant', () => {
     const send = async () => {
       await wrapper.get('form').trigger('submit')
       await flushPromises()
+      // The quick send code is a dynamic import.
+      await vi.dynamicImportSettled()
+      await flushPromises()
     }
     const drop = async (...files: File[]) => {
       await wrapper.get('form').trigger('drop', { dataTransfer: { items: [], files } })

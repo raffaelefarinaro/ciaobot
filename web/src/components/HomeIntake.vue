@@ -179,6 +179,8 @@
 </template>
 
 <script lang="ts">
+import type { QuickRetry } from '../lib/quickSend'
+
 type StagedItem = { id: number; name: string } & (
   | { file: File; image: boolean; grantId?: never }
   | { grantId: string; file?: never; image: false }
@@ -192,12 +194,7 @@ interface HomeDraft {
   starting: boolean
   /** Quick variant: the chat a failed send created, kept for a retry with the
    *  same project and model, with the staged items (by id) already uploaded into it. */
-  quickRetry: {
-    chatId: string
-    projectId: string
-    runtimeKey: string
-    uploaded: Record<number, { imageRefs: string[]; files: AttachedFile[] }>
-  } | null
+  quickRetry: QuickRetry | null
 }
 
 // Home unmounts when a chat opens. Keep drafts for the lifetime of the
@@ -230,17 +227,7 @@ import { inCodeMode, projectCodeTitle } from '../lib/repo'
 import CodeMark from './CodeMark.vue'
 import type { ModelSection } from '../lib/modelSections'
 import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
-import {
-  importDesktopDrop,
-  isImageUpload,
-  postFormWithProgress,
-  readDesktopPaths,
-  uploadChatAttachments,
-  type AttachedFile,
-  type FormPoster,
-  type UploadProgressHandler,
-} from '../lib/chatAttachments'
-import { QUICK_SIGN_IN_REQUIRED_EVENT } from '../lib/quickPanelBridge'
+import { importDesktopDrop, isImageUpload, readDesktopPaths, uploadChatAttachments, type UploadProgressHandler } from '../lib/chatAttachments'
 import { writeChatDraft } from '../lib/chatDrafts'
 import { dragHasFiles, type NativeDropGrant } from '../lib/nativeDrop'
 import { composerInsertion, resizeComposerInput, useComposerFileInputs, useComposerUploads } from '../composables/useComposerInputs'
@@ -707,83 +694,6 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : 'The request failed.'
 }
 
-function chatGone(error: unknown): boolean {
-  const { status, payload } = (error ?? {}) as { status?: number; payload?: { archived?: unknown } }
-  return status === 404 || (status === 409 && payload?.archived === true)
-}
-
-type QuickRetry = NonNullable<HomeDraft['quickRetry']>
-interface QuickUpload {
-  ok: boolean
-  error: string
-  notices: string[]
-  imageRefs: string[]
-  files: AttachedFile[]
-  chatGone: boolean
-  signInRequired: boolean
-}
-
-/** Upload the staged items into the quick chat, one item per request, without
- *  staging anything in the store. Items already uploaded into this chat are
- *  reused. Never throws. */
-async function uploadQuickStaged(retry: QuickRetry, projectId: string, items: StagedItem[]): Promise<QuickUpload> {
-  const result: QuickUpload = { ok: true, error: '', notices: [], imageRefs: [], files: [], chatGone: false, signInRequired: false }
-  // XHR uploads and desktop drops bypass api.ts's 401 handler: watch their status.
-  const noteStatus = (status: number | undefined) => {
-    if (status === 401) result.signInRequired = true
-    if (status === 404) result.chatGone = true
-  }
-  const watchedPost: FormPoster = async (url, form, onProgress) => {
-    const response = await postFormWithProgress(url, form, onProgress)
-    noteStatus(response.status)
-    return response
-  }
-  const watchedFetch: typeof fetch = async (input, init) => {
-    const response = await fetch(input, init)
-    noteStatus(response.status)
-    return response
-  }
-  const failed = (name: string, reason: string) => {
-    if (result.ok) result.error = `Could not attach ${name}. ${reason}`
-    result.ok = false
-  }
-  for (const item of items) {
-    if (retry.uploaded[item.id]) continue
-    try {
-      if (item.file && item.image) {
-        const file = item.file
-        const upload = await trackUpload(item.name, file.size, onProgress => store.uploadImagesUnstaged(retry.chatId, [file], onProgress))
-        result.notices.push(...upload.notices.map(notice => `${notice.filename} attached as a file: ${notice.message}`))
-        if (upload.failures.length) failed(upload.failures[0].filename, upload.failures[0].error)
-        else if (upload.refs.length + upload.files.length !== 1) failed(item.name, 'The upload did not finish.')
-        else retry.uploaded[item.id] = { imageRefs: upload.refs, files: upload.files }
-      } else if (item.file) {
-        const file = item.file
-        const upload = await trackUpload(item.name, file.size, onProgress => uploadChatAttachments(retry.chatId, [file], onProgress, watchedPost))
-        if (upload.failures.length) failed(upload.failures[0].filename, upload.failures[0].error)
-        else retry.uploaded[item.id] = { imageRefs: [], files: upload.files }
-      } else if (item.grantId) {
-        const grantId = item.grantId
-        const upload = await trackUpload(item.name, 0, () => importDesktopDrop(grantId, { chatId: retry.chatId, projectId }, watchedFetch))
-        result.notices.push(...upload.notices.map(notice => `${notice.filename} attached as a file: ${notice.message}`))
-        if (upload.failures.length) failed(upload.failures[0].filename, upload.failures[0].error)
-        else retry.uploaded[item.id] = { imageRefs: upload.imageRefs, files: upload.files }
-      }
-    } catch (error) {
-      noteStatus((error as { status?: number } | null)?.status)
-      failed(item.name, errorText(error))
-    }
-  }
-  if (result.signInRequired) result.error = 'Sign in to Ciaobot to send.'
-  for (const item of items) {
-    const uploaded = retry.uploaded[item.id]
-    if (!uploaded) continue
-    result.imageRefs.push(...uploaded.imageRefs)
-    result.files.push(...uploaded.files)
-  }
-  return result
-}
-
 function onSubmit(): void {
   void startWork()
 }
@@ -863,42 +773,27 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
       quickNotice.value = ''
       emit('sending')
       sendingEmitted = true
-      const runtimeKey = JSON.stringify(runtime ?? null)
-      const fail = (message: string) => { quickError.value = message; emit('sendFailed') }
-      if (submitted.quickRetry && (submitted.quickRetry.projectId !== projectId || submitted.quickRetry.runtimeKey !== runtimeKey)) {
-        discardQuickRetry() // trigger (a): a different project or model
-        quickError.value = ''
-      }
-      // A second pass runs only when a reused retry chat turned out to be gone.
-      for (let attempt = 0; attempt < 2; attempt++) {
-        let retry = submitted.quickRetry
-        const reused = !!retry
-        if (!retry) {
-          try {
-            const chat = await store.createChat(projectId, undefined, undefined, runtime, { deferOpen: true })
-            retry = submitted.quickRetry = { chatId: chat.chat_id, projectId, runtimeKey, uploaded: {} }
-          } catch (error) { return fail(`Could not start the chat. ${errorText(error)}`) }
-        }
-        const upload = await uploadQuickStaged(retry, projectId, items)
-        if (upload.notices.length) quickNotice.value = upload.notices.join(' ')
-        if (upload.chatGone && reused && attempt === 0) { submitted.quickRetry = null; continue }
-        if (upload.signInRequired) window.dispatchEvent(new Event(QUICK_SIGN_IN_REQUIRED_EVENT))
-        if (!upload.ok) return fail(upload.error)
-        try {
-          await store.submitPrompt(retry.chatId, message, { imageRefs: upload.imageRefs, files: upload.files })
-        } catch (error) {
-          if (reused && attempt === 0 && chatGone(error)) { submitted.quickRetry = null; continue }
-          return fail(`Message not sent. ${errorText(error)}`)
-        }
-        submitted.staged = submitted.staged.filter(item => !items.includes(item))
-        submitted.quickRetry = null
-        if (submitted.prompt === text) submitted.prompt = ''
-        slash.dismiss()
-        quickNotice.value = ''
-        emit('created', retry.chatId)
-        return
-      }
-      return fail('Message not sent. The chat is no longer available.')
+      // Quick-only code: Home never downloads it.
+      const { quickSend } = await import('../lib/quickSend')
+      await quickSend({
+        store,
+        draft: submitted,
+        projectId,
+        runtime,
+        items,
+        message,
+        text,
+        trackUpload,
+        setNotice: notice => { quickNotice.value = notice },
+        fail: failure => { quickError.value = failure; emit('sendFailed') },
+        discardRetry: discardQuickRetry,
+        created: chatId => {
+          slash.dismiss()
+          quickNotice.value = ''
+          emit('created', chatId)
+        },
+      })
+      return
     }
 
     if (items.length) {
