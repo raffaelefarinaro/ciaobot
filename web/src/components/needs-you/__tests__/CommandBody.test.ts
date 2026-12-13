@@ -4,8 +4,7 @@
  * `components/needs-you/CommandBody.vue` — the body of a `command` card.
  *
  * The command is shown as literal text. Typing goes through the terminal
- * composable in paste mode for this chat, and the engine only hears the
- * `typed` and `ran` steps. Nothing on the body runs a command.
+ * composable in paste mode for this chat. The card handles confirmation.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -84,7 +83,7 @@ describe('CommandBody', () => {
     const wrapper = mount(CommandBody, { props: { chatId: 'c1', action: action({ state: 'working' }) } })
     await button(wrapper, 'I ran it').trigger('click')
     await flushPromises()
-    expect(startChatAction).toHaveBeenCalledWith('c1', 'a1', { step: 'ran' })
+    expect(wrapper.emitted('ran')).toHaveLength(1)
   })
 
   it('done renders no body buttons', () => {

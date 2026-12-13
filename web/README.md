@@ -684,7 +684,10 @@ engine's computer: provider sign-in, skill updates, the engine's own update.
   `store.bracketedPasteMode()` is true, sends a single line raw otherwise, and
   copies a multi-line command when the shell has no bracketed paste. It never
   appends `\r`, so the user presses Enter. The engine only hears
-  `{step: 'typed'|'ran'}`.
+  `{step: 'typed'|'ran'}` from the start route. **I ran it** records `ran` and
+  calls Continue in one click. When Continue is accepted, the card clears and
+  the suggestion's terminal pane hides if its session is on screen. If the run
+  was recorded but Continue failed, the completed card offers a retry.
 
 ### Side-by-side chats
 

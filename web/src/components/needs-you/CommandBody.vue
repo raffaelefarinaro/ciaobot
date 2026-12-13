@@ -3,7 +3,7 @@
  * The body of a `command` needs-you card: the suggested command as literal
  * text, and the controls that type it into this chat's terminal. Nothing here
  * runs a command. Typing puts it at the prompt without Enter, and the user
- * presses Enter. The card owns Continue (done) and Not now.
+ * presses Enter. The card owns confirmation and dismissal.
  */
 import { onBeforeUnmount, ref } from 'vue'
 import { useRunInTerminal } from '../../composables/useRunInTerminal'
@@ -11,7 +11,8 @@ import { writeClipboard } from '../../lib/codeCopy'
 import { useProjectStore } from '../../stores/projects'
 import type { ChatAction } from '../../lib/types'
 
-const props = defineProps<{ chatId: string; action: ChatAction }>()
+const props = defineProps<{ chatId: string; action: ChatAction; disabled?: boolean }>()
+const emit = defineEmits<{ ran: [] }>()
 
 const store = useProjectStore()
 const terminal = useRunInTerminal()
@@ -22,7 +23,6 @@ const error = ref('')
 const copiedOnce = ref(false)
 const typing = ref(false)
 const copying = ref(false)
-const marking = ref(false)
 /** True once the card is gone. A late answer must not touch it. */
 let disposed = false
 
@@ -79,19 +79,6 @@ async function copy(): Promise<void> {
     copying.value = false
   }
 }
-
-async function ran(): Promise<void> {
-  error.value = ''
-  const id = props.action.id
-  marking.value = true
-  try {
-    await store.startChatAction(props.chatId, id, { step: 'ran' })
-  } catch {
-    if (!disposed) error.value = 'Could not update the card. Try again.'
-  } finally {
-    marking.value = false
-  }
-}
 </script>
 
 <template>
@@ -112,20 +99,20 @@ async function ran(): Promise<void> {
         v-if="action.state !== 'working'"
         type="button"
         class="needs-you-btn needs-you-btn--primary"
-        :disabled="typing || busy"
+        :disabled="disabled || typing || busy"
         @click="typeIt"
       >Type it in a terminal</button>
       <button
         v-else
         type="button"
         class="needs-you-btn needs-you-btn--primary"
-        :disabled="marking"
-        @click="ran"
+        :disabled="disabled"
+        @click="emit('ran')"
       >I ran it</button>
       <button
         type="button"
         class="needs-you-btn"
-        :disabled="copying"
+        :disabled="disabled || copying"
         @click="copy"
       >Copy</button>
       <button
@@ -133,8 +120,8 @@ async function ran(): Promise<void> {
         type="button"
         class="needs-you-btn"
         :class="{ 'needs-you-command-ran-pending': !copiedOnce }"
-        :disabled="!copiedOnce || marking"
-        @click="ran"
+        :disabled="disabled || typing || !copiedOnce"
+        @click="emit('ran')"
       >I ran it</button>
     </div>
 

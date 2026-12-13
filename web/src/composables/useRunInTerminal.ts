@@ -59,6 +59,7 @@ export function useRunInTerminal(
   pasteModeWaitMs: number = PASTE_MODE_WAIT_MS,
 ): {
   run: (command: string, opts?: RunInTerminalOptions) => Promise<RunInTerminalResult>
+  hideChatSession: (chatId: string) => void
   busy: Ref<boolean>
 } {
   const store = useTerminalStore()
@@ -217,5 +218,10 @@ export function useRunInTerminal(
     }
   }
 
-  return { run, busy }
+  function hideChatSession(chatId: string): void {
+    const sessionId = ownSessions.get(`chat:${chatId}`)
+    if (sessionId && store.visible && store.activeSession?.session_id === sessionId) store.hide()
+  }
+
+  return { run, hideChatSession, busy }
 }

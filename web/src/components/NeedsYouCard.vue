@@ -14,6 +14,7 @@ import AppIcon from './AppIcon.vue'
 import { NEEDS_YOU_BODIES, NEEDS_YOU_ICONS } from './needs-you/registry'
 import { actionCopy } from '../lib/chatActions'
 import { shouldRestoreFocus } from '../lib/focusRestore'
+import { useRunInTerminal } from '../composables/useRunInTerminal'
 import { useProjectStore } from '../stores/projects'
 import type { ChatAction, ChatActionKind } from '../lib/types'
 
@@ -23,6 +24,7 @@ const HIDE_DISMISS: Partial<Record<ChatActionKind, true>> = {}
 const props = defineProps<{ chatId: string; action: ChatAction }>()
 
 const store = useProjectStore()
+const terminal = useRunInTerminal()
 const titleId = useId()
 /** The card itself, so the focus can rest on it while a request is out. */
 const rootEl = ref<HTMLElement | null>(null)
@@ -32,6 +34,8 @@ const dismissEl = ref<HTMLButtonElement | null>(null)
 /** A request is out: Not now or Continue is disabled until it answers. */
 const pending = ref(false)
 const bodyPending = ref(false)
+// Keep the current card visible while recording the run and continuing the chat.
+const confirmingCommand = ref<ChatAction | null>(null)
 /** A retryable failure, in the user's words. */
 const errorMessage = ref('')
 /** The action changed under the request, so a newer state is on screen. */
@@ -39,13 +43,15 @@ const notice = ref('')
 /** True once the card is gone. A late answer must not touch it. */
 let disposed = false
 
-const copy = computed(() => actionCopy(props.action))
+const shownAction = computed(() => confirmingCommand.value ?? props.action)
+const copy = computed(() => actionCopy(shownAction.value))
 const body = computed(() => NEEDS_YOU_BODIES[props.action.kind] ?? null)
-const busy = computed(() => props.action.state === 'working' || props.action.state === 'waiting')
+const busy = computed(() => Boolean(confirmingCommand.value)
+  || shownAction.value.state === 'working' || shownAction.value.state === 'waiting')
 /** Empty on mount, so the first render is not announced; then the new title and reason. */
 const liveText = ref('')
 
-watch(() => props.action.state, () => {
+watch(() => shownAction.value.state, () => {
   const c = copy.value
   liveText.value = c ? `${c.title}. ${c.why}` : ''
 })
@@ -81,24 +87,40 @@ async function dismiss(): Promise<void> {
   await restoreFocusTo(dismissEl.value)
 }
 
-async function continueChat(): Promise<void> {
+async function continueChat(confirmCommand = false): Promise<void> {
   if (pending.value) return
+  const { chatId, action } = props
   holdFocus()
   pending.value = true
   errorMessage.value = ''
+  notice.value = ''
+  if (confirmCommand) confirmingCommand.value = action
   try {
-    const result = await store.continueChatAction(props.chatId, props.action.id)
+    if (confirmCommand) {
+      const recorded = await store.startChatAction(chatId, action.id, { step: 'ran' })
+      if (recorded?.state !== 'done') {
+        if (!disposed) notice.value = 'This card changed. The newer state is shown.'
+        return
+      }
+    }
+    const result = await store.continueChatAction(chatId, action.id)
+    if (result === 'continued' && action.kind === 'command' && action.state !== 'open') {
+      terminal.hideChatSession(chatId)
+    }
     if (disposed) return
-    if (result === 'conflict') notice.value = ['provider_settings', 'mail_draft_handoff'].includes(props.action.kind)
+    if (result === 'conflict') notice.value = ['provider_settings', 'mail_draft_handoff'].includes(action.kind)
       ? 'The chat may be busy or this request changed. Check the current card before trying again.'
       : 'This card changed. The newer state is shown.'
   } catch {
     if (disposed) return
     errorMessage.value = 'The chat could not be continued. Try again.'
+  } finally {
+    if (!disposed) {
+      confirmingCommand.value = null
+      pending.value = false
+      await restoreFocusTo(dismissEl.value)
+    }
   }
-  if (disposed) return
-  pending.value = false
-  await restoreFocusTo(dismissEl.value)
 }
 
 onBeforeUnmount(() => {
@@ -111,7 +133,7 @@ onBeforeUnmount(() => {
     v-if="copy"
     ref="rootEl"
     class="needs-you-card"
-    :data-state="action.state"
+    :data-state="shownAction.state"
     :data-kind="action.kind"
     :data-action-id="action.id"
     role="group"
@@ -141,8 +163,9 @@ onBeforeUnmount(() => {
         v-if="body"
         :key="`${action.id}:${action.revision ?? ''}`"
         :chat-id="chatId"
-        :action="action"
+        :action="shownAction"
         :disabled="pending"
+        @ran="continueChat(true)"
         @pending="(value: boolean) => (bodyPending = value)"
         @error="(m: string) => (errorMessage = m)"
         @notice="(m: string) => (notice = m)"
@@ -150,11 +173,11 @@ onBeforeUnmount(() => {
 
       <div class="needs-you-card-actions">
         <button
-          v-if="(action.state === 'done' && action.kind !== 'request_input') || (['provider_settings', 'mail_draft_handoff'].includes(action.kind) && action.state === 'open')"
+          v-if="(shownAction.state === 'done' && action.kind !== 'request_input') || (['provider_settings', 'mail_draft_handoff'].includes(action.kind) && shownAction.state === 'open')"
           type="button"
           class="needs-you-btn needs-you-btn--primary"
           :disabled="pending || bodyPending"
-          @click="continueChat"
+          @click="continueChat()"
         >{{ copy.primaryLabel }}</button>
         <button
           v-if="!HIDE_DISMISS[action.kind]"
@@ -163,7 +186,7 @@ onBeforeUnmount(() => {
           class="needs-you-btn needs-you-btn--quiet"
           :disabled="pending || bodyPending"
           @click="dismiss"
-        >{{ action.kind === 'request_input' || action.kind === 'provider_settings' ? 'Dismiss' : action.state === 'done' ? 'Done' : 'Not now' }}</button>
+        >{{ action.kind === 'request_input' || action.kind === 'provider_settings' ? 'Dismiss' : shownAction.state === 'done' ? 'Done' : 'Not now' }}</button>
         <span class="needs-you-card-meta">{{ copy.meta }}</span>
       </div>
     </div>
