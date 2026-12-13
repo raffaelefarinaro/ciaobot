@@ -75,11 +75,10 @@ export const Failed: Story = {
 }
 
 export const Copied: Story = {
-  render: () => renderBody(CommandBody, props('open'), { clipboard: 'ok' }),
+  render: () => renderBody(CommandBody, props('open'), { clipboard: 'ok', showToasts: true }),
   play: async ({ canvas, userEvent }) => {
     await userEvent.click(await canvas.findByRole('button', { name: 'Copy' }))
-    expect(await canvas.findByText('Copied.')).toBeTruthy()
-    expect(canvas.getByRole('status').textContent).toBe('Copied.')
+    expect(await canvas.findByRole('status')).toHaveTextContent('Command copied')
     expect(canvas.getByRole('button', { name: 'I ran it' })).toBeEnabled()
   },
 }
