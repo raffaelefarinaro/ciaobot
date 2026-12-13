@@ -158,8 +158,12 @@ final class NativeVoiceTests: XCTestCase {
         var callbacks = [NativeVoice.RecognitionCallback]()
         var recordings = [Recording]()
         var output: ((PlaybackEvent) -> Void)?
-        func start(_ text: String, language: String, rate: Float, event: @escaping @MainActor (PlaybackEvent) -> Void) {
-            output = event
+        var chosen: String?
+        var preparing = false
+        func start(_ text: String, language: String, rate: Float, output: String, event: @escaping @MainActor (PlaybackEvent) -> Void) {
+            chosen = output
+            self.output = event
+            event(preparing ? .loading : .ready)
         }
         func monitor(language: String, result: @escaping NativeVoice.RecognitionCallback) -> VoiceRecording? {
             callbacks.append(result)
@@ -168,6 +172,41 @@ final class NativeVoiceTests: XCTestCase {
             return recording
         }
         func stop() { stopped = true }
+    }
+
+    func testNativeOutputSelectionDoesNotArmStandaloneListen() {
+        let playback = Playback()
+        let voice = NativeVoice(emit: { _ in }, playback: { playback })
+        for output in ["phonon", "apple"] {
+            voice.receive(["op": "speak", "id": "a", "language": "en-US", "text": "Hello",
+                           "output": output], activated: true)
+            XCTAssertEqual(playback.chosen, output)
+            XCTAssertTrue(playback.recordings.isEmpty)
+        }
+        voice.receive(["op": "speak", "id": "b", "language": "auto", "text": "Hello",
+                       "monitor": true], activated: true)
+        XCTAssertEqual(playback.chosen, "phonon")
+        XCTAssertEqual(playback.recordings.count, 1)
+    }
+
+    func testModelPreparationHonorsMuteAndStopBeforeFirstBuffer() {
+        let playback = Playback()
+        playback.preparing = true
+        var events = [[String: String]]()
+        let voice = NativeVoice(emit: { events.append($0) }, playback: { playback })
+        let speak: [String: Any] = ["op": "speak", "id": "r", "language": "en-US",
+                                    "text": "Hello", "monitor": true, "output": "phonon"]
+        voice.receive(speak, activated: true)
+        XCTAssertEqual(events.last?["type"], "loading")
+        XCTAssertTrue(playback.recordings.isEmpty)
+        voice.receive(["op": "monitor", "id": "r", "enabled": false], activated: false)
+        playback.output?(.ready)
+        XCTAssertTrue(playback.recordings.isEmpty)
+        voice.receive(speak, activated: true)
+        voice.receive(["op": "stop", "id": "r"], activated: false)
+        playback.output?(.ready)
+        XCTAssertTrue(playback.recordings.isEmpty)
+        XCTAssertEqual(events.last?["type"], "loading")
     }
 
     func testStopOrMuteRacingWithInterruptReleasesCapture() {

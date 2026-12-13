@@ -1,6 +1,9 @@
 import Accelerate
 import AVFoundation
 import Speech
+#if canImport(CiaoPhonon)
+import CiaoPhonon
+#endif
 
 enum VoiceMeter {
     // Map -60...-6 dBFS to the display range. Engine taps use float PCM.
@@ -56,12 +59,12 @@ struct BargeIn {
 }
 
 enum PlaybackEvent {
-    case level(Float), end, error(String)
+    case loading, fallback, ready, level(Float), end, error(String)
 }
 
 @MainActor
 protocol VoicePlayback {
-    func start(_ text: String, language: String, rate: Float, event: @escaping @MainActor (PlaybackEvent) -> Void)
+    func start(_ text: String, language: String, rate: Float, output: String, event: @escaping @MainActor (PlaybackEvent) -> Void)
     func monitor(language: String, result: @escaping NativeVoice.RecognitionCallback) -> VoiceRecording?
     func stop()
 }
@@ -77,6 +80,8 @@ final class ApplePlayback: VoicePlayback {
     private var format: AVAudioFormat?
     private var pending = 0
     private var written = false
+    private var generation: Task<Void, Never>?
+    private var tempo: Float = 1
 
     static func configureDuplex(_ engine: AVAudioEngine) throws {
         try engine.inputNode.setVoiceProcessingEnabled(true)
@@ -131,13 +136,39 @@ final class ApplePlayback: VoicePlayback {
         return AppleRecording(language: language, playback: engine, result: result)
     }
 
-    func start(_ text: String, language: String, rate: Float, event: @escaping @MainActor (PlaybackEvent) -> Void) {
+    func start(_ text: String, language: String, rate: Float, output: String, event: @escaping @MainActor (PlaybackEvent) -> Void) {
+        self.event = event
+        #if canImport(CiaoPhonon)
+        if output == "phonon", PhononSpeech.supports(language: language) {
+            event(.loading)
+            tempo = min(2, max(0.5, rate))
+            generation = Task { [weak self] in
+                do {
+                    try await PhononSpeech.render(text, rate: rate) { [weak self] buffer in
+                        self?.enqueue(buffer)
+                    }
+                    self?.enqueue(nil)
+                } catch {
+                    guard !Task.isCancelled, let self, let event = self.event else { return }
+                    guard self.format == nil else { event(.error("Phonon playback stopped.")); return }
+                    self.tempo = 1
+                    event(.fallback)
+                    self.startApple(text, language: language, rate: rate)
+                }
+            }
+            return
+        }
+        #endif
+        startApple(text, language: language, rate: rate)
+    }
+
+    private func startApple(_ text: String, language: String, rate: Float) {
+        guard let event else { return }
         let tag = language == "auto" ? AVSpeechSynthesisVoice.currentLanguageCode() : language
         guard let voice = AVSpeechSynthesisVoice(language: tag), voice.identifier.hasPrefix("com.apple.") else {
             event(.error("No Apple voice is available for this language."))
             return
         }
-        self.event = event
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = voice
         utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate,
@@ -159,8 +190,18 @@ final class ApplePlayback: VoicePlayback {
             return
         }
         if format == nil {
+            event(.ready)
+            guard self.event != nil else { return }
             engine.attach(player)
-            engine.connect(player, to: engine.mainMixerNode, format: buffer.format)
+            if tempo == 1 {
+                engine.connect(player, to: engine.mainMixerNode, format: buffer.format)
+            } else {
+                let pitch = AVAudioUnitTimePitch()
+                pitch.rate = tempo
+                engine.attach(pitch)
+                engine.connect(player, to: pitch, format: buffer.format)
+                engine.connect(pitch, to: engine.mainMixerNode, format: buffer.format)
+            }
             format = buffer.format
             installMeter(event)
             do { try engine.start() }
@@ -193,6 +234,8 @@ final class ApplePlayback: VoicePlayback {
 
     func stop() {
         event = nil
+        generation?.cancel()
+        generation = nil
         synthesizer.stopSpeaking(at: .immediate)
         if format != nil {
             player.stop()
