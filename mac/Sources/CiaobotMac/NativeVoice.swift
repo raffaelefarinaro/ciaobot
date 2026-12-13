@@ -14,6 +14,7 @@ final class NativeVoice {
     private let emit: ([String: String]) -> Void
     private let listen: Listen
     private var recording: VoiceRecording?
+    private var continuous = false
     private var finishing = false
     private var id: String?
     private var generation = 0
@@ -54,6 +55,7 @@ final class NativeVoice {
         monitoredPhrase = nil
         recording?.cancel()
         recording = nil
+        continuous = false
         finishing = false
         promoted = false
         promotedEcho = nil
@@ -107,7 +109,8 @@ final class NativeVoice {
                 return
             }
             if op == "listen" {
-                guard payload.count == 3 else { return }
+                guard Set(payload.keys).isSubset(of: ["op", "id", "language", "continuous"]),
+                      let continuous = Self.boolean(payload["continuous"] ?? false) else { return }
                 guard activated else {
                     emit(["id": id, "type": "error", "reason": "activation",
                           "text": "Select the microphone to start dictation."])
@@ -115,6 +118,7 @@ final class NativeVoice {
                 }
                 reset()
                 self.id = id
+                self.continuous = continuous
                 recording = listen(language) { [weak self, generation] result in
                     guard let self, self.generation == generation else { return }
                     self.receive(result)
@@ -198,7 +202,7 @@ final class NativeVoice {
         }
         switch result {
         case .limit:
-            finish()
+            if !continuous { finish() }
         case .level(let level, _):
             guard !finishing else { return }
             if level >= VoiceMeter.speechLevel { renewSilence(resetIdle: false) }
@@ -214,7 +218,7 @@ final class NativeVoice {
             let text = accumulate(raw, phrase)
             // Apple ended its task, not our turn. A new task's timestamps
             // start at zero and must never revise the preceding task.
-            if !finishing, !text.isEmpty, let recording {
+            if !finishing, continuous || !text.isEmpty, let recording {
                 let changed = currentText != previous
                 completedText = text
                 currentText = ""
@@ -252,6 +256,7 @@ final class NativeVoice {
     // Recognition can lag behind the speaker. Don't cut off live audio, but
     // don't let a noisy room hold the turn open indefinitely either.
     private func renewSilence(resetIdle: Bool, immediate: Bool = false) {
+        guard !continuous else { return }
         let now = ContinuousClock.now
         if resetIdle { idleLimit = now + .seconds(6) }
         guard let idleLimit else { return }

@@ -121,6 +121,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             return
         }
         guard let body = message.body as? [String: Any], let op = body["op"] as? String else { return }
+        if op == "conversation" { return }
         if op == "end" {
             reset()
             return

@@ -420,6 +420,53 @@ final class NativeVoiceTests: XCTestCase {
         XCTAssertEqual(last.samples, [7])
     }
 
+    func testContinuousDictationWaitsForFinishAcrossSegmentsAndRecordingLimit() throws {
+        let recording = Recording()
+        var callback: NativeVoice.RecognitionCallback?
+        var events = [[String: String]]()
+        let voice = NativeVoice(emit: { events.append($0) }, listen: { _, handler in
+            callback = handler
+            return recording
+        })
+        voice.receive(["op": "listen", "id": "a", "language": "auto", "continuous": true], activated: true)
+        let receive = try XCTUnwrap(callback)
+        receive(.final(""))
+        receive(.partial("Book"))
+        receive(.level(0.4, 0.1))
+        receive(.final("Book a train"))
+        voice.receive(["op": "conversation", "active": false], activated: false)
+        receive(.limit)
+        receive(.final("to Zurich"))
+        XCTAssertEqual(recording.rearms, 3)
+        XCTAssertEqual(recording.finishes, 0)
+        XCTAssertFalse(recording.cancelled)
+        XCTAssertEqual(events.compactMap { $0["type"] }, ["partial", "level", "partial", "partial"])
+        XCTAssertEqual(events.last?["text"], "Book a train to Zurich")
+
+        voice.receive(["op": "finish", "id": "a"], activated: false)
+        XCTAssertEqual(recording.finishes, 1)
+        receive(.final("tomorrow"))
+        XCTAssertEqual(events.last, ["id": "a", "type": "final", "text": "Book a train to Zurich tomorrow"])
+
+        voice.receive(["op": "listen", "id": "b", "language": "auto"], activated: true)
+        callback?(.partial("next turn"))
+        XCTAssertEqual(events.last, ["id": "b", "type": "silence", "text": "3350"])
+        voice.reset()
+    }
+
+    func testContinuousDictationRequiresBooleanAndActivation() {
+        var events = [[String: String]]()
+        let voice = NativeVoice(emit: { events.append($0) }, listen: { _, _ in
+            XCTFail("Invalid request opened the microphone")
+            return Recording()
+        })
+        for value: Any in [1, "true", NSNull()] {
+            voice.receive(["op": "listen", "id": "a", "language": "auto", "continuous": value], activated: true)
+        }
+        voice.receive(["op": "listen", "id": "a", "language": "auto", "continuous": true], activated: false)
+        XCTAssertEqual(events.compactMap { $0["reason"] }, ["activation"])
+    }
+
     func testEarlyAppleFinalKeepsTurnAndCorrectionsAcrossFreshTimebase() {
         let recording = Recording()
         var callback: NativeVoice.RecognitionCallback!
