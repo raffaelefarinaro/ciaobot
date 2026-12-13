@@ -103,11 +103,19 @@ enum QuickPanelLink {
 @MainActor
 final class QuickPanelBridge {
     let receive: @MainActor (QuickPanelMessage) -> Void
+    /// The page's open panel opened (true) or finished (false). Native, never
+    /// from a page message.
+    let filePicker: @MainActor (Bool) -> Void
 
-    init(receive: @escaping @MainActor (QuickPanelMessage) -> Void) {
+    init(receive: @escaping @MainActor (QuickPanelMessage) -> Void,
+         filePicker: @escaping @MainActor (Bool) -> Void = { _ in }) {
         self.receive = receive
+        self.filePicker = filePicker
     }
 }
+
+/// Presents the open panel for a request, as a sheet on the given window.
+typealias QuickPanelFilePanelPresenter = (FilePanelRequest, NSWindow?, @escaping ([URL]?) -> Void) -> Void
 
 // MARK: - The page
 
@@ -141,15 +149,27 @@ final class QuickPanelWebPage: QuickPanelPage {
     private var webView: WKWebView!
 
     init(origin: Origin, store: WKWebsiteDataStore, tlsIdentity: LocalEngineTLSIdentity?,
-         bridge: QuickPanelBridge, onLoadFailure: @escaping @MainActor () -> Void) {
+         bridge: QuickPanelBridge, onLoadFailure: @escaping @MainActor () -> Void,
+         presentFilePanel: @escaping QuickPanelFilePanelPresenter = FilePanelPresenter.shared.present(_:attachedTo:completion:)) {
         self.origin = origin
         self.tlsIdentity = tlsIdentity
         self.onLoadFailure = onLoadFailure
+        // The main window's open panel, as a sheet on the quick panel. The
+        // controller keeps the panel up while it is open.
+        weak var pageView: WKWebView?
         let coordinator = WebWindow.Coordinator(
             origin: origin,
             onFailure: { _ in MainActor.assumeIsolated { onLoadFailure() } },
             downloadFailure: { _ in },
-            filePanel: { _, completion in completion(nil) },
+            filePanel: { request, completion in
+                MainActor.assumeIsolated {
+                    bridge.filePicker(true)
+                    presentFilePanel(request, pageView?.window) { urls in
+                        MainActor.assumeIsolated { bridge.filePicker(false) }
+                        completion(urls)
+                    }
+                }
+            },
             downloadDestination: { _, completion in completion(nil) },
             openExternal: { _ in },
             navigationProfile: .quickPanel,
@@ -157,7 +177,9 @@ final class QuickPanelWebPage: QuickPanelPage {
             quickPanel: bridge
         )
         self.coordinator = coordinator
-        self.webView = WebWindow.Coordinator.makeWebView(origin: origin, coordinator: coordinator, websiteDataStore: store)
+        let webView = WebWindow.Coordinator.makeWebView(origin: origin, coordinator: coordinator, websiteDataStore: store)
+        pageView = webView
+        self.webView = webView
     }
 
     var view: NSView { webView }
@@ -487,6 +509,8 @@ final class QuickPanelController {
     private(set) var pageAlive = false
     /// A `sending` awaits its `created` or `sendFailed`.
     private(set) var sendPending = false
+    /// The page's open panel is up; losing key to it does not hide the panel.
+    private(set) var pickerOpen = false
 
     var isVisible: Bool { host?.isVisible ?? false }
 
@@ -525,10 +549,13 @@ final class QuickPanelController {
         if page != nil { tearDownPage() }
         pageGeneration += 1
         let generation = pageGeneration
-        let bridge = QuickPanelBridge { [weak self] message in
+        let bridge = QuickPanelBridge(receive: { [weak self] message in
             guard let self, self.pageGeneration == generation else { return }
             self.receive(message)
-        }
+        }, filePicker: { [weak self] open in
+            guard let self, self.pageGeneration == generation else { return }
+            self.pickerOpen = open
+        })
         let page = pages.makePage(origin: origin, store: store, tlsIdentity: session.tlsIdentity, bridge: bridge,
                                   onLoadFailure: { [weak self] in
                                       guard let self, self.pageGeneration == generation else { return }
@@ -576,7 +603,10 @@ final class QuickPanelController {
     private func ensureHost() -> QuickPanelHosting {
         if let host { return host }
         let host = makeHost()
-        host.onResignKey = { [weak self] in self?.hide() }
+        host.onResignKey = { [weak self] in
+            guard let self, !self.pickerOpen else { return }
+            self.hide()
+        }
         host.onCancel = { [weak self] in
             guard let self, self.state != .page else { return }
             self.hide()
@@ -675,6 +705,7 @@ final class QuickPanelController {
         pageKey = nil
         pageAlive = false
         sendPending = false
+        pickerOpen = false
     }
 
     private func cancelHelloTimer() {

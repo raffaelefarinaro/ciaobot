@@ -96,6 +96,12 @@ final class FilePanelPresenter {
     private var active = false
 
     func present(_ request: FilePanelRequest, completion: @escaping ([URL]?) -> Void) {
+        present(request, attachedTo: nil, completion: completion)
+    }
+
+    /// With a window, the open panel is a sheet on it (the New Chat panel);
+    /// without one it is the main window's free-standing panel.
+    func present(_ request: FilePanelRequest, attachedTo window: NSWindow?, completion: @escaping ([URL]?) -> Void) {
         guard !active else {
             completion(nil)
             return
@@ -108,9 +114,14 @@ final class FilePanelPresenter {
         panel.canChooseFiles = configuration.canChooseFiles
         panel.canCreateDirectories = false
         panel.resolvesAliases = true
-        panel.begin { response in
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
             self.active = false
             completion(response == .OK ? panel.urls : nil)
+        }
+        if let window {
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            panel.begin(completionHandler: finish)
         }
     }
 }

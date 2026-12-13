@@ -275,6 +275,127 @@ final class QuickPanelWebKitTests: XCTestCase {
         XCTAssertNil(view)
     }
 
+    private final class PickerRecorder {
+        var requests: [FilePanelRequest] = []
+        var windows: [NSWindow?] = []
+        var selection: [URL]?
+        var pickerStates: [Bool] = []
+    }
+
+    /// A real panel page whose open-panel presenter is a fake, in a never-shown
+    /// window. Returns the page, its window and the recorder.
+    private func makePickerPage() -> (QuickPanelWebPage, NSWindow, PickerRecorder) {
+        let recorder = PickerRecorder()
+        let page = QuickPanelWebPage(
+            origin: origin, store: .nonPersistent(), tlsIdentity: nil,
+            bridge: QuickPanelBridge(receive: { _ in }, filePicker: { recorder.pickerStates.append($0) }),
+            onLoadFailure: {},
+            presentFilePanel: { request, window, completion in
+                recorder.requests.append(request)
+                recorder.windows.append(window)
+                completion(recorder.selection)
+            }
+        )
+        page.view.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        let window = NSWindow(contentRect: page.view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = page.view
+        Self.retained.append(window)
+        Self.retained.append(page)
+        return (page, window, recorder)
+    }
+
+    private func loadPickerFixture(_ webView: WKWebView) {
+        webView.loadHTMLString("""
+        <!doctype html><html><body>
+        <input id="multi" type="file" multiple><input id="dir" type="file" webkitdirectory multiple>
+        <script>
+          window.picked = null;
+          for (const id of ['multi', 'dir']) document.getElementById(id).addEventListener('change', e => {
+            window.picked = Array.from(e.target.files).map(f => f.name).join(',');
+          });
+          window.__ready = true;
+        </script></body></html>
+        """, baseURL: quickURL)
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline {
+            if js(webView, "document.readyState === 'complete' && window.__ready === true") as? Bool == true { return }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTFail("The page did not become ready")
+    }
+
+    private func waitFor(_ timeout: TimeInterval = 3, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        return condition()
+    }
+
+    func testThePanelPageOpensTheFilePickerOnItsWindowAndReturnsTheSelection() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("quick-picker-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = directory.appendingPathComponent("first.txt")
+        let second = directory.appendingPathComponent("second.txt")
+        try Data("one".utf8).write(to: first)
+        try Data("two".utf8).write(to: second)
+
+        let (page, window, recorder) = makePickerPage()
+        let webView = try XCTUnwrap(page.view as? WKWebView)
+        loadPickerFixture(webView)
+
+        recorder.selection = [first, second]
+        _ = js(webView, "document.getElementById('multi').click(); true")
+        XCTAssertTrue(waitFor { recorder.requests.count == 1 })
+        XCTAssertEqual(recorder.requests.first?.allowsMultipleSelection, true)
+        XCTAssertEqual(recorder.requests.first?.allowsDirectories, false)
+        XCTAssertTrue(recorder.windows.first.flatMap { $0 } === window, "The picker is attached to the panel's window")
+        XCTAssertTrue(waitFor { self.js(webView, "window.picked") as? String == "first.txt,second.txt" })
+        XCTAssertEqual(recorder.pickerStates, [true, false])
+
+        recorder.selection = [directory]
+        _ = js(webView, "document.getElementById('dir').click(); true")
+        XCTAssertTrue(waitFor { recorder.requests.count == 2 })
+        XCTAssertEqual(recorder.requests.last?.allowsDirectories, true)
+        XCTAssertEqual(recorder.pickerStates, [true, false, true, false])
+    }
+
+    func testCancellingThePanelPickerReturnsNoSelection() throws {
+        let (page, _, recorder) = makePickerPage()
+        let webView = try XCTUnwrap(page.view as? WKWebView)
+        loadPickerFixture(webView)
+        recorder.selection = nil
+        _ = js(webView, "document.getElementById('multi').click(); true")
+        XCTAssertTrue(waitFor { recorder.requests.count == 1 })
+        XCTAssertTrue(waitFor { recorder.pickerStates == [true, false] })
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertNil(js(webView, "window.picked") as? String, "A cancelled picker selects nothing")
+    }
+
+    func testTheMainWindowStillUsesItsOwnFilePanelHandler() throws {
+        var requests: [FilePanelRequest] = []
+        let coordinator = WebWindow.Coordinator(
+            origin: origin, onFailure: nil, downloadFailure: { _ in },
+            filePanel: { request, completion in
+                requests.append(request)
+                completion(nil)
+            },
+            downloadDestination: { _, completion in completion(nil) }, openExternal: { _ in }
+        )
+        let webView = WebWindow.Coordinator.makeWebView(origin: origin, coordinator: coordinator)
+        webView.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        let window = NSWindow(contentRect: webView.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = webView
+        Self.retained.append(window)
+        Self.retained.append(coordinator)
+        loadPickerFixture(webView)
+        _ = js(webView, "document.getElementById('dir').click(); true")
+        XCTAssertTrue(waitFor { requests.count == 1 })
+        XCTAssertEqual(requests.first, FilePanelRequest(allowsMultipleSelection: true, allowsDirectories: true, isMainFrame: true))
+    }
+
     func testQuickLinkBuildsAndRecognisesOnlyTheQuickRoute() {
         XCTAssertEqual(QuickPanelLink.url(origin: origin)?.absoluteString, "https://example.com/quick")
         XCTAssertTrue(QuickPanelLink.isQuickURL(quickURL, origin: origin))

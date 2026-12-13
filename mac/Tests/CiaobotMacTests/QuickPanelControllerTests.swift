@@ -94,6 +94,7 @@ private final class FakeQuickPanelPage: QuickPanelPage {
     }
 
     func send(_ message: QuickPanelMessage) { bridge.receive(message) }
+    func picker(open: Bool) { bridge.filePicker(open) }
 }
 
 @MainActor
@@ -445,6 +446,32 @@ final class QuickPanelControllerTests: XCTestCase {
         host.onResignKey?()
         XCTAssertFalse(controller.isVisible)
         XCTAssertEqual(page.tearDownCount, 0)
+    }
+
+    func testResignKeyWhileThePickerIsOpenKeepsThePanel() {
+        let controller = makeController()
+        controller.show()
+        page.send(.hello(state: .ready))
+        page.picker(open: true)
+        XCTAssertTrue(controller.pickerOpen)
+        host.onResignKey?()
+        XCTAssertTrue(controller.isVisible, "The open panel taking key must not dismiss the quick panel")
+        XCTAssertEqual(host.dismissCount, 0)
+        XCTAssertEqual(page.tearDownCount, 0)
+        page.picker(open: false)
+        XCTAssertFalse(controller.pickerOpen)
+        host.onResignKey?()
+        XCTAssertFalse(controller.isVisible, "After the picker closes, losing key hides the panel again")
+        XCTAssertEqual(page.tearDownCount, 0)
+    }
+
+    func testTearingDownThePageClearsAnOpenPicker() {
+        let controller = makeController()
+        controller.show()
+        page.send(.hello(state: .ready))
+        page.picker(open: true)
+        session.reportDisconnected()
+        XCTAssertFalse(controller.pickerOpen)
     }
 
     func testNativeEscapeHidesOnlyWhileNoPageIsShown() {
