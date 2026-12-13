@@ -37,6 +37,7 @@ from ciao.schedule_command import CommandRun
 from ciao.schedules import ScheduleEntry
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
+from ciao.voice_vocabulary import read_voice_vocabulary
 from ciao.web.app import create_app
 from ciao.web.auth import SESSION_COOKIE
 from ciao.web.chat_broker import ChatStream, ChatStreamBroker, EventsHub, event_to_json, frame_execution
@@ -1583,6 +1584,9 @@ async def test_managed_queue_review_is_scoped_to_clean_workspace_care(
     dispatcher = ScheduleDispatcher(cast(ScheduleDispatchHost, host))
     await dispatcher.dispatch_schedule(entry, entry.prompt, "opus", "auto", "claude")
     assert "QUEUE_CONTENT_OUTSIDE_PROVIDER" not in repr(host.started)
+
+    assert read_voice_vocabulary(config, "work") == []
+    assert read_voice_vocabulary(config, "personal") == (["Holder"] if mode in {"clean", "follow-up"} else [])
 
     store, source = queues["personal"]
     proposal, = store.get(source.capture_id).proposals

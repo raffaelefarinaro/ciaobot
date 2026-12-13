@@ -44,6 +44,7 @@ from ciao.models import BridgeMode, ImageAttachment
 from ciao.provider_service import ProviderService, supported_providers
 from ciao.schedule_command import CommandRun, run_schedule_command
 from ciao.schedules import ScheduleEntry, ScheduleStore
+from ciao.voice_vocabulary import refresh_voice_vocabulary
 from ciao.web import chat_service
 from ciao.web.chat_broker import (
     FIRST_EXECUTION, CareDispatchToken, ChatStream, ChatStreamBroker, DispatchStreamWatch, EventsHub,
@@ -65,6 +66,7 @@ logger = logging.getLogger(__name__)
 
 def _review_managed_queue(
     config: CiaoConfig, workspace: WorkspaceConfig, run_id: str, still_current: Callable[[], bool],
+    projects: tuple[ProjectInfo, ...] = (), chats: tuple[ChatInfo, ...] = (),
 ) -> dict[str, object]:
     if not still_current():
         return {}
@@ -72,6 +74,11 @@ def _review_managed_queue(
     try:
         with registered_queue(config, workspace) as store:
             counts = store.run_care(run_id, still_current=still_current)
+            if counts is not None and still_current():
+                try:
+                    refresh_voice_vocabulary(config, workspace, projects, chats, still_current)
+                except Exception as exc:
+                    logger.warning("Workspace Care could not refresh speech hints (%s)", type(exc).__name__)
             if counts is not None and any(link.enabled for link in workspace.shared_brains):
                 try:
                     external = capture_external_care(config, workspace, store, run_id, still_current)
@@ -1253,6 +1260,7 @@ class ScheduleDispatcher:
                     try:
                         queue_extra = await asyncio.to_thread(
                             _review_managed_queue, self._host._config, queue_workspace, _sched_dispatch_id, still_current,
+                            tuple(self._host._projects.values()), tuple(self._host._chats.values()),
                         )
                     except asyncio.CancelledError:
                         cancelled.set()
