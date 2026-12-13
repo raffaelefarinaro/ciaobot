@@ -22,18 +22,14 @@ enum VoiceMeter {
 /// Bridge short gaps between recognition updates without counting stale speech.
 struct BargeIn {
     private static let minimumVoicedSeconds = 1.0
-    private let reply: String
+    private(set) var echo: VoiceEcho
     private var voiced = 0.0
     private var span = 0.0
     private var gap = 0.0
     private var candidate: String?
     private var age = 0.0
 
-    init(reply: String) { self.reply = Self.words(reply) }
-
-    private static func words(_ text: String) -> String {
-        text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
-    }
+    init(reply: String) { echo = VoiceEcho(reply: reply) }
 
     private var interruption: String? {
         guard span >= Self.minimumVoicedSeconds, voiced >= 0.6 * span,
@@ -63,8 +59,11 @@ struct BargeIn {
     }
 
     mutating func confirm(_ text: String) -> String? {
-        let words = Self.words(text)
-        candidate = words.isEmpty || reply.contains(words) ? nil : text
+        candidate = echo.filter(text)
+        if echo.isEcho {
+            span = 0
+            voiced = 0
+        }
         age = 0
         return interruption
     }

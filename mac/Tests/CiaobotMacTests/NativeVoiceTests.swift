@@ -82,6 +82,41 @@ final class NativeVoiceTests: XCTestCase {
         XCTAssertEqual(gate.confirm("wait please stop"), "wait please stop")
     }
 
+    func testEchoWithRecognitionEditsCannotInterruptOrSupplyTheFirstSecond() {
+        var gate = BargeIn(reply: "I heard 4 words. Try speaking over me for a second.")
+        gate.sample(level: 0.6, seconds: 1.2)
+        XCTAssertNil(gate.confirm("I heard four words"))
+        XCTAssertNil(gate.confirm("I heard four words try speak"))
+        XCTAssertNil(gate.confirm("I heard four words try speaking for a second"))
+        XCTAssertNil(gate.confirm("I heard four words try speaking for a second actually wait"))
+        XCTAssertNil(gate.sample(level: 0.6, seconds: 0.7))
+        XCTAssertNil(gate.confirm("I heard four words try speaking for a second actually wait please"))
+        XCTAssertEqual(gate.sample(level: 0.6, seconds: 0.31), "actually wait please")
+    }
+
+    func testEchoWithMisheardOpeningAndPartialLastWord() {
+        var gate = BargeIn(reply: "Try speaking over me for a second.")
+        gate.sample(level: 0.6, seconds: 1.3)
+        XCTAssertNil(gate.confirm("dry speaking over me for a sec"))
+    }
+
+    func testEchoPrefixIsRemovedFromPromotedRequestThroughFinal() {
+        let playback = Playback()
+        var events = [[String: String]]()
+        let voice = NativeVoice(emit: { events.append($0) }, playback: { playback })
+        voice.receive(["op": "speak", "id": "r", "language": "auto", "monitor": true,
+                       "text": "I heard 4 words. Try speaking over me."], activated: true)
+        let receive = playback.callbacks[0]
+        receive(.level(0.45, 1.2))
+        receive(.partial("I heard four words"))
+        XCTAssertFalse(playback.stopped)
+        receive(.level(0.45, 1.1))
+        receive(.partial("I heard four words actually wait"))
+        receive(.final("I heard four words actually wait for me"))
+        XCTAssertEqual(events.first { $0["type"] == "interrupt" }?["text"], "actually wait")
+        XCTAssertEqual(events.last?["text"], "actually wait for me")
+    }
+
     func testBargeInRequiresAtLeastOneSecondOfVoicedInput() {
         var gate = BargeIn(reply: "Welcome")
         gate.sample(level: 0.7, seconds: 0.75)
@@ -305,6 +340,7 @@ final class NativeVoiceTests: XCTestCase {
         XCTAssertEqual(events.last?["mic"], "0.6")
         callback(.partial("welcome"))
         XCTAssertFalse(playback.stopped)
+        callback(.level(0.6, 1.05))
         callback(.partial("please change"))
         XCTAssertTrue(playback.stopped)
         XCTAssertFalse(playback.recordings[1].cancelled)

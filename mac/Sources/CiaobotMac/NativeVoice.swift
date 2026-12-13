@@ -22,6 +22,7 @@ final class NativeVoice {
     private var conversation: (language: String, reply: String)?
     private var gate: BargeIn?
     private var promoted = false
+    private var promotedEcho: VoiceEcho?
     private var monitorGeneration = 0
     private var retry: Task<Void, Never>?
     private var retries = 0
@@ -44,6 +45,7 @@ final class NativeVoice {
         recording = nil
         finishing = false
         promoted = false
+        promotedEcho = nil
         stopPlayback()
     }
 
@@ -132,7 +134,8 @@ final class NativeVoice {
 
     private func promote(_ text: String, id: String) {
         // Keep the very same request and tap, including the first words.
-        Self.log.info("Confirmed voice interruption")
+        Self.log.notice("Confirmed voice interruption")
+        promotedEcho = gate?.echo
         stopPlayback()
         promoted = true
         emit(["id": id, "type": "interrupt", "text": text])
@@ -168,7 +171,8 @@ final class NativeVoice {
             finish()
         case .level(let level, _):
             if !finishing { emit(["id": id, "type": "level", "mic": String(level)]) }
-        case .partial(let text):
+        case .partial(let raw):
+            let text = promotedEcho?.transcript(raw) ?? raw
             emit(["id": id, "type": "partial", "text": text])
             guard !finishing, !text.isEmpty else { return }
             // The audio-buffer recognizer may wait for endAudio indefinitely.
@@ -177,7 +181,8 @@ final class NativeVoice {
                 do { try await Task.sleep(for: .milliseconds(1600)) } catch { return }
                 self?.finish()
             }
-        case .final(let text):
+        case .final(let raw):
+            let text = promotedEcho?.transcript(raw) ?? raw
             reset()
             emit(["id": id, "type": "final", "text": text])
         case .error(let text):

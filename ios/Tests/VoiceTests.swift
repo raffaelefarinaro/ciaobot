@@ -174,6 +174,41 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(gate.interruption, "please stop")
     }
 
+    func testContinuousEchoCannotFundAnInterruption() {
+        var gate = SpeechGate(spoken: "Here is your answer.")
+        gate.sample(level: 0.6, seconds: 1.2)
+        gate.heard("Here is your answer")
+        XCTAssertNil(gate.interruption)
+        gate.heard("Here is your answer please change the topic")
+        gate.sample(level: 0.6, seconds: 0.99)
+        XCTAssertNil(gate.interruption)
+        gate.heard("Here is your answer please change the topic now")
+        gate.sample(level: 0.6, seconds: 0.01)
+        XCTAssertEqual(gate.interruption, "please change the topic now")
+        XCTAssertEqual(gate.transcript("Here is your answer. Please change the topic now."), "Please change the topic now.")
+    }
+
+    func testLateUserTranscriptAfterEchoAndSilenceKeepsFreshAudio() {
+        var gate = SpeechGate(spoken: "Here is your answer.")
+        gate.heard("Here is your answer")
+        gate.sample(level: 0, seconds: 0.4)
+        gate.sample(level: 0.6, seconds: 1)
+        gate.heard("Here is your answer please stop")
+        XCTAssertEqual(gate.interruption, "please stop")
+    }
+
+    func testFirstMixedHypothesisDropsAudioAndExtendsDiscardedPrefix() {
+        var gate = SpeechGate(spoken: "Here is your answer.")
+        gate.heard("old words")
+        gate.sample(level: 0, seconds: 0.7)
+        gate.sample(level: 0.6, seconds: 1.4)
+        gate.heard("old words Here is your answer tell me about tomorrow")
+        XCTAssertNil(gate.interruption)
+        gate.sample(level: 0.6, seconds: 1)
+        XCTAssertEqual(gate.interruption, "tell me about tomorrow")
+        XCTAssertEqual(gate.transcript("old words Here is your answer tell me about next week"), "tell me about next week")
+    }
+
     func testNoiseEchoAndShortSpeechCannotInterrupt() {
         var gate = SpeechGate(spoken: "Here is your answer.")
         for _ in 0..<15 { gate.sample(level: 0.7, seconds: 0.1) }

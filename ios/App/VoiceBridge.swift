@@ -141,21 +141,16 @@ final class MonitorRecovery {
 
 /// Count captured audio rather than elapsed time between recognition callbacks.
 struct SpeechGate {
-    private let spoken: String
+    private var echo: VoiceEcho
     private var active = 0.0
     private var span = 0.0
     private var quiet = 0.0
     private var candidate: String?
     private var age = 0.0
-    private var echo = false
     private var discarded = ""
     private var latest = ""
 
-    init(spoken: String) { self.spoken = Self.words(spoken) }
-
-    private static func words(_ text: String) -> String {
-        text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
-    }
+    init(spoken: String) { echo = VoiceEcho(reply: spoken) }
 
     mutating func sample(level: Float, seconds: Double) {
         age += seconds
@@ -168,7 +163,7 @@ struct SpeechGate {
         } else {
             quiet += seconds
             // Allow a late transcript, but don't credit known playback echo.
-            if quiet >= 0.65 || (echo && quiet >= 0.35) { discard() }
+            if quiet >= 0.65 || (echo.isEcho && quiet >= 0.35) { discard() }
         }
     }
 
@@ -177,23 +172,31 @@ struct SpeechGate {
         span = 0
         discarded = latest
         candidate = nil
-        echo = false
+        // The next phrase starts after the discarded recognition history.
+        _ = echo.filter("")
     }
 
-    func transcript(_ text: String) -> String {
+    private func phrase(_ text: String) -> String {
         guard !discarded.isEmpty, text.hasPrefix(discarded) else { return text }
         return text.dropFirst(discarded.count).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    mutating func heard(_ text: String, speechDuration: Double = 0, segmentCount: Int = 0) {
+    func transcript(_ text: String) -> String {
+        echo.transcript(phrase(text))
+    }
+
+    mutating func heard(_ text: String) {
         latest = text
-        let phrase = transcript(text)
-        let words = Self.words(phrase)
-        // Partial hypotheses often have zero-duration segments. Require more
-        // than a stray word unless the recognizer timed a sustained utterance.
-        let sustained = words.contains(" ") || (discarded.isEmpty && (segmentCount > 1 || speechDuration >= 0.8))
-        echo = !words.isEmpty && spoken.contains(words)
-        candidate = sustained && !words.isEmpty && !echo ? phrase : nil
+        let phrase = phrase(text)
+        let wasEcho = echo.isEcho
+        let previous = echo.transcript(phrase)
+        candidate = echo.filter(phrase)
+        // Start a fresh second at the echo boundary, not on each revision
+        // of the same user suffix. An unrelated first word keeps its audio.
+        if wasEcho || echo.isEcho || (candidate != nil && candidate != previous) {
+            active = 0
+            span = 0
+        }
         age = 0
     }
 
@@ -478,8 +481,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     private func recognized(_ result: SFSpeechRecognitionResult?, failed: Bool) {
         let raw = result?.bestTranscription.formattedString
         if speaker != nil {
-            if let raw, let segments = result?.bestTranscription.segments {
-                gate?.heard(raw, speechDuration: segments.reduce(0) { $0 + $1.duration }, segmentCount: segments.count)
+            if let raw {
+                gate?.heard(raw)
                 checkInterruption()
             }
             if speaker != nil {
