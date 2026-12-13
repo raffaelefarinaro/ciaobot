@@ -23,7 +23,6 @@ final class WebViewPool: NSObject {
         let voice = VoiceBridge(server: server)
         voices[server.id] = voice
         controller.add(voice, name: "ciaoVoice")
-        VoiceBridge.installCapabilities(in: controller)
         Self.installScripts(in: controller)
 
         let view = WKWebView(frame: .zero, configuration: configuration)

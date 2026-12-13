@@ -44,7 +44,6 @@ final class LiveSpeechAnalyzerTests: XCTestCase {
         let analyzer = try XCTUnwrap(session)
         defer { analyzer.cancel() }
         let input = RecognitionInput()
-        input.startCapture()
         input.connect(analyzer)
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 1024))
         while file.framePosition < file.length {
@@ -54,7 +53,6 @@ final class LiveSpeechAnalyzerTests: XCTestCase {
         await fulfillment(of: [preview], timeout: 10)
         XCTAssertTrue(final.isEmpty)
         input.replace(with: nil)
-        XCTAssertEqual(input.takeCapture()?.samples.count, Int(file.length))
         analyzer.finish()
         await fulfillment(of: [done], timeout: 15)
         XCTAssertFalse(captions.isEmpty)

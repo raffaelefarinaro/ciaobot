@@ -21,7 +21,7 @@ struct VoiceActivation {
 
     mutating func completed(_ type: String?, text: String? = nil, now: Date = Date()) {
         switch type {
-        case "interrupt", "cleared":
+        case "interrupt":
             clear()
         case "final":
             followUp = text?.isEmpty == false ? now : nil
@@ -71,16 +71,6 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         self.coordinator = coordinator
         super.init()
         controller.add(self, name: "ciaoVoice")
-        if FluidSpeech.available() {
-            let capabilities = """
-            window.ciaoFluidSpeechPro = true;
-            window.ciaoVoiceTextProcessing = true;
-            window.ciaoVoiceBoosting = \(VoiceBoosting.available());
-            """
-            controller.addUserScript(WKUserScript(source: capabilities,
-                                                  injectionTime: .atDocumentStart,
-                                                  forMainFrameOnly: true, in: .page))
-        }
         // Page scripts cannot manufacture activation by posting to the intent
         // handler. Record only actual clicks and the PWA's voice shortcut.
         let world = WKContentWorld.world(name: "CiaobotVoice")
