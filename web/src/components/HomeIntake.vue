@@ -688,6 +688,7 @@ function discardQuickRetry(): void {
   const retry = draft.value.quickRetry
   draft.value.quickRetry = null
   quickError.value = ''
+  quickNotice.value = ''
   // The engine keeps empty chats; delete the abandoned one only if still empty.
   if (retry) void store.discardEmptyChat(retry.chatId)
 }
@@ -893,6 +894,7 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
         submitted.quickRetry = null
         if (submitted.prompt === text) submitted.prompt = ''
         slash.dismiss()
+        quickNotice.value = ''
         emit('created', retry.chatId)
         return
       }

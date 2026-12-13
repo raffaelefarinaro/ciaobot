@@ -109,7 +109,9 @@ async function start(): Promise<void> {
     return
   }
   if (result === 'signIn') {
-    enterSignIn()
+    // Already signed out: a settled re-check still says hello, once.
+    if (state.value === 'signIn') postQuickHello(state.value)
+    else enterSignIn()
     return
   }
   if (result === 'unreachable') {
@@ -136,6 +138,8 @@ async function start(): Promise<void> {
 function enterSignIn(): void {
   // Invalidate any check in flight so a late answer cannot override sign-in.
   runs++
+  // A second 401 (two bootstrap requests) must not post hello and needsSignIn again.
+  if (state.value === 'signIn') return
   if (intake.value?.sending) {
     signInPending = true
     return
@@ -201,6 +205,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  // A check still in flight must not post or navigate once the page is gone.
+  runs++
   window.removeEventListener('keydown', onEscape, true)
   window.removeEventListener(QUICK_PANEL_SHOWN_EVENT, onShown)
   window.removeEventListener(QUICK_SIGN_IN_REQUIRED_EVENT, enterSignIn)

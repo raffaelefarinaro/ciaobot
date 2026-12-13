@@ -912,12 +912,18 @@ describe('HomeIntake quick variant', () => {
 
   it('quick variant deletes the failed chat when the failed send is discarded', async () => {
     const ctx = setup()
+    ctx.uploadImagesUnstaged.mockResolvedValueOnce(imageResult({
+      files: [{ ref: PDF_REF, name: 'IMG.heic' }], notices: [{ filename: 'IMG.heic', message: 'Kept as a file.' }],
+    }))
+    await ctx.drop(new File(['h'], 'IMG.heic', { type: 'image/heic' }))
     await refused(ctx)
+    expect(ctx.wrapper.find('.home-intake-quick-notice').exists()).toBe(true)
     ctx.vm.discardFailedSend()
     await flushPromises()
     expect(ctx.discardEmptyChat).toHaveBeenCalledTimes(1)
     expect(ctx.discardEmptyChat).toHaveBeenCalledWith('new-chat')
     expect(ctx.wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(ctx.wrapper.find('.home-intake-quick-notice').exists()).toBe(false)
     ctx.wrapper.unmount()
 
     setActivePinia(createPinia())
@@ -1011,6 +1017,8 @@ describe('HomeIntake quick variant', () => {
     expect(ctx.wrapper.get('[role="status"].home-intake-quick-notice').text()).toBe('IMG.heic attached as a file: Kept as a file.')
     accepted.resolve()
     await flushPromises()
+    expect(ctx.wrapper.emitted('created')).toEqual([['new-chat']])
+    expect(ctx.wrapper.find('.home-intake-quick-notice').exists()).toBe(false)
     ctx.wrapper.unmount()
   })
 

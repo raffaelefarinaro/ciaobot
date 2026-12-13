@@ -379,6 +379,36 @@ describe('QuickEntryView', () => {
     expect(hellos()).not.toContain('ready')
   })
 
+  it('posts hello signIn and needsSignIn once for repeated sign-in signals', async () => {
+    await mountView()
+    window.dispatchEvent(new Event('ciao:quick-sign-in-required'))
+    window.dispatchEvent(new Event('ciao:quick-sign-in-required'))
+    await flushPromises()
+    expect(hellos().filter(state => state === 'signIn')).toHaveLength(1)
+    expect(types().filter(type => type === 'needsSignIn')).toHaveLength(1)
+  })
+
+  it('does nothing for a check that settles after unmount', async () => {
+    let answer!: (value: Response) => void
+    fetchMock.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+    const view = mount(QuickEntryView)
+    await flushPromises()
+    view.unmount()
+    const before = messages.length
+    answer(response(401))
+    await flushPromises()
+    expect(messages.slice(before)).toEqual([])
+
+    delete (globalThis as { webkit?: unknown }).webkit
+    fetchMock.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+    const browser = mount(QuickEntryView)
+    await flushPromises()
+    browser.unmount()
+    answer(response(401))
+    await flushPromises()
+    expect(replace).not.toHaveBeenCalled()
+  })
+
   it('discards a failed send when Escape closes the bar', async () => {
     await mountView()
     intake.state!.escapeTaken.value = true
