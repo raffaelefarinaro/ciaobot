@@ -137,6 +137,13 @@ it('opens on-device preferences, emits typed updates and closes without ending v
     await dock.get('[aria-label="Voice settings"]').trigger('click')
     await flushPromises()
     const dialog = document.querySelector('[role="dialog"]')!
+    expect(dialog.querySelector('[aria-label="Transcription"]')).toBeNull()
+    await dock.setProps({ fluidAvailable: true, recognizer: 'fluid' })
+    const recognizer = dialog.querySelector<HTMLSelectElement>('[aria-label="Transcription"]')!
+    expect(recognizer.value).toBe('fluid')
+    recognizer.value = 'apple'
+    recognizer.dispatchEvent(new Event('change'))
+    expect(dock.emitted('update:recognizer')).toEqual([['apple']])
     expect(dialog.textContent).toContain('Apple')
     expect(dialog.textContent).toContain('65 MB')
     const output = dialog.querySelector<HTMLSelectElement>('[aria-label="Output"]')!

@@ -541,6 +541,10 @@ tight; the model button retains its full accessible name and tooltip.
 
 ### Native chat voice
 
+**Voice settings → Transcription** appears only when the Mac app advertises `window.ciaoFluidSpeechPro === true`. With the optional model installed, new captures default to Fluid Speech Pro. The `ciao.voice.recognizer` preference selects `fluid` or `apple` for the next `listen` message. Other clients omit the field. Apple Speech supplies live text; the Mac can replace it with the Core ML result before sending or inserting a draft. A capture `loading` event keeps the partial draft recoverable, and `fallback` reports a switch to Apple Speech.
+
+To provision an Apple Silicon Mac running macOS 15 or later, run `python3 mac/scripts/install-fluid-speech.py` from the repository root before opening a new chat window. The installer checks the pinned files and keeps the optional model outside the app; `--check` verifies it offline. [Fluid Speech Pro by FluidVoice](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-coreml), built on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra, is used unmodified under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The model includes its license and notice.
+
 The Mac and iPhone apps expose `window.webkit.messageHandlers.ciaoVoice`. Regular browsers show no voice controls, even when browser speech synthesis is available. **Dictate** saves the composer selection before the textarea unmounts and restores an editable draft. **Listen** beside **Fork** plays one answer without enabling the microphone. **Start voice mode** (Control–Option–V) uses the existing chat send path and pauses for questions and approvals.
 
 **Voice settings → Output** saves the choice on this device. Each `speak` request, including **Listen**, carries `output: 'phonon'` (Toby, English, default) or `'apple'`. Phonon Q8 uses about 65 MB of local voice assets. Apple handles microphone transcription and non-English speech. Native `loading` updates appear in the dock or beside **Stop**. `ready` restores the current chunk’s caption; `fallback` explains the switch to Apple in a toast.

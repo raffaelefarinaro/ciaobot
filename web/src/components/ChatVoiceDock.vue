@@ -15,7 +15,8 @@
         @click="canExtend && !$event.detail && emit('extend')">
         <span class="status" role="status" :class="[phase, { 'sr-only': visibleCaption && !preparing && phase !== 'thinking' && phase !== 'error' }]">{{ status }}<span v-if="preparing || phase === 'thinking'" class="paused-note">Mic paused</span></span>
         <span v-if="visibleCaption" ref="captionEl" class="caption" aria-live="polite">{{ visibleCaption }}</span>
-        <span v-if="showPause || holding" class="pause-hint">{{ holding ? 'Still listening…' : 'Speak or hold here' }}</span>
+        <span v-if="transcribing" class="pause-hint" role="status">Transcribing…</span>
+        <span v-else-if="showPause || holding" class="pause-hint">{{ holding ? 'Still listening…' : 'Speak or hold here' }}</span>
       </component>
       <div class="controls">
         <button v-if="showMic || micPaused" class="btn-icon" type="button" :aria-label="muteLabel" :title="muteLabel" @click="emit('mute')">
@@ -48,9 +49,16 @@
                   <DialogClose class="btn-icon done">Done</DialogClose>
                 </div>
                 <DialogDescription>
-                  Apple transcribes your speech and reads non-English replies.
+                  <template v-if="fluidAvailable">Apple shows live captions. Choose the model for your next recording’s final transcript.</template>
+                  <template v-else>Apple transcribes your speech and reads non-English replies.</template>
                   Toby uses about 65 MB of local voice data (Phonon Q8).
                 </DialogDescription>
+                <label v-if="fluidAvailable" class="row">Transcription
+                  <select v-model="recognizer" aria-label="Transcription">
+                    <option value="fluid">Fluid Speech Pro · Core ML</option>
+                    <option value="apple">Apple Speech</option>
+                  </select>
+                </label>
                 <div v-if="!dictating" class="row">Spoken replies
                   <SettingsSwitch :aria-label="soundLabel" :checked="sound" @toggle="emit('sound')" />
                 </div>
@@ -96,13 +104,16 @@ import {
   DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle, DialogTrigger,
 } from 'reka-ui'
 import { useOverlayBackEntry } from '../composables/useOverlayBackEntry'
-import type { VoiceOutput } from '../composables/useChatVoice'
+import type { VoiceOutput, VoiceRecognizer } from '../composables/useChatVoice'
 import AppIcon from './AppIcon.vue'
 import ComposerSurface from './ComposerSurface.vue'
 import SettingsSwitch from './settings/SettingsSwitch.vue'
 
 const output = defineModel<VoiceOutput>('output', { required: true })
+const recognizer = defineModel<VoiceRecognizer>('recognizer')
 const props = defineProps<{
+  fluidAvailable?: boolean
+  transcribing?: boolean
   phase: 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
   caption: string
   countdown?: number
@@ -126,7 +137,7 @@ const languages = {
 }
 const rates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
 const dictating = computed(() => props.phase === 'dictating')
-const canExtend = computed(() => (dictating.value || props.phase === 'listening') && !props.muted && !!props.caption.trim())
+const canExtend = computed(() => !props.transcribing && (dictating.value || props.phase === 'listening') && !props.muted && !!props.caption.trim())
 const holding = ref(false)
 const showPause = computed(() => canExtend.value && !!props.countdown && !holding.value)
 let renewal: ReturnType<typeof setInterval> | undefined
@@ -157,7 +168,7 @@ const visibleCaption = computed(() => {
   return props.caption.trim()
 })
 const captionEl = ref<HTMLElement>()
-watch([visibleCaption, () => props.phase, showPause, holding], () => {
+watch([visibleCaption, () => props.phase, () => props.transcribing, showPause, holding], () => {
   const el = captionEl.value
   if (!el) return
   // Keep new dictation in view, but start a spoken reply at its first line.
@@ -248,7 +259,8 @@ button.transcript {
   -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;
 }
 .pause-hint { font-size: var(--text-sm); color: var(--fg2); line-height: 1.4; }
-button.transcript:has(.pause-hint) .caption { max-height: 1lh; }
+.transcript:has(.pause-hint) { flex-direction: column; justify-content: center; align-items: stretch; gap: 0; }
+.transcript:has(.pause-hint) .caption { max-height: 1lh; }
 .caption {
   overflow-wrap: anywhere; min-width: 0;
   max-height: 2lh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;

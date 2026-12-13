@@ -25,6 +25,47 @@ function event(type: string, text = '', id = last().id) {
 }
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); localStorage.clear() })
 
+test('only a Mac with the model installed sends a recognizer selection', async () => {
+  vi.stubGlobal('ciaoFluidSpeechPro', true)
+  const p = pane('fluid')
+  p.voice.start(true)
+  const id = last().id
+  expect(last()).toMatchObject({ op: 'listen', recognizer: 'fluid' })
+  event('partial', 'In progress')
+  p.voice.recognizer = 'apple'
+  await nextTick()
+  expect(last().id).toBe(id)
+  event('final', 'Finished', id)
+  expect(draft).toHaveBeenCalledWith('Finished')
+  p.voice.start()
+  expect(last()).toMatchObject({ op: 'listen', recognizer: 'apple' })
+  p.voice.end()
+  p.close()
+  vi.stubGlobal('ciaoFluidSpeechPro', false)
+  const old = pane('old')
+  old.voice.start(true)
+  expect(last()).not.toHaveProperty('recognizer')
+  old.close()
+})
+
+test('Fluid fallback preserves the draft preview and delivers only the final transcript', () => {
+  vi.stubGlobal('ciaoFluidSpeechPro', true)
+  const p = pane('fluid-fallback')
+  p.voice.start(true)
+  const id = last().id
+  event('partial', 'Keep this')
+  event('loading', 'Transcribing…')
+  expect(p.voice.progress).toBe('Transcribing…')
+  event('fallback', 'Using Apple Speech')
+  expect(p.voice.caption).toBe('Keep this')
+  expect(p.voice.error).toBe('Using Apple Speech')
+  event('final', 'Keep this too', id)
+  event('final', 'Late text', id)
+  expect(draft.mock.calls).toEqual([['Keep this too']])
+  expect(p.voice.progress).toBe('')
+  p.close()
+})
+
 test('Mac and iPhone leave three visible seconds after filtering short pauses', () => {
   vi.useFakeTimers()
   const p = pane('phone')

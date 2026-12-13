@@ -4,6 +4,7 @@ import { askConfirm, pendingConfirm } from '../lib/confirm'
 import { MAX_PLAIN_TEXT, plainText } from '../lib/searchText'
 
 export type VoiceOutput = 'phonon' | 'apple'
+export type VoiceRecognizer = 'fluid' | 'apple'
 type Phase = 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
 type VoiceState = {
   active: boolean
@@ -88,6 +89,10 @@ export function useChatVoice(
   const visible = ref(!document.hidden)
   const voice = reactive({
     available: !!bridge, canRead: !!bridge,
+    fluidAvailable: !!bridge && (window as Window & { ciaoFluidSpeechPro?: boolean }).ciaoFluidSpeechPro === true,
+    recognizer: useStorage<VoiceRecognizer>('ciao.voice.recognizer', 'fluid', undefined, {
+      serializer: { read: value => value === 'fluid' ? 'fluid' : 'apple', write: value => value },
+    }),
     levels: { mic: [] as number[], output: [] as number[] },
     open: false, phase: 'paused' as Phase, caption: '', muted: false, playing: '', error: '',
     progress: '', countdown: 0,
@@ -259,7 +264,9 @@ export function useChatVoice(
     voice.caption = ''
     capture = true
     current = requestID()
-    bridge.postMessage({ op: 'listen', id: current, language: voice.language })
+    // Older native clients validate the entire payload, including its keys.
+    bridge.postMessage({ op: 'listen', id: current, language: voice.language,
+      ...(voice.fluidAvailable ? { recognizer: voice.recognizer } : {}) })
   }
   function nextChunk() {
     voice.progress = ''
@@ -415,6 +422,12 @@ export function useChatVoice(
       return
     }
     if (!id || current !== id || !active()) return
+    if (capture && (type === 'loading' || type === 'fallback')) {
+      // Preserve the live transcript for draft recovery while the final pass runs.
+      voice.progress = type === 'loading' ? text || 'Transcribing…' : ''
+      if (type === 'fallback') voice.error = text || 'Fluid Speech Pro unavailable. Using Apple Speech.'
+      return
+    }
     if (type === 'level') {
       if (!voice.muted && (capture || automaticReply)) appendLevel(voice.levels.mic, mic)
       if (!capture && voice.open) appendLevel(voice.levels.output, output)

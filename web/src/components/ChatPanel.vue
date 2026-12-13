@@ -1121,6 +1121,9 @@
         v-model:follow="voice.follow"
         v-model:language="voice.language"
         v-model:output="voice.output"
+        v-model:recognizer="voice.recognizer"
+        :fluid-available="voice.fluidAvailable"
+        :transcribing="(voice.phase === 'dictating' || voice.phase === 'listening') && !!voice.progress"
         v-model:rate="voice.rate"
         :phase="voice.phase"
         :levels="voice.levels"
@@ -4928,8 +4931,8 @@ watch(() => voice.open, async open => {
   if (inputText.value === range.text) el.setSelectionRange(range.start, range.end)
 })
 watch(() => voice.error, body => {
-  if (body) store.pushToast({ chat_id: props.chatId, title: 'Listen', body })
-})
+  if (body) store.pushToast({ chat_id: props.chatId, title: 'Voice', body })
+}, { flush: 'sync' })
 
 // One consistent full-screen state for "this chat isn't ready to show yet" —
 // previously this forked three ways depending on whether stale cached
