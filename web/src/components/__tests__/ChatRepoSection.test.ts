@@ -37,83 +37,26 @@ describe('ChatRepoSection', () => {
     wrapper.unmount()
   })
 
-  it('fetches only after opening and renders patch text and untracked names literally', async () => {
-    const response = { state: 'ready' as const, source: 'worktree' as const, staged: '<script>staged</script>', unstaged: '', untracked: ['new\nfile.txt'], truncated: false }
-    vi.mocked(api.get).mockResolvedValue(response)
+  it('offers changes only when the checkout may have some, and opens them in a dialog', async () => {
+    const clean = mountSection(repo, {}, true)
+    expect(clean.find('.chat-repo-changes-button').exists()).toBe(false)
+    clean.unmount()
+    const notEligible = mountSection({ ...repo, dirty: true }, {}, false)
+    expect(notEligible.find('.chat-repo-changes-button').exists()).toBe(false)
+    notEligible.unmount()
+
+    vi.mocked(api.get).mockResolvedValue({ state: 'ready', source: 'worktree', staged: '', unstaged: '', untracked: [], truncated: false })
     const wrapper = mountSection(repo, worktree, true)
     expect(api.get).not.toHaveBeenCalled()
     await wrapper.get('.chat-repo-changes-button').trigger('click')
     await flushPromises()
     expect(api.get).toHaveBeenCalledWith('/api/chats/c1/worktree-changes')
-    expect(wrapper.get('.chat-repo-changes').text()).toContain('Worktree changes')
-    expect(wrapper.get('.chat-repo-diff-row--note').text()).toBe('<script>staged</script>')
-    expect(wrapper.find('script').exists()).toBe(false)
-    expect(wrapper.text()).toContain('new\nfile.txt')
-    wrapper.unmount()
-  })
-
-  it('discards an old response after the chat changes', async () => {
-    let resolve!: (value: unknown) => void
-    vi.mocked(api.get).mockReturnValue(new Promise((done) => { resolve = done }) as ReturnType<typeof api.get>)
-    const wrapper = mountSection(repo, worktree, true)
-    await wrapper.get('.chat-repo-changes-button').trigger('click')
+    // The patch opens in its own window, not inline in Chat details.
+    expect(wrapper.find('.rcd-diff').exists()).toBe(false)
+    expect(document.querySelector('[role=dialog]')?.textContent).toContain('Changes · app')
     await wrapper.setProps({ chatId: 'c2' })
-    resolve({ state: 'ready', source: 'worktree', staged: 'stale', unstaged: '', untracked: [], truncated: false })
     await flushPromises()
-    expect(wrapper.text()).not.toContain('stale')
-    expect(wrapper.find('.chat-repo-changes').exists()).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('shows linked checkout source, clean and truncation states, with retry after a read error', async () => {
-    vi.mocked(api.get).mockRejectedValueOnce(new Error('private host detail'))
-      .mockResolvedValueOnce({ state: 'ready', source: 'linked_checkout', staged: '', unstaged: '', untracked: [], truncated: true })
-    const wrapper = mountSection({ ...repo, dirty: true }, {}, true)
-    await wrapper.get('.chat-repo-changes-button').trigger('click')
-    await flushPromises()
-    expect(wrapper.get('[role=alert]').text()).toContain('Could not read checkout changes')
-    expect(wrapper.text()).not.toContain('private host detail')
-    await wrapper.get('.chat-repo-changes button').trigger('click')
-    await flushPromises()
-    expect(wrapper.text()).toContain('Linked checkout changes')
-    expect(wrapper.text()).toContain('No uncommitted changes.')
-    expect(wrapper.text()).toContain('Snapshot truncated')
-    wrapper.unmount()
-  })
-
-  it('offers no changes view on a checkout known to be clean', () => {
-    const clean = mountSection(repo, {}, true)
-    expect(clean.find('.chat-repo-changes-button').exists()).toBe(false)
-    clean.unmount()
-    const dirty = mountSection({ ...repo, dirty: true }, {}, true)
-    expect(dirty.get('.chat-repo-changes-button').text()).toBe('View changes')
-    dirty.unmount()
-  })
-
-  it('renders a patch as files, hunks and signed lines with counts', async () => {
-    const staged = [
-      'diff --git a/src/app.ts b/src/app.ts',
-      'index 1111111..2222222 100644',
-      '--- a/src/app.ts',
-      '+++ b/src/app.ts',
-      '@@ -1,2 +1,2 @@',
-      ' keep',
-      '-old',
-      '+new',
-      '+more',
-    ].join('\n') + '\n'
-    vi.mocked(api.get).mockResolvedValue({ state: 'ready', source: 'linked_checkout', staged, unstaged: '', untracked: [], truncated: false })
-    const wrapper = mountSection({ ...repo, dirty: true }, {}, true)
-    await wrapper.get('.chat-repo-changes-button').trigger('click')
-    await flushPromises()
-    expect(wrapper.get('.chat-repo-diff-row--file').text()).toBe('src/app.ts +2 −1')
-    expect(wrapper.text()).not.toContain('index 1111111')
-    expect(wrapper.text()).not.toContain('+++ b/src/app.ts')
-    expect(wrapper.get('.chat-repo-diff-row--hunk').text()).toBe('@@ -1,2 +1,2 @@')
-    expect(wrapper.get('.chat-repo-diff-row--del').text()).toBe('−removed: old')
-    expect(wrapper.findAll('.chat-repo-diff-row--add').map(r => r.text())).toEqual(['+added: new', '+added: more'])
-    expect(wrapper.get('.chat-repo-diff-row--ctx').text()).toBe('keep')
-    expect(wrapper.get('h5').text()).toBe('Staged +2 −1')
+    expect(document.querySelector('[role=dialog]')).toBeNull()
     wrapper.unmount()
   })
 

@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite'
-import { expect, waitFor } from 'storybook/test'
+import { expect, screen, waitFor } from 'storybook/test'
 import ChatRepoSection from '../components/ChatRepoSection.vue'
-import { held, json, route } from './settingsAccessFixture'
+import { json, route } from './settingsAccessFixture'
 
 const repo = { path: '/repos/ciao', branch: 'develop', dirty: false, missing: false }
 const meta = {
@@ -43,56 +43,18 @@ export const Worktree: Story = {
   },
 }
 
-const changes = (respond: () => Response | Promise<never>) => ({ fixture: { routes: [route('GET', '/api/chats/story-chat/worktree-changes', respond)] } })
-const openChanges: Story['play'] = async ({ canvas, userEvent }) => {
-  await userEvent.click(canvas.getByRole('button', { name: 'View changes' }))
+export const DirtyOpensChanges: Story = {
+  args: { repo: { ...repo, dirty: true }, eligible: true },
+  parameters: { fixture: { routes: [route('GET', '/api/chats/story-chat/worktree-changes', () => json({ state: 'ready', source: 'linked_checkout', staged: '', unstaged: '', untracked: [], truncated: false }))] } },
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole('button', { name: 'View changes' }))
+    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('No uncommitted changes'))
+  },
 }
-
-const dirty = { repo: { ...repo, dirty: true }, eligible: true }
 export const CleanHidesChanges: Story = {
   args: { eligible: true },
   play: async ({ canvas }) => {
     expect(canvas.getByText('clean')).toBeTruthy()
     expect(canvas.queryByRole('button', { name: 'View changes' })).toBeNull()
-  },
-}
-export const Loading: Story = {
-  args: dirty, parameters: changes(held),
-  play: async (context) => {
-    await openChanges!(context)
-    expect(context.canvas.getByRole('status').textContent).toContain('Loading checkout changes')
-  },
-}
-export const Error: Story = {
-  args: dirty, parameters: changes(() => json({ error: 'Unavailable' }, 503)),
-  play: async (context) => {
-    await openChanges!(context)
-    await waitFor(() => expect(context.canvas.getByRole('alert').textContent).toContain('Could not read checkout changes'))
-    expect(context.canvas.getByRole('button', { name: 'Retry' })).toBeTruthy()
-  },
-}
-export const EmptyChanges: Story = {
-  args: dirty, parameters: changes(() => json({ state: 'ready', source: 'linked_checkout', staged: '', unstaged: '', untracked: [], truncated: false })),
-  play: async (context) => {
-    await openChanges!(context)
-    await waitFor(() => expect(context.canvas.getByRole('status').textContent).toContain('No uncommitted changes'))
-  },
-}
-const PATCH = (sign: string, text: string) => `diff --git a/src/app.ts b/src/app.ts\nindex 1111111..2222222 100644\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,2 +1,2 @@\n keep\n${sign}${text}\n`
-export const Changes: Story = {
-  args: dirty, parameters: changes(() => json({ state: 'ready', source: 'worktree', staged: PATCH('+', 'staged line'), unstaged: PATCH('-', 'old line'), untracked: ['new.txt'], truncated: true })),
-  play: async (context) => {
-    await openChanges!(context)
-    await waitFor(() => expect(context.canvas.getByText('staged line')).toBeTruthy())
-    expect(context.canvas.getByText('old line')).toBeTruthy()
-    expect(context.canvas.getByText('new.txt')).toBeTruthy()
-    expect(context.canvas.getByRole('status').textContent).toContain('truncated')
-  },
-}
-export const Unavailable: Story = {
-  args: dirty, parameters: changes(() => json({ state: 'unavailable', reason: 'unsupported_checkout' })),
-  play: async (context) => {
-    await openChanges!(context)
-    await waitFor(() => expect(context.canvas.getByRole('status').textContent).toContain('cannot be read safely'))
   },
 }
