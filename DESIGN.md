@@ -156,6 +156,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
 
 - Use `--font` and scaled type tokens for prose and controls so Settings' font and size choices apply. Use mono for commands, identifiers, time, and technical evidence. Keep mobile form inputs at least 16px and browser zoom available.
 - Protect titles and reading measure; expose the full value when compact labels truncate. Reuse the shared mark and wordmark. Reserve the blinking caret for terminal-like moments such as login.
+- The public website header links home with the supplied full Ciaobot wordmark in both themes.
 
 ## Layout
 

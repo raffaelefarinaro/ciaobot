@@ -80,9 +80,9 @@
 
 // The Ciaobot mark: the C spins and its two dots glide onto its open ends and
 // spread like clay until the ring is closed. createRing(root) returns draw(p)
-// for p in 0..1; the home hero drives it from the scroll, the header C from hover.
+// for p in 0..1; the home hero drives it from the scroll.
 // Geometry matches web/src/components/CiaoMark.vue.
-function createRing(root, dotsFadeIn) {
+function createRing(root) {
   var spin = root.querySelector('[data-ring-spin]');
   var segA = root.querySelector('[data-ring-a]');
   var segB = root.querySelector('[data-ring-b]');
@@ -111,8 +111,6 @@ function createRing(root, dotsFadeIn) {
     var tipA = A0 + (MEET - A0) * grow, tipB = A1 + (MEET - A1) * grow;
     segA.setAttribute('d', grow > 0 ? arc(A0, tipA) : '');
     segB.setAttribute('d', grow > 0 ? arc(tipB, A1) : '');
-    // The header C is a plain letter at rest; its dots appear as the motion starts.
-    var seen = dotsFadeIn ? smooth(p / 0.12) : 1;
     [[DA, dotA, A0, tipA], [DB, dotB, A1, tipB]].forEach(function (d) {
       var dot = d[0], el = d[1];
       var ang = grow > 0 ? d[3] : lerp(dot.a, d[2], land);
@@ -120,7 +118,6 @@ function createRing(root, dotsFadeIn) {
       el.setAttribute('cx', CX + dist * Math.cos(rad(ang)));
       el.setAttribute('cy', CY + dist * Math.sin(rad(ang)));
       el.setAttribute('r', lerp(dot.r, 55, land));
-      el.setAttribute('opacity', seen);
     });
     spin.setAttribute('transform', 'rotate(' + (360 * inOut(p)) + ' ' + CX + ' ' + CY + ')');
   };
@@ -147,7 +144,7 @@ function followTarget(draw, reduce) {
   var stage = document.querySelector('[data-ring-scroll]');
   if (!stage) return;
   var reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
-  var set = followTarget(createRing(stage, false), reduce);
+  var set = followTarget(createRing(stage), reduce);
   function measure() {
     var box = stage.getBoundingClientRect();
     var span = stage.offsetHeight - window.innerHeight;
@@ -159,22 +156,6 @@ function followTarget(draw, reduce) {
   window.addEventListener('resize', update);
   reduce.addEventListener('change', update);
   update();
-})();
-
-// Header C: closes into the ring while the pointer (or keyboard focus) is on it,
-// and opens back into the C when it leaves. Clicking it goes home like the rest
-// of the logo, since the whole wordmark is one link.
-(function () {
-  var mark = document.querySelector('[data-brand-ring]');
-  if (!mark) return;
-  var reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
-  var set = followTarget(createRing(mark, true), reduce);
-  var link = mark.closest('a');
-  set(0);
-  mark.addEventListener('mouseenter', function () { set(1); });
-  mark.addEventListener('mouseleave', function () { set(0); });
-  link.addEventListener('focus', function () { set(1); });
-  link.addEventListener('blur', function () { set(0); });
 })();
 
 // Home lead: the agent name cycles Claude Code → Codex → OpenCode. Screen
