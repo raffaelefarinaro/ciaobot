@@ -75,7 +75,8 @@
       </button>
       <button v-else-if="!micPaused" type="button" class="btn-primary"
         :aria-label="submitLabel" :title="submitLabel" @click="emit('submit')">
-        <AppIcon v-if="phase === 'error' || phase === 'paused'" name="refresh" :size="20" />
+        <span v-if="phase === 'paused'">Resume</span>
+        <AppIcon v-else-if="phase === 'error'" name="refresh" :size="20" />
         <AppIcon v-else class="up" name="arrow" :size="20" /><span v-if="dictating">Use text</span>
       </button>
       <span v-else class="spacer" aria-hidden="true"></span>

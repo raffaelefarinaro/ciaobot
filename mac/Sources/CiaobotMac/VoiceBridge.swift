@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import OSLog
 import WebKit
 
 /// Only a real transcript can arm a hands-free reply. Playback itself is
@@ -60,6 +61,7 @@ struct VoiceActivation {
 
 @MainActor
 final class VoiceBridge: NSObject, WKScriptMessageHandler {
+    private static let log = Logger(subsystem: "app.ciaobot.voice", category: "handoff")
     private weak var coordinator: WebWindow.Coordinator?
     private var observations = Set<AnyCancellable>()
     private var voice: NativeVoice?
@@ -99,6 +101,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     func reset() {
+        if voice != nil { Self.log.notice("Voice session reset") }
         activation.clear()
         voice?.reset()
         voice = nil
@@ -127,6 +130,9 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                 guard let self, let view, let coordinator, coordinator.webView === view,
                       !coordinator.isReleased, coordinator.documentIsOnOrigin(view.url) else { return }
                 self.activation.completed(detail["type"], text: detail["text"])
+                if detail["type"] == "final" || detail["type"] == "end" {
+                    Self.log.notice("Voice turn finished; follow-up authorized: \(self.activation.canMonitor())")
+                }
                 view.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('ciao-voice', {detail}));",
                                          arguments: ["detail": detail], in: nil, in: .page) { _ in }
             })
@@ -136,6 +142,9 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         let activated = visible && (op == "listen" ? activation.consume() :
             (op == "speak" || op == "monitor") && activation.canMonitor())
         activation.interrupt(op)
+        if op == "listen" || op == "speak" || op == "cancel" || op == "stop" {
+            Self.log.notice("Voice \(op, privacy: .public); visible: \(visible); authorized: \(activated)")
+        }
         voice?.receive(body, activated: activated)
     }
 }

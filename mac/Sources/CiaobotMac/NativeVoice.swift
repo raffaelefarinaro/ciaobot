@@ -92,7 +92,8 @@ final class NativeVoice {
             if op == "listen" {
                 guard payload.count == 3 else { return }
                 guard activated else {
-                    emit(["id": id, "type": "error", "text": "Select the microphone to start dictation."])
+                    emit(["id": id, "type": "error", "reason": "activation",
+                          "text": "Select the microphone to start dictation."])
                     return
                 }
                 reset()

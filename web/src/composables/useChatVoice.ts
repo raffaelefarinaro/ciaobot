@@ -13,13 +13,13 @@ type VoiceState = {
   reply?: { key: string; text: string }
 }
 type NativeVoice = { postMessage: (message: Record<string, unknown>) => void }
-type VoiceEvent = { id: string; type: string; text?: string; mic?: number | string; output?: number | string }
+type VoiceEvent = { id: string; type: string; text?: string; mic?: number | string; output?: number | string; reason?: string }
 function appendLevel(history: number[], value: number | string | undefined) {
   if (value === undefined || !Number.isFinite(Number(value))) return
   history.push(Math.max(0, Math.min(1, Number(value))))
   if (history.length > 38) history.shift()
 }
-type Session = { heard: string; muted: boolean; waiting: false | 'queued' | 'running' }
+type Session = { heard: string; muted: boolean; waiting: false | 'queued' | 'running'; needsGesture?: boolean }
 // A navigation can remount a panel. A fresh app launch must never open a microphone.
 const sessions = new Map<string, Session>()
 // A request ID only correlates callbacks in this document. LAN HTTP origins
@@ -106,9 +106,9 @@ export function useChatVoice(
   function listen(dictation = false) {
     cancel()
     if (!bridge || !ready(dictation) || state.streaming) return
-    if (voice.muted) {
+    if (voice.muted || session?.needsGesture) {
       voice.phase = 'paused'
-      voice.caption = 'Microphone muted'
+      voice.caption = voice.muted ? 'Microphone muted' : 'Select Resume to keep talking.'
       return
     }
     voice.phase = dictation ? 'dictating' : 'listening'
@@ -195,7 +195,7 @@ export function useChatVoice(
     }
     listen(dictation)
   }
-  function receive({ id, type, text, mic, output }: VoiceEvent) {
+  function receive({ id, type, text, mic, output, reason }: VoiceEvent) {
     if (!id || current !== id || !active()) return
     if (type === 'level') {
       if (!voice.muted && (capture || automaticReply)) appendLevel(voice.levels.mic, mic)
@@ -224,6 +224,12 @@ export function useChatVoice(
       voice.caption = text ?? ''
       return
     }
+    if (type === 'error' && reason === 'activation' && session && capture) {
+      current = ''
+      session.needsGesture = true
+      listen()
+      return
+    }
     if (type === 'error') { fail(text || 'Audio unavailable. Check device permissions.'); return }
     if (!capture && type === 'end') { current = ''; chunks.shift(); nextChunk(); return }
     if (!capture || !ready(!session) || state.streaming || voice.muted) return
@@ -246,6 +252,7 @@ export function useChatVoice(
   }
   function submit() {
     if (voice.phase === 'error' || voice.phase === 'paused') {
+      if (session) session.needsGesture = false
       if (voice.muted) mute()
       else listen(!session)
     } else if (current && capture) {
@@ -265,6 +272,7 @@ export function useChatVoice(
   function mute() {
     if (!session) return
     session.muted = voice.muted = !voice.muted
+    if (!voice.muted) session.needsGesture = false
     if (automaticReply && current) {
       voice.levels.mic.length = 0
       bridge?.postMessage({ op: 'monitor', id: current, enabled: !voice.muted })
@@ -279,7 +287,12 @@ export function useChatVoice(
     const detail = (event as CustomEvent).detail
     if (detail) receive(detail)
   }
-  function visibility() { visible.value = !document.hidden }
+  function visibility() {
+    // WebKit revokes capture when the native window is fully covered.
+    // Returning to the window isn't itself a trusted microphone gesture.
+    if (document.hidden && session) session.needsGesture = true
+    visible.value = !document.hidden
+  }
   function shortcut(e: KeyboardEvent) {
     if (!active() || !bridge || e.defaultPrevented || e.repeat || e.isComposing) return
     if (e.code === 'KeyV' && e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey) {

@@ -143,6 +143,29 @@ test('reopens to the new settled reply, resumes once, and End forgets the sessio
   r.close()
 })
 
+test('uncovering a window after the first answer waits for a new gesture before capturing', async () => {
+  const p = pane('covered')
+  p.voice.start()
+  event('final', 'Hello')
+  p.state.reply = { key: 'first', text: 'Hi there' }
+  await nextTick()
+  event('end')
+  expect(last().op).toBe('listen')
+  const hidden = vi.spyOn(document, 'hidden', 'get')
+  for (const value of [true, false]) {
+    hidden.mockReturnValue(value)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await nextTick()
+  }
+  hidden.mockRestore()
+  expect(last().op).toBe('cancel')
+  expect(p.voice.phase).toBe('paused')
+  p.voice.submit()
+  expect(last().op).toBe('listen')
+  p.voice.end()
+  p.close()
+})
+
 test('progress yields to the current caption on ready or Apple fallback without stopping playback', async () => {
   const p = pane('download')
   p.voice.start()
