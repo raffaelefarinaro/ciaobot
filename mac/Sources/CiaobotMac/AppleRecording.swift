@@ -13,6 +13,7 @@ protocol VoiceRecording {
 /// at most one pause of PCM so the next request receives that onset too.
 final class RecognitionInput: @unchecked Sendable {
     private let lock = NSLock()
+    private var analyzer: LiveSpeechAnalyzer?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var tail: [(start: Double, buffer: AVAudioPCMBuffer)] = []
     private var elapsed = 0.0
@@ -33,10 +34,11 @@ final class RecognitionInput: @unchecked Sendable {
 
     func append(_ buffer: AVAudioPCMBuffer) {
         lock.withLock {
-            guard let request else { return }
-            request.append(buffer)
+            guard request != nil || analyzer != nil else { return }
             // Replay goes directly to the next Apple request, never through here.
             if capture?.append(buffer) == false { capture = nil }
+            if let analyzer { analyzer.append(buffer); return }
+            request?.append(buffer)
             // Tap buffers may be reused as soon as the callback returns.
             if let copy = buffer.copy() as? AVAudioPCMBuffer {
                 tail.append((elapsed, copy))
@@ -46,8 +48,13 @@ final class RecognitionInput: @unchecked Sendable {
         }
     }
 
+    func connect(_ analyzer: LiveSpeechAnalyzer) {
+        lock.withLock { self.analyzer = analyzer }
+    }
+
     func replace(with next: SFSpeechAudioBufferRecognitionRequest?, after end: Double? = nil) {
         lock.withLock {
+            analyzer = nil
             request?.endAudio()
             request = next
             // Don't guess at an overlap when Apple supplies no word timings.
@@ -82,20 +89,21 @@ final class AppleRecording: VoiceRecording {
     private var recognizer: SFSpeechRecognizer?
     private var generation = 0
     private var recognition: SFSpeechRecognitionTask?
+    private var analyzer: LiveSpeechAnalyzer?
     private var shared = false
 
     // A reply can reuse prior permission, never request it. The playback graph
     // supplies the echo reference; refuse to monitor without voice processing.
     init?(language: String, playback: AVAudioEngine, result: @escaping NativeVoice.RecognitionCallback) {
         let locale = language == "auto" ? Locale.current : Locale(identifier: language)
-        guard let recognizer = SFSpeechRecognizer(locale: locale),
-              recognizer.supportsOnDeviceRecognition, recognizer.isAvailable,
-              playback.inputNode.isVoiceProcessingEnabled,
+        guard playback.inputNode.isVoiceProcessingEnabled,
               playback.inputNode.outputFormat(forBus: 0).sampleRate > 0,
               playback.inputNode.outputFormat(forBus: 0).channelCount > 0 else { return nil }
         self.result = result
         shared = true
-        start(recognizer, engine: playback)
+        work = Task { [weak self] in
+            await self?.start(locale, engine: playback)
+        }
     }
 
     init(language: String, result: @escaping NativeVoice.RecognitionCallback) {
@@ -110,10 +118,6 @@ final class AppleRecording: VoiceRecording {
                 return
             }
             let locale = language == "auto" ? Locale.current : Locale(identifier: language)
-            guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.supportsOnDeviceRecognition else {
-                result(.error("On-device dictation is unavailable for this language."))
-                return
-            }
             let status = await withCheckedContinuation { continuation in
                 SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
             }
@@ -128,7 +132,7 @@ final class AppleRecording: VoiceRecording {
                 result(.error("Allow Microphone access in System Settings."))
                 return
             }
-            self?.start(recognizer)
+            await self?.start(locale)
         }
     }
 
@@ -139,10 +143,26 @@ final class AppleRecording: VoiceRecording {
         return request
     }
 
-    private func start(_ recognizer: SFSpeechRecognizer, engine: AVAudioEngine = AVAudioEngine()) {
-        guard recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else {
-            result(.error("On-device dictation is unavailable."))
-            return
+    private func start(_ locale: Locale, engine: AVAudioEngine = AVAudioEngine()) async {
+        guard !Task.isCancelled else { return }
+        let live = await LiveSpeechAnalyzer.start(locale: locale) { [weak self] event in
+            switch event {
+            case .partial(let text): self?.result(.partial(text))
+            case .final(let text): self?.result(.final(text))
+            case .error: self?.result(.error("On-device dictation failed."))
+            }
+        }
+        guard !Task.isCancelled else { live?.cancel(); return }
+        if let live {
+            analyzer = live
+            audio.connect(live)
+        } else {
+            guard let legacy = SFSpeechRecognizer(locale: locale),
+                  legacy.supportsOnDeviceRecognition, legacy.isAvailable else {
+                result(.error("On-device dictation is unavailable for this language."))
+                return
+            }
+            recognizer = legacy
         }
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
@@ -150,7 +170,6 @@ final class AppleRecording: VoiceRecording {
             result(.error("No microphone is available."))
             return
         }
-        self.recognizer = recognizer
         self.engine = engine
         rearm(after: nil)
         if shared { input.isVoiceProcessingInputMuted = false }
@@ -212,13 +231,14 @@ final class AppleRecording: VoiceRecording {
     }
 
     func finish() {
-        guard recognition != nil else {
+        guard recognition != nil || analyzer != nil else {
             cancel()
             result(.final(""))
             return
         }
         guard engine != nil else { return }
         endAudio()
+        analyzer?.finish()
         work = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(8)) } catch { return }
             self?.result(.error("Dictation timed out."))
@@ -228,6 +248,8 @@ final class AppleRecording: VoiceRecording {
     func cancel() {
         generation += 1
         endAudio()
+        analyzer?.cancel()
+        analyzer = nil
         recognition?.cancel()
         recognition = nil
     }
