@@ -98,6 +98,25 @@ final class ServerSwitchConnectionTests: XCTestCase {
         XCTAssertTrue(hostStore.hosts.contains { $0.origin == other })
     }
 
+    func testSwitchingToASecondServerKeepsTheFirstSaved() throws {
+        let view = try connect(remote, probe: SwitchProbe { _ in true }, session: AppSessionStatus())
+
+        view.switchServer(to: .host(try XCTUnwrap(Origin(other))))
+
+        XCTAssertEqual(hostStore.hosts.map(\.origin), [remote, other],
+                       "Connecting to a second server dropped the first from the saved list")
+    }
+
+    func testAnUpgradedUsersLastServerIsKeptWhenTheyFirstSwitchAway() throws {
+        lastServer.remember(try XCTUnwrap(Origin(remote)))
+        let view = makeView(probe: SwitchProbe { _ in true }, session: AppSessionStatus())
+
+        view.switchServer(to: .host(try XCTUnwrap(Origin(other))))
+
+        XCTAssertEqual(hostStore.hosts.map(\.origin), [remote, other],
+                       "The last-used server was replaced instead of saved")
+    }
+
     func testAFailedTrayHostSwitchKeepsThePreviousConnection() throws {
         let probe = SwitchProbe { $0 == self.remote }
         let session = AppSessionStatus()

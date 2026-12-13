@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { COMPOSER, boot, horizontalOverflow, isolate, TOUCH_FLOOR } from '../support/app'
+import { COMPOSER, boot, horizontalOverflow, isolate, settled, TOUCH_FLOOR } from '../support/app'
 
 /**
  * The command card, in a real browser.
@@ -67,6 +67,37 @@ test.describe('the command card', () => {
     await expect(card.locator('img')).toHaveCount(0)
   })
 })
+
+for (const { width, height, mobile } of [
+  { width: 1440, height: 900, mobile: false },
+  { width: 390, height: 844, mobile: true },
+]) {
+  test.describe(`copying a suggested command at ${width}px`, () => {
+    test.use({ viewport: { width, height }, hasTouch: mobile, isMobile: mobile })
+
+    test('shows a banner without resizing the card', async ({ page, context }, testInfo) => {
+      await isolate(page, `needs-you-command-copy-${width}-${testInfo.workerIndex}`)
+      await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+      await raiseCommand(page, 'echo needs-you')
+      await boot(page, CHAT_PATH, COMPOSER)
+
+      const card = page.locator('.needs-you-card')
+      const ran = card.getByRole('button', { name: 'I ran it', exact: true })
+      await settled(card)
+      await expect(ran).toBeHidden()
+      const before = (await card.boundingBox())!
+
+      await card.getByRole('button', { name: 'Copy', exact: true }).click()
+      const banner = page.getByRole('status').filter({ hasText: 'Command copied' })
+      await expect(banner).toBeVisible()
+      await expect(card.getByRole('status')).toHaveCount(0)
+      await expect(ran).toBeVisible()
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('echo needs-you')
+      await settled(card)
+      expect((await card.boundingBox())!.height).toBe(before.height)
+    })
+  })
+}
 
 test.describe('the command card on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })

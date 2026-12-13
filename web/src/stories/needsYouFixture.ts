@@ -6,6 +6,7 @@
  */
 import { defineComponent, h, onBeforeUnmount, onMounted, ref, shallowRef, type Component } from 'vue'
 import type { RouteRecordRaw } from 'vue-router'
+import InAppToast from '../components/InAppToast.vue'
 import type { ChatAction, ChatActionKind, ChatActionState } from '../lib/types'
 import type { FixtureRoute } from './fixtureBoundary'
 import { hold } from './terminalFixtures'
@@ -52,6 +53,8 @@ function inertPage(label: string): Component {
 }
 
 export interface BodyOptions {
+  /** Mounts the app's out-of-flow toast stack for a body that uses it. */
+  showToasts?: boolean
   /** Renders the body inside a 390px container. */
   narrow?: boolean
   /** Replaces the clipboard write: `ok` resolves, `fail` rejects and the legacy copy refuses too. */
@@ -109,11 +112,14 @@ export function renderBody(component: Component, props: Record<string, unknown>,
       const failure = ref('')
       let restore: Array<() => void> = []
       const route = defineComponent({
-        render: () => h(component, {
-          ...props,
-          onNotice: (message: string) => { notice.value = message },
-          onError: (message: string) => { alert.value = message },
-        }),
+        render: () => [
+          h(component, {
+            ...props,
+            onNotice: (message: string) => { notice.value = message },
+            onError: (message: string) => { alert.value = message },
+          }),
+          options.showToasts ? h(InAppToast) : null,
+        ],
       })
       onMounted(() => {
         restore = stubBrowser(options)

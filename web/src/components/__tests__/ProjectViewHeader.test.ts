@@ -248,23 +248,23 @@ describe('ProjectView header', () => {
     expect(wrapper.emitted('pull-end')).toEqual([[140, 0.2]])
   })
 
-  it('folds New chat and Complete into the ⋯ menu on a phone, with CSS (headerFold.css)', async () => {
+  it('renders inline and compact variants of New chat and Complete', async () => {
     seed()
     const wrapper = await mountView()
-    // Both states are in the DOM; the shared fold classes pick one per width.
-    expect(wrapper.get('.project-new-chat').classes()).toContain('fold-wide')
-    expect(wrapper.findAll('button').find(b => b.text() === 'Complete')!.classes()).toContain('fold-wide')
+    // Both states are in the DOM; the pane-width rules choose which is visible.
+    expect(wrapper.get('.project-new-chat').classes()).toContain('project-action-inline')
+    expect(wrapper.findAll('button').find(b => b.text() === 'Complete')!.classes()).toContain('project-action-inline')
     await wrapper.get('[aria-label="Project actions"]').trigger('click')
     await flush()
     const items = wrapper.findAll('[role="menuitem"]')
     expect(items.map(i => i.text())).toEqual(['New chat', 'Complete', 'Delete project'])
-    expect(items.map(i => i.classes().includes('fold-phone'))).toEqual([true, true, false])
+    expect(items.map(i => i.classes().includes('project-action-compact'))).toEqual([true, true, false])
   })
 
   it('shows the ⋯ menu of an auto project only where the header folds', async () => {
     seed()
     const wrapper = await mountView('general')
-    expect(wrapper.get('.project-actions').classes()).toContain('fold-phone')
+    expect(wrapper.get('.project-actions').classes()).toContain('project-action-compact')
     expect(wrapper.find('.close-btn').attributes('aria-label')).toBe('Close project')
   })
 })

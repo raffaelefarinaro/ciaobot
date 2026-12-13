@@ -5,7 +5,7 @@
  * only on a phone, so close, title and actions share one row. CSS only, so the
  * header never waits on a media-query listener and both states are in the DOM.
  * Pulled in with `<style scoped src="./headerFold.css">` by each host
- * (SchedulePanel, ProjectView, TaskWorkspaceSurface), whose own markup and
+ * (SchedulePanel, TaskWorkspaceSurface), whose own markup and
  * slot content carry its scope.
  */
 @media (min-width: 768px) {
