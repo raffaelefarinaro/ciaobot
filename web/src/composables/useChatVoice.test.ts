@@ -9,7 +9,7 @@ const send = vi.fn(() => true)
 const draft = vi.fn()
 function pane(key: string, native = true) {
   if (native) vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage: post } } })
-  const state = reactive({ active: true, blocked: false, hasDraft: false, loading: false, streaming: false,
+  const state = reactive({ active: true, blocked: false, hasDraft: false, loading: false, streaming: false, update: '',
     reply: { key: 'old', text: 'Old reply' } })
   let voice!: ReturnType<typeof useChatVoice>
   const wrapper = mount(defineComponent({ setup() {
@@ -22,7 +22,60 @@ function last() { return post.mock.calls.at(-1)![0] }
 function event(type: string, text = '', id = last().id) {
   window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text } }))
 }
-afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks() })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); localStorage.clear() })
+
+test('a slow turn speaks a committed update without opening the mic or delaying the real reply', async () => {
+  vi.useFakeTimers()
+  const p = pane('slow')
+  p.voice.start()
+  event('final', 'Check the calendar')
+  p.state.streaming = true
+  p.state.update = 'I’m checking the calendar.'
+  await nextTick()
+  vi.advanceTimersByTime(4000)
+  expect(last()).toMatchObject({ op: 'speak', text: p.state.update })
+  expect(last()).not.toHaveProperty('monitor')
+  expect(p.voice.phase).toBe('thinking')
+  const cue = last().id
+  event('ready')
+  expect(p.voice.caption).toBe(p.state.update)
+  p.state.streaming = false
+  p.state.reply = { key: 'answer', text: 'You are free at three.' }
+  await nextTick()
+  event('end', '', cue)
+  expect(post.mock.calls.map(([m]) => m.op)).toEqual(['listen', 'speak', 'speak'])
+  expect(last()).toMatchObject({ text: p.state.reply.text, monitor: true })
+  event('end')
+  expect(last().op).toBe('listen')
+  p.voice.end()
+  p.close()
+})
+
+test('one acknowledgement during a quiet wait, cancelled on leave or muted output', async () => {
+  vi.useFakeTimers()
+  const p = pane('waiting')
+  p.voice.start()
+  event('final', 'Long request')
+  p.state.streaming = true
+  await nextTick()
+  vi.advanceTimersByTime(4000)
+  expect(last()).toMatchObject({ op: 'speak', text: 'I’m working on it.' })
+  event('end')
+  vi.advanceTimersByTime(30000)
+  expect(post).toHaveBeenCalledTimes(2)
+  p.state.update = 'I found three options.'
+  await nextTick()
+  expect(last().text).toBe(p.state.update)
+  p.voice.toggleSound()
+  expect(last().op).toBe('stop')
+  p.state.update = 'One more update.'
+  await nextTick()
+  vi.advanceTimersByTime(30000)
+  expect(last().op).toBe('stop')
+  p.voice.toggleSound()
+  p.voice.end()
+  p.close()
+})
 
 test('browser speech synthesis does not expose native-only Listen', () => {
   vi.stubGlobal('speechSynthesis', { speak: vi.fn() })

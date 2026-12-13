@@ -4853,6 +4853,11 @@ const voiceState = {
   get loading() { return view.messageHistoryLoading },
   get streaming() { return view.isStreaming },
   get reply() { return lastVoiceReply.value },
+  get update() {
+    if (!view.isStreaming) return ''
+    const step = view.currentTimeline[liveCommittedIndex.value]
+    return step?.kind === 'text' ? plainText(step.content) : ''
+  },
 }
 // The voice dock unmounts the textarea, so save its range before opening it.
 let dictation: { text: string; start: number; end: number } | undefined

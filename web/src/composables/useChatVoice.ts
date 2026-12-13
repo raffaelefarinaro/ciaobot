@@ -9,6 +9,7 @@ type VoiceState = {
   blocked: boolean
   hasDraft: boolean
   streaming: boolean
+  update?: string
   loading: boolean
   reply?: { key: string; text: string }
 }
@@ -73,7 +74,47 @@ export function useChatVoice(
   const ready = (dictation = false) => active() && !state.blocked && !state.loading && (dictation || !state.hasDraft)
   const latest = () => state.reply?.key ?? ''
 
+  // A progress cue is output-only. Its completion must never start capture
+  // or mark a reply as heard. Only read finished, user-visible text steps.
+  let cue: { id: string; text: string } | undefined
+  let cueTimer: ReturnType<typeof setTimeout> | undefined
+  let lastCue = ''
+  let nextCueAt = 0
+  function clearCue(replacing = false) {
+    clearTimeout(cueTimer)
+    cueTimer = undefined
+    if (cue && !replacing) bridge?.postMessage({ op: 'stop', id: cue.id })
+    cue = undefined
+    lastCue = ''
+    nextCueAt = 0
+  }
+  function scheduleCue() {
+    if (!session || !ready() || !state.streaming || voice.phase !== 'thinking' || !voice.sound ||
+        cue || cueTimer !== undefined || session.needsGesture) return
+    if (lastCue && (!state.update || state.update === lastCue)) return
+    const delay = nextCueAt ? nextCueAt - Date.now() : 4000
+    if (delay > 0) {
+      nextCueAt = Date.now() + delay
+      cueTimer = setTimeout(() => { cueTimer = undefined; scheduleCue() }, delay)
+      return
+    }
+    const update = state.update?.trim()
+    const sentence = update?.match(/^.{1,180}?[.!?](?=\s|$)/u)?.[0]
+    const text = sentence || (update && update.length <= 180 ? update : '')
+    if (!text && lastCue) return
+    const acknowledgement: Record<string, string> = {
+      'it-IT': 'Ci sto lavorando.', 'tr-TR': 'Üzerinde çalışıyorum.', 'es-ES': 'Estoy en ello.',
+      'de-DE': 'Ich arbeite daran.', 'fr-FR': 'Je m’en occupe.',
+    }
+    cue = { id: requestID(), text: text || acknowledgement[voice.language] || 'I’m working on it.' }
+    lastCue = state.update || cue.text
+    nextCueAt = Date.now() + 20000
+    bridge?.postMessage({ op: 'speak', ...cue, language: voice.language, rate: voice.rate, output: voice.output })
+  }
+  watch(() => state.update, scheduleCue)
+
   function cancel() {
+    clearCue()
     clearTimeout(timer)
     const id = current
     current = ''
@@ -154,10 +195,12 @@ export function useChatVoice(
   function reconcile() {
     if (!session || !ready()) return
     if (state.streaming) {
+      if (session.waiting === 'running' && voice.phase === 'thinking') return
       session.waiting = 'running'
       cancel()
       voice.phase = 'thinking'
       voice.caption = ''
+      scheduleCue()
       return
     }
     const reply = state.reply
@@ -169,7 +212,12 @@ export function useChatVoice(
         if (voice.follow) listen()
         else end()
       }
-      if (voice.sound) speak(reply.key, reply.text, finish, true)
+      // Native speak replaces current playback atomically. An explicit Stop
+      // here would revoke the next conversational microphone request.
+      if (voice.sound) {
+        clearCue(true)
+        speak(reply.key, reply.text, finish, true)
+      }
       else finish()
     } else if (session.waiting === 'running') {
       session.waiting = false
@@ -196,6 +244,17 @@ export function useChatVoice(
     listen(dictation)
   }
   function receive({ id, type, text, mic, output, reason }: VoiceEvent) {
+    if (cue && id === cue.id) {
+      if (type === 'ready') voice.caption = cue.text
+      if (type === 'level') appendLevel(voice.levels.output, output)
+      if (type === 'end' || type === 'error') {
+        cue = undefined
+        voice.caption = ''
+        voice.levels.output.length = 0
+        scheduleCue()
+      }
+      return
+    }
     if (!id || current !== id || !active()) return
     if (type === 'level') {
       if (!voice.muted && (capture || automaticReply)) appendLevel(voice.levels.mic, mic)
@@ -261,6 +320,9 @@ export function useChatVoice(
   }
   function interrupt() {
     if (voice.phase === 'thinking' && !current) {
+      clearCue()
+      voice.caption = ''
+      voice.levels.output.length = 0
       if (state.streaming) stopTurn()
       else end()
       return
@@ -281,6 +343,11 @@ export function useChatVoice(
   }
   function toggleSound() {
     voice.sound = !voice.sound
+    if (!voice.sound && voice.phase === 'thinking') {
+      clearCue()
+      voice.caption = ''
+      voice.levels.output.length = 0
+    }
     if (!voice.sound && voice.playing) interrupt()
   }
   function onEvent(event: Event) {

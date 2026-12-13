@@ -545,7 +545,9 @@ The Mac and iPhone apps expose `window.webkit.messageHandlers.ciaoVoice`. Regula
 
 **Voice settings → Output** saves the choice on this device. Each `speak` request, including **Listen**, carries `output: 'phonon'` (Toby, English, default) or `'apple'`. If not bundled, Phonon downloads about 103 MB on first use. Apple handles microphone transcription and non-English speech. Native `loading` updates appear in the dock or beside **Stop**. `ready` restores the current chunk’s caption; `fallback` explains the switch to Apple in a toast.
 
-For an automatic reply, `speak` carries `monitor: true` or `false` according to mic mute. Standalone playback omits the field. `level` events drive the two traces; volume alone never changes turns. A native `interrupt` event promotes the same recognition session, preserving the opening words. A late playback `end` cannot end that capture.
+While **Thinking · Mic paused** is visible, speech is not recorded. After four seconds the app speaks a short completed update or a single acknowledgement. Further updates are spaced at least twenty seconds apart. **Voice settings → Spoken replies** controls both updates and answers. Stop cancels the running turn, Skip cuts a spoken answer short, and End closes voice mode.
+
+For an automatic reply, `speak` carries `monitor: true` or `false` according to mic mute. Standalone playback and progress updates omit the field. `level` events drive the two traces; volume alone never changes turns. A native `interrupt` event promotes the same recognition session, preserving the opening words. A late playback `end` cannot end that capture.
 
 For device QA, try a short clap and then a full sentence over a spoken reply. Check the speaker at normal volume as well as headphones. The clap and speaker echo should leave playback running; sustained speech should stop it and submit the sentence once, including its first word. Repeat while muted and with standalone **Listen**: neither should capture speech.
 
