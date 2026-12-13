@@ -1,7 +1,9 @@
 import AVFoundation
+import OSLog
 
 @MainActor
 final class NativeVoice {
+    private static let log = Logger(subsystem: "app.ciaobot.voice", category: "overlap")
     enum Recognition {
         case partial(String), final(String), error(String), level(Float, Double), limit
     }
@@ -21,6 +23,8 @@ final class NativeVoice {
     private var gate: BargeIn?
     private var promoted = false
     private var monitorGeneration = 0
+    private var retry: Task<Void, Never>?
+    private var retries = 0
     private var silence: Task<Void, Never>?
 
     init(emit: @escaping ([String: String]) -> Void,
@@ -44,6 +48,9 @@ final class NativeVoice {
     }
 
     private func stopPlayback() {
+        retry?.cancel()
+        retry = nil
+        retries = 0
         pendingMonitor = nil
         conversation = nil
         gate = nil
@@ -124,6 +131,7 @@ final class NativeVoice {
 
     private func promote(_ text: String, id: String) {
         // Keep the very same request and tap, including the first words.
+        Self.log.info("Confirmed voice interruption")
         stopPlayback()
         promoted = true
         emit(["id": id, "type": "interrupt", "text": text])
@@ -145,12 +153,12 @@ final class NativeVoice {
                 }
             case .partial(let text), .final(let text):
                 guard let confirmed = gate?.confirm(text) else {
-                    if case .final = result { monitor(false) }
+                    if case .final = result { restartMonitor(afterError: false) }
                     return
                 }
                 promote(confirmed, id: id)
             case .error:
-                monitor(false)
+                restartMonitor(afterError: true)
                 return
             }
         }
@@ -177,7 +185,31 @@ final class NativeVoice {
         }
     }
 
+    // A recognizer can finish early on an echo or a short sound. Its task
+    // is terminal, but the rest of the reply must still be interruptible.
+    private func restartMonitor(afterError: Bool) {
+        monitor(false)
+        guard retries < 3 else {
+            Self.log.error("Speech monitor retry limit reached")
+            return
+        }
+        retries += 1
+        Self.log.info("Rearming speech monitor, attempt \(self.retries), error: \(afterError)")
+        if !afterError {
+            monitor(true)
+            return
+        }
+        let delay = 200 * retries
+        retry = Task { [weak self, generation, monitorGeneration] in
+            do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+            guard let self, self.generation == generation, self.monitorGeneration == monitorGeneration else { return }
+            self.monitor(true)
+        }
+    }
+
     private func monitor(_ enabled: Bool) {
+        retry?.cancel()
+        retry = nil
         guard let playback, let conversation, enabled != (recording != nil) else { return }
         monitorGeneration += 1
         if enabled {
@@ -186,6 +218,8 @@ final class NativeVoice {
                 guard let self, self.generation == generation, self.monitorGeneration == monitorGeneration else { return }
                 self.receive(result)
             }
+            if recording == nil { restartMonitor(afterError: true) }
+            else { Self.log.info("Reply speech monitor started") }
         } else {
             gate = nil
             recording?.cancel()

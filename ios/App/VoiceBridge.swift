@@ -109,13 +109,45 @@ enum VoiceMeter {
     }
 }
 
+@MainActor
+final class MonitorRecovery {
+    private var attempts = 0
+    private var pending: Task<Void, Never>?
+
+    func reset() {
+        pending?.cancel()
+        pending = nil
+        attempts = 0
+    }
+
+    @discardableResult
+    func restart(failed: Bool, start: @escaping @MainActor () -> Void) -> Task<Void, Never>? {
+        pending?.cancel()
+        guard attempts < 3 else { return nil }
+        attempts += 1
+        guard failed else {
+            start()
+            return nil
+        }
+        let delay = 200 * attempts
+        pending = Task {
+            do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+            guard !Task.isCancelled else { return }
+            start()
+        }
+        return pending
+    }
+}
+
 /// Count captured audio rather than elapsed time between recognition callbacks.
-/// Silence invalidates the hypothesis, but short gaps between words are fine.
 struct SpeechGate {
     private let spoken: String
     private var active = 0.0
+    private var span = 0.0
     private var quiet = 0.0
     private var candidate: String?
+    private var age = 0.0
+    private var echo = false
     private var discarded = ""
     private var latest = ""
 
@@ -126,17 +158,26 @@ struct SpeechGate {
     }
 
     mutating func sample(level: Float, seconds: Double) {
-        if level > 0.24 {
+        age += seconds
+        // -54 dBFS on the iOS meter. Only bridge a gap once speech resumes.
+        if level >= 0.10 {
+            if quiet >= 0.35 { discard() }
+            span += seconds + (active > 0 ? quiet : 0)
             active += seconds
             quiet = 0
         } else {
             quiet += seconds
-            if quiet >= 0.4 {
-                active = 0
-                discarded = latest
-                candidate = nil
-            }
+            // Allow a late transcript, but don't credit known playback echo.
+            if quiet >= 0.65 || (echo && quiet >= 0.35) { discard() }
         }
+    }
+
+    private mutating func discard() {
+        active = 0
+        span = 0
+        discarded = latest
+        candidate = nil
+        echo = false
     }
 
     func transcript(_ text: String) -> String {
@@ -151,10 +192,15 @@ struct SpeechGate {
         // Partial hypotheses often have zero-duration segments. Require more
         // than a stray word unless the recognizer timed a sustained utterance.
         let sustained = words.contains(" ") || (discarded.isEmpty && (segmentCount > 1 || speechDuration >= 0.8))
-        candidate = sustained && !words.isEmpty && !spoken.contains(words) ? phrase : nil
+        echo = !words.isEmpty && spoken.contains(words)
+        candidate = sustained && !words.isEmpty && !echo ? phrase : nil
+        age = 0
     }
 
-    var interruption: String? { active >= 1.0 ? candidate : nil }
+    var interruption: String? {
+        guard span.nextUp >= 1, active >= 0.6 * span, age <= 1 else { return nil }
+        return candidate
+    }
 }
 
 /// A pooled page can outlive its time on screen. Bind each operation to both
@@ -175,6 +221,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     private var speaker: AVSpeechSynthesizer?
     private var synthesis: Task<Void, Never>?
     private var pendingMonitor: Bool?
+    private let recovery = MonitorRecovery()
     private var player: AVAudioPlayerNode?
     private var queued = 0
     private var rendered = false
@@ -284,6 +331,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     private func stopPlayback() {
+        recovery.reset()
         guard speaker != nil else { return }
         synthesis?.cancel()
         synthesis = nil
@@ -435,7 +483,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                 checkInterruption()
             }
             if speaker != nil {
-                if failed || result?.isFinal == true { monitor(false) }
+                if failed || result?.isFinal == true { restartMonitor(failed: failed) }
                 return
             }
             if result?.isFinal != true && !failed { return }
@@ -465,48 +513,69 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         partial(text)
     }
 
-    private func monitor(_ enabled: Bool) {
+    private func restartMonitor(failed: Bool) {
+        stopMonitoring()
+        recovery.restart(failed: failed) { [weak self, captureToken] in
+            guard let self, self.captureToken == captureToken else { return }
+            self.monitor(true, rearming: true)
+        }
+    }
+
+    private func stopMonitoring() {
+        guard let engine, let request else { return }
+        captureToken = UUID()
+        engine.inputNode.isVoiceProcessingInputMuted = true
+        engine.inputNode.removeTap(onBus: 0)
+        request.endAudio()
+        self.request = nil
+        recognition?.cancel()
+        recognition = nil
+        gate = nil
+        emit("level", mic: 0)
+    }
+
+    private func monitor(_ enabled: Bool, rearming: Bool = false) {
+        guard conversational, speaker != nil else { return }
+        if !enabled { recovery.reset() }
         if pendingMonitor != nil {
             pendingMonitor = enabled
             return
         }
-        guard let engine, enabled != (request != nil) else { return }
         if !enabled {
-            captureToken = UUID()
-            engine.inputNode.isVoiceProcessingInputMuted = true
-            engine.inputNode.removeTap(onBus: 0)
-            request?.endAudio()
-            request = nil
-            recognition?.cancel()
-            recognition = nil
-            gate = nil
-            emit("level", mic: 0)
+            stopMonitoring()
             return
         }
+        guard let engine, request == nil else { return }
         // Only explicit dictation asks for permission. Never prompt during playback.
         let locale = language == "auto" ? Locale.current : Locale(identifier: language)
         guard AVAudioApplication.shared.recordPermission == .granted,
               SFSpeechRecognizer.authorizationStatus() == .authorized,
               let recognizer = SFSpeechRecognizer(locale: locale), recognizer.supportsOnDeviceRecognition,
               let view, visible(view), view.window?.windowScene?.activationState == .foregroundActive else { return }
-        let running = engine.isRunning
-        if running { engine.pause() }
+        // A terminal recognition task doesn't require restarting the player.
+        let paused = !rearming && engine.isRunning
+        if paused { engine.pause() }
         do {
-            try configureSession(.playAndRecord, mode: .voiceChat)
+            if !rearming {
+                try configureSession(.playAndRecord, mode: .voiceChat)
+                if !engine.inputNode.isVoiceProcessingEnabled {
+                    try engine.inputNode.setVoiceProcessingEnabled(true)
+                }
+            }
             let input = engine.inputNode
-            if !input.isVoiceProcessingEnabled { try input.setVoiceProcessingEnabled(true) }
             if capture(engine, recognizer: recognizer) {
                 input.isVoiceProcessingInputMuted = false
                 gate = SpeechGate(spoken: spoken)
             } else {
                 input.isVoiceProcessingInputMuted = true
+                restartMonitor(failed: true)
             }
-            if running { try engine.start() }
+            if paused { try engine.start() }
         } catch {
             monitor(false)
             do {
                 try configureSession(.playback, mode: .spokenAudio)
-                if running { try engine.start() }
+                if paused { try engine.start() }
             } catch { complete("end") }
         }
     }

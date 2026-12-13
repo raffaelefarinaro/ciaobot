@@ -111,9 +111,14 @@ final class AppleRecording: VoiceRecording {
     }
 
     // The audio thread must not inherit main-actor isolation.
-    private nonisolated static func installTap(_ input: AVAudioInputNode, request: SFSpeechAudioBufferRecognitionRequest,
+    nonisolated static func installTap(_ input: AVAudioInputNode, request: SFSpeechAudioBufferRecognitionRequest,
                                                result: @escaping NativeVoice.RecognitionCallback) {
-        input.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+        // VoiceProcessingIO can advertise the mic plus two playback reference
+        // channels. Ask the voice processor for just its near-end speech.
+        let format = input.outputFormat(forBus: 0)
+        let mono = input.isVoiceProcessingEnabled && format.channelCount > 1
+            ? AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 1) : nil
+        input.installTap(onBus: 0, bufferSize: 1024, format: mono) { buffer, _ in
             request.append(buffer)
             let level = VoiceMeter.level(buffer)
             let seconds = Double(buffer.frameLength) / buffer.format.sampleRate

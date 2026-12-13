@@ -63,6 +63,32 @@ final class VoiceTests: XCTestCase {
         XCTAssertNil(dictating.control("stop"))
     }
 
+    @MainActor
+    func testRejectedFinalAndTransientErrorRearmUntilRetryLimit() async {
+        let recovery = MonitorRecovery()
+        var starts = 0
+        recovery.restart(failed: false) { starts += 1 }
+        XCTAssertEqual(starts, 1)
+        let retry = recovery.restart(failed: true) { starts += 1 }
+        XCTAssertEqual(starts, 1)
+        await retry?.value
+        XCTAssertEqual(starts, 2)
+        for _ in 0..<5 { recovery.restart(failed: false) { starts += 1 } }
+        XCTAssertEqual(starts, 3)
+        recovery.reset()
+        recovery.restart(failed: false) { starts += 1 }
+        XCTAssertEqual(starts, 4)
+    }
+
+    @MainActor
+    func testMuteOrPlaybackEndCancelsPendingRestart() async {
+        let recovery = MonitorRecovery()
+        let retry = recovery.restart(failed: true) { XCTFail("Opened mic after stop") }
+        recovery.reset()
+        await retry?.value
+        XCTAssertTrue(retry?.isCancelled == true)
+    }
+
     func testInterruptionRequiresOneFullSecond() {
         var gate = SpeechGate(spoken: "Your answer")
         gate.heard("wait please")
@@ -70,6 +96,57 @@ final class VoiceTests: XCTestCase {
         XCTAssertNil(gate.interruption)
         gate.sample(level: 0.5, seconds: 0.01)
         XCTAssertEqual(gate.interruption, "wait please")
+    }
+
+    func testQuietSpeechBridgesOnlyInternalWordGaps() {
+        var gate = SpeechGate(spoken: "Your answer")
+        gate.sample(level: 0.10, seconds: 0.38)
+        gate.sample(level: 0, seconds: 0.18)
+        gate.heard("actually wait")
+        gate.sample(level: 0.10, seconds: 0.42)
+        XCTAssertNil(gate.interruption)
+        gate.sample(level: 0.10, seconds: 0.06)
+        XCTAssertEqual(gate.interruption, "actually wait")
+    }
+
+    func testTrailingSilenceAndSparseNoiseDoNotCompleteASecond() {
+        var gate = SpeechGate(spoken: "Your answer")
+        gate.sample(level: 0.5, seconds: 0.85)
+        gate.sample(level: 0, seconds: 0.2)
+        gate.heard("actually wait")
+        XCTAssertNil(gate.interruption)
+        gate.sample(level: 0, seconds: 0.5)
+        for _ in 0..<4 {
+            gate.sample(level: 0.5, seconds: 0.1)
+            gate.sample(level: 0, seconds: 0.25)
+        }
+        gate.heard("please stop")
+        XCTAssertNil(gate.interruption)
+    }
+
+    func testRecognitionLagDoesNotJoinSeparateBursts() {
+        var gate = SpeechGate(spoken: "Your answer")
+        gate.sample(level: 0.5, seconds: 1.1)
+        gate.sample(level: 0, seconds: 0.42)
+        gate.heard("change my order")
+        XCTAssertEqual(gate.interruption, "change my order")
+        gate.sample(level: 0, seconds: 0.3)
+        gate.heard("change my order please")
+        XCTAssertNil(gate.interruption)
+        gate.sample(level: 0.5, seconds: 0.6)
+        gate.heard("change my order please wait a second")
+        XCTAssertNil(gate.interruption)
+        gate.sample(level: 0.5, seconds: 0.4)
+        XCTAssertEqual(gate.interruption, "wait a second")
+    }
+
+    func testStaleWordsAndLowNoiseCannotInterrupt() {
+        var gate = SpeechGate(spoken: "Your answer")
+        gate.sample(level: 0.07, seconds: 2)
+        gate.heard("wait please")
+        XCTAssertNil(gate.interruption)
+        gate.sample(level: 0.5, seconds: 1.2)
+        XCTAssertNil(gate.interruption)
     }
 
     func testBriefWordFollowedByContinuousNoiseCannotInterrupt() {
@@ -91,6 +168,10 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(level(0), 0)
         XCTAssertLessThan(level(0.01), level(0.1))
         XCTAssertEqual(level(1), 1)
+        var gate = SpeechGate(spoken: "Your answer")
+        for _ in 0..<10 { gate.sample(level: level(0.002), seconds: 0.1) }
+        gate.heard("please stop")
+        XCTAssertEqual(gate.interruption, "please stop")
     }
 
     func testNoiseEchoAndShortSpeechCannotInterrupt() {

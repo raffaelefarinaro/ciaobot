@@ -24,6 +24,7 @@ struct BargeIn {
     private static let minimumVoicedSeconds = 1.0
     private let reply: String
     private var voiced = 0.0
+    private var span = 0.0
     private var gap = 0.0
     private var candidate: String?
     private var age = 0.0
@@ -34,27 +35,38 @@ struct BargeIn {
         text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
     }
 
+    private var interruption: String? {
+        guard span >= Self.minimumVoicedSeconds, voiced >= 0.6 * span,
+              gap < 0.65, age < 0.8 else { return nil }
+        return candidate
+    }
+
     @discardableResult
     mutating func sample(level: Float, seconds: Double) -> String? {
         age += seconds
-        if level >= 0.24 {
+        // The processed mic can be much quieter than the raw mic. Count a
+        // short word gap only when speech resumes, never as trailing silence.
+        if level >= 0.11 {
+            if gap >= 0.35 {
+                voiced = 0
+                span = 0
+                candidate = nil
+            }
+            span += seconds + (voiced > 0 ? gap : 0)
             voiced += seconds
             gap = 0
         } else {
             gap += seconds
-            if gap >= 0.3 {
-                voiced = 0
-                candidate = nil
-            }
+            return nil
         }
-        return voiced >= Self.minimumVoicedSeconds && age <= 0.4 ? candidate : nil
+        return interruption
     }
 
     mutating func confirm(_ text: String) -> String? {
         let words = Self.words(text)
         candidate = words.isEmpty || reply.contains(words) ? nil : text
         age = 0
-        return voiced >= Self.minimumVoicedSeconds ? candidate : nil
+        return interruption
     }
 }
 

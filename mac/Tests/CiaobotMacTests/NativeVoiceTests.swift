@@ -24,7 +24,7 @@ final class NativeVoiceTests: XCTestCase {
             }
             try ApplePlayback.configureDuplex(engine)
             XCTAssertTrue(engine.inputNode.isVoiceProcessingInputMuted)
-            engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { @Sendable _, _ in }
+            AppleRecording.installTap(engine.inputNode, request: AppleRecording.makeRequest(), result: { _ in })
             if !alreadyPlaying { connectPlayer() }
             engine.mainMixerNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { @Sendable _, _ in }
             defer {
@@ -36,6 +36,7 @@ final class NativeVoiceTests: XCTestCase {
                            engine.outputNode.inputFormat(forBus: 0).sampleRate)
             try engine.start()
             XCTAssertTrue(engine.isRunning)
+            XCTAssertEqual(engine.inputNode.outputFormat(forBus: 0).channelCount, 1)
         }
     }
 
@@ -99,6 +100,28 @@ final class NativeVoiceTests: XCTestCase {
         var stale = BargeIn(reply: "Welcome")
         XCTAssertNil(stale.confirm("hmm"))
         for _ in 0..<12 { XCTAssertNil(stale.sample(level: 0.7, seconds: 0.1)) }
+    }
+
+    func testQuietSpeechWithWordGapsAndDelayedRecognitionCanInterrupt() {
+        var gate = BargeIn(reply: "Let me finish the answer.")
+        gate.sample(level: 0.15, seconds: 0.38)
+        gate.sample(level: 0, seconds: 0.18)
+        XCTAssertNil(gate.confirm("actually wait"))
+        XCTAssertNil(gate.sample(level: 0.16, seconds: 0.42))
+        XCTAssertEqual(gate.sample(level: 0.15, seconds: 0.06), "actually wait")
+        var late = BargeIn(reply: "All done.")
+        late.sample(level: 0.5, seconds: 1.15)
+        late.sample(level: 0, seconds: 0.42)
+        XCTAssertEqual(late.confirm("change my order"), "change my order")
+    }
+
+    func testBackgroundNoiseAndOneBriefWordCannotAccumulateIntoSpeech() {
+        var gate = BargeIn(reply: "Here is your reply")
+        for _ in 0..<15 { XCTAssertNil(gate.sample(level: 0.07, seconds: 0.1)) }
+        XCTAssertNil(gate.confirm("hey"))
+        gate.sample(level: 0.6, seconds: 0.2)
+        gate.sample(level: 0, seconds: 0.5)
+        for _ in 0..<15 { XCTAssertNil(gate.sample(level: 0.3, seconds: 0.1)) }
     }
     func testInterruptionRevokesFollowUpButPreservesOnlyAFreshGesture() {
         let now = Date()
@@ -292,6 +315,22 @@ final class NativeVoiceTests: XCTestCase {
             ["id": "a", "type": "partial", "text": "please change"],
             ["id": "a", "type": "final", "text": "please change it"]
         ])
+    }
+
+    func testRejectedFinalDoesNotDisarmTheRemainderOfPlayback() {
+        let playback = Playback()
+        var events = [[String: String]]()
+        let voice = NativeVoice(emit: { events.append($0) }, playback: { playback })
+        voice.receive(["op": "speak", "id": "a", "language": "auto", "text": "Welcome",
+                       "monitor": true], activated: true)
+        playback.callbacks[0](.final("welcome"))
+        XCTAssertEqual(playback.callbacks.count, 2)
+        let callback = playback.callbacks.last!
+        callback(.level(0.45, 1.1))
+        callback(.partial("I would like"))
+        callback(.final("I would like to interrupt"))
+        XCTAssertEqual(events.last?["text"], "I would like to interrupt")
+        XCTAssertTrue(playback.stopped)
     }
 
     func testNoCloudRecognitionRequest() {
