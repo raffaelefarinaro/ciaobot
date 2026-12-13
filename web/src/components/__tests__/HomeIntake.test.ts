@@ -1128,15 +1128,44 @@ describe('HomeIntake quick variant', () => {
     }
   })
 
-  it('quick variant hides the attach button and marks the quick layout', async () => {
+  it('quick variant shows the attach button and marks the quick layout', async () => {
     const ctx = setup()
-    expect(ctx.wrapper.findComponent(ComposerAttachButton).exists()).toBe(false)
+    expect(ctx.wrapper.findComponent(ComposerAttachButton).exists()).toBe(true)
     expect(ctx.wrapper.get('.home-intake').classes()).toContain('home-intake--quick')
     ctx.wrapper.unmount()
     const home = mount(HomeIntake)
     expect(home.findComponent(ComposerAttachButton).exists()).toBe(true)
     expect(home.get('.home-intake').classes()).not.toContain('home-intake--quick')
     home.unmount()
+  })
+
+  it('quick variant sends a file picked through Attach with the message and writes no ciao-* key', async () => {
+    const { FakeXhr, urls } = fakeXhr(200, { file_refs: [{ ref: PDF_REF, name: 'brief.pdf' }] })
+    vi.stubGlobal('XMLHttpRequest', FakeXhr)
+    try {
+      const ctx = setup()
+      const setItem = vi.spyOn(Storage.prototype, 'setItem')
+      const input = ctx.wrapper.get<HTMLInputElement>('input[type=file]')
+      const picker = vi.spyOn(input.element, 'click').mockImplementation(() => {})
+      await ctx.wrapper.get('button[aria-label="Attach files"]').trigger('click')
+      expect(picker).toHaveBeenCalledTimes(1)
+      Object.defineProperty(input.element, 'files', { configurable: true, value: [new File(['x'], 'brief.pdf', { type: 'application/pdf' })] })
+      await input.trigger('change')
+      await vi.waitFor(() => expect(ctx.wrapper.find('.file-chip-name').exists()).toBe(true))
+      await ctx.prompt().setValue('Summarise this')
+      await ctx.send()
+      expect(urls).toHaveLength(1)
+      expect(urls[0]).toContain('/api/chats/new-chat/attachments')
+      expect(ctx.submitPrompt).toHaveBeenCalledWith('new-chat', 'Summarise this', {
+        imageRefs: [], files: [{ ref: PDF_REF, name: 'brief.pdf' }],
+      })
+      expect(ctx.addPendingFiles).not.toHaveBeenCalled()
+      expect(ctx.wrapper.emitted('created')).toEqual([['new-chat']])
+      expect(setItem.mock.calls.map(([key]) => key).filter(key => key.startsWith('ciao-'))).toEqual([])
+      ctx.wrapper.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('quick variant exposes escapeTaken while a picker is opening or a send is in flight', async () => {

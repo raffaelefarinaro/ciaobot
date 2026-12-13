@@ -135,7 +135,6 @@
 
         <input ref="fileInput" class="composer-attach-input" type="file" multiple hidden @change="composer.handleFileSelect" />
         <ComposerAttachButton
-          v-if="!quick"
           :in-place-available="composer.dropHost === 'native'"
           :disabled="starting"
           @copy="fileInput?.click()"

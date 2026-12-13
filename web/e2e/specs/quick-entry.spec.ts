@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { horizontalOverflow, isolate } from '../support/app'
+import { attachComposerFile, horizontalOverflow, isolate } from '../support/app'
 
 /**
  * The quick entry page (`/quick`) that Ciaobot for Mac's New Chat panel hosts:
@@ -159,7 +159,8 @@ test('leaves the main window\'s saved state alone', async ({ page }) => {
   await expect.poll(async () => (await quickMessages(page)).some(m => m.type === 'hello' && m.state === 'ready')).toBe(true)
   expect(await page.evaluate(() => (window as unknown as { __writes: string[] }).__writes)).toEqual([])
 
-  await page.locator('.composer-attach-input').setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: PNG_1X1 })
+  // Through the visible Attach button and the browser's file chooser.
+  await attachComposerFile(page, { name: 'shot.png', mimeType: 'image/png', buffer: PNG_1X1 })
   await expect(page.locator('.image-preview')).toHaveCount(1)
   await prompt(page).fill('Look at this')
   await send(page).click()

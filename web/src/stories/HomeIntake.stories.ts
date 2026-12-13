@@ -148,7 +148,7 @@ export const Narrow: Story = {
   },
 }
 
-// The quick entry bar (/quick): the composer alone, with no Attach button,
+// The quick entry bar (/quick): the composer alone, Attach included,
 // and Send disabled until there is text.
 const QuickHomeIntake = defineComponent({ name: 'QuickHomeIntake', setup: () => () => h(HomeIntake, { variant: 'quick' }) })
 
@@ -158,7 +158,7 @@ export const Quick: Story = {
   play: async ({ canvas }) => {
     await assertFenceQuiet(canvas)
     expect(promptBox(canvas).value).toBe('')
-    expect(canvas.queryByRole('button', { name: /^Attach/ })).toBeNull()
+    expect(canvas.getByRole('button', { name: /^Attach/ })).toBeTruthy()
     expect(canvas.getByRole('button', { name: /Choose a project for the new chat — default General/ })).toBeTruthy()
     const send = canvas.getByRole('button', { name: 'Send' }) as HTMLButtonElement
     expect(send.disabled).toBe(true)
