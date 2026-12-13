@@ -6,10 +6,13 @@ import { useChatVoice } from './useChatVoice'
 import { pendingConfirm } from '../lib/confirm'
 
 const post = vi.fn()
+const conversation = vi.fn()
 const send = vi.fn(() => true)
 const draft = vi.fn()
 function pane(key: string, native = true) {
-  if (native) vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage: post } } })
+  if (native) vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: {
+    postMessage: (message: { op: string }) => (message.op === 'conversation' ? conversation : post)(message),
+  } } })
   const state = reactive({ active: true, blocked: false, hasDraft: false, loading: false, streaming: false, update: '',
     queued: false, liveText: '', reply: { key: 'old', text: 'Old reply' } })
   let voice!: ReturnType<typeof useChatVoice>
@@ -25,12 +28,12 @@ function event(type: string, text = '', id = last().id) {
 }
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); localStorage.clear() })
 
-test('listen sends only the remembered device language and request ID', async () => {
+test('only standalone dictation requests continuous capture with the remembered language', async () => {
   const fetch = vi.fn()
   vi.stubGlobal('fetch', fetch)
   const p = pane('language')
   p.voice.start(true)
-  expect(last()).toEqual({ op: 'listen', language: 'auto', id: expect.any(String) })
+  expect(last()).toEqual({ op: 'listen', language: 'auto', continuous: true, id: expect.any(String) })
   p.voice.language = 'it-IT'
   await nextTick()
   p.close()
@@ -92,21 +95,42 @@ test('typing beats pending Send, partials and late finals, including during navi
   p.close()
 })
 
-test('Mac and iPhone leave three visible seconds after filtering short pauses', () => {
+test('standalone dictation stays open through long pauses without a countdown', () => {
   vi.useFakeTimers()
   const p = pane('phone')
   p.voice.start(true)
   event('partial', 'One moment')
   event('silence', '3350')
-  vi.advanceTimersByTime(350)
-  expect(p.voice.countdown).toBe(3000)
+  vi.advanceTimersByTime(60000)
+  expect(p.voice.countdown).toBe(0)
+  expect(p.voice.phase).toBe('dictating')
+  expect(conversation).not.toHaveBeenCalled()
+  p.voice.submit()
+  expect(last().op).toBe('finish')
   p.close()
 })
 
-test.each([true, false])('silence is native timed, extendable, and scoped to this capture (dictation %s)', dictating => {
+test('conversation stays awake through thinking and releases on teardown', async () => {
+  vi.useFakeTimers()
+  const p = pane('awake')
+  p.voice.start()
+  expect(conversation).toHaveBeenCalledWith({ op: 'conversation', active: true })
+  event('partial', 'One moment')
+  event('silence', '3350')
+  vi.advanceTimersByTime(350)
+  expect(p.voice.countdown).toBe(3000)
+  event('final', 'One moment')
+  p.state.streaming = true
+  await nextTick()
+  expect(conversation).toHaveBeenCalledTimes(1)
+  p.close()
+  expect(conversation).toHaveBeenLastCalledWith({ op: 'conversation', active: false })
+})
+
+test('conversation silence is native timed, extendable, and scoped to this capture', () => {
   vi.useFakeTimers()
   const p = pane('silence')
-  p.voice.start(dictating)
+  p.voice.start()
   const id = last().id
   event('partial', 'Keep this')
   event('silence', '2500')
@@ -130,7 +154,28 @@ test.each([true, false])('silence is native timed, extendable, and scoped to thi
   event('silence', '2500', id)
   vi.advanceTimersByTime(500)
   expect(p.voice.countdown).toBe(0)
-  expect(dictating ? draft : send).toHaveBeenCalledWith('Keep this too')
+  expect(send).toHaveBeenCalledWith('Keep this too')
+  p.voice.end()
+  p.close()
+})
+
+test.each(['', 'It starts soon. '])('settling cleared live text speaks only the unheard tail after "%s"', async prefix => {
+  const p = pane('cleared')
+  p.voice.start()
+  event('final', 'What time?')
+  p.state.streaming = true
+  p.state.liveText = prefix + 'Three o’clock.'
+  await nextTick()
+  if (prefix) {
+    expect(last().text).toBe(prefix.trim())
+    event('end')
+  }
+  p.state.liveText = ''
+  await nextTick()
+  p.state.streaming = false
+  p.state.reply = { key: 'answer', text: prefix + 'Three o’clock.' }
+  await nextTick()
+  expect(last()).toMatchObject({ op: 'speak', text: 'Three o’clock.' })
   p.voice.end()
   p.close()
 })
@@ -314,6 +359,7 @@ test('a manual follow-up owns capture until sent, even if the agent finishes mid
   p.voice.mute()
   p.voice.dictateFollowUp()
   expect(last().op).toBe('listen')
+  expect(last()).not.toHaveProperty('continuous')
   event('partial', 'Second')
   p.state.liveText = 'Still working. More'
   await nextTick()

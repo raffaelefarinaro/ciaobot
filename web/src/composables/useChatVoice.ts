@@ -102,6 +102,12 @@ export function useChatVoice(
     interrupt, mute, toggleSound, extend,
   })
   let session: Session | undefined
+  let conversationActive = false
+  function setConversation(active: boolean) {
+    if (active === conversationActive) return
+    conversationActive = active
+    bridge?.postMessage({ op: 'conversation', active })
+  }
   let current = ''
   let capture = false
   let prefix = ''
@@ -171,7 +177,7 @@ export function useChatVoice(
     quietTimer = setTimeout(() => { voice.countdown = ms - delay }, delay)
   }
   function extend() {
-    if (voice.editing || !capture || !current || !voice.caption || !active() || voice.muted) return
+    if (!session || voice.editing || !capture || !current || !voice.caption || !active() || voice.muted) return
     silence()
     bridge?.postMessage({ op: 'extend', id: current })
   }
@@ -203,6 +209,7 @@ export function useChatVoice(
     voice.editing = voice.reviewing = voice.followUp = false
     prefix = ''
     live = undefined
+    setConversation(false)
     cancel()
     session = undefined
     voice.open = false
@@ -264,12 +271,14 @@ export function useChatVoice(
     }
     cancel()
     if (!voice.open) { voice.error = text; return }
+    setConversation(false)
     voice.phase = 'error'
     voice.caption = text
   }
   function listen(dictation = false) {
     cancel()
     if (!bridge || !ready(dictation) || (!dictation && state.streaming && !live?.skipped)) return
+    setConversation(!!session)
     if (voice.muted || session?.needsGesture) {
       voice.phase = 'paused'
       voice.caption = voice.muted ? 'Microphone muted' : 'Select Resume to keep talking.'
@@ -280,7 +289,8 @@ export function useChatVoice(
     edited = false
     capture = true
     current = requestID()
-    bridge.postMessage({ op: 'listen', id: current, language: voice.language })
+    bridge.postMessage({ op: 'listen', id: current, language: voice.language,
+      ...(!session ? { continuous: true } : {}) })
   }
   function nextChunk() {
     voice.progress = ''
@@ -322,6 +332,9 @@ export function useChatVoice(
     clearTimeout(sentenceTimer)
     if (voice.reviewing || voice.followUp || !live || !session || !state.streaming || !ready() || !voice.sound || live.skipped) return
     const text = state.liveText ?? ''
+    // The stream can clear before the saved reply arrives. Retain the actual
+    // spoken prefix until a new step replaces it or the reply settles.
+    if (!text.trim()) return
     if (live.source && !text.startsWith(live.source)) {
       // A tool committed this step. ACP may include its entire text (even an
       // incomplete tail) before the next step in the result.
@@ -353,6 +366,7 @@ export function useChatVoice(
   watch(() => voice.open && state.liveText, () => narrate(), { flush: 'post' })
   function reconcile() {
     if (voice.reviewing || voice.followUp || !session || !ready()) return
+    if (voice.phase !== 'error') setConversation(true)
     if (session.waiting && state.queued && !state.streaming) {
       // Between queued turns the store briefly has no active stream.
       cancel()
@@ -485,7 +499,7 @@ export function useChatVoice(
     if (type === 'error') { fail(text || 'Audio unavailable. Check device permissions.'); return }
     if (!capture && type === 'end') { current = ''; chunks.shift(); nextChunk(); return }
     if (!capture || !ready(!session) || voice.muted) return
-    if (type === 'silence') { silence(Number(text)); return }
+    if (type === 'silence') { if (session) silence(Number(text)); return }
     if (type === 'partial') {
       voice.caption = appendTake(text)
       return

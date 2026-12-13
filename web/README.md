@@ -557,7 +557,9 @@ During generation, speak complete sentences from the main agent’s visible text
 
 For an automatic reply, `speak` carries `monitor: true` or `false` according to mic mute. Standalone playback and progress updates omit the field. `level` events drive the two traces; volume alone never changes turns. A native `interrupt` event promotes the same recognition session, preserving the opening words. A late playback `end` cannot end that capture.
 
-During dictation and voice capture, native `silence` events carry the remaining milliseconds in `text` (`0` clears the deadline). On Mac and iOS, the 3.35-second pause starts with 350 ms of quiet before the waveform switches to a three-second countdown. Speak again, tap the transcript or activate **Keep talking** to renew the pause. Holding the field sends `extend` for the current recording every 800 ms and once on release. The countdown is visual. Outside review, only a native final can trigger hands-free sending.
+Standalone **Dictate** sends `continuous: true` on `listen`. Pauses leave the microphone open until you finish or edit the transcript. During voice conversations, including follow-ups, native `silence` events carry the remaining milliseconds in `text` (`0` clears the deadline). On Mac and iOS, the 3.35-second pause starts with 350 ms of quiet before the waveform switches to a three-second countdown. Speak again or activate **Keep talking** to renew the pause. The countdown is visual. Outside review, only a native final can trigger hands-free sending.
+
+`{op: 'conversation', active: boolean}` tells iOS when the voice session spans multiple requests, including the wait for an answer. Leaving the session releases its screen-awake request.
 
 Only explicit **Listen** playback changes the message action to **Stop**. Automatic narration uses **Skip** in the voice dock, including after streamed speech becomes a saved reply.
 
