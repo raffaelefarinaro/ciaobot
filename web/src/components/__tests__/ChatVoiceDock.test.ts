@@ -31,7 +31,7 @@ it('can finish capture before the first partial and interrupt a turn independent
   await send.trigger('click')
   expect(dock.emitted('submit')).toEqual([[]])
   await dock.setProps({ phase: 'thinking', caption: 'Old transcript', levels: { mic: [1], output: [0] } })
-  expect(dock.get('[role="status"]').text()).toBe('Thinking · Mic paused')
+  expect(dock.get('[role="status"]').text()).toBe('Thinking Mic paused')
   expect(dock.find('.waves').exists()).toBe(false)
   expect(dock.find('.caption').exists()).toBe(false)
   expect(dock.find('[aria-label="Mute"]').exists()).toBe(false)
