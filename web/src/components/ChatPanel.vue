@@ -479,6 +479,9 @@
                 </svg>
                 <span>{{ voice.playing === voiceKey(item) ? 'Stop' : 'Listen' }}</span>
               </button>
+              <span v-if="!voice.open && voice.progress && voice.playing === voiceKey(item)" role="status">
+                {{ voice.progress }}
+              </span>
               </template>
               <!-- One footer per turn, on its last bubble: the merged answer
                    carries the model and token usage, the turn's last row the
@@ -1117,6 +1120,7 @@
         v-else-if="voice.open"
         v-model:follow="voice.follow"
         v-model:language="voice.language"
+        v-model:output="voice.output"
         v-model:rate="voice.rate"
         :phase="voice.phase"
         :levels="voice.levels"

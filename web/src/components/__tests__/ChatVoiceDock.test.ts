@@ -4,7 +4,7 @@ import { expect, it } from 'vitest'
 import ChatVoiceDock from '../ChatVoiceDock.vue'
 
 const props = {
-  phase: 'listening' as const, caption: '', muted: false, sound: true,
+  phase: 'listening' as const, caption: '', muted: false, sound: true, output: 'phonon' as const,
   follow: true, language: 'auto', rate: 1, levels: { mic: [] as number[], output: [] as number[] },
 }
 
@@ -78,7 +78,13 @@ it('opens on-device preferences, emits typed updates and closes without ending v
     await flushPromises()
     const dialog = document.querySelector('[role="dialog"]')!
     expect(dialog.textContent).toContain('Apple')
-    expect(dialog.textContent).not.toContain('Download')
+    expect(dialog.textContent).toContain('103 MB')
+    const output = dialog.querySelector<HTMLSelectElement>('[aria-label="Output"]')!
+    expect(output.value).toBe('phonon')
+    expect(Array.from(output.options, option => option.text)).toEqual(['Phonon · Toby (English)', 'Apple'])
+    output.value = 'apple'
+    output.dispatchEvent(new Event('change'))
+    expect(dock.emitted('update:output')).toEqual([['apple']])
     const language = dialog.querySelector<HTMLSelectElement>('[aria-label="Language"]')!
     expect(language.value).toBe('auto')
     language.value = 'it-IT'

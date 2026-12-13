@@ -21,7 +21,16 @@
                 <DialogTitle>Voice</DialogTitle>
                 <DialogClose class="btn-icon done">Done</DialogClose>
               </div>
-              <DialogDescription>Apple transcribes speech and reads replies on this device.</DialogDescription>
+              <DialogDescription>
+                Apple transcribes your speech and reads non-English replies.
+                If Phonon isn’t bundled with the app, this device downloads about 103 MB the first time you use it.
+              </DialogDescription>
+              <label class="row">Output
+                <select v-model="output" aria-label="Output">
+                  <option value="phonon">Phonon · Toby (English)</option>
+                  <option value="apple">Apple</option>
+                </select>
+              </label>
               <label class="row">Language
                 <select aria-label="Language" :value="language" @change="emit('update:language', ($event.target as HTMLSelectElement).value)">
                   <option v-for="(name, code) in languages" :key="code" :value="code">{{ name }}</option>
@@ -80,10 +89,12 @@ import {
   DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle, DialogTrigger,
 } from 'reka-ui'
 import { useOverlayBackEntry } from '../composables/useOverlayBackEntry'
+import type { VoiceOutput } from '../composables/useChatVoice'
 import AppIcon from './AppIcon.vue'
 import ComposerSurface from './ComposerSurface.vue'
 import SettingsSwitch from './settings/SettingsSwitch.vue'
 
+const output = defineModel<VoiceOutput>('output', { required: true })
 const props = defineProps<{
   phase: 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
   caption: string

@@ -543,6 +543,8 @@ tight; the model button retains its full accessible name and tooltip.
 
 The Mac and iPhone apps expose `window.webkit.messageHandlers.ciaoVoice`. Regular browsers show no voice controls, even when browser speech synthesis is available. **Dictate** saves the composer selection before the textarea unmounts and restores an editable draft. **Listen** beside **Fork** plays one answer without enabling the microphone. **Start voice mode** (Control–Option–V) uses the existing chat send path and pauses for questions and approvals.
 
+**Voice settings → Output** saves the choice on this device. Each `speak` request, including **Listen**, carries `output: 'phonon'` (Toby, English, default) or `'apple'`. If not bundled, Phonon downloads about 103 MB on first use. Apple handles microphone transcription and non-English speech. Native `loading` updates appear in the dock or beside **Stop**. `ready` restores the current chunk’s caption; `fallback` explains the switch to Apple in a toast.
+
 For an automatic reply, `speak` carries `monitor: true` or `false` according to mic mute. Standalone playback omits the field. `level` events drive the two traces; volume alone never changes turns. A native `interrupt` event promotes the same recognition session, preserving the opening words. A late playback `end` cannot end that capture.
 
 For device QA, try a short clap and then a full sentence over a spoken reply. Check the speaker at normal volume as well as headphones. The clap and speaker echo should leave playback running; sustained speech should stop it and submit the sentence once, including its first word. Repeat while muted and with standalone **Listen**: neither should capture speech.

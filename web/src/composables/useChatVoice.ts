@@ -2,6 +2,7 @@ import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { MAX_PLAIN_TEXT, plainText } from '../lib/searchText'
 
+export type VoiceOutput = 'phonon' | 'apple'
 type Phase = 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
 type VoiceState = {
   active: boolean
@@ -53,6 +54,10 @@ export function useChatVoice(
     available: !!bridge, canRead: !!bridge,
     levels: { mic: [] as number[], output: [] as number[] },
     open: false, phase: 'paused' as Phase, caption: '', muted: false, playing: '', error: '',
+    progress: '',
+    output: useStorage<VoiceOutput>('ciao.voice.output', 'phonon', undefined, {
+      serializer: { read: value => value === 'apple' ? 'apple' : 'phonon', write: value => value },
+    }),
     sound: useStorage('ciao.voice.sound', true), follow: useStorage('ciao.voice.follow', true),
     language: useStorage('ciao.voice.language', 'auto'), rate: useStorage('ciao.voice.rate', 1),
     start, end, read, submit, interrupt, mute, toggleSound,
@@ -77,6 +82,7 @@ export function useChatVoice(
     chunks = []
     afterSpeech = undefined
     voice.playing = ''
+    voice.progress = ''
     if (!id) return
     bridge?.postMessage({ op: capture ? 'cancel' : 'stop', id })
   }
@@ -112,7 +118,8 @@ export function useChatVoice(
     bridge.postMessage({ op: 'listen', id: current, language: voice.language })
   }
   function nextChunk() {
-    const text = chunks.shift()
+    voice.progress = ''
+    const text = chunks[0]
     if (!text) {
       voice.playing = ''
       const done = afterSpeech
@@ -126,7 +133,7 @@ export function useChatVoice(
       voice.phase = 'speaking'
       voice.caption = text
     }
-    bridge?.postMessage({ op: 'speak', id, text, language: voice.language, rate: voice.rate,
+    bridge?.postMessage({ op: 'speak', id, text, language: voice.language, rate: voice.rate, output: voice.output,
       ...(automaticReply ? { monitor: !voice.muted } : {}) })
   }
   function speak(id: string, text: string, done: () => void, conversational = false) {
@@ -195,11 +202,19 @@ export function useChatVoice(
       if (!capture && voice.open) appendLevel(voice.levels.output, output)
       return
     }
+    if (!capture && (type === 'loading' || type === 'ready' || type === 'fallback')) {
+      // Keep playback interruptible while native prepares the current chunk.
+      voice.progress = type === 'loading' ? text || 'Preparing voice…' : ''
+      if (voice.open) voice.caption = voice.progress || chunks[0]
+      if (type === 'fallback') voice.error = text || 'Phonon unavailable. Using Apple instead.'
+      return
+    }
     if (type === 'interrupt') {
       if (!automaticReply || !session || voice.muted || !ready() || state.streaming) return
       // Native keeps the same recognizer and ID so the first second isn't lost.
       session.heard = voice.playing
       voice.playing = ''
+      voice.progress = ''
       chunks = []
       afterSpeech = undefined
       automaticReply = false
@@ -210,7 +225,7 @@ export function useChatVoice(
       return
     }
     if (type === 'error') { fail(text || 'Audio unavailable. Check device permissions.'); return }
-    if (!capture && type === 'end') { current = ''; nextChunk(); return }
+    if (!capture && type === 'end') { current = ''; chunks.shift(); nextChunk(); return }
     if (!capture || !ready(!session) || state.streaming || voice.muted) return
     if (type === 'partial') {
       voice.caption = text || ''

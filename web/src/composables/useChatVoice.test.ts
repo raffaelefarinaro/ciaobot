@@ -77,7 +77,7 @@ test('only confirmed interruptions take over a reply, retaining the first words'
   event('final', 'Explain')
   p.state.reply = { key: 'r', text: 'A long answer' }
   await nextTick()
-  expect(last()).toMatchObject({ op: 'speak', monitor: true })
+  expect(last()).toMatchObject({ op: 'speak', monitor: true, output: 'phonon' })
   const id = last().id
   window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'level', mic: '0.6', output: 0.9 } }))
   expect(p.voice.levels.mic.at(-1)).toBe(0.6)
@@ -89,7 +89,9 @@ test('only confirmed interruptions take over a reply, retaining the first words'
   expect(p.voice.phase).toBe('speaking')
   p.voice.mute()
   expect(last()).toEqual({ op: 'monitor', id, enabled: true })
+  event('loading', 'Generating…')
   event('interrupt', 'Actually')
+  event('ready')
   event('end')
   expect(p.voice.caption).toBe('Actually')
   expect(p.voice.phase).toBe('listening')
@@ -139,6 +141,46 @@ test('reopens to the new settled reply, resumes once, and End forgets the sessio
   const r = pane('resume')
   expect(post).not.toHaveBeenCalled()
   r.close()
+})
+
+test('progress yields to the current caption on ready or Apple fallback without stopping playback', async () => {
+  const p = pane('download')
+  p.voice.start()
+  p.state.reply = { key: 'r', text: '**Hello**' }
+  await nextTick()
+  event('loading', 'Downloading 25%')
+  event('loading', 'Downloading 50%')
+  expect(p.voice.caption).toBe('Downloading 50%')
+  expect(p.voice.phase).toBe('speaking')
+  event('ready')
+  expect(p.voice.caption).toBe('Hello')
+  event('loading', 'Generating…')
+  event('fallback', 'Using Apple instead')
+  expect(p.voice.error).toBe('Using Apple instead')
+  expect(p.voice.caption).toBe('Hello')
+  expect(p.voice.playing).toBe('r')
+  p.voice.end()
+  p.close()
+})
+
+test('standalone Listen uses the saved output and can stop while loading', async () => {
+  const p = pane('settings')
+  p.voice.output = 'apple'
+  await nextTick()
+  p.close()
+  const q = pane('saved')
+  q.voice.read('a', 'Hello')
+  expect(last()).toMatchObject({ op: 'speak', output: 'apple' })
+  q.voice.output = 'phonon'
+  await nextTick()
+  q.voice.read('b', 'Bye')
+  expect(last().output).toBe('phonon')
+  event('loading', 'Downloading…')
+  expect(q.voice.progress).toBe('Downloading…')
+  q.voice.read('b', 'Bye')
+  expect(last().op).toBe('stop')
+  expect(q.voice.progress).toBe('')
+  q.close()
 })
 
 test('one-off Listen never enables the microphone and can be stopped', () => {
