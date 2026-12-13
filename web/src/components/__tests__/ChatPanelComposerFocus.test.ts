@@ -209,8 +209,20 @@ describe('native composer dictation', () => {
     }))
     partial('first')
     await nextTick()
-    return { ...layout, partial }
+    return { ...layout, partial, id }
   }
+
+  test('a spoken reset returns to the original composer without recovering discarded words', async () => {
+    writeChatDraft(CHAT_ID, 'original')
+    const { wrapper, id, partial } = await dictating()
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'cleared' } }))
+    partial('stale words')
+    await flushPromises()
+    expect(wrapper.find('[aria-label="Dictate"]').exists()).toBe(true)
+    window.dispatchEvent(new Event('pagehide'))
+    wrapper.unmount()
+    expect(readChatDraft(CHAT_ID)).toBe('original')
+  })
 
   test.each(['Escape', 'route', 'chat', 'workspace'])('%s asks before leaving dictation', async action => {
     const { wrapper, store, router, partial } = await dictating()

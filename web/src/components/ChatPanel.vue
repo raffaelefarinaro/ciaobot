@@ -1123,6 +1123,9 @@
         v-model:output="voice.output"
         v-model:recognizer="voice.recognizer"
         :fluid-available="voice.fluidAvailable"
+        :text-processing="voice.textProcessing"
+        :project-name="voiceState.project?.name"
+        v-model:aliases="voice.aliases"
         :transcribing="(voice.phase === 'dictating' || voice.phase === 'listening') && !!voice.progress"
         v-model:rate="voice.rate"
         :phase="voice.phase"
@@ -4849,6 +4852,7 @@ const lastVoiceReply = computed(() => {
   return undefined
 })
 const voiceState = {
+  get project() { return project.value?.project_id === chat.value?.project_id ? project.value : undefined },
   get active() { return !props.inactive && !!chat.value },
   get hasDraft() { return hasComposerContent.value },
   get blocked() {

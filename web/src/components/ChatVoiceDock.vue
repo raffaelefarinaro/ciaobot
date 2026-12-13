@@ -59,6 +59,17 @@
                     <option value="apple">Apple Speech</option>
                   </select>
                 </label>
+                <template v-if="textProcessing && recognizer === 'fluid'">
+                  <p>Say “scratch that” on its own to undo the last phrase.</p>
+                  <label v-if="projectName" class="aliases">
+                    Speech aliases for {{ projectName }}
+                    <span>Correct a misheard name with one heard = intended pair per line. Saved on this device.</span>
+                    <textarea v-model="aliasDraft" rows="3" placeholder="open code = OpenCode"
+                      autocapitalize="off" autocorrect="off" spellcheck="false"
+                      :aria-invalid="!!aliasError" />
+                    <span v-if="aliasError" role="alert">{{ aliasError }} Changes not saved.</span>
+                  </label>
+                </template>
                 <div v-if="!dictating" class="row">Spoken replies
                   <SettingsSwitch :aria-label="soundLabel" :checked="sound" @toggle="emit('sound')" />
                 </div>
@@ -105,14 +116,18 @@ import {
 } from 'reka-ui'
 import { useOverlayBackEntry } from '../composables/useOverlayBackEntry'
 import type { VoiceOutput, VoiceRecognizer } from '../composables/useChatVoice'
+import { voiceAliases } from '../lib/voiceAliases'
 import AppIcon from './AppIcon.vue'
 import ComposerSurface from './ComposerSurface.vue'
 import SettingsSwitch from './settings/SettingsSwitch.vue'
 
 const output = defineModel<VoiceOutput>('output', { required: true })
 const recognizer = defineModel<VoiceRecognizer>('recognizer')
+const aliases = defineModel<string>('aliases', { default: '' })
 const props = defineProps<{
   fluidAvailable?: boolean
+  textProcessing?: boolean
+  projectName?: string
   transcribing?: boolean
   phase: 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
   caption: string
@@ -130,6 +145,17 @@ const emit = defineEmits<{
 }>()
 
 const settings = ref(false)
+const invalidDraft = ref<{ text: string; error: string }>()
+const aliasError = computed(() => invalidDraft.value?.error)
+const aliasDraft = computed({
+  get: () => invalidDraft.value?.text ?? aliases.value,
+  set(text: string) {
+    const { error } = voiceAliases(text)
+    invalidDraft.value = error ? { text, error } : undefined
+    if (!error) aliases.value = text
+  },
+})
+watch([aliases, settings, recognizer, () => props.projectName], () => { invalidDraft.value = undefined })
 useOverlayBackEntry(() => settings.value, async () => { settings.value = false; return true })
 const languages = {
   auto: 'Auto (device language)', 'en-US': 'English (US)', 'it-IT': 'Italian', 'tr-TR': 'Turkish',
@@ -275,6 +301,10 @@ button.transcript {
 .voice-sheet h2 { margin: 0; font-size: calc(var(--text-lg) * 1.25); }
 .voice-sheet p { color: var(--fg2); margin: 0 0 12px; line-height: 1.5; }
 .voice-sheet select { max-width: 100%; min-height: var(--touch); width: auto; }
+.aliases { display: grid; gap: 6px; overflow-wrap: anywhere; margin-bottom: 12px; }
+.aliases span { font-size: var(--text-sm); color: var(--fg2); line-height: 1.5; }
+.aliases textarea { width: 100%; min-width: 0; resize: vertical; font-size: max(16px, 1em); }
+.aliases [role="alert"] { color: var(--error-text); }
 .done { color: var(--accent); font-weight: 600; }
 @container voice (max-width: 400px) {
   .top { grid-template-columns: minmax(0, 1fr); }

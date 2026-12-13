@@ -2,11 +2,13 @@ import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { askConfirm, pendingConfirm } from '../lib/confirm'
 import { MAX_PLAIN_TEXT, plainText } from '../lib/searchText'
+import { voiceAliases } from '../lib/voiceAliases'
 
 export type VoiceOutput = 'phonon' | 'apple'
 export type VoiceRecognizer = 'fluid' | 'apple'
 type Phase = 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
 type VoiceState = {
+  project?: { workspace: string; project_id: string; name: string } | null
   active: boolean
   blocked: boolean
   hasDraft: boolean
@@ -87,9 +89,16 @@ export function useChatVoice(
   const bridge = (window as Window & { webkit?: { messageHandlers?: { ciaoVoice?: NativeVoice } } })
     .webkit?.messageHandlers?.ciaoVoice
   const visible = ref(!document.hidden)
+  const fluidAvailable = !!bridge && (window as Window & { ciaoFluidSpeechPro?: boolean }).ciaoFluidSpeechPro === true
+  const textProcessing = fluidAvailable && (window as Window & { ciaoVoiceTextProcessing?: boolean }).ciaoVoiceTextProcessing === true
+  const aliasKey = () => {
+    const p = state.project
+    return `ciao.voice.aliases.${JSON.stringify([p?.workspace, p?.project_id])}`
+  }
   const voice = reactive({
     available: !!bridge, canRead: !!bridge,
-    fluidAvailable: !!bridge && (window as Window & { ciaoFluidSpeechPro?: boolean }).ciaoFluidSpeechPro === true,
+    fluidAvailable, textProcessing,
+    aliases: useStorage(aliasKey, '', undefined, { flush: 'sync', writeDefaults: false }),
     recognizer: useStorage<VoiceRecognizer>('ciao.voice.recognizer', 'fluid', undefined, {
       serializer: { read: value => value === 'fluid' ? 'fluid' : 'apple', write: value => value },
     }),
@@ -264,9 +273,12 @@ export function useChatVoice(
     voice.caption = ''
     capture = true
     current = requestID()
+    const aliases = textProcessing && voice.recognizer === 'fluid' && state.project
+      ? voiceAliases(voice.aliases, state.project.name).aliases : undefined
     // Older native clients validate the entire payload, including its keys.
     bridge.postMessage({ op: 'listen', id: current, language: voice.language,
-      ...(voice.fluidAvailable ? { recognizer: voice.recognizer } : {}) })
+      ...(fluidAvailable ? { recognizer: voice.recognizer } : {}),
+      ...(aliases && Object.keys(aliases).length ? { aliases } : {}) })
   }
   function nextChunk() {
     voice.progress = ''
@@ -422,6 +434,16 @@ export function useChatVoice(
       return
     }
     if (!id || current !== id || !active()) return
+    if (capture && type === 'cleared') {
+      current = ''
+      voice.caption = ''
+      if (!session) { end(); return }
+      session.needsGesture = true
+      cancel()
+      voice.phase = 'paused'
+      voice.caption = 'Select Resume to keep talking.'
+      return
+    }
     if (capture && (type === 'loading' || type === 'fallback')) {
       // Preserve the live transcript for draft recovery while the final pass runs.
       voice.progress = type === 'loading' ? text || 'Transcribing…' : ''

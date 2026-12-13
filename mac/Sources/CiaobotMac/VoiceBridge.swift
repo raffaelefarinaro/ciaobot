@@ -21,7 +21,7 @@ struct VoiceActivation {
 
     mutating func completed(_ type: String?, text: String? = nil, now: Date = Date()) {
         switch type {
-        case "interrupt":
+        case "interrupt", "cleared":
             clear()
         case "final":
             followUp = text?.isEmpty == false ? now : nil
@@ -72,7 +72,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         super.init()
         controller.add(self, name: "ciaoVoice")
         if FluidSpeech.available() {
-            controller.addUserScript(WKUserScript(source: "window.ciaoFluidSpeechPro = true;",
+            controller.addUserScript(WKUserScript(source: "window.ciaoFluidSpeechPro = true; window.ciaoVoiceTextProcessing = true;",
                                                   injectionTime: .atDocumentStart,
                                                   forMainFrameOnly: true, in: .page))
         }

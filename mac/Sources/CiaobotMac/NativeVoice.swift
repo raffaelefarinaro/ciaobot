@@ -17,6 +17,7 @@ final class NativeVoice {
     private let fluidAvailable: () -> Bool
     private let transcribe: (VoiceSamples) async throws -> String
     private var useFluid = false
+    private var aliases: [String: String] = [:]
     private var decoding: Task<Void, Never>?
     private var decodeTimeout: Task<Void, Never>?
     private var finishing = false
@@ -66,6 +67,7 @@ final class NativeVoice {
         recording?.cancel()
         recording = nil
         useFluid = false
+        aliases = [:]
         decoding?.cancel()
         decoding = nil
         decodeTimeout?.cancel()
@@ -123,8 +125,13 @@ final class NativeVoice {
                 return
             }
             if op == "listen" {
-                guard Set(payload.keys).isSubset(of: ["op", "id", "language", "recognizer"]),
+                guard Set(payload.keys).isSubset(of: ["op", "id", "language", "recognizer", "aliases"]),
                       let recognizer = (payload["recognizer"] ?? "apple") as? String,
+                      payload["aliases"] == nil || recognizer == "fluid",
+                      let aliases = (payload["aliases"] ?? [:]) as? [String: String],
+                      aliases.count <= 64, aliases.allSatisfy({ key, value in
+                          !key.isEmpty && !value.isEmpty && key.count <= 100 && value.count <= 100
+                      }),
                       ["apple", "fluid"].contains(recognizer) else { return }
                 guard activated else {
                     emit(["id": id, "type": "error", "reason": "activation",
@@ -143,6 +150,7 @@ final class NativeVoice {
                               "text": "Fluid Speech Pro doesn’t support this language. Using Apple dictation."])
                     } else if fluidAvailable() {
                         useFluid = true
+                        self.aliases = aliases
                         recording?.audio.startCapture()
                     } else {
                         emit(["id": id, "type": "fallback",
@@ -287,8 +295,13 @@ final class NativeVoice {
             return
         }
         emit(["id": id, "type": "loading", "text": "Transcribing with Fluid Speech Pro…"])
-        decoding = Task { [weak self, generation, transcribe] in
-            let text = try? await transcribe(audio)
+        decoding = Task { [weak self, generation, transcribe, aliases] in
+            let raw = try? await transcribe(audio).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !Task.isCancelled else { return }
+            var text: String?
+            if let raw, !raw.isEmpty {
+                text = await VoiceTextProcessor.process(raw, aliases: aliases)
+            }
             guard let self, generation == self.generation else { return }
             self.finishFluid(text, fallback: fallback)
         }
@@ -302,8 +315,8 @@ final class NativeVoice {
     private func finishFluid(_ result: String?, fallback: [String: String]) {
         guard let id else { return }
         reset()
-        if let text = result?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-            emit(["id": id, "type": "final", "text": text])
+        if let text = result {
+            emit(text.isEmpty ? ["id": id, "type": "cleared"] : ["id": id, "type": "final", "text": text])
         } else {
             if fallback["type"] == "final" {
                 emit(["id": id, "type": "fallback", "text": "Fluid Speech Pro failed. Using Apple dictation."])

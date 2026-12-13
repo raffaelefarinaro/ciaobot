@@ -11,6 +11,7 @@ const draft = vi.fn()
 function pane(key: string, native = true) {
   if (native) vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage: post } } })
   const state = reactive({ active: true, blocked: false, hasDraft: false, loading: false, streaming: false, update: '',
+    project: { workspace: 'work', project_id: 'p', name: 'CiaoBot' },
     liveText: '', reply: { key: 'old', text: 'Old reply' } })
   let voice!: ReturnType<typeof useChatVoice>
   const wrapper = mount(defineComponent({ setup() {
@@ -25,12 +26,12 @@ function event(type: string, text = '', id = last().id) {
 }
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); localStorage.clear() })
 
-test('only a Mac with the model installed sends a recognizer selection', async () => {
+test('only a native client with the model installed sends a recognizer selection', async () => {
   vi.stubGlobal('ciaoFluidSpeechPro', true)
   const p = pane('fluid')
   p.voice.start(true)
   const id = last().id
-  expect(last()).toMatchObject({ op: 'listen', recognizer: 'fluid' })
+  expect(last()).toEqual({ op: 'listen', recognizer: 'fluid', language: 'auto', id })
   event('partial', 'In progress')
   p.voice.recognizer = 'apple'
   await nextTick()
@@ -46,6 +47,52 @@ test('only a Mac with the model installed sends a recognizer selection', async (
   old.voice.start(true)
   expect(last()).not.toHaveProperty('recognizer')
   old.close()
+})
+
+test('Fluid sends project-local corrections only to a capable listen request', async () => {
+  vi.stubGlobal('ciaoFluidSpeechPro', true)
+  vi.stubGlobal('ciaoVoiceTextProcessing', true)
+  const p = pane('aliases')
+  p.voice.aliases = ' Chow bot = CiaoBot\nsee eye = CI'
+  await nextTick()
+  p.close()
+  const q = pane('another-chat')
+  q.voice.start(true)
+  expect(last()).toMatchObject({ aliases: { 'Chow bot': 'CiaoBot', 'see eye': 'CI' } })
+  q.state.project.workspace = 'other'
+  q.voice.start(true)
+  expect(last().aliases).toEqual({ CiaoBot: 'CiaoBot' })
+  q.state.project = { workspace: 'work', project_id: 'different', name: 'Other' }
+  q.voice.start(true)
+  expect(last().aliases).toEqual({ Other: 'Other' })
+  q.voice.recognizer = 'apple'
+  q.voice.start(true)
+  expect(last()).toEqual({ op: 'listen', recognizer: 'apple', language: 'auto', id: expect.any(String) })
+  q.close()
+})
+
+test.each([true, false])('cleared discards the partial and waits for a user gesture (dictation %s)', dictating => {
+  const p = pane('clear')
+  p.voice.start(dictating)
+  const id = last().id
+  event('partial', 'Discard this')
+  if (dictating) p.voice.sendDictation()
+  event('loading')
+  event('cleared')
+  expect(post.mock.calls.filter(([message]) => message.op === 'listen')).toHaveLength(1)
+  expect(p.voice.open).toBe(!dictating)
+  expect(p.voice.caption).not.toContain('Discard this')
+  expect(p.voice.progress).toBe('')
+  if (!dictating) {
+    expect(p.voice.phase).toBe('paused')
+    p.voice.submit()
+    expect(last().op).toBe('listen')
+    expect(last().id).not.toBe(id)
+  }
+  event('final', 'Discard this', id)
+  p.close()
+  expect(send).not.toHaveBeenCalled()
+  expect(draft).not.toHaveBeenCalled()
 })
 
 test('Fluid fallback preserves the draft preview and delivers only the final transcript', () => {

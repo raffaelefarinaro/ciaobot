@@ -70,6 +70,35 @@ final class NativeVoiceTests: XCTestCase {
         XCTAssertEqual(events.last?["text"], "Fluid result.")
     }
 
+    func testFluidSpokenResetNeverSendsApplePreview() async throws {
+        let cleared = expectation(description: "spoken reset cleared capture")
+        let recording = Recording()
+        var report: NativeVoice.RecognitionCallback?
+        let voice = NativeVoice(emit: { event in
+            if event["type"] == "cleared" { cleared.fulfill() }
+            XCTAssertFalse(["final", "fallback"].contains(event["type"] ?? ""))
+        }, listen: { _, handler in
+            report = handler
+            return recording
+        }, fluidAvailable: { true }, transcribe: { _ in "Send this. Delete everything till here." })
+        var request: [String: Any] = ["op": "listen", "id": "a", "language": "auto", "recognizer": "fluid"]
+        request["aliases"] = ["name": String(repeating: "x", count: 101)]
+        voice.receive(request, activated: true)
+        XCTAssertNil(report)
+        request["aliases"] = ["send": "forward"]
+        voice.receive(request, activated: true)
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1))
+        buffer.frameLength = 1
+        buffer.floatChannelData![0][0] = 0.5
+        recording.audio.replace(with: AppleRecording.makeRequest())
+        recording.audio.append(buffer)
+        report?(.partial("Send this"))
+        voice.receive(["op": "finish", "id": "a"], activated: true)
+        report?(.final("Send this"))
+        await fulfillment(of: [cleared], timeout: 2)
+    }
+
     func testMissingFluidKeepsAppleAndReportsFallback() {
         var events = [[String: String]]()
         var report: NativeVoice.RecognitionCallback!
@@ -179,6 +208,18 @@ final class NativeVoiceTests: XCTestCase {
             XCTAssertTrue(engine.isRunning)
             XCTAssertEqual(engine.inputNode.outputFormat(forBus: 0).channelCount, 1)
         }
+    }
+
+    func testClearedTurnNeedsNewGesture() {
+        var gate = VoiceActivation()
+        let now = Date()
+        gate.completed("final", text: "previous", now: now)
+        gate.beginPlayback(conversational: true, now: now)
+        gate.completed("cleared", now: now)
+        gate.completed("end", now: now)
+        XCTAssertFalse(gate.consume(now: now))
+        gate.record(now: now)
+        XCTAssertTrue(gate.consume(now: now))
     }
 
     func testPlaybackNeedsRecentTranscriptNotJustAClick() {

@@ -141,6 +141,19 @@ it('opens on-device preferences, emits typed updates and closes without ending v
     await dock.setProps({ fluidAvailable: true, recognizer: 'fluid' })
     const recognizer = dialog.querySelector<HTMLSelectElement>('[aria-label="Transcription"]')!
     expect(recognizer.value).toBe('fluid')
+    expect(dialog.querySelector('textarea')).toBeNull()
+    await dock.setProps({ textProcessing: true, projectName: 'CiaoBot', aliases: '' })
+    const editor = dialog.querySelector('textarea')!
+    for (const value of ['bad', `x = ${'x'.repeat(101)}`, Array.from({ length: 65 }, (_, i) => `${i} = a`).join('\n')]) {
+      editor.value = value
+      editor.dispatchEvent(new Event('input'))
+      await flushPromises()
+      expect(editor.getAttribute('aria-invalid')).toBe('true')
+      expect(dock.emitted('update:aliases')).toBeUndefined()
+    }
+    editor.value = 'chow bot = CiaoBot'
+    editor.dispatchEvent(new Event('input'))
+    expect(dock.emitted('update:aliases')).toEqual([[editor.value]])
     recognizer.value = 'apple'
     recognizer.dispatchEvent(new Event('change'))
     expect(dock.emitted('update:recognizer')).toEqual([['apple']])
