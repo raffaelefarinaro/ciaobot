@@ -109,6 +109,38 @@ test('a parked queued message is set in the composer type scale', async ({ page 
   await page.screenshot({ path: testInfo.outputPath('queued-parked-scaled.png') })
 })
 
+test('Send now targets one message and Send all now targets the whole queue', async ({ page }, testInfo) => {
+  await isolate(page, `queued-send-${testInfo.workerIndex}`)
+  const requests: string[][] = []
+  await page.routeWebSocket(`**/ws/chat/${CHAT_ID}`, socket => {
+    socket.send(JSON.stringify({
+      type: 'queue_state', queue: [
+        { id: 'first', text: 'First queued message', waiting: true },
+        { id: 'second', text: 'Second queued message', waiting: true },
+      ],
+    }))
+    socket.onMessage(raw => {
+      const frame = JSON.parse(String(raw))
+      if (frame.type !== 'queue_send_now') return
+      requests.push(frame.entry_ids)
+      if (frame.entry_ids.length === 1) {
+        socket.send(JSON.stringify({ type: 'queue_send_error', message: 'Try again once the chat is ready.' }))
+      } else {
+        socket.send(JSON.stringify({ type: 'queue_state', queue: [] }))
+      }
+    })
+  })
+  await boot(page, `/chat/${CHAT_ID}`, COMPOSER)
+  await page.locator(COMPOSER).fill('Keep this draft')
+  await page.getByRole('button', { name: 'Send now', exact: true }).last().tap()
+  await expect(page.getByText('Queued messages not sent', { exact: true })).toBeVisible()
+  await expect(page.locator('.queued-chip')).toHaveCount(2)
+  await page.getByRole('button', { name: 'Send all now', exact: true }).tap()
+  await expect(page.locator('.queued-chip')).toHaveCount(0)
+  await expect(page.locator(COMPOSER)).toHaveValue('Keep this draft')
+  expect(requests).toEqual([['second'], ['first', 'second']])
+})
+
 test('a queued message keeps readable controls on a phone', async ({ page }, testInfo) => {
   await isolate(page, `queued-type-live-${testInfo.workerIndex}`)
   const sentFrames: unknown[] = []

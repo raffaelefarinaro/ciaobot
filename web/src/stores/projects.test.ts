@@ -10417,6 +10417,32 @@ describe('queue entries and settings events', () => {
     expect(store.queuedMessages[chatId].map(q => q.id)).toEqual(['a', 'b', 'c'])
   })
 
+  it('reports a disconnected queue send and keeps the entries available to retry', async () => {
+    const { store, socket } = await setup()
+    emit(socket, { type: 'queue_state', queue: [{ id: 'a', text: 'one', waiting: true }] })
+    socket.readyState = WebSocket.CONNECTING
+
+    store.sendQueuedNow(chatId, ['a'])
+
+    expect(frames(socket, 'queue_send_now')).toEqual([])
+    expect(store.toasts.at(-1)).toMatchObject({ title: 'Queued messages not sent' })
+    expect(store.queuedMessages[chatId]).toHaveLength(1)
+  })
+
+  it('reports a declined queue send without ending the current reply', async () => {
+    const { store, socket } = await setup()
+    emit(socket, { type: 'queue_state', queue: [{ id: 'a', text: 'one', waiting: true }] })
+    store.sendQueuedNow(chatId, ['a'])
+    emit(socket, { type: 'queue_send_error', message: 'The chat is still finishing a reply.' })
+
+    expect(store.toasts.at(-1)).toMatchObject({
+      title: 'Queued messages not sent',
+      body: 'The chat is still finishing a reply.',
+    })
+    expect(store.streaming[chatId]).toBe(true)
+    expect(store.queuedMessages[chatId]).toHaveLength(1)
+  })
+
   it('reads the waiting flag from queue_state, and the server flag wins over the chat record', async () => {
     const { store, socket } = await setup()
     store.reconcileChatList([

@@ -4875,7 +4875,7 @@ export const useProjectStore = defineStore('projects', () => {
       // First real frame after a drop/half-open recovery: drop the frozen
       // ephemeral timeline so broker replay rebuilds without duplicating it.
       const sendRejection = (event.type === 'error' || event.type === 'server_restarting') && event.send_id
-      if (!sendRejection && pendingStreamResync.delete(chatId)) {
+      if (!sendRejection && event.type !== 'queue_send_error' && pendingStreamResync.delete(chatId)) {
         streamingText.value[chatId] = ''
         streamingThinking.value[chatId] = ''
         streamingTimeline.value[chatId] = []
@@ -6183,16 +6183,24 @@ export const useProjectStore = defineStore('projects', () => {
    * is changed optimistically.
    */
   function sendQueuedNow(chatId: string, entryIds: string[], interrupt = false): void {
-    const ws = sockets.value[chatId]
-    if (ws?.readyState !== WebSocket.OPEN) return
     const wanted = new Set(entryIds)
     const chosen = (queuedMessages.value[chatId] || []).filter(q => wanted.has(q.id))
     if (!chosen.length || (interrupt && chosen.length !== 1)) return
-    ws.send(JSON.stringify({
-      type: 'queue_send_now',
-      entry_ids: chosen.map(q => q.id),
-      ...(interrupt ? { interrupt: true } : {}),
-    }))
+    connectWs(chatId)
+    const ws = sockets.value[chatId]
+    if (ws?.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify({
+          type: 'queue_send_now',
+          entry_ids: chosen.map(q => q.id),
+          ...(interrupt ? { interrupt: true } : {}),
+        }))
+        return
+      } catch {
+        // The socket closed between the state check and the write.
+      }
+    }
+    pushErrorToast('Queued messages not sent', 'The chat is reconnecting. Retry once connected.', { noFix: true })
   }
 
   function clearQueued(chatId: string) {
@@ -6990,6 +6998,11 @@ export const useProjectStore = defineStore('projects', () => {
         if (!takes.some(t => t.entry_id === event.entry_id)) {
           pendingQueueTakes.value[chatId] = [...takes, { entry_id: event.entry_id, text: event.text, images: event.images }]
         }
+        break
+      }
+
+      case 'queue_send_error': {
+        pushErrorToast('Queued messages not sent', event.message, { noFix: true })
         break
       }
 

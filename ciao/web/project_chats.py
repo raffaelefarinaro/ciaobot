@@ -7966,48 +7966,61 @@ class ProjectChatManager:
         if chat is None or chat.archived:
             return False
         wanted = set(entry_ids)
+        # Automatic batch ownership orders automatic follow-ups. It doesn't
+        # prevent the person from explicitly sending a different entry.
         if (
-            chat is not None and self._should_defer_background_followups(chat)
+            self._background_followup_scope(chat) is not None
+            and self._native_followups_unsettled(chat_id)
             and any(
                 entry.get("id") in wanted and entry.get("origin", "") in {"", "retry"}
                 for entry in chat.pending_queue
             )
         ):
             return False
-        if stream is not None and not stream.background:
-            waiting = [e for e in chat.pending_queue if e.get("id") in wanted]
-            if not waiting:
-                return False
-            moved = {id(e) for e in waiting}
-            for entry in waiting:
-                entry.pop("mode_ceiling", None)  # the user is sending it themselves
-            chat.pending_queue = [e for e in chat.pending_queue if id(e) not in moved]
-            stream.adopt_waiting(waiting)
-            chat.archive_activity_generation += 1
-            self._save()
-            stream.publish_pending()
-            return True
         selected = [e for e in chat.pending_queue if e.get("id") in wanted]
         if not selected:
             return False
-        turn_index = chat.user_turn_count
-        selected, overflow = _entries_within_send_id_limit(
-            chat, turn_index, selected
-        )
+        live = stream if stream is not None and not stream.background else None
+        overflow: list[dict] = []
+        if live is None:
+            selected, overflow = _entries_within_send_id_limit(chat, chat.user_turn_count, selected)
         if overflow and not selected:
             raise ValueError(
                 f"This turn can own at most {MAX_SEND_IDS_PER_TURN} send ids; "
                 "the entries remain queued."
             )
+        images: list[ImageAttachment] = []
+        for entry in selected:
+            for ref in entry.get("images") or []:
+                attachment = self.resolve_image_ref(str(ref))
+                if attachment is None:
+                    raise ValueError("An attached image is unavailable. Edit the queued message and reattach it.")
+                images.append(attachment)
+        if live is not None:
+            if not live.accepting_queue or live.user_stopped:
+                return False
+            waiting_before = chat.pending_queue
+            moved = {id(entry) for entry in selected}
+            chat.pending_queue = [entry for entry in waiting_before if id(entry) not in moved]
+            try:
+                self._save()
+            except _RegistryCommittedError:
+                logger.warning("Queue send committed despite registry cleanup failure", exc_info=True)
+            except Exception:
+                chat.pending_queue = waiting_before
+                raise
+            # The person explicitly sends these entries, so the originating
+            # agent's mode ceiling no longer applies.
+            live.adopt_waiting([
+                {key: value for key, value in entry.items() if key != "mode_ceiling"}
+                for entry in selected
+            ])
+            chat.archive_activity_generation += 1
+            live.publish_pending()
+            return True
         text = "\n\n".join(
             t for t in (str(e.get("text", "")).strip() for e in selected) if t
         )
-        image_refs = [str(ref) for e in selected for ref in (e.get("images") or [])]
-        images = [
-            attachment
-            for attachment in (self.resolve_image_ref(ref) for ref in image_refs)
-            if attachment
-        ]
         origin = shared_origin(selected)
         # The merged turn is only a person's when every part is: an agent's
         # or the engine's entry sent along with typed words keeps its hops.
@@ -8018,51 +8031,14 @@ class ProjectChatManager:
         evidence_excluded = any(excludes_queue_evidence(e) for e in selected)
         parts = queued_prompt_parts(selected) if evidence_excluded and origin in {"", "retry"} else ()
         if not text and not images:
-            return False  # nothing to send (images gone): entries stay waiting
-        send_ids = [
-            str(sid)
-            for e in selected
-            for sid in ([e["send_id"]] if e.get("send_id") else [])
-            + list(e.get("send_ids") or [])
-        ]
-        previous_send_ids = chat.user_turn_send_ids.get(str(turn_index))
-        send_id_history_before = {
-            key: list(value) if isinstance(value, list) else value
-            for key, value in chat.user_turn_send_ids.items()
-        }
-        previously_owned = (
-            {previous_send_ids}
-            if isinstance(previous_send_ids, str)
-            else set(previous_send_ids)
-            if isinstance(previous_send_ids, list)
-            else set()
+            return False
+        stream = self.start_stream(
+            chat_id, text, images=images or None, origin=origin, _evidence_excluded=evidence_excluded,
+            unattended=unattended, hops=hops,
+            _archive_prompt_parts=parts,
+            _memory_draft_intent="foreground" if chat.memory_draft is not None and not evidence_excluded else None,
+            _send_now_entries=selected,
         )
-        newly_owned = [sid for sid in send_ids if sid not in previously_owned]
-        # Reserve ownership before removing the parked entries or calling the
-        # synchronous start path, which can re-enter message handling.
-        chat.record_send_ids(turn_index, send_ids)
-        self._save()
-        sent_ids = {id(e) for e in selected}
-        chat.pending_queue = [e for e in chat.pending_queue if id(e) not in sent_ids]
-        self._save()
-        try:
-            stream = self.start_stream(
-                chat_id, text, images=images or None, origin=origin, _evidence_excluded=evidence_excluded,
-                unattended=unattended, hops=hops,
-                _archive_prompt_parts=parts,
-                _memory_draft_intent="foreground" if chat.memory_draft is not None and not evidence_excluded else None,
-            )
-        except BaseException:
-            # The turn did not start: the entries are still waiting.
-            chat.pending_queue = [*selected, *chat.pending_queue]
-            # Reservation may have pruned old turn slots. Restore any such
-            # pre-existing owners before removing only this dispatch's IDs.
-            for key, value in send_id_history_before.items():
-                chat.user_turn_send_ids.setdefault(key, value)
-            chat.remove_send_ids(turn_index, newly_owned)
-            _prune_send_id_history(chat.user_turn_send_ids)
-            self._save()
-            raise
         # What still waits stays on the chat; publish it with the new stream.
         stream.publish_pending()
         if overflow:
@@ -9640,6 +9616,7 @@ class ProjectChatManager:
         _loop_dispatch: tuple[str, str] | None = None,
         _memory_draft_intent: Literal["foreground", "retry_now"] | None = None,
         _queued_followup: dict | None = None,
+        _send_now_entries: list[dict] | None = None,
     ) -> ChatStream:
         """Start (or return the in-flight) ChatStream for this chat.
 
@@ -9760,9 +9737,8 @@ class ProjectChatManager:
             if source is not None and source is not chat_meta:
                 snapshots.append(_AdmissionSnapshot(source, source_only=True))
         committed_error = None
-        waiting_before = (
-            chat_meta.pending_queue if chat_meta is not None and _queued_followup is not None else None
-        )
+        queue_entries = [_queued_followup] if _queued_followup is not None else _send_now_entries
+        waiting_before = chat_meta.pending_queue if chat_meta is not None and queue_entries else None
         generation = self._retry_generations.get(chat_id, 0)
         try:
             if chat_meta is not None:
@@ -9806,11 +9782,14 @@ class ProjectChatManager:
                             chat_meta.agent_turn_starts = chat_meta.agent_creates = 0
                         if send_id:
                             chat_meta.record_send_id(turn_index, send_id)
-                        if _queued_followup is not None:
+                        if queue_entries:
+                            sent = {id(entry) for entry in queue_entries}
                             chat_meta.pending_queue = [
-                                entry for entry in chat_meta.pending_queue if entry is not _queued_followup
+                                entry for entry in chat_meta.pending_queue if id(entry) not in sent
                             ]
-                            chat_meta.record_send_ids(turn_index, _entry_send_ids(_queued_followup))
+                            chat_meta.record_send_ids(turn_index, [
+                                sid for entry in queue_entries for sid in _entry_send_ids(entry)
+                            ])
                 if not is_retry and not compact:
                     if not self._save_checked(reason="registry_mutation", _unrelated_turn=chat_id):
                         raise ValueError("recovery is in flight")
