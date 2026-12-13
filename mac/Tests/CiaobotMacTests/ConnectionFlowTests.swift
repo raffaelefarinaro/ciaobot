@@ -428,6 +428,32 @@ final class SessionViewTrackerTests: XCTestCase {
         XCTAssertEqual(result, false, "A view that never releases must not be reported as released")
         withExtendedLifetime(view) {}
     }
+
+    func testTrackerWaitsForAnAuxiliaryViewToo() {
+        let tracker = SessionViewTracker()
+        var main: NSObject? = NSObject()
+        var auxiliary: NSObject? = NSObject()
+        tracker.attach(main!)
+        tracker.attachAuxiliary(auxiliary!)
+
+        main = nil
+        XCTAssertFalse(tracker.isReleased, "A live auxiliary view still uses the store")
+
+        var result: Bool?
+        let reported = expectation(description: "release reported")
+        tracker.whenReleased(timeout: 5) { ok in
+            result = ok
+            reported.fulfill()
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertNil(result, "The tracker reported release while the auxiliary view was still held")
+
+        auxiliary = nil
+        wait(for: [reported], timeout: 5)
+        XCTAssertEqual(result, true)
+        XCTAssertTrue(tracker.isReleased)
+        XCTAssertNil(main)
+    }
 }
 
 /// The session is the chat models' context, and its publisher has to fire only

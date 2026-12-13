@@ -95,6 +95,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     /// closed; the chat list's base poll covers that.
     static let menuRefreshInterval: TimeInterval = 5
     static let openTitle = "Open Ciaobot"
+    static let newChatTitle = "New Chat…"
     static let quitTitle = "Quit Ciaobot"
     /// Shown while the quit path stops the engine (S6): quitting ends this
     /// app's own engine, and the tray says so instead of the connection line.
@@ -157,6 +158,8 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     private let sourceImage: NSImage?
     private let openWindow: () -> Void
     private let quit: () -> Void
+    /// Opens the New Chat panel; always a show, never a toggle.
+    private let newChatHandler: (() -> Void)?
     private let chatList: ChatListProviding?
     /// The Dock badge reads the same snapshot as the status-bar badge; it is
     /// optional so a test never touches the real Dock tile.
@@ -250,6 +253,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         image: NSImage? = AppAssets.menuBarImage,
         openWindow: @escaping () -> Void,
         quit: @escaping () -> Void,
+        newChat: (() -> Void)? = nil,
         chatList: ChatListProviding? = nil,
         dockBadge: DockBadgeApplying? = nil,
         openChat: ((String) -> Bool)? = nil,
@@ -289,6 +293,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         self.sourceImage = image
         self.openWindow = openWindow
         self.quit = quit
+        self.newChatHandler = newChat
         self.chatList = chatList
         self.dockBadge = dockBadge
         self.openChatHandler = openChat
@@ -789,6 +794,12 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         }
         if addedChatSection {
             menu.addItem(.separator())
+        }
+
+        if newChatHandler != nil {
+            let item = NSMenuItem(title: Self.newChatTitle, action: #selector(startNewChat(_:)), keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
         }
 
         let open = NSMenuItem(
@@ -1448,6 +1459,10 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
 
     @objc func openCiaobot(_ sender: Any?) {
         openWindow()
+    }
+
+    @objc func startNewChat(_ sender: Any?) {
+        newChatHandler?()
     }
 
     @objc func toggleNotifications(_ sender: Any?) {

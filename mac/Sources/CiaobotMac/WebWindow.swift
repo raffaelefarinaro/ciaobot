@@ -9,6 +9,8 @@ typealias ExternalOpener = (URL) -> Void
 enum WebWindowNavigationProfile: Equatable {
     case main
     case hostChat
+    /// The New Chat panel: `<origin>/quick` only.
+    case quickPanel
 }
 
 /// One trusted click opens at most one new window or external link. WebKit has
@@ -767,6 +769,8 @@ struct WebWindow: NSViewRepresentable {
         static let trustedClickMessageName = "ciaobotTrustedClick"
         static let appSettingsMessageName = "ciaobotAppSettings"
         static let nativeDropMessageName = "ciaobotNativeDrop"
+        /// One-way page messages from the New Chat panel's `/quick` page.
+        static let quickPanelMessageName = "ciaobotQuickPanel"
         /// The one rejection string the page ever sees.
         static let appSettingsRefusal = "refused"
         static let appSettingsChangedScript = "window.dispatchEvent(new Event('ciaobot-app-settings-changed'))"
@@ -898,6 +902,8 @@ struct WebWindow: NSViewRepresentable {
         /// The "Use in place" bridge, nil for every window but the local
         /// engine's main one.
         private(set) var nativeDrop: NativeDropBridge?
+        /// The New Chat panel bridge, nil for every view but the panel's.
+        private(set) var quickPanel: QuickPanelBridge?
         private var appSettingsSubscription: AnyCancellable?
         /// Test/observability hook: called before the file-panel origin check.
         var filePanelFrameOriginObserver: ((String, String, Int) -> Void)?
@@ -914,9 +920,10 @@ struct WebWindow: NSViewRepresentable {
         var testCrossOriginFrameObserver: ((WKFrameInfo) -> Void)?
         #endif
 
-        init(origin: Origin, onFailure: ((String) -> Void)?, downloadFailure: @escaping DownloadFailureHandler, filePanel: @escaping FilePanelHandler, downloadDestination: @escaping DownloadDestination, openExternal: @escaping ExternalOpener, viewTracker: SessionViewTracker? = nil, navigationProfile: WebWindowNavigationProfile = .main, appSettings: AppSettingsBridge? = nil, tlsIdentity: LocalEngineTLSIdentity? = nil, nativeDrop: NativeDropBridge? = nil) {
+        init(origin: Origin, onFailure: ((String) -> Void)?, downloadFailure: @escaping DownloadFailureHandler, filePanel: @escaping FilePanelHandler, downloadDestination: @escaping DownloadDestination, openExternal: @escaping ExternalOpener, viewTracker: SessionViewTracker? = nil, navigationProfile: WebWindowNavigationProfile = .main, appSettings: AppSettingsBridge? = nil, tlsIdentity: LocalEngineTLSIdentity? = nil, nativeDrop: NativeDropBridge? = nil, quickPanel: QuickPanelBridge? = nil) {
             self.origin = origin
             self.nativeDrop = nativeDrop
+            self.quickPanel = quickPanel
             self.tlsIdentity = tlsIdentity
             self.onFailure = onFailure
             self.downloadFailure = downloadFailure
@@ -993,6 +1000,9 @@ struct WebWindow: NSViewRepresentable {
             if coordinator.nativeDrop != nil {
                 controller.addScriptMessageHandler(coordinator, contentWorld: .page, name: nativeDropMessageName)
             }
+            if coordinator.quickPanel != nil, coordinator.navigationProfile == .quickPanel {
+                controller.add(coordinator, contentWorld: .page, name: quickPanelMessageName)
+            }
             #if DEBUG
             controller.add(coordinator, name: "ciaobotCrossOriginProbe")
             #endif
@@ -1059,6 +1069,7 @@ struct WebWindow: NSViewRepresentable {
             clearProvisionalNavigation()
             appSettings = nil
             nativeDrop = nil
+            quickPanel = nil
             appSettingsSubscription = nil
             webView?.configuration.userContentController.removeAllScriptMessageHandlers()
         }
@@ -1124,7 +1135,33 @@ struct WebWindow: NSViewRepresentable {
                 && origin.navigation(url, userInitiated: false) == .inWindow
         }
 
-        var permitsPopupCreation: Bool { navigationProfile != .hostChat }
+        var permitsPopupCreation: Bool { navigationProfile == .main }
+
+        /// The New Chat panel loads exactly `<origin>/quick` as a main-frame
+        /// GET and nothing else: no subframes, popups or downloads.
+        func quickPanelActionAllowed(url: URL, targetFrameIsMain: Bool?, navigationType: WKNavigationType,
+                                     shouldPerformDownload: Bool = false, httpMethod: String = "GET") -> Bool {
+            navigationProfile == .quickPanel && targetFrameIsMain == true && !shouldPerformDownload
+                && httpMethod.uppercased() == "GET" && QuickPanelLink.isQuickURL(url, origin: origin)
+        }
+
+        func quickPanelResponseAllowed(url: URL, canShowMIMEType: Bool, isAttachment: Bool) -> Bool {
+            navigationProfile == .quickPanel && canShowMIMEType && !isAttachment
+                && QuickPanelLink.isQuickURL(url, origin: origin)
+        }
+
+        /// A refused main-frame move to the same origin's `/login` means the
+        /// page lost its session; the panel shows its native sign-in line.
+        func decideQuickPanelAction(url: URL, targetFrameIsMain: Bool?, navigationType: WKNavigationType,
+                                    shouldPerformDownload: Bool, httpMethod: String,
+                                    decision: (WKNavigationActionPolicy) -> Void) {
+            let allowed = quickPanelActionAllowed(url: url, targetFrameIsMain: targetFrameIsMain, navigationType: navigationType,
+                                                  shouldPerformDownload: shouldPerformDownload, httpMethod: httpMethod)
+            if !allowed, targetFrameIsMain == true, QuickPanelLink.isSignInURL(url, origin: origin) {
+                MainActor.assumeIsolated { quickPanel?.receive(.needsSignIn) }
+            }
+            decision(allowed ? .allow : .cancel)
+        }
 
         func decideHostChatAction(url: URL, targetFrameIsMain: Bool?, navigationType: WKNavigationType,
                                   shouldPerformDownload: Bool, httpMethod: String,
@@ -1155,6 +1192,23 @@ struct WebWindow: NSViewRepresentable {
                 return
             }
             #endif
+            if message.name == Self.quickPanelMessageName {
+                let frameOrigin = message.frameInfo.securityOrigin
+                MainActor.assumeIsolated {
+                    if let parsed = handleQuickPanelMessage(
+                        isMainFrame: message.frameInfo.isMainFrame,
+                        scheme: frameOrigin.protocol,
+                        host: frameOrigin.host,
+                        port: frameOrigin.port,
+                        view: message.webView,
+                        documentURL: message.webView?.url,
+                        body: message.body
+                    ) {
+                        quickPanel?.receive(parsed)
+                    }
+                }
+                return
+            }
             guard message.name == Self.trustedClickMessageName else { return }
             let frameOrigin = message.frameInfo.securityOrigin
             MainActor.assumeIsolated {
@@ -1237,6 +1291,32 @@ struct WebWindow: NSViewRepresentable {
         }
 
         struct RefusedError: Error {}
+
+        /// Validates one `ciaobotQuickPanel` message like the Settings bridge:
+        /// the coordinator's current view, the main frame of the exact origin,
+        /// the committed document, a document URL of exactly `/quick`, and a
+        /// body with the exact key set. Anything else is nil and dropped.
+        @MainActor
+        func handleQuickPanelMessage(
+            isMainFrame: Bool,
+            scheme: String,
+            host: String,
+            port: Int,
+            view: WKWebView?,
+            documentURL: URL?,
+            body: Any
+        ) -> QuickPanelMessage? {
+            guard !isReleased,
+                  quickPanel != nil,
+                  navigationProfile == .quickPanel,
+                  let view,
+                  self.webView === view,
+                  isMainFrame,
+                  committedDocumentGeneration == documentGeneration,
+                  origin.matches(scheme: scheme, host: host, port: port),
+                  QuickPanelLink.isQuickURL(documentURL, origin: origin) else { return nil }
+            return QuickPanelMessage.decode(body)
+        }
 
         /// Validates one `ciaobotAppSettings` request. Every field is untrusted:
         /// the sending view must be the coordinator's current view, the frame
@@ -1377,6 +1457,13 @@ struct WebWindow: NSViewRepresentable {
                 return
             }
 
+            if navigationProfile == .quickPanel {
+                decideQuickPanelAction(url: url, targetFrameIsMain: action.targetFrame?.isMainFrame,
+                                       navigationType: action.navigationType, shouldPerformDownload: action.shouldPerformDownload,
+                                       httpMethod: action.request.httpMethod ?? "GET", decision: decisionHandler)
+                return
+            }
+
             if action.shouldPerformDownload {
                 switch origin.download(url) {
                 case .inApp:
@@ -1502,6 +1589,13 @@ struct WebWindow: NSViewRepresentable {
                 let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased()
                 decideHostChatResponse(url: url, canShowMIMEType: response.canShowMIMEType,
                                        isAttachment: disposition?.contains("attachment") == true, decision: decisionHandler)
+                return
+            }
+            if navigationProfile == .quickPanel {
+                let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased()
+                let allowed = quickPanelResponseAllowed(url: url, canShowMIMEType: response.canShowMIMEType,
+                                                        isAttachment: disposition?.contains("attachment") == true)
+                decisionHandler(allowed ? .allow : .cancel)
                 return
             }
             #if DEBUG
