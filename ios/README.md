@@ -7,10 +7,15 @@ sheet, Siri/Shortcuts and haptics.
 
 ## Build and run
 
-Needs Xcode 26.4+ (Swift 6.3), [XcodeGen](https://github.com/yonaskolb/XcodeGen)
-and iOS 18+. The app links the local `../mac/Phonon` package. On a physical
-device with A14/M1 or newer, English playback downloads Toby on first use and
-renders locally. Simulator and other languages use Apple speech.
+Needs Xcode, [XcodeGen](https://github.com/yonaskolb/XcodeGen) and iOS 18+.
+For physical devices install stable Rust and run `rustup target add aarch64-apple-ios`.
+The app target builds the shared `../mac/Phonon` CPU decoder and bundles the
+SHA-256-verified Gradium Phonon 31M Q8 model and Toby voice (about 65 MB).
+The first build needs network access. English replies and Listen work offline,
+starting with the first sentence and streaming 80 ms buffers ahead of playback.
+If assets are missing or damaged, the app checks its cache and tries the pinned
+downloads before falling back to Apple speech. Simulator and other languages
+use Apple speech.
 
 ```bash
 cd ios

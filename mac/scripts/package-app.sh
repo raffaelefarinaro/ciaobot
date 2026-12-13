@@ -199,10 +199,6 @@ sparkle=$bundle/Contents/Frameworks/Sparkle.framework
 if [ -d "$sparkle" ]; then
     scripts/sign-sparkle.sh --adhoc "$sparkle"
 fi
-phonon=$bundle/Contents/Frameworks/CiaoPhonon.framework
-if [ -d "$phonon" ]; then
-    codesign --force --sign - --timestamp=none "$phonon"
-fi
 
 # The bundled engine (#3128). Its Mach-O files are signed inside-out before the
 # app, so the app's seal covers already-signed code. Ad-hoc mode adds no hardened

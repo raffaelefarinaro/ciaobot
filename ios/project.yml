@@ -1,7 +1,4 @@
 name: Ciaobot
-packages:
-  CiaoPhonon:
-    path: ../mac/Phonon
 options:
   bundleIdPrefix: com.raffaelefarinaro
   deploymentTarget:
@@ -21,6 +18,7 @@ targets:
     platform: iOS
     sources:
       - path: App
+      - path: ../mac/Phonon/Sources/CiaoPhonon
       - path: ../mac/Sources/CiaobotMac/ForegroundPageReceipt.swift
       - path: ../mac/Sources/CiaobotMac/VoiceEcho.swift
       - path: ../mac/Sources/CiaobotMac/VoiceTranscript.swift
@@ -35,10 +33,14 @@ targets:
       - path: ../mac/Sources/CiaobotWidgetData/WorkingGlyphFrame.swift
       # Also in the app for its Debug widget preview (-CiaobotDebugWidgets).
       - path: Widgets/ChatsWidgetView.swift
+    preBuildScripts:
+      - name: Build and provision Toby Q8
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ "$PLATFORM_NAME" = iphoneos ]; then
+            sh "$SRCROOT/../mac/scripts/phonon.sh" ios "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Phonon"
+          fi
     dependencies:
-      - package: CiaoPhonon
-        product: CiaoPhonon
-        embed: true
       - target: CiaobotWidgets
       - target: CiaobotShare
     entitlements:
@@ -68,6 +70,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.raffaelefarinaro.ciaobot
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        SWIFT_INCLUDE_PATHS: '"$(SRCROOT)/../mac/Phonon/Imports"'
+        OTHER_LDFLAGS[sdk=iphoneos*]: '$(inherited) "$(SRCROOT)/../mac/.build/toby/aarch64-apple-ios/release/libciao_toby.a" -framework Accelerate -framework Security -lc++ -liconv'
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         TARGETED_DEVICE_FAMILY: "1,2"

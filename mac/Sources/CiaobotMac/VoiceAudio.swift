@@ -155,7 +155,7 @@ final class ApplePlayback: VoicePlayback {
             tempo = min(2, max(0.5, rate))
             generation = Task { [weak self] in
                 do {
-                    try await PhononSpeech.render(text, rate: rate) { [weak self] buffer in
+                    try await PhononSpeech.render(text) { [weak self] buffer in
                         self?.enqueue(buffer)
                     }
                     self?.enqueue(nil)

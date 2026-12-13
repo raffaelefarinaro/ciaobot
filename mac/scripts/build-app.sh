@@ -70,22 +70,15 @@ version_patch=${version_rest#*.}
     || { echo "pyproject.toml version $short_version: minor and patch must each be below 100" >&2; exit 1; }
 bundle_build=$((version_major * 10000 + version_minor * 100 + version_patch))
 
-# Keep the Xcode-only dependencies out of ordinary SwiftPM tests and extensions.
+# Keep the Rust decoder out of ordinary SwiftPM tests and extensions.
 phonon=
-if [ -f Phonon/Package.swift ] && [ "$(uname -m)" = arm64 ] \
-    && xcrun swiftc -version | awk '/Swift version/ { split($4,v,"."); ok = v[1]+0 > 6 || (v[1] == 6 && v[2]+0 >= 3) } END { exit !ok }' \
-    && xcrun metal --version >/dev/null 2>&1; then
-    phonon=$(sh scripts/phonon.sh build)
+if [ -f Phonon/Package.swift ] && [ "$(uname -m)" = arm64 ]; then
+    phonon=yes
     swift build -c release --product CiaobotChatWidget
     swift build -c release --product CiaobotShareExtension
-    swift build -c release --product CiaobotMac \
-        -Xswiftc -I -Xswiftc "$phonon" -Xswiftc -I -Xswiftc "$PWD/Phonon/Imports" \
-        -Xswiftc -I -Xswiftc "$build_dir/phonon-packages/checkouts/mlx-swift/Source/Cmlx/include" \
-        -Xswiftc -F -Xswiftc "$phonon/PackageFrameworks" \
-        -Xlinker -F -Xlinker "$phonon/PackageFrameworks" \
-        -Xlinker -framework -Xlinker CiaoPhonon
+    sh scripts/phonon.sh mac
 else
-    echo "Building without Phonon (requires arm64, Swift 6.3 and the Metal toolchain)"
+    echo "Building without Phonon (requires Apple Silicon)"
     swift build -c release
 fi
 binary_dir=$(swift build -c release --show-bin-path)

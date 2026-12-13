@@ -106,10 +106,6 @@ sparkle=$bundle/Contents/Frameworks/Sparkle.framework
 if [ -d "$sparkle" ]; then
     scripts/sign-sparkle.sh --distribution "$SIGNING_IDENTITY" "$sparkle"
 fi
-phonon=$bundle/Contents/Frameworks/CiaoPhonon.framework
-if [ -d "$phonon" ]; then
-    codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$phonon"
-fi
 # macOS-style App Groups bind the app and both extensions to this Developer ID
 # team. Only the extensions are sandboxed; neither gets network or WebKit
 # access. The Share extension also reads the files a person shares with it.

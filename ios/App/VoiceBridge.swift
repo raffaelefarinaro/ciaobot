@@ -1,7 +1,5 @@
 import AVFoundation
 import Accelerate
-import CiaoPhonon
-import Metal
 import Speech
 import WebKit
 
@@ -9,9 +7,7 @@ enum PhononPlayback {
     enum Result { case finish, fallback, cancelled }
 
     static func supports(language: String) -> Bool {
-        // MLX matrix kernels need SIMD-group matrix operations (A14/M1 or newer).
         PhononSpeech.supports(language: language)
-            && MTLCreateSystemDefaultDevice()?.supportsFamily(.apple7) == true
     }
 
     static func rate(output: String?, speed: Float, supported: @autoclosure () -> Bool) -> Float? {
@@ -626,7 +622,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             emit("loading", text: "Preparing Phonon · Toby…")
             synthesis = Task { [weak self, token] in
                 let result = await PhononPlayback.stream { send in
-                    try await PhononSpeech.render(text, rate: speed, onBuffer: send)
+                    try await PhononSpeech.render(text, onBuffer: send)
                 } receive: { [weak self] buffer in
                     guard let self, self.token == token, self.speaker === speaker else { return }
                     if self.player == nil {

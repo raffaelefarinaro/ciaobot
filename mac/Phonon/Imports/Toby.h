@@ -1,0 +1,10 @@
+#include <stdint.h>
+
+struct TobyModel;
+struct TobyStream;
+struct TobyModel *toby_load(const char *path);
+struct TobyStream *toby_start(const struct TobyModel *model, const char *text);
+// Positive sample count, zero for end-of-stream, negative for failure.
+int32_t toby_next(struct TobyStream *stream, float *output, uint32_t capacity);
+void toby_stop(struct TobyStream *stream);
+void toby_free(struct TobyModel *model);

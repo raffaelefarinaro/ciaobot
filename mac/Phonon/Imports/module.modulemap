@@ -1,3 +1,4 @@
-// Swift consumers of the Xcode-built module also need its transitive Clang modules.
-extern module _NumericsShims "../../.build/phonon-packages/checkouts/swift-numerics/Sources/_NumericsShims/include/module.modulemap"
-extern module yyjson "../../.build/phonon-xcode/Build/Intermediates.noindex/GeneratedModuleMaps/yyjson.modulemap"
+module CToby {
+    header "Toby.h"
+    export *
+}

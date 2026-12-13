@@ -1,34 +1,54 @@
 #!/bin/sh
-# Build separately: SwiftPM alone doesn't compile MLX's Metal shaders.
 set -eu
 cd -P "$(dirname "$0")/.."
-derived="$PWD/.build/phonon-xcode"
-packages="$PWD/.build/phonon-packages"
-products="$derived/Build/Products/Release"
-framework="$products/PackageFrameworks/CiaoPhonon.framework"
+export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+target="$PWD/.build/toby"
+
+decoder() {
+    cargo build --manifest-path Phonon/Cargo.toml --locked --release \
+        --target "$1" --target-dir "$target"
+}
+
+assets() {
+    # Run the same pinned manifest and SHA checks as the app, on the build host.
+    unset SDKROOT
+    tool=$(mktemp -d "$target/provision.XXXXXX")
+    trap 'rm -rf "$tool"' EXIT
+    xcrun --sdk macosx swiftc -parse-as-library -DPROVISION \
+        Phonon/Sources/CiaoPhonon/Assets.swift -o "$tool/provision"
+    "$tool/provision" "$1"
+    cp Phonon/LICENSE-voices "$1/LICENSE-voices"
+}
 
 case "${1:-}" in
-    build)
-        cd Phonon
-        xcodebuild -quiet -scheme CiaoPhonon -configuration Release \
-            -destination 'platform=macOS,arch=arm64' -derivedDataPath "$derived" \
-            -clonedSourcePackagesDirPath "$packages" -onlyUsePackageVersionsFromResolvedFile \
-            CODE_SIGNING_ALLOWED=NO build >&2
-        test -s "$products/CiaoPhonon.swiftmodule/arm64-apple-macos.swiftmodule"
-        test -s "$framework/CiaoPhonon"
-        test -s "$products/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib"
-        printf '%s\n' "$products"
+    mac|test)
+        decoder aarch64-apple-darwin
+        lib="$target/aarch64-apple-darwin/release/libciao_toby.a"
+        action=$1
+        set -- -Xlinker "$lib" -Xlinker -framework -Xlinker Accelerate \
+            -Xlinker -framework -Xlinker Security -Xlinker -lc++ -Xlinker -liconv
+        if [ "$action" = test ]; then
+            assets "$target/Phonon"
+            swift test --package-path Phonon "$@"
+        else
+            swift build --package-path Phonon -c release
+            products=$(swift build --package-path Phonon -c release --show-bin-path)
+            swift build -c release --product CiaobotMac \
+                -Xswiftc -I -Xswiftc "$products" -Xswiftc -I -Xswiftc "$products/Modules" \
+                -Xswiftc -I -Xswiftc "$PWD/Phonon/Imports" \
+                -Xlinker "$products/libCiaoPhonon.a" "$@"
+        fi
+        ;;
+    ios)
+        decoder aarch64-apple-ios
+        assets "${2:?expected app Phonon resource path}"
         ;;
     embed)
         contents=${2:?expected absolute app Contents path}
         executable=${3:?expected executable name}
-        otool -L "$contents/MacOS/$executable" | grep -Fq '@rpath/CiaoPhonon.framework/' \
-            || { echo "$executable does not link CiaoPhonon" >&2; exit 1; }
-        mkdir -p "$contents/Frameworks" "$contents/Resources"
-        ditto "$framework" "$contents/Frameworks/CiaoPhonon.framework"
-        for name in mlx-swift_Cmlx MLXAudio_MLXAudioTTS swift-crypto_Crypto swift-transformers_Hub; do
-            ditto "$products/$name.bundle" "$contents/Resources/$name.bundle"
-        done
+        nm "$contents/MacOS/$executable" | grep -q ' _toby_start$' \
+            || { echo "$executable does not link Toby" >&2; exit 1; }
+        assets "$contents/Resources/Phonon"
         ;;
-    *) echo "usage: $0 build | embed APP/Contents EXECUTABLE" >&2; exit 2 ;;
+    *) echo "usage: $0 mac | test | ios APP/Phonon | embed APP/Contents EXECUTABLE" >&2; exit 2 ;;
 esac
