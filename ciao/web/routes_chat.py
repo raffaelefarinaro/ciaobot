@@ -457,9 +457,18 @@ async def ws_chat(websocket: WebSocket) -> None:
                 # Shape and size are checked here.
                 raw_ids = msg.get("entry_ids")
                 interrupt = msg.get("interrupt", False)
+                if isinstance(raw_ids, list) and len(raw_ids) > _MAX_QUEUE_FRAME_IDS:
+                    try:
+                        await websocket.send_json({
+                            "type": "queue_send_error",
+                            "message": f"Send up to {_MAX_QUEUE_FRAME_IDS} queued messages at a time.",
+                        })
+                    except (WebSocketDisconnect, RuntimeError):
+                        break
+                    continue
                 if (
                     isinstance(raw_ids, list)
-                    and 0 < len(raw_ids) <= _MAX_QUEUE_FRAME_IDS
+                    and raw_ids
                     and all(
                         isinstance(x, str) and 0 < len(x) <= _MAX_QUEUE_ENTRY_ID_LEN
                         for x in raw_ids
@@ -469,9 +478,9 @@ async def ws_chat(websocket: WebSocket) -> None:
                 ):
                     try:
                         if interrupt:
-                            await pcm.stop_and_send_queued(chat_id, raw_ids[0])
+                            accepted = await pcm.stop_and_send_queued(chat_id, raw_ids[0])
                         else:
-                            await pcm.send_queued_now(chat_id, raw_ids)
+                            accepted = await pcm.send_queued_now(chat_id, raw_ids)
                     except RestartDrainingError as exc:
                         # "Send now" can start a turn; same answer as a message.
                         try:
@@ -484,7 +493,17 @@ async def ws_chat(websocket: WebSocket) -> None:
                     except Exception as exc:
                         logger.exception("queue_send_now failed for %s", chat_id)
                         try:
-                            await websocket.send_json({"type": "error", "message": str(exc)})
+                            await websocket.send_json({"type": "queue_send_error", "message": str(exc)})
+                        except (WebSocketDisconnect, RuntimeError):
+                            break
+                    else:
+                        if accepted:
+                            continue
+                        try:
+                            await websocket.send_json({
+                                "type": "queue_send_error",
+                                "message": "Check the queue and try again once the chat is ready.",
+                            })
                         except (WebSocketDisconnect, RuntimeError):
                             break
                 continue

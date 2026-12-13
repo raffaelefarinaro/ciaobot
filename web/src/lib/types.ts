@@ -656,6 +656,7 @@ export type WsEvent =
   | { type: 'queued'; id?: string; text: string; images?: string[]; waiting?: boolean; send_id?: string }
   | { type: 'queue_state'; queue: Array<{ id: string; text: string; images?: string[]; waiting?: boolean }> }
   | { type: 'queue_take_result'; request_id: string; entry_id: string; ok: boolean; text: string; images: string[] }
+  | { type: 'queue_send_error'; message: string }
   // Stop cancelled a prompt before the provider picked it up: its user turn
   // never happened. The prompt comes back as a waiting queue entry.
   | { type: 'prompt_cancelled'; turn_index: number }

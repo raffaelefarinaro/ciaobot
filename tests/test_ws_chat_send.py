@@ -605,7 +605,6 @@ def test_queue_send_now_frame_rejects_malformed_input() -> None:
         '{"type":"queue_send_now","entry_ids":["e1","e2"],"interrupt":true}',
         '{"type":"queue_send_now","entry_ids":["e1"],"interrupt":"true"}',
         '{"type":"queue_send_now","entry_ids":["' + "x" * 300 + '"]}',
-        '{"type":"queue_send_now","entry_ids":' + str(["e"] * 500).replace("'", '"') + '}',
         '{"type":"queue_send_now"}',
     ]
     with client.websocket_connect("/ws/chat/chat-1") as ws:
@@ -630,6 +629,28 @@ def test_queue_send_now_during_restart_drain_answers_server_restarting() -> None
         assert ws.receive_json()["type"] == "server_restarting"
 
 
+def test_queue_send_now_refusal_answers_the_requesting_socket() -> None:
+    app = _steer_app([], None)
+
+    async def declined(chat_id, entry_ids):
+        return False
+
+    app.state.project_chat_manager.send_queued_now = declined
+    client = signed_in(TestClient(app))
+    with client.websocket_connect("/ws/chat/chat-1") as ws:
+        ws.send_json({"type": "queue_send_now", "entry_ids": ["e1", "e2"]})
+        assert ws.receive_json()["type"] == "queue_send_error"
+
+
+def test_queue_send_now_reports_too_many_entries_without_dispatching() -> None:
+    calls: list = []
+    client = signed_in(TestClient(_steer_app(calls, None)))
+    with client.websocket_connect("/ws/chat/chat-1") as ws:
+        ws.send_json({"type": "queue_send_now", "entry_ids": [f"e{i}" for i in range(101)]})
+        assert ws.receive_json()["type"] == "queue_send_error"
+    assert calls == []
+
+
 def test_queue_send_now_failure_is_an_error_frame_not_a_crash() -> None:
     calls: list = []
     app = _steer_app(calls, None)
@@ -641,7 +662,7 @@ def test_queue_send_now_failure_is_an_error_frame_not_a_crash() -> None:
     client = signed_in(TestClient(app))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
         ws.send_text('{"type":"queue_send_now","entry_ids":["e1"]}')
-        assert ws.receive_json() == {"type": "error", "message": "This chat has been archived."}
+        assert ws.receive_json() == {"type": "queue_send_error", "message": "This chat has been archived."}
 
 
 # ── Idempotent sends: one logical send, one turn ─────────────────────────

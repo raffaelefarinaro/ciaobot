@@ -1586,6 +1586,8 @@ Editing a queued message uses `queue_take {entry_id, request_id}`. The server re
 
 **Stop & send now** is the same `queue_send_now` frame with `interrupt: true` and exactly one queued entry ID. The engine checks that the entry is still in this chat, stops the current reply, then sends just that entry through the normal path. Other entries stay parked. If the chat is already idle, it sends the selected entry without stopping anything. Invalid interrupt frames are ignored. A missing entry, overlapping Stop or new turn during the handoff, or changed chat/workspace prevents dispatch. The action cannot bypass managed background settlement.
 
+A `queue_send_now` that exceeds the entry limit or cannot dispatch is answered on the requesting socket with `queue_send_error {message}`. This is an action failure and does not end an active reply. A missing image in a selected entry leaves the selection queued, so it can be edited and retried. An automatic batch parked in the queue does not block a separate explicit send.
+
 **Auto tier-fallback status events**: when the primary model returns a capability error (image input, tool use, context length, etc.), the server emits a `status` event with a "retrying on &lt;model&gt;" message, then runs the retry and emits the normal `result` for the new model. The terminal `result.effective_model` is the retry target's id. Rate limits, auth errors, content filters, and 5xx do NOT trigger this path; only Claude chats pinned to a bare tier alias participate.
 
 **Message timings**

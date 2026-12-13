@@ -2359,6 +2359,29 @@ async def test_failed_send_now_keeps_entries_and_does_not_record_delivery(
     assert pcm.find_turn_by_send_id(chat.chat_id, "s-extra") is not None
 
 
+async def test_send_now_registry_failure_keeps_waiting_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("save failure", workspace="work").project_id)
+    chat.pending_queue = [
+        {"id": "a", "text": "first", "images": [], "send_id": "s-first"},
+        {"id": "b", "text": "second", "images": [], "send_id": "s-second"},
+    ]
+
+    def fail_save(**kwargs):
+        raise OSError("registry unavailable")
+
+    monkeypatch.setattr(pcm, "_save_checked", fail_save)
+    with pytest.raises(OSError, match="registry unavailable"):
+        await pcm.send_queued_now(chat.chat_id, ["a", "b"])
+
+    assert [entry["id"] for entry in chat.pending_queue] == ["a", "b"]
+    assert pcm.find_turn_by_send_id(chat.chat_id, "s-first") is None
+    assert pcm.find_turn_by_send_id(chat.chat_id, "s-second") is None
+    assert pcm.get_active_stream(chat.chat_id) is None
+
+
 async def test_send_now_owns_ids_during_stream_start_for_replayed_send(
     tmp_path: Path,
 ) -> None:
@@ -2583,6 +2606,29 @@ async def test_send_now_during_a_turn_moves_waiting_entries_into_the_live_queue(
     assert turn_calls == ["initial", "wait one", "wait two", "later live"]
 
 
+async def test_failed_save_does_not_adopt_waiting_entries_into_the_live_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pcm, chat, stream, release, calls, _captured, consumer = await _start_blocked_turn(
+        tmp_path, _SteerProvider(),
+    )
+    chat.pending_queue = [{"id": "waiting", "text": "hold this", "images": []}]
+
+    def fail_save(**kwargs):
+        raise OSError("registry unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pcm, "_save", fail_save)
+        with pytest.raises(OSError, match="registry unavailable"):
+            await pcm.send_queued_now(chat.chat_id, ["waiting"])
+    release.set()
+    await asyncio.wait_for(consumer, timeout=5.0)
+
+    assert stream.pending == []
+    assert calls == ["initial"]
+    assert [entry["id"] for entry in chat.pending_queue] == ["waiting"]
+
+
 
 async def test_blank_skip_queue_state_keeps_waiting_chips(tmp_path: Path) -> None:
     provider = _SteerProvider()
@@ -2628,7 +2674,21 @@ async def test_send_now_with_nothing_resolvable_leaves_entries_waiting(
         {"id": "p1", "text": "   ", "images": ["gone.png"]},
         {"id": "p2", "text": "", "images": []},
     ]
-    assert await pcm.send_queued_now(chat.chat_id, ["p1", "p2"]) is False
+    with pytest.raises(ValueError, match="attached image is unavailable"):
+        await pcm.send_queued_now(chat.chat_id, ["p1", "p2"])
+    assert pcm.get_active_stream(chat.chat_id) is None
+    assert [e["id"] for e in chat.pending_queue] == ["p1", "p2"]
+
+
+async def test_send_all_with_a_missing_image_keeps_both_messages_waiting(tmp_path: Path) -> None:
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("missing attachment", workspace="work").project_id)
+    chat.pending_queue = [
+        {"id": "p1", "text": "look at this", "images": ["gone.png"]},
+        {"id": "p2", "text": "another message", "images": []},
+    ]
+    with pytest.raises(ValueError, match="attached image is unavailable"):
+        await pcm.send_queued_now(chat.chat_id, ["p1", "p2"])
     assert pcm.get_active_stream(chat.chat_id) is None
     assert [e["id"] for e in chat.pending_queue] == ["p1", "p2"]
 
@@ -2898,6 +2958,38 @@ async def test_send_now_runs_a_held_message_while_background_work_runs(tmp_path:
     assert await pcm.send_queued_now(chat.chat_id, ["held"])
     await _wait_for(lambda: delivered == ["held message"] and not pcm._streaming.drive_task(chat.chat_id))
     assert chat.pending_queue == []
+
+
+@pytest.mark.parametrize("selected_ids, expected", [
+    (["second"], "second message"),
+    (["second", "first"], "first message\n\nsecond message"),
+])
+async def test_explicit_queue_send_can_pass_a_blocked_automatic_batch(
+    tmp_path: Path, selected_ids: list[str], expected: str,
+) -> None:
+    pcm = _make_manager(tmp_path)
+    chat = pcm.create_chat(pcm.create_project("send waiting", workspace="work").project_id)
+    chat.session_id = "native-session"
+    _background_shell_running(pcm, chat)
+    pcm._defer_background_followups(chat, [{
+        "id": "blocked", "text": "", "images": ["missing.png"], "evidence_excluded": False,
+    }])
+    chat.pending_queue += [
+        {"id": "first", "text": "first message", "images": []},
+        {"id": "second", "text": "second message", "images": []},
+    ]
+    delivered: list[str] = []
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **kwargs):
+        delivered.append(prompt)
+        yield ResultEvent(type="result", result="ok", session_id=chat.session_id)
+
+    pcm.stream_chat = fake_stream_chat
+    assert await pcm.send_queued_now(chat.chat_id, selected_ids)
+    await _wait_for(lambda: delivered == [expected] and not pcm._streaming.drive_task(chat.chat_id))
+    assert [entry["id"] for entry in chat.pending_queue] == [
+        entry_id for entry_id in ["blocked", "first", "second"] if entry_id not in selected_ids
+    ]
 
 
 async def test_boot_sends_messages_an_older_engine_held_for_background_work(
