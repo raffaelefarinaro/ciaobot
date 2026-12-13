@@ -39,6 +39,15 @@ def _terms(config, workspace="work"):
             for item in line.split(": ", 1)[1].split(", ")]
 
 
+def test_removing_vocabulary_keeps_later_manual_rules_separate(tmp_path):
+    guide = tmp_path / voice.GUIDE_NAME
+    guide.write_text("Rule one.")
+    voice._publish(tmp_path, "## Vocabulary\n- Projects: `Ciao`", lambda: True)
+    guide.write_text(guide.read_text() + "## Rule two")
+    voice._publish(tmp_path, "", lambda: True)
+    assert guide.read_text() == "Rule one.\n\n\n## Rule two"
+
+
 def test_care_writes_only_workspace_vocabulary(tmp_path):
     _, config, manager, _ = _app(tmp_path.resolve())
     config.persist_workspace_registry()

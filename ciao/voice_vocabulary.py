@@ -211,7 +211,7 @@ def _publish(root: Path, body: str, still_current: Callable[[], bool]) -> None:
                     or existing != _block("\n".join(existing.split("\n")[1:-1]))
                     or _START not in memory_tool.strip_region_blocks(text)):
                 return
-            if not block:
+            if not block and after in ("", newline):
                 before = before.removesuffix(newline * 2)
                 after = after.removeprefix(newline)
             updated = before + block + after
