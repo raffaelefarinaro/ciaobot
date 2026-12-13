@@ -7,10 +7,15 @@ import WebKit
 struct VoiceActivation {
     private let gesture = DocumentClickGesture()
     private var followUp: Date?
+    private var renewAfterPlayback = false
     private static let followUpInterval: TimeInterval = 300
 
     func record(now: Date = Date()) {
         gesture.record(generation: 0, now: now)
+    }
+
+    mutating func beginPlayback(conversational: Bool, now: Date = Date()) {
+        renewAfterPlayback = conversational && canMonitor(now: now)
     }
 
     mutating func completed(_ type: String?, text: String? = nil, now: Date = Date()) {
@@ -19,8 +24,10 @@ struct VoiceActivation {
             clear()
         case "final":
             followUp = text?.isEmpty == false ? now : nil
-        case "end" where followUp != nil:
-            followUp = now
+        case "end":
+            if renewAfterPlayback { followUp = now }
+            renewAfterPlayback = false
+        case "error": renewAfterPlayback = false
         default: break
         }
     }
@@ -38,12 +45,16 @@ struct VoiceActivation {
 
     mutating func interrupt(_ op: String) {
         // Interrupt and language changes can immediately listen on the same click.
-        if op == "cancel" || op == "stop" { followUp = nil }
+        if op == "cancel" || op == "stop" {
+            followUp = nil
+            renewAfterPlayback = false
+        }
     }
 
     mutating func clear() {
         gesture.clear()
         followUp = nil
+        renewAfterPlayback = false
     }
 }
 
@@ -121,6 +132,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             })
         }
         if op == "speak" && !visible { return }
+        if op == "speak" { activation.beginPlayback(conversational: body["monitor"] != nil) }
         let activated = visible && (op == "listen" ? activation.consume() :
             (op == "speak" || op == "monitor") && activation.canMonitor())
         activation.interrupt(op)

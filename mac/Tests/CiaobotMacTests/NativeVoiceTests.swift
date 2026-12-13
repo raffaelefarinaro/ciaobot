@@ -131,6 +131,7 @@ final class NativeVoiceTests: XCTestCase {
         gate.record(now: start)
         XCTAssertTrue(gate.consume(now: start))
         gate.completed("final", text: "open this chat", now: start)
+        gate.beginPlayback(conversational: true, now: start)
         gate.completed("end", now: end)
         XCTAssertTrue(gate.consume(now: end))
         XCTAssertFalse(gate.consume(now: end))
@@ -141,9 +142,22 @@ final class NativeVoiceTests: XCTestCase {
         gate.completed("final", text: "open chat", now: start)
         XCTAssertTrue(gate.consume(now: start.addingTimeInterval(5)), "A silent reply can also resume")
         gate.completed("final", text: "long reply", now: start)
+        gate.beginPlayback(conversational: true, now: start)
         gate.completed("end", now: end)
+        gate.beginPlayback(conversational: true, now: end)
         gate.completed("end", now: end.addingTimeInterval(20))
         XCTAssertTrue(gate.consume(now: end.addingTimeInterval(22)), "Resume after the last speech chunk")
+    }
+
+    func testStandaloneAndLatePlaybackCannotRenewExpiredMicPermission() {
+        let now = Date()
+        for conversational in [false, true] {
+            var gate = VoiceActivation()
+            gate.completed("final", text: "hello", now: now)
+            gate.beginPlayback(conversational: conversational, now: now.addingTimeInterval(conversational ? 301 : 1))
+            gate.completed("end", now: now.addingTimeInterval(310))
+            XCTAssertFalse(gate.consume(now: now.addingTimeInterval(311)))
+        }
     }
 
     private final class Recording: VoiceRecording {
