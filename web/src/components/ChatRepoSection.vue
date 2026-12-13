@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { writeClipboard } from '../lib/codeCopy'
 import { api } from '../lib/api'
+import { parseGitDiff, type GitDiffRow } from '../lib/gitDiff'
 import { branchLabel } from '../lib/repo'
 import { chatLocationDiffers, repoChip } from '../lib/repoLocation'
 import type { ProjectRepo, RepoLocation } from '../lib/types'
@@ -24,6 +25,18 @@ const loading = ref(false)
 const error = ref(false)
 const changes = ref<Changes | null>(null)
 let requestId = 0
+// A checkout known to be clean has nothing to show; a worktree's state is unknown until read.
+const canViewChanges = computed(() => props.eligible && chip.value.dirty !== false)
+const patches = computed(() => {
+  const ready = changes.value?.state === 'ready' ? changes.value : null
+  if (!ready) return []
+  return [
+    { label: 'Staged', diff: ready.staged ? parseGitDiff(ready.staged) : null },
+    { label: 'Unstaged', diff: ready.unstaged ? parseGitDiff(ready.unstaged) : null },
+  ].filter(p => p.diff)
+})
+const SIGN: Record<GitDiffRow['kind'], string> = { add: '+', del: '−', ctx: '', hunk: '', file: '', note: '' }
+const SIGN_WORDS: Partial<Record<GitDiffRow['kind'], string>> = { add: 'added: ', del: 'removed: ' }
 
 async function loadChanges() {
   const request = ++requestId
@@ -109,7 +122,7 @@ onBeforeUnmount(() => { clearTimeout(copyTimer); requestId++ })
             </span>
           </span>
         </div>
-        <div v-if="eligible" class="cd-row chat-repo-changes-control">
+        <div v-if="canViewChanges" class="cd-row chat-repo-changes-control">
           <button type="button" class="cd-action chat-repo-changes-button" :aria-expanded="expanded" @click="toggleChanges">
             {{ expanded ? 'Hide changes' : 'View changes' }}
           </button>
@@ -125,8 +138,18 @@ onBeforeUnmount(() => { clearTimeout(copyTimer); requestId++ })
             <h4>{{ changes.source === 'worktree' ? 'Worktree changes' : 'Linked checkout changes' }}</h4>
             <p v-if="changes.truncated" role="status">Snapshot truncated to keep it within the display limit.</p>
             <p v-if="!changes.staged && !changes.unstaged && !changes.untracked.length" role="status">No uncommitted changes.</p>
-            <section v-if="changes.staged"><h5>Staged</h5><pre>{{ changes.staged }}</pre></section>
-            <section v-if="changes.unstaged"><h5>Unstaged</h5><pre>{{ changes.unstaged }}</pre></section>
+            <section v-for="patch in patches" :key="patch.label">
+              <h5>{{ patch.label }} <span class="chat-repo-diff-count">+{{ patch.diff!.added }} −{{ patch.diff!.removed }}</span></h5>
+              <div class="chat-repo-diff" role="list" :aria-label="`${patch.label} changes, line by line`">
+                <p
+                  v-for="(row, n) in patch.diff!.rows"
+                  :key="n"
+                  class="chat-repo-diff-row"
+                  :class="`chat-repo-diff-row--${row.kind}`"
+                  role="listitem"
+                ><span class="chat-repo-diff-sign" aria-hidden="true">{{ SIGN[row.kind] }}</span><span class="sr-only">{{ SIGN_WORDS[row.kind] }}</span>{{ row.text }}<span v-if="row.file" class="chat-repo-diff-count"> +{{ row.file.added }} −{{ row.file.removed }}</span></p>
+              </div>
+            </section>
             <section v-if="changes.untracked.length"><h5>Untracked</h5><ul><li v-for="(name, index) in changes.untracked" :key="`${index}:${name}`">{{ name }}</li></ul></section>
           </template>
         </div>
@@ -150,7 +173,27 @@ onBeforeUnmount(() => { clearTimeout(copyTimer); requestId++ })
 }
 .chat-repo-changes-button { min-height: 44px; }
 .chat-repo-changes { max-height: 28rem; overflow: auto; overflow-wrap: anywhere; }
-.chat-repo-changes pre { max-height: 18rem; overflow: auto; white-space: pre; font: inherit; }
+.chat-repo-diff { max-height: 18rem; overflow: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--bg3); }
+.chat-repo-diff-row {
+  margin: 0;
+  padding: 0 8px 0 24px;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  text-indent: -16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-repo-diff-sign { display: inline-block; width: 16px; text-indent: 0; font-weight: 700; }
+.chat-repo-diff-row--add { background: color-mix(in srgb, var(--success) 16%, transparent); }
+.chat-repo-diff-row--add .chat-repo-diff-sign { color: var(--success); }
+.chat-repo-diff-row--del { background: color-mix(in srgb, var(--error) 14%, transparent); }
+.chat-repo-diff-row--del .chat-repo-diff-sign { color: var(--error-text); }
+.chat-repo-diff-row--hunk, .chat-repo-diff-row--note { color: var(--fg3); }
+.chat-repo-diff-row--file { padding-top: 4px; font-weight: 600; border-top: 1px solid var(--border); }
+.chat-repo-diff-row--file:first-child { border-top: 0; }
+.chat-repo-diff-count { color: var(--fg3); font-weight: 400; font-family: var(--font-mono); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .chat-repo-changes li { white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-repo-changes h4, .chat-repo-changes h5 { margin: 0.5rem 0; }
 </style>
