@@ -190,6 +190,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 - **Voice settings → Output** applies to both spoken replies and **Listen**. English defaults to Phonon · Toby. Keep Apple available, show model preparation in place, and keep Stop available while preparing.
 - Keep the voice dock height and End position steady across turns. Tuck the live meter under the status. Reserve two lines at chat body size for scrollable captions, inline on desktop and below the controls on narrow screens. Follow the newest words during dictation and start spoken replies at the beginning.
 - Keep Dictate beside Stop when the agent is working; an empty queued composer still needs the microphone. Voice mode reads completed sentences while the reply grows. Skip silences the rest of the turn without cancelling work.
+- During dictation, the transcript replaces the Dictating placeholder beside a small live meter. Keep settings, cancel and the checkmark on the same row where space permits. Confirm inserts text into the editable draft.
 - On the host Mac, **Use in place** inserts editable file and folder paths at the composer selection. **Attach a copy** stages an attachment.
 - Keep Home's drop hint visible as a file drag moves among composer controls. Clear it when the drag leaves or ends, without clearing the draft.
 - Home keeps its unsent prompt and staged files for the current app session, scoped to their workspace, when navigating to another chat and back.

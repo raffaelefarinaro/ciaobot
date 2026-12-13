@@ -1,9 +1,12 @@
 <template>
   <ComposerSurface class="voice-dock" role="group" :aria-label="dictating ? 'Dictation' : 'Voice mode'">
-    <div class="row top">
-      <div class="signal">
+    <div class="row top" :class="{ dictating }">
+      <svg v-if="dictating" class="dictation-meter" aria-hidden="true" viewBox="0 0 28 24">
+        <path v-for="i in 7" :key="i" class="mic" :d="dictationBar(i)" />
+      </svg>
+      <div v-else class="signal">
         <span class="status" role="status" :class="phase">{{ status }}<span v-if="preparing || phase === 'thinking'" class="paused-note">Mic paused</span></span>
-        <svg v-if="dictating || showMic" class="waves" aria-hidden="true" viewBox="0 0 100 20">
+        <svg v-if="showMic" class="waves" aria-hidden="true" viewBox="0 0 100 20">
           <path v-if="phase === 'speaking'" class="output" :d="trace(levels.output, -1)" />
           <path class="mic" :d="trace(muted ? [] : levels.mic, phase === 'speaking' ? 1 : 0)" />
         </svg>
@@ -13,6 +16,7 @@
           <path class="output" :d="trace(levels.output, 0)" />
         </svg>
         <div v-if="visibleCaption" ref="captionEl" class="caption" aria-live="polite">{{ visibleCaption }}</div>
+        <span v-else-if="dictating" role="status" class="placeholder">{{ status }}</span>
       </div>
       <div class="controls">
         <button v-if="showMic || micPaused" class="btn-icon" type="button" :aria-label="muteLabel" :title="muteLabel" @click="emit('mute')">
@@ -74,16 +78,16 @@
             </DialogOverlay>
           </DialogPortal>
         </DialogRoot>
-        <button v-if="!dictating" class="btn-icon end" type="button" aria-label="End voice mode" @click="emit('end')">End</button>
+        <template v-if="dictating">
+          <button class="btn-icon" type="button" aria-label="Cancel" title="Cancel dictation" @click="emit('end')">
+            <AppIcon name="close" :size="20" />
+          </button>
+          <button class="btn-icon accept" type="button" aria-label="Use text" title="Insert text into draft" @click="emit('submit')">
+            <AppIcon name="check" :size="20" />
+          </button>
+        </template>
+        <button v-else class="btn-icon end" type="button" aria-label="End voice mode" @click="emit('end')">End</button>
       </div>
-    </div>
-    <div v-if="dictating" class="row actions">
-      <button class="btn-icon" type="button" aria-label="Cancel" @click="emit('end')">
-        <AppIcon name="close" :size="18" /> Cancel
-      </button>
-      <button type="button" class="btn-primary" aria-label="Use text" @click="emit('submit')">
-        <AppIcon class="up" name="arrow" :size="20" /> Use text
-      </button>
     </div>
   </ComposerSurface>
 </template>
@@ -154,6 +158,12 @@ const submitLabel = computed(() => {
   return 'Send'
 })
 
+function dictationBar(i: number) {
+  const level = props.levels.mic.at(i - 8) ?? 0
+  const height = 1 + Math.round(level * (10 - Math.abs(i - 4) * 2))
+  return `M${4 * i - 2} ${12 - height}v${2 * height}`
+}
+
 // One small meter. Smooth adjacent samples rather than mirroring every peak.
 function trace(samples: number[], side: -1 | 0 | 1) {
   let path = ''
@@ -205,9 +215,13 @@ function trace(samples: number[], side: -1 | 0 | 1) {
   overflow-wrap: anywhere; min-width: 0;
   max-height: 2lh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
 }
-.actions { border-top: 1px solid var(--border-strong); padding-top: 8px; gap: 4px; flex-wrap: wrap; }
-.actions button { gap: 6px; font-size: var(--text-base); }
-.actions .btn-primary { min-width: var(--touch); min-height: var(--touch); padding: 8px 12px; }
+.top.dictating { grid-template-columns: 28px minmax(0, 1fr) auto; column-gap: 12px; }
+.dictation-meter { width: 100%; stroke-width: 2.5; stroke-linecap: round; }
+.dictating .placeholder { color: var(--fg2); }
+.dictating .controls { min-width: 0; }
+.dictating .transcript { grid-area: auto; padding: 0; }
+.dictating .accept { color: var(--on-accent); background: var(--accent); border-radius: 50%; }
+.dictating .accept:hover { background: var(--accent-strong); }
 .up { transform: rotate(-90deg); }
 .voice-sheet { max-width: 460px; padding: 16px 20px; max-height: min(90dvh, var(--app-h, 100dvh)); }
 .voice-sheet .row { min-height: 56px; flex: none; gap: 8px; flex-wrap: wrap; }
@@ -224,6 +238,8 @@ function trace(samples: number[], side: -1 | 0 | 1) {
 @container voice (max-width: 275px) {
   .top { grid-template-columns: minmax(0, 1fr); }
   .controls { flex-wrap: wrap; min-width: 0; }
+  .top.dictating { grid-template-columns: 24px minmax(0, 1fr); column-gap: 8px; }
+  .dictating .controls { grid-column: 1 / -1; }
 }
 @media (max-width: 600px) {
   .voice-backdrop { align-items: flex-end; }
