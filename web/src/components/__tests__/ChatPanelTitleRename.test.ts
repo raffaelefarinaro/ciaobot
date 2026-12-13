@@ -183,4 +183,17 @@ describe('ChatPanel header rename', () => {
     expect(wrapper.emitted('close')).toBeUndefined()
     wrapper.unmount()
   })
+
+  it('openRecentChats asks the rail to open recents, and declines while renaming', async () => {
+    const wrapper = await mountPanel()
+    const panel = wrapper.vm as unknown as { openRecentChats: () => boolean }
+    expect(panel.openRecentChats()).toBe(true)
+
+    await wrapper.get('.chat-title').trigger('dblclick')
+    await flushPromises()
+
+    expect(panel.openRecentChats()).toBe(false)
+    expect(wrapper.find('input.title-input').exists()).toBe(true)
+    wrapper.unmount()
+  })
 })

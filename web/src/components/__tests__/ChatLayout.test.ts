@@ -23,6 +23,7 @@ const toggleModelPicker = vi.fn()
 const handleSendShortcut = vi.fn(() => true)
 const archiveActiveChat = vi.fn()
 const selectAdjacentChat = vi.fn(() => true)
+const openRecentChats = vi.fn(() => true)
 const handleQuestionShortcut = vi.fn(() => false)
 const handlePermissionShortcut = vi.fn(() => false)
 
@@ -30,7 +31,7 @@ const ChatPanelStub = defineComponent({
   name: 'ChatPanel',
   emits: ['close', 'pull', 'pull-end'],
   setup(_, { emit, expose, slots }) {
-    expose({ toggleModelPicker, handleSendShortcut, archiveActiveChat, selectAdjacentChat, handleQuestionShortcut, handlePermissionShortcut })
+    expose({ toggleModelPicker, handleSendShortcut, archiveActiveChat, selectAdjacentChat, openRecentChats, handleQuestionShortcut, handlePermissionShortcut })
     return () => h('div', [
       h('button', {
         'data-testid': 'close-chat',
@@ -80,6 +81,8 @@ describe('ChatLayout', () => {
     archiveActiveChat.mockReset()
     selectAdjacentChat.mockReset()
     selectAdjacentChat.mockReturnValue(true)
+    openRecentChats.mockReset()
+    openRecentChats.mockReturnValue(true)
     handleQuestionShortcut.mockReset().mockReturnValue(false)
     handlePermissionShortcut.mockReset().mockReturnValue(false)
     vi.restoreAllMocks()
@@ -1399,6 +1402,205 @@ describe('ChatLayout', () => {
     expect(archiveActiveChat).not.toHaveBeenCalled()
     expect(event.defaultPrevented).toBe(false)
     wrapper.unmount()
+  })
+
+  it('leaves Option+R alone when no chat is open', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1180 })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/', component: EmptyStub }],
+    })
+    await router.push('/')
+    await router.isReady()
+
+    const store = useProjectStore()
+    store.bootstrapped = true
+    vi.spyOn(store, 'fetchAll').mockResolvedValue()
+
+    const taskStore = useTaskStore()
+    vi.spyOn(taskStore, 'fetchSchedules').mockResolvedValue()
+
+    const { default: ChatLayout } = await import('../ChatLayout.vue')
+    const wrapper = mount(ChatLayout, {
+      global: {
+        plugins: [router],
+        stubs: {
+          ChatPanel: ChatPanelStub,
+          ProjectSidebar: EmptyStub,
+          ProjectView: EmptyStub,
+          SchedulePanel: EmptyStub,
+          SettingsView: EmptyStub,
+          FileViewerModal: EmptyStub,
+          PinnedFilePanel: EmptyStub,
+          PaneHeader: EmptyStub,
+          HomeRecentChats: EmptyStub,
+        },
+      },
+    })
+    await flushPromises()
+
+    const event = new KeyboardEvent('keydown', { key: 'r', code: 'KeyR', altKey: true, bubbles: true, cancelable: true })
+    window.dispatchEvent(event)
+
+    expect(openRecentChats).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(false)
+    wrapper.unmount()
+  })
+
+  describe('Recently opened chord', () => {
+    const chord = (init: KeyboardEventInit = {}) =>
+      new KeyboardEvent('keydown', { key: 'r', code: 'KeyR', altKey: true, bubbles: true, cancelable: true, ...init })
+    function recentsLayer(): HTMLElement {
+      const layer = document.createElement('div')
+      layer.setAttribute('data-dismissable-layer', '')
+      layer.setAttribute('data-recent-chats', '')
+      layer.appendChild(document.createElement('button'))
+      document.body.appendChild(layer)
+      return layer
+    }
+
+    it('Option+R opens recently opened chats from a focused composer and consumes the chord', async () => {
+      const wrapper = await mountOpenChat()
+      const textarea = document.createElement('textarea')
+      textarea.value = 'draft text'
+      document.body.appendChild(textarea)
+      try {
+        textarea.focus()
+        const event = chord()
+        textarea.dispatchEvent(event)
+        expect(openRecentChats).toHaveBeenCalledTimes(1)
+        expect(event.defaultPrevented).toBe(true)
+      } finally {
+        textarea.remove()
+        wrapper.unmount()
+      }
+    })
+
+    it('Option+R is not consumed when the title declines (rename mode)', async () => {
+      openRecentChats.mockReturnValue(false)
+      const wrapper = await mountOpenChat()
+      try {
+        const event = chord()
+        window.dispatchEvent(event)
+        expect(openRecentChats).toHaveBeenCalledTimes(1)
+        expect(event.defaultPrevented).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('Option+R steps through an open recently opened popover', async () => {
+      const wrapper = await mountOpenChat()
+      const layer = recentsLayer()
+      try {
+        const row = layer.querySelector('button')!
+        row.focus()
+        const event = chord()
+        row.dispatchEvent(event)
+        expect(openRecentChats).toHaveBeenCalledTimes(1)
+        expect(event.defaultPrevented).toBe(true)
+        const picker = new KeyboardEvent('keydown', { key: 'm', code: 'KeyM', altKey: true, bubbles: true, cancelable: true })
+        row.dispatchEvent(picker)
+        expect(toggleModelPicker).not.toHaveBeenCalled()
+        expect(picker.defaultPrevented).toBe(false)
+      } finally {
+        layer.remove()
+        wrapper.unmount()
+      }
+    })
+
+    it('another open layer still blocks Option+R', async () => {
+      const wrapper = await mountOpenChat()
+      const other = document.createElement('div')
+      other.setAttribute('data-dismissable-layer', '')
+      document.body.appendChild(other)
+      let recents: HTMLElement | null = null
+      try {
+        const event = chord()
+        other.dispatchEvent(event)
+        expect(openRecentChats).not.toHaveBeenCalled()
+        expect(event.defaultPrevented).toBe(false)
+        recents = recentsLayer()
+        const again = chord()
+        window.dispatchEvent(again)
+        expect(openRecentChats).not.toHaveBeenCalled()
+        expect(again.defaultPrevented).toBe(false)
+      } finally {
+        other.remove()
+        recents?.remove()
+        wrapper.unmount()
+      }
+    })
+
+    it('a held Option+R is ignored, and swallowed only while the popover is open', async () => {
+      const wrapper = await mountOpenChat()
+      let layer: HTMLElement | null = null
+      try {
+        const held = chord({ repeat: true })
+        window.dispatchEvent(held)
+        expect(openRecentChats).not.toHaveBeenCalled()
+        expect(held.defaultPrevented).toBe(false)
+        layer = recentsLayer()
+        const heldOpen = chord({ repeat: true })
+        window.dispatchEvent(heldOpen)
+        expect(openRecentChats).not.toHaveBeenCalled()
+        expect(heldOpen.defaultPrevented).toBe(true)
+      } finally {
+        layer?.remove()
+        wrapper.unmount()
+      }
+    })
+
+    it('Option+R during IME composition is left alone', async () => {
+      const wrapper = await mountOpenChat()
+      const textarea = document.createElement('textarea')
+      document.body.appendChild(textarea)
+      try {
+        textarea.focus()
+        const event = chord({ isComposing: true })
+        textarea.dispatchEvent(event)
+        expect(openRecentChats).not.toHaveBeenCalled()
+        expect(event.defaultPrevented).toBe(false)
+      } finally {
+        textarea.remove()
+        wrapper.unmount()
+      }
+    })
+
+    it('the Mac app opens recently opened chats with Command+R only', async () => {
+      vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
+      vi.stubGlobal('__CIAOBOT_DESKTOP_COMMAND_M__', true)
+      let wrapper: Awaited<ReturnType<typeof mountOpenChat>> | null = null
+      try {
+        wrapper = await mountOpenChat()
+        const command = new KeyboardEvent('keydown', { key: 'r', code: 'KeyR', metaKey: true, bubbles: true, cancelable: true })
+        window.dispatchEvent(command)
+        expect(openRecentChats).toHaveBeenCalledTimes(1)
+        expect(command.defaultPrevented).toBe(true)
+        const control = new KeyboardEvent('keydown', { code: 'KeyR', ctrlKey: true, bubbles: true, cancelable: true })
+        window.dispatchEvent(control)
+        expect(openRecentChats).toHaveBeenCalledTimes(1)
+        expect(control.defaultPrevented).toBe(false)
+      } finally {
+        wrapper?.unmount()
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('the browser leaves Command+R and Ctrl+R to reload', async () => {
+      const wrapper = await mountOpenChat()
+      try {
+        for (const init of [{ metaKey: true }, { ctrlKey: true }]) {
+          const event = new KeyboardEvent('keydown', { key: 'r', code: 'KeyR', bubbles: true, cancelable: true, ...init })
+          window.dispatchEvent(event)
+          expect(event.defaultPrevented).toBe(false)
+        }
+        expect(openRecentChats).not.toHaveBeenCalled()
+      } finally {
+        wrapper.unmount()
+      }
+    })
   })
 
   // Cmd/Ctrl+Enter has to reach the composer from outside it. Attaching an
