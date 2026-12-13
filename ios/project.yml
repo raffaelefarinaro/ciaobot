@@ -1,4 +1,7 @@
 name: Ciaobot
+packages:
+  CiaoPhonon:
+    path: ../mac/Phonon
 options:
   bundleIdPrefix: com.raffaelefarinaro
   deploymentTarget:
@@ -31,6 +34,9 @@ targets:
       # Also in the app for its Debug widget preview (-CiaobotDebugWidgets).
       - path: Widgets/ChatsWidgetView.swift
     dependencies:
+      - package: CiaoPhonon
+        product: CiaoPhonon
+        embed: true
       - target: CiaobotWidgets
       - target: CiaobotShare
     entitlements:

@@ -7,7 +7,10 @@ sheet, Siri/Shortcuts and haptics.
 
 ## Build and run
 
-Needs Xcode 16+ (the iOS 18 SDK) and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+Needs Xcode 26.4+ (Swift 6.3), [XcodeGen](https://github.com/yonaskolb/XcodeGen)
+and iOS 18+. The app links the local `../mac/Phonon` package. On a physical
+device with A14/M1 or newer, English playback downloads Toby on first use and
+renders locally. Simulator and other languages use Apple speech.
 
 ```bash
 cd ios

@@ -1,7 +1,44 @@
 import AVFoundation
 import Accelerate
+import CiaoPhonon
+import Metal
 import Speech
 import WebKit
+
+enum PhononPlayback {
+    enum Result { case finish, fallback, cancelled }
+
+    static func supports(language: String) -> Bool {
+        // MLX matrix kernels need SIMD-group matrix operations (A14/M1 or newer).
+        PhononSpeech.supports(language: language)
+            && MTLCreateSystemDefaultDevice()?.supportsFamily(.apple7) == true
+    }
+
+    static func rate(output: String?, speed: Float, supported: @autoclosure () -> Bool) -> Float? {
+        guard (output ?? "phonon") == "phonon", supported() else { return nil }
+        return min(2, max(0.5, speed))
+    }
+
+    @MainActor
+    static func stream(
+        render: (@escaping @MainActor (AVAudioPCMBuffer) -> Void) async throws -> Void,
+        receive: @escaping @MainActor (AVAudioPCMBuffer) -> Void
+    ) async -> Result {
+        var started = false
+        do {
+            try Task.checkCancellation()
+            try await render { buffer in
+                guard !Task.isCancelled, buffer.frameLength > 0 else { return }
+                started = true
+                receive(buffer)
+            }
+        } catch {
+            // After any audio, drain the queue rather than repeating the answer.
+        }
+        if Task.isCancelled { return .cancelled }
+        return started ? .finish : .fallback
+    }
+}
 
 extension ServerOrigin {
     func allowsVoice(mainFrame: Bool, scheme: String, host: String, port: Int) -> Bool {
@@ -136,6 +173,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognition: SFSpeechRecognitionTask?
     private var speaker: AVSpeechSynthesizer?
+    private var synthesis: Task<Void, Never>?
+    private var pendingMonitor: Bool?
     private var player: AVAudioPlayerNode?
     private var queued = 0
     private var rendered = false
@@ -201,7 +240,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                 Task { [weak self, token] in await self?.listen(language, token: token) }
             } else {
                 speak(body["text"] as? String ?? "", language: language, rate: body["rate"] as? Float,
-                      monitor: body["monitor"] as? Bool)
+                      monitor: body["monitor"] as? Bool, output: body["output"] as? String)
             }
         default: break
         }
@@ -246,6 +285,9 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
 
     private func stopPlayback() {
         guard speaker != nil else { return }
+        synthesis?.cancel()
+        synthesis = nil
+        pendingMonitor = nil
         speaker?.stopSpeaking(at: .immediate)
         speaker = nil
         if let player {
@@ -424,6 +466,10 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     private func monitor(_ enabled: Bool) {
+        if pendingMonitor != nil {
+            pendingMonitor = enabled
+            return
+        }
         guard let engine, enabled != (request != nil) else { return }
         if !enabled {
             captureToken = UUID()
@@ -465,12 +511,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         }
     }
 
-    private func speak(_ text: String, language: String, rate: Float?, monitor: Bool?) {
+    private func speak(_ text: String, language: String, rate: Float?, monitor: Bool?, output: String?) {
         guard !text.isEmpty else { complete("end"); return }
-        let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: language == "auto" ? nil : language)
-        let speed = AVSpeechUtteranceDefaultSpeechRate * (rate ?? 1)
-        utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate, max(AVSpeechUtteranceMinimumSpeechRate, speed))
         let speaker = AVSpeechSynthesizer()
         self.speaker = speaker
         self.language = language
@@ -480,7 +522,50 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         catch { complete("end"); return }
         // Omitted means standalone Listen. Explicit false allows a later unmute.
         conversational = monitor != nil
+        if let speed = PhononPlayback.rate(output: output, speed: rate ?? 1,
+                                           supported: PhononPlayback.supports(language: language)) {
+            pendingMonitor = monitor
+            emit("loading", text: "Preparing Phonon · Toby…")
+            synthesis = Task { [weak self, token] in
+                let result = await PhononPlayback.stream { send in
+                    try await PhononSpeech.render(text, rate: speed, onBuffer: send)
+                } receive: { [weak self] buffer in
+                    guard let self, self.token == token, self.speaker === speaker else { return }
+                    if self.player == nil {
+                        self.emit("ready")
+                        self.resumeMonitor()
+                    }
+                    self.enqueue(buffer, rate: speed)
+                }
+                guard let self, self.token == token, self.speaker === speaker else { return }
+                self.synthesis = nil
+                switch result {
+                case .finish: self.enqueue(nil)
+                case .fallback:
+                    self.emit("fallback", text: "Phonon unavailable. Using Apple voice.")
+                    self.resumeMonitor()
+                    self.speakApple(rate: rate)
+                case .cancelled: break
+                }
+            }
+            return
+        }
         if monitor == true { self.monitor(true) }
+        speakApple(rate: rate)
+    }
+
+    private func resumeMonitor() {
+        let enabled = pendingMonitor
+        pendingMonitor = nil
+        if enabled == true { monitor(true) }
+    }
+
+    private func speakApple(rate: Float?) {
+        guard let speaker else { return }
+        let utterance = AVSpeechUtterance(string: spoken)
+        utterance.voice = AVSpeechSynthesisVoice(language: language == "auto" ? nil : language)
+        let speed = AVSpeechUtteranceDefaultSpeechRate * (rate ?? 1)
+        utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate, max(AVSpeechUtteranceMinimumSpeechRate, speed))
         Self.render(speaker, utterance: utterance) { [weak self, token] buffer in
             guard let self, self.token == token, self.speaker != nil else { return }
             self.enqueue(buffer)
@@ -496,7 +581,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
 
     // Synthesis runs ahead of the speaker. Meter the rendered mixer and wait for
     // the last buffer to reach the device before handing the turn back to JS.
-    private func enqueue(_ buffer: AVAudioPCMBuffer?) {
+    private func enqueue(_ buffer: AVAudioPCMBuffer?, rate: Float = 1) {
         guard let engine else { return }
         guard let buffer, buffer.frameLength > 0 else {
             rendered = true
@@ -506,7 +591,15 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         if player == nil {
             let node = AVAudioPlayerNode()
             engine.attach(node)
-            engine.connect(node, to: engine.mainMixerNode, format: buffer.format)
+            if rate == 1 {
+                engine.connect(node, to: engine.mainMixerNode, format: buffer.format)
+            } else {
+                let pitch = AVAudioUnitTimePitch()
+                pitch.rate = rate
+                engine.attach(pitch)
+                engine.connect(node, to: pitch, format: buffer.format)
+                engine.connect(pitch, to: engine.mainMixerNode, format: buffer.format)
+            }
             player = node
             Self.installTap(engine.mainMixerNode) { [weak self, token] level, _ in
                 guard let self, self.token == token, self.player != nil else { return }

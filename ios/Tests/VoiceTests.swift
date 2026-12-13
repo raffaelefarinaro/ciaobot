@@ -3,6 +3,49 @@ import XCTest
 @testable import Ciaobot
 
 final class VoiceTests: XCTestCase {
+    func testPhononSelectionAndSpeed() {
+        #if targetEnvironment(simulator)
+        XCTAssertFalse(PhononPlayback.supports(language: "en-US"))
+        #endif
+        XCTAssertFalse(PhononPlayback.supports(language: "it-IT"))
+        XCTAssertEqual(PhononPlayback.rate(output: nil, speed: 3, supported: true), 2)
+        XCTAssertEqual(PhononPlayback.rate(output: "phonon", speed: 0.1, supported: true), 0.5)
+        XCTAssertNil(PhononPlayback.rate(output: "apple", speed: 1, supported: true))
+        XCTAssertNil(PhononPlayback.rate(output: nil, speed: 1, supported: false))
+    }
+
+    @MainActor
+    func testPhononFallsBackOnlyBeforeAudio() async {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1)!
+        for frames: AVAudioFrameCount in [0, 1] {
+            buffer.frameLength = frames
+            var received = 0
+            let result = await PhononPlayback.stream { send in
+                send(buffer)
+                throw CocoaError(.fileReadCorruptFile)
+            } receive: { _ in received += 1 }
+            XCTAssertEqual(received, Int(frames))
+            XCTAssertEqual(result, frames == 0 ? .fallback : .finish)
+        }
+    }
+
+    @MainActor
+    func testCancelledPhononIgnoresLateAudioAndErrors() async {
+        let task = Task { @MainActor in
+            await PhononPlayback.stream { send in
+                withUnsafeCurrentTask { $0?.cancel() }
+                let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
+                let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1)!
+                buffer.frameLength = 1
+                send(buffer)
+                throw CancellationError()
+            } receive: { _ in XCTFail("Played after stop") }
+        }
+        let result = await task.value
+        XCTAssertEqual(result, .cancelled)
+    }
+
     func testPlaybackControlsDuringInterruptDelivery() {
         let promoted = PlaybackPhase(speaking: false, conversational: true)
         XCTAssertEqual(promoted.control("stop"), .end)
