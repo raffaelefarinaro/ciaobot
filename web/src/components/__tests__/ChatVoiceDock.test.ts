@@ -95,7 +95,7 @@ it('offers Skip rather than a second exit during speech preparation', async () =
 })
 
 it.each(['dictating', 'listening'] as const)('extends %s only through the field, not its controls', async phase => {
-  const dock = mount(ChatVoiceDock, { props: { ...props, phase, caption: 'One thought', countdown: 2100 } })
+  const dock = mount(ChatVoiceDock, { props: { ...props, phase, followUp: phase === 'dictating', caption: 'One thought', countdown: 2100 } })
   expect(dock.find('.countdown').exists()).toBe(true)
   await dock.get('.caption').trigger('click')
   expect(dock.emitted('extend')).toHaveLength(1)
@@ -108,16 +108,86 @@ it.each(['dictating', 'listening'] as const)('extends %s only through the field,
   dock.unmount()
 })
 
-it('offers separate Use text, Send and Cancel actions when dictating', async () => {
-  const dock = mount(ChatVoiceDock, { props: { ...props, phase: 'dictating', caption: 'Hello' } })
+it('keeps standalone controls in place and finishes to a draft without a deadline', async () => {
+  const dock = mount(ChatVoiceDock, { props: { ...props, phase: 'dictating' } })
+  const edit = dock.get<HTMLButtonElement>('[aria-label="Edit transcript"]').element
+  expect(edit.disabled).toBe(true)
+  const finish = dock.get('[aria-label="Finish dictation"]')
+  await dock.setProps({ caption: 'Hello', countdown: 3000 })
+  expect(edit.disabled).toBe(false)
+  expect(dock.find('.countdown, .pause-hint, button.transcript').exists()).toBe(false)
+  await dock.get('.caption').trigger('click')
+  expect(dock.emitted('extend')).toBeUndefined()
   expect(dock.find('[aria-label="End voice mode"]').exists()).toBe(false)
   expect(dock.find('[aria-label="Mute replies"]').exists()).toBe(false)
   await dock.get('[aria-label="Send"]').trigger('click')
   expect(dock.emitted('send')).toEqual([[]])
-  await dock.get('[aria-label="Use text"]').trigger('click')
+  await finish.trigger('click')
   await dock.get('[aria-label="Cancel"]').trigger('click')
   expect(dock.emitted('submit')).toEqual([[]])
   expect(dock.emitted('end')).toEqual([[]])
+  dock.unmount()
+})
+
+it('follows new lines smoothly, yields to manual scrolling, and resumes at the bottom', async () => {
+  vi.useFakeTimers()
+  const dock = mount(ChatVoiceDock, { props: { ...props, caption: 'start' } })
+  try {
+    await dock.vm.$nextTick()
+    const caption = dock.get<HTMLElement>('.caption')
+    const el = caption.element
+    let height = 100
+    Object.defineProperties(el, { scrollHeight: { get: () => height }, clientHeight: { value: 40 } })
+    await dock.setProps({ caption: 'more' })
+    vi.advanceTimersByTime(48)
+    expect(el.scrollTop).toBeGreaterThan(0)
+    expect(el.scrollTop).toBeLessThan(60)
+    el.scrollTop = 5
+    await caption.trigger('scroll')
+    height = 120
+    await dock.setProps({ caption: 'more words', countdown: 3000 })
+    vi.advanceTimersByTime(500)
+    expect(el.scrollTop).toBe(5)
+    el.scrollTop = 80
+    await caption.trigger('scroll')
+    height = 140
+    await dock.setProps({ caption: 'more words now' })
+    vi.advanceTimersByTime(500)
+    expect(el.scrollTop).toBe(100)
+    await dock.get('.transcript').trigger('keydown', { key: 'Home' })
+    await dock.setProps({ caption: 'still reading' })
+    expect(el.scrollTop).toBe(0)
+    await dock.get('.transcript').trigger('keydown', { key: 'End' })
+    expect(el.scrollTop).toBe(100)
+    await dock.setProps({ phase: 'speaking', caption: 'reply' })
+    expect(dock.get('.caption').element.scrollTop).toBe(0)
+  } finally {
+    dock.unmount()
+    vi.useRealTimers()
+  }
+})
+
+it('finishes a resumed standalone take back in review even before a partial', async () => {
+  const dock = mount(ChatVoiceDock, { props: { ...props, phase: 'dictating', reviewing: true } })
+  await dock.get('[aria-label="Finish dictation"]').trigger('click')
+  expect(dock.emitted('edit')).toEqual([[]])
+  expect(dock.emitted('submit')).toBeUndefined()
+  dock.unmount()
+})
+
+it('follows immediately with reduced motion', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }))
+  const dock = mount(ChatVoiceDock, { props: { ...props, phase: 'dictating', caption: 'start' } })
+  try {
+    await dock.vm.$nextTick()
+    const el = dock.get('.caption').element
+    Object.defineProperties(el, { scrollHeight: { value: 100 }, clientHeight: { value: 40 } })
+    await dock.setProps({ caption: 'more' })
+    expect(el.scrollTop).toBe(60)
+  } finally {
+    dock.unmount()
+    vi.unstubAllGlobals()
+  }
 })
 
 it('keeps a visible exit and explanation when paused or blocked', async () => {

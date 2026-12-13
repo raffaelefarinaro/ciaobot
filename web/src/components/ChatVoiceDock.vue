@@ -12,12 +12,14 @@
         @input="emit('update:caption', ($event.target as HTMLTextAreaElement).value)" />
       <component v-else :is="canExtend ? 'button' : 'div'" class="transcript"
         :type="canExtend ? 'button' : undefined" :aria-label="canExtend ? 'Keep talking' : undefined"
-        :title="canExtend ? (dictating ? 'Keep dictating' : 'Keep talking before sending') : undefined"
+        :class="{ capturing, timed }" :title="canExtend ? 'Keep talking before sending' : undefined"
+        @keydown="scrollCaption"
         @pointerdown="hold" @pointerup="release" @pointercancel="stopHolding" @lostpointercapture="stopHolding"
         @blur="stopHolding" @contextmenu="canExtend && $event.preventDefault()"
         @click="canExtend && !$event.detail && emit('extend')">
         <span class="status" role="status" :class="[phase, { 'sr-only': visibleCaption && !preparing && phase !== 'thinking' && phase !== 'error' }]">{{ status }}<span v-if="preparing || phase === 'thinking'" class="paused-note">Mic paused</span></span>
-        <span v-if="visibleCaption" ref="captionEl" class="caption" aria-live="polite">{{ visibleCaption }}</span>
+        <span v-if="visibleCaption" ref="captionEl" class="caption" aria-live="polite"
+          :tabindex="canExtend ? undefined : 0" @scroll="trackScroll">{{ visibleCaption }}</span>
         <span v-if="showPause || holding" class="pause-hint">{{ holding ? 'Still listening…' : 'Speak or hold here' }}</span>
       </component>
       <div class="controls">
@@ -32,8 +34,9 @@
             <path d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3" />
           </svg>
         </button>
-        <button v-else-if="canExtend || reviewing" class="btn-icon" type="button" aria-label="Edit transcript"
-          @pointerdown="emit('extend')" @click="emit('edit')">Edit</button>
+        <button v-else-if="capturing || reviewing" class="btn-icon" type="button"
+          :disabled="!reviewing && !caption.trim()" :aria-label="finishReview ? 'Finish dictation' : 'Edit transcript'"
+          @pointerdown="canExtend && emit('extend')" @click="emit('edit')">{{ finishReview ? 'Finish' : 'Edit' }}</button>
         <button v-if="!reviewing && (showMic || micPaused)" class="btn-icon" type="button" :aria-label="muteLabel" :title="muteLabel" @click="emit('mute')">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path v-if="muted" d="M2 2l20 20M9 9v3a3 3 0 0 0 5 2M15 10V5a3 3 0 0 0-6 0M5 11v1a7 7 0 0 0 12 5M12 19v3" />
@@ -98,8 +101,10 @@
             <AppIcon name="close" :size="20" />
           </button>
           <template v-if="!reviewing || editing">
-            <button :disabled="emptyEdit" class="btn-icon" type="button" aria-label="Use text" title="Insert text into draft" @click="emit('submit')">Use text</button>
-            <button :disabled="emptyEdit" class="btn-icon accept" type="button" aria-label="Send" title="Send message with dictation" @click="emit('send')">Send</button>
+            <button :disabled="emptyEdit" class="btn-icon" :class="{ accept: standalone }" type="button"
+              :aria-label="standalone ? 'Finish dictation' : 'Use text'" title="Insert text into draft"
+              @click="emit('submit')">{{ standalone ? 'Finish' : 'Use text' }}</button>
+            <button :disabled="emptyEdit" class="btn-icon" :class="{ accept: !standalone }" type="button" aria-label="Send" title="Send message with dictation" @click="emit('send')">Send</button>
           </template>
         </template>
         <button v-else class="btn-icon end" type="button" aria-label="End voice mode" @click="emit('end')">End</button>
@@ -110,6 +115,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
 import {
   DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle, DialogTrigger,
 } from 'reka-ui'
@@ -149,7 +155,11 @@ const languages = {
 const rates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
 const dictating = computed(() => props.phase === 'dictating')
 const emptyEdit = computed(() => props.editing && !props.caption.trim())
-const canExtend = computed(() => !props.editing && (dictating.value || props.phase === 'listening') && !props.muted && !!props.caption.trim())
+const standalone = computed(() => dictating.value && !props.followUp && !props.editing)
+const finishReview = computed(() => standalone.value && props.reviewing)
+const capturing = computed(() => dictating.value || (props.phase === 'listening' && !props.muted))
+const timed = computed(() => capturing.value && !standalone.value && !props.editing)
+const canExtend = computed(() => timed.value && !!props.caption.trim())
 const holding = ref(false)
 const showPause = computed(() => canExtend.value && !!props.countdown && !holding.value)
 let renewal: ReturnType<typeof setInterval> | undefined
@@ -182,16 +192,65 @@ const visibleCaption = computed(() => {
 const editor = ref<HTMLTextAreaElement>()
 watch(editor, el => {
   if (!el) return
-  el.focus()
+  el.focus({ preventScroll: true })
   el.setSelectionRange(el.value.length, el.value.length)
+  el.scrollTop = el.scrollHeight
 }, { flush: 'post' })
 const captionEl = ref<HTMLElement>()
-watch([visibleCaption, () => props.phase, () => props.editing, showPause, holding], () => {
+let following = true
+let frame = 0
+let writtenTop = 0
+function stopScroll() {
+  cancelAnimationFrame(frame)
+  frame = 0
+}
+onBeforeUnmount(stopScroll)
+function trackScroll() {
+  const el = captionEl.value
+  if (!el || (frame && el.scrollTop === writtenTop)) return
+  following = el.scrollHeight - el.clientHeight - el.scrollTop <= 2
+  if (!following) stopScroll()
+}
+function scrollCaption(event: KeyboardEvent) {
+  const el = captionEl.value
+  if (!el || event.metaKey || event.altKey || event.ctrlKey) return
+  const page = el.clientHeight
+  const targets: Record<string, number> = {
+    ArrowUp: el.scrollTop - page / 2, ArrowDown: el.scrollTop + page / 2,
+    PageUp: el.scrollTop - page, PageDown: el.scrollTop + page,
+    Home: 0, End: el.scrollHeight - page,
+  }
+  if (!Object.hasOwn(targets, event.key) || el.scrollHeight <= page) return
+  event.preventDefault()
+  stopScroll()
+  el.scrollTop = targets[event.key]
+  trackScroll()
+}
+function advance() {
+  frame = 0
   const el = captionEl.value
   if (!el) return
-  // Keep new dictation in view, but start a spoken reply at its first line.
-  el.scrollTop = dictating.value || props.phase === 'listening' ? el.scrollHeight : 0
+  const bottom = el.scrollHeight - el.clientHeight
+  const distance = bottom - el.scrollTop
+  if (distance <= 0) return
+  if (distance <= 2 || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    el.scrollTop = bottom
+    return
+  }
+  el.scrollTop += Math.ceil(distance / 4)
+  writtenTop = el.scrollTop
+  frame = requestAnimationFrame(advance)
+}
+watch([captionEl, () => props.phase], ([el]) => {
+  stopScroll()
+  following = true
+  if (el) el.scrollTop = capturing.value ? el.scrollHeight - el.clientHeight : 0
 }, { flush: 'post' })
+function followCaption() {
+  if (capturing.value && following && !frame) advance()
+}
+watch(visibleCaption, followCaption, { flush: 'post' })
+useResizeObserver(captionEl, followCaption)
 const status = computed(() => micPaused.value ? 'Microphone muted' : ({
   listening: 'Listening…',
   dictating: props.followUp ? 'Dictating follow-up…' : 'Dictating…', thinking: 'Thinking ',
@@ -270,18 +329,19 @@ function trace(samples: number[], output: boolean) {
   .waves { height: 3px; }
   .countdown { animation-timing-function: steps(5); }
 }
-.transcript { display: flex; align-items: center; gap: 12px; height: 2lh; min-width: 0; }
+.transcript { display: flex; align-items: center; gap: 12px; height: 3lh; min-width: 0; }
+.transcript.capturing { flex-direction: column; align-items: stretch; gap: 0; }
 button.transcript {
   font: inherit; color: inherit; border: none; padding: 0; background: none; text-align: start; cursor: pointer;
-  flex-direction: column; justify-content: center; align-items: stretch; gap: 0;
   -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;
 }
 .pause-hint { font-size: var(--text-sm); color: var(--fg2); line-height: 1.4; }
-.transcript:has(.pause-hint) { flex-direction: column; justify-content: center; align-items: stretch; gap: 0; }
-.transcript:has(.pause-hint) .caption { max-height: 1lh; }
+.capturing .caption { height: 3lh; max-height: none; }
+.timed .caption { height: 2lh; }
 .caption {
   overflow-wrap: anywhere; min-width: 0;
-  max-height: 2lh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
+  max-height: 3lh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
+  overflow-anchor: none; touch-action: pan-y pinch-zoom;
 }
 .caption::-webkit-scrollbar { display: none; }
 .top .accept { color: var(--on-accent); background: var(--accent); padding-inline: 12px; font-weight: 600; }
@@ -295,7 +355,7 @@ button.transcript {
 .voice-sheet select { max-width: 100%; min-height: var(--touch); width: auto; }
 .done { color: var(--accent); font-weight: 600; }
 .top.editing { grid-template-columns: minmax(0, 1fr); }
-.top .editor { font-size: max(16px, var(--text-base)); padding: 4px 8px 8px 0; }
+.top .editor { font-size: max(16px, var(--text-base)); line-height: 1.5; padding: 0 8px 0 0; }
 .editing .controls { padding-top: 6px; border-top: 1px solid var(--border); }
 .controls button:disabled { opacity: .5; cursor: default; }
 @container voice (max-width: 520px) {
