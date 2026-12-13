@@ -40,7 +40,16 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   installed. Otherwise, and for playback interruption monitoring, the app uses
   Apple's legacy recognizer with on-device recognition required. The app
   passes through the transcript without rewriting words or applying edits.
-- **Voice and dictation.** After the first words, the native bridge sends
+- **Foreground voice.** `{op: "conversation", active: true}` keeps the screen
+  awake between turns, including while waiting for a reply. Send `active: false`
+  on close. Capture and playback (including Listen) also keep the screen awake.
+  Backgrounding, navigating away, or an audio error releases the hold. If the
+  monitored playback engine cannot start, the app retries the first buffer
+  without microphone monitoring. Playback failures report `error` rather than `end`.
+- **Standalone dictation.** Add `continuous: true` to `listen` to record across
+  pauses and recognition segments without a silence deadline or 60-second cap.
+  Send `{op: "finish", id}` to collect the transcript or `{op: "cancel", id}` to discard.
+- **Conversation turns.** After the first words, the native bridge sends
   `ciao-voice` events with `{id, type: "silence", text: "3350"}`. `text` is
   the remaining milliseconds whenever the deadline changes, or `"0"` to clear
   it. The page waits 350 ms after the last renewal, then shows a three-second countdown.

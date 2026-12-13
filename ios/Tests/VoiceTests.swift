@@ -1,14 +1,95 @@
 import AVFoundation
 import XCTest
+import WebKit
 @testable import Ciaobot
 
 final class VoiceTests: XCTestCase {
-    func testListenAcceptsOnlyLanguageAlongsideOperationAndID() {
+    func testListenAcceptsLanguageAndOptionalContinuousFlag() {
         let body: [String: Any] = ["op": "listen", "id": "turn", "language": "it-IT"]
         XCTAssertEqual(VoiceBridge.listenLanguage(body), "it-IT")
+        XCTAssertEqual(VoiceBridge.listenLanguage(body.merging(["continuous": true]) { _, new in new }), "it-IT")
+        XCTAssertNil(VoiceBridge.listenLanguage(["continuous": "true"]))
         XCTAssertEqual(VoiceBridge.listenLanguage(["op": "listen", "id": "turn"]), "auto")
         XCTAssertNil(VoiceBridge.listenLanguage(body.merging(["recognizer": "apple"]) { _, new in new }))
         XCTAssertNil(VoiceBridge.listenLanguage(["op": "listen", "id": "turn", "language": 1]))
+    }
+
+    func testStandaloneKeepsRecordingPastSilenceAndCapUntilFinish() {
+        let start = ContinuousClock.now
+        var phase = DictationPhase.continuous
+        var words = DictationWords()
+        var progress = SilenceProgress()
+        _ = words.update(.init(text: "one", start: 0, end: 1, settled: true))
+        XCTAssertNil(phase.partial(words.text, at: start))
+        phase.sample(level: 0.5, at: start)
+        XCTAssertNil(phase.deadline)
+        XCTAssertNil(progress.update(phase, at: start))
+        let later = start + .seconds(120)
+        XCTAssertEqual(words.terminal(final: true, phase: phase, at: later), .rearm("one"))
+        XCTAssertEqual(words.terminal(final: false, phase: phase, at: later, noSpeech: true), .rearm("one"))
+        XCTAssertEqual(words.update(.init(text: "two", start: 0, end: 1, settled: true)), "one two")
+        XCTAssertEqual(phase.finish(at: later), .endAudio)
+        XCTAssertEqual(phase.deadline, later + .seconds(8))
+        XCTAssertEqual(words.terminal(final: true, phase: phase, at: later), .finish("one two"))
+    }
+
+    @MainActor
+    func testIdleTimerFollowsCurrentOperationAndIgnoresStaleStops() {
+        let bridge = VoiceBridge(server: Server(origin: ServerOrigin("https://mac.local")!))
+        defer { bridge.stop() }
+        let page = WKWebView()
+        func send(_ body: [String: Any], foreground: Bool = true) {
+            bridge.handle(body, from: page, foreground: foreground)
+        }
+        send(["op": "conversation", "active": true], foreground: false)
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+        send(["op": "listen", "id": "a", "continuous": true])
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
+        send(["op": "cancel", "id": "a"])
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+        send(["op": "speak", "id": "b", "text": "Hello", "output": "apple"])
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
+        send(["op": "stop", "id": "old"])
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
+        send(["op": "stop", "id": "b"])
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+        send(["op": "conversation", "active": true])
+        send(["op": "listen", "id": "c"])
+        send(["op": "finish", "id": "c"])
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
+        send(["op": "conversation", "active": false])
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+    }
+
+    @MainActor
+    func testConversationSurvivesTurnGapButNotNavigationOrStop() {
+        let bridge = VoiceBridge(server: Server(origin: ServerOrigin("https://mac.local")!))
+        let url = URL(string: "https://mac.local/chat")!
+        defer { bridge.stop() }
+        bridge.setConversation(true, at: url)
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
+        bridge.locationChanged(to: url)
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
+        bridge.locationChanged(to: nil)
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+        bridge.setConversation(true, at: url)
+        bridge.stop()
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+        bridge.setConversation(true, at: url)
+        bridge.setConversation(false, at: url)
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+    }
+
+    func testMonitorStartFailureRetriesSameAudioWithoutInput() throws {
+        var attempts: [Bool] = []
+        try VoicePlayback.start(monitored: true) { monitored in
+            attempts.append(monitored)
+            if monitored { throw CocoaError(.featureUnsupported) }
+        }
+        XCTAssertEqual(attempts, [true, false])
+        XCTAssertThrowsError(try VoicePlayback.start(monitored: false) { _ in
+            throw CocoaError(.featureUnsupported)
+        })
     }
 
     func testPhononSelectionAndSpeed() {

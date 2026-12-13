@@ -47,12 +47,13 @@ extension ServerOrigin {
 enum DictationPhase {
     typealias Instant = ContinuousClock.Instant
     case authorizing
+    case continuous
     case recording(started: Instant, text: String = "", changed: Instant? = nil, activity: Instant? = nil)
     case finalizing(until: Instant)
 
     var deadline: Instant? {
         switch self {
-        case .authorizing: return nil
+        case .authorizing, .continuous: return nil
         case .recording(let start, _, let changed, let activity):
             let limit = start + .seconds(60)
             guard let changed else { return limit }
@@ -87,7 +88,7 @@ enum DictationPhase {
     mutating func finish(at now: Instant) -> FinishAction {
         switch self {
         case .authorizing: return .completeEmpty
-        case .recording:
+        case .recording, .continuous:
             self = .finalizing(until: now + .seconds(8))
             return .endAudio
         case .finalizing: return .waitForResult
@@ -108,8 +109,17 @@ struct DictationWords {
         return text
     }
 
-    mutating func terminal(final: Bool, phase: DictationPhase?, at now: ContinuousClock.Instant) -> Action {
-        if final, case .recording = phase, let deadline = phase?.deadline, now < deadline {
+    mutating func terminal(final: Bool, phase: DictationPhase?, at now: ContinuousClock.Instant,
+                           noSpeech: Bool = false) -> Action {
+        let canRearm: Bool
+        switch phase {
+        case .continuous:
+            guard final || noSpeech else { return .failure }
+            canRearm = true
+        case .recording: canRearm = final && (phase?.deadline.map { now < $0 } ?? false)
+        default: canRearm = false
+        }
+        if canRearm {
             committed = text
             current = VoiceTranscript()
             return .rearm(text)
@@ -174,6 +184,16 @@ struct SilenceProgress {
         reported = deadline
         let remaining = max(.zero, deadline - now)
         return String(Int(ceil(remaining / .milliseconds(1))))
+    }
+}
+
+enum VoicePlayback {
+    static func start(monitored: Bool, attempt: (Bool) throws -> Void) throws {
+        do { try attempt(monitored) }
+        catch {
+            guard monitored else { throw error }
+            try attempt(false)
+        }
     }
 }
 
@@ -306,14 +326,40 @@ struct SpeechGate {
 @MainActor
 final class VoiceBridge: NSObject, WKScriptMessageHandler {
     nonisolated static func listenLanguage(_ body: [String: Any]) -> String? {
-        guard Set(body.keys).isSubset(of: ["op", "id", "language"]) else { return nil }
+        guard Set(body.keys).isSubset(of: ["op", "id", "language", "continuous"]),
+              body["continuous"] == nil || body["continuous"] is Bool else { return nil }
         return (body["language"] ?? "auto") as? String
     }
 
     private let server: Server
     private weak var view: WKWebView?
     private var location: URL?
-    private var id: String?
+    private var id: String? { didSet { updateIdleTimer() } }
+    private var conversation = false
+    private let idleOwner = UUID()
+    private static var idleOwners = Set<UUID>()
+
+    private static func holdIdleTimer(_ hold: Bool, owner: UUID) {
+        let wasEmpty = idleOwners.isEmpty
+        if hold { idleOwners.insert(owner) } else { idleOwners.remove(owner) }
+        if wasEmpty != idleOwners.isEmpty {
+            UIApplication.shared.isIdleTimerDisabled = !idleOwners.isEmpty
+        }
+    }
+
+    private func updateIdleTimer() {
+        Self.holdIdleTimer(conversation || id != nil, owner: idleOwner)
+    }
+
+    func setConversation(_ active: Bool, at url: URL?) {
+        if active { location = url }
+        conversation = active
+        updateIdleTimer()
+    }
+
+    deinit {
+        Task { @MainActor [idleOwner] in VoiceBridge.holdIdleTimer(false, owner: idleOwner) }
+    }
     private var token = UUID()
     private var silence = SilenceProgress()
     private var dictation: DictationPhase? {
@@ -378,9 +424,18 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         guard server.origin.allowsVoice(mainFrame: frame.isMainFrame, scheme: origin.protocol,
                                         host: origin.host, port: origin.port),
               let page = message.webView, visible(page),
-              let body = message.body as? [String: Any],
-              let key = body["id"] as? String, !key.isEmpty,
-              let op = body["op"] as? String else { return }
+              let body = message.body as? [String: Any] else { return }
+        handle(body, from: page, foreground: page.window?.windowScene?.activationState == .foregroundActive)
+    }
+
+    func handle(_ body: [String: Any], from page: WKWebView, foreground: Bool) {
+        guard let op = body["op"] as? String else { return }
+        if op == "conversation" {
+            guard let active = body["active"] as? Bool, !active || foreground else { return }
+            setConversation(active, at: page.url)
+            return
+        }
+        guard let key = body["id"] as? String, !key.isEmpty else { return }
         switch op {
         case "monitor" where key == id, "stop" where key == id:
             let phase = PlaybackPhase(speaking: speaker != nil, conversational: conversational)
@@ -394,9 +449,9 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         case "finish" where key == id && speaker == nil:
             finish()
         case "cancel" where key == id && speaker == nil:
-            stop()
+            complete("error", cancelled: true)
         case "listen", "speak":
-            guard page.window?.windowScene?.activationState == .foregroundActive else { return }
+            guard foreground else { return }
             let language: String
             if op == "listen" {
                 guard let selected = Self.listenLanguage(body) else { return }
@@ -404,13 +459,16 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             } else {
                 language = body["language"] as? String ?? "auto"
             }
-            stop()
+            if id != nil { complete(speaker == nil ? "error" : "end", cancelled: true) }
             id = key
             view = page
             location = page.url
             if op == "listen" {
                 dictation = .authorizing
-                preparing = Task { [weak self, token] in await self?.listen(language, token: token) }
+                let continuous = body["continuous"] as? Bool == true
+                preparing = Task { [weak self, token] in
+                    await self?.listen(language, continuous: continuous, token: token)
+                }
             } else {
                 speak(body["text"] as? String ?? "", language: language, rate: body["rate"] as? Float,
                       monitor: body["monitor"] as? Bool, output: body["output"] as? String)
@@ -420,7 +478,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     func locationChanged(to url: URL?) {
-        if id != nil && location != url { stop() }
+        if location != url { stop() }
     }
 
     private func emit(_ type: String, text: String? = nil, mic: Float? = nil, output: Float? = nil) {
@@ -436,11 +494,13 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     func stop() {
+        setConversation(false, at: nil)
         guard id != nil else { return }
         complete(speaker == nil ? "error" : "end")
     }
 
-    private func complete(_ type: String, text: String? = nil) {
+    private func complete(_ type: String, text: String? = nil, cancelled: Bool = false) {
+        if type == "error" && !cancelled { conversation = false }
         dictation = nil
         emit(type, text: text)
         id = nil
@@ -510,7 +570,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                 let text = self.analyzer == nil ? self.transcript.text : self.caption
                 if text.isEmpty { self.complete("error", text: "Dictation timed out.") }
                 else { self.complete("final", text: text) }
-            case .authorizing, nil: break
+            case .authorizing, .continuous, nil: break
             }
         }
     }
@@ -559,7 +619,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         try session.setActive(true)
     }
 
-    private func listen(_ language: String, token: UUID) async {
+    private func listen(_ language: String, continuous: Bool, token: UUID) async {
         guard self.token == token else { return }
         let locale = language == "auto" ? Locale.current : Locale(identifier: language)
         let status = await withCheckedContinuation { continuation in
@@ -606,7 +666,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                 return
             }
             try engine.start()
-            dictation = .recording(started: .now)
+            dictation = continuous ? .continuous : .recording(started: .now)
             scheduleDeadline()
         } catch {
             complete("error", text: "Could not start the microphone.")
@@ -647,12 +707,13 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         recognition = recognizer.recognitionTask(with: request) { [weak self, captureToken, taskToken] result, error in
             DispatchQueue.main.async {
                 guard let self, self.captureToken == captureToken, self.taskToken == taskToken else { return }
-                self.recognized(result, failed: error != nil)
+                self.recognized(result, error: error as NSError?)
             }
         }
     }
 
-    private func recognized(_ result: SFSpeechRecognitionResult?, failed: Bool) {
+    private func recognized(_ result: SFSpeechRecognitionResult?, error: NSError?) {
+        let failed = error != nil
         if speaker != nil {
             if let result {
                 let hypothesis = VoiceTranscript.Hypothesis(result)
@@ -671,11 +732,14 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             let text = transcript.update(hypothesis, text: gate?.transcript(hypothesis.text))
             if !result.isFinal && !failed { partial(text) }
         }
-        if failed || result?.isFinal == true { terminal(result) }
+        if failed || result?.isFinal == true {
+            // Apple also ends a task after a long pause with "No speech detected".
+            terminal(result, noSpeech: error?.domain == "kAFAssistantErrorDomain" && error?.code == 1110)
+        }
     }
 
-    private func terminal(_ result: SFSpeechRecognitionResult?) {
-        switch transcript.terminal(final: result?.isFinal == true, phase: dictation, at: .now) {
+    private func terminal(_ result: SFSpeechRecognitionResult?, noSpeech: Bool = false) {
+        switch transcript.terminal(final: result?.isFinal == true, phase: dictation, at: .now, noSpeech: noSpeech) {
         case .finish(let text): complete("final", text: text)
         case .failure: complete("error", text: "On-device dictation failed.")
         case .rearm(let text):
@@ -774,7 +838,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             do {
                 try configureSession(.playback, mode: .spokenAudio)
                 if paused { try engine.start() }
-            } catch { complete("end") }
+            } catch { complete("error", text: "Could not resume voice playback.") }
         }
     }
 
@@ -786,7 +850,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         spoken = text
         engine = AVAudioEngine()
         do { try configureSession(.playback, mode: .spokenAudio) }
-        catch { complete("end"); return }
+        catch { complete("error", text: "Could not activate voice playback."); return }
         // Omitted means standalone Listen. Explicit false allows a later unmute.
         conversational = monitor != nil
         if let speed = PhononPlayback.rate(output: output, speed: rate ?? 1,
@@ -849,31 +913,36 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     // Synthesis runs ahead of the speaker. Meter the rendered mixer and wait for
     // the last buffer to reach the device before handing the turn back to JS.
     private func enqueue(_ buffer: AVAudioPCMBuffer?, rate: Float = 1) {
-        guard let engine else { return }
+        guard let engine, speaker != nil else { return }
         guard let buffer, buffer.frameLength > 0 else {
+            guard player != nil else { complete("error", text: "The voice produced no audio."); return }
             rendered = true
             if queued == 0 { complete("end") }
             return
         }
         if player == nil {
-            let node = AVAudioPlayerNode()
-            engine.attach(node)
-            if rate == 1 {
-                engine.connect(node, to: engine.mainMixerNode, format: buffer.format)
-            } else {
-                let pitch = AVAudioUnitTimePitch()
-                pitch.rate = rate
-                engine.attach(pitch)
-                engine.connect(node, to: pitch, format: buffer.format)
-                engine.connect(pitch, to: engine.mainMixerNode, format: buffer.format)
+            let monitored = AVAudioSession.sharedInstance().category == .playAndRecord
+            do {
+                try VoicePlayback.start(monitored: monitored) { withInput in
+                    var graph = engine
+                    if monitored && !withInput {
+                        // No buffer has been scheduled yet. Discard the failed
+                        // voice-processing graph, not the first words of the reply.
+                        recovery.reset()
+                        stopMonitoring()
+                        engine.stop()
+                        engine.mainMixerNode.removeTap(onBus: 0)
+                        player = nil
+                        try configureSession(.playback, mode: .spokenAudio)
+                        graph = AVAudioEngine()
+                        self.engine = graph
+                    }
+                    try startPlayer(graph, format: buffer.format, rate: rate)
+                }
+            } catch {
+                complete("error", text: "Could not start voice playback.")
+                return
             }
-            player = node
-            Self.installTap(engine.mainMixerNode) { [weak self, token] level, _ in
-                guard let self, self.token == token, self.player != nil else { return }
-                self.emit("level", output: level)
-            }
-            do { try engine.start() }
-            catch { complete("end"); return }
         }
         guard let player else { return }
         queued += 1
@@ -883,6 +952,26 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             if self.rendered && self.queued == 0 { self.complete("end") }
         }
         if !player.isPlaying { player.play() }
+    }
+
+    private func startPlayer(_ engine: AVAudioEngine, format: AVAudioFormat, rate: Float) throws {
+        let node = AVAudioPlayerNode()
+        engine.attach(node)
+        if rate == 1 {
+            engine.connect(node, to: engine.mainMixerNode, format: format)
+        } else {
+            let pitch = AVAudioUnitTimePitch()
+            pitch.rate = rate
+            engine.attach(pitch)
+            engine.connect(node, to: pitch, format: format)
+            engine.connect(pitch, to: engine.mainMixerNode, format: format)
+        }
+        player = node
+        Self.installTap(engine.mainMixerNode) { [weak self, token] level, _ in
+            guard let self, self.token == token, self.player != nil else { return }
+            self.emit("level", output: level)
+        }
+        try engine.start()
     }
 
     private nonisolated static func schedule(_ buffer: AVAudioPCMBuffer, on player: AVAudioPlayerNode,
