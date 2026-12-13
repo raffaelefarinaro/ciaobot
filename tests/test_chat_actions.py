@@ -160,5 +160,6 @@ def test_the_reason_set_is_the_whole_run() -> None:
         "invalid_url",
         "invalid_body",
         "invalid_state",
+        "dismissed",
         "not_local",
     }
