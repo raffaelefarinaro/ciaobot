@@ -1125,12 +1125,14 @@
         :phase="voice.phase"
         :levels="voice.levels"
         :caption="voice.caption"
+        :countdown="voice.countdown"
         :muted="voice.muted"
         :sound="voice.sound"
         @mute="voice.mute"
         @sound="voice.toggleSound"
         @end="voice.end"
         @submit="voice.submit"
+        @extend="voice.extend"
         @interrupt="voice.interrupt"
       />
       <template v-else>

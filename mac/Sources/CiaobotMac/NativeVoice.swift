@@ -30,8 +30,9 @@ final class NativeVoice {
     private var silence: Task<Void, Never>?
     private var transcript = VoiceTranscript()
     private var monitoredPhrase: VoiceTranscript.Hypothesis?
-    private var lastPartial: ContinuousClock.Instant?
-    private var lastActivity: ContinuousClock.Instant?
+    private var idleLimit: ContinuousClock.Instant?
+    private var silenceDeadline: ContinuousClock.Instant?
+    private var pendingProgress: Task<Void, Never>?
 
     init(emit: @escaping ([String: String]) -> Void,
          listen: @escaping Listen = { AppleRecording(language: $0, result: $1) },
@@ -44,12 +45,9 @@ final class NativeVoice {
     func reset() {
         generation += 1
         id = nil
-        silence?.cancel()
-        silence = nil
+        clearSilence()
         transcript = VoiceTranscript()
         monitoredPhrase = nil
-        lastPartial = nil
-        lastActivity = nil
         recording?.cancel()
         recording = nil
         finishing = false
@@ -80,6 +78,10 @@ final class NativeVoice {
               let op = payload["op"] as? String,
               let id = payload["id"] as? String, !id.isEmpty, id.utf8.count <= 128 else { return }
         switch op {
+        case "extend":
+            guard payload.count == 2, self.id == id, recording != nil, playback == nil,
+                  !finishing, silenceDeadline != nil else { return }
+            renewSilence(resetIdle: true, immediate: true)
         case "monitor":
             guard self.id == id, payload.count == 3, let enabled = Self.boolean(payload["enabled"]),
                   !enabled || activated else { return }
@@ -137,8 +139,20 @@ final class NativeVoice {
     private func finish() {
         guard let recording, !finishing else { return }
         finishing = true
-        silence?.cancel()
+        clearSilence()
         recording.finish()
+    }
+
+    private func clearSilence() {
+        silence?.cancel()
+        silence = nil
+        pendingProgress?.cancel()
+        pendingProgress = nil
+        if let id, silenceDeadline != nil {
+            emit(["id": id, "type": "silence", "text": "0"])
+        }
+        silenceDeadline = nil
+        idleLimit = nil
     }
 
     private func promote(_ text: String, id: String) {
@@ -163,6 +177,8 @@ final class NativeVoice {
                 if let text = gate?.sample(level: level, seconds: seconds) {
                     promote(text, id: id)
                     receive(.partial(text, monitoredPhrase))
+                    emit(["id": id, "type": "level", "mic": String(level)])
+                    return
                 }
             case .partial(let text, let phrase), .final(let text, let phrase):
                 monitoredPhrase = phrase
@@ -181,15 +197,13 @@ final class NativeVoice {
             finish()
         case .level(let level, _):
             guard !finishing else { return }
-            if level >= 0.24, lastPartial != nil { lastActivity = .now }
+            if level >= 0.24 { renewSilence(resetIdle: false) }
             emit(["id": id, "type": "level", "mic": String(level)])
         case .partial(let raw, let phrase):
             let text = accumulate(raw, phrase)
             emit(["id": id, "type": "partial", "text": text])
-            guard !finishing, !text.isEmpty else { return }
-            lastPartial = .now
-            lastActivity = lastPartial
-            if silence == nil { scheduleFinish() }
+            guard !finishing, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            renewSilence(resetIdle: true)
         case .final(let raw, let phrase):
             let text = accumulate(raw, phrase)
             reset()
@@ -208,9 +222,37 @@ final class NativeVoice {
 
     // Recognition can lag behind the speaker. Don't cut off live audio, but
     // don't let a noisy room hold the turn open indefinitely either.
+    private func renewSilence(resetIdle: Bool, immediate: Bool = false) {
+        let now = ContinuousClock.now
+        if resetIdle { idleLimit = now + .seconds(6) }
+        guard let idleLimit else { return }
+        let deadline = min(now + .milliseconds(2500), idleLimit)
+        guard deadline != silenceDeadline else { return }
+        silenceDeadline = deadline
+        if silence == nil || immediate {
+            pendingProgress?.cancel()
+            reportSilence(at: now)
+            if silence == nil { scheduleFinish() }
+        } else if pendingProgress == nil {
+            // Flush the latest deadline even if this is the last audio sample.
+            pendingProgress = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                guard !Task.isCancelled else { return }
+                self?.reportSilence(at: .now)
+            }
+        }
+    }
+
+    private func reportSilence(at now: ContinuousClock.Instant) {
+        pendingProgress = nil
+        guard let id, let silenceDeadline, silenceDeadline > now else { return }
+        let remaining = (silenceDeadline - now).components
+        let ms = remaining.seconds * 1000 + remaining.attoseconds / 1_000_000_000_000_000
+        emit(["id": id, "type": "silence", "text": String(max(1, ms))])
+    }
+
     private func scheduleFinish() {
-        guard let lastPartial, let lastActivity else { return }
-        let deadline = min(lastActivity + .milliseconds(2500), lastPartial + .seconds(6))
+        guard let deadline = silenceDeadline else { return }
         if deadline <= .now { finish(); return }
         silence = Task { [weak self] in
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }

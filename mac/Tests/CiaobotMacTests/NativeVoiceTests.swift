@@ -295,7 +295,7 @@ final class NativeVoiceTests: XCTestCase {
             voice.receive(message, activated: false)
             callback(.final("late"))
             XCTAssertTrue(playback.recordings[0].cancelled)
-            XCTAssertEqual(events.last?["type"], op == "stop" ? "partial" : "end")
+            XCTAssertEqual(events.last?["type"], op == "stop" ? "silence" : "end")
         }
     }
 
@@ -339,16 +339,21 @@ final class NativeVoiceTests: XCTestCase {
         for _ in 0..<11 { callback(.level(0.6, 0.1)) }
         XCTAssertEqual(events.last?["mic"], "0.6")
         callback(.partial("welcome"))
+        voice.receive(["op": "extend", "id": "a"], activated: false)
+        XCTAssertFalse(events.contains { $0["type"] == "silence" })
         XCTAssertFalse(playback.stopped)
         callback(.level(0.6, 1.05))
         callback(.partial("please change"))
         XCTAssertTrue(playback.stopped)
         XCTAssertFalse(playback.recordings[1].cancelled)
+        voice.receive(["op": "extend", "id": "a"], activated: false)
         playback.output?(.end)
         callback(.final("please change it"))
-        XCTAssertEqual(events.suffix(3), [
+        XCTAssertEqual(events.suffix(5), [
             ["id": "a", "type": "interrupt", "text": "please change"],
             ["id": "a", "type": "partial", "text": "please change"],
+            ["id": "a", "type": "silence", "text": "2500"],
+            ["id": "a", "type": "silence", "text": "2500"],
             ["id": "a", "type": "final", "text": "please change it"]
         ])
     }
@@ -392,12 +397,51 @@ final class NativeVoiceTests: XCTestCase {
         voice.receive(listen, activated: true)
         callback?(.partial("One sentence", .init(text: "One sentence", start: 0, end: 2, settled: true)))
         try await Task.sleep(for: .milliseconds(1850))
+        voice.receive(["op": "extend", "id": "turn"], activated: false)
+        XCTAssertEqual(events.last, ["id": "turn", "type": "silence", "text": "2500"])
+        try await Task.sleep(for: .milliseconds(900))
         XCTAssertEqual(recording.finishes, 0)
         callback?(.final("Another sentence", .init(text: "Another sentence", start: 3, end: 5, settled: true)))
         XCTAssertEqual(events.last?["text"], "One sentence Another sentence")
         voice.receive(listen, activated: true)
         callback?(.final("New message", .init(text: "New message", start: 7, end: 9, settled: true)))
         XCTAssertEqual(events.last?["text"], "New message")
+    }
+
+    func testSilenceCoalescesActivityAndOnlyExtendsActiveSpeech() async throws {
+        let recording = Recording()
+        var callbacks = [NativeVoice.RecognitionCallback]()
+        var updates = [String]()
+        let voice = NativeVoice(emit: {
+            if $0["type"] == "silence" { updates.append($0["text"] ?? "") }
+        }, listen: { _, callback in
+            callbacks.append(callback)
+            return recording
+        })
+        let extend = ["op": "extend", "id": "a"]
+        voice.receive(extend, activated: true)
+        XCTAssertTrue(callbacks.isEmpty)
+        voice.receive(["op": "listen", "language": "auto", "id": "a"], activated: true)
+        let callback = try XCTUnwrap(callbacks.first)
+        callback(.partial(" "))
+        callback(.level(0.8, 0.1))
+        voice.receive(extend, activated: false)
+        XCTAssertTrue(updates.isEmpty)
+        callback(.partial("hello"))
+        voice.receive(["op": "extend", "id": "other"], activated: true)
+        voice.receive(["op": "extend", "id": "a", "language": "auto"], activated: true)
+        for _ in 0..<20 { callback(.level(0.7, 0.01)) }
+        XCTAssertEqual(updates, ["2500"])
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(updates.count, 2)
+        XCTAssertTrue((1..<2500).contains(Int(updates.last ?? "") ?? 0))
+        callback(.level(0.1, 0.1))
+        callback(.limit)
+        voice.receive(extend, activated: true)
+        XCTAssertEqual(recording.finishes, 1)
+        XCTAssertEqual(updates.count, 3)
+        XCTAssertEqual(updates.last, "0")
+        XCTAssertEqual(callbacks.count, 1)
     }
 
     func testUntimedRecognitionBoundaryKeepsEarlierSentences() {
@@ -443,6 +487,8 @@ final class NativeVoiceTests: XCTestCase {
         callbacks[1](.error("late"))
         XCTAssertEqual(events, [
             ["id": "a", "type": "partial", "text": "one"],
+            ["id": "a", "type": "silence", "text": "2500"],
+            ["id": "a", "type": "silence", "text": "0"],
             ["id": "a", "type": "final", "text": "one two"]
         ])
         XCTAssertTrue(recordings[1].cancelled)

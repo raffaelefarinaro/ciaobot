@@ -24,6 +24,38 @@ function event(type: string, text = '', id = last().id) {
 }
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); localStorage.clear() })
 
+test.each([true, false])('silence is native timed, extendable, and scoped to this capture (dictation %s)', dictating => {
+  vi.useFakeTimers()
+  const p = pane('silence')
+  p.voice.start(dictating)
+  const id = last().id
+  event('partial', 'Keep this')
+  event('silence', '2500')
+  vi.advanceTimersByTime(300)
+  expect(p.voice.countdown).toBe(0)
+  event('silence', '2500')
+  vi.advanceTimersByTime(350)
+  expect(p.voice.countdown).toBe(2150)
+  p.voice.extend()
+  expect(last()).toEqual({ op: 'extend', id })
+  expect(p.voice.countdown).toBe(0)
+  expect(p.voice.caption).toBe('Keep this')
+  event('silence', '2500')
+  vi.advanceTimersByTime(400)
+  event('silence', '2500')
+  expect(p.voice.countdown).toBe(0)
+  vi.advanceTimersByTime(3000)
+  expect(send).not.toHaveBeenCalled()
+  expect(draft).not.toHaveBeenCalled()
+  event('final', 'Keep this too')
+  event('silence', '2500', id)
+  vi.advanceTimersByTime(500)
+  expect(p.voice.countdown).toBe(0)
+  expect(dictating ? draft : send).toHaveBeenCalledWith('Keep this too')
+  p.voice.end()
+  p.close()
+})
+
 test('streams finished sentences and hands off to the remaining result without replay', async () => {
   const p = pane('sentences')
   p.voice.start()

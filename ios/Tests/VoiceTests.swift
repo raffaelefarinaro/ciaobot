@@ -260,6 +260,46 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(phase.partial("last", at: start + .seconds(59)), start + .seconds(60))
     }
 
+    func testSilenceReportsOnlyChangedDeadlinesAndClearsOnce() {
+        let start = ContinuousClock.now
+        var phase = DictationPhase.recording(started: start)
+        var progress = SilenceProgress()
+        XCTAssertNil(progress.update(phase, at: start))
+        _ = phase.partial("one", at: start)
+        XCTAssertEqual(progress.update(phase, at: start), "2500")
+        phase.sample(level: 0.5, at: start + .milliseconds(30))
+        XCTAssertEqual(progress.update(phase, at: start + .milliseconds(40)), "2490")
+        XCTAssertNil(progress.update(phase, at: start + .seconds(1)))
+        _ = phase.finish(at: start + .seconds(1))
+        XCTAssertEqual(progress.update(phase, at: start + .seconds(1)), "0")
+        XCTAssertNil(progress.update(nil, at: start + .seconds(2)))
+    }
+
+    func testExtendRequiresWordsAndResetsIdleLimitButNotRecordingLimit() {
+        let start = ContinuousClock.now
+        var phase = DictationPhase.authorizing
+        XCTAssertFalse(phase.extend(at: start))
+        phase = .recording(started: start)
+        XCTAssertFalse(phase.extend(at: start))
+        _ = phase.partial("one", at: start)
+        phase.sample(level: 0.5, at: start + .seconds(2))
+        phase.sample(level: 0.5, at: start + .seconds(4))
+        XCTAssertTrue(phase.extend(at: start + .seconds(5)))
+        XCTAssertEqual(phase.deadline, start + .milliseconds(7500))
+        XCTAssertNil(phase.partial("one", at: start + .seconds(6)))
+        phase.sample(level: 0.5, at: start + .seconds(7))
+        XCTAssertEqual(phase.deadline, start + .milliseconds(9500))
+        _ = phase.finish(at: start + .seconds(8))
+        XCTAssertFalse(phase.extend(at: start + .seconds(9)))
+
+        phase = .recording(started: start)
+        _ = phase.partial("last", at: start + .seconds(57))
+        XCTAssertTrue(phase.extend(at: start + .seconds(59)))
+        XCTAssertEqual(phase.deadline, start + .seconds(60))
+        var progress = SilenceProgress()
+        XCTAssertEqual(progress.update(phase, at: start + .seconds(59)), "1000")
+    }
+
     func testSpeechBridgesRecognitionLagButNoiseCannotHoldTheMicOpen() {
         let start = ContinuousClock.now
         var phase = DictationPhase.recording(started: start)
@@ -272,7 +312,7 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(phase.deadline, start + .milliseconds(4500))
         phase.sample(level: 0.5, at: start + .seconds(4))
         XCTAssertNil(phase.partial("one", at: start + .seconds(4)))
-        XCTAssertEqual(phase.deadline, start + .seconds(5))
+        XCTAssertEqual(phase.deadline, start + .seconds(6))
         _ = phase.partial("one two", at: start + .seconds(4))
         XCTAssertEqual(phase.deadline, start + .milliseconds(6500))
         XCTAssertEqual(phase.finish(at: start + .seconds(4)), .endAudio)

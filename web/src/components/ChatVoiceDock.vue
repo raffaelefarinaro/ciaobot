@@ -1,23 +1,19 @@
 <template>
   <ComposerSurface class="voice-dock" role="group" :aria-label="dictating ? 'Dictation' : 'Voice mode'">
-    <div class="row top" :class="{ dictating }">
-      <svg v-if="dictating" class="dictation-meter" aria-hidden="true" viewBox="0 0 28 24">
-        <path v-for="i in 7" :key="i" class="mic" :d="dictationBar(i)" />
-      </svg>
-      <div v-else class="signal">
-        <span class="status" role="status" :class="phase">{{ status }}<span v-if="preparing || phase === 'thinking'" class="paused-note">Mic paused</span></span>
-        <svg v-if="showMic" class="waves" aria-hidden="true" viewBox="0 0 100 20">
-          <path v-if="phase === 'speaking'" class="output" :d="trace(levels.output, -1)" />
-          <path class="mic" :d="trace(muted ? [] : levels.mic, phase === 'speaking' ? 1 : 0)" />
-        </svg>
-      </div>
-      <div class="transcript">
-        <svg v-if="progressAudio" class="waves" aria-hidden="true" viewBox="52 0 48 20">
-          <path class="output" :d="trace(levels.output, 0)" />
-        </svg>
-        <div v-if="visibleCaption" ref="captionEl" class="caption" aria-live="polite">{{ visibleCaption }}</div>
-        <span v-else-if="dictating" role="status" class="placeholder">{{ status }}</span>
-      </div>
+    <div v-if="countdown && canExtend" class="countdown" :style="{ animationDuration: `${countdown}ms` }" aria-hidden="true"></div>
+    <svg v-else-if="dictating || showMic || progressAudio" class="waves" aria-hidden="true"
+      viewBox="0 0 600 14" preserveAspectRatio="none">
+      <path v-if="phase === 'speaking' || progressAudio" class="output" :d="trace(levels.output, true)" />
+      <path v-if="!progressAudio" class="mic" :d="trace(muted ? [] : levels.mic, false)" />
+    </svg>
+    <div class="row top">
+      <component :is="canExtend ? 'button' : 'div'" class="transcript"
+        :type="canExtend ? 'button' : undefined" :aria-label="canExtend ? 'Keep talking' : undefined"
+        :title="canExtend ? (dictating ? 'Keep dictating' : 'Keep talking before sending') : undefined"
+        @click="canExtend && emit('extend')">
+        <span class="status" role="status" :class="[phase, { 'sr-only': visibleCaption && !preparing && phase !== 'thinking' && phase !== 'error' }]">{{ status }}<span v-if="preparing || phase === 'thinking'" class="paused-note">Mic paused</span></span>
+        <span v-if="visibleCaption" ref="captionEl" class="caption" aria-live="polite">{{ visibleCaption }}</span>
+      </component>
       <div class="controls">
         <button v-if="showMic || micPaused" class="btn-icon" type="button" :aria-label="muteLabel" :title="muteLabel" @click="emit('mute')">
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -107,6 +103,7 @@ const output = defineModel<VoiceOutput>('output', { required: true })
 const props = defineProps<{
   phase: 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
   caption: string
+  countdown?: number
   levels: { mic: number[]; output: number[] }
   muted: boolean
   sound: boolean
@@ -115,7 +112,7 @@ const props = defineProps<{
   rate: number
 }>()
 const emit = defineEmits<{
-  mute: []; sound: []; end: []; submit: []; interrupt: []
+  mute: []; sound: []; end: []; submit: []; interrupt: []; extend: []
   'update:follow': [boolean]; 'update:language': [string]; 'update:rate': [number]
 }>()
 
@@ -127,6 +124,7 @@ const languages = {
 }
 const rates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
 const dictating = computed(() => props.phase === 'dictating')
+const canExtend = computed(() => (dictating.value || props.phase === 'listening') && !props.muted && !!props.caption.trim())
 const preparing = computed(() => props.phase === 'speaking' && /^Preparing (Phonon|voice)\b/.test(props.caption))
 const progressAudio = computed(() => props.phase === 'thinking' && props.levels.output.some(level => level > 0))
 const micPaused = computed(() => props.muted && (props.phase === 'listening' || props.phase === 'paused'))
@@ -158,20 +156,19 @@ const submitLabel = computed(() => {
   return 'Send'
 })
 
-function dictationBar(i: number) {
-  const level = props.levels.mic.at(i - 8) ?? 0
-  const height = 1 + Math.round(level * (10 - Math.abs(i - 4) * 2))
-  return `M${4 * i - 2} ${12 - height}v${2 * height}`
-}
-
-// One small meter. Smooth adjacent samples rather than mirroring every peak.
-function trace(samples: number[], side: -1 | 0 | 1) {
-  let path = ''
-  for (let i = 0; i < 25; i++) {
-    const level = ((samples.at(i - 25) ?? 0) * 2 + (samples.at(i - 26) ?? 0)) / 3
-    const amplitude = Math.round(level * 8)
-    const y = side ? 10 + side : 10 - amplitude
-    path += `M${2 + 4 * i} ${y}v${side ? side * amplitude : 2 * amplitude}`
+// Mirror the newest level at the centre. Keep duplex audio on opposite sides.
+function trace(samples: number[], output: boolean) {
+  const duplex = props.phase === 'speaking'
+  const base = duplex ? 6 : 1
+  let path = `M0 ${base}`
+  let prev = base
+  for (let i = -14; i <= 15; i++) {
+    const age = Math.abs(i)
+    const level = (samples.at(-1 - age) ?? 0) * Math.min(1, (15 - age) / 5)
+    const y = base + level * (duplex ? (output ? -5 : 5) : 6)
+    const x = 300 + 20 * i
+    path += ` C${x - 10} ${prev} ${x - 10} ${y} ${x} ${y}`
+    prev = y
   }
   return path
 }
@@ -179,6 +176,7 @@ function trace(samples: number[], side: -1 | 0 | 1) {
 
 <style scoped>
 .voice-dock {
+  position: relative;
   container: voice / inline-size;
   padding: 8px 8px 8px 16px;
   border-color: var(--border-strong);
@@ -186,15 +184,14 @@ function trace(samples: number[], side: -1 | 0 | 1) {
 .row { display: flex; align-items: center; justify-content: space-between; }
 .top {
   display: grid;
-  grid-template-columns: 7em minmax(0, 1fr) max(11.5em, 184px);
-  column-gap: 16px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
   font-size: var(--text-base);
   line-height: 1.5;
 }
-.signal { display: grid; align-content: center; min-height: 3em; }
-.status { font-weight: 550; overflow-wrap: anywhere; }
-.paused-note { display: block; color: var(--fg2); font-weight: 400; }
-.controls { display: flex; justify-content: flex-end; align-items: center; }
+.status { flex: none; max-width: 100%; color: var(--fg2); overflow-wrap: anywhere; }
+.paused-note { display: block; font-size: var(--text-sm); }
+.controls { position: relative; display: flex; justify-content: flex-end; align-items: center; }
 .controls button { min-width: var(--touch); min-height: var(--touch); }
 .status.error { color: var(--error-text); }
 .top .btn-icon { color: var(--fg2); font-size: var(--text-base); padding-inline: 6px; }
@@ -203,25 +200,38 @@ function trace(samples: number[], side: -1 | 0 | 1) {
   width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: square;
 }
 .voice-dock { --voice-output: color-mix(in srgb, var(--accent2) 55%, var(--fg)); }
-.waves {
-  width: min(100%, 96px); height: 1.5em;
-  fill: none; stroke-width: 2.5; stroke-linecap: round; opacity: .72;
+.waves, .countdown {
+  position: absolute; inset: -1px var(--radius-composer) auto; pointer-events: none;
 }
-.transcript .waves { flex: none; width: 40px; margin-right: 8px; }
-.mic { stroke: var(--accent); }
-.output { stroke: var(--voice-output); }
-.transcript { display: flex; align-items: center; height: 2lh; min-width: 0; }
+.waves {
+  width: calc(100% - 2 * var(--radius-composer)); height: 14px;
+  fill: none; stroke-width: 1.5; opacity: .68;
+  mask-image: linear-gradient(to right, transparent, black 22% 78%, transparent);
+}
+.waves path { vector-effect: non-scaling-stroke; stroke: currentColor; filter: drop-shadow(0 2px 3px currentColor); }
+.mic { color: var(--accent); }
+.output { color: var(--voice-output); }
+.countdown {
+  height: 2px; border-radius: 2px; background: var(--accent);
+  transform-origin: left; animation: drain linear forwards;
+}
+@keyframes drain { to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) {
+  .waves { height: 3px; }
+  .countdown { animation-timing-function: steps(5); }
+}
+.transcript { display: flex; align-items: center; gap: 12px; height: 2lh; min-width: 0; }
+button.transcript {
+  font: inherit; color: inherit; border: none; padding: 0; background: none; text-align: start; cursor: pointer;
+}
+button.transcript::before { content: ''; position: absolute; inset: 0; border-radius: var(--radius-composer); }
+.transcript .caption { position: relative; }
 .caption {
   overflow-wrap: anywhere; min-width: 0;
   max-height: 2lh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
 }
-.top.dictating { grid-template-columns: 28px minmax(0, 1fr) auto; column-gap: 12px; }
-.dictation-meter { width: 100%; stroke-width: 2.5; stroke-linecap: round; }
-.dictating .placeholder { color: var(--fg2); }
-.dictating .controls { min-width: 0; }
-.dictating .transcript { grid-area: auto; padding: 0; }
-.dictating .accept { color: var(--on-accent); background: var(--accent); border-radius: 50%; }
-.dictating .accept:hover { background: var(--accent-strong); }
+.top .accept { color: var(--on-accent); background: var(--accent); border-radius: 50%; }
+.top .accept:hover { background: var(--accent-strong); }
 .up { transform: rotate(-90deg); }
 .voice-sheet { max-width: 460px; padding: 16px 20px; max-height: min(90dvh, var(--app-h, 100dvh)); }
 .voice-sheet .row { min-height: 56px; flex: none; gap: 8px; flex-wrap: wrap; }
@@ -230,16 +240,13 @@ function trace(samples: number[], side: -1 | 0 | 1) {
 .voice-sheet p { color: var(--fg2); margin: 0 0 12px; line-height: 1.5; }
 .voice-sheet select { max-width: 100%; min-height: var(--touch); width: auto; }
 .done { color: var(--accent); font-weight: 600; }
-@container voice (max-width: 540px) {
-  .top { grid-template-columns: minmax(0, 1fr) auto; column-gap: 4px; }
-  .transcript { grid-area: 2 / 1 / 3 / -1; padding-right: 8px; }
-  .controls { min-width: calc(4 * var(--touch)); }
-}
-@container voice (max-width: 275px) {
+@container voice (max-width: 300px) {
   .top { grid-template-columns: minmax(0, 1fr); }
   .controls { flex-wrap: wrap; min-width: 0; }
-  .top.dictating { grid-template-columns: 24px minmax(0, 1fr); column-gap: 8px; }
-  .dictating .controls { grid-column: 1 / -1; }
+}
+@container voice (max-width: 440px) {
+  .transcript:has(.paused-note) .caption { display: none; }
+  .transcript:has(.error) .status { display: none; }
 }
 @media (max-width: 600px) {
   .voice-backdrop { align-items: flex-end; }

@@ -56,17 +56,24 @@ enum DictationPhase {
         case .recording(let start, _, let changed, let activity):
             let limit = start + .seconds(60)
             guard let changed else { return limit }
-            // Bridge recognition lag, but give noise at most five seconds from the last new words.
-            return min((activity ?? changed) + .milliseconds(2500), changed + .seconds(5), limit)
+            // Noise can bridge recognition lag for six seconds after new words or a tap.
+            return min((activity ?? changed) + .milliseconds(2500), changed + .seconds(6), limit)
         case .finalizing(let until): return until
         }
     }
 
     mutating func partial(_ text: String, at now: Instant) -> Instant? {
         guard case .recording(let start, let previous, _, _) = self,
-              !text.isEmpty, text != previous else { return nil }
+              text != previous, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         self = .recording(started: start, text: text, changed: now)
         return deadline
+    }
+
+    mutating func extend(at now: Instant) -> Bool {
+        guard case .recording(let start, let text, .some, _) = self,
+              let deadline, now < deadline else { return false }
+        self = .recording(started: start, text: text, changed: now)
+        return true
     }
 
     mutating func sample(level: Float, at now: Instant) {
@@ -84,6 +91,22 @@ enum DictationPhase {
             return .endAudio
         case .finalizing: return .waitForResult
         }
+    }
+}
+
+struct SilenceProgress {
+    private var reported: ContinuousClock.Instant?
+
+    mutating func update(_ phase: DictationPhase?, at now: ContinuousClock.Instant) -> String? {
+        guard case .recording(_, _, .some, _) = phase, let deadline = phase?.deadline else {
+            guard reported != nil else { return nil }
+            reported = nil
+            return "0"
+        }
+        guard deadline != reported else { return nil }
+        reported = deadline
+        let remaining = max(.zero, deadline - now)
+        return String(Int(ceil(remaining / .milliseconds(1))))
     }
 }
 
@@ -219,7 +242,14 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     private var location: URL?
     private var id: String?
     private var token = UUID()
-    private var dictation: DictationPhase?
+    private var silence = SilenceProgress()
+    private var dictation: DictationPhase? {
+        didSet {
+            if let remaining = silence.update(dictation, at: .now) {
+                emit("silence", text: remaining)
+            }
+        }
+    }
     private var timer: Task<Void, Never>?
     private var restoreAudioSession: (() -> Void)?
     private var engine: AVAudioEngine?
@@ -280,6 +310,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             case .monitor(let enabled): monitor(enabled)
             case nil: break
             }
+        case "extend" where key == id:
+            if dictation?.extend(at: .now) == true { scheduleDeadline() }
         case "finish" where key == id && speaker == nil:
             finish()
         case "cancel" where key == id && speaker == nil:
@@ -324,11 +356,11 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     private func complete(_ type: String, text: String? = nil) {
+        dictation = nil
         emit(type, text: text)
         id = nil
         timer?.cancel()
         timer = nil
-        dictation = nil
         token = UUID()
         stopPlayback()
         endAudio()

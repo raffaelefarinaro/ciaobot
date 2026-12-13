@@ -70,6 +70,20 @@ it('keeps Stop available without implying capture during speech preparation', as
   dock.unmount()
 })
 
+it.each(['dictating', 'listening'] as const)('extends %s only through the field, not its controls', async phase => {
+  const dock = mount(ChatVoiceDock, { props: { ...props, phase, caption: 'One thought', countdown: 2100 } })
+  expect(dock.find('.countdown').exists()).toBe(true)
+  await dock.get('.caption').trigger('click')
+  expect(dock.emitted('extend')).toHaveLength(1)
+  await dock.get(phase === 'listening' ? '[aria-label="Send"]' : '[aria-label="Use text"]').trigger('click')
+  expect(dock.emitted('submit')).toHaveLength(1)
+  expect(dock.emitted('extend')).toHaveLength(1)
+  await dock.setProps({ countdown: 0 })
+  expect(dock.find('.countdown').exists()).toBe(false)
+  expect(dock.find('.waves .mic').exists()).toBe(true)
+  dock.unmount()
+})
+
 it('offers Use text and Cancel instead of conversation controls when dictating', async () => {
   const dock = mount(ChatVoiceDock, { props: { ...props, phase: 'dictating', caption: 'Hello' } })
   expect(dock.find('[aria-label="End voice mode"]').exists()).toBe(false)

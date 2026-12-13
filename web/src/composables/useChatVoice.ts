@@ -89,13 +89,13 @@ export function useChatVoice(
     available: !!bridge, canRead: !!bridge,
     levels: { mic: [] as number[], output: [] as number[] },
     open: false, phase: 'paused' as Phase, caption: '', muted: false, playing: '', error: '',
-    progress: '',
+    progress: '', countdown: 0,
     output: useStorage<VoiceOutput>('ciao.voice.output', 'phonon', undefined, {
       serializer: { read: value => value === 'apple' ? 'apple' : 'phonon', write: value => value },
     }),
     sound: useStorage('ciao.voice.sound', true), follow: useStorage('ciao.voice.follow', true),
     language: useStorage('ciao.voice.language', 'auto'), rate: useStorage('ciao.voice.rate', 1),
-    start, end, read, submit, interrupt, mute, toggleSound,
+    start, end, read, submit, interrupt, mute, toggleSound, extend,
   })
   let session: Session | undefined
   let current = ''
@@ -149,7 +149,23 @@ export function useChatVoice(
   }
   watch(() => state.update, scheduleCue)
 
+  // Native owns the endpoint. Only show the remaining time after a quiet
+  // beat so that word-by-word deadline renewals don't flash the indicator.
+  let quietTimer: ReturnType<typeof setTimeout> | undefined
+  function silence(ms = 0) {
+    clearTimeout(quietTimer)
+    voice.countdown = 0
+    if (!Number.isFinite(ms) || ms <= 0) return
+    const delay = Math.min(350, ms / 2)
+    quietTimer = setTimeout(() => { voice.countdown = ms - delay }, delay)
+  }
+  function extend() {
+    if (!capture || !current || !voice.caption || !active() || voice.muted) return
+    silence()
+    bridge?.postMessage({ op: 'extend', id: current })
+  }
   function cancel() {
+    silence()
     clearCue()
     clearTimeout(sentenceTimer)
     clearTimeout(timer)
@@ -385,11 +401,13 @@ export function useChatVoice(
     if (type === 'error') { fail(text || 'Audio unavailable. Check device permissions.'); return }
     if (!capture && type === 'end') { current = ''; chunks.shift(); nextChunk(); return }
     if (!capture || !ready(!session) || voice.muted) return
+    if (type === 'silence') { silence(Number(text)); return }
     if (type === 'partial') {
       voice.caption = text || ''
       return
     }
     if (type !== 'final') return
+    silence()
     current = ''
     voice.levels.mic.length = 0
     clearTimeout(timer)
@@ -408,6 +426,7 @@ export function useChatVoice(
       if (voice.muted) mute()
       else listen(!session)
     } else if (current && capture) {
+      silence()
       bridge?.postMessage({ op: 'finish', id: current })
     }
   }

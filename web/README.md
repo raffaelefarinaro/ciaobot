@@ -551,6 +551,8 @@ During generation, speak complete sentences from the main agent’s visible text
 
 For an automatic reply, `speak` carries `monitor: true` or `false` according to mic mute. Standalone playback and progress updates omit the field. `level` events drive the two traces; volume alone never changes turns. A native `interrupt` event promotes the same recognition session, preserving the opening words. A late playback `end` cannot end that capture.
 
+During dictation and voice capture, native `silence` events carry the remaining milliseconds in `text` (`0` clears the deadline). The top edge switches from waveform to countdown after a short quiet interval. Clicking the transcript or activating **Keep talking** sends `extend` with the current recording ID to renew the 2.5-second pause. Only the native final transcript inserts or sends text; the countdown is visual.
+
 For device QA, try a short clap and then a full sentence over a spoken reply. Check the speaker at normal volume as well as headphones. The clap and speaker echo should leave playback running; sustained speech should stop it and submit the sentence once, including its first word. Repeat while muted and with standalone **Listen**: neither should capture speech.
 
 ### Chat permission mode picker
