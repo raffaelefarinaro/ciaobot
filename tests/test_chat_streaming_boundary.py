@@ -605,9 +605,9 @@ async def test_hidden_reload_terminal_has_its_own_execution(tmp_path: Path, monk
     stream.foreground_origin = "schedule"
     stream.reload_continue = True
 
-    async def reload_provider(chat_id: str) -> bool:
+    async def reload_provider(chat_id: str) -> str:
         assert chat_id == "chat-1"
-        return True
+        return "reloaded"
 
     monkeypatch.setattr(host, "reload_provider", reload_provider, raising=False)
     await _drive_with(host, stream)

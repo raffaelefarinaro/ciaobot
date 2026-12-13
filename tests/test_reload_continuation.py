@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 from ciao.cli_envelopes import RELOAD_CONTINUE_PROMPT
 from ciao.mcp_server import CiaoMcpService
-from ciao.models import ResultEvent, ShellFinishedEvent
+from ciao.models import PromptNotStartedEvent, ResultEvent, ShellFinishedEvent
 from ciao.provider_service import ProviderService
 from ciao.providers.acp.permissions import PermissionBroker
 from ciao.providers.acp.session import AcpSession, SessionJournal
@@ -488,7 +488,9 @@ async def test_failed_disconnect_still_runs_the_hidden_turn(tmp_path: Path, capl
         provider = pcm._providers[cid]
 
         async def failing_disconnect():
-            raise RuntimeError("agent process would not stop")
+            # What `AcpConnection.close` lets through when its process-tree stop
+            # (`asyncio.to_thread(process_table)`) runs after the executor shut down.
+            raise RuntimeError("cannot schedule new futures after shutdown")
 
         provider.disconnect = failing_disconnect
 
@@ -496,7 +498,8 @@ async def test_failed_disconnect_still_runs_the_hidden_turn(tmp_path: Path, capl
     await _join(pcm, chat.chat_id)
     assert turn_calls == ["initial", RELOAD_CONTINUE_PROMPT]
     assert chat.chat_id not in pcm._reload_continuations
-    assert f"Provider disconnect failed during the reload for chat {chat.chat_id}" in caplog.text
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert f"Provider disconnect failed during the reload for chat {chat.chat_id}; continuing on a fresh provider" in errors
 
 
 async def test_compaction_does_not_supersede_the_reload_continuation(tmp_path: Path) -> None:
@@ -505,3 +508,149 @@ async def test_compaction_does_not_supersede_the_reload_continuation(tmp_path: P
     await _join(pcm, chat.chat_id)
     assert turn_calls == ["initial", "/compact"]
     assert pcm._reload_continuations[chat.chat_id].needs_reload is True
+
+
+# ── Review round 1 amendments ──
+
+
+def _script(pcm, turn_calls, provider, *, refuse=(), fail=()):
+    """Replace the harness turn: refuse or raise once for the named prompts, else answer."""
+    refused: set[str] = set()
+
+    async def stream_chat(chat_id, prompt, images=None, **_kwargs):
+        turn_calls.append(prompt)
+        if prompt in refuse and prompt not in refused:
+            refused.add(prompt)
+            provider.native_followups_unsettled = True  # the agent's own late output
+            yield PromptNotStartedEvent(type="prompt_not_started", reason="native_work_resumed")
+            return
+        if prompt in fail:
+            raise RuntimeError("provider connection lost")
+        yield _result(pcm.get_chat(chat_id))
+
+    pcm.stream_chat = stream_chat
+
+
+async def test_superseding_turn_refused_at_entry_keeps_the_owed_reload(tmp_path: Path) -> None:
+    pcm, chat, provider, turn_calls, _, _ = await _run(tmp_path, _owe_reload)
+    provider.background_work_outstanding = False
+    _script(pcm, turn_calls, provider, refuse={"go on"})
+    pcm.start_stream(chat.chat_id, "go on")
+    await _join(pcm, chat.chat_id)
+    assert turn_calls == ["initial", "go on"] and provider.disconnected is False
+    assert pcm._reload_continuations[chat.chat_id].needs_reload is True
+    assert [entry["text"] for entry in chat.pending_queue] == ["go on"]
+    provider.native_followups_unsettled = False
+    pcm._native_followups_settled(chat.chat_id)
+    await _join(pcm, chat.chat_id)
+    assert provider.disconnected is True
+    # The refused message is held and released first; its tail pays the owed reload.
+    assert turn_calls == ["initial", "go on", "go on", RELOAD_CONTINUE_PROMPT]
+    assert chat.pending_queue == []
+    assert chat.chat_id not in pcm._reload_continuations
+
+
+async def test_superseding_turn_that_raises_re_defers_the_owed_reload(tmp_path: Path, caplog) -> None:
+    caplog.set_level(logging.WARNING)
+    pcm, chat, provider, turn_calls, _, _ = await _run(tmp_path, _owe_reload)
+    _script(pcm, turn_calls, provider, fail={"go on"})
+    pcm.start_stream(chat.chat_id, "go on")
+    await _join(pcm, chat.chat_id)
+    assert turn_calls == ["initial", "go on"] and provider.disconnected is False
+    assert pcm._reload_continuations[chat.chat_id].needs_reload is True
+    assert f"Reload continuation for chat {chat.chat_id} deferred until background work settles: turn failed" in caplog.text
+
+
+async def test_stop_drops_the_pending_reload_continuation(tmp_path: Path, caplog) -> None:
+    caplog.set_level(logging.WARNING)
+    pcm, chat, provider, turn_calls, _, _ = await _run(tmp_path, _owe_reload)
+    await pcm.stop_chat(chat.chat_id)
+    assert f"Reload continuation for chat {chat.chat_id} dropped: stopped" in caplog.text
+    provider.native_followups_unsettled = True
+    reply = _admit_message(pcm, chat.chat_id, {"text": "hello?"}, "s1")
+    assert reply is not None and reply["waiting"] is True
+    provider.native_followups_unsettled = False
+    provider.background_work_outstanding = False
+    pcm._native_followups_settled(chat.chat_id)
+    await _join(pcm, chat.chat_id)
+    assert turn_calls == ["initial", "hello?"]
+    assert provider.disconnected is False
+
+
+async def test_scope_change_before_the_next_send_drops_the_owed_reload(tmp_path: Path, caplog) -> None:
+    caplog.set_level(logging.WARNING)
+    pcm, chat, provider, turn_calls, _, _ = await _run(tmp_path, _owe_reload)
+    provider.background_work_outstanding = False
+    chat.model = "other"
+    pcm.start_stream(chat.chat_id, "next")
+    await _join(pcm, chat.chat_id)
+    assert turn_calls == ["initial", "next"] and provider.disconnected is False
+    assert f"Reload continuation for chat {chat.chat_id} dropped: scope changed" in caplog.text
+
+
+async def test_superseded_unattended_reload_keeps_its_hidden_pass_unattended(tmp_path: Path) -> None:
+    pcm, chat = _manager(tmp_path)
+    service = SimpleNamespace(
+        provider=None, native_followups_unsettled=False, background_work_outstanding=False,
+        background_activity_age=0.0, can_drain=False, disconnected=False,
+    )
+
+    async def disconnect():
+        service.disconnected = True
+
+    service.disconnect = disconnect
+    pcm._providers[chat.chat_id] = service
+    calls: list[tuple[str, bool]] = []
+
+    async def fake_stream_chat(chat_id, prompt, images=None, *, unattended=False, **_kwargs):
+        calls.append((prompt, unattended))
+        if len(calls) == 1:
+            assert pcm.arm_reload_continuation(chat_id)
+            service.native_followups_unsettled = True
+        yield ResultEvent(type="result", result="ok", session_id=chat.session_id)
+
+    pcm.stream_chat = fake_stream_chat
+    pcm.start_stream(chat.chat_id, "scheduled work", unattended=True, origin="schedule")
+    await asyncio.wait_for(pcm._streaming._drive_tasks[chat.chat_id][1], 5)
+    service.native_followups_unsettled = False
+    pcm.start_stream(chat.chat_id, "person")
+    await _join(pcm, chat.chat_id)
+    assert calls == [("scheduled work", True), ("person", False), (RELOAD_CONTINUE_PROMPT, True)]
+    assert service.disconnected is True
+
+
+async def test_blocked_reload_with_no_provider_mapped_runs_the_hidden_turn(
+    tmp_path: Path, monkeypatch, caplog,
+) -> None:
+    caplog.set_level(logging.WARNING)
+
+    def first(pcm, cid):
+        _arm(pcm, cid)
+        pcm._providers.pop(cid)
+        monkeypatch.setattr(pcm, "provider_reload_blocked", lambda _cid: True)
+
+    pcm, chat, _, turn_calls, _, _ = await _run(tmp_path, first)
+    await _join(pcm, chat.chat_id)
+    assert turn_calls == ["initial", RELOAD_CONTINUE_PROMPT]
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert f"Provider reload for chat {chat.chat_id} was blocked but no provider is mapped; continuing on a fresh provider" in warnings
+    assert "disconnect failed" not in caplog.text
+
+
+async def test_hidden_stream_has_no_prompt_to_retry(tmp_path: Path) -> None:
+    pcm, chat, provider, turn_calls, _, _ = await _run(tmp_path, _owe_reload)
+    provider.background_work_outstanding = False
+    armed: list[str] = []
+    seen_prompt: list[str] = []
+
+    async def stream_chat(chat_id, prompt, images=None, **_kwargs):
+        turn_calls.append(prompt)
+        seen_prompt.append(pcm.get_active_stream(chat_id).prompt_text)
+        armed.append(pcm.arm_network_retry(chat_id))
+        yield _result(pcm.get_chat(chat_id))
+
+    pcm.stream_chat = stream_chat
+    pcm._native_followups_settled(chat.chat_id)
+    await _join(pcm, chat.chat_id)
+    assert turn_calls == ["initial", RELOAD_CONTINUE_PROMPT]
+    assert seen_prompt == [""] and armed == ["no_prompt"]

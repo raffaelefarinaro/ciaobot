@@ -79,7 +79,7 @@ from ciao.web.chat_broker import (
 from ciao import provider_registry, repo_location
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from ciao.web.project_chats import ChatInfo, ProjectInfo
+    from ciao.web.project_chats import ChatInfo, ProjectInfo, ReloadOutcome
 
 logger = logging.getLogger(__name__)
 
@@ -178,7 +178,7 @@ class ChatStreamingHost(Protocol):
 
     def _agent_root_for_chat(self, chat_id: str) -> Path: ...
 
-    async def reload_provider(self, chat_id: str) -> bool: ...
+    async def reload_provider(self, chat_id: str) -> ReloadOutcome: ...
 
     def defer_reload_continuation(self, chat_id: str, *, needs_reload: bool, unattended: bool, reason: str) -> None: ...
 
@@ -1311,27 +1311,43 @@ class ChatStreaming:
                 stream.exclude_queue_starter = False
                 if stream.user_stopped:
                     stream.user_stopped = False
-                reload_requested = stream.reload_continue
-                stream.reload_continue = False
+                    # A user Stop drops the reload this turn owed.
+                    stream.reload_continue = stream.reload_continue_unattended = False
                 # `chat_reload`: drop the provider so the next turn respawns
                 # it and resumes the same session with the changed MCP servers,
-                # plugins and skills. Consumed whatever happens; a queued user
-                # message runs on the fresh provider instead of a hidden turn.
+                # plugins and skills. Consumed once `reload_provider` runs; a
+                # queued user message runs on the fresh provider instead of a
+                # hidden turn. A debt this tail cannot pay is deferred in `finally`.
+                reload_requested = stream.reload_continue and not park_rest
+                reload_unattended = turn_unattended or stream.reload_continue_unattended
                 reloaded = False
-                if reload_requested and not park_rest:
-                    reloaded = await self._host.reload_provider(chat_id)
-                    if not reloaded and chat_id not in self._host._providers:
-                        # The provider was popped but its disconnect failed: the next turn
+                if reload_requested:
+                    stream.reload_continue = stream.reload_continue_unattended = False
+                    outcome = await self._host.reload_provider(chat_id)
+                    reloaded = outcome == "reloaded"
+                    if outcome == "disconnect_failed":
+                        # The provider was popped but its disconnect raised: the next turn
                         # builds a fresh one, which is the reload.
-                        logger.warning(
+                        logger.error(
                             "Provider disconnect failed during the reload for chat %s; continuing on a fresh provider",
                             chat_id,
                         )
                         reloaded = True
-                    if not reloaded:
+                    elif outcome == "blocked" and chat_id not in self._host._providers:
+                        logger.warning(
+                            "Provider reload for chat %s was blocked but no provider is mapped; "
+                            "continuing on a fresh provider",
+                            chat_id,
+                        )
+                        reloaded = True
+                    elif not reloaded:
                         logger.info(
                             "Provider reload skipped for chat %s: still in use", chat_id
                         )
+                        if had_error:
+                            self._host.defer_reload_continuation(
+                                chat_id, needs_reload=True, unattended=reload_unattended, reason="turn failed",
+                            )
                 if next_pending is None and not (had_error or park_rest or stream.user_stopped):
                     # Both reload and repository discovery yield while this
                     # stream owns new sends. Recheck settlement and the FIFO
@@ -1342,9 +1358,10 @@ class ChatStreaming:
                         next_pending = self._next_queued(chat_id, stream)
                         if reload_requested and not reloaded and next_pending is None:
                             self._host.defer_reload_continuation(
-                                chat_id, needs_reload=True, unattended=turn_unattended, reason="provider busy",
+                                chat_id, needs_reload=True, unattended=reload_unattended, reason="provider busy",
                             )
                         if reloaded and next_pending is None:
+                            turn_unattended = reload_unattended
                             current_prompt = RELOAD_CONTINUE_PROMPT
                             current_images = None
                             current_turn_index = None
@@ -1676,10 +1693,27 @@ class ChatStreaming:
                             logger.exception("Could not release recovery claim for %s", chat_id)
                     else:
                         self._host._clear_chat_retry(current_chat, status="stopped")
-            if (stream.network_retry_turn or is_retry) and not began_compact and owns_retry and not hidden:
+            if (stream.network_retry_turn or is_retry) and not began_compact and owns_retry:
                 self._host._settle_schedule_retry(
                     chat_id, succeeded=not had_error and bool(last_assistant_text.strip())
                 )
+            if stream.reload_continue and not stream.user_stopped:
+                # A turn that took over an owed reload never reached the tail that pays it.
+                stream.reload_continue = False
+                if not_started is not None and not_started.reason == "scope_changed":
+                    logger.warning("Reload continuation for chat %s dropped: scope changed", chat_id)
+                else:
+                    owed_chat = self._host._chats.get(chat_id)
+                    self._host.defer_reload_continuation(
+                        chat_id, needs_reload=True,
+                        unattended=turn_unattended or stream.reload_continue_unattended,
+                        reason=(
+                            f"turn refused: {not_started.reason}" if not_started is not None
+                            else "question open" if question_paused
+                            else "memory draft" if owed_chat is not None and owed_chat.memory_draft is not None
+                            else "turn failed"
+                        ),
+                    )
             self._host._background_followup_terminal(
                 chat_id, park=had_error or question_paused or refresh_cancelled
                 or (not_started is not None and not_started.reason == "scope_changed"),

@@ -1565,6 +1565,9 @@ def _probes_session_file(provider: str) -> bool:
     return provider_registry.flag("claude" if provider == "" else provider, "session_blob_on_disk")
 
 
+ReloadOutcome = Literal["reloaded", "blocked", "disconnect_failed"]
+
+
 @dataclass(frozen=True, slots=True)
 class PendingReloadContinuation:
     """A `chat_reload` continuation waiting for the chat's background work to settle."""
@@ -6168,19 +6171,23 @@ class ProjectChatManager:
             return True
         return False
 
-    async def reload_provider(self, chat_id: str) -> bool:
+    async def reload_provider(self, chat_id: str) -> ReloadOutcome:
         """Drop the chat's provider so changed MCP servers, plugins and skills load.
 
         The chat row and ``session_id`` are untouched, so the next turn builds a
-        fresh provider and resumes the same session. False when background work
-        or a question form still holds the provider; True once it is gone (or
-        none was cached).
+        fresh provider and resumes the same session. ``"blocked"`` when
+        background work or a question form still holds the chat (nothing is
+        popped); ``"disconnect_failed"`` when the provider was popped but its
+        disconnect raised (the next turn still builds a fresh one);
+        ``"reloaded"`` once it is gone (or none was cached).
         """
         if self.provider_reload_blocked(chat_id):
-            return False
+            return "blocked"
         provider = self._pop_provider(chat_id)
         self._cancel_between_turns_drain(chat_id)
-        return await self._disconnect_provider(chat_id, provider)
+        if not await self._disconnect_provider(chat_id, provider):
+            return "disconnect_failed"
+        return "reloaded"
 
     # ── Idle provider reaping ────────────────────────────────────────────
 
@@ -9747,7 +9754,8 @@ class ProjectChatManager:
             and chat_meta.retry_status == "pending"
             and chat_meta.retry_kind == _NETWORK_RETRY_KIND
         )
-        stream = ChatStream(prompt_text=prompt)
+        # A hidden continuation has no prompt of the person's to retry.
+        stream = ChatStream(prompt_text="" if _reload_continuation else prompt)
         stream.foreground_origin = transcript_input_origin(origin, excluded=_evidence_excluded or unattended)
         if _reload_continuation:
             stream.foreground_origin = "reload"
@@ -9932,10 +9940,15 @@ class ProjectChatManager:
         if not (compact or _reload_continuation):
             stream.publish(echo_payload)
         if not compact and (pending_reload := self._reload_continuations.pop(chat_id, None)) is not None:
-            if not _reload_continuation:
-                logger.info("Reload continuation for chat %s superseded by a new turn", chat_id)
-            # An owed reload rides on whichever turn runs next: its own tail reloads.
-            stream.reload_continue = stream.reload_continue or pending_reload.needs_reload
+            if chat_meta is None or pending_reload.scope != self._background_followup_scope(chat_meta):
+                logger.warning("Reload continuation for chat %s dropped: scope changed", chat_id)
+            else:
+                if not _reload_continuation:
+                    logger.info("Reload continuation for chat %s superseded by a new turn", chat_id)
+                if pending_reload.needs_reload:
+                    # An owed reload rides on whichever turn runs next: its own tail reloads.
+                    stream.reload_continue = True
+                    stream.reload_continue_unattended = pending_reload.unattended
 
         self._streaming.start_drive(
             chat_id=chat_id,
@@ -11735,6 +11748,8 @@ class ProjectChatManager:
         # memory pass after any plain Stop.
         self._stop_counts[chat_id] = self._stop_counts.get(chat_id, 0) + 1
         self._drop_followup_owner(chat_id)
+        if self._reload_continuations.pop(chat_id, None) is not None:
+            logger.warning("Reload continuation for chat %s dropped: stopped", chat_id)
         self.actions_runtime.invalidate_input(chat_id)
         provider = self._providers.get(chat_id)
         chat = self._chats.get(chat_id)
