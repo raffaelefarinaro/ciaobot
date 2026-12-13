@@ -41,13 +41,6 @@ struct ConnectingView: View {
                         .foregroundStyle(Color("OnAccentColor")).frame(maxWidth: .infinity, minHeight: 36)
                     }
                     .buttonStyle(.borderedProminent)
-                    Button {
-                        model.showingServers = true
-                    } label: {
-                        Text(model.servers.count > 1 ? "Switch Server" : "Servers").font(.headline).frame(maxWidth: .infinity, minHeight: 36)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(Color("InkColor"))
                 } else {
                     Text(slow ? hint : " ")
                         .font(.footnote)
@@ -55,6 +48,15 @@ struct ConnectingView: View {
                         .multilineTextAlignment(.center)
                         .animation(.easeOut, value: slow)
                 }
+                Button {
+                    model.showingServers = true
+                } label: {
+                    Label(model.servers.count > 1 ? "Switch Server" : "Servers", systemImage: "square.stack.3d.up")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.bordered)
+                .tint(Color("InkColor"))
             }
             .controlSize(.large)
             .frame(minHeight: 150, alignment: .bottom)
