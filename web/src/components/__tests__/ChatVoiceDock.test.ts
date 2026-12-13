@@ -142,7 +142,14 @@ it('opens on-device preferences, emits typed updates and closes without ending v
     const recognizer = dialog.querySelector<HTMLSelectElement>('[aria-label="Transcription"]')!
     expect(recognizer.value).toBe('fluid')
     expect(dialog.querySelector('textarea')).toBeNull()
-    await dock.setProps({ textProcessing: true, projectName: 'CiaoBot', aliases: '' })
+    expect(dialog.textContent).not.toContain('Memory Care')
+    await dock.setProps({ textProcessing: true, boosting: true, projectName: 'CiaoBot', aliases: '' })
+    expect(dialog.textContent).toContain('Memory Care')
+    await dock.setProps({ language: 'it-IT' })
+    expect(dialog.textContent).not.toContain('Memory Care')
+    expect(dialog.querySelector('textarea')).not.toBeNull()
+    await dock.setProps({ language: 'auto' })
+    expect(dialog.textContent).toContain('Memory Care')
     const editor = dialog.querySelector('textarea')!
     for (const value of ['bad', `x = ${'x'.repeat(101)}`, Array.from({ length: 65 }, (_, i) => `${i} = a`).join('\n')]) {
       editor.value = value

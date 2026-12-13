@@ -1124,6 +1124,7 @@
         v-model:recognizer="voice.recognizer"
         :fluid-available="voice.fluidAvailable"
         :text-processing="voice.textProcessing"
+        :boosting="voice.boosting"
         :project-name="voiceState.project?.name"
         v-model:aliases="voice.aliases"
         :transcribing="(voice.phase === 'dictating' || voice.phase === 'listening') && !!voice.progress"

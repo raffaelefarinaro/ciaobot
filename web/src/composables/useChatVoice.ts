@@ -3,6 +3,7 @@ import { useStorage } from '@vueuse/core'
 import { askConfirm, pendingConfirm } from '../lib/confirm'
 import { MAX_PLAIN_TEXT, plainText } from '../lib/searchText'
 import { voiceAliases } from '../lib/voiceAliases'
+import { supportsVoiceVocabulary, useVoiceVocabulary } from './useVoiceVocabulary'
 
 export type VoiceOutput = 'phonon' | 'apple'
 export type VoiceRecognizer = 'fluid' | 'apple'
@@ -91,13 +92,14 @@ export function useChatVoice(
   const visible = ref(!document.hidden)
   const fluidAvailable = !!bridge && (window as Window & { ciaoFluidSpeechPro?: boolean }).ciaoFluidSpeechPro === true
   const textProcessing = fluidAvailable && (window as Window & { ciaoVoiceTextProcessing?: boolean }).ciaoVoiceTextProcessing === true
+  const boosting = fluidAvailable && (window as Window & { ciaoVoiceBoosting?: boolean }).ciaoVoiceBoosting === true
   const aliasKey = () => {
     const p = state.project
     return `ciao.voice.aliases.${JSON.stringify([p?.workspace, p?.project_id])}`
   }
   const voice = reactive({
     available: !!bridge, canRead: !!bridge,
-    fluidAvailable, textProcessing,
+    fluidAvailable, textProcessing, boosting,
     aliases: useStorage(aliasKey, '', undefined, { flush: 'sync', writeDefaults: false }),
     recognizer: useStorage<VoiceRecognizer>('ciao.voice.recognizer', 'fluid', undefined, {
       serializer: { read: value => value === 'fluid' ? 'fluid' : 'apple', write: value => value },
@@ -127,6 +129,9 @@ export function useChatVoice(
   let sentenceTimer: ReturnType<typeof setTimeout> | undefined
   let live: Narration | undefined
   const active = () => state.active && visible.value
+  const vocabularyFor = useVoiceVocabulary(() =>
+    boosting && active() && voice.recognizer === 'fluid' && supportsVoiceVocabulary(voice.language)
+      ? state.project : undefined)
   const ready = (dictation = false) => active() && !state.blocked && !state.loading && (dictation || !state.hasDraft)
   const latest = () => state.reply?.key ?? ''
 
@@ -273,12 +278,14 @@ export function useChatVoice(
     voice.caption = ''
     capture = true
     current = requestID()
-    const aliases = textProcessing && voice.recognizer === 'fluid' && state.project
+    const aliases = (textProcessing || boosting) && voice.recognizer === 'fluid' && state.project
       ? voiceAliases(voice.aliases, state.project.name).aliases : undefined
+    const vocabulary = vocabularyFor(aliases)
     // Older native clients validate the entire payload, including its keys.
     bridge.postMessage({ op: 'listen', id: current, language: voice.language,
       ...(fluidAvailable ? { recognizer: voice.recognizer } : {}),
-      ...(aliases && Object.keys(aliases).length ? { aliases } : {}) })
+      ...(textProcessing && aliases && Object.keys(aliases).length ? { aliases } : {}),
+      ...(vocabulary.length ? { vocabulary } : {}) })
   }
   function nextChunk() {
     voice.progress = ''

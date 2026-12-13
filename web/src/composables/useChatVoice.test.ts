@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from 'vitest'
 import { defineComponent, h, nextTick, reactive } from 'vue'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { useChatVoice } from './useChatVoice'
 import { pendingConfirm } from '../lib/confirm'
 
@@ -69,6 +69,102 @@ test('Fluid sends project-local corrections only to a capable listen request', a
   q.voice.start(true)
   expect(last()).toEqual({ op: 'listen', recognizer: 'apple', language: 'auto', id: expect.any(String) })
   q.close()
+})
+
+test('Fluid keeps literal aliases but only fetches and sends vocabulary for Auto or English', async () => {
+  vi.stubGlobal('ciaoFluidSpeechPro', true)
+  vi.stubGlobal('ciaoVoiceTextProcessing', true)
+  vi.stubGlobal('ciaoVoiceBoosting', true)
+  const fetch = vi.fn().mockResolvedValue(Response.json({ terms: ['CareName'] }))
+  vi.stubGlobal('fetch', fetch)
+  localStorage.setItem('ciao.voice.language', 'it-IT')
+  const p = pane('boost-language')
+  try {
+    p.voice.aliases = 'open code = OpenCode'
+    p.voice.start(true)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(last()).not.toHaveProperty('vocabulary')
+    expect(last().aliases['open code']).toBe('OpenCode')
+    for (const language of ['en', 'en-GB', 'auto']) {
+      p.voice.language = language
+      await flushPromises()
+      p.voice.start(true)
+      expect(last().vocabulary).toEqual(['OpenCode', 'CiaoBot', 'CareName'])
+    }
+    expect(fetch).toHaveBeenCalledTimes(1)
+    p.voice.language = 'fr-FR'
+    p.voice.start(true)
+    expect(last()).not.toHaveProperty('vocabulary')
+    expect(last().aliases['open code']).toBe('OpenCode')
+  } finally {
+    p.close()
+  }
+})
+
+test('boosting shares active Fluid requests, never waits for Care, and refreshes on a later recording', async () => {
+  vi.stubGlobal('ciaoFluidSpeechPro', true)
+  vi.stubGlobal('ciaoVoiceTextProcessing', true)
+  vi.stubGlobal('ciaoVoiceBoosting', true)
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({
+    terms: [' opencode ', 'ciaobot', '', 42, 'x'.repeat(101), 'CareName', ...Array.from({ length: 150 }, (_, i) => `term${i}`)],
+  })).mockResolvedValueOnce(Response.json({ terms: ['Refreshed'] }))
+  vi.stubGlobal('fetch', fetch)
+  const p = pane('boost')
+  const q = pane('boost-peer')
+  p.voice.aliases = 'open code = OpenCode'
+  p.voice.start(true)
+  expect(last().vocabulary).toEqual(['OpenCode', 'CiaoBot'])
+  expect(fetch).toHaveBeenCalledWith('/api/projects/p/voice-vocabulary', expect.objectContaining({ cache: 'no-store', method: 'GET' }))
+  await flushPromises()
+  q.voice.start(true)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(last().vocabulary).toHaveLength(128)
+  expect(last().vocabulary.slice(0, 4)).toEqual(['OpenCode', 'CiaoBot', 'CareName', 'term0'])
+  expect(last().aliases).toEqual({ 'open code': 'OpenCode', CiaoBot: 'CiaoBot' })
+  expect(JSON.stringify(localStorage)).not.toContain('CareName')
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(Date.now() + 6 * 60_000)
+  p.voice.start(true)
+  await flushPromises()
+  q.voice.start(true)
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(last().vocabulary).toEqual(['OpenCode', 'CiaoBot', 'Refreshed'])
+  p.close()
+  q.close()
+})
+
+test('boosting isolates late responses, tolerates failures, and skips Apple and inactive panes', async () => {
+  vi.stubGlobal('ciaoFluidSpeechPro', true)
+  vi.stubGlobal('ciaoVoiceBoosting', true)
+  let resolve!: (response: Response) => void
+  const fetch = vi.fn().mockReturnValueOnce(new Promise<Response>(done => { resolve = done }))
+    .mockResolvedValueOnce(Response.json({ terms: ['NewName'] })).mockRejectedValue(new Error('offline'))
+  vi.stubGlobal('fetch', fetch)
+  localStorage.setItem('ciao.voice.recognizer', 'apple')
+  const p = pane('scoped')
+  p.voice.start(true)
+  expect(last()).not.toHaveProperty('vocabulary')
+  p.state.active = false
+  p.voice.recognizer = 'fluid'
+  await nextTick()
+  expect(fetch).not.toHaveBeenCalled()
+  p.state.active = true
+  await nextTick()
+  p.state.project.workspace = 'elsewhere'
+  await flushPromises()
+  resolve(Response.json({ terms: ['OldName'] }))
+  await flushPromises()
+  p.voice.start(true)
+  expect(last().vocabulary).toEqual(['CiaoBot', 'NewName'])
+  expect(last()).not.toHaveProperty('aliases')
+  p.state.project = { project_id: 'q', workspace: 'elsewhere', name: 'Next' }
+  p.voice.start(true)
+  expect(last().vocabulary).toEqual(['Next'])
+  await flushPromises()
+  p.voice.start(true)
+  expect(last().vocabulary).toEqual(['Next'])
+  expect(fetch).toHaveBeenCalledTimes(3)
+  p.close()
 })
 
 test.each([true, false])('cleared discards the partial and waits for a user gesture (dictation %s)', dictating => {

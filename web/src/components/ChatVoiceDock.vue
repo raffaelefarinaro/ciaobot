@@ -59,6 +59,9 @@
                     <option value="apple">Apple Speech</option>
                   </select>
                 </label>
+                <p v-if="boosting && projectName && recognizer === 'fluid' && supportsVoiceVocabulary(language)">
+                  Fluid uses names and common terms from Memory Care to recognize this project’s vocabulary.
+                </p>
                 <template v-if="textProcessing && recognizer === 'fluid'">
                   <p>Say “scratch that” on its own to undo the last phrase.</p>
                   <label v-if="projectName" class="aliases">
@@ -116,6 +119,7 @@ import {
 } from 'reka-ui'
 import { useOverlayBackEntry } from '../composables/useOverlayBackEntry'
 import type { VoiceOutput, VoiceRecognizer } from '../composables/useChatVoice'
+import { supportsVoiceVocabulary } from '../composables/useVoiceVocabulary'
 import { voiceAliases } from '../lib/voiceAliases'
 import AppIcon from './AppIcon.vue'
 import ComposerSurface from './ComposerSurface.vue'
@@ -127,6 +131,7 @@ const aliases = defineModel<string>('aliases', { default: '' })
 const props = defineProps<{
   fluidAvailable?: boolean
   textProcessing?: boolean
+  boosting?: boolean
   projectName?: string
   transcribing?: boolean
   phase: 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
