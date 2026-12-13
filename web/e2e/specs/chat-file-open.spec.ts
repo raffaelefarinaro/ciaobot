@@ -170,8 +170,8 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   await expect(page.getByRole('button', { name: /Model for the new chat/ })).toBeVisible()
   expect(optionalRequests).toEqual([])
   const compressedHomeBytes = compressedBytes(homeAssets)
-  // 280,000 bytes (~273 KiB) since 2026-10-26. It was 270,000 earlier that day,
-  // 260,000 from 2026-10-22,
+  // 290,000 bytes (~283 KiB) since 2026-12-13. It was 280,000 from 2026-10-26,
+  // 270,000 earlier that day, 260,000 from 2026-10-22,
   // before that 250,000, set when the page-load work landed. The notification
   // inbox bell (#2077) is on every page, so its store and projection ship in
   // the shell chunk Home loads: origin/develop measured 257,553 compressed
