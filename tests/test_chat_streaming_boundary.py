@@ -610,6 +610,7 @@ async def test_hidden_reload_terminal_has_its_own_execution(tmp_path: Path, monk
         return "reloaded"
 
     monkeypatch.setattr(host, "reload_provider", reload_provider, raising=False)
+    monkeypatch.setattr(host, "chat_needs_person", lambda _chat_id: False, raising=False)
     await _drive_with(host, stream)
     results = [event for event in stream.buffered_events() if event["type"] == "result"]
     assert [event["text"] for event in results] == ["Scheduled execution", "Hidden reload execution"]

@@ -5069,6 +5069,8 @@ class ProjectChatManager:
         )
         chat.actions[index] = updated
         self._publish_actions(chat)
+        if action.state in ("open", "working", "waiting") and state not in ("open", "working", "waiting"):
+            self._release_reload_continuation_after_card(chat_id)
         return action_payload(updated)
 
     def dismiss_action(self, chat_id: str, action_id: str) -> dict[str, object] | None:
@@ -5091,7 +5093,16 @@ class ProjectChatManager:
         if remember:
             chat.dismissed_action_keys.add(action_dismissal_key(action.kind, action.params))
         self._publish_actions(chat)
+        if action.state in ("open", "working", "waiting"):
+            self._release_reload_continuation_after_card(chat_id)
         return action_payload(action)
+
+    def _release_reload_continuation_after_card(self, chat_id: str) -> None:
+        """A card stopped needing the person: a continuation held for it may run."""
+        # Soon, not now: Continue removes the card and then delivers its wake
+        # synchronously, and that wake's start_stream supersedes the entry first.
+        if chat_id in self._reload_continuations and _has_running_loop():
+            asyncio.get_running_loop().call_soon(self._run_pending_reload_continuation, chat_id)
 
     def get_action(self, chat_id: str, action_id: str) -> ChatAction | None:
         self.actions_runtime.prune_stale_input(chat_id)

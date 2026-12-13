@@ -182,6 +182,8 @@ class ChatStreamingHost(Protocol):
 
     def defer_reload_continuation(self, chat_id: str, *, needs_reload: bool, unattended: bool, reason: str) -> None: ...
 
+    def chat_needs_person(self, chat_id: str) -> bool: ...
+
     def on_prompt_cancelled(
         self,
         chat_id: str,
@@ -1318,7 +1320,10 @@ class ChatStreaming:
                 # plugins and skills. Consumed once `reload_provider` runs; a
                 # queued user message runs on the fresh provider instead of a
                 # hidden turn. A debt this tail cannot pay is deferred in `finally`.
-                reload_requested = stream.reload_continue and not park_rest
+                # An open card holds it too: the reload would invalidate the card.
+                reload_requested = (
+                    stream.reload_continue and not park_rest and not self._host.chat_needs_person(chat_id)
+                )
                 reload_unattended = turn_unattended or stream.reload_continue_unattended
                 reloaded = False
                 if reload_requested:
@@ -1700,7 +1705,9 @@ class ChatStreaming:
                     chat_id, succeeded=not had_error and bool(last_assistant_text.strip())
                 )
             if stream.reload_continue and not stream.user_stopped:
-                # A turn that took over an owed reload never reached the tail that pays it.
+                # A reload still owed here was not paid by any tail: the turn was refused
+                # or failed before its tail, paused on a question, parked for a memory
+                # draft, left a card open, or its blocked reload had no later tail.
                 stream.reload_continue = False
                 if not_started is not None and not_started.reason == "scope_changed":
                     logger.warning("Reload continuation for chat %s dropped: scope changed", chat_id)
@@ -1712,6 +1719,7 @@ class ChatStreaming:
                         reason=(
                             f"turn refused: {not_started.reason}" if not_started is not None
                             else "question open" if question_paused
+                            else "card open" if self._host.chat_needs_person(chat_id)
                             else "memory draft" if owed_chat is not None and owed_chat.memory_draft is not None
                             else "turn failed"
                         ),

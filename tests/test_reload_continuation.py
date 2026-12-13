@@ -16,7 +16,10 @@ from ciao.provider_service import ProviderService
 from ciao.providers.acp.permissions import PermissionBroker
 from ciao.providers.acp.session import AcpSession, SessionJournal
 from ciao.web import project_chats
+from ciao.web.chat_actions_runtime import ACTION_HANDLERS
 from ciao.web.routes_chat import _admit_message
+from ciao.chat_actions import _VALIDATORS
+from tests.test_chat_actions_runtime import ScriptedHandler
 from tests.test_project_chats_queue import _make_manager
 
 
@@ -700,8 +703,8 @@ async def test_a_pending_continuation_waits_for_an_open_card(tmp_path: Path, cap
     assert prompts == ["please reload"] and service.disconnected == 0
     assert f"Reload continuation for chat {chat.chat_id} kept: card open" in caplog.text
 
-    await pcm.actions_runtime.dismiss(chat.chat_id, cards[0]["action_id"])
-    pcm._native_followups_settled(chat.chat_id)
+    await pcm.actions_runtime.dismiss(chat.chat_id, cards[0]["action_id"])  # no settle follows
+    await asyncio.sleep(0.05)
     await _join(pcm, chat.chat_id)
     assert prompts == ["please reload", RELOAD_CONTINUE_PROMPT]
     assert service.disconnected == 1 and chat.chat_id not in pcm._reload_continuations
@@ -750,3 +753,133 @@ async def test_the_hidden_start_without_a_pending_entry_runs_nothing(tmp_path: P
     assert pcm.get_active_stream(chat.chat_id) is None
     assert turn_calls == ["initial"] and provider.disconnected is False
     assert f"Reload continuation for chat {chat.chat_id} dropped: not pending" in caplog.text
+
+
+# ── Review round 3 amendments ──
+
+
+def _card_opener(pcm, cid, provider):
+    """Let `request_input` open a card from inside a turn, as the agent's tool call does."""
+    principal = AgentPrincipal("token", cid, pcm.get_chat(cid).project_id, "work", "claude")
+    pcm._mcp_service = SimpleNamespace(registry=SimpleNamespace(principal_for_chat=lambda *_a, **_k: principal))
+    provider.provider = SimpleNamespace(current_session_id="sess-x")
+
+    def open_card() -> None:
+        pcm.actions_runtime.request_input(principal, "Which branch?", [
+            {"id": "branch", "label": "Branch", "kind": "text", "required": True},
+        ])
+
+    return open_card
+
+
+async def test_a_turn_that_takes_over_the_reload_keeps_the_card_it_opened(tmp_path: Path) -> None:
+    pcm, chat, provider, turn_calls, _, _ = await _run(tmp_path, _owe_reload)
+    provider.background_work_outstanding = False
+    open_card = _card_opener(pcm, chat.chat_id, provider)
+
+    async def stream_chat(chat_id, prompt, images=None, **_kwargs):
+        turn_calls.append(prompt)
+        if prompt == "person":
+            open_card()
+        yield _result(pcm.get_chat(chat_id))
+
+    pcm.stream_chat = stream_chat
+    pcm.start_stream(chat.chat_id, "person")
+    await _join(pcm, chat.chat_id)
+    assert [action.kind for action in chat.actions] == ["request_input"]
+    assert turn_calls == ["initial", "person"] and provider.disconnected is False
+    assert pcm._reload_continuations[chat.chat_id].needs_reload is True
+
+
+async def test_a_queued_turn_that_inherits_the_reload_keeps_the_card_it_opened(
+    tmp_path: Path, monkeypatch, caplog,
+) -> None:
+    # A queued pass keeps the first turn's `admitted_turn`, so `request_input` refuses it
+    # (`invalid_state`); the card here is an engine card raised through `raise_action`.
+    caplog.set_level(logging.WARNING)
+    monkeypatch.setitem(ACTION_HANDLERS, "restart", ScriptedHandler())
+    monkeypatch.setitem(_VALIDATORS, "restart", lambda raw: {})
+
+    def first(pcm, cid):
+        _owe_reload(pcm, cid)
+        provider = pcm._providers[cid]
+        real = pcm.stream_chat
+
+        async def stream_chat(chat_id, prompt, images=None, **kwargs):
+            if prompt == "msg A":
+                provider.background_work_outstanding = False
+                assert pcm.raise_action(chat_id, "restart", {}, origin="engine") is not None
+            async for event in real(chat_id, prompt, images, **kwargs):
+                yield event
+
+        pcm.stream_chat = stream_chat
+
+    pcm, chat, provider, turn_calls, _, _ = await _run(tmp_path, first, queue_during_first="msg A")
+    await _join(pcm, chat.chat_id)
+    assert [(action.kind, action.state) for action in chat.actions] == [("restart", "open")]
+    assert turn_calls == ["initial", "msg A"] and provider.disconnected is False
+    assert pcm._reload_continuations[chat.chat_id].needs_reload is True
+    assert f"Reload continuation for chat {chat.chat_id} deferred until background work settles: card open" in caplog.text
+
+
+class _ContinueWhileOpen(ScriptedHandler):
+    continue_states = frozenset({"open"})
+
+
+async def test_a_card_continued_by_the_person_runs_the_continuation_once(tmp_path: Path, monkeypatch) -> None:
+    """Continue removes the open card, then delivers its wake: the wake supersedes the entry."""
+    monkeypatch.setitem(ACTION_HANDLERS, "restart", _ContinueWhileOpen())
+    monkeypatch.setitem(_VALIDATORS, "restart", lambda raw: {})
+    pcm, chat = _manager(tmp_path)
+    service = SimpleNamespace(
+        provider=None, native_followups_unsettled=False, background_work_outstanding=False,
+        background_activity_age=0.0, can_drain=False, disconnected=0,
+    )
+
+    async def disconnect():
+        service.disconnected += 1
+
+    service.disconnect = disconnect
+    pcm._providers[chat.chat_id] = service
+    prompts: list[str] = []
+    cards: list[str] = []
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
+        prompts.append(prompt)
+        if len(prompts) == 1:
+            assert pcm.arm_reload_continuation(chat_id)
+            cards.append(str(pcm.raise_action(chat_id, "restart", {}, origin="engine")["id"]))
+            service.native_followups_unsettled = True
+        yield ResultEvent(type="result", result="ok", session_id=chat.session_id)
+
+    pcm.stream_chat = fake_stream_chat
+    pcm.start_stream(chat.chat_id, "please reload")
+    await asyncio.wait_for(pcm._streaming._drive_tasks[chat.chat_id][1], 5)
+    service.native_followups_unsettled = False
+    pcm._native_followups_settled(chat.chat_id)
+    await _join(pcm, chat.chat_id)
+    assert prompts == ["please reload"] and chat.chat_id in pcm._reload_continuations
+
+    await pcm.actions_runtime.continue_action(chat.chat_id, cards[0])
+    await asyncio.sleep(0.05)
+    await _join(pcm, chat.chat_id)
+    assert len(prompts) == 3 and "the user finished the step" in prompts[1]
+    assert prompts[2] == RELOAD_CONTINUE_PROMPT
+    assert service.disconnected == 1 and chat.chat_id not in pcm._reload_continuations
+    assert chat.actions == []
+
+
+async def test_an_error_result_with_background_work_defers_the_owed_reload(tmp_path: Path, caplog) -> None:
+    caplog.set_level(logging.WARNING)
+
+    def first(pcm, cid):
+        _owe_reload(pcm, cid)
+        return True  # the turn ends with an error result
+
+    pcm, chat, provider, turn_calls, _, _ = await _run(tmp_path, first)
+    await _join(pcm, chat.chat_id)
+    assert turn_calls == ["initial"] and provider.disconnected is False
+    assert pcm._reload_continuations[chat.chat_id].needs_reload is True
+    assert caplog.text.count(
+        f"Reload continuation for chat {chat.chat_id} deferred until background work settles: turn failed"
+    ) == 1
