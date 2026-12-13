@@ -35,11 +35,11 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
 ## How it works
 
 - **Voice and dictation.** After the first words, the native bridge sends
-  `ciao-voice` events with `{id, type: "silence", text: "2500"}`. `text` is
+  `ciao-voice` events with `{id, type: "silence", text: "3350"}`. `text` is
   the remaining milliseconds whenever the deadline changes, or `"0"` to clear
-  it. The page waits 350 ms after the last renewal before showing progress.
+  it. The page waits 350 ms after the last renewal, then shows a three-second countdown.
   Pressing sends `{op: "extend", id}` every 800 ms while held. Each extension
-  gives an active countdown another 2.5 seconds without starting the mic.
+  resets the 3.35-second pause without starting the mic.
   Speech at or above −54 dBFS renews the countdown while recognition catches
   up, for at most six seconds after new words or an extension.
   An early Apple final commits one phrase and starts a fresh on-device task

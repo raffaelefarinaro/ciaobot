@@ -56,8 +56,9 @@ enum DictationPhase {
         case .recording(let start, _, let changed, let activity):
             let limit = start + .seconds(60)
             guard let changed else { return limit }
-            // Noise can bridge recognition lag for six seconds after new words or a tap.
-            return min((activity ?? changed) + .milliseconds(2500), changed + .seconds(6), limit)
+            // The dock filters out 350 ms of brief pauses before showing its three-second countdown.
+            let silence = (activity ?? changed) + .milliseconds(3350)
+            return min(silence, changed + .seconds(6), limit)
         case .finalizing(let until): return until
         }
     }

@@ -253,10 +253,10 @@ final class VoiceTests: XCTestCase {
         let start = ContinuousClock.now
         var phase = DictationPhase.recording(started: start)
         XCTAssertEqual(phase.deadline, start + .seconds(60))
-        XCTAssertEqual(phase.partial("one", at: start), start + .milliseconds(2500))
-        XCTAssertEqual(phase.partial("one two", at: start + .seconds(1)), start + .milliseconds(3500))
+        XCTAssertEqual(phase.partial("one", at: start), start + .milliseconds(3350))
+        XCTAssertEqual(phase.partial("one two", at: start + .seconds(1)), start + .milliseconds(4350))
         XCTAssertNil(phase.partial("", at: start + .seconds(2)))
-        XCTAssertEqual(phase.deadline, start + .milliseconds(3500))
+        XCTAssertEqual(phase.deadline, start + .milliseconds(4350))
         XCTAssertEqual(phase.partial("last", at: start + .seconds(59)), start + .seconds(60))
     }
 
@@ -266,9 +266,9 @@ final class VoiceTests: XCTestCase {
         var progress = SilenceProgress()
         XCTAssertNil(progress.update(phase, at: start))
         _ = phase.partial("one", at: start)
-        XCTAssertEqual(progress.update(phase, at: start), "2500")
+        XCTAssertEqual(progress.update(phase, at: start), "3350")
         phase.sample(level: 0.5, at: start + .milliseconds(30))
-        XCTAssertEqual(progress.update(phase, at: start + .milliseconds(40)), "2490")
+        XCTAssertEqual(progress.update(phase, at: start + .milliseconds(40)), "3340")
         XCTAssertNil(progress.update(phase, at: start + .seconds(1)))
         _ = phase.finish(at: start + .seconds(1))
         XCTAssertEqual(progress.update(phase, at: start + .seconds(1)), "0")
@@ -285,10 +285,10 @@ final class VoiceTests: XCTestCase {
         phase.sample(level: 0.5, at: start + .seconds(2))
         phase.sample(level: 0.5, at: start + .seconds(4))
         XCTAssertTrue(phase.extend(at: start + .seconds(5)))
-        XCTAssertEqual(phase.deadline, start + .milliseconds(7500))
+        XCTAssertEqual(phase.deadline, start + .milliseconds(8350))
         XCTAssertNil(phase.partial("one", at: start + .seconds(6)))
         phase.sample(level: 0.5, at: start + .seconds(7))
-        XCTAssertEqual(phase.deadline, start + .milliseconds(9500))
+        XCTAssertEqual(phase.deadline, start + .milliseconds(10350))
         _ = phase.finish(at: start + .seconds(8))
         XCTAssertFalse(phase.extend(at: start + .seconds(9)))
 
@@ -304,9 +304,9 @@ final class VoiceTests: XCTestCase {
         let start = ContinuousClock.now
         var phase = DictationPhase.recording(started: start)
         _ = phase.partial("one", at: start)
-        phase.sample(level: 0.10, at: start + .milliseconds(2400))
-        XCTAssertEqual(phase.deadline, start + .milliseconds(4900))
-        XCTAssertEqual(phase.partial("one two", at: start + .seconds(3)), start + .milliseconds(5500))
+        phase.sample(level: 0.10, at: start + .milliseconds(3200))
+        XCTAssertEqual(phase.deadline, start + .seconds(6))
+        XCTAssertEqual(phase.partial("one two", at: start + .seconds(4)), start + .milliseconds(7350))
     }
 
     func testEarlyFinalStartsNewTimelineWithoutResettingSilenceOrCap() {
@@ -318,7 +318,7 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(words.terminal(final: true, phase: phase, at: start + .seconds(1)), .rearm("one"))
         XCTAssertNil(phase.partial(words.text, at: start + .seconds(1)))
         XCTAssertEqual(words.terminal(final: true, phase: phase, at: start + .seconds(2)), .rearm("one"))
-        XCTAssertEqual(phase.deadline, start + .milliseconds(2500))
+        XCTAssertEqual(phase.deadline, start + .milliseconds(3350))
         for tick in 1...73 {
             XCTAssertTrue(phase.extend(at: start + .milliseconds(800 * tick)))
         }
@@ -363,14 +363,14 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(phase.deadline, start + .seconds(60))
         _ = phase.partial("one", at: start)
         phase.sample(level: 0.05, at: start + .seconds(1))
-        XCTAssertEqual(phase.deadline, start + .milliseconds(2500))
+        XCTAssertEqual(phase.deadline, start + .milliseconds(3350))
         phase.sample(level: 0.5, at: start + .seconds(2))
-        XCTAssertEqual(phase.deadline, start + .milliseconds(4500))
+        XCTAssertEqual(phase.deadline, start + .milliseconds(5350))
         phase.sample(level: 0.5, at: start + .seconds(4))
         XCTAssertNil(phase.partial("one", at: start + .seconds(4)))
         XCTAssertEqual(phase.deadline, start + .seconds(6))
         _ = phase.partial("one two", at: start + .seconds(4))
-        XCTAssertEqual(phase.deadline, start + .milliseconds(6500))
+        XCTAssertEqual(phase.deadline, start + .milliseconds(7350))
         XCTAssertEqual(phase.finish(at: start + .seconds(4)), .endAudio)
         phase.sample(level: 0.5, at: start + .seconds(5))
         XCTAssertEqual(phase.deadline, start + .seconds(12))

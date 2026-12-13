@@ -25,6 +25,17 @@ function event(type: string, text = '', id = last().id) {
 }
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); localStorage.clear() })
 
+test('iPhone leaves three visible seconds after filtering short pauses', () => {
+  vi.useFakeTimers()
+  const p = pane('phone')
+  p.voice.start(true)
+  event('partial', 'One moment')
+  event('silence', '3350')
+  vi.advanceTimersByTime(350)
+  expect(p.voice.countdown).toBe(3000)
+  p.close()
+})
+
 test.each([true, false])('silence is native timed, extendable, and scoped to this capture (dictation %s)', dictating => {
   vi.useFakeTimers()
   const p = pane('silence')
