@@ -7939,6 +7939,9 @@ class ProjectChatManager:
             keep = "chat gone"
         elif chat.pending_question or chat.pending_permission:
             keep = "question or permission open"
+        elif self.chat_needs_person(chat_id):
+            # The reload would invalidate the person's open card (`_pop_provider`).
+            keep = "card open"
         elif self._person_followups_held(chat_id):
             keep = "native output unread"
         elif chat_id in self._background_followup_owners:
@@ -9744,6 +9747,21 @@ class ProjectChatManager:
         if existing is not None and not existing.background:
             logger.debug("Chat %s already has an active stream; reusing", chat_id)
             return existing
+        if _reload_continuation:
+            # The hidden stream runs only for its own, still-valid entry.
+            pending_hidden = self._reload_continuations.get(chat_id)
+            drop = (
+                "not pending" if pending_hidden is None
+                else "scope changed"
+                if chat_meta is None or pending_hidden.scope != self._background_followup_scope(chat_meta)
+                else ""
+            )
+            if drop:
+                self._reload_continuations.pop(chat_id, None)
+                logger.warning("Reload continuation for chat %s dropped: %s", chat_id, drop)
+                unstarted = ChatStream()
+                unstarted.finish()
+                return unstarted
         if self._restart_draining:
             raise RestartDrainingError()
         if chat_meta is not None and self._retired_memory_session(chat_meta):

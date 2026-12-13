@@ -1344,10 +1344,10 @@ class ChatStreaming:
                         logger.info(
                             "Provider reload skipped for chat %s: still in use", chat_id
                         )
-                        if had_error:
-                            self._host.defer_reload_continuation(
-                                chat_id, needs_reload=True, unattended=reload_unattended, reason="turn failed",
-                            )
+                        # Still owed: the next pass's tail retries it, and `finally`
+                        # defers it when no later tail does.
+                        stream.reload_continue = True
+                        stream.reload_continue_unattended = reload_unattended
                 if next_pending is None and not (had_error or park_rest or stream.user_stopped):
                     # Both reload and repository discovery yield while this
                     # stream owns new sends. Recheck settlement and the FIFO
@@ -1357,6 +1357,7 @@ class ChatStreaming:
                         self._host._defer_live_background_followups(chat_id, stream)
                         next_pending = self._next_queued(chat_id, stream)
                         if reload_requested and not reloaded and next_pending is None:
+                            stream.reload_continue = stream.reload_continue_unattended = False
                             self._host.defer_reload_continuation(
                                 chat_id, needs_reload=True, unattended=reload_unattended, reason="provider busy",
                             )
@@ -1375,6 +1376,7 @@ class ChatStreaming:
                 if stream.user_stopped:
                     park_rest = True
                     stream.user_stopped = False
+                    stream.reload_continue = stream.reload_continue_unattended = False
                 if next_pending is None or had_error or park_rest:
                     stream.accepting_queue = False
                     late = stream.drain_pending()

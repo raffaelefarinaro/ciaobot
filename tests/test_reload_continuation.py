@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ciao.cli_envelopes import RELOAD_CONTINUE_PROMPT
+from ciao.control_plane import AgentPrincipal
 from ciao.mcp_server import CiaoMcpService
 from ciao.models import PromptNotStartedEvent, ResultEvent, ShellFinishedEvent
 from ciao.provider_service import ProviderService
@@ -654,3 +655,98 @@ async def test_hidden_stream_has_no_prompt_to_retry(tmp_path: Path) -> None:
     await _join(pcm, chat.chat_id)
     assert turn_calls == ["initial", RELOAD_CONTINUE_PROMPT]
     assert seen_prompt == [""] and armed == ["no_prompt"]
+
+
+# ── Review round 2 amendments ──
+
+
+async def test_a_pending_continuation_waits_for_an_open_card(tmp_path: Path, caplog) -> None:
+    """The armed turn opened a request_input card: the deferred reload must not take it away."""
+    caplog.set_level(logging.INFO)
+    pcm, chat = _manager(tmp_path)
+    principal = AgentPrincipal("token", chat.chat_id, chat.project_id, "work", "claude")
+    pcm._mcp_service = SimpleNamespace(registry=SimpleNamespace(principal_for_chat=lambda *_a, **_k: principal))
+    service = SimpleNamespace(
+        provider=SimpleNamespace(current_session_id="native-session"), native_followups_unsettled=False,
+        background_work_outstanding=False, background_activity_age=0.0, can_drain=False, disconnected=0,
+    )
+
+    async def disconnect():
+        service.disconnected += 1
+
+    service.disconnect = disconnect
+    pcm._providers[chat.chat_id] = service
+    prompts: list[str] = []
+    cards: list[dict] = []
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **_kwargs):
+        prompts.append(prompt)
+        if len(prompts) == 1:
+            assert pcm.arm_reload_continuation(chat_id)
+            cards.append(pcm.actions_runtime.request_input(principal, "Which branch?", [
+                {"id": "branch", "label": "Branch", "kind": "text", "required": True},
+            ]))
+            service.native_followups_unsettled = True
+        yield ResultEvent(type="result", result="ok", session_id=chat.session_id)
+
+    pcm.stream_chat = fake_stream_chat
+    pcm.start_stream(chat.chat_id, "please reload")
+    await asyncio.wait_for(pcm._streaming._drive_tasks[chat.chat_id][1], 5)
+    service.native_followups_unsettled = False
+    pcm._native_followups_settled(chat.chat_id)
+    await _join(pcm, chat.chat_id)
+    assert [action.kind for action in chat.actions] == ["request_input"]
+    assert chat.chat_id in pcm._reload_continuations
+    assert prompts == ["please reload"] and service.disconnected == 0
+    assert f"Reload continuation for chat {chat.chat_id} kept: card open" in caplog.text
+
+    await pcm.actions_runtime.dismiss(chat.chat_id, cards[0]["action_id"])
+    pcm._native_followups_settled(chat.chat_id)
+    await _join(pcm, chat.chat_id)
+    assert prompts == ["please reload", RELOAD_CONTINUE_PROMPT]
+    assert service.disconnected == 1 and chat.chat_id not in pcm._reload_continuations
+
+
+async def test_a_blocked_reload_is_paid_by_the_queued_turn_that_runs_next(tmp_path: Path) -> None:
+    def first(pcm, cid):
+        _arm(pcm, cid)
+        provider = pcm._providers[cid]
+        provider.background_work_outstanding = True
+        real = pcm.reload_provider
+
+        async def blocked_once(chat_id):
+            outcome = await real(chat_id)
+            provider.background_work_outstanding = False  # the shells finish while "msg A" runs
+            return outcome
+
+        pcm.reload_provider = blocked_once
+
+    pcm, chat, provider, turn_calls, seen, _ = await _run(tmp_path, first, queue_during_first="msg A")
+    await _join(pcm, chat.chat_id)
+    assert turn_calls == ["initial", "msg A", RELOAD_CONTINUE_PROMPT]
+    assert seen[1] == (False, True)  # "msg A" ran on the old provider
+    assert seen[2] == (True, False)  # its tail paid the reload
+    assert provider.disconnected is True and chat.chat_id not in pcm._reload_continuations
+
+
+async def test_the_hidden_start_after_a_scope_change_runs_nothing(tmp_path: Path, caplog) -> None:
+    caplog.set_level(logging.WARNING)
+    pcm, chat, provider, turn_calls, _, _ = await _run(tmp_path, _owe_reload)
+    provider.background_work_outstanding = False
+    chat.model = "other"
+    pcm.start_stream(chat.chat_id, RELOAD_CONTINUE_PROMPT, _reload_continuation=True)
+    await _join(pcm, chat.chat_id)
+    assert pcm.get_active_stream(chat.chat_id) is None
+    assert turn_calls == ["initial"] and provider.disconnected is False
+    assert chat.chat_id not in pcm._reload_continuations
+    assert f"Reload continuation for chat {chat.chat_id} dropped: scope changed" in caplog.text
+
+
+async def test_the_hidden_start_without_a_pending_entry_runs_nothing(tmp_path: Path, caplog) -> None:
+    caplog.set_level(logging.WARNING)
+    pcm, chat, provider, turn_calls, _, _ = await _run(tmp_path, lambda pcm, cid: None)
+    pcm.start_stream(chat.chat_id, RELOAD_CONTINUE_PROMPT, _reload_continuation=True)
+    await _join(pcm, chat.chat_id)
+    assert pcm.get_active_stream(chat.chat_id) is None
+    assert turn_calls == ["initial"] and provider.disconnected is False
+    assert f"Reload continuation for chat {chat.chat_id} dropped: not pending" in caplog.text
