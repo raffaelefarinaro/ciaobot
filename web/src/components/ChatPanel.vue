@@ -2800,7 +2800,8 @@ function checkScroll() {
   onChatScrollReanchor()
   // Paginated history: near the top of a windowed timeline, pull the older
   // page in. The store's loadingOlder flag debounces repeat fires.
-  if (el.scrollTop <= 80) {
+  // The loading skeleton also sits at zero. It is not the top of history.
+  if (!blockingHistoryLoad.value && el.scrollTop <= 80) {
     const chatId = props.chatId
     if (chatId && store.canLoadOlderByChat[chatId] && !store.isLoadingOlderByChat[chatId]) {
       void loadOlderAnchored()

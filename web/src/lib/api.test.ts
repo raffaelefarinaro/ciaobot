@@ -60,3 +60,38 @@ describe('same-origin request containment', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })
+
+describe('session expiry', () => {
+  function unauthorized(): Response {
+    return {
+      status: 401,
+      ok: false,
+      headers: { get: () => 'application/json' },
+      json: async () => ({ error: 'unauthorized' }),
+      text: async () => JSON.stringify({ error: 'unauthorized' }),
+    } as unknown as Response
+  }
+
+  it('raises the quick sign-in event instead of leaving /quick on a 401', async () => {
+    const assign = vi.fn()
+    const raised = vi.fn()
+    window.addEventListener('ciao:quick-sign-in-required', raised)
+    try {
+      fetchMock.mockResolvedValue(unauthorized())
+      vi.stubGlobal('location', { ...window.location, pathname: '/quick', assign })
+      await expect(api.get('/api/projects')).rejects.toMatchObject({ status: 401 })
+      expect(raised).toHaveBeenCalledTimes(1)
+      expect(assign).not.toHaveBeenCalled()
+
+      vi.stubGlobal('location', { ...window.location, pathname: '/', assign })
+      await expect(api.get('/api/projects')).rejects.toMatchObject({ status: 401 })
+      expect(assign).toHaveBeenCalledWith('/login')
+      expect(raised).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener('ciao:quick-sign-in-required', raised)
+      // Unstubbing also drops this file's module-level fetch stub: put it back.
+      vi.unstubAllGlobals()
+      vi.stubGlobal('fetch', fetchMock)
+    }
+  })
+})

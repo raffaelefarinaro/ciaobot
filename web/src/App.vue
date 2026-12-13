@@ -2,18 +2,18 @@
   <div id="ciao-app" :data-workspace-color="workspaceColor" :data-workspace-name="projectStore.activeWorkspace">
     <Transition name="fade">
       <StartupView
-        v-if="showStartup"
+        v-if="showStartup && !quickRoute"
         :phases="phases"
         :overall-ready="overallReady"
         @skip="skipped = true"
       />
     </Transition>
     <RestartNotice
-      v-if="projectStore.serverRestarting"
+      v-if="projectStore.serverRestarting && !quickRoute"
       :message="projectStore.serverRestartMessage"
     />
     <EngineOfflineView
-      v-if="showEngineOffline"
+      v-if="showEngineOffline && !quickRoute"
       :state="engineState === 'updating' ? 'updating' : 'unreachable'"
       :loopback="canUseDeviceControls"
       :host="engineHost"
@@ -33,6 +33,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, shallowRef, watch, type Component } from 'vue'
 import { useEventListener } from '@vueuse/core'
+import { useRoute } from 'vue-router'
 import ArchiveTaskDialog from './components/ArchiveTaskDialog.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import EngineOfflineView from './components/EngineOfflineView.vue'
@@ -56,6 +57,11 @@ interface Phase {
 }
 
 const projectStore = useProjectStore()
+const route = useRoute()
+// The quick entry page fills Ciaobot for Mac's small New Chat panel and shares
+// localStorage with a live main window: no full-screen curtains (it has its own
+// unreachable state), no socket reconnects and no shared workspace-colour write.
+const quickRoute = computed(() => route.name === 'quick')
 const NewChatPicker = shallowRef<Component>()
 watch(pendingNewChat, async (request, _previous, onCleanup) => {
   if (!request || NewChatPicker.value) return
@@ -117,7 +123,7 @@ const engineMonitor = createEngineMonitor({
       skipped.value = false
       startupDelayElapsed.value = true
     }
-    if (wasDown && (s === 'ready' || s === 'booting')) projectStore.reconnectNow()
+    if (wasDown && (s === 'ready' || s === 'booting') && !quickRoute.value) projectStore.reconnectNow()
   },
 })
 const engineUnreachable = computed(() => engineState.value === 'unreachable' || engineState.value === 'updating')
@@ -139,7 +145,7 @@ async function retryEngine() {
 }
 const workspaceColor = computed(() =>
   activeWorkspaceAccent(projectStore.workspaces, projectStore.activeWorkspace))
-watch(workspaceColor, (color) => { if (color !== 'neutral') rememberWorkspaceColor(color) }, { immediate: true })
+watch(workspaceColor, (color) => { if (color !== 'neutral' && !quickRoute.value) rememberWorkspaceColor(color) }, { immediate: true })
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null
 let startupDelayTimer: ReturnType<typeof setTimeout> | null = null

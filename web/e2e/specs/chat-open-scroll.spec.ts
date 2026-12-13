@@ -1,6 +1,67 @@
 import { devices, expect, test } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
 
+test('reopening a paged fork lands on the reply without paging from the loading skeleton', async ({ page }, info) => {
+  await isolate(page, `fork-${info.project.name}-${info.workerIndex}`)
+  const id = 'alpha-chat-1'
+  const answer = 'Synthetic result. ' + 'The check passed. '.repeat(12) + 'OK'
+  const steps = (n: number) => Array.from({ length: n }, (_, i) => ({
+    role: 'system', tool_name: n === 4 || i % 2 ? '_shell' : '_activity', content: `Check ${i}`,
+  }))
+  const rows = [
+    ...Array.from({ length: 74 }, (_, i) => [
+      { role: 'user', content: i % 3 ? `Request ${i}` : 'yes', turn_index: i },
+      { role: 'assistant', content: `Earlier answer ${i}`, phase: 'final_answer' },
+    ]).flat(),
+    { role: 'user', content: 'yes', turn_index: 74 },
+    ...steps(4),
+    { role: 'assistant', phase: 'commentary', content: 'Checking the remaining items.' },
+    ...steps(6),
+    { role: 'assistant', phase: 'final_answer', content: answer, sent_at: '2026-12-13T12:20:00Z' },
+  ].map((row, i) => ({ ...row, i }))
+  let total = 148
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  const offsets: number[] = []
+  await page.route(`**/api/chats/${id}/messages*`, async route => {
+    const params = new URL(route.request().url()).searchParams
+    const offset = Number(params.get('offset'))
+    const limit = Number(params.get('limit'))
+    const start = Math.max(0, total - offset - limit)
+    const json = { items: rows.slice(start, total - offset), total, offset, limit,
+      hasMore: start > 0, nextOffset: start ? offset + limit : null }
+    if (offset) offsets.push(offset)
+    if (!offset && total === rows.length) await held
+    await route.fulfill({ json })
+  })
+  await page.request.post('/__fixture__/inbox', { data: { chats: { [id]: { forked_from_chat_id: 'parent', fork_index: 1 } } } })
+  await boot(page, `/chat/${id}`, COMPOSER)
+  const transcript = page.locator('.chat-panel .messages')
+  const last = transcript.locator('.message').last()
+  await expect(last).toContainText('Earlier answer 73')
+  await page.request.post('/__fixture__/streams', { data: { chat_ids: [id] } })
+  await page.request.post('/__fixture__/chat-frame', { data: {
+    chat_id: id, frames: [{ type: 'user_echo', text: 'yes', turn_index: 74 }],
+  } })
+  await expect(last).toContainText('yes')
+  await page.getByRole('link', { name: /alpha second conversation/ }).first().click()
+  await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
+  total = rows.length
+  await page.request.post('/__fixture__/streams', { data: { chat_ids: [] } })
+  await page.getByRole('link', { name: /alpha first conversation/ }).first().click()
+  await expect(transcript.locator('.history-skeleton-stack')).toBeVisible()
+  // The empty viewport is at scrollTop 0 even though the reader never
+  // scrolled up. Exercise the same check as the panel's ResizeObserver.
+  await transcript.evaluate(el => el.dispatchEvent(new Event('scroll')))
+  release()
+  await expect(last).toContainText(answer)
+  await expect(last).toBeInViewport()
+  expect(offsets).toEqual([])
+  await expect(transcript.locator('.trace-block.live')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Scroll to bottom' })).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('reopened-fork.png') })
+})
+
 test.describe('on a phone', () => {
   test.use({ viewport: devices['iPhone 13'].viewport, isMobile: true, hasTouch: true })
 
