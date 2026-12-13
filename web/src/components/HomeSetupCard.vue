@@ -192,19 +192,13 @@ function hide() {
         >Enable</button>
       </li>
       <li v-if="showPhoneStep" class="home-setup-step">
-        <!-- Phone setup is a long tail read on demand: the row keeps its
-             label, the steps wait behind a native disclosure. -->
-        <details class="home-setup-phone">
-          <summary class="home-setup-summary">
-            <span class="home-setup-label">Use on your phone</span>
-          </summary>
-          <ol class="home-setup-substeps hint">
-            <li>Install Tailscale on this computer and your phone, signed in to the same account.</li>
-            <li>Make Ciaobot reachable from the phone: Settings shows the address and the one command.</li>
-            <li>On an iPhone, scan its QR code with the Ciaobot iPhone app; on another phone, open the address. Sign in with your Ciaobot password.</li>
-          </ol>
-          <RouterLink class="btn-small home-setup-action" to="/settings/devices#other-devices">Phone setup</RouterLink>
-        </details>
+        <!-- The pairing steps live on the Devices page, next to the QR code
+             they lead to: the row only says what it is and goes there. -->
+        <div class="home-setup-text">
+          <span class="home-setup-label">Use on your phone</span>
+          <span class="hint">Scan a QR code with the Ciaobot iPhone app.</span>
+        </div>
+        <RouterLink class="btn-small home-setup-action" to="/settings/devices#other-devices">Connect</RouterLink>
       </li>
     </ol>
     <p v-if="error" class="action-result" role="alert">{{ error }}</p>
@@ -251,48 +245,9 @@ function hide() {
   justify-content: center;
 }
 .home-setup-action { white-space: nowrap; }
-.home-setup-substeps { margin: var(--space-2) 0 0; padding-left: 1.25em; display: grid; gap: 2px; }
-/* The phone row is a disclosure: the label stays, the steps wait. */
-.home-setup-phone { flex: 1 1 14rem; min-width: 0; }
-.home-setup-summary {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: 32px;
-  color: var(--fg);
-  cursor: pointer;
-  list-style: none;
-}
-.home-setup-summary::-webkit-details-marker { display: none; }
-.home-setup-summary::before {
-  content: '';
-  flex: 0 0 auto;
-  width: 6px;
-  height: 6px;
-  margin: 0 2px;
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: rotate(-45deg);
-  transition: transform 120ms var(--ease);
-}
-.home-setup-phone[open] > .home-setup-summary::before { transform: rotate(45deg); }
-@media (prefers-reduced-motion: reduce) {
-  .home-setup-summary::before { transition: none; }
-}
-/* `summary` is not in the global focus rule's :where() list, so the ring this
-   control needs is stated here rather than assumed. */
-.home-setup-summary:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: var(--radius-xs);
-}
-@media (pointer: coarse) {
-  .home-setup-summary { min-height: var(--touch); }
-}
 @container (max-width: 560px) {
   .home-setup-step > .btn-small,
-  .home-setup-step > .home-setup-action,
-  .home-setup-phone .home-setup-action {
+  .home-setup-step > .home-setup-action {
     width: 100%;
     min-height: var(--touch);
   }

@@ -322,16 +322,12 @@ export const PushEnableError: Story = {
 export const PhoneStep: Story = {
   parameters: { fixture: { routes: setupRoutes({ push: true }) } },
   render: () => render({ push: true }),
-  play: async ({ canvas, userEvent }) => {
+  play: async ({ canvas }) => {
     const card = await cardOf(canvas)
     await assertFenceQuiet(canvas, 0)
-    const summary = canvas.getByText('Use on your phone').closest('summary') as HTMLElement
-    expect(summary).toBeTruthy()
-    expect(summary.getAttribute('aria-expanded')).toBeNull()
-    await userEvent.click(summary)
-    await waitFor(() => expect(summary.closest('details')?.open).toBe(true))
-    expect(canvas.getByRole('link', { name: 'Phone setup' })).toBeTruthy()
-    expect(card.textContent).toContain('Install Tailscale on this computer and your phone')
+    expect(card.textContent).toContain('Scan a QR code with the Ciaobot iPhone app.')
+    expect(canvas.getByRole('link', { name: 'Connect' }).getAttribute('href')).toBe('/settings/devices#other-devices')
+    expect(card.querySelector('details')).toBeNull()
   },
 }
 
@@ -354,7 +350,7 @@ export const Narrow: Story = {
     const card = await cardOf(canvas)
     await assertFenceQuiet(canvas, 0)
     expect(card.getBoundingClientRect().width).toBeLessThanOrEqual(390)
-    expect(canvas.getByText('Use on your phone').closest('summary')!.getBoundingClientRect().height)
+    expect(canvas.getByRole('link', { name: 'Connect' }).getBoundingClientRect().height)
       .toBeGreaterThanOrEqual(32)
   },
 }
