@@ -72,7 +72,12 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         super.init()
         controller.add(self, name: "ciaoVoice")
         if FluidSpeech.available() {
-            controller.addUserScript(WKUserScript(source: "window.ciaoFluidSpeechPro = true; window.ciaoVoiceTextProcessing = true;",
+            let capabilities = """
+            window.ciaoFluidSpeechPro = true;
+            window.ciaoVoiceTextProcessing = true;
+            window.ciaoVoiceBoosting = \(VoiceBoosting.available());
+            """
+            controller.addUserScript(WKUserScript(source: capabilities,
                                                   injectionTime: .atDocumentStart,
                                                   forMainFrameOnly: true, in: .page))
         }

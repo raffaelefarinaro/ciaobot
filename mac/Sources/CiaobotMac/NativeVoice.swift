@@ -15,9 +15,10 @@ final class NativeVoice {
     private let listen: Listen
     private var recording: VoiceRecording?
     private let fluidAvailable: () -> Bool
-    private let transcribe: (VoiceSamples) async throws -> String
+    private let transcribe: (VoiceSamples, [String]) async throws -> String
     private var useFluid = false
     private var aliases: [String: String] = [:]
+    private var vocabulary: [String] = []
     private var decoding: Task<Void, Never>?
     private var decodeTimeout: Task<Void, Never>?
     private var finishing = false
@@ -46,8 +47,8 @@ final class NativeVoice {
          listen: @escaping Listen = { AppleRecording(language: $0, result: $1) },
          playback: @escaping @MainActor () -> VoicePlayback = { ApplePlayback() },
          fluidAvailable: @escaping () -> Bool = FluidSpeech.available,
-         transcribe: @escaping (VoiceSamples) async throws -> String = {
-             try await FluidSpeech.shared.transcribe($0)
+         transcribe: @escaping (VoiceSamples, [String]) async throws -> String = {
+             try await FluidSpeech.shared.transcribe($0, vocabulary: $1)
          }) {
         self.emit = emit
         self.listen = listen
@@ -68,6 +69,7 @@ final class NativeVoice {
         recording = nil
         useFluid = false
         aliases = [:]
+        vocabulary = []
         decoding?.cancel()
         decoding = nil
         decodeTimeout?.cancel()
@@ -125,8 +127,11 @@ final class NativeVoice {
                 return
             }
             if op == "listen" {
-                guard Set(payload.keys).isSubset(of: ["op", "id", "language", "recognizer", "aliases"]),
+                guard Set(payload.keys).isSubset(of: ["op", "id", "language", "recognizer", "aliases", "vocabulary"]),
                       let recognizer = (payload["recognizer"] ?? "apple") as? String,
+                      payload["vocabulary"] == nil || recognizer == "fluid",
+                      let vocabulary = (payload["vocabulary"] ?? []) as? [String],
+                      vocabulary.count <= 128, vocabulary.allSatisfy({ !$0.isEmpty && $0.count <= 100 }),
                       payload["aliases"] == nil || recognizer == "fluid",
                       let aliases = (payload["aliases"] ?? [:]) as? [String: String],
                       aliases.count <= 64, aliases.allSatisfy({ key, value in
@@ -151,6 +156,10 @@ final class NativeVoice {
                     } else if fluidAvailable() {
                         useFluid = true
                         self.aliases = aliases
+                        // The auxiliary 110M keyword spotter is English-only.
+                        if language == "auto" || language == "en" || language.hasPrefix("en-") {
+                            self.vocabulary = vocabulary
+                        }
                         recording?.audio.startCapture()
                     } else {
                         emit(["id": id, "type": "fallback",
@@ -295,8 +304,8 @@ final class NativeVoice {
             return
         }
         emit(["id": id, "type": "loading", "text": "Transcribing with Fluid Speech Pro…"])
-        decoding = Task { [weak self, generation, transcribe, aliases] in
-            let raw = try? await transcribe(audio).trimmingCharacters(in: .whitespacesAndNewlines)
+        decoding = Task { [weak self, generation, transcribe, aliases, vocabulary] in
+            let raw = try? await transcribe(audio, vocabulary).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !Task.isCancelled else { return }
             var text: String?
             if let raw, !raw.isEmpty {

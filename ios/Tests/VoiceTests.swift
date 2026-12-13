@@ -1,8 +1,154 @@
 import AVFoundation
+import WebKit
 import XCTest
 @testable import Ciaobot
 
 final class VoiceTests: XCTestCase {
+    @MainActor
+    func testFluidCapabilitiesOnlyInMainFrameAtDocumentStart() {
+        let controller = WKUserContentController()
+        VoiceBridge.installCapabilities(in: controller)
+        guard FluidSpeech.available() else {
+            XCTAssertTrue(controller.userScripts.isEmpty)
+            return
+        }
+        XCTAssertEqual(controller.userScripts.count, 1)
+        let script = controller.userScripts.first
+        XCTAssertEqual(script?.injectionTime, .atDocumentStart)
+        XCTAssertEqual(script?.isForMainFrameOnly, true)
+        XCTAssertEqual(script?.source.contains("window.ciaoFluidSpeechPro = true"), true)
+        XCTAssertEqual(script?.source.contains("window.ciaoVoiceTextProcessing = true"), true)
+        #if DEBUG
+        XCTAssertEqual(script?.source.contains("window.ciaoVoiceBoosting = true"), false)
+        #else
+        XCTAssertEqual(script?.source.contains("window.ciaoVoiceBoosting = true"), VoiceBoosting.available())
+        #endif
+    }
+
+    @MainActor
+    func testInstalledFluidSpeechPro() async throws {
+        guard let url = Bundle(for: VoiceTests.self).url(forResource: "fluid-smoke", withExtension: "aiff") else {
+            throw XCTSkip("Requires local model and TEST_FLUID_SPEECH=YES")
+        }
+        XCTAssertTrue(FluidSpeech.available())
+        let file = try AVAudioFile(forReading: url)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat,
+                                                    frameCapacity: AVAudioFrameCount(file.length)))
+        try file.read(into: buffer)
+        let input = DictationInput(capture: true) { _ in }
+        input.append(buffer)
+        let audio = try XCTUnwrap(input.takeCapture())
+        let decoder = FluidFinal()
+        var final = ""
+        let task = decoder.start(audio, aliases: ["tomorrow": "Wednesday"], vocabulary: ["meeting"]) {
+            final = $0 ?? ""
+        }
+        await task.value
+        XCTAssertTrue(final.localizedCaseInsensitiveContains("meeting for Wednesday"), final)
+    }
+
+    @MainActor
+    func testFluidAppliesSpokenEditsAndAliasesOnlyToValidFinal() async {
+        let decoder = FluidFinal()
+        var results: [String?] = []
+        for raw in ["  ", "Old. Scratch that.", "Old. Scratch that. Hello there."] {
+            let task = decoder.start(VoiceSamples(), aliases: ["there": "Raffa"], vocabulary: ["Raffa"],
+                                     transcribe: { _, terms in
+                XCTAssertEqual(terms, ["Raffa"])
+                return raw
+            }) {
+                results.append($0)
+            }
+            await task.value
+        }
+        XCTAssertEqual(results, [nil, "", "Hello Raffa."])
+    }
+
+    func testFluidOptionsBoundAliases() throws {
+        let key = String(repeating: "a", count: 100)
+        var pairs = Dictionary(uniqueKeysWithValues: (0..<63).map { ("key\($0)", "value") })
+        pairs[key] = key
+        let options = try XCTUnwrap(FluidOptions(["recognizer": "fluid", "aliases": pairs]))
+        XCTAssertTrue(options.requested)
+        XCTAssertEqual(options.aliases, pairs)
+        XCTAssertEqual(FluidOptions([:])?.requested, false)
+        XCTAssertNil(FluidOptions(["aliases": ["a": "b"]]))
+        XCTAssertNil(FluidOptions(["recognizer": "fluid", "aliases": ["x": 1]]))
+        XCTAssertNil(FluidOptions(["recognizer": "fluid", "aliases": ["": key]]))
+        XCTAssertNil(FluidOptions(["recognizer": "fluid", "aliases": [key: ""]]))
+        XCTAssertNil(FluidOptions(["recognizer": "fluid", "aliases": [key + "x": key]]))
+        XCTAssertNil(FluidOptions(["recognizer": "fluid", "aliases": [key: key + "x"]]))
+        pairs["extra"] = "too many"
+        XCTAssertNil(FluidOptions(["recognizer": "fluid", "aliases": pairs]))
+        XCTAssertNil(FluidOptions(["recognizer": "cloud"]))
+    }
+
+    func testFluidVocabularyIsOptionalAndBounded() throws {
+        let term = String(repeating: "x", count: 100)
+        let terms = Array(repeating: term, count: 128)
+        let options = try XCTUnwrap(FluidOptions(["recognizer": "fluid", "vocabulary": terms]))
+        XCTAssertEqual(options.vocabulary, terms)
+        for language in ["auto", "en", "en-GB", "it-IT", "de", "eng"] {
+            let parsed = try XCTUnwrap(FluidOptions(["recognizer": "fluid", "language": language,
+                                                     "vocabulary": terms, "aliases": ["a": "b"]]))
+            XCTAssertEqual(parsed.vocabulary, ["auto", "en", "en-GB"].contains(language) ? terms : [])
+            XCTAssertTrue(parsed.requested)
+            XCTAssertEqual(parsed.aliases, ["a": "b"])
+        }
+        XCTAssertNil(FluidOptions(["recognizer": "apple", "vocabulary": terms]))
+        for invalid in [terms + ["extra"], [""], [term + "x"]] {
+            XCTAssertNil(FluidOptions(["recognizer": "fluid", "vocabulary": invalid]))
+        }
+    }
+
+    @MainActor
+    func testFluidTimeoutAndCancellationDiscardLateDecode() async {
+        for cancel in [true, false] {
+            let decoder = FluidFinal()
+            var results: [String?] = []
+            let task = decoder.start(VoiceSamples(), aliases: [:], timeout: .zero, transcribe: { _, _ in
+                try? await Task.sleep(for: .seconds(1))
+                return "late"
+            }) { results.append($0) }
+            if cancel { decoder.cancel() }
+            await task.value
+            XCTAssertEqual(results, cancel ? [] : [nil])
+        }
+    }
+
+    @MainActor
+    func testReplacementIgnoresNoncooperativePriorDecoder() async {
+        let decoder = FluidFinal()
+        let started = expectation(description: "Prior decoder started")
+        var resume: CheckedContinuation<String, Never>?
+        var results: [String?] = []
+        let old = decoder.start(VoiceSamples(), aliases: [:], transcribe: { _, _ in
+            await withCheckedContinuation {
+                resume = $0
+                started.fulfill()
+            }
+        }) { results.append($0) }
+        await fulfillment(of: [started], timeout: 2)
+        let current = decoder.start(VoiceSamples(), aliases: [:], transcribe: { _, _ in "new" }) {
+            results.append($0)
+        }
+        resume?.resume(returning: "old")
+        await old.value
+        await current.value
+        XCTAssertEqual(results, ["new"])
+    }
+
+    func testFluidInvalidatesEntireCaptureOnRateChange() {
+        let input = DictationInput(capture: true) { _ in }
+        for rate in [24000.0, 48000, 24000] {
+            let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1)!
+            buffer.frameLength = 1
+            input.append(buffer)
+        }
+        XCTAssertNil(input.takeCapture())
+    }
+
     func testPhononSelectionAndSpeed() {
         #if targetEnvironment(simulator)
         XCTAssertFalse(PhononPlayback.supports(language: "en-US"))
@@ -334,7 +480,7 @@ final class VoiceTests: XCTestCase {
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2400)!
         buffer.frameLength = 2400
         var samples: [Float] = []
-        let input = DictationInput { _ in }
+        let input = DictationInput(capture: true) { _ in }
         for value in 1...10 {
             buffer.floatChannelData![0][0] = Float(value)
             input.append(buffer)
@@ -343,6 +489,10 @@ final class VoiceTests: XCTestCase {
         buffer.floatChannelData![0][0] = 11
         input.append(buffer)
         XCTAssertEqual(samples, [9, 10, 11])
+        let audio = input.takeCapture()
+        XCTAssertEqual(audio?.samples.count, 11 * 2400)
+        XCTAssertEqual(audio?.samples[2400 * 8], 9)
+        XCTAssertNil(input.takeCapture())
     }
 
     func testManualFinishAndSilentReplacementKeepPromotedOpening() {

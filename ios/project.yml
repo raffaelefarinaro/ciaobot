@@ -1,4 +1,8 @@
 name: Ciaobot
+packages:
+  FluidAudio:
+    url: https://github.com/altic-dev/FluidAudio.git
+    revision: 74810d00fe2c92ad675a339d2a9ee61b5a2b03a7
 options:
   bundleIdPrefix: com.raffaelefarinaro
   deploymentTarget:
@@ -22,6 +26,10 @@ targets:
       - path: ../mac/Sources/CiaobotMac/ForegroundPageReceipt.swift
       - path: ../mac/Sources/CiaobotMac/VoiceEcho.swift
       - path: ../mac/Sources/CiaobotMac/VoiceTranscript.swift
+      - path: ../mac/Sources/CiaobotMac/FluidSpeech.swift
+      - path: ../mac/Sources/CiaobotMac/VoiceTextProcessor.swift
+      - path: ../mac/Sources/CiaobotMac/LiveSpeechAnalyzer.swift
+      - path: ../mac/Sources/CiaobotMac/VoiceBoosting.swift
       - path: Shared
       - path: ../mac/Sources/CiaobotWidgetData/CiaoRing.swift
       - path: ../mac/Sources/CiaobotWidgetData/GlanceGlyphs.swift
@@ -40,7 +48,21 @@ targets:
           if [ "$PLATFORM_NAME" = iphoneos ]; then
             sh "$SRCROOT/../mac/scripts/phonon.sh" ios "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Phonon"
           fi
+    postBuildScripts:
+      - name: Provision local dictation models on a development device
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          if [ "$PLATFORM_NAME" = iphoneos ] && [ "$ACTION" = build ]; then
+            if [ "${PROVISION_FLUID_SPEECH:-NO}" = YES ]; then
+              python3 "$SRCROOT/provision-fluid.py" "$TARGET_DEVICE_IDENTIFIER" --bundle-id "$PRODUCT_BUNDLE_IDENTIFIER"
+            fi
+            if [ "${PROVISION_VOICE_BOOSTING:-NO}" = YES ]; then
+              python3 "$SRCROOT/provision-fluid.py" "$TARGET_DEVICE_IDENTIFIER" --bundle-id "$PRODUCT_BUNDLE_IDENTIFIER" --boosting
+            fi
+          fi
     dependencies:
+      - package: FluidAudio
       - target: CiaobotWidgets
       - target: CiaobotShare
     entitlements:
@@ -150,11 +172,22 @@ targets:
     platform: iOS
     sources:
       - path: Tests
+    preBuildScripts:
+      - name: Generate local Fluid Speech test fixture
+        basedOnDependencyAnalysis: false
+        script: |
+          sample="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/fluid-smoke.aiff"
+          if [ "$TEST_FLUID_SPEECH" = YES ]; then
+            say -v Samantha -o "$sample" 'Please schedule a meeting for tomorrow morning at nine o clock.'
+          else
+            rm -f "$sample"
+          fi
     dependencies:
       - target: Ciaobot
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+        SWIFT_INCLUDE_PATHS: '"$(SRCROOT)/../mac/Phonon/Imports"'
 schemes:
   Ciaobot:
     build:

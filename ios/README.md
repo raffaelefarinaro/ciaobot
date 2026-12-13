@@ -32,8 +32,53 @@ saves a server, `-CiaobotDebugPath /chat/<id>` opens a page on it, and
 `-CiaobotDebugSkipNotificationPrompt YES` keeps the permission alert away from
 screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS Simulator,name=iPhone 16 Pro'`.
 
+### Optional local Fluid Speech Pro
+
+For a development build already installed on a paired device, copy the Mac's
+[Fluid Speech Pro by FluidVoice](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-coreml)
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) model with the app closed:
+
+```bash
+cd ios
+xcrun devicectl list devices
+python3 provision-fluid.py DEVICE_ID
+python3 provision-fluid.py DEVICE_ID --boosting  # optional Parakeet CTC 110M
+xcodebuild test -scheme Ciaobot -destination 'id=DEVICE_ID' TEST_FLUID_SPEECH=YES \
+  -only-testing:CiaobotTests/VoiceTests/testInstalledFluidSpeechPro
+```
+
+The script stages only files from the Mac SHA-256 manifest (including the
+license and notice), verifies them and copies about 630 MB into the app's
+`Library/Application Support/Ciaobot/FluidSpeechPro/fluid-speech-pro-coreml/`.
+Use `--bundle-id` for a custom development identifier. The script and app
+never download this model. It is outside the app bundle. Relaunch the app
+after provisioning. The optional test generates a local spoken fixture and
+checks Core ML inference and alias substitution without using the microphone.
+
+`--boosting` verifies and copies just the [Parakeet CTC 110M](https://huggingface.co/FluidInference/parakeet-ctc-110m-coreml)
+files to `Library/Application Support/FluidAudio/Models/parakeet-ctc-110m-coreml/`.
+To provision at build time instead, select the physical device, with the
+development app already installed, and pass `PROVISION_FLUID_SPEECH=YES`
+and/or `PROVISION_VOICE_BOOSTING=YES` to `xcodebuild`. Both default to off.
+Use a Release build for vocabulary boosting: the pinned FluidAudio debug
+rescorer logs vocabulary and transcript text, so the shared recognizer
+disables rescoring in Debug.
+
 ## How it works
 
+- **On-device recognition.** Standard listens prefer Apple SpeechAnalyzer
+  on iOS 26+ with installed language assets, otherwise the legacy on-device
+  recognizer. Playback interruption monitoring uses the legacy recognizer.
+  With local models, the main frame receives `ciaoFluidSpeechPro` and
+  `ciaoVoiceTextProcessing` at document start. A `listen` request with
+  `recognizer: "fluid"` retains one turn of mono audio for the final transcript while
+  Apple supplies live captions. `aliases` accepts up to 64 string pairs of
+  at most 100 characters per key and value. When CTC is available,
+  `ciaoVoiceBoosting` enables `vocabulary` (up to 128 nonempty strings,
+  100 characters each) for that turn in automatic or English mode. Explicit
+  non-English languages still use aliases. An intentional spoken deletion
+  emits `cleared`. Unsupported languages, missing models, empty raw results,
+  inference errors or a 15-second timeout fall back to Apple when possible.
 - **Voice and dictation.** After the first words, the native bridge sends
   `ciao-voice` events with `{id, type: "silence", text: "3350"}`. `text` is
   the remaining milliseconds whenever the deadline changes, or `"0"` to clear

@@ -48,8 +48,9 @@ actor FluidSpeech {
 
     // Reuse the compiled models, never decoder state from a prior or cancelled turn.
     private var models: AsrModels?
+    private let boosting = VoiceBoosting()
 
-    func transcribe(_ audio: VoiceSamples) async throws -> String {
+    func transcribe(_ audio: VoiceSamples, vocabulary: [String] = []) async throws -> String {
         try Task.checkCancellation()
         let samples = try AudioConverter().resample(audio.samples, from: audio.rate)
         let loaded: AsrModels
@@ -62,7 +63,13 @@ actor FluidSpeech {
         try Task.checkCancellation()
         let manager = AsrManager()
         try await manager.initialize(models: loaded)
+        if !vocabulary.isEmpty {
+            try Task.checkCancellation()
+            await boosting.configure(manager, vocabulary: vocabulary)
+        }
         try Task.checkCancellation()
-        return try await manager.transcribe(samples).text
+        let result = try await manager.transcribe(samples)
+        try Task.checkCancellation()
+        return result.text
     }
 }

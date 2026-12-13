@@ -33,17 +33,25 @@ final class NativeVoiceTests: XCTestCase {
         }, listen: { _, handler in
             report = handler
             return recording
-        }, fluidAvailable: { true }, transcribe: { audio in
+        }, fluidAvailable: { true }, transcribe: { audio, vocabulary in
+            XCTAssertEqual(vocabulary, ["OpenCode", "Ciaobot"])
             XCTAssertEqual(audio.samples, [1, 2, 3, 4])
             XCTAssertEqual(audio.rate, 48_000)
             return "Fluid result."
         })
-        var listen = ["op": "listen", "id": "a", "language": "auto"]
+        var listen: [String: Any] = ["op": "listen", "id": "a", "language": "auto"]
         listen["recognizer"] = "unknown"
         voice.receive(listen, activated: true)
         XCTAssertNil(report)
+        listen["recognizer"] = "fluid"
+        for invalid in [[""], [String(repeating: "x", count: 101)], Array(repeating: "x", count: 129)] {
+            listen["vocabulary"] = invalid
+            voice.receive(listen, activated: true)
+            XCTAssertNil(report)
+        }
         for selection in [nil, "apple", "fluid"] {
             listen["recognizer"] = selection
+            listen["vocabulary"] = selection == "fluid" ? ["OpenCode", "Ciaobot"] : nil
             voice.receive(listen, activated: true)
             XCTAssertEqual(recording.audio.capturing, selection == "fluid")
         }
@@ -80,8 +88,12 @@ final class NativeVoiceTests: XCTestCase {
         }, listen: { _, handler in
             report = handler
             return recording
-        }, fluidAvailable: { true }, transcribe: { _ in "Send this. Delete everything till here." })
-        var request: [String: Any] = ["op": "listen", "id": "a", "language": "auto", "recognizer": "fluid"]
+        }, fluidAvailable: { true }, transcribe: { _, vocabulary in
+            XCTAssertTrue(vocabulary.isEmpty)
+            return "Send this. Delete everything till here."
+        })
+        var request: [String: Any] = ["op": "listen", "id": "a", "language": "it-IT", "recognizer": "fluid",
+                                      "vocabulary": ["EnglishOnly"]]
         request["aliases"] = ["name": String(repeating: "x", count: 101)]
         voice.receive(request, activated: true)
         XCTAssertNil(report)
@@ -141,7 +153,7 @@ final class NativeVoiceTests: XCTestCase {
         }, listen: { _, handler in
             report = handler
             return recording
-        }, fluidAvailable: { true }, transcribe: { _ in
+        }, fluidAvailable: { true }, transcribe: { _, _ in
             if Task.isCancelled {
                 cancelled.fulfill()
                 return "stale"
