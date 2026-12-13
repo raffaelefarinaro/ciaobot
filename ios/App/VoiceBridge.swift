@@ -77,7 +77,7 @@ enum DictationPhase {
     }
 
     mutating func sample(level: Float, at now: Instant) {
-        guard level >= 0.25, case .recording(let start, let text, let changed?, _) = self else { return }
+        guard level >= VoiceMeter.speechLevel, case .recording(let start, let text, let changed?, _) = self else { return }
         self = .recording(started: start, text: text, changed: changed, activity: now)
     }
 
@@ -90,6 +90,66 @@ enum DictationPhase {
             self = .finalizing(until: now + .seconds(8))
             return .endAudio
         case .finalizing: return .waitForResult
+        }
+    }
+}
+
+/// Segment timestamps restart at zero on each new Apple recognition task.
+struct DictationWords {
+    enum Action: Equatable { case rearm(String), finish(String), failure }
+    private var committed = ""
+    private var current = VoiceTranscript()
+    private(set) var text = ""
+
+    mutating func update(_ hypothesis: VoiceTranscript.Hypothesis, text override: String? = nil) -> String {
+        let phrase = current.update(hypothesis, text: override)
+        text = [committed, phrase].filter { !$0.isEmpty }.joined(separator: " ")
+        return text
+    }
+
+    mutating func terminal(final: Bool, phase: DictationPhase?, at now: ContinuousClock.Instant) -> Action {
+        if final, case .recording = phase, let deadline = phase?.deadline, now < deadline {
+            committed = text
+            current = VoiceTranscript()
+            return .rearm(text)
+        }
+        // A silent replacement task can return "no speech" after endAudio.
+        return final || !committed.isEmpty ? .finish(text) : .failure
+    }
+}
+
+/// Keep the tap live across task boundaries. A final can arrive *after* the
+/// next word has started; replay recent whole buffers beyond its last segment.
+final class DictationInput {
+    private let lock = NSLock()
+    private var send: (AVAudioPCMBuffer) -> Void
+    private var elapsed = 0.0
+    private var tail: [(start: Double, buffer: AVAudioPCMBuffer)] = []
+
+    init(send: @escaping (AVAudioPCMBuffer) -> Void) { self.send = send }
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        lock.withLock {
+            send(buffer)
+            if let copy = buffer.copy() as? AVAudioPCMBuffer {
+                tail.append((elapsed, copy))
+            }
+            elapsed += Double(buffer.frameLength) / buffer.format.sampleRate
+            tail.removeAll { $0.start < elapsed - 0.8 }
+        }
+    }
+
+    func replace(after end: Double?, send: @escaping (AVAudioPCMBuffer) -> Void) {
+        lock.withLock {
+            self.send = send
+            elapsed = 0
+            if let end, end > 0 {
+                for (start, buffer) in tail where start >= end {
+                    send(buffer)
+                    elapsed += Double(buffer.frameLength) / buffer.format.sampleRate
+                }
+            }
+            tail.removeAll(keepingCapacity: true)
         }
     }
 }
@@ -127,6 +187,7 @@ struct PlaybackPhase {
 }
 
 enum VoiceMeter {
+    static let speechLevel: Float = 0.10 // -54 dBFS
     static func level(_ buffer: AVAudioPCMBuffer) -> Float {
         guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
         var rms: Float = 0
@@ -182,7 +243,7 @@ struct SpeechGate {
     mutating func sample(level: Float, seconds: Double) {
         age += seconds
         // -54 dBFS on the iOS meter. Only bridge a gap once speech resumes.
-        if level >= 0.10 {
+        if level >= VoiceMeter.speechLevel {
             if quiet >= 0.35 { discard() }
             span += seconds + (active > 0 ? quiet : 0)
             active += seconds
@@ -267,7 +328,10 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     private var conversational = false
     private var gate: SpeechGate?
     private var monitoredHypothesis: VoiceTranscript.Hypothesis?
-    private var transcript = VoiceTranscript()
+    private var transcript = DictationWords()
+    private var inputStream: DictationInput?
+    private var recognizer: SFSpeechRecognizer?
+    private var taskToken = UUID()
     private var captureToken = UUID()
 
     init(server: Server) {
@@ -369,7 +433,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         recognition = nil
         gate = nil
         monitoredHypothesis = nil
-        transcript = VoiceTranscript()
+        transcript = DictationWords()
         conversational = false
     }
 
@@ -415,7 +479,9 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             }
             switch self.dictation {
             case .recording: self.finish()
-            case .finalizing: self.complete("error", text: "Dictation timed out.")
+            case .finalizing:
+                if self.transcript.text.isEmpty { self.complete("error", text: "Dictation timed out.") }
+                else { self.complete("final", text: self.transcript.text) }
             case .authorizing, nil: break
             }
         }
@@ -427,6 +493,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         self.engine = nil
         request?.endAudio()
         request = nil
+        inputStream = nil
+        recognizer = nil
         restoreAudioSession?()
         restoreAudioSession = nil
     }
@@ -440,10 +508,10 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
 
     // AVAudioEngine invokes the tap on its audio thread, outside the main actor.
     private nonisolated static func installTap(_ node: AVAudioNode,
-                                               request: SFSpeechAudioBufferRecognitionRequest? = nil,
+                                               stream: DictationInput? = nil,
                                                report: @escaping @MainActor (Float, Double) -> Void) {
         node.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
-            request?.append(buffer)
+            stream?.append(buffer)
             let level = VoiceMeter.level(buffer)
             let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
             DispatchQueue.main.async { report(level, seconds) }
@@ -504,9 +572,12 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { return false }
         let request = Self.dictationRequest()
-        transcript = VoiceTranscript()
+        transcript = DictationWords()
+        self.recognizer = recognizer
         self.request = request
-        Self.installTap(input, request: request) { [weak self, captureToken] level, seconds in
+        let stream = DictationInput(send: request.append)
+        inputStream = stream
+        Self.installTap(input, stream: stream) { [weak self, captureToken] level, seconds in
             guard let self, self.captureToken == captureToken, self.request != nil else { return }
             self.emit("level", mic: level)
             if self.speaker != nil {
@@ -516,13 +587,18 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                 self.dictation?.sample(level: level, at: .now)
             }
         }
-        recognition = recognizer.recognitionTask(with: request) { [weak self, captureToken] result, error in
+        startTask(recognizer, request)
+        return true
+    }
+
+    private func startTask(_ recognizer: SFSpeechRecognizer, _ request: SFSpeechAudioBufferRecognitionRequest) {
+        taskToken = UUID()
+        recognition = recognizer.recognitionTask(with: request) { [weak self, captureToken, taskToken] result, error in
             DispatchQueue.main.async {
-                guard let self, self.captureToken == captureToken else { return }
+                guard let self, self.captureToken == captureToken, self.taskToken == taskToken else { return }
                 self.recognized(result, failed: error != nil)
             }
         }
-        return true
     }
 
     private func recognized(_ result: SFSpeechRecognitionResult?, failed: Bool) {
@@ -531,21 +607,33 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                 let hypothesis = VoiceTranscript.Hypothesis(result)
                 monitoredHypothesis = hypothesis
                 gate?.heard(hypothesis.text)
-                if let opening = checkInterruption() {
-                    if result.isFinal { complete("final", text: opening) }
-                    else if failed { complete("error", text: "On-device dictation failed.") }
+                if checkInterruption() != nil {
+                    if result.isFinal || failed { terminal(result) }
                     return
                 }
             }
             if failed || result?.isFinal == true { restartMonitor(failed: failed) }
             return
         }
-        let text = result.map { transcript.update($0, text: gate?.transcript($0.bestTranscription.formattedString)) }
-        if let text, result?.isFinal == true {
-            complete("final", text: text)
-        } else if failed {
-            complete("error", text: "On-device dictation failed.")
-        } else if let text {
+        if let result {
+            let hypothesis = VoiceTranscript.Hypothesis(result)
+            let text = transcript.update(hypothesis, text: gate?.transcript(hypothesis.text))
+            if !result.isFinal && !failed { partial(text) }
+        }
+        if failed || result?.isFinal == true { terminal(result) }
+    }
+
+    private func terminal(_ result: SFSpeechRecognitionResult?) {
+        switch transcript.terminal(final: result?.isFinal == true, phase: dictation, at: .now) {
+        case .finish(let text): complete("final", text: text)
+        case .failure: complete("error", text: "On-device dictation failed.")
+        case .rearm(let text):
+            guard let recognizer, let inputStream else { complete("final", text: text); return }
+            let next = Self.dictationRequest()
+            inputStream.replace(after: result.map { VoiceTranscript.Hypothesis($0) }?.end, send: next.append)
+            request = next
+            gate = nil // The new task has no playback history to strip.
+            startTask(recognizer, next)
             partial(text)
         }
     }
@@ -584,6 +672,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         engine.inputNode.removeTap(onBus: 0)
         request.endAudio()
         self.request = nil
+        inputStream = nil
+        recognizer = nil
         recognition?.cancel()
         recognition = nil
         gate = nil

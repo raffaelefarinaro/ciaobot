@@ -101,6 +101,8 @@ export function useChatVoice(
   let current = ''
   let capture = false
   let automaticReply = false
+  // Only explicit Listen owns the message-row Stop button.
+  let replyKey = ''
   let chunks: string[] = []
   let afterSpeech: (() => void) | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -172,6 +174,7 @@ export function useChatVoice(
     const id = current
     current = ''
     automaticReply = false
+    replyKey = ''
     voice.levels.mic.length = voice.levels.output.length = 0
     chunks = []
     afterSpeech = undefined
@@ -216,6 +219,7 @@ export function useChatVoice(
     voice.progress = ''
     const text = chunks[0]
     if (!text) {
+      replyKey = ''
       voice.playing = ''
       const done = afterSpeech
       afterSpeech = undefined
@@ -235,7 +239,8 @@ export function useChatVoice(
     cancel()
     automaticReply = conversational
     voice.error = ''
-    voice.playing = id
+    if (conversational) replyKey = id
+    else voice.playing = id
     chunks = speechChunks(text)
     afterSpeech = done
     nextChunk()
@@ -318,7 +323,7 @@ export function useChatVoice(
       if (voice.sound) {
         const remaining = previous ? unspoken(reply.text, previous) : reply.text
         if (previous && automaticReply && current) {
-          voice.playing = reply.key
+          replyKey = reply.key
           chunks.push(...speechChunks(remaining))
           afterSpeech = finish
           return
@@ -380,7 +385,8 @@ export function useChatVoice(
       if (!automaticReply || !session || voice.muted || !ready()) return
       // Native keeps the same recognizer and ID so the first second isn't lost.
       if (live) live.skipped = true
-      else session.heard = voice.playing
+      else session.heard = replyKey
+      replyKey = ''
       voice.playing = ''
       voice.progress = ''
       chunks = []
@@ -452,7 +458,7 @@ export function useChatVoice(
       voice.levels.mic.length = 0
       bridge?.postMessage({ op: 'monitor', id: current, enabled: !voice.muted })
     }
-    if (!voice.playing && voice.phase !== 'thinking') listen()
+    if (!voice.playing && !replyKey && voice.phase !== 'thinking') listen()
   }
   function toggleSound() {
     voice.sound = !voice.sound
@@ -461,7 +467,7 @@ export function useChatVoice(
       voice.caption = ''
       voice.levels.output.length = 0
     }
-    if (!voice.sound && voice.playing) interrupt()
+    if (!voice.sound && (voice.playing || replyKey)) interrupt()
   }
   function onEvent(event: Event) {
     const detail = (event as CustomEvent).detail

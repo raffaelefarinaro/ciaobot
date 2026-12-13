@@ -300,6 +300,62 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(progress.update(phase, at: start + .seconds(59)), "1000")
     }
 
+    func testQuietResumptionBeforeExpiryBridgesDelayedWords() {
+        let start = ContinuousClock.now
+        var phase = DictationPhase.recording(started: start)
+        _ = phase.partial("one", at: start)
+        phase.sample(level: 0.10, at: start + .milliseconds(2400))
+        XCTAssertEqual(phase.deadline, start + .milliseconds(4900))
+        XCTAssertEqual(phase.partial("one two", at: start + .seconds(3)), start + .milliseconds(5500))
+    }
+
+    func testEarlyFinalStartsNewTimelineWithoutResettingSilenceOrCap() {
+        let start = ContinuousClock.now
+        var phase = DictationPhase.recording(started: start)
+        var words = DictationWords()
+        let first = VoiceTranscript.Hypothesis(text: "one", start: 0, end: 1, settled: true)
+        _ = phase.partial(words.update(first), at: start)
+        XCTAssertEqual(words.terminal(final: true, phase: phase, at: start + .seconds(1)), .rearm("one"))
+        XCTAssertNil(phase.partial(words.text, at: start + .seconds(1)))
+        XCTAssertEqual(words.terminal(final: true, phase: phase, at: start + .seconds(2)), .rearm("one"))
+        XCTAssertEqual(phase.deadline, start + .milliseconds(2500))
+        for tick in 1...73 {
+            XCTAssertTrue(phase.extend(at: start + .milliseconds(800 * tick)))
+        }
+        XCTAssertEqual(words.update(.init(text: "to", start: 0, end: 0.4, settled: false)), "one to")
+        XCTAssertEqual(words.update(.init(text: "two", start: 0, end: 0.6, settled: true)), "one two")
+        XCTAssertEqual(words.terminal(final: true, phase: phase, at: start + .seconds(59)), .rearm("one two"))
+        XCTAssertEqual(phase.deadline, start + .seconds(60))
+        XCTAssertEqual(words.terminal(final: true, phase: phase, at: start + .seconds(60)), .finish("one two"))
+    }
+
+    func testTaskSwapReplaysOnlyUnrecognizedTailBeforeLiveAudio() {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2400)!
+        buffer.frameLength = 2400
+        var samples: [Float] = []
+        let input = DictationInput { _ in }
+        for value in 1...10 {
+            buffer.floatChannelData![0][0] = Float(value)
+            input.append(buffer)
+        }
+        input.replace(after: 0.79) { samples.append($0.floatChannelData![0][0]) }
+        buffer.floatChannelData![0][0] = 11
+        input.append(buffer)
+        XCTAssertEqual(samples, [9, 10, 11])
+    }
+
+    func testManualFinishAndSilentReplacementKeepPromotedOpening() {
+        var phase = DictationPhase.recording(started: .now)
+        var words = DictationWords()
+        _ = words.update(.init(text: "echo wait", start: 0, end: 2, settled: true), text: "wait")
+        XCTAssertEqual(words.terminal(final: true, phase: phase, at: .now), .rearm("wait"))
+        XCTAssertEqual(phase.finish(at: .now), .endAudio)
+        XCTAssertEqual(words.terminal(final: false, phase: phase, at: .now), .finish("wait"))
+        XCTAssertEqual(words.update(.init(text: "please", start: 0, end: 1, settled: true)), "wait please")
+        XCTAssertEqual(words.terminal(final: true, phase: phase, at: .now), .finish("wait please"))
+    }
+
     func testSpeechBridgesRecognitionLagButNoiseCannotHoldTheMicOpen() {
         let start = ContinuousClock.now
         var phase = DictationPhase.recording(started: start)

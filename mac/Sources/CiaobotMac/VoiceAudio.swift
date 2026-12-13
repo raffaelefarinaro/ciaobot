@@ -6,6 +6,7 @@ import CiaoPhonon
 #endif
 
 enum VoiceMeter {
+    static let speechLevel: Float = 0.11
     // Map -60...-6 dBFS to the display range. Engine taps use float PCM.
     static func level(_ buffer: AVAudioPCMBuffer) -> Float {
         guard let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return 0 }
@@ -42,7 +43,7 @@ struct BargeIn {
         age += seconds
         // The processed mic can be much quieter than the raw mic. Count a
         // short word gap only when speech resumes, never as trailing silence.
-        if level >= 0.11 {
+        if level >= VoiceMeter.speechLevel {
             if gap >= 0.35 {
                 voiced = 0
                 span = 0

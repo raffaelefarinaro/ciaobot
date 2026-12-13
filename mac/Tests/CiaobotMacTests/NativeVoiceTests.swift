@@ -24,7 +24,9 @@ final class NativeVoiceTests: XCTestCase {
             }
             try ApplePlayback.configureDuplex(engine)
             XCTAssertTrue(engine.inputNode.isVoiceProcessingInputMuted)
-            AppleRecording.installTap(engine.inputNode, request: AppleRecording.makeRequest(), result: { _ in })
+            let audio = RecognitionInput()
+            audio.replace(with: AppleRecording.makeRequest())
+            AppleRecording.installTap(engine.inputNode, audio: audio, result: { _ in })
             if !alreadyPlaying { connectPlayer() }
             engine.mainMixerNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { @Sendable _, _ in }
             defer {
@@ -220,6 +222,8 @@ final class NativeVoiceTests: XCTestCase {
 
     private final class Recording: VoiceRecording {
         var finishes = 0
+        var rearms = 0
+        func rearm(after end: Double?) { rearms += 1 }
         var cancelled = false
         func finish() { finishes += 1 }
         func cancel() { cancelled = true }
@@ -348,12 +352,14 @@ final class NativeVoiceTests: XCTestCase {
         XCTAssertFalse(playback.recordings[1].cancelled)
         voice.receive(["op": "extend", "id": "a"], activated: false)
         playback.output?(.end)
+        voice.receive(["op": "finish", "id": "a"], activated: false)
         callback(.final("please change it"))
-        XCTAssertEqual(events.suffix(5), [
+        XCTAssertEqual(events.suffix(6), [
             ["id": "a", "type": "interrupt", "text": "please change"],
             ["id": "a", "type": "partial", "text": "please change"],
             ["id": "a", "type": "silence", "text": "2500"],
             ["id": "a", "type": "silence", "text": "2500"],
+            ["id": "a", "type": "silence", "text": "0"],
             ["id": "a", "type": "final", "text": "please change it"]
         ])
     }
@@ -385,6 +391,102 @@ final class NativeVoiceTests: XCTestCase {
                        "Book a train to Zurich, and at this point.")
     }
 
+    func testLateFinalReplaysOnlyUnrecognizedAudioBeforeNewSamples() throws {
+        final class Request: SFSpeechAudioBufferRecognitionRequest {
+            var samples = [Float]()
+            override func append(_ buffer: AVAudioPCMBuffer) {
+                samples.append(buffer.floatChannelData![0][0])
+            }
+        }
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4000))
+        buffer.frameLength = 4000
+        let audio = RecognitionInput()
+        audio.replace(with: Request())
+        for n in 1...6 {
+            buffer.floatChannelData![0][0] = Float(n)
+            audio.append(buffer)
+        }
+        let next = Request()
+        audio.replace(with: next, after: 1.05)
+        buffer.floatChannelData![0][0] = 7
+        audio.append(buffer)
+        XCTAssertEqual(next.samples, [5, 6, 7])
+        let last = Request()
+        audio.replace(with: last, after: 0.5)
+        XCTAssertEqual(last.samples, [7])
+        audio.replace(with: nil)
+        audio.append(buffer)
+        XCTAssertEqual(last.samples, [7])
+    }
+
+    func testEarlyAppleFinalKeepsTurnAndCorrectionsAcrossFreshTimebase() {
+        let recording = Recording()
+        var callback: NativeVoice.RecognitionCallback!
+        var events = [[String: String]]()
+        let voice = NativeVoice(emit: { events.append($0) }, listen: { _, handler in
+            callback = handler
+            return recording
+        })
+        voice.receive(["op": "listen", "id": "a", "language": "auto"], activated: true)
+        callback(.final("Book a train", .init(text: "Book a train", start: 0, end: 2, settled: true)))
+        XCTAssertFalse(recording.cancelled)
+        XCTAssertEqual(recording.rearms, 1)
+        XCTAssertEqual(events.last?["type"], "silence")
+        callback(.partial("to Paris", .init(text: "to Paris", start: 0, end: 1, settled: false)))
+        XCTAssertEqual(events.last?["text"], "Book a train to Paris")
+        callback(.final("to Zurich", .init(text: "to Zurich", start: 0, end: 1, settled: true)))
+        XCTAssertEqual(events.last?["text"], "Book a train to Zurich")
+        XCTAssertFalse(events.contains { $0["type"] == "final" })
+        callback(.limit)
+        callback(.error("No speech detected"))
+        XCTAssertEqual(recording.finishes, 1)
+        XCTAssertEqual(events.last, ["id": "a", "type": "final", "text": "Book a train to Zurich"])
+    }
+
+    func testQuietResumptionBuysTimeForDelayedRecognition() async throws {
+        let recording = Recording()
+        var callback: NativeVoice.RecognitionCallback!
+        var events = [[String: String]]()
+        let voice = NativeVoice(emit: { events.append($0) }, listen: { _, handler in
+            callback = handler
+            return recording
+        })
+        voice.receive(["op": "listen", "id": "a", "language": "auto"], activated: true)
+        callback(.partial("one"))
+        callback(.final("one"))
+        XCTAssertEqual(recording.rearms, 1)
+        try await Task.sleep(for: .milliseconds(2000))
+        callback(.level(0.15, 0.1))
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(recording.finishes, 0)
+        callback(.partial("two"))
+        voice.receive(["op": "finish", "id": "a"], activated: false)
+        callback(.final("two three"))
+        XCTAssertEqual(events.last?["text"], "one two three")
+        XCTAssertEqual(recording.rearms, 1)
+    }
+
+    func testUnchangedFinalDoesNotRestartQuietCountdown() async throws {
+        let recording = Recording()
+        var callback: NativeVoice.RecognitionCallback!
+        var events = [[String: String]]()
+        let voice = NativeVoice(emit: { events.append($0) }, listen: { _, handler in
+            callback = handler
+            return recording
+        })
+        voice.receive(["op": "listen", "id": "a", "language": "auto"], activated: true)
+        callback(.partial("finished"))
+        try await Task.sleep(for: .seconds(1))
+        callback(.final("finished"))
+        callback(.level(0.07, 0.1))
+        try await Task.sleep(for: .milliseconds(1800))
+        XCTAssertEqual(recording.finishes, 1)
+        XCTAssertEqual(events.last, ["id": "a", "type": "silence", "text": "0"])
+        callback(.final(""))
+        XCTAssertEqual(events.last, ["id": "a", "type": "final", "text": "finished"])
+    }
+
     func testFinalOnlyIncludesCurrentTurnAndSurvivesAPause() async throws {
         var callback: NativeVoice.RecognitionCallback?
         var events = [[String: String]]()
@@ -401,9 +503,11 @@ final class NativeVoiceTests: XCTestCase {
         XCTAssertEqual(events.last, ["id": "turn", "type": "silence", "text": "2500"])
         try await Task.sleep(for: .milliseconds(900))
         XCTAssertEqual(recording.finishes, 0)
+        voice.receive(["op": "finish", "id": "turn"], activated: false)
         callback?(.final("Another sentence", .init(text: "Another sentence", start: 3, end: 5, settled: true)))
         XCTAssertEqual(events.last?["text"], "One sentence Another sentence")
         voice.receive(listen, activated: true)
+        voice.receive(["op": "finish", "id": "turn"], activated: false)
         callback?(.final("New message", .init(text: "New message", start: 7, end: 9, settled: true)))
         XCTAssertEqual(events.last?["text"], "New message")
     }

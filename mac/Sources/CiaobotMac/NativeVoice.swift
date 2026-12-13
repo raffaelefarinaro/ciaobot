@@ -29,6 +29,8 @@ final class NativeVoice {
     private var retries = 0
     private var silence: Task<Void, Never>?
     private var transcript = VoiceTranscript()
+    private var completedText = ""
+    private var currentText = ""
     private var monitoredPhrase: VoiceTranscript.Hypothesis?
     private var idleLimit: ContinuousClock.Instant?
     private var silenceDeadline: ContinuousClock.Instant?
@@ -47,6 +49,8 @@ final class NativeVoice {
         id = nil
         clearSilence()
         transcript = VoiceTranscript()
+        completedText = ""
+        currentText = ""
         monitoredPhrase = nil
         recording?.cancel()
         recording = nil
@@ -197,27 +201,52 @@ final class NativeVoice {
             finish()
         case .level(let level, _):
             guard !finishing else { return }
-            if level >= 0.24 { renewSilence(resetIdle: false) }
+            if level >= VoiceMeter.speechLevel { renewSilence(resetIdle: false) }
             emit(["id": id, "type": "level", "mic": String(level)])
         case .partial(let raw, let phrase):
             let text = accumulate(raw, phrase)
             emit(["id": id, "type": "partial", "text": text])
-            guard !finishing, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            guard !finishing, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !currentText.isEmpty else { return }
             renewSilence(resetIdle: true)
         case .final(let raw, let phrase):
+            let previous = currentText
             let text = accumulate(raw, phrase)
+            // Apple ended its task, not our turn. A new task's timestamps
+            // start at zero and must never revise the preceding task.
+            if !finishing, !text.isEmpty, let recording {
+                let changed = currentText != previous
+                completedText = text
+                currentText = ""
+                transcript = VoiceTranscript()
+                promotedEcho = nil
+                recording.rearm(after: phrase?.end)
+                if changed {
+                    emit(["id": id, "type": "partial", "text": text])
+                    renewSilence(resetIdle: true)
+                }
+                return
+            }
             reset()
             emit(["id": id, "type": "final", "text": text])
         case .error(let text):
+            // Ending a replacement request in silence can yield no speech
+            // instead of a final. Keep the last usable transcription.
+            if finishing, !completedText.isEmpty {
+                receive(.final(""))
+                return
+            }
             reset()
             emit(["id": id, "type": "error", "text": text])
         }
     }
 
     private func accumulate(_ raw: String, _ phrase: VoiceTranscript.Hypothesis?) -> String {
-        let clean = promotedEcho?.transcript(raw) ?? raw
-        guard let phrase else { return clean }
-        return transcript.update(phrase, text: clean)
+        let clean = (promotedEcho?.transcript(raw) ?? raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !clean.isEmpty {
+            currentText = phrase.map { transcript.update($0, text: clean) } ?? clean
+        }
+        return [completedText, currentText].filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     // Recognition can lag behind the speaker. Don't cut off live audio, but

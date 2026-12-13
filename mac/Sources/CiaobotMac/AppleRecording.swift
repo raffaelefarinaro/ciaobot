@@ -3,18 +3,67 @@ import Speech
 
 @MainActor
 protocol VoiceRecording {
+    func rearm(after end: Double?)
     func finish()
     func cancel()
 }
 
-/// One permission sequence, audio tap and recognition task per listen. Cancellation
+/// Apple can deliver a final after the speaker has already resumed. Keep
+/// at most one pause of PCM so the next request receives that onset too.
+final class RecognitionInput: @unchecked Sendable {
+    private let lock = NSLock()
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var tail: [(start: Double, buffer: AVAudioPCMBuffer)] = []
+    private var elapsed = 0.0
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        lock.withLock {
+            guard let request else { return }
+            request.append(buffer)
+            // Tap buffers may be reused as soon as the callback returns.
+            if let copy = buffer.copy() as? AVAudioPCMBuffer {
+                tail.append((elapsed, copy))
+            }
+            elapsed += Double(buffer.frameLength) / buffer.format.sampleRate
+            while let first = tail.first, first.start < elapsed - 2.5 { tail.removeFirst() }
+        }
+    }
+
+    func replace(with next: SFSpeechAudioBufferRecognitionRequest?, after end: Double? = nil) {
+        lock.withLock {
+            request?.endAudio()
+            request = next
+            // Don't guess at an overlap when Apple supplies no word timings.
+            if let next, let end, end > 0 {
+                // Keep the straddling buffer: the next word may already
+                // have started in the same tap as the end of the last.
+                tail.removeAll {
+                    $0.start + Double($0.buffer.frameLength) / $0.buffer.format.sampleRate <= end
+                }
+                let origin = tail.first?.start ?? elapsed
+                for index in tail.indices {
+                    tail[index].start -= origin
+                    next.append(tail[index].buffer)
+                }
+                elapsed -= origin
+            } else {
+                tail.removeAll()
+                elapsed = 0
+            }
+        }
+    }
+}
+
+/// One permission sequence, audio tap and timeout per listen. Cancellation
 /// also invalidates permission replies: a system prompt can outlive the page.
 @MainActor
 final class AppleRecording: VoiceRecording {
     private let result: NativeVoice.RecognitionCallback
     private var work: Task<Void, Never>?
     private var engine: AVAudioEngine?
-    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private let audio = RecognitionInput()
+    private var recognizer: SFSpeechRecognizer?
+    private var generation = 0
     private var recognition: SFSpeechRecognitionTask?
     private var shared = false
 
@@ -84,25 +133,16 @@ final class AppleRecording: VoiceRecording {
             result(.error("No microphone is available."))
             return
         }
-        let request = Self.makeRequest()
-        self.request = request
+        self.recognizer = recognizer
         self.engine = engine
+        rearm(after: nil)
         if shared { input.isVoiceProcessingInputMuted = false }
-        Self.installTap(input, request: request, result: result)
+        Self.installTap(input, audio: audio, result: result)
         do {
             if !shared { try engine.start() }
         } catch {
             result(.error("Could not start the microphone."))
             return
-        }
-        recognition = recognizer.recognitionTask(with: request) { [weak self] response, error in
-            let hypothesis = response.map { VoiceTranscript.Hypothesis($0) }
-            let final = response?.isFinal == true
-            DispatchQueue.main.async {
-                if let hypothesis, final { self?.result(.final(hypothesis.text, hypothesis)) }
-                else if error != nil { self?.result(.error("On-device dictation failed.")) }
-                else if let hypothesis { self?.result(.partial(hypothesis.text, hypothesis)) }
-            }
         }
         work = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(60)) } catch { return }
@@ -110,16 +150,33 @@ final class AppleRecording: VoiceRecording {
         }
     }
 
+    func rearm(after end: Double?) {
+        guard let recognizer, engine != nil else { return }
+        generation += 1
+        let request = Self.makeRequest()
+        audio.replace(with: request, after: end)
+        recognition = recognizer.recognitionTask(with: request) { [weak self, generation] response, error in
+            let hypothesis = response.map { VoiceTranscript.Hypothesis($0) }
+            let final = response?.isFinal == true
+            DispatchQueue.main.async {
+                guard let self, self.generation == generation else { return }
+                if let hypothesis, final { self.result(.final(hypothesis.text, hypothesis)) }
+                else if error != nil { self.result(.error("On-device dictation failed.")) }
+                else if let hypothesis { self.result(.partial(hypothesis.text, hypothesis)) }
+            }
+        }
+    }
+
     // The audio thread must not inherit main-actor isolation.
-    nonisolated static func installTap(_ input: AVAudioInputNode, request: SFSpeechAudioBufferRecognitionRequest,
-                                               result: @escaping NativeVoice.RecognitionCallback) {
+    nonisolated static func installTap(_ input: AVAudioInputNode, audio: RecognitionInput,
+                                       result: @escaping NativeVoice.RecognitionCallback) {
         // VoiceProcessingIO can advertise the mic plus two playback reference
         // channels. Ask the voice processor for just its near-end speech.
         let format = input.outputFormat(forBus: 0)
         let mono = input.isVoiceProcessingEnabled && format.channelCount > 1
             ? AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 1) : nil
         input.installTap(onBus: 0, bufferSize: 1024, format: mono) { buffer, _ in
-            request.append(buffer)
+            audio.append(buffer)
             let level = VoiceMeter.level(buffer)
             let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
             DispatchQueue.main.async { result(.level(level, seconds)) }
@@ -133,8 +190,8 @@ final class AppleRecording: VoiceRecording {
         else { engine?.stop() }
         engine?.inputNode.removeTap(onBus: 0)
         engine = nil
-        request?.endAudio()
-        request = nil
+        audio.replace(with: nil)
+        recognizer = nil
     }
 
     func finish() {
@@ -152,6 +209,7 @@ final class AppleRecording: VoiceRecording {
     }
 
     func cancel() {
+        generation += 1
         endAudio()
         recognition?.cancel()
         recognition = nil

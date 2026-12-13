@@ -1,12 +1,34 @@
 // @vitest-environment jsdom
 import { flushPromises, mount } from '@vue/test-utils'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import ChatVoiceDock from '../ChatVoiceDock.vue'
 
 const props = {
   phase: 'listening' as const, caption: '', muted: false, sound: true, output: 'phonon' as const,
   follow: true, language: 'auto', rate: 1, levels: { mic: [] as number[], output: [] as number[] },
 }
+
+it('renews the deadline while held and stops on release or phase change', async () => {
+  vi.useFakeTimers()
+  const dock = mount(ChatVoiceDock, { props: { ...props, caption: 'Before', countdown: 2100 } })
+  try {
+    const field = dock.get('.transcript')
+    expect(field.text()).toContain('Speak or hold here')
+    field.element.dispatchEvent(new PointerEvent('pointerdown', { isPrimary: true }))
+    vi.advanceTimersByTime(2400)
+    expect(dock.emitted('extend')).toHaveLength(4)
+    await field.trigger('pointerup')
+    vi.advanceTimersByTime(1600)
+    expect(dock.emitted('extend')).toHaveLength(5)
+    field.element.dispatchEvent(new PointerEvent('pointerdown', { isPrimary: true }))
+    await dock.setProps({ phase: 'thinking' })
+    vi.advanceTimersByTime(1600)
+    expect(dock.emitted('extend')).toHaveLength(6)
+  } finally {
+    dock.unmount()
+    vi.useRealTimers()
+  }
+})
 
 it('renders separate live input and output traces and clears the mic when muted', async () => {
   const dock = mount(ChatVoiceDock, { props: { ...props, phase: 'speaking' } })

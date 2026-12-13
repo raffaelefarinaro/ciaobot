@@ -38,10 +38,16 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   `ciao-voice` events with `{id, type: "silence", text: "2500"}`. `text` is
   the remaining milliseconds whenever the deadline changes, or `"0"` to clear
   it. The page waits 350 ms after the last renewal before showing progress.
-  Tapping sends `{op: "extend", id}` to give the active recording another
-  2.5 seconds from now without losing words. New words or a tap reset the
-  six-second limit on audio-only renewals. The 60-second recording cap still
-  applies. An extension never starts the microphone.
+  Pressing sends `{op: "extend", id}` every 800 ms while held. Each extension
+  gives an active countdown another 2.5 seconds without starting the mic.
+  Speech at or above −54 dBFS renews the countdown while recognition catches
+  up, for at most six seconds after new words or an extension.
+  An early Apple final commits one phrase and starts a fresh on-device task
+  on the same input tap, including after a playback interruption. With segment
+  timings, up to 800 ms of audio after the last word can carry across the
+  switch. The operation ID, countdown and original 60-second recording cap
+  survive the switch. Manual finish and expiry stop capture and drain the
+  last task; a silent replacement keeps the earlier words.
 - **Pairing.** Scan the QR code in Settings → Devices (or
   type it). The app checks `/api/startup-status`, saves the origin, and the PWA's
   own login page signs you in. Plain HTTP only works for local-network addresses

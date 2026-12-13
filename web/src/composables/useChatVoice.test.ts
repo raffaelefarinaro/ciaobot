@@ -440,6 +440,11 @@ test('progress yields to the current caption on ready or Apple fallback without 
   event('fallback', 'Using Apple instead')
   expect(p.voice.error).toBe('Using Apple instead')
   expect(p.voice.caption).toBe('Hello')
+  // Automatic narration belongs to Skip, not the message's Listen button.
+  expect(p.voice.playing).toBe('')
+  p.voice.read('r', 'Hello')
+  expect(last().op).toBe('speak')
+  expect(last()).not.toHaveProperty('monitor')
   expect(p.voice.playing).toBe('r')
   p.voice.end()
   p.close()

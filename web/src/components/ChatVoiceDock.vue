@@ -1,6 +1,6 @@
 <template>
   <ComposerSurface class="voice-dock" role="group" :aria-label="dictating ? 'Dictation' : 'Voice mode'">
-    <div v-if="countdown && canExtend" class="countdown" :style="{ animationDuration: `${countdown}ms` }" aria-hidden="true"></div>
+    <div v-if="showPause" class="countdown" :style="{ animationDuration: `${countdown}ms` }" aria-hidden="true"></div>
     <svg v-else-if="dictating || showMic || progressAudio" class="waves" aria-hidden="true"
       viewBox="0 0 600 14" preserveAspectRatio="none">
       <path v-if="phase === 'speaking' || progressAudio" class="output" :d="trace(levels.output, true)" />
@@ -10,9 +10,12 @@
       <component :is="canExtend ? 'button' : 'div'" class="transcript"
         :type="canExtend ? 'button' : undefined" :aria-label="canExtend ? 'Keep talking' : undefined"
         :title="canExtend ? (dictating ? 'Keep dictating' : 'Keep talking before sending') : undefined"
-        @click="canExtend && emit('extend')">
+        @pointerdown="hold" @pointerup="release" @pointercancel="stopHolding" @lostpointercapture="stopHolding"
+        @blur="stopHolding" @contextmenu="canExtend && $event.preventDefault()"
+        @click="canExtend && !$event.detail && emit('extend')">
         <span class="status" role="status" :class="[phase, { 'sr-only': visibleCaption && !preparing && phase !== 'thinking' && phase !== 'error' }]">{{ status }}<span v-if="preparing || phase === 'thinking'" class="paused-note">Mic paused</span></span>
         <span v-if="visibleCaption" ref="captionEl" class="caption" aria-live="polite">{{ visibleCaption }}</span>
+        <span v-if="showPause || holding" class="pause-hint">{{ holding ? 'Still listening…' : 'Speak or hold here' }}</span>
       </component>
       <div class="controls">
         <button v-if="showMic || micPaused" class="btn-icon" type="button" :aria-label="muteLabel" :title="muteLabel" @click="emit('mute')">
@@ -89,7 +92,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import {
   DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle, DialogTrigger,
 } from 'reka-ui'
@@ -125,6 +128,26 @@ const languages = {
 const rates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
 const dictating = computed(() => props.phase === 'dictating')
 const canExtend = computed(() => (dictating.value || props.phase === 'listening') && !props.muted && !!props.caption.trim())
+const holding = ref(false)
+const showPause = computed(() => canExtend.value && !!props.countdown && !holding.value)
+let renewal: ReturnType<typeof setInterval> | undefined
+function hold(event: PointerEvent) {
+  if (!canExtend.value || holding.value || event.button !== 0 || event.isPrimary === false) return
+  ;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
+  holding.value = true
+  emit('extend')
+  renewal = setInterval(() => emit('extend'), 800)
+}
+function stopHolding() {
+  clearInterval(renewal)
+  holding.value = false
+}
+function release() {
+  if (holding.value) emit('extend')
+  stopHolding()
+}
+watch(canExtend, allowed => { if (!allowed) stopHolding() })
+onBeforeUnmount(stopHolding)
 const preparing = computed(() => props.phase === 'speaking' && /^Preparing (Phonon|voice)\b/.test(props.caption))
 const progressAudio = computed(() => props.phase === 'thinking' && props.levels.output.some(level => level > 0))
 const micPaused = computed(() => props.muted && (props.phase === 'listening' || props.phase === 'paused'))
@@ -135,7 +158,7 @@ const visibleCaption = computed(() => {
   return props.caption.trim()
 })
 const captionEl = ref<HTMLElement>()
-watch([visibleCaption, () => props.phase], () => {
+watch([visibleCaption, () => props.phase, showPause, holding], () => {
   const el = captionEl.value
   if (!el) return
   // Keep new dictation in view, but start a spoken reply at its first line.
@@ -223,7 +246,11 @@ function trace(samples: number[], output: boolean) {
 .transcript { display: flex; align-items: center; gap: 12px; height: 2lh; min-width: 0; }
 button.transcript {
   font: inherit; color: inherit; border: none; padding: 0; background: none; text-align: start; cursor: pointer;
+  flex-direction: column; justify-content: center; align-items: stretch; gap: 0;
+  -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;
 }
+.pause-hint { font-size: var(--text-sm); color: var(--fg2); line-height: 1.4; }
+button.transcript:has(.pause-hint) .caption { max-height: 1lh; }
 button.transcript::before { content: ''; position: absolute; inset: 0; border-radius: var(--radius-composer); }
 .transcript .caption { position: relative; }
 .caption {
