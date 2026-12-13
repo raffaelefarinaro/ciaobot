@@ -57,10 +57,9 @@ it('can finish capture before the first partial and interrupt a turn independent
   expect(dock.find('.waves').exists()).toBe(false)
   expect(dock.find('.caption').exists()).toBe(false)
   expect(dock.find('[aria-label="Mute"]').exists()).toBe(false)
-  expect(dock.get('[aria-label="Stop response"]').text()).toBe('Stop')
+  expect(dock.find('[aria-label="Stop response"]').exists()).toBe(false)
+  expect(dock.get('[aria-label="End voice mode"]').text()).toBe('End')
   expect(dock.find('[aria-label="Send"]').exists()).toBe(false)
-  await dock.get('[aria-label="Stop response"]').trigger('click')
-  expect(dock.emitted('interrupt')).toHaveLength(1)
   await dock.setProps({ caption: 'Checking now', levels: { mic: [1], output: [0.8] } })
   expect(dock.get('.caption').text()).toBe('Checking now')
   expect(dock.find('.waves .output').exists()).toBe(true)
@@ -69,7 +68,7 @@ it('can finish capture before the first partial and interrupt a turn independent
   expect(dock.get('[aria-label="Interrupt"]').text()).toBe('Skip')
   await dock.get('[aria-label="Interrupt"]').trigger('click')
   await dock.get('[aria-label="Mute"]').trigger('click')
-  expect(dock.emitted('interrupt')).toHaveLength(2)
+  expect(dock.emitted('interrupt')).toHaveLength(1)
   expect(dock.emitted('mute')).toEqual([[]])
   await dock.setProps({ phase: 'paused', muted: true, sound: false })
   expect(dock.text()).toContain('Unmute to continue')
@@ -81,10 +80,11 @@ it('can finish capture before the first partial and interrupt a turn independent
   dock.unmount()
 })
 
-it('keeps Stop available without implying capture during speech preparation', async () => {
+it('offers Skip rather than a second exit during speech preparation', async () => {
   const dock = mount(ChatVoiceDock, { props: { ...props, phase: 'speaking', caption: 'Preparing Phonon · Toby…' } })
   expect(dock.get('[role="status"]').text()).toContain('Mic paused')
   expect(dock.text()).toContain('Preparing Phonon')
+  expect(dock.get('[aria-label="Interrupt"]').text()).toBe('Skip')
   expect(dock.find('.waves').exists()).toBe(false)
   expect(dock.find('[aria-label="Mute"]').exists()).toBe(false)
   await dock.get('[aria-label="Interrupt"]').trigger('click')
@@ -106,10 +106,12 @@ it.each(['dictating', 'listening'] as const)('extends %s only through the field,
   dock.unmount()
 })
 
-it('offers Use text and Cancel instead of conversation controls when dictating', async () => {
+it('offers separate Use text, Send and Cancel actions when dictating', async () => {
   const dock = mount(ChatVoiceDock, { props: { ...props, phase: 'dictating', caption: 'Hello' } })
   expect(dock.find('[aria-label="End voice mode"]').exists()).toBe(false)
   expect(dock.find('[aria-label="Mute replies"]').exists()).toBe(false)
+  await dock.get('[aria-label="Send"]').trigger('click')
+  expect(dock.emitted('send')).toEqual([[]])
   await dock.get('[aria-label="Use text"]').trigger('click')
   await dock.get('[aria-label="Cancel"]').trigger('click')
   expect(dock.emitted('submit')).toEqual([[]])

@@ -1130,7 +1130,8 @@
         :sound="voice.sound"
         @mute="voice.mute"
         @sound="voice.toggleSound"
-        @end="voice.end"
+        @end="voice.requestEnd"
+        @send="voice.sendDictation"
         @submit="voice.submit"
         @extend="voice.extend"
         @interrupt="voice.interrupt"
@@ -4165,7 +4166,6 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   cancelStartupFocus()
-  composer.persistDraft()
   window.removeEventListener('ciao:native-file-drag-enter', onNativeDragEnter)
   window.removeEventListener('ciao:native-file-drag-leave', onNativeDragLeave)
   window.removeEventListener('ciao:native-file-drop', onNativeDrop)
@@ -4880,7 +4880,7 @@ const voice = useChatVoice(props.chatId, voiceState, text => {
   if (voiceState.blocked || voiceState.hasDraft) return false
   inputText.value = text
   return !!send()
-}, text => {
+}, (text, action) => {
   if (!dictation) {
     // A deferred hands-free send already left its text in the composer.
     if (!inputText.value) inputText.value = text
@@ -4888,14 +4888,33 @@ const voice = useChatVoice(props.chatId, voiceState, text => {
     return
   }
   const current = inputText.value
-  const range = current === dictation.text ? dictation : undefined
+  const range = action !== 'recover' && current === dictation.text ? dictation : undefined
   const before = current.slice(0, range?.start ?? current.length)
   const after = current.slice(range?.end ?? current.length)
   const inserted = before + (/\S$/.test(before) ? ' ' : '') + text
   inputText.value = inserted + (/^[^\s.,!?;:]/.test(after) ? ' ' : '') + after
   dictation = { text: inputText.value, start: inserted.length, end: inserted.length }
-}, () => store.stopChat(props.chatId))
+  if (action === 'recover') composer.persistDraft()
+  if (action === 'send' && range && !voiceState.blocked) send()
+})
 const showVoiceButtons = computed(() => voice.available && !voiceState.blocked)
+const dictating = computed(() => voice.open && voice.phase === 'dictating')
+const confirmDictationExit = () => voice.confirmDictationExit()
+watch(dictating, (active, _, cleanup) => {
+  if (!active) return
+  const unregister = store.registerWorkspaceSwitchGuard(async () => confirmDictationExit() ?? true)
+  const warn = (event: BeforeUnloadEvent) => {
+    event.preventDefault()
+    event.returnValue = true
+  }
+  window.addEventListener('beforeunload', warn)
+  window.addEventListener('pagehide', voice.saveDictation)
+  cleanup(() => {
+    unregister()
+    window.removeEventListener('beforeunload', warn)
+    window.removeEventListener('pagehide', voice.saveDictation)
+  })
+}, { flush: 'sync' })
 watch(() => voice.open, async open => {
   if (open || !dictation) return
   const range = dictation
@@ -5123,7 +5142,7 @@ function handleKeydown(e: KeyboardEvent) {
 // focused there, this must still decline so the button's own Enter
 // activation runs instead of sending the unrelated composer draft.
 function handleSendShortcut(): boolean {
-  if (chat.value.archived || !canSend.value) return false
+  if (voice.open || chat.value.archived || !canSend.value) return false
   if (commentDraft.value || editingChatCommentId.value) return false
   send()
   return true
@@ -5977,7 +5996,7 @@ function archiveActiveChat() {
 }
 
 // Expose app-level shortcuts to the layout, which owns the global keydown.
-defineExpose({ toggleModelPicker, archiveActiveChat, handleQuestionShortcut, handlePermissionShortcut, handleSendShortcut, selectAdjacentChat, focusComposer })
+defineExpose({ confirmDictationExit, toggleModelPicker, archiveActiveChat, handleQuestionShortcut, handlePermissionShortcut, handleSendShortcut, selectAdjacentChat, focusComposer })
 
 // Keep the focused draft or question field visible after layout changes.
 let composerFrame = 0

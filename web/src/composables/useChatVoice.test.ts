@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { defineComponent, h, nextTick, reactive } from 'vue'
 import { mount } from '@vue/test-utils'
 import { useChatVoice } from './useChatVoice'
+import { pendingConfirm } from '../lib/confirm'
 
 const post = vi.fn()
 const send = vi.fn(() => true)
@@ -13,7 +14,7 @@ function pane(key: string, native = true) {
     liveText: '', reply: { key: 'old', text: 'Old reply' } })
   let voice!: ReturnType<typeof useChatVoice>
   const wrapper = mount(defineComponent({ setup() {
-    voice = useChatVoice(key, state, send, draft, vi.fn())
+    voice = useChatVoice(key, state, send, draft)
     return () => h('div')
   } }))
   return { voice, state, close: () => wrapper.unmount() }
@@ -362,6 +363,63 @@ test('only confirmed interruptions take over a reply, retaining the first words'
   p.close()
 })
 
+test('discard needs confirmation and a cancelled prompt keeps recording', async () => {
+  const p = pane('discard')
+  p.voice.start(true)
+  event('partial', 'Keep me')
+  const cancel = p.voice.requestEnd()
+  pendingConfirm.value!.resolve(false)
+  await cancel
+  expect(p.voice.open).toBe(true)
+  event('partial', 'More words')
+  const discard = p.voice.requestEnd()
+  pendingConfirm.value!.resolve(true)
+  await discard
+  expect(p.voice.open).toBe(false)
+  expect(draft).not.toHaveBeenCalled()
+  p.close()
+})
+
+test('Cancel disarms Send before a final can race the confirmation', async () => {
+  const p = pane('cancel-send')
+  p.voice.start(true)
+  event('partial', 'Wait')
+  p.voice.sendDictation()
+  const cancel = p.voice.requestEnd()
+  event('final', 'Wait a moment')
+  expect(pendingConfirm.value).toBeNull()
+  await cancel
+  expect(draft.mock.calls).toEqual([['Wait a moment', 'recover']])
+  expect(send).not.toHaveBeenCalled()
+  p.close()
+})
+
+test('a failed finish keeps partial words without sending', () => {
+  const p = pane('failed-finish')
+  p.voice.start(true)
+  event('partial', 'Save this')
+  p.voice.sendDictation()
+  event('error', 'Recording stopped')
+  expect(draft.mock.calls).toEqual([['Save this', 'recover']])
+  expect(p.voice.open).toBe(false)
+  expect(send).not.toHaveBeenCalled()
+  p.close()
+})
+
+test('losing focus saves the partial once and cancels a pending direct send', async () => {
+  const p = pane('partial')
+  p.voice.start(true)
+  const id = last().id
+  event('partial', 'Keep me')
+  p.voice.sendDictation()
+  p.state.active = false
+  await nextTick()
+  event('final', 'Too late', id)
+  p.close()
+  expect(draft.mock.calls).toEqual([['Keep me', 'recover']])
+  expect(send).not.toHaveBeenCalled()
+})
+
 test('dictation edits only; late recognition cannot send after closing', () => {
   const p = pane('dictate')
   p.voice.start(true)
@@ -514,7 +572,7 @@ test('a delayed send can be left without losing its pending bubble or starting r
   const p = pane('queued')
   p.voice.start()
   event('final', 'Hello')
-  p.voice.interrupt()
+  p.voice.end()
   expect(p.voice.open).toBe(false)
   expect(send).toHaveBeenCalledTimes(1)
   p.close()

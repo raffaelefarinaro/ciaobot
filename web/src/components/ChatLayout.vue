@@ -860,6 +860,10 @@ watch(terminalOpen, (open, wasOpen) => { if (open && !wasOpen && besideInTile.va
 
 async function openBeside(chatId: string): Promise<void> {
   if (!splitFits.value || !activePinKey.value || chatId === activePinKey.value) return
+  if (chatId !== besideChat.value?.chat_id || focusedPane.value !== 'beside') {
+    const leave = focusedPanel.value?.confirmDictationExit?.()
+    if (leave && !await leave) return
+  }
   if (terminalOpen.value) {
     // Loaded already: the terminal is open. The shell keeps running, as with the pane's own ×.
     const { useTerminalStore } = await import('../stores/terminal')
@@ -871,17 +875,28 @@ async function openBeside(chatId: string): Promise<void> {
 /** A chat picked for the second pane (a sidebar row while it has the keyboard, or its own
  *  title rail): that pane shows it. The main pane's chat takes the keyboard back instead of
  *  being shown twice. */
-function selectInBesidePane(chatId: string): void {
+async function selectInBesidePane(chatId: string): Promise<void> {
   if (chatId === activePinKey.value) focusPane('main', true)
   else if (chatId === besideChat.value?.chat_id) focusPane('beside', true)
-  else setBeside(chatId)
+  else {
+    const leave = besidePanelRef.value?.confirmDictationExit?.()
+    if (leave && !await leave) return
+    setBeside(chatId)
+  }
 }
-function closeBeside(): void {
+async function closeBeside(): Promise<void> {
+  const leave = besidePanelRef.value?.confirmDictationExit?.()
+  if (leave && !await leave) return
   setBeside('')
   void nextTick(() => chatPanelRef.value?.focusComposer?.())
 }
-function focusPane(pane: 'main' | 'beside', moveFocus = false): void {
+async function focusPane(pane: 'main' | 'beside', moveFocus = false): Promise<void> {
   if (!besideInTile.value) return
+  if (focusedPane.value !== pane) {
+    if (pendingConfirm.value) return
+    const leave = focusedPanel.value?.confirmDictationExit?.()
+    if (leave && !await leave) return
+  }
   focusedPane.value = pane
   if (moveFocus) (pane === 'beside' ? besidePanelRef.value : chatPanelRef.value)?.focusComposer?.()
 }
@@ -1197,6 +1212,9 @@ function refuseChatNavigation(to: RouteLocationNormalized, fromPath: string): vo
   }
 }
 const removeNavigationOutcome = [
+  router.beforeEach((to, from) => {
+    if (to.path !== from.path) return focusedPanel.value?.confirmDictationExit?.()
+  }),
   router.afterEach((to, from, failure) => { if (failure) refuseChatNavigation(to, from.path) }),
   router.onError((_error, to, from) => refuseChatNavigation(to, from.path)),
 ]
@@ -1263,7 +1281,9 @@ const {
 // one happens to be selected when its animation finishes.
 watch(() => [store.activeChatId, store.activeWorkspace, route.path, besideInTile.value, fileInTile.value], invalidatePull, { flush: 'sync' })
 
-function closeChat() {
+async function closeChat() {
+  const leave = focusedPanel.value?.confirmDictationExit?.()
+  if (leave && !await leave) return
   // With a second chat beside, closing the main one promotes that chat into the main pane.
   const promote = besideInTile.value && besideChat.value ? besideChat.value.chat_id : ''
   void store.closeChat()

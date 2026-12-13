@@ -13,7 +13,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick } from 'vue'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
-import { writeChatDraft } from '../../lib/chatDrafts'
+import { readChatDraft, writeChatDraft } from '../../lib/chatDrafts'
+import { pendingConfirm } from '../../lib/confirm'
 import { focusLandingLandmark } from '../../lib/landingFocus'
 
 const apiGet = vi.hoisted(() => vi.fn((_path: string): Promise<unknown> => Promise.reject(new Error('no server'))))
@@ -105,6 +106,7 @@ async function mountLayout(
     chat_id: CHAT_ID,
     project_id: 'project-1',
     title: 'question test',
+    created_at: '2026-11-13T09:00:05Z',
     archived: false,
     provider: 'claude',
     mode: 'bypass',
@@ -153,7 +155,7 @@ async function mountLayout(
   })
   await flushPromises()
   await nextTick()
-  return { wrapper, store }
+  return { wrapper, store, router }
 }
 
 function pressKey(key: string, target: EventTarget = window) {
@@ -197,6 +199,87 @@ describe('native composer dictation', () => {
     vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
   })
 
+  async function dictating() {
+    const layout = await mountLayout()
+    layout.store.chats.push({ ...layout.store.chats[0], chat_id: 'chat-other' })
+    await layout.wrapper.get('[aria-label="Dictate"]').trigger('click')
+    const { id } = postMessage.mock.calls.find(([message]) => message.op === 'listen')![0]
+    const partial = (text: string) => window.dispatchEvent(new CustomEvent('ciao-voice', {
+      detail: { id, type: 'partial', text },
+    }))
+    partial('first')
+    await nextTick()
+    return { ...layout, partial }
+  }
+
+  test.each(['Escape', 'route', 'chat', 'workspace'])('%s asks before leaving dictation', async action => {
+    const { wrapper, store, router, partial } = await dictating()
+    try {
+      const leave = () => {
+        if (action === 'Escape') pressKey('Escape')
+        else if (action === 'route') void router.push('/')
+        else if (action === 'chat') void store.switchChat('chat-other')
+        else void store.switchWorkspace('work')
+      }
+      leave()
+      await flushPromises()
+      expect(pendingConfirm.value?.title).toMatch(/dictation/i)
+      pendingConfirm.value!.resolve(false)
+      await flushPromises()
+      expect(store.activeChatId).toBe(CHAT_ID)
+      expect(store.activeWorkspace).toBe('personal')
+      expect(router.currentRoute.value.path).toBe(`/chat/${CHAT_ID}`)
+      expect(readChatDraft(CHAT_ID)).toBe('')
+      expect(apiDel).not.toHaveBeenCalled()
+      leave()
+      await flushPromises()
+      partial('first and second')
+      pendingConfirm.value!.resolve(true)
+      await flushPromises()
+      expect(readChatDraft(CHAT_ID)).toBe('first and second')
+      expect(store.activeChatId).toBe(action === 'chat' ? 'chat-other' : null)
+      expect(readChatDraft('chat-other')).toBe('')
+      expect(apiDel).not.toHaveBeenCalled()
+    } finally {
+      pendingConfirm.value?.resolve(false)
+      wrapper.unmount()
+    }
+  })
+
+  test('page exit preserves partial words without requiring an async dialog', async () => {
+    const { wrapper } = await dictating()
+    const unload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    expect(unload()).toBe(false)
+    window.dispatchEvent(new Event('pagehide'))
+    expect(readChatDraft(CHAT_ID)).toBe('first')
+    expect(unload()).toBe(true)
+    wrapper.unmount()
+  })
+
+  test('the global send shortcut cannot send the underlying draft while dictating', async () => {
+    writeChatDraft(CHAT_ID, 'original')
+    const { wrapper, store } = await dictating()
+    const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, cancelable: true }))
+    expect(send).not.toHaveBeenCalled()
+    expect(readChatDraft(CHAT_ID)).toBe('original')
+    wrapper.unmount()
+    expect(readChatDraft(CHAT_ID)).toBe('original first')
+  })
+
+  test('a forced pane replacement keeps partial words in the original draft', async () => {
+    const { wrapper, store } = await dictating()
+    pressKey('Escape')
+    expect(pendingConfirm.value).not.toBeNull()
+    store.activeChatId = 'chat-other'
+    await flushPromises()
+    expect(pendingConfirm.value).toBeNull()
+    expect(readChatDraft(CHAT_ID)).toBe('first')
+    expect(readChatDraft('chat-other')).toBe('')
+    expect(wrapper.get<HTMLTextAreaElement>('textarea.chat-input').element.value).toBe('')
+    wrapper.unmount()
+  })
+
   test.each([
     ['inserts at the caret', 'one three', 4, 4],
     ['replaces the selection', 'one old three', 4, 7],
@@ -224,6 +307,37 @@ describe('native composer dictation', () => {
     expect([restored.selectionStart, restored.selectionEnd]).toEqual([7, 7])
     expect(wrapper.get('.file-chip').text()).toContain('brief.pdf')
     expect(send).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  test('recovering a partial never overwrites selected text', async () => {
+    const { wrapper } = await mountLayout()
+    const input = wrapper.get<HTMLTextAreaElement>('textarea.chat-input')
+    await input.setValue('keep this')
+    input.element.setSelectionRange(5, 9)
+    await wrapper.get('[aria-label="Dictate"]').trigger('click')
+    const id = postMessage.mock.calls.at(-1)![0].id
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'partial', text: 'too' } }))
+    window.dispatchEvent(new Event('pagehide'))
+    expect(readChatDraft(CHAT_ID)).toBe('keep this too')
+    wrapper.unmount()
+  })
+
+  test('Send waits for final recognition and sends the edited draft once', async () => {
+    const { wrapper, store } = await mountLayout()
+    const send = vi.spyOn(store, 'sendMessage').mockReturnValue(true)
+    const input = wrapper.get<HTMLTextAreaElement>('textarea.chat-input')
+    await input.setValue('one old three')
+    input.element.setSelectionRange(4, 7)
+    await wrapper.get('[aria-label="Dictate"]').trigger('click')
+    const id = postMessage.mock.calls.at(-1)![0].id
+    await wrapper.get('.voice-dock [aria-label="Send"]').trigger('click')
+    expect(postMessage).toHaveBeenLastCalledWith({ op: 'finish', id })
+    expect(send).not.toHaveBeenCalled()
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'final', text: 'two' } }))
+    await flushPromises()
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0].slice(0, 2)).toEqual([CHAT_ID, 'one two three'])
     wrapper.unmount()
   })
 

@@ -3871,12 +3871,14 @@ describe('ChatLayout chat route without a catalog entry', () => {
 
     /** Calls the pane stubs received through their exposed methods, in order. */
     const panelCalls: string[] = []
+    const confirmDictationExit = vi.fn<() => Promise<boolean> | undefined>()
     const SplitChatPanelStub = defineComponent({
       name: 'ChatPanel',
       props: { chatId: String, beside: Boolean, inactive: Boolean, filePinned: Boolean },
       emits: ['close', 'pull', 'pull-end', 'select-chat'],
       setup(props, { emit, expose }) {
         expose({
+          confirmDictationExit,
           toggleModelPicker: () => panelCalls.push(`model:${props.chatId}`),
           focusComposer: () => panelCalls.push(`focus:${props.chatId}`),
           selectAdjacentChat: (direction: -1 | 1) => {
@@ -4033,6 +4035,23 @@ describe('ChatLayout chat route without a catalog entry', () => {
         window.dispatchEvent(right())
         expect(panelCalls.filter(call => call.startsWith('step:'))).toEqual(['step:chat-1:1', 'step:chat-2:1'])
       } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('refusing to stop dictation keeps the side pane open, focused and on its original chat', async () => {
+      const wrapper = await mountSplit(1200, { beside: 'chat-2' })
+      try {
+        await wrapper.get('.chat-split-side--chat').trigger('pointerdown')
+        confirmDictationExit.mockResolvedValue(false)
+        await wrapper.get('[data-testid="select-beside-3"]').trigger('click')
+        await wrapper.get('[data-testid="close-chat-2"]').trigger('click')
+        await wrapper.get('.chat-body').trigger('pointerdown')
+        await flushPromises()
+        expect(wrapper.get('[data-chat-id="chat-2"]').attributes('data-inactive')).toBe('false')
+        expect(storedBeside().personal).toBe('chat-2')
+      } finally {
+        confirmDictationExit.mockReset()
         wrapper.unmount()
       }
     })

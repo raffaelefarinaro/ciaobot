@@ -24,11 +24,11 @@
             <path v-else d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3" />
           </svg>
         </button>
-        <button v-if="phase === 'speaking' || phase === 'thinking'" class="btn-icon" type="button"
-          :aria-label="stopLabel" :title="stopLabel" @click="emit('interrupt')">
-          {{ phase === 'speaking' && !preparing ? 'Skip' : 'Stop' }}
+        <button v-if="phase === 'speaking'" class="btn-icon" type="button"
+          aria-label="Interrupt" title="Skip narration" @click="emit('interrupt')">
+          Skip
         </button>
-        <button v-else-if="!dictating && !micPaused" type="button" class="btn-icon"
+        <button v-else-if="phase !== 'thinking' && !dictating && !micPaused" type="button" class="btn-icon"
           :aria-label="submitLabel" :title="submitLabel" @click="emit('submit')">
           <span v-if="phase === 'paused'">Resume</span>
           <AppIcon v-else-if="phase === 'error'" name="refresh" :size="18" />
@@ -81,9 +81,8 @@
           <button class="btn-icon" type="button" aria-label="Cancel" title="Cancel dictation" @click="emit('end')">
             <AppIcon name="close" :size="20" />
           </button>
-          <button class="btn-icon accept" type="button" aria-label="Use text" title="Insert text into draft" @click="emit('submit')">
-            <AppIcon name="check" :size="20" />
-          </button>
+          <button class="btn-icon" type="button" aria-label="Use text" title="Insert text into draft" @click="emit('submit')">Use text</button>
+          <button class="btn-icon accept" type="button" aria-label="Send" title="Send message with dictation" @click="emit('send')">Send</button>
         </template>
         <button v-else class="btn-icon end" type="button" aria-label="End voice mode" @click="emit('end')">End</button>
       </div>
@@ -115,7 +114,7 @@ const props = defineProps<{
   rate: number
 }>()
 const emit = defineEmits<{
-  mute: []; sound: []; end: []; submit: []; interrupt: []; extend: []
+  mute: []; sound: []; end: []; submit: []; send: []; interrupt: []; extend: []
   'update:follow': [boolean]; 'update:language': [string]; 'update:rate': [number]
 }>()
 
@@ -172,7 +171,6 @@ const status = computed(() => micPaused.value ? 'Microphone muted' : ({
 })[props.phase])
 const soundLabel = computed(() => props.sound ? 'Mute replies' : 'Enable replies')
 const muteLabel = computed(() => props.muted ? 'Unmute' : 'Mute')
-const stopLabel = computed(() => props.phase === 'thinking' ? 'Stop response' : 'Interrupt')
 const submitLabel = computed(() => {
   if (props.phase === 'error') return 'Try again'
   if (props.phase === 'paused') return 'Resume'
@@ -214,8 +212,8 @@ function trace(samples: number[], output: boolean) {
 }
 .status { flex: none; max-width: 100%; color: var(--fg2); overflow-wrap: anywhere; }
 .paused-note { display: block; font-size: var(--text-sm); }
-.controls { position: relative; display: flex; justify-content: flex-end; align-items: center; }
-.controls button { min-width: var(--touch); min-height: var(--touch); }
+.controls { display: flex; gap: 6px; justify-content: flex-end; align-items: center; }
+.controls button { flex: none; min-width: var(--touch); min-height: var(--touch); white-space: nowrap; }
 .status.error { color: var(--error-text); }
 .top .btn-icon { color: var(--fg2); font-size: var(--text-base); padding-inline: 6px; }
 .top .end { color: var(--fg); font-weight: 600; }
@@ -251,13 +249,12 @@ button.transcript {
 }
 .pause-hint { font-size: var(--text-sm); color: var(--fg2); line-height: 1.4; }
 button.transcript:has(.pause-hint) .caption { max-height: 1lh; }
-button.transcript::before { content: ''; position: absolute; inset: 0; border-radius: var(--radius-composer); }
-.transcript .caption { position: relative; }
 .caption {
   overflow-wrap: anywhere; min-width: 0;
-  max-height: 2lh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  max-height: 2lh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
 }
-.top .accept { color: var(--on-accent); background: var(--accent); border-radius: 50%; }
+.caption::-webkit-scrollbar { display: none; }
+.top .accept { color: var(--on-accent); background: var(--accent); padding-inline: 12px; font-weight: 600; }
 .top .accept:hover { background: var(--accent-strong); }
 .up { transform: rotate(-90deg); }
 .voice-sheet { max-width: 460px; padding: 16px 20px; max-height: min(90dvh, var(--app-h, 100dvh)); }
@@ -267,7 +264,7 @@ button.transcript::before { content: ''; position: absolute; inset: 0; border-ra
 .voice-sheet p { color: var(--fg2); margin: 0 0 12px; line-height: 1.5; }
 .voice-sheet select { max-width: 100%; min-height: var(--touch); width: auto; }
 .done { color: var(--accent); font-weight: 600; }
-@container voice (max-width: 300px) {
+@container voice (max-width: 400px) {
   .top { grid-template-columns: minmax(0, 1fr); }
   .controls { flex-wrap: wrap; min-width: 0; }
 }
