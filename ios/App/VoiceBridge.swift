@@ -44,6 +44,61 @@ extension ServerOrigin {
     }
 }
 
+/// A microphone start needs a native trusted click. Only a real transcript can
+/// authorize a conversational follow-up; playback alone never grants capture.
+struct VoiceActivation {
+    private var gestureAt: Date?
+    private var followUp: Date?
+    private var renewAfterPlayback = false
+    private static let gestureInterval: TimeInterval = 1
+    private static let followUpInterval: TimeInterval = 300
+
+    mutating func record(now: Date = Date()) {
+        gestureAt = now
+    }
+
+    mutating func consume(now: Date = Date()) -> Bool {
+        defer { clear() }
+        if let gestureAt, now >= gestureAt,
+           now.timeIntervalSince(gestureAt) <= Self.gestureInterval { return true }
+        return canMonitor(now: now)
+    }
+
+    mutating func beginPlayback(conversational: Bool, now: Date = Date()) {
+        renewAfterPlayback = conversational && canMonitor(now: now)
+    }
+
+    mutating func completed(_ type: String?, text: String? = nil, now: Date = Date()) {
+        switch type {
+        case "interrupt": clear()
+        case "final": followUp = text?.isEmpty == false ? now : nil
+        case "end":
+            if renewAfterPlayback { followUp = now }
+            renewAfterPlayback = false
+        case "error": renewAfterPlayback = false
+        default: break
+        }
+    }
+
+    func canMonitor(now: Date = Date()) -> Bool {
+        guard let followUp else { return false }
+        return (0...Self.followUpInterval).contains(now.timeIntervalSince(followUp))
+    }
+
+    mutating func interrupt(_ op: String) {
+        if op == "cancel" || op == "stop" {
+            followUp = nil
+            renewAfterPlayback = false
+        }
+    }
+
+    mutating func clear() {
+        gestureAt = nil
+        followUp = nil
+        renewAfterPlayback = false
+    }
+}
+
 enum VoiceRecognition {
     case analyzer(LiveSpeechAnalyzer)
     case legacy(SFSpeechRecognizer)
@@ -378,6 +433,22 @@ struct SpeechGate {
 /// its document and a native token, even if a later page reuses the same JS id.
 @MainActor
 final class VoiceBridge: NSObject, WKScriptMessageHandler {
+    /// Page scripts cannot reach this handler: it lives in an isolated world
+    /// and records only genuine taps for the main frame.
+    static let intentWorldName = "CiaobotVoice"
+    static let intentScript = """
+    (() => {
+      const send = value => window.webkit.messageHandlers.ciaoVoiceIntent.postMessage(value);
+      addEventListener('click', e => { if (e.isTrusted) send('activate'); }, true);
+      addEventListener('keydown', e => {
+        if (e.isTrusted && e.code === 'KeyV' && e.ctrlKey && e.altKey &&
+            !e.shiftKey && !e.metaKey && !e.repeat) send('activate');
+      }, true);
+      addEventListener('pagehide', () => send('hide'), true);
+      document.addEventListener('visibilitychange', () => { if (document.hidden) send('hide'); });
+    })();
+    """
+
     nonisolated static func listenLanguage(_ body: [String: Any]) -> String? {
         guard Set(body.keys).isSubset(of: ["op", "id", "language", "continuous"]),
               body["continuous"] == nil || body["continuous"] is Bool else { return nil }
@@ -388,6 +459,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     private weak var view: WKWebView?
     private var location: URL?
     private var id: String? { didSet { updateIdleTimer() } }
+    private(set) var activation = VoiceActivation()
+    var isRequestActive: Bool { id != nil }
     private var conversation = false
     private let idleOwner = UUID()
     private static var idleOwners = Set<UUID>()
@@ -476,9 +549,19 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         let origin = frame.securityOrigin
         guard server.origin.allowsVoice(mainFrame: frame.isMainFrame, scheme: origin.protocol,
                                         host: origin.host, port: origin.port),
-              let page = message.webView, visible(page),
-              let body = message.body as? [String: Any] else { return }
-        handle(body, from: page, foreground: page.window?.windowScene?.activationState == .foregroundActive)
+              let page = message.webView, visible(page) else { return }
+        let foreground = page.window?.windowScene?.activationState == .foregroundActive
+        if message.name == "ciaoVoiceIntent" {
+            if foreground, message.body as? String == "activate" { activation.record() }
+            else { activation.clear() }
+            return
+        }
+        guard let body = message.body as? [String: Any] else { return }
+        handle(body, from: page, foreground: foreground)
+    }
+
+    func recordActivation(now: Date = Date()) {
+        activation.record(now: now)
     }
 
     func handle(_ body: [String: Any], from page: WKWebView, foreground: Bool) {
@@ -509,9 +592,15 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             if op == "listen" {
                 guard let selected = Self.listenLanguage(body) else { return }
                 language = selected
+                // Do not even interrupt playback for an unauthorized start.
+                guard activation.consume() else { return }
             } else {
                 language = body["language"] as? String ?? "auto"
             }
+            let requestedMonitor = body["monitor"] as? Bool
+            let monitored = requestedMonitor != nil && activation.canMonitor()
+            if op == "speak" { activation.beginPlayback(conversational: monitored) }
+            activation.interrupt(op)
             if id != nil { complete(speaker == nil ? "error" : "end", cancelled: true) }
             id = key
             view = page
@@ -524,7 +613,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                 }
             } else {
                 speak(body["text"] as? String ?? "", language: language, rate: body["rate"] as? Float,
-                      monitor: body["monitor"] as? Bool, output: body["output"] as? String)
+                      monitor: monitored ? requestedMonitor : nil, output: body["output"] as? String)
             }
         default: break
         }
@@ -536,6 +625,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
 
     private func emit(_ type: String, text: String? = nil, mic: Float? = nil, output: Float? = nil) {
         guard let id, let view, let location, view.url == location else { return }
+        activation.completed(type, text: text)
         var detail: [String: Any] = ["id": id, "type": type]
         detail["text"] = text
         detail["mic"] = mic
@@ -547,6 +637,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     func stop() {
+        activation.clear()
         setConversation(false, at: nil)
         guard id != nil else { return }
         complete(speaker == nil ? "error" : "end")

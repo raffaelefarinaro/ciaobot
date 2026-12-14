@@ -23,6 +23,11 @@ final class WebViewPool: NSObject {
         let voice = VoiceBridge(server: server)
         voices[server.id] = voice
         controller.add(voice, name: "ciaoVoice")
+        let intentWorld = WKContentWorld.world(name: VoiceBridge.intentWorldName)
+        controller.add(voice, contentWorld: intentWorld, name: "ciaoVoiceIntent")
+        controller.addUserScript(WKUserScript(source: VoiceBridge.intentScript,
+                                              injectionTime: .atDocumentStart,
+                                              forMainFrameOnly: true, in: intentWorld))
         Self.installScripts(in: controller)
 
         let view = WKWebView(frame: .zero, configuration: configuration)
@@ -86,8 +91,11 @@ final class WebViewPool: NSObject {
     func discard(_ serverID: UUID) {
         voices.removeValue(forKey: serverID)?.stop()
         if let view = views.removeValue(forKey: serverID) {
-            view.configuration.userContentController.removeScriptMessageHandler(forName: "ciaoVoice")
-            view.configuration.userContentController.removeScriptMessageHandler(forName: "ciaobot")
+            let controller = view.configuration.userContentController
+            controller.removeScriptMessageHandler(forName: "ciaoVoice")
+            controller.removeScriptMessageHandler(forName: "ciaoVoiceIntent",
+                                                  contentWorld: .world(name: VoiceBridge.intentWorldName))
+            controller.removeScriptMessageHandler(forName: "ciaobot")
             if let observer = observers[serverID] { view.configuration.websiteDataStore.httpCookieStore.remove(observer) }
         }
         observers[serverID] = nil

@@ -110,6 +110,7 @@ final class VoiceTests: XCTestCase {
         }
         send(["op": "conversation", "active": true], foreground: false)
         XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+        bridge.recordActivation()
         send(["op": "listen", "id": "a", "continuous": true])
         XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
         send(["op": "cancel", "id": "a"])
@@ -121,11 +122,49 @@ final class VoiceTests: XCTestCase {
         send(["op": "stop", "id": "b"])
         XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
         send(["op": "conversation", "active": true])
+        bridge.recordActivation()
         send(["op": "listen", "id": "c"])
         send(["op": "finish", "id": "c"])
         XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
         send(["op": "conversation", "active": false])
         XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+    }
+
+    @MainActor
+    func testDirectListenCannotStartWithoutNativeActivation() {
+        let bridge = VoiceBridge(server: Server(origin: ServerOrigin("https://mac.local")!))
+        let page = WKWebView()
+        defer { bridge.stop() }
+        bridge.handle(["op": "listen", "id": "forged", "continuous": true], from: page, foreground: true)
+        XCTAssertFalse(bridge.isRequestActive)
+        bridge.recordActivation()
+        bridge.handle(["op": "listen", "id": "trusted", "continuous": true], from: page, foreground: true)
+        XCTAssertTrue(bridge.isRequestActive)
+    }
+
+    func testVoiceActivationNeedsOneGestureAndARealTranscript() {
+        var gate = VoiceActivation()
+        let now = Date()
+        XCTAssertFalse(gate.consume(now: now))
+        gate.record(now: now)
+        XCTAssertFalse(gate.canMonitor(now: now))
+        XCTAssertTrue(gate.consume(now: now))
+        XCTAssertFalse(gate.consume(now: now))
+        gate.record(now: now)
+        XCTAssertFalse(gate.consume(now: now.addingTimeInterval(2)))
+        gate.completed("final", text: "", now: now)
+        XCTAssertFalse(gate.canMonitor(now: now))
+        gate.completed("final", text: "hello", now: now)
+        XCTAssertTrue(gate.canMonitor(now: now))
+        XCTAssertTrue(gate.consume(now: now))
+        XCTAssertFalse(gate.consume(now: now))
+        gate.completed("final", text: "hello", now: now)
+        XCTAssertFalse(gate.canMonitor(now: now.addingTimeInterval(301)))
+        gate.record(now: now)
+        gate.beginPlayback(conversational: true, now: now)
+        gate.completed("end", now: now)
+        gate.completed("interrupt", now: now)
+        XCTAssertFalse(gate.canMonitor(now: now))
     }
 
     @MainActor

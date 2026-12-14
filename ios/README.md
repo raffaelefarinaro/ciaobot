@@ -44,6 +44,11 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   app retains `NSSpeechRecognitionUsageDescription` for those versions.
   Playback never prompts: without permission or a model the reply continues
   without interruption detection.
+- **Trusted activation.** Microphone capture starts only after a genuine tap in
+  the paired main frame. The intent runs in an isolated WebKit content world,
+  so page scripts cannot forge a click. One activation starts one `listen`;
+  monitored playback may listen again only after a real transcript and for five
+  minutes. Leaving the page or the foreground clears that authorization.
 - **Foreground voice.** `{op: "conversation", active: true}` keeps the screen
   awake between turns, including while waiting for a reply. Send `active: false`
   on close. Capture and playback (including Listen) also keep the screen awake.
