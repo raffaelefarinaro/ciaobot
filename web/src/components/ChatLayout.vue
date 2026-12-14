@@ -1530,7 +1530,12 @@ function onUnreservedKeydown(e: KeyboardEvent) {
 function onShortcutKeydown(e: KeyboardEvent) {
   if (!shortcutsActive.value) return
   // See onUnreservedKeydown: the new-chat dialog owns the keyboard while open.
-  if (pendingNewChat.value || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.getModifierState('AltGraph') || document.querySelector('[data-dismissable-layer]')) return
+  if (pendingNewChat.value || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.getModifierState('AltGraph')) return
+  // An open menu, dialog or popover owns the keyboard. The one exception is
+  // Recently opened on the chat title: its own chord steps through its rows.
+  const recentsOpen = !!document.querySelector('[data-dismissable-layer][data-recent-chats]')
+  if (document.querySelector('[data-dismissable-layer]:not([data-recent-chats])')
+    || (recentsOpen && !matchesShortcut(e, 'recentChats'))) return
   // Holding the chord repeats the keydown at OS speed. None of these actions
   // are meant to fire more than once per press: New Chat created a fresh
   // "New Chat" on every repeat (each POST racing the server's empty-chat
@@ -1538,6 +1543,7 @@ function onShortcutKeydown(e: KeyboardEvent) {
   // chat instead of opening directly), and sidebar/model-picker
   // would otherwise toggle back and forth for as long as the key was held.
   if (e.repeat) {
+    if (recentsOpen && matchesShortcut(e, 'recentChats')) e.preventDefault()
     if (nativeMacShortcuts && store.activeChat && matchesShortcut(e, 'modelPicker')) e.preventDefault()
     if ((actionModifier(e) || (!isTypingTarget(e.target) && !isTypingTarget(document.activeElement)))
       && store.activeChat && !besideInTile.value
@@ -1619,6 +1625,14 @@ function onShortcutKeydown(e: KeyboardEvent) {
     if (!store.activeChat) return
     e.preventDefault()
     if (focusedPanel.value?.selectAdjacentChat?.(chatStep)) invalidatePull()
+    return
+  }
+
+  // Recently opened on the focused pane's title: opens it with the first row
+  // focused; pressed again while it is open, steps to the next row.
+  if (matchesShortcut(e, 'recentChats')) {
+    if (!store.activeChat) return
+    if (focusedPanel.value?.openRecentChats?.()) e.preventDefault()
     return
   }
 

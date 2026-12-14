@@ -170,8 +170,8 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   await expect(page.getByRole('button', { name: /Model for the new chat/ })).toBeVisible()
   expect(optionalRequests).toEqual([])
   const compressedHomeBytes = compressedBytes(homeAssets)
-  // 280,000 bytes (~273 KiB) since 2026-10-26. It was 270,000 earlier that day,
-  // 260,000 from 2026-10-22,
+  // 285,000 bytes (~278 KiB) since 2026-12-14. It was 280,000 from 2026-10-26,
+  // 270,000 earlier that day, 260,000 from 2026-10-22,
   // before that 250,000, set when the page-load work landed. The notification
   // inbox bell (#2077) is on every page, so its store and projection ship in
   // the shell chunk Home loads: origin/develop measured 257,553 compressed
@@ -180,9 +180,11 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // and the row view is already a lazy chunk), which leaves roughly 6 KB of
   // headroom. The shared drag engine (useDragSort) that the sidebar
   // mounts on every page then took the build from 263,694 to 270,564 (#2079),
-  // so the budget moved to 280,000. Raise only with a measurement, not to
-  // silence a regression.
-  expect(compressedHomeBytes).toBeLessThan(280_000)
+  // so the budget moved to 280,000. The recent-chats shortcut (#4045) has to
+  // listen on every page, and its handler and title-rail list took the CI
+  // build to 280,102, so the budget moved to 285,000. Raise only with a
+  // measurement, not to silence a regression.
+  expect(compressedHomeBytes).toBeLessThan(285_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /Model for the new chat/ }).click()
