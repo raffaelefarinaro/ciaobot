@@ -242,7 +242,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-/* Content-sized, so the measured height is the composer's. */
+/* Content-sized, so the measured height is the header's and the composer's. */
 .quick-entry {
   flex: 0 0 auto;
   padding: var(--space-3);

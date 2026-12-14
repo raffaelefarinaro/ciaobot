@@ -52,9 +52,10 @@ const quickMessages = (page: Page) => page.evaluate(() => (window as unknown as 
 const prompt = (page: Page) => page.locator('#home-intake-prompt')
 const send = (page: Page) => page.getByRole('button', { name: 'Send', exact: true })
 
-test('renders only the composer and posts hello and its height', async ({ page }) => {
+test('renders only the wordmark header and the composer and posts hello and its height', async ({ page }) => {
   await openQuick(page, 'quick-entry-1')
   await page.goto('/quick')
+  await expect(page.locator('.quick-entry-header').getByRole('img', { name: 'Ciaobot' })).toBeVisible()
   await expect(prompt(page)).toBeVisible()
   await expect(prompt(page)).toBeFocused()
   await expect(page.locator('.chat-layout')).toHaveCount(0)
@@ -97,7 +98,6 @@ for (const theme of ['light', 'dark'] as const) {
       const composerBox = (await page.locator('.composer-surface').boundingBox())!
       expect(logoBox.height).toBeLessThanOrEqual(16)
       expect(logoBox.y + logoBox.height).toBeLessThanOrEqual(composerBox.y)
-      await expect(page.locator('.composer-bar > .home-intake-quick-mark')).toHaveCount(0)
       if (width === 680) expect(await spillingChips(page)).toEqual([])
       expect((await prompt(page).boundingBox())!.width).toBeGreaterThan(width / 2)
       await expect(send(page)).toBeInViewport({ ratio: 1 })
