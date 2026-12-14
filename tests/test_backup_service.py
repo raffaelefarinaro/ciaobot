@@ -59,10 +59,25 @@ def _git(repo: Path, *args: str) -> str:
         "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@e.com",
         "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
         "HOME": str(repo),
+        # No background maintenance in the working repositories: a detached
+        # `git maintenance run --auto` left behind by a commit writes lock files
+        # into the template while shutil.copytree is copying it, and the copy
+        # fails on a lock that vanished mid-walk. Git drops these variables
+        # before the receive-pack of a local push, so bare origins also get the
+        # setting in their own config (_quiet_bare).
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false",
+        "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0",
     }
     return subprocess.run(
         ["git", *args], cwd=str(repo), check=True, capture_output=True, text=True, env=env
     ).stdout.strip()
+
+
+def _quiet_bare(repo: Path) -> None:
+    """Keep a bare origin's receive-pack from starting background maintenance."""
+    _git(repo, "config", "maintenance.auto", "false")
+    _git(repo, "config", "gc.auto", "0")
 
 
 def _write(p: Path, text: str) -> None:
@@ -123,6 +138,7 @@ def _template(with_remote: bool) -> Path:
         if with_remote:
             remote = root / "origin.git"
             _git(root, "init", "-q", "--bare", "-b", "main", str(remote))
+            _quiet_bare(remote)
             _git(workspace, "remote", "add", "origin", str(remote))
             _git(workspace, "push", "-q", "-u", "origin", "main")
         _TEMPLATES[with_remote] = root
