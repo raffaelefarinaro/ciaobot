@@ -58,7 +58,8 @@ protocol GlobalHotKeyRegistering: AnyObject {
 /// `AppDelegate`'s production branch; no test ever registers a real hotkey.
 @MainActor
 final class CarbonHotKeyRegistrar: GlobalHotKeyRegistering {
-    private static let signature: OSType = 0x4342_4E43   // 'CBNC'
+    /// The one hotkey this app registers: signature 'CBNC', id 1.
+    nonisolated static let hotKeyID = EventHotKeyID(signature: 0x4342_4E43, id: 1)
     private var hotKey: EventHotKeyRef?
     private var handler: EventHandlerRef?
     private var onPress: (@MainActor () -> Void)?
@@ -73,8 +74,12 @@ final class CarbonHotKeyRegistrar: GlobalHotKeyRegistering {
             var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
             // The registrar lives for the app's lifetime, so the unretained
             // pointer stays valid for as long as the handler is installed.
-            let status = InstallEventHandler(GetApplicationEventTarget(), { _, _, userData in
-                guard let userData else { return OSStatus(eventNotHandledErr) }
+            let status = InstallEventHandler(GetApplicationEventTarget(), { _, event, userData in
+                // Another hotkey in this process is not ours to toggle on.
+                guard let userData,
+                      CarbonHotKeyRegistrar.isOwnHotKey(CarbonHotKeyRegistrar.pressedHotKeyID(of: event)) else {
+                    return OSStatus(eventNotHandledErr)
+                }
                 let registrar = Unmanaged<CarbonHotKeyRegistrar>.fromOpaque(userData).takeUnretainedValue()
                 MainActor.assumeIsolated { registrar.onPress?() }
                 return noErr
@@ -84,7 +89,7 @@ final class CarbonHotKeyRegistrar: GlobalHotKeyRegistering {
         var ref: EventHotKeyRef?
         let status = RegisterEventHotKey(
             chord.keyCode, chord.carbonModifiers,
-            EventHotKeyID(signature: Self.signature, id: 1),
+            Self.hotKeyID,
             GetApplicationEventTarget(), 0, &ref
         )
         guard status == noErr, let ref else { return false }
@@ -95,6 +100,24 @@ final class CarbonHotKeyRegistrar: GlobalHotKeyRegistering {
     func unregister() {
         if let hotKey { UnregisterEventHotKey(hotKey) }
         hotKey = nil
+    }
+
+    /// True only for this app's own hotkey: a press of any other registered
+    /// hotkey (or an event whose ID cannot be read) is passed on untouched.
+    nonisolated static func isOwnHotKey(_ id: EventHotKeyID?) -> Bool {
+        guard let id else { return false }
+        return id.signature == hotKeyID.signature && id.id == hotKeyID.id
+    }
+
+    /// The pressed hotkey's ID, read from the event's direct object.
+    nonisolated private static func pressedHotKeyID(of event: EventRef?) -> EventHotKeyID? {
+        guard let event else { return nil }
+        var id = EventHotKeyID()
+        let status = GetEventParameter(
+            event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+            nil, MemoryLayout<EventHotKeyID>.size, nil, &id
+        )
+        return status == noErr ? id : nil
     }
 }
 

@@ -132,6 +132,14 @@ final class NewChatShortcutTests: XCTestCase {
         XCTAssertEqual(presses, 1)
     }
 
+    func testOnlyOurHotKeyIDTriggersThePress() {
+        let ours = CarbonHotKeyRegistrar.hotKeyID
+        XCTAssertTrue(CarbonHotKeyRegistrar.isOwnHotKey(ours))
+        XCTAssertFalse(CarbonHotKeyRegistrar.isOwnHotKey(EventHotKeyID(signature: ours.signature, id: ours.id + 1)))
+        XCTAssertFalse(CarbonHotKeyRegistrar.isOwnHotKey(EventHotKeyID(signature: 0x5858_5858, id: ours.id)))
+        XCTAssertFalse(CarbonHotKeyRegistrar.isOwnHotKey(nil), "An event without a readable hotkey ID never toggles.")
+    }
+
     func testStopUnregisters() throws {
         let registrar = FakeHotKeyRegistrar()
         let controller = NewChatShortcutController(defaults: try makeDefaults(), registrar: registrar, onPress: {})
