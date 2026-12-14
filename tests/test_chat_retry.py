@@ -17,6 +17,7 @@ from starlette.testclient import TestClient
 
 from ciao.config import CiaoConfig
 from ciao.models import ResultEvent
+from ciao.schedules import ScheduleStore
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web import chat_service
@@ -25,7 +26,7 @@ from ciao.web.project_chats import ProjectChatManager
 from tests.conftest import attach_stub_mcp
 
 
-def _make_manager(tmp_path: Path) -> ProjectChatManager:
+def _make_manager(tmp_path: Path, *, schedule_store: ScheduleStore | None = None) -> ProjectChatManager:
     runtime = tmp_path / ".runtime"
     runtime.mkdir(parents=True, exist_ok=True)
     config = CiaoConfig(
@@ -41,6 +42,7 @@ def _make_manager(tmp_path: Path) -> ProjectChatManager:
         state_store=state,
         transcript_store=transcripts,
         path=runtime / "web_projects.json",
+        schedule_store=schedule_store,
     ))
 
 

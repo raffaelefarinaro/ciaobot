@@ -600,14 +600,13 @@ async def test_retrying_a_failed_schedule_settles_only_its_own_run(
 
 
 @pytest.mark.parametrize("already_served", [False, True])
+@pytest.mark.parametrize("interruption", ["none", "restart", "chat-save-only", "stop"])
 async def test_failed_network_retry_armed_during_classification_preserves_slot_ownership(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, already_served: bool,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, already_served: bool, interruption: str,
 ) -> None:
-    pcm = _make_manager(tmp_path)
     store = ScheduleStore(tmp_path / ".runtime")
-    pcm.schedule_store = store
+    pcm = _make_manager(tmp_path, schedule_store=store)
     project = pcm.create_project("Holder", workspace="personal")
-    chat = pcm.create_chat(project.project_id, title="Brief", model="opus")
     entry = store.create(
         daily_time_utc="08:00", timezone_name="UTC", prompt="brief", model="opus",
         chat_id=0, frequency="daily", web_project_id=project.project_id,
@@ -616,31 +615,54 @@ async def test_failed_network_retry_armed_during_classification_preserves_slot_o
     entry.created_at = "2026-09-01T00:00:00Z"
     entry.last_completed_on = "2026-09-02" if already_served else "2026-09-01"
     store.replace(entry)
-    manager = ScheduleManager(store=store, prepare_chat=lambda *args: chat.chat_id)
+    manager = ScheduleManager(store=store, prepare_chat=pcm.prepare_schedule_chat)
     await manager.tick(now=datetime(2026, 9, 2, 8, tzinfo=UTC))
     running = store.get(entry.schedule_id)
+    chat = pcm.get_chat(running.last_run_chat_id)
+    restarting = interruption in {"restart", "chat-save-only"}
 
     async def reply(chat_id, prompt, **kwargs):
         yield ResultEvent(type="result", result="done", is_error=False)
 
     async def classify(entry, outcome, *, chat_id):
+        provisional = store.get(entry.schedule_id)
         assert pcm.arm_network_retry(chat_id, entry.prompt) == "armed"
+        if interruption == "chat-save-only":
+            # Crash between the chat registry commit and schedule handoff.
+            store.replace(provisional)
+        if restarting:
+            raise asyncio.CancelledError
+        if interruption == "stop":
+            pcm.stop_chat_retry(chat_id)
         return False
 
     pcm.stream_chat = reply
     monkeypatch.setattr(pcm, "_schedule_run_needs_user", classify)
-    result = await pcm.dispatch_schedule(
+    dispatch = pcm.dispatch_schedule(
         running, running.prompt, "opus", "auto", "claude", target_chat_id=chat.chat_id,
     )
-    assert result["status"] == "retrying"
+    if restarting:
+        with pytest.raises(asyncio.CancelledError):
+            await dispatch
+        pcm._cancel_retry_task(chat.chat_id)
+        store = ScheduleStore(tmp_path / ".runtime")
+        pcm = _make_manager(tmp_path, schedule_store=store)
+        assert pcm.get_chat(chat.chat_id).retry_status == "pending"
+        assert store.get(entry.schedule_id).last_status == "retrying"
+        assert await ScheduleManager(store=store).catch_up(now=datetime(2026, 9, 2, 8, 20, tzinfo=UTC)) == []
+        assert store.get(entry.schedule_id).last_status == "retrying"
+    else:
+        result = await dispatch
+        assert result["status"] == ("error" if interruption == "stop" else "retrying")
 
     async def fail(chat_id, prompt, **kwargs):
         yield ResultEvent(type="result", result="failed", is_error=True)
 
-    pcm.stream_chat = fail
-    stream = pcm.try_chat_retry_now(chat.chat_id)
-    assert stream is not None
-    await _consume(stream)
+    if interruption != "stop":
+        pcm.stream_chat = fail
+        stream = pcm.try_chat_retry_now(chat.chat_id)
+        assert stream is not None
+        await _consume(stream)
     failed = store.get(entry.schedule_id)
     assert failed.last_status == "error"
     restarted = ScheduleManager(store=ScheduleStore(tmp_path / ".runtime"))

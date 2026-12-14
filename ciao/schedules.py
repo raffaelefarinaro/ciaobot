@@ -199,6 +199,7 @@ SYSTEM_STATE_FIELDS = {
     "last_status",
     "last_recovered_on",
     "last_dispatch_id",
+    "classifying_dispatch_id",
     "last_completed_on",
     "workspace",
     "model",
@@ -1269,6 +1270,11 @@ def stamp_run_outcome(
     # clean status protects it at restart without granting irreversible credit.
     # A superseded dispatch can no longer own a retry on this row.
     current = dispatch_is_current(entry, dispatch_id)
+    if current:
+        marker = dispatch_id if classifying else ""
+        if entry.classifying_dispatch_id != marker:
+            entry.classifying_dispatch_id = marker
+            changed = True
     if status in COMPLETED_RUN_STATUSES and not (classifying and current):
         slot = dispatch_slot(dispatch_id)
         if slot and slot > (entry.last_completed_on or ""):
@@ -1393,6 +1399,9 @@ class ScheduleEntry:
     # manual "Run now" started just before the cron slot) paired the newer
     # timestamp with the older run's result (issue #490).
     last_dispatch_id: str = ""
+    # A clean result awaiting the final retry check. A completed slot can
+    # have a second dispatch, so its completion day cannot identify this phase.
+    classifying_dispatch_id: str = ""
     # The latest occurrence day (YYYY-MM-DD, entry tz) for which *some* dispatch
     # produced a completed run — the slot it was dispatched for, not the day it
     # happened to finish on. Unlike ``last_status`` this is not scoped to the
@@ -1492,6 +1501,7 @@ RUN_STATE_FIELDS = frozenset({
     "last_status",
     "last_recovered_on",
     "last_dispatch_id",
+    "classifying_dispatch_id",
     "last_completed_on",
     "run_count",
     "fail_streak",
@@ -3425,8 +3435,10 @@ class ScheduleManager:
             )
         # Preserve a clean turn still in archive classification before its
         # dispatch identity is replaced. Its retry can no longer own this row.
-        if entry.last_status == "ok":
+        if (entry.last_status == "ok" and entry.last_dispatch_id
+                and entry.classifying_dispatch_id == entry.last_dispatch_id):
             stamp_run_outcome(entry, entry.last_dispatch_id, "ok")
+        entry.classifying_dispatch_id = ""
         dispatch_id = new_dispatch_id(slot_day)
         entry.last_dispatch_id = dispatch_id
         if is_agent_routine(entry) if agent_routine is None else agent_routine:
@@ -4088,7 +4100,8 @@ class ScheduleManager:
             base = dataclasses.replace(entry)
             if entry.schedule_id in self._dispatched_ids:
                 continue
-            if entry.last_status == "ok":
+            if (entry.last_status == "ok" and entry.last_dispatch_id
+                    and entry.classifying_dispatch_id == entry.last_dispatch_id):
                 # A restart during archive classification left a clean status
                 # but no final slot credit. No classifier is left to recheck.
                 if stamp_run_outcome(entry, entry.last_dispatch_id, "ok"):

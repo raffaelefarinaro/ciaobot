@@ -1213,6 +1213,7 @@ class ScheduleDispatcher:
             ):
                 outcome.question_requested = True
             needs_user = outcome.question_requested or outcome.permission_requested
+            classifying = False
             # A loop's own chat is never archived by its run: its archive policy is
             # manual, and the owner decides when the chat goes.
             if (
@@ -1223,6 +1224,7 @@ class ScheduleDispatcher:
                 # A restart during classification or archiving must not replay
                 # the completed turn. Only wall-clock runs have catch-up slots.
                 if schedule_support.dispatch_slot(_sched_dispatch_id):
+                    classifying = True
                     self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, "ok", classifying=True)
                 needs_user = await self._host._schedule_run_needs_user(
                     entry, outcome, chat_id=target_id
@@ -1271,6 +1273,21 @@ class ScheduleDispatcher:
             # have been armed without a new turn; do not archive it or report
             # that the run completed while the retry is pending.
             automatic_retry = note_pending_retry() or automatic_retry
+            # A retry may have already stopped or settled while classification
+            # was awaiting its model. Its result now owns the row and chat.
+            row_settled = False
+            if classifying and (store := getattr(self._host, "schedule_store", None)) is not None:
+                latest = store.get(_sched_schedule_id)
+                if latest is None or latest.classifying_dispatch_id != _sched_dispatch_id:
+                    row_settled = True
+                    needs_user = True
+                    if latest and latest.last_dispatch_id == _sched_dispatch_id and latest.last_status == "error":
+                        outcome.stream_error = True
+                        outcome.final_text = "The scheduled retry failed or was stopped."
+                elif chat_service._schedule_run_clean(outcome):
+                    # Close the classification window before archive awaits.
+                    self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, "ok")
+                    row_settled = True
             if chat_service._should_auto_archive_schedule_run(entry, outcome, needs_user=needs_user):
                 chat_meta = self._host._chats.get(target_id)
                 project_meta = (
@@ -1334,7 +1351,8 @@ class ScheduleDispatcher:
             # overlap: the health field belongs to the dispatch the row still names,
             # while a completed run credits the occurrence it was dispatched for
             # either way (issue #490).
-            self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, _row_status)
+            if not row_settled:
+                self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, _row_status)
             if care_run:
                 text = care_run_end_text(
                     outcome, _sched_status, counts=counts, needs=needs, error=_sched_error,
