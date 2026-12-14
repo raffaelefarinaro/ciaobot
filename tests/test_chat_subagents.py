@@ -502,7 +502,75 @@ async def test_an_empty_follow_up_result_is_skipped(tmp_path: Path) -> None:
     assert calls == []
 
 
+async def test_a_late_shell_settle_does_not_reopen_a_finished_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ciao.models import ToolUseEvent
+
+    pcm = _make_manager(tmp_path)
+    project, chat = _drain_chat(pcm, "late-shell-settle")
+    drained = asyncio.Event()
+    published: list[dict] = []
+
+    class _ShellSettleThenIdle:
+        background_work_outstanding = False
+
+        async def drain_events(self):
+            yield _result_event("The scheduled run finished.")
+            # The ACP shell poll can deliver this after the result. It is a
+            # quiet update: no ResultEvent follows it, and the reader stays open.
+            yield ToolUseEvent(type="tool_result", tool_use_id="finished-shell", polled_shell_settle=True)
+            drained.set()
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(pcm._events, "publish", published.append)
+    pcm._providers[chat.chat_id] = _ShellSettleThenIdle()  # type: ignore[assignment]
+
+    task = asyncio.create_task(pcm._drain_between_turns(chat.chat_id, project.project_id))
+    try:
+        await asyncio.wait_for(drained.wait(), timeout=2)
+        assert chat.last_response == "The scheduled run finished."
+        assert chat.chat_id not in pcm.active_stream_chat_ids()
+        assert [
+            event["type"] for event in published if event["type"].startswith("chat_streaming_")
+        ] == ["chat_streaming_started", "chat_streaming_done"]
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
 @pytest.mark.asyncio
+async def test_a_standalone_provider_tool_result_reaches_the_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ciao.models import ResultEvent, ToolUseEvent
+    from ciao.web.chat_broker import ChatStream
+
+    pcm = _make_manager(tmp_path)
+    project, chat = _drain_chat(pcm, "late-child-result")
+    pcm._providers[chat.chat_id] = _FakeProvider([
+        ToolUseEvent(type="tool_result", tool_use_id="child", subagent_status="completed"),
+        ResultEvent(type="result", result="", origin="task-notification"),
+    ])
+    streams: list[ChatStream] = []
+    register = pcm._broker.register
+
+    def record_stream(chat_id: str, stream: ChatStream) -> None:
+        streams.append(stream)
+        register(chat_id, stream)
+
+    monkeypatch.setattr(pcm._broker, "register", record_stream)
+    await pcm._drain_between_turns(chat.chat_id, project.project_id)
+
+    (stream,) = streams
+    frames = [frame async for frame in stream.subscribe()]
+    assert frames[0]["type"] == "tool_result"
+    assert frames[0]["tool_use_id"] == "child"
+    assert frames[0]["subagent_status"] == "completed"
+    assert chat.chat_id not in pcm.active_stream_chat_ids()
+
+
 async def test_a_follow_up_while_background_work_remains_replaces_the_park(
     tmp_path: Path,
 ) -> None:
