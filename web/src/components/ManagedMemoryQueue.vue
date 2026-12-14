@@ -2,10 +2,10 @@
   <section class="managed-queue" aria-labelledby="managed-queue-heading" :aria-busy="busy">
     <header class="managed-queue-header">
       <div>
-        <h2 id="managed-queue-heading">Memory proposals</h2>
-        <p>Draft a proposal from recent activity yourself or with Ciaobot in a chat.</p>
+        <h2 id="managed-queue-heading">Captured activity</h2>
+        <p>Open an item to draft a memory proposal yourself or with Ciaobot.</p>
       </div>
-      <button type="button" class="btn-small" :disabled="busy" @click="refresh()">Refresh</button>
+      <button type="button" class="rq-btn" :disabled="busy" @click="refresh()">Refresh</button>
     </header>
 
     <p v-if="error" role="alert" class="managed-queue-error">{{ error }}</p>
@@ -57,7 +57,14 @@
         </ul>
       </div>
       <details v-for="capture in page.captures" :key="capture.id" class="managed-queue-capture" @toggle="closeLinkedOnCollapse(capture, $event)">
-        <summary>{{ sourceLabel[capture.kind] }} <span class="managed-queue-source">· Evidence {{ capture.id.slice(0, 8) }}</span></summary>
+        <summary>
+          <AppIcon name="chevron" :size="16" />
+          <span class="managed-queue-label">
+            <strong>{{ sourceLabel[capture.kind] }}</strong>
+            <span class="rq-count" :title="capture.id">Evidence {{ capture.id.slice(0, 8) }}</span>
+          </span>
+          <span class="managed-queue-preview">{{ capture.evidence }}</span>
+        </summary>
         <p class="managed-queue-text">{{ capture.evidence }}</p>
         <div v-if="linkedExcerpt?.id === capture.id" class="managed-queue-form">
           <p class="managed-queue-source">Linked evidence · read only</p>
@@ -79,10 +86,10 @@
           </div>
         </form>
         <div v-else class="managed-queue-actions">
-          <button type="button" class="btn-small" :disabled="busy" @click="startDraft(capture)">Draft proposal</button>
-          <button v-if="capture.kind === 'external_care'" type="button" class="btn-small" :disabled="busy" @click="readLinked(capture, $event)">Read linked evidence</button>
-          <button v-else type="button" class="btn-small" :disabled="busy || !store.workspaceScopeReady" @click="draftInChat(capture)">Draft in chat</button>
-          <button type="button" class="btn-small" :disabled="busy" @click="discard(capture)">Discard evidence</button>
+          <button type="button" class="rq-btn rq-btn--primary" :disabled="busy" @click="startDraft(capture)">Draft proposal</button>
+          <button v-if="capture.kind === 'external_care'" type="button" class="rq-btn" :disabled="busy" @click="readLinked(capture, $event)">Read linked evidence</button>
+          <button v-else type="button" class="rq-btn" :disabled="busy || !store.workspaceScopeReady" @click="draftInChat(capture)">Draft in chat</button>
+          <button type="button" class="rq-btn rq-btn--ghost managed-queue-discard" :disabled="busy" @click="discard(capture)">Discard evidence</button>
         </div>
       </details>
       <button v-if="page.next_after" type="button" class="btn-small" :disabled="busy" @click="refresh(page.next_after)">Load more</button>
@@ -94,6 +101,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { api } from '../lib/api'
 import { useProjectStore } from '../stores/projects'
+import AppIcon from './AppIcon.vue'
 
 type SourceKind = 'chat_archive' | 'task_completion' | 'project_closure' | 'external_care'
 type Capture = { id: string; kind: SourceKind; evidence: string }
@@ -294,42 +302,66 @@ onBeforeUnmount(() => { generation++ })
 
 <style scoped>
 .managed-queue {
-  display: grid;
-  gap: 0.75rem;
-  padding-block: 1rem;
+  min-width: 0;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
+.managed-queue > :not(details) { margin: var(--space-4); }
 .managed-queue-header,
 .managed-queue-actions {
   display: flex;
   align-items: flex-start;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: var(--space-2);
 }
-.managed-queue-header { justify-content: space-between; }
-.managed-queue-header h2 { margin: 0; font-size: 1rem; }
+.managed-queue-header { align-items: center; }
+.managed-queue-header > div { flex: 1 1 16em; }
+.managed-queue-header h2 { margin: 0; font-size: var(--text-base); }
 .managed-queue-group h3 { margin: 0; color: var(--fg2); font-size: var(--text-sm); }
 .managed-queue-header p,
-.managed-queue-source { color: var(--fg2); }
+.managed-queue-source { color: var(--fg2); font-size: var(--text-sm); }
 .managed-queue-error { color: var(--error-text); }
 /* The shared squared tag (.rq-kind), set apart from the status text. */
 .managed-queue-tag { margin-inline-end: 0.25rem; }
 .managed-queue-list { padding: 0; margin: 0; list-style: none; }
-.managed-queue-list li,
-.managed-queue-capture { border-block-start: 1px solid var(--border); padding-block: 0.75rem; }
-.managed-queue-capture summary { cursor: pointer; }
-.managed-queue-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.managed-queue-form { display: grid; gap: 0.5rem; }
+.managed-queue-list li { border-block-start: 1px solid var(--border); padding-block: var(--space-3); }
+.managed-queue-capture { border-block-start: 1px solid var(--border); }
+.managed-queue-capture summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-height: var(--touch);
+  padding: var(--space-3) var(--space-4);
+  cursor: pointer;
+}
+.managed-queue-capture summary::-webkit-details-marker { display: none; }
+.managed-queue-capture summary:hover { background: var(--bg3); }
+.managed-queue-capture summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.managed-queue-label { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-1); }
+.managed-queue-preview { grid-column: 2; color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.managed-queue-capture[open] .managed-queue-preview { display: none; }
+.managed-queue-capture[open] svg { transform: rotate(90deg); }
+.managed-queue-capture > :not(summary) { margin: 0 var(--space-4) var(--space-4); }
+@container chat-pane (min-width: 640px) {
+  .managed-queue-capture > :not(summary) { margin-inline-start: calc(var(--space-4) + var(--space-5)); }
+}
+.managed-queue-text { white-space: pre-wrap; max-width: 72ch; }
+.managed-queue-actions, .managed-queue-form { margin-top: var(--space-3); }
+.managed-queue-discard { color: var(--error-text); margin-inline-start: auto; }
+.managed-queue-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
 .managed-queue-form textarea,
 .managed-queue-form input {
   color: var(--fg);
-  background: var(--bg2);
+  background: var(--bg);
+  border-radius: var(--radius);
   border: 1px solid var(--border-strong);
-  padding: 0.5rem;
+  padding: var(--space-2);
   font: inherit;
+  font-size: max(16px, var(--text-base));
 }
-@media (pointer: coarse) {
-  .managed-queue button,
-  .managed-queue-form input,
-  .managed-queue-capture summary { min-height: var(--touch); }
-}
+.managed-queue button, .managed-queue-form input { min-height: var(--touch); }
 </style>

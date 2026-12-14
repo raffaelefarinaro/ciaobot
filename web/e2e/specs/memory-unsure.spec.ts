@@ -155,7 +155,13 @@ test.describe('Memory › Unsure', () => {
     await boot(page, '/memory/unsure', '[data-unsure-row]')
 
     await expect(page.locator('.page-tag')).toContainText('Queue')
+    await expect(page.locator('[data-unsure-row]')).toHaveCount(12)
+    const history = page.getByRole('button', { name: /Previously checked/ })
+    await expect(history).toHaveAttribute('aria-expanded', 'false')
+    await history.press('Enter')
     await expect(page.locator('[data-unsure-row]')).toHaveCount(13)
+    await history.press('Space')
+    await expect(page.locator('[data-unsure-row]')).toHaveCount(12)
     await expect(page.locator('[data-unsure-count]')).toHaveText('1 of 12')
     await expect(detailTitle(page)).toHaveText(FIRST.title)
     await expect(page.locator('.mud-effect-line')).toHaveText(FIRST.proposal)
@@ -279,7 +285,7 @@ test.describe('Memory › Unsure', () => {
     state.conflictNext = true
     await page.getByRole('button', { name: `Dismiss: ${FIRST.title}` }).click()
     await expect(page.locator('[data-unsure-notice]')).toContainText('The list changed since this page read it')
-    await expect(page.locator('[data-unsure-row]')).toHaveCount(13)
+    await expect(page.locator('[data-unsure-row]')).toHaveCount(12)
   })
 
   test('Discuss opens a General chat and reload can reopen the same discussion', async ({ page }, testInfo) => {

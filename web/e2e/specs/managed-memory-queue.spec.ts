@@ -104,8 +104,11 @@ test('requires explicit confirmation to create a note from an approved proposal'
   })
 
   await boot(page, '/memory/queue?section=managed', '.managed-queue-capture')
-  const queue = page.getByRole('region', { name: 'Memory proposals' })
-  await queue.locator('summary').click()
+  const queue = page.getByRole('region', { name: 'Captured activity' })
+  await expect(queue.locator('summary')).toContainText(evidence)
+  await queue.locator('summary').press('Enter')
+  await expect(queue.locator('.managed-queue-preview')).toBeHidden()
+  await expect(queue.locator('.managed-queue-text')).toHaveText(evidence)
   await queue.getByRole('button', { name: 'Draft proposal' }).click()
   const statement = queue.getByRole('textbox', { name: 'Proposal statement' })
   await expect(statement).toHaveValue('')
