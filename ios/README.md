@@ -7,7 +7,15 @@ sheet, Siri/Shortcuts and haptics.
 
 ## Build and run
 
-Needs Xcode 16+ (the iOS 18 SDK) and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+Needs Xcode, [XcodeGen](https://github.com/yonaskolb/XcodeGen) and iOS 18+.
+For physical devices install stable Rust and run `rustup target add aarch64-apple-ios`.
+The app target builds the shared `../mac/Phonon` CPU decoder and bundles the
+SHA-256-verified Gradium Phonon 31M Q8 model and Toby voice (about 65 MB).
+The first build needs network access. English replies and Listen work offline,
+starting with the first sentence and streaming 80 ms buffers ahead of playback.
+If assets are missing or damaged, the app checks its cache and tries the pinned
+downloads before falling back to Apple speech. Simulator and other languages
+use Apple speech.
 
 ```bash
 cd ios
@@ -26,6 +34,46 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
 
 ## How it works
 
+- **On-device recognition.** `{op: "listen", id, language}` uses the selected
+  language (`auto` uses the device locale). On iOS 26+, dictation, conversation
+  and playback interruption detection use only Apple SpeechAnalyzer with an
+  installed language model. Only microphone permission is required. If the
+  model is unavailable, listening reports the affected locale and asks you
+  to choose an installed language. On iOS 18–25, Apple's legacy recognizer
+  requires on-device recognition and Speech Recognition permission, so the
+  app retains `NSSpeechRecognitionUsageDescription` for those versions.
+  Playback never prompts: without permission or a model the reply continues
+  without interruption detection.
+- **Trusted activation.** Microphone capture starts only after a genuine tap in
+  the paired main frame. The intent runs in an isolated WebKit content world,
+  so page scripts cannot forge a click. One activation starts one `listen`;
+  monitored playback may listen again only after a real transcript and for five
+  minutes. Leaving the page or the foreground clears that authorization.
+- **Foreground voice.** `{op: "conversation", active: true}` keeps the screen
+  awake between turns, including while waiting for a reply. Send `active: false`
+  on close. Capture and playback (including Listen) also keep the screen awake.
+  Backgrounding, navigating away, or an audio error releases the hold. If the
+  monitored playback engine cannot start, the app retries the first buffer
+  without microphone monitoring. Playback failures report `error` rather than `end`.
+- **Standalone dictation.** Add `continuous: true` to `listen` to record across
+  pauses and recognition segments without a silence deadline or 60-second cap.
+  Send `{op: "finish", id}` to collect the transcript or `{op: "cancel", id}` to discard.
+- **Conversation turns.** After the first words, the native bridge sends
+  `ciao-voice` events with `{id, type: "silence", text: "3350"}`. `text` is
+  the remaining milliseconds whenever the deadline changes, or `"0"` to clear
+  it. The page waits 350 ms after the last renewal, then shows a three-second countdown.
+  Pressing sends `{op: "extend", id}` every 800 ms while held. Each extension
+  resets the 3.35-second pause without starting the mic.
+  Speech at or above −54 dBFS renews the countdown while recognition catches
+  up, for at most six seconds after new words or an extension.
+  SpeechAnalyzer keeps one input stream across phrase boundaries and when
+  you interrupt a reply. Captions and the final transcript exclude playback
+  echo. On iOS 18–25, an early final commits one phrase and starts a fresh task
+  on the same input tap, including after a playback interruption. With segment
+  timings, up to 800 ms of audio after the last word can carry across the
+  switch. The operation ID, countdown and original 60-second recording cap
+  survive the switch. Manual finish and expiry stop capture and drain the
+  last task; a silent replacement keeps the earlier words.
 - **Pairing.** Scan the QR code in Settings → Devices (or
   type it). The app checks `/api/startup-status`, saves the origin, and the PWA's
   own login page signs you in. Plain HTTP only works for local-network addresses

@@ -548,6 +548,34 @@ In a narrow chat split, the composer hides the send shortcut hint to make
 room for its controls. The provider label can ellipsise if space is still
 tight; the model button retains its full accessible name and tooltip.
 
+### Native chat voice
+
+Apple Speech transcribes on device. Each recording sends `{ op: 'listen', id, language }` to the native bridge, adding `continuous: true` for standalone dictation. **Voice settings → Language** defaults to **Auto (device language)** and remembers the selection in `ciao.voice.language`.
+
+Standalone dictation writes directly into the normal message textarea at the caret or in place of a selection. Type anywhere without stopping capture. Recognition may revise dictated words but edits and deletions take precedence. Tap the microphone again to stop. Only sending the matching message can forward up to eight single-word spelling pairs to Workspace Care. They stay out of chat text, local history and retry storage. An abandoned or recovered draft carries no corrections.
+
+In timed voice mode, **Edit** requests `finish` and opens the transcript in place. The matching final can replace the preview until the first keystroke. **Continue dictating** appends another take; a pause returns to review. Only **Send** submits from review; **Use text** closes the dock with an editable draft. Navigation recovers the transcript without replacing the original draft selection.
+
+The Mac and iPhone apps expose `window.webkit.messageHandlers.ciaoVoice`. Regular browsers show no voice controls, even when browser speech synthesis is available. **Dictate** keeps the composer mounted and preserves keyboard focus. **Listen** beside **Fork** plays one answer without enabling the microphone. **Start voice mode** (Control–Option–V) uses the separate conversation dock and pauses for questions and approvals.
+
+**Voice settings → Output** saves the choice on this device. Each `speak` request, including **Listen**, carries `output: 'phonon'` (Toby, English, default) or `'apple'`. Phonon Q8 uses about 65 MB of local voice assets. Apple handles microphone transcription and non-English speech. Native `loading` updates appear in the dock or beside **Stop**. `ready` restores the current chunk’s caption; `fallback` explains the switch to Apple in a toast.
+
+The normal composer keeps **Dictate** beside Stop while the agent works. **Send** sends or queues the combined message. Leaving dictation saves recognized words as a draft unless explicitly discarded. In voice mode, **Thinking · Mic paused** means speech is not recorded. If the agent has not started speaking after four seconds, the app speaks a short committed update or one acknowledgement. Further progress cues are spaced at least twenty seconds apart. **Voice settings → Spoken replies** controls both updates and answers. Skip silences narration. End closes voice mode; use Stop in the normal composer to cancel the running turn.
+
+While **Thinking**, the paused microphone offers **Dictate follow-up**. Each tap starts one recording. Silence submits through the normal composer queue unless you choose **Edit** or **Use text**. If the agent finishes during capture, the transcript stays in place and sending starts a new turn. The microphone returns to its previous mute setting. The running task is never interrupted.
+
+During generation, speak complete sentences from the main agent’s visible text as they arrive. ACP does not generally label text phases, so a sentence spoken before a tool call can become a progress note. Explicit commentary uses the cue path. Never narrate reasoning, tool output or child deltas. At completion, continue with the unread tail. A spoken interruption before completion uses the normal message queue. For **Listen**, the message is already complete; native Phonon streams the audio without waiting for the whole message to render.
+
+For an automatic reply, `speak` carries `monitor: true` or `false` according to mic mute. Standalone playback and progress updates omit the field. `level` events drive the two traces; volume alone never changes turns. A native `interrupt` event promotes the same recognition session, preserving the opening words. A late playback `end` cannot end that capture.
+
+Standalone **Dictate** sends `continuous: true` on `listen`. Pauses and typing leave the microphone open until you finish. During voice conversations, including follow-ups, native `silence` events carry the remaining milliseconds in `text` (`0` clears the deadline). On Mac and iOS, the 3.35-second pause starts with 350 ms of quiet before the waveform switches to a three-second countdown. Speak again or activate **Keep talking** to renew the pause. The countdown is visual. Outside review, only a native final can trigger hands-free sending.
+
+`{op: 'conversation', active: boolean}` tells iOS when the voice session spans multiple requests, including the wait for an answer. Leaving the session releases its screen-awake request.
+
+Only explicit **Listen** playback changes the message action to **Stop**. Automatic narration uses **Skip** in the voice dock, including after streamed speech becomes a saved reply.
+
+For device QA, try a short clap and then a full sentence over a spoken reply. Check the speaker at normal volume as well as headphones. The clap and speaker echo should leave playback running; sustained speech should stop it and submit the sentence once, including its first word. Repeat while muted and with standalone **Listen**: neither should capture speech.
+
 ### Chat permission mode picker
 
 The normal chat composer model picker changes the saved permission mode for that chat through the existing chat update API. The control is `PermissionModeMenu.vue`, a Reka radio menu button (the shared `MenuSelect.vue`, which the narrow footer's Thinking control also uses) under the model list: the button names the current mode and what it allows, the menu lists the four modes, and the button is `aria-disabled` while a write is pending. A pick with a pointer keeps the picker open: `ModelSelector` ignores outside-interaction events that come from a menu layer or from a menu item already unmounted by the pick. `model-picker-footer.spec.ts` picks with a mouse and a tap. Changes apply to subsequent turns, not a reply already running; queued or external turns may start before the write settles. The picker shows that as one line (*Applies to your next message, not a reply already running.*) and keeps the full sentence as the button's `aria-describedby` and the line's tooltip. While pending, ordinary sends from that composer are paused without clearing the draft, while Stop and recovery remain available. `touch-targets.spec.ts` covers the picker and its menu at constrained viewport sizes, a 195px-wide (200% zoom) phone and touch targets; component coverage lives in `ChatPanelRetry.test.ts`, `PermissionModeMenu.test.ts`, `ModelSelector.test.ts` and `ComposerModelPickerLayout.test.ts`.
