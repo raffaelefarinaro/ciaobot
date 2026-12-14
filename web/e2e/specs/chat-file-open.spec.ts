@@ -158,7 +158,10 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   // which moves out of ChatPanel into a chunk of its own: a local build
   // measured 435,405 before and 437,112 after (+1,707), so the budget moves
   // to 440,000.
-  expect(compressedBytes(assets)).toBeLessThan(440_000)
+  const chatBytes = compressedBytes(assets)
+  // Printed so a CI log records the measurement a budget change cites.
+  console.log(`bundle budget: direct chat ${chatBytes} compressed bytes`)
+  expect(chatBytes).toBeLessThan(440_000)
 })
 
 test('Home loads chat and file code only when the user needs it', async ({ page }, testInfo) => {
@@ -205,6 +208,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // build measured 289,547 before and 290,376 after (+829), so the budget
   // moves to 292,000. Raise only with a measurement, not to silence a
   // regression.
+  console.log(`bundle budget: Home ${compressedHomeBytes} compressed bytes`)
   expect(compressedHomeBytes).toBeLessThan(292_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
