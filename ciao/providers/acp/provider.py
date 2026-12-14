@@ -747,11 +747,14 @@ class AcpProvider(BaseProvider):
                 )) as stream:
                     async for event in stream:
                         if isinstance(event, ResultEvent) and attachment is not None and registry is not None:
+                            completed = not event.is_error and not event.stopped
                             if attachment.on_turn_end is not None:
-                                attachment.on_turn_end(not event.is_error and not event.stopped)
+                                attachment.on_turn_end(completed)
                                 notified = True
-                            registry.end_execution(attachment.bearer)
-                            registry.revoke(attachment.bearer)
+                            if completed:
+                                registry.complete_linked_turn(credential, attachment.bearer)
+                            else:
+                                registry.revoke(attachment.bearer)
                             managed_started = False
                             managed_completed = True
                         yield self._seen(event)

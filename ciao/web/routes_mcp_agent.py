@@ -107,16 +107,17 @@ class ManagedMcpEndpoint:
         # A provider process presents its fixed credential; it stands for the
         # grant of the turn that process runs now.
         token = service.registry.resolve(presented) if presented else ""
+        between_turns = bool(presented and not token)
         access = await service.registry.verify_token(token) if token else None
         if access is None or "ciaobot" not in access.scopes:
-            if presented and service.registry.note_rejected(presented):
-                # The process is known, but has no authority between turns.
-                # A 401 can send MCP clients into OAuth for an engine-owned
-                # credential. Still require fresh discovery after the refusal.
+            # A normally completed turn leaves discovery intact. Other
+            # refusals of linked credentials still require fresh discovery.
+            # Neither should send clients into OAuth for the engine's credential.
+            if between_turns or (presented and service.registry.note_rejected(presented)):
                 logger.info("Refused a managed agent request with no current turn grant.")
                 await PlainTextResponse(
                     "Ciaobot tools require an active chat turn. No sign-in is needed.",
-                    status_code=403,
+                    status_code=409 if between_turns else 403,
                 )(scope, receive, send)
                 return
             await reject(401)

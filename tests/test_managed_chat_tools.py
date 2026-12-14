@@ -1842,10 +1842,10 @@ async def test_a_process_credential_stands_for_the_linked_turn_grant(tmp_path, m
         assert registry.begin_execution(second, unattended=False)
         # Between turns (grant revoked) and after the process ends (unlinked)
         # the credential authorizes nothing.
-        registry.revoke(second)
+        registry.complete_linked_turn(credential, second)
         async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {credential}"}) as http:
             response = await http.post(service.mcp_url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-            assert response.status_code == 403
+            assert response.status_code == 409
             assert "www-authenticate" not in response.headers
         registry.unlink(credential)
         assert registry.resolve(credential) == credential
@@ -1859,6 +1859,7 @@ async def test_revoking_a_chat_closes_its_linked_process_credential(tmp_path, mo
     registry = service.registry
     token = service.attachment_for_chat(world.caller, world.caller_project).bearer
     registry.link("process-credential", token)
+    assert registry.mark_discovered("process-credential")
     assert await registry.verify_token(registry.resolve("process-credential")) is not None
     world.pcm._revoke_mcp_chat(world.caller.chat_id)
     assert await registry.verify_token(registry.resolve("process-credential")) is None

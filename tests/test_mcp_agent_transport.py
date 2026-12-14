@@ -1487,6 +1487,19 @@ async def test_rejections_before_reading_body(tmp_path, monkeypatch) -> None:
                 response = await client.post(service.mcp_url, headers=headers, content=NeverRead())
                 assert response.status_code in (400, 401, 403, 413)
 
+        credential = "discovered-process"
+        service.registry.link(credential, token)
+        assert service.registry.mark_discovered(credential)
+        assert service.registry.begin_execution(token, unattended=False)
+        service.registry.complete_linked_turn(credential, token)
+        headers = {"Authorization": f"Bearer {credential}"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as client:
+            response = await client.post(service.mcp_url, headers=headers, content=NeverRead())
+            assert response.status_code == 409
+            service.registry.unlink(credential)
+            response = await client.post(service.mcp_url, headers=headers, content=NeverRead())
+            assert response.status_code == 401
+
 
 @pytest.mark.asyncio
 async def test_bounded_json_and_methods(tmp_path, monkeypatch, caplog) -> None:
