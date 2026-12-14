@@ -1,5 +1,5 @@
 <template>
-  <section class="home-intake" aria-labelledby="home-intake-title">
+  <section class="home-intake" :class="{ 'home-intake--quick': quick }" aria-labelledby="home-intake-title">
     <!-- The composer is the page's subject, so it carries no visible headline;
          the heading stays for the document outline and screen readers. -->
     <h1 id="home-intake-title" class="sr-only">Start new work</h1>
@@ -12,13 +12,14 @@
 
     <SlashCommandPicker
       v-if="slash.visible.value"
-      class="home-intake-commands"
       :commands="slash.matches.value"
       :highlight="slash.highlight.value"
       @pick="slash.insert($event)"
       @highlight="slash.highlight.value = $event"
     />
 
+    <p v-if="quick && quickError" role="alert" class="hint home-intake-quick-error">{{ quickError }}</p>
+    <p v-if="quick && quickNotice" role="status" class="hint home-intake-quick-notice">{{ quickNotice }}</p>
     <ComposerSurface
       as="form"
       class="home-intake-form"
@@ -146,10 +147,11 @@
         <button
           type="submit"
           class="send-btn"
-          :disabled="starting || inPlacePending > 0 || !hasProjects"
-          :aria-label="starting ? 'Opening…' : hasDraft ? 'Send' : 'New chat'"
+          :disabled="starting || inPlacePending > 0 || !hasProjects || (quick && !prompt.trim())"
+          :aria-label="starting ? 'Opening…' : quick || hasDraft ? 'Send' : 'New chat'"
           :aria-keyshortcuts="hasDraft ? sendKeyshortcuts : undefined"
-          :title="hasDraft ? `Send (${sendChord})` : 'New chat'"
+          :aria-describedby="quick && staged.length && !prompt.trim() ? 'home-intake-quick-hint' : undefined"
+          :title="quick && !prompt.trim() ? 'Type a message to send' : hasDraft ? `Send (${sendChord})` : 'New chat'"
         >
           <span v-if="starting" class="home-intake-spinner" aria-hidden="true" />
           <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -159,6 +161,7 @@
         </button>
       </div>
     </ComposerSurface>
+    <p v-if="quick && staged.length && !prompt.trim()" id="home-intake-quick-hint" class="hint">Add a message to send the attachments.</p>
     <template v-if="modelRequested">
       <p v-if="store.workspaceRegistryStatus === 'error'" role="alert">Workspace list unavailable.
         <button type="button" class="btn-small" aria-label="Retry workspace list for new chat models" @click="store.fetchWorkspaces()">Retry</button>
@@ -174,6 +177,8 @@
 </template>
 
 <script lang="ts">
+import type { QuickRetry } from '../lib/quickSend'
+
 type StagedItem = { id: number; name: string } & (
   | { file: File; image: boolean; grantId?: never }
   | { grantId: string; file?: never; image: false }
@@ -185,6 +190,9 @@ interface HomeDraft {
   preferredProjectId: string
   selectedModel: NewChatRuntime | null
   starting: boolean
+  /** Quick variant: the chat a failed send created, kept for a retry with the
+   *  same project and model, with the staged items (by id) already uploaded into it. */
+  quickRetry: QuickRetry | null
 }
 
 // Home unmounts when a chat opens. Keep drafts for the lifetime of the
@@ -199,7 +207,7 @@ function homeDraftFor(store: ReturnType<typeof useProjectStore>, workspace: stri
   }
   let draft = drafts.get(workspace)
   if (!draft) {
-    draft = reactive({ prompt: '', staged: [], attachmentSequence: 0, preferredProjectId: '', selectedModel: null, starting: false })
+    draft = reactive({ prompt: '', staged: [], attachmentSequence: 0, preferredProjectId: '', selectedModel: null, starting: false, quickRetry: null })
     drafts.set(workspace, draft)
   }
   return draft
@@ -236,6 +244,15 @@ const ComposerDropOverlay = defineAsyncComponent(() => import('./ComposerDropOve
 const ComposerImageChip = defineAsyncComponent(() => import('./ComposerImageChip.vue'))
 const ComposerUploadProgress = defineAsyncComponent(() => import('./ComposerUploadProgress.vue'))
 
+// `quick` is the composer alone on /quick (Ciaobot for Mac's New Chat panel):
+// Send needs text, the first message goes over HTTP so its acceptance is known,
+// and nothing is staged in or written to the store's shared localStorage maps.
+const props = withDefaults(defineProps<{ variant?: 'home' | 'quick' }>(), { variant: 'home' })
+const emit = defineEmits<{ sending: []; sendFailed: []; created: [chatId: string] }>()
+const quick = computed(() => props.variant === 'quick')
+const quickError = ref('')
+const quickNotice = ref('')
+
 const store = useProjectStore()
 const draft = shallowRef(homeDraftFor(store, store.activeWorkspace))
 watch(() => store.activeWorkspace, workspace => {
@@ -265,6 +282,7 @@ const { uploads, trackUpload } = useComposerUploads()
 const promptEl = ref<HTMLTextAreaElement>()
 watch(prompt, () => resizeComposerInput(promptEl.value), { flush: 'post' })
 const slash = useSlashCommands({ draft: prompt, input: promptEl })
+watch(prompt, () => { quickError.value = '' })
 const incoming = ref<SharedContent | null>(null)
 const shareError = ref('')
 let mounted = true
@@ -457,12 +475,14 @@ const dropOverlay = ref<InstanceType<typeof ComposerDropOverlay>>()
 
 function stageFiles(files: File[]): void {
   if (starting.value) return
+  quickError.value = ''
   for (const file of files) {
     staged.value.push({ id: ++draft.value.attachmentSequence, name: file.name || 'pasted image', image: isImageUpload(file), file })
   }
 }
 
 function removeStaged(id: number): void {
+  quickError.value = ''
   staged.value = staged.value.filter(item => item.id !== id)
 }
 
@@ -648,6 +668,30 @@ async function attachStaged(chatId: string, projectId: string, items: StagedItem
   return ok
 }
 
+// ── Quick variant ────────────────────────────────────────────────────
+function discardQuickRetry(): void {
+  const retry = draft.value.quickRetry
+  draft.value.quickRetry = null
+  quickError.value = ''
+  quickNotice.value = ''
+  // The engine keeps empty chats; delete the abandoned one only if still empty.
+  if (retry) void store.discardEmptyChat(retry.chatId)
+}
+
+/** Trigger (b): the bar closes (Escape) while the failure line is showing. */
+function discardFailedSend(): void {
+  if (quick.value && quickError.value) discardQuickRetry()
+}
+
+// Trigger (c): the person cleared the composer, so nothing is left to retry.
+watch(() => !prompt.value.trim() && !staged.value.length, empty => {
+  if (quick.value && empty && draft.value.quickRetry && !starting.value) discardQuickRetry()
+})
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : 'The request failed.'
+}
+
 function onSubmit(): void {
   void startWork()
 }
@@ -694,11 +738,14 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
   if (starting.value || inPlacePending.value || !hasProjects.value) return
   const workspace = options.workspace || store.activeWorkspace
   const submitted = homeDraftFor(store, workspace)
+  // The engine refuses an empty first prompt, so the quick bar needs text.
+  if (quick.value && !options.rememberOnly && !submitted.prompt.trim()) return
   const text = submitted.prompt
   const message = options.rememberOnly ? '' : text.trim()
   const items = submitted.staged.slice()
   const runtime = submitted.selectedModel ?? undefined
   const stillHere = () => mounted && store.activeWorkspace === workspace
+  let sendingEmitted = false
   submitted.starting = true
   try {
     // The chip already names where this chat goes, so sending uses it
@@ -714,6 +761,36 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
 
     if (options.rememberOnly) {
       preferredProjectId.value = projectId
+      return
+    }
+
+    if (quick.value) {
+      const project = store.projects.find(p => p.project_id === projectId)
+      if (project?.workspace !== workspace) return
+      quickError.value = ''
+      quickNotice.value = ''
+      emit('sending')
+      sendingEmitted = true
+      // Quick-only code: Home never downloads it.
+      const { quickSend } = await import('../lib/quickSend')
+      await quickSend({
+        store,
+        draft: submitted,
+        projectId,
+        runtime,
+        items,
+        message,
+        text,
+        trackUpload,
+        setNotice: notice => { quickNotice.value = notice },
+        fail: failure => { quickError.value = failure; emit('sendFailed') },
+        discardRetry: discardQuickRetry,
+        created: chatId => {
+          slash.dismiss()
+          quickNotice.value = ''
+          emit('created', chatId)
+        },
+      })
       return
     }
 
@@ -742,14 +819,31 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
     if (submitted.prompt === text) submitted.prompt = ''
     if (stillHere()) slash.dismiss()
   } catch (error) {
-    store.pushErrorToast(
-      'Could not start the work',
-      error instanceof Error ? error.message : 'The request failed.',
-    )
+    if (quick.value) {
+      quickError.value = `Could not start the chat. ${errorText(error)}`
+      if (sendingEmitted) emit('sendFailed')
+    } else {
+      store.pushErrorToast(
+        'Could not start the work',
+        error instanceof Error ? error.message : 'The request failed.',
+      )
+    }
   } finally {
     submitted.starting = false
   }
 }
+
+function focus(): void {
+  promptEl.value?.focus()
+}
+
+defineExpose({
+  focus,
+  discardFailedSend,
+  escapeTaken: computed(() => slash.visible.value || showModelPicker.value || modelPickerPending.value || starting.value),
+  layerOpen: computed(() => showModelPicker.value || modelPickerPending.value),
+  sending: computed(() => starting.value),
+})
 </script>
 
 <style scoped>
@@ -774,16 +868,9 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
   margin: 0 auto;
   text-align: left;
 }
-
-.home-intake-commands {
-  margin-bottom: 6px;
-}
-
-/* The Home form's lid: the shared rule drops the bottom border so the chat
-   picker sits flush on its composer, but here the list closes above the form. */
-.home-intake-commands.commands-picker {
-  border-bottom: 1px solid var(--border);
-  border-radius: 10px;
+.home-intake--quick {
+  width: 100%;
+  margin: 0;
 }
 
 .home-intake-form { position: relative; }

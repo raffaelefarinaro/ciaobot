@@ -61,6 +61,7 @@ rounded:
   sm: 6px
   md: 10px
   lg: 14px
+  composer: 28px
   full: 9999px
 spacing:
   xs: 4px
@@ -107,6 +108,11 @@ components:
     textColor: "{colors.text}"
     rounded: "{rounded.lg}"
     width: 520px
+  composer:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.text}"
+    rounded: "{rounded.composer}"
+    padding: 7px
 ---
 
 # Ciaobot Design System
@@ -179,13 +185,14 @@ Use tonal layers, space and hairlines for hierarchy. Reserve shadows for overlap
 
 ## Shapes
 
-Reuse production spacing and radius roles. Squared tags label attributes; pills carry counts, selection or a compact status control. Keep borders structural: a slim edge can mark active navigation, while warning callouts and quotations use quiet perimeter or divider lines. Avoid decorative stripes, glass and stacks of nested cards.
+Reuse production spacing and radius roles. Squared tags label attributes; pills carry counts, selection or a compact status control. The prompt surface (chat, Home and /quick composer, and the archived-chat notice in its place) uses `--radius-composer` (28px) at every width; its bar controls, attachment chips and the notice's buttons are pills so they sit concentric inside it. Single-line fields, search boxes and other text areas keep the input radius (`--radius`, 10px). Keep borders structural: a slim edge can mark active navigation, while warning callouts and quotations use quiet perimeter or divider lines. Avoid decorative stripes, glass and stacks of nested cards.
 
 ## Components
 
 - Reuse the closest shared pattern, component, primitive or token. Extend shared primitives with a named variant rather than restyling them per container. Use `AppIcon.vue` for icons and one shared component for a shared fact or action. Keep destructive actions distinct and clearly named; confirm irreversible consequences where appropriate.
 - Home and chat use the same composer surface and attachment controls. Home's additional project chip names where the first message will go; attaching something there does not send it.
 - On Mac and iPhone, Dictate inserts editable text at the caret, replaces a selection or appends to the draft. An empty composer also offers Start voice mode. Keep voice controls on one row, with a compact **End** button. **Thinking · Mic paused** shows a crossed-out microphone without an idle waveform. Tap it to dictate a follow-up without stopping the running task. Queue it after the pause, or choose **Edit** to review it first. Spoken progress uses the output trace only. During replies the agent’s waveform sits above the microphone trace in a different colour. Sustained speech interrupts the reply; muting disables interruption. Switching chats pauses voice; ending forgets it. Only the native apps show **Listen** beside **Fork**. Reading an individual answer does not start voice mode.
+- The quick entry bar (`/quick`, shown in Ciaobot for Mac's New Chat panel) is Home's composer alone: the same project and model chips, Attach button and send button, and no page chrome. Because it floats over other apps, a small header above the composer shows the Ciaobot wordmark at its small size, theme-matched (ink on light, off-white on dark); the image's alt is its one accessible name, it takes no focus, and it stays in the error states. Attached files ride the first message. Send stays disabled until there is text. A failed send shows one inline line above the composer and keeps the text and attachments. Its pickers open as sheets inside the grown panel; Escape closes the open picker or list first, then the bar, and never while a send is in flight.
 - The New chat project picker fits inside the available viewport. Its title and workspace hint stay visible while the list scrolls independently; arrow-key focus brings the selected project into view.
 - **Voice settings → Output** applies to both spoken replies and **Listen**. English defaults to Phonon · Toby. Keep Apple available, show model preparation in place, and offer Skip during preparation and playback. End closes voice mode. Keep the normal turn Stop in the text composer.
 - Apple Speech transcribes on device. **Voice settings → Language** defaults to **Auto (device language)** and remembers the choice on this device. Keep output selection independent.
@@ -202,11 +209,11 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 - File viewers keep Download available for accessible originals even when no preview can be shown. MP4 previews use the browser's playback controls, start paused and preserve playback when a chat turn finishes.
 - File previews display larger text as read-only plain text. Above 10 MiB, offer **Display anyway** when the file is within the 50 MiB preview limit, alongside **Download original**.
 - Opening a chat lands on the latest message and follows late transcript layout changes while the reader stays at the bottom. Scrolling up lets the reader keep their place. Only the reader's own wheel, touch, key or scrollbar input releases the bottom; a row shrinking or the live turn growing does not.
-- Clicking or tapping the open chat title shows up to five other active chats recently opened in the same workspace on this browser. Rows show the project and the shared live chat status glyphs. Keep title-rail swipe, arrow navigation and double-click rename available.
+- Clicking or tapping the open chat title shows up to five other active chats recently opened in the same workspace on this browser. Rows show the project and the shared live chat status glyphs. Keep title-rail swipe, arrow navigation and double-click rename available. Option/Alt+R (Command+R in the Mac app) opens it from anywhere in the chat, including the composer, with the first row focused; Up/Down move with wrap, Home/End jump, Enter opens, Esc returns to the title, and the chord again steps to the next row.
 - The phone chat header’s ⋯ menu carries the sidebar’s conversation actions for the open chat alongside Chat details, Notifications and Back. Move lists projects in the same workspace; Archive and Delete retain their confirmations.
 - When the phone keyboard leaves too little room for both cards and the composer, scroll the chat column to keep the focused draft and its footer in view rather than squeezing the composer.
 - A requested input is a plain-text Needs you form with labelled native choices and text fields. Submit answer supplies information, not consent to another action; Dismiss does not continue the chat. Keep the composer draft intact and make retryable conflicts visible.
-- A suggested command and its explanation take the full card width. Type it in a terminal, Copy and Not now share a wrapping action row. Copy success uses the shared toast, and the row reserves room for I ran it so revealing it does not resize the card. Dismissing keeps the same command from being offered again in the current chat session.
+- A suggested command and its explanation take the full card width. Type it in a terminal, Copy and Not now share a wrapping action row. Copy success uses the shared toast, and the row reserves room for I ran it so revealing it does not resize the card. I ran it acknowledges the command, continues the chat and closes the suggestion's terminal pane without ending its shell. Dismissing keeps the same command from being offered again in the current chat session.
 - Provider handoffs name the registered provider settings destination, never a model-supplied URL or command. Claude.ai account settings open in a separate tab; CLI settings require a host-browser click and a fresh workspace terminal. Opening either is not proof of sign-in. Check connection is a separate, one-time user action; dismissal does not undo input already sent to a terminal.
 - Home and Settings → Providers offer the same terminal action for a CLI older than the release-tested version. The Settings notice is visible with sign-in guidance collapsed; copy is secondary. Starting an update is not proof that it finished.
 - Mail draft handoffs are editable, transient Needs you forms. Copy draft transfers plain text and an attachment checklist only; files are not copied, the proposed From account is not verified, and Ciaobot does not send or create a provider draft. Continue chat is a separate unsent-status acknowledgement; Not now dismisses without continuing. Keep errors and focus local to the form.
@@ -239,7 +246,10 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
   complete supported change names its exact text, destination and timing for
   approval; incomplete legacy items open an unsent discussion draft. Sources
   lead the detail on both widths. Previously checked ambiguous items must not
-  be described as a specific approved change.
+  be described as a specific approved change. Keep previously checked findings
+  collapsed by default, even when nothing is waiting. Expanded history retains
+  sources and undo without asking for comments. Captured activity uses one
+  review window with source, evidence ID and a single-line preview per disclosure.
 - Chat details keeps **Unsure discussion** as the chat’s origin after archive
   or a list rewrite. **Open finding** selects only a freshly verified link.
   A missing link never selects a matching line of text or implies resolution.

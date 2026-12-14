@@ -220,8 +220,8 @@ async def test_an_attended_self_reload_does_not_refill_the_turn_budget(tmp_path:
     dispatcher = AgentDispatcher(service)
     observed: list[list[str]] = []
 
-    async def no_pop(_chat_id: str) -> bool:
-        return True  # the scripted provider stays; the next turn still gets a fresh grant
+    async def no_pop(_chat_id: str) -> str:
+        return "reloaded"  # the scripted provider stays; the next turn still gets a fresh grant
 
     monkeypatch.setattr(pcm, "reload_provider", no_pop)
 

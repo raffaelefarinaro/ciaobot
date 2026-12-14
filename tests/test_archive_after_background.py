@@ -16,9 +16,8 @@ from tests.test_acp_provider import _text_turn, _until
 from tests.test_chat_teardown_refusal import _chat, _make_manager
 
 
-@pytest.mark.parametrize("path", ["reuse", "rediscover", "host"])
+@pytest.mark.parametrize("path", ["reuse", "late_call", "host"])
 async def test_fresh_archive_review_after_completion(tmp_path, monkeypatch, path):
-    late_call = path == "rediscover"
     pcm = _make_manager(tmp_path)
     pcm._config.persist_workspace_registry()
     _, chat = _chat(pcm)
@@ -29,16 +28,13 @@ async def test_fresh_archive_review_after_completion(tmp_path, monkeypatch, path
     service = pcm._mcp_service
     service.bind(plane)
 
-    def scenario(*answers, new_session="ses_root"):
-        return write_scenario(
-            tmp_path, provider_id="opencode", sessions=[new_session],
-            initialize={"mcpCapabilities": {"http": True}, "loadSession": True},
-            spec_extension_notifications=OPENCODE.extension_notifications,
-            spec_continues_after_shell=True, spec_quiet_period_s=0.1,
-            prompts=[_text_turn(answer) for answer in answers],
-        )
-
-    spec, _ = scenario("Checking CI", "Verified green")
+    spec, _ = write_scenario(
+        tmp_path, provider_id="opencode", sessions=["ses_root"],
+        initialize={"mcpCapabilities": {"http": True}, "loadSession": True},
+        spec_extension_notifications=OPENCODE.extension_notifications,
+        spec_continues_after_shell=True, spec_quiet_period_s=0.1,
+        prompts=[_text_turn("Checking CI"), _text_turn("Verified green")],
+    )
     monkeypatch.setattr(OpencodeAcpProvider, "spec", spec)
     monkeypatch.setattr(OpencodeAcpProvider, "delete_session", AsyncMock(return_value=True))
     monkeypatch.setattr(pcm, "run_archive_postprocess", AsyncMock())
@@ -103,11 +99,10 @@ async def test_fresh_archive_review_after_completion(tmp_path, monkeypatch, path
                 native.on_update({"sessionId": "ses_root", **_text_turn("CI passed")["steps"][0]})
                 await _until(lambda: pcm._broker.get(cid) is not None)
                 assert pcm._broker.get(cid).background
-            if late_call:
-                # A rejected process credential forces a respawn. Its script starts at prompt zero.
-                scenario("Verified green", new_session="unexpected_new_session")
+            if path == "late_call":
                 late = await rpc("tools/call", {"name": "chat", "arguments": {"action": "archive"}})
-                assert late.status_code == 401
+                assert late.status_code == 409
+                assert "www-authenticate" not in late.headers
             await _until(lambda: check["completed_at"])
             assert check["status"] == "completed", check
             await _until(lambda: len(sessions) == 2 or pcm._broker.get(cid) is None)
@@ -117,7 +112,7 @@ async def test_fresh_archive_review_after_completion(tmp_path, monkeypatch, path
             assert wake.prompt_text.count("archive conditions") == 1
             if path == "host":
                 assert "background run finished" in wake.prompt_text
-            assert len(credentials) == (2 if late_call else 1)
+            assert len(credentials) == 1
             assert provider.current_session_id == chat.session_id == "ses_root"
             assert wake.managed_mcp.generation != first.managed_mcp.generation
             assert chat.user_turn_count == 2 and chat.user_turn_origin["1"] == "background_run"

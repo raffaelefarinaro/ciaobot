@@ -170,8 +170,8 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   await expect(page.getByRole('button', { name: /Model for the new chat/ })).toBeVisible()
   expect(optionalRequests).toEqual([])
   const compressedHomeBytes = compressedBytes(homeAssets)
-  // 280,000 bytes (~273 KiB) since 2026-10-26. It was 270,000 earlier that day,
-  // 260,000 from 2026-10-22,
+  // 290,000 bytes (~283 KiB) since 2026-12-14. It was 285,000 earlier that
+  // day, 280,000 from 2026-10-26, 270,000 earlier that day, 260,000 from 2026-10-22,
   // before that 250,000, set when the page-load work landed. The notification
   // inbox bell (#2077) is on every page, so its store and projection ship in
   // the shell chunk Home loads: origin/develop measured 257,553 compressed
@@ -180,9 +180,19 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // and the row view is already a lazy chunk), which leaves roughly 6 KB of
   // headroom. The shared drag engine (useDragSort) that the sidebar
   // mounts on every page then took the build from 263,694 to 270,564 (#2079),
-  // so the budget moved to 280,000. Raise only with a measurement, not to
-  // silence a regression.
-  expect(compressedHomeBytes).toBeLessThan(280_000)
+  // so the budget moved to 280,000. The recent-chats shortcut (#4045) has to
+  // listen on every page, and its handler and title-rail list took the CI
+  // build to 280,102, so the budget moved to 285,000 on 2026-12-14. The quick
+  // entry page (/quick, #4051) then took the merged build to 285,532 (it took
+  // 279,920 to 286,311 before the shortcut landed): a second entry into the
+  // shared composer stack splits it out of ChatLayout and HomeSurface
+  // into about ten smaller chunks, about 6.4 KB of chunking overhead for code
+  // Home already loaded, plus about 0.6 KB of quick code in the shell (the
+  // quick send itself is a lazy chunk Home never loads). Grouping that stack
+  // with manualChunks measured 280,569 on top of 279,920 and grew the chat
+  // page and /quick, so the budget moved to 290,000. Raise only with a
+  // measurement, not to silence a regression.
+  expect(compressedHomeBytes).toBeLessThan(290_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /Model for the new chat/ }).click()

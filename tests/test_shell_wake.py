@@ -274,6 +274,7 @@ def _manager(chat: Any, recorder: _Chats | None = None) -> ProjectChatManager:
     manager._shutting_down = False
     manager._restart_draining = False
     manager._background_followup_owners = {}
+    manager._reload_continuations = {}
     manager._broker = project_chats.ChatStreamBroker()
     manager._events = recorder.events
     manager._save = lambda: None  # type: ignore[method-assign]

@@ -100,6 +100,13 @@ requires a fresh edit against the updated row. A direct visit or modified
 click opens the regular Automations route. Viewing a link does not run or write
 the automation. One-off timing can be edited in the same When card.
 
+For a failed automation that created its own result chat, **Open run chat**
+returns to that conversation to review or retry the turn. For a failed
+automation with a fixed chat, **Run now** reuses that chat. While an automatic
+retry is pending, both kinds offer **Open run chat** to manage it. When that
+action is shown, **Start new run** in the ⋯ menu dispatches separately and
+bulk starts on the Schedules page exclude the run.
+
 The chat panel and pinned-file panel load when their views need them; a direct
 chat link starts the chat download alongside bootstrap data. The
 Home model picker loads on first open, rather than with the Home composer.
@@ -312,7 +319,7 @@ web/
     App.vue               root component; loads the global stylesheet
     styles/app.css        global CSS tokens (--bg, --fg, --accent; `data-text-contrast="soft"` on `<html>` lowers --fg; `data-body-font` swaps --font), caret, shared focus utilities
     router.ts             routes: /login, /, /chat/:id, /project/:id, /schedules, /tasks,
-                           /memory, /stats, /settings, /settings/:tab
+                           /memory, /stats, /settings, /settings/:tab, /quick
     components/           one Vue SFC per feature pane (including HomeIntake, HomeReviewSummary, UsageView (the /stats Usage page; data from lib/usageStats.ts),
                            CommandPaletteModal, FileViewerModal, NotificationBell (the inbox bell and its popover or phone sheet), NotificationInboxList (the inbox body), HomeNoticeWindow, HousekeepingStrip (Home's single "Needs you" list above the composer: workspace-health errors and operator notices, one title, one line and one primary button per row) with NeedsYouRow (the row and its ⋯ menu), and WebhookTriggers)
     components/TaskBoardView.vue  the `/tasks` route entry point: a thin wrapper that
@@ -434,6 +441,8 @@ notifications card follow the same rule. It reports the reader's
 current platform as a highlight, never a filter: all five rows are always on the
 page, and it only claims what this window can see (`isStandalone`), because a
 browser tab cannot know whether the app is installed on the device. Inside Ciaobot for Mac, which sets `window.__CIAOBOT_DESKTOP__` (`isDesktopClient()` in `lib/pwaPlatform.ts`), the install card is not shown, the Home setup reminder is not shown, and the notifications card mirrors the menu bar's Settings → Chat Notifications row through the `ciaobotAppSettings` bridge (`lib/macAppSettings.ts`, the only reader of that handler): a switch drives the same row, or a button opens System Settings when macOS blocks it, and the card re-reads on the app's `ciaobot-app-settings-changed` event. A Mac app without the bridge keeps the static "Handled by the Mac app" text. The Updates card leads with a **Ciaobot for Mac** row (`components/settings/SettingsMacUpdates.vue`): the app's status, a switch for Install Updates Automatically and a Check for Updates… button, the same actions as the tray. When updates are unavailable the native reason is shown as text and both controls are disabled. A Mac app without the Updates block shows no such row and keeps the engine's own text.
+
+**Quick entry (`/quick`).** Ciaobot for Mac's New Chat panel hosts `/quick`, a top-level route with no `requiresAuth` whose component is `components/QuickEntryView.vue`, not `ChatLayout.vue`: no sidebar, header, global shortcuts or chat sockets, and no login form. Nothing in the app links to it. The page probes `/api/auth/check` with a raw `fetch` (4 s), runs the store's composer-only `bootstrapQuickEntry()` (saved active workspace, `/api/workspaces`, `/api/projects`; 10 s), and then renders `HomeIntake` with `variant="quick"`. The page leads with a small header holding the shared `Wordmark` (`size="sm"`, theme-matched artwork, `alt="Ciaobot"` as its one accessible name, no focus stop) in every state, so the floating panel reads as Ciaobot; `HomeIntake` itself has no header, so Home's composer is unchanged. The quick variant is Home's composer alone: Send needs text (the engine refuses an empty first prompt), so staged files without text show *Add a message to send the attachments.*; Attach, drop and paste stage files as on Home; the chat is created with `deferOpen`, each staged item is uploaded on its own without staging (`uploadImagesUnstaged`, `uploadChatAttachments`, `importDesktopDrop`), and the first message is delivered over HTTP with `submitPrompt` (`POST /api/chats/{id}/prompt`), so `created` is reported only once the engine accepted it and the route never changes. A refused send shows one inline `role="alert"` line and keeps the text and attachments; the created chat and the items already uploaded into it are kept for a retry, which starts one fresh chat if that chat was deleted or archived. An abandoned retry chat (project or model changed, the failure dismissed with Escape, the composer cleared) is deleted with `DELETE /api/chats/{id}?only_if_empty=1`. In the Mac app the page shares `localStorage` with a live main window, so it is read-only there: it never calls `fetchAll` or a persisting store writer, writes no `ciao-*` key and posts no `sync-unread` map to the service worker. `lib/quickPanelBridge.ts` is the only reader of the `ciaobotQuickPanel` script message handler. Its one-way messages are `hello` (with the page state `checking`, `ready`, `unreachable`, `loadFailed` or `signIn`, posted on mount and after every state change and settled check, in every state, so the panel can tell an older server that redirects `/quick` to Home), `resize` (the content height, or 460 px while a picker, sheet or dialog is open), `close` (a bare Escape nothing inside owns, never during a send), `sending`, `sendFailed`, `created {chatId}` and `needsSignIn`. The native side dispatches `ciaobot-quick-show` each time it shows the panel; the page refocuses and re-checks without unmounting the composer, and never while a send is in flight. A 401 from any `api.*` request on `/quick` makes `toLogin()` in `lib/api.ts` dispatch `ciao:quick-sign-in-required` instead of navigating; uploads watch their own status for the same signal. Without the bridge (a browser opening `/quick`) a created chat opens at `/chat/<id>`, a refused session goes to `/login?returnTo=/quick`, and Escape does nothing. `App.vue` shows no startup, restart or offline curtain on `/quick`, never reconnects sockets after an outage there and never writes `ciao-workspace-color`.
 
 The one-time *Your Ciaobot* card on Home (`components/HomeWelcomeCard.vue`,
 state in `composables/useWelcome.ts`) shows the workspace folder, the generated
@@ -582,6 +591,11 @@ navigate behind it. Settings › Keyboard shortcuts can rebind or disable
 shortcuts, and its preferences (including Enter-to-send) are engine-wide.
 Keep composing/IME input out of both paths.
 
+Option/Alt+R (Command+R in the Mac app) opens Recently opened on the focused
+chat's title, also from the composer. The recents popover is the only open
+layer the shortcut dispatcher reaches past (`data-recent-chats`), and only for
+that chord. Browsers keep Command/Ctrl+R as reload.
+
 In chat, Cmd/Ctrl+Enter sends, and bare Enter inserts a newline unless
 Enter-to-send is enabled and the keyboard is not a touch keyboard. Shift+Enter
 inserts a newline. Give the mention and slash pickers their navigation and
@@ -712,7 +726,10 @@ engine's computer: provider sign-in, skill updates, the engine's own update.
   `store.bracketedPasteMode()` is true, sends a single line raw otherwise, and
   copies a multi-line command when the shell has no bracketed paste. It never
   appends `\r`, so the user presses Enter. The engine only hears
-  `{step: 'typed'|'ran'}`.
+  `{step: 'typed'|'ran'}` from the start route. **I ran it** records `ran` and
+  calls Continue in one click. When Continue is accepted, the card clears and
+  the suggestion's terminal pane hides if its session is on screen. If the run
+  was recorded but Continue failed, the completed card offers a retry.
 
 ### Side-by-side chats
 
@@ -788,7 +805,7 @@ archive, Needs you and closure logic continue to use delegation alone.
 Run `npm run storybook` from `web/` for live token and component examples.
 A story demonstrates its fixture; application tests cover connected behavior.
 
-- **Brand mark and wordmark**: `BrandMark.vue` renders the Ciaobot C as inline SVG at 27×27px: the C follows `currentColor` and its two dots use the selected `--accent`. `CiaoMark.vue` shares that vector mark in Settings (static there) and takes an optional `progress` prop (0 resting C, 1 closed ring; geometry in `lib/ciaoRing.ts` also used by the website's home hero). `BrandMark` is a button: hover or focus closes the C into a ring at a slow follow rate and leaving reverses it from wherever it is, reduced motion keeps the static C, and a click hard-refreshes (service workers updated, caches cleared, reload with `_r`). Only the expanded sidebar owns the navigation mark. `PaneHeader.vue` has no mark or `brand` prop; it retains page tags, title/actions slots and mobile controls. A collapsed sidebar or closed phone drawer needs no logo: its toggle or hamburger still opens navigation. `Wordmark.vue` renders the supplied wordmark image (`web/public/brand/`): ink on light themes, off-white on dark ones, switched by the `theme-light` class. It is used by StartupView, UpdateProgressView, LoginView and RestartNotice.
+- **Brand mark and wordmark**: `BrandMark.vue` renders the Ciaobot C as inline SVG at 27×27px: the C follows `currentColor` and its two dots use the selected `--accent`. `CiaoMark.vue` shares that vector mark in Settings (static there) and takes an optional `progress` prop (0 resting C, 1 closed ring; geometry in `lib/ciaoRing.ts` also used by the website's home hero). `BrandMark` is a button: hover or focus closes the C into a ring at a slow follow rate and leaving reverses it from wherever it is, reduced motion keeps the static C, and a click hard-refreshes (service workers updated, caches cleared, reload with `_r`). Only the expanded sidebar owns the navigation mark. `PaneHeader.vue` has no mark or `brand` prop; it retains page tags, title/actions slots and mobile controls. A collapsed sidebar or closed phone drawer needs no logo: its toggle or hamburger still opens navigation. `Wordmark.vue` renders the supplied wordmark image (`web/public/brand/`): ink on light themes, off-white on dark ones, switched by the `theme-light` class. It is used by StartupView, UpdateProgressView, LoginView, RestartNotice and QuickEntryView (the `/quick` header).
 
 Shared utility classes (defined globally in `src/styles/app.css`): `.btn-primary`, `.btn-small`, `.btn-icon`, `.btn-chip`, `.badge` (with `--accent|--accent2|--muted|--success|--warn|--error|--dot`), `.page`, `.card`, `.form-grid`, `.form-group`, `.form-actions`, `.hint`, `.checkbox-pill`, `.modal-backdrop`, `.modal-sheet`, `.sr-only`. Modal-like surfaces use `composables/useModalFocus.ts` for initial focus, Tab containment, Escape capture, inert background content, and opener restoration; do not add a second window-level Enter shortcut that can confirm while Cancel is focused.
 
@@ -1133,6 +1150,7 @@ establish:
 | `reply-not-folded.spec.ts` | That a short closing reply followed by a reasoning-only step renders as a bubble after a phase-less history replay (OpenCode shape) instead of being folded into the collapsed Activity trace (#630). The fold is a render heuristic, so only a real render shows it. |
 | `terminal-renderer.spec.ts` | That the terminal screen really draws. The bytes are written to a real xterm, a keystroke reaches the shell only while input is enabled, a resize changes the window, and a disposed screen leaves nothing behind — no DOM, no listener, no console output. jsdom has no xterm, no layout and no font metrics, so the screen itself can only be judged in a browser. The spec drives the real renderer through a test-only page (`e2e/fixture/harness/`), built into its own tree by `npm run build:harness` and served by the fixture under `/__fixture__/harness/`; the production build writes to a different directory, so the PWA that ships can never carry it. |
 | `notification-inbox.spec.ts` | What a real browser decides for the inbox: the bell opens the inbox popover and Escape closes it without leaving the page; a second device's server-side `chat_read` converges over a real socket, and opening the inbox writes nothing; partial failure and stale rows are never all clear; a request still in flight across an A, B, A workspace round trip is rejected; an exact Home notice is revealed without running; a removed target shows *That item is no longer available* and stays; the collapsed-rail bell shows its count and partial ring; at 390px the pane-header bell opens the sheet and following a row closes it; and at 640px with a long hostile title nothing scrolls sideways, every link and button stays in the viewport, and reduced motion stops the inbox's animations. |
+| `quick-entry.spec.ts` | The `/quick` page at the Mac panel's 680px width: only the wordmark header and the composer render and it posts `hello` and a real content height; with a file and text, in light and dark at 680px and 320px, the header shows the theme's wordmark above the composer with no focus stop, the text field keeps its width, Send stays in view and nothing scrolls sideways (both chips hold their content at 680px; at 320px they spill on Home too); Send stays disabled without text; the first message goes over HTTP and `created` is posted without leaving `/quick`; a refused send keeps the text with the inline error in view; the model sheet fits the grown 460px panel; Escape closes the sheet before the bar; and a quick send with an image leaves every seeded `ciao-*` key byte-identical and writes none, the workspace colour included. |
 
 The fixture serves an empty chat history by default. A spec that needs real
 turns to select opts in per session with `POST /__fixture__/transcript`, so the

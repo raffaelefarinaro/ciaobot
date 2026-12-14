@@ -238,6 +238,13 @@ def test_disclosed_memory_procedures_remain_available() -> None:
         assert instruction in procedures, instruction
 
 
+def test_managed_mcp_is_not_a_user_configured_connector() -> None:
+    text = mi.managed_mcp_core()
+    assert "search for deferred `ciaobot` tools" in text
+    assert "never ask the user to reconnect it" in text
+    assert "external MCP server sign-in" in text
+
+
 def test_system_prompt_raises_user_steps_as_needs_action_cards() -> None:
     text = mi.managed_mcp_core()
     for fact in ("`request_action`", "action:'provider_settings', destination:'cli_mcp'", "sudo", "cannot drive", "bypass permissions", "provider TUI"):
