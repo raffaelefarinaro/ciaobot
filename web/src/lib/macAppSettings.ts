@@ -7,6 +7,9 @@
  *
  * Every string in the reply is native-authored and rendered as text. The reply
  * is validated strictly: anything that is not the v1 shape reads as null.
+ * `updates` and `newChatShortcut` (the global New Chat shortcut's choices)
+ * were added to v1 later; an absent or malformed block reads as null on its
+ * own and leaves the rest of the snapshot usable.
  */
 
 export type MacNotificationState = 'off' | 'on' | 'denied' | 'deliveryOff' | 'unavailable'
@@ -35,6 +38,14 @@ export interface MacLoginSettings {
   retry: boolean | null
 }
 
+/** The global New Chat shortcut's native choices. `selected` is one of the
+ *  choice ids; `available` is false when macOS refused the chosen chord. */
+export interface MacNewChatShortcut {
+  selected: string
+  choices: { id: string; title: string }[]
+  available: boolean
+}
+
 export interface MacAppSettings {
   v: 1
   notifications: MacNotificationSettings | null
@@ -42,6 +53,8 @@ export interface MacAppSettings {
   updates: MacUpdateSettings | null
   startAtSignIn: MacLoginSettings | null
   showInMenuBar: boolean | null
+  /** Null for an older Mac app, an unbound bridge or a test launch. */
+  newChatShortcut: MacNewChatShortcut | null
 }
 
 /** Dispatched on `window` by the Mac app when its state changes. Carries no
@@ -129,6 +142,28 @@ function parseLogin(raw: unknown): MacLoginSettings | null {
   return { enabled, detail, retry }
 }
 
+const SHORTCUT_ID = /^[a-z0-9-]{1,40}$/
+const MAX_SHORTCUT_CHOICES = 8
+
+function parseNewChatShortcut(raw: unknown): MacNewChatShortcut | null {
+  if (typeof raw !== 'object' || raw === null) return null
+  const { selected, choices: rawChoices, available } = raw as Record<string, unknown>
+  if (typeof available !== 'boolean' || typeof selected !== 'string') return null
+  if (!Array.isArray(rawChoices) || rawChoices.length < 1 || rawChoices.length > MAX_SHORTCUT_CHOICES) return null
+  const choices: { id: string; title: string }[] = []
+  for (const entry of rawChoices) {
+    if (typeof entry !== 'object' || entry === null) return null
+    const { id, title: rawTitle } = entry as Record<string, unknown>
+    const title = cap(rawTitle)
+    if (typeof id !== 'string' || !SHORTCUT_ID.test(id)) return null
+    if (title === null || title.trim() === '') return null
+    if (choices.some((c) => c.id === id)) return null
+    choices.push({ id, title })
+  }
+  if (!choices.some((c) => c.id === selected)) return null
+  return { selected, choices, available }
+}
+
 function parse(raw: unknown): MacAppSettings | null {
   if (typeof raw !== 'object' || raw === null) return null
   const r = raw as Record<string, unknown>
@@ -141,6 +176,7 @@ function parse(raw: unknown): MacAppSettings | null {
     updates: parseUpdates(r.updates),
     startAtSignIn: parseLogin(r.startAtSignIn),
     showInMenuBar: typeof r.showInMenuBar === 'boolean' ? r.showInMenuBar : null,
+    newChatShortcut: parseNewChatShortcut(r.newChatShortcut),
   }
 }
 
@@ -151,6 +187,7 @@ type Request =
   | { op: 'notifications' }
   | { op: 'checkForUpdates' }
   | { op: 'setAutomaticUpdates' | MacDevicePreference; on: boolean }
+  | { op: 'setNewChatShortcut'; id: string }
 
 async function send(request: Request): Promise<MacAppSettings | null> {
   const h = handler()
@@ -189,4 +226,10 @@ export function requestMacAutomaticUpdates(on: boolean): Promise<MacAppSettings 
 /** Change the Mac app's own preferences from a user gesture. */
 export function requestMacDevicePreference(op: MacDevicePreference, on: boolean): Promise<MacAppSettings | null> {
   return send({ op, on })
+}
+
+/** Choose the global New Chat shortcut (a choice id from the snapshot) from a
+ *  user gesture. */
+export function requestMacNewChatShortcut(id: string): Promise<MacAppSettings | null> {
+  return send({ op: 'setNewChatShortcut', id })
 }
