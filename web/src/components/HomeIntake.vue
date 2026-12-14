@@ -880,14 +880,18 @@ defineExpose({
 }
 
 /* The product mark in the quick bar: the C in the text colour with its accent
-   dots, sized to the chips' icons. It never shrinks, so the chips give way
-   first. */
+   dots, slightly larger than the chips' icons. It never shrinks; where the bar
+   has no room for it and both chips' content (measured: below 348px, a 388px
+   panel), it hides instead of squeezing the chips past their borders. */
 .home-intake-quick-mark {
   flex: none;
   width: 18px;
   height: 18px;
-  margin: 0 2px 0 4px;
+  margin: 0 0 0 4px;
   color: var(--fg);
+}
+@container chat-composer (max-width: 347px) {
+  .home-intake-quick-mark { display: none; }
 }
 
 .home-intake-commands {

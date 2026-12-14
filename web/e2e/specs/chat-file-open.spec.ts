@@ -191,7 +191,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // quick send itself is a lazy chunk Home never loads). Grouping that stack
   // with manualChunks measured 280,569 on top of 279,920 and grew the chat
   // page and /quick, so the budget moved to 290,000. The quick bar's Ciaobot
-  // mark then measured 285,718. Raise only with a measurement, not to
+  // mark then measured 285,734. Raise only with a measurement, not to
   // silence a regression.
   expect(compressedHomeBytes).toBeLessThan(290_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
