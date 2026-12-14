@@ -148,7 +148,7 @@
           <p class="mu-approved-text">Workspace Care may still act on checked items.</p>
           <ul class="mu-sublist">
             <li v-for="item in approved" :key="item.id">
-              <span>{{ item.title }}</span>
+              <MemoryUnsureDetail :item="item" :list-path="listPath" :title-id="`mu-history-${item.id}`" compact />
               <button v-if="!item.malformed" type="button" class="rq-link" :disabled="locked(item)" :aria-label="`Undo approval: ${item.title}`" @click="unapprove(item)">Undo approval</button>
             </li>
           </ul>
@@ -163,42 +163,40 @@
       </div>
 
       <!-- Desktop: the queue on the left, the open item in full on the right. -->
-      <div v-else class="rq-queue">
+      <div v-else class="rq-queue" :class="{ 'mu-collapsed': !waiting.length && !selected && !historyOpen }">
         <div class="rq-list-pane">
           <div class="rq-list-head">
             <h3 id="mu-list-title" class="rq-list-title">Waiting for you</h3>
             <span class="rq-count" data-unsure-count>{{ selected && !selected.checked ? `${position} of ${waiting.length}` : waiting.length }}</span>
           </div>
-          <ul
-            ref="listEl"
-            class="rq-list"
-            role="listbox"
-            aria-labelledby="mu-list-title"
-            @keydown="onListKeydown"
-          >
-            <li v-if="!waiting.length" class="rq-list-empty" role="presentation">Nothing else is waiting.</li>
-            <li
-              v-for="entry in waitingRows"
-              :id="entry.optionId"
-              :key="entry.key"
-              class="rq-row"
-              :class="{ 'rq-row--current': entry.item === selected, 'rq-row--busy': unsure.busy.has(entry.item.id) }"
-              role="option"
-              :aria-selected="entry.item === selected"
-              :tabindex="entry.item === selected ? 0 : -1"
-              data-unsure-row
-              @click="select(entry.item)"
-            >
-              <span v-if="entry.question" class="rq-kind">{{ entry.question.answer ? 'Answered' : 'Question' }}</span>
-              <span v-else class="rq-kind" :class="{ 'mu-kind--chat': effectOf(entry.item).chat }" aria-hidden="true">{{ isDiscussionOnly(entry.item) ? 'conflict' : entry.item.malformed ? 'line' : kindLabel(entry.item.kind) }}</span>
-              <span class="rq-row-title">{{ entry.question?.question ?? entry.title }}</span>
-              <span v-if="!entry.question && entry.sub" class="rq-row-sub">{{ entry.sub }}</span>
-            </li>
-            <li v-if="approvedRows.length" class="mu-group" role="group" aria-labelledby="mu-approved-title">
-              <div id="mu-approved-title" class="mu-group-title" role="presentation">
+          <div class="rq-list">
+            <p v-if="!waiting.length" class="rq-list-empty">Nothing else is waiting.</p>
+            <ul v-else class="mu-sublist" role="listbox" aria-labelledby="mu-list-title">
+              <li
+                v-for="entry in waitingRows"
+                :id="entry.optionId"
+                :key="entry.key"
+                class="rq-row"
+                :class="{ 'rq-row--current': entry.item === selected, 'rq-row--busy': unsure.busy.has(entry.item.id) }"
+                role="option"
+                :aria-selected="entry.item === selected"
+                :tabindex="entry.item === (selected?.checked ? waiting[0] : selected) ? 0 : -1"
+                data-unsure-row
+                @keydown="onListKeydown($event, entry.item)"
+                @click="select(entry.item)"
+              >
+                <span v-if="entry.question" class="rq-kind">{{ entry.question.answer ? 'Answered' : 'Question' }}</span>
+                <span v-else class="rq-kind" :class="{ 'mu-kind--chat': effectOf(entry.item).chat }" aria-hidden="true">{{ isDiscussionOnly(entry.item) ? 'conflict' : entry.item.malformed ? 'line' : kindLabel(entry.item.kind) }}</span>
+                <span class="rq-row-title">{{ entry.question?.question ?? entry.title }}</span>
+                <span v-if="!entry.question && entry.sub" class="rq-row-sub">{{ entry.sub }}</span>
+              </li>
+            </ul>
+            <template v-if="approvedRows.length">
+              <button id="mu-approved-title" type="button" class="mu-group-title" :aria-expanded="historyOpen" @click="historyOpen = !historyOpen">
+                <AppIcon name="chevron" :size="16" />
                 Previously checked <span class="mu-group-count">{{ approvedRows.length }}</span>
-              </div>
-              <ul class="mu-sublist" role="presentation">
+              </button>
+              <ul v-if="historyOpen" class="mu-sublist" role="listbox" aria-labelledby="mu-approved-title">
                 <li
                   v-for="entry in approvedRows"
                   :id="entry.optionId"
@@ -207,16 +205,17 @@
                   :class="{ 'rq-row--current': entry.item === selected }"
                   role="option"
                   :aria-selected="entry.item === selected"
-                  :tabindex="entry.item === selected ? 0 : -1"
+                  :tabindex="entry.item === (selected?.checked ? selected : approved[0]) ? 0 : -1"
                   data-unsure-row
+                  @keydown="onListKeydown($event, entry.item)"
                   @click="select(entry.item)"
                 >
                   <span class="rq-kind" :class="{ 'mu-kind--chat': effectOf(entry.item).chat }" aria-hidden="true">{{ entry.item.malformed ? 'line' : kindLabel(entry.item.kind) }}</span>
                   <span class="rq-row-title">{{ entry.title }}</span>
                 </li>
               </ul>
-            </li>
-          </ul>
+            </template>
+          </div>
         </div>
 
         <div v-if="selected" class="rq-detail" :aria-labelledby="detailTitleId" role="region" tabindex="0">
@@ -302,7 +301,7 @@
           </div>
           </div>
           <button
-            v-if="!selectedQuestion && !isDiscussionOnly(selected)"
+            v-if="!selected.checked && !selectedQuestion && !isDiscussionOnly(selected)"
             type="button"
             class="rq-link mu-discuss"
             :aria-label="`Discuss: ${selected.title}`"
@@ -329,6 +328,7 @@ import { useUnsureStore } from '../stores/unsure'
 import { useCareReportStore } from '../stores/careReport'
 import { useMemoryQueueQuestions, type QueueQuestion } from '../composables/useMemoryQueueQuestions'
 import { startFileDiscussion } from '../lib/fileDiscussion'
+import AppIcon from './AppIcon.vue'
 import MemoryQueueQuestion from './MemoryQueueQuestion.vue'
 import MemoryUnsureDetail from './MemoryUnsureDetail.vue'
 import ReviewDeck from './ReviewDeck.vue'
@@ -419,13 +419,12 @@ const listPath = computed(() => list.value?.path ?? '')
 const items = computed(() => list.value?.items ?? [])
 const waiting = computed(() => items.value.filter(i => !i.checked))
 const approved = computed(() => items.value.filter(i => i.checked))
-/** The order the arrows move in: the waiting items, then the approved ones. */
-const ordered = computed(() => [...waiting.value, ...approved.value])
+const historyOpen = ref(false)
+const ordered = computed(() => historyOpen.value && !deck.value ? [...waiting.value, ...approved.value] : waiting.value)
 const showSkeleton = computed(() => !list.value && !unsure.error)
 const careRunning = computed(() => !!care.report?.running)
 
 const root = ref<HTMLElement | null>(null)
-const listEl = ref<HTMLElement | null>(null)
 const emptyEl = ref<HTMLElement | null>(null)
 const deckRef = ref<InstanceType<typeof ReviewDeck> | null>(null)
 const detailTitleId = 'mu-detail-title'
@@ -485,7 +484,7 @@ const selected = computed<UnsureItem | null>(() => {
   if (waiting.value.length) return waiting.value[Math.min(selectedPlace.value, waiting.value.length - 1)]
   return all[0]
 })
-const selectedQuestion = computed(() => selected.value && questionsByItem.value.get(selected.value.id))
+const selectedQuestion = computed(() => selected.value && !selected.value.checked && questionsByItem.value.get(selected.value.id))
 const commentDrafts = ref<Record<string, string>>({})
 const bindingState = ref<'pending' | 'ready' | 'error'>('pending')
 let bindingRead = 0
@@ -532,6 +531,7 @@ function pick(raw: string): void {
 }
 function select(item: UnsureItem): void {
   followDiscussion.value = false
+  if (item.checked) historyOpen.value = true
   selectedId.value = item.id
   selectedRaw.value = item.raw
   const at = waiting.value.indexOf(item)
@@ -616,10 +616,13 @@ async function settleFocus(): Promise<void> {
 function focusCurrent(): void {
   const el = root.value
   if (!el) return
-  const target = deck.value
-    ? el.querySelector<HTMLElement>(`#${detailTitleId}`) ?? el.querySelector<HTMLElement>('[data-unsure-done]')
-    : el.querySelector<HTMLElement>('[data-unsure-row][aria-selected="true"]')
-  ;(target ?? emptyEl.value ?? el.querySelector<HTMLElement>('#mu-title'))?.focus()
+  const current = deck.value ? `#${detailTitleId}` : '[data-unsure-row][aria-selected="true"]'
+  const target = el.querySelector<HTMLElement>(current)
+    ?? el.querySelector<HTMLElement>('.mu-history summary, #mu-approved-title')
+    ?? emptyEl.value
+    ?? el.querySelector<HTMLElement>('[data-unsure-done]')
+    ?? el.querySelector<HTMLElement>('#mu-title')
+  target?.focus()
 }
 
 async function browseOtherFindings(): Promise<void> {
@@ -739,23 +742,31 @@ async function undo(): Promise<void> {
 }
 
 // ── Keys ────────────────────────────────────────────────────────────────────
-function move(step: 1 | -1): boolean {
-  // The deck shows only what waits; the desktop list also holds the approved.
-  const all = deck.value ? waiting.value : ordered.value
+function move(step: 1 | -1, from = selected.value): boolean {
+  const all = ordered.value
   if (!all.length) return false
-  const at = selected.value ? all.indexOf(selected.value) : -1
+  const at = from ? all.indexOf(from) : -1
   const next = all[Math.max(0, Math.min(all.length - 1, at + step))]
   if (!next || next === selected.value) return true
   select(next)
   return true
 }
 
-/** Arrows on a focused row move the selection and focus with it; the row announces itself. */
-function onListKeydown(event: KeyboardEvent): void {
+/** Tab can cross the other listbox without replacing the open decision. */
+function onListKeydown(event: KeyboardEvent, row: UnsureItem): void {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    select(row)
+    return
+  }
   const key = queueKey(event)
-  if (key !== 'next' && key !== 'previous') return
+  if (key !== 'next' && key !== 'previous') {
+    // A review shortcut must never act on a different row behind focus.
+    if (key && row !== selected.value) event.preventDefault()
+    return
+  }
   event.preventDefault()
-  move(key === 'next' ? 1 : -1)
+  move(key === 'next' ? 1 : -1, row)
   void nextTick(focusCurrent)
 }
 
@@ -777,7 +788,11 @@ function onWindowKeydown(event: KeyboardEvent): void {
     return
   }
   event.preventDefault()
-  if (key === 'skip') { skip(); return }
+  if (key === 'skip') {
+    skip()
+    if (selected.value !== item) void nextTick(focusCurrent)
+    return
+  }
   if (questionsByItem.value.has(item.id)) return
   if (item.checked) { say('This one is already approved.'); return }
   if (key === 'approve') {
@@ -878,6 +893,7 @@ watch(() => props.active, active => {
 })
 // A new workspace is a new queue: start from its first item, with nothing to undo.
 watch(() => store.activeWorkspace, () => {
+  historyOpen.value = false
   commentDrafts.value = {}
   selectedId.value = ''
   selectedRaw.value = ''
@@ -908,16 +924,34 @@ watch(() => store.activeWorkspace, () => {
 .mu-sublist { margin: 0; padding: 0; list-style: none; }
 .mu-kind--chat { border-style: dashed; }
 .mu-row--approved .rq-row-title { color: var(--fg3); font-weight: 500; }
+.mu .rq-queue.mu-collapsed {
+  flex: none;
+  min-height: 0;
+  grid-template-columns: 1fr;
+  grid-template-rows: auto;
+}
+.mu-collapsed .rq-list-pane { border: 0; }
 .mu-group-title {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--space-2);
-  padding: 14px 16px 6px;
-  border-bottom: 1px solid var(--border);
-  color: var(--fg3);
+  width: 100%;
+  min-height: var(--touch);
+  padding: var(--space-2) var(--space-4);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  color: var(--fg2);
+  font-family: var(--font);
   font-size: var(--text-sm);
   font-weight: 600;
 }
+.mu-group-title:hover { background: var(--bg3); }
+.mu-group-title:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mu-group-title[aria-expanded="true"] {
+  border-bottom: 1px solid var(--border);
+}
+.mu-group-title[aria-expanded="true"] svg { transform: rotate(90deg); }
 .mu-group-count { font-family: var(--font-mono); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .mu-discuss { align-self: flex-start; }
 .mu-approved-text { flex: 1 1 100%; margin: 0; color: var(--fg2); font-size: var(--text-sm); line-height: 1.45; }
