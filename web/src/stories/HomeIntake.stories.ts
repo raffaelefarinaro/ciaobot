@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect, userEvent, waitFor } from 'storybook/test'
+import { defineComponent, h } from 'vue'
 import HomeIntake from '../components/HomeIntake.vue'
 import { assertFenceQuiet } from './homeWindowsFixture'
 import {
@@ -144,5 +145,22 @@ export const Narrow: Story = {
     const form = canvas.getByRole('form', { name: 'Start a new chat' })
     expect(form.getBoundingClientRect().width <= 390).toBe(true)
     expect(canvas.getByRole('button', { name: 'New chat' })).toBeTruthy()
+  },
+}
+
+// The quick entry bar (/quick): the composer alone, Attach included,
+// and Send disabled until there is text.
+const QuickHomeIntake = defineComponent({ name: 'QuickHomeIntake', setup: () => () => h(HomeIntake, { variant: 'quick' }) })
+
+export const Quick: Story = {
+  parameters: { fixture: { routes: intakeRoutes() } },
+  render: () => renderSeeded(QuickHomeIntake, { label: 'Synthetic quick composer' }),
+  play: async ({ canvas }) => {
+    await assertFenceQuiet(canvas)
+    expect(promptBox(canvas).value).toBe('')
+    expect(canvas.getByRole('button', { name: /^Attach/ })).toBeTruthy()
+    expect(canvas.getByRole('button', { name: /Choose a project for the new chat — default General/ })).toBeTruthy()
+    const send = canvas.getByRole('button', { name: 'Send' }) as HTMLButtonElement
+    expect(send.disabled).toBe(true)
   },
 }

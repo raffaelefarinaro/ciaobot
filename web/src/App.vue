@@ -46,6 +46,7 @@ import { activeWorkspaceAccent, rememberWorkspaceColor } from './lib/workspaceCo
 import { askConfirm } from './lib/confirm'
 import { isLoopbackPage } from './lib/loopback'
 import { pendingNewChat } from './lib/newChat'
+import { isQuickEntryPage } from './lib/quickPanelBridge'
 import { useProjectStore } from './stores/projects'
 
 interface Phase {
@@ -61,7 +62,8 @@ const route = useRoute()
 // The quick entry page fills Ciaobot for Mac's small New Chat panel and shares
 // localStorage with a live main window: no full-screen curtains (it has its own
 // unreachable state), no socket reconnects and no shared workspace-colour write.
-const quickRoute = computed(() => route.name === 'quick')
+// The path check covers the first render, before the router has resolved a name.
+const quickRoute = computed(() => route.name === 'quick' || isQuickEntryPage())
 const NewChatPicker = shallowRef<Component>()
 watch(pendingNewChat, async (request, _previous, onCleanup) => {
   if (!request || NewChatPicker.value) return

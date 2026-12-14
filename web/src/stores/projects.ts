@@ -11,6 +11,7 @@ import {
   type UploadProgressHandler,
 } from '../lib/chatAttachments'
 import { buildFixPrompt } from '../lib/fixError'
+import { isQuickEntryPage } from '../lib/quickPanelBridge'
 import { hasAutomaticRetry } from '../lib/homeLanes'
 import { isCareChat } from '../lib/automationWorkspace'
 import { isPlausibleFilePath } from '../lib/filePaths'
@@ -2763,6 +2764,9 @@ export const useProjectStore = defineStore('projects', () => {
   }
   function postUnreadSync() {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return
+    // The quick entry page never reads the chat list, so its map is partial
+    // and would clear the main window's badge.
+    if (isQuickEntryPage()) return
     const ctrl = navigator.serviceWorker.controller
     if (!ctrl) return
     try {

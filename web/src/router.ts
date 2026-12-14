@@ -181,6 +181,13 @@ export const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true },
   },
   {
+    // Ciaobot for Mac's New Chat panel. No requiresAuth: the page checks the
+    // session itself and never shows a login form inside the panel.
+    path: '/quick',
+    name: 'quick',
+    component: () => import('./components/QuickEntryView.vue'),
+  },
+  {
     // An address no view owns (an old link, a typo such as /usage) lands on
     // Home instead of rendering an empty shell.
     path: '/:pathMatch(.*)*',
