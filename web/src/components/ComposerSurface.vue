@@ -63,9 +63,11 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
 
 .composer-surface .composer-model { position: relative; min-width: 0; height: auto; }
 .composer-surface .composer-chip {
+  /* The separator's negative margin cancels this gap, so both read it. */
+  --composer-chip-gap: 6px;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--composer-chip-gap);
   min-width: 0;
   max-width: 100%;
   min-height: 32px;
@@ -90,7 +92,7 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
   white-space: nowrap;
 }
 .composer-surface .composer-chip-label { max-width: 30ch; }
-.composer-surface .composer-chip-sep { flex: none; margin: 0 -6px; white-space: pre; }
+.composer-surface .composer-chip-sep { flex: none; margin: 0 calc(-1 * var(--composer-chip-gap)); white-space: pre; }
 .composer-surface .composer-model-dot {
   width: 7px;
   height: 7px;
@@ -168,7 +170,7 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
   /* No room to spare on a phone: the chips tighten, and their labels carry no
      minimum width, so a chip shrinks by ellipsising its label and keeps its
      icon and dropdown arrow inside its border. */
-  .composer-surface .composer-chip { gap: var(--space-1); padding: 0 var(--space-2); }
+  .composer-surface .composer-chip { --composer-chip-gap: var(--space-1); padding: 0 var(--space-2); }
 }
 @media (pointer: coarse), (max-width: 700px) {
   .composer-surface .composer-chip { min-height: var(--touch); }
