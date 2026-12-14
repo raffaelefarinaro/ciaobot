@@ -151,7 +151,10 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   })
   await boot(page, '/chat/alpha-chat-1', COMPOSER)
   await expect(page.locator('.messages')).toHaveAttribute('aria-busy', 'false')
-  expect(compressedBytes(assets)).toBeLessThan(430_000)
+  // Native voice adds inline dictation, the conversation dock and the voice
+  // controls to a direct chat. CI measured 437,340 bytes on 2026-12-14, so
+  // the budget moves by 8,000 to account for the complete feature.
+  expect(compressedBytes(assets)).toBeLessThan(438_000)
 })
 
 test('Home loads chat and file code only when the user needs it', async ({ page }, testInfo) => {
@@ -190,9 +193,10 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // Home already loaded, plus about 0.6 KB of quick code in the shell (the
   // quick send itself is a lazy chunk Home never loads). Grouping that stack
   // with manualChunks measured 280,569 on top of 279,920 and grew the chat
-  // page and /quick, so the budget moved to 290,000. Raise only with a
-  // measurement, not to silence a regression.
-  expect(compressedHomeBytes).toBeLessThan(290_000)
+  // page and /quick, so the budget moved to 290,000. The native voice feature
+  // measured 290,280 on 2026-12-14, so the budget moves to 291,000. Raise only
+  // with a measurement, not to silence a regression.
+  expect(compressedHomeBytes).toBeLessThan(291_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /Model for the new chat/ }).click()
