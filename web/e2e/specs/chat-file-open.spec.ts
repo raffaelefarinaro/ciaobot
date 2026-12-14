@@ -155,9 +155,9 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   // controls to a direct chat. CI measured 437,340 bytes on 2026-12-14, so
   // the budget moves by 8,000 to account for the complete feature. Home's
   // Dictate and Start voice mode (#4074) share the composer dictation code,
-  // which moves out of ChatPanel into a chunk of its own: a local build
-  // measured 435,405 before and 437,112 after (+1,707), so the budget moves
-  // to 440,000.
+  // which moves out of ChatPanel into a chunk of its own: CI measured 439,077
+  // on 2026-12-14 (a local build: 435,405 before, 437,112 after), so the
+  // budget moves to 440,000.
   const chatBytes = compressedBytes(assets)
   // Printed so a CI log records the measurement a budget change cites.
   console.log(`bundle budget: direct chat ${chatBytes} compressed bytes`)
@@ -204,9 +204,9 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // measured 290,280 on 2026-12-14, so the budget moves to 291,000. Home's
   // voice controls (#4074) load as their own chunk only with the native voice
   // bridge, which a browser lacks; what Home always ships is the intake's
-  // voice wiring and the main window's voice-mode handoff listener: a local
-  // build measured 289,547 before and 290,376 after (+829), so the budget
-  // moves to 292,000. Raise only with a measurement, not to silence a
+  // voice wiring and the main window's voice-mode handoff listener: CI
+  // measured 291,144 on 2026-12-14 (a local build: 289,547 before, 290,376
+  // after), so the budget moves to 292,000. Raise only with a measurement, not to silence a
   // regression.
   console.log(`bundle budget: Home ${compressedHomeBytes} compressed bytes`)
   expect(compressedHomeBytes).toBeLessThan(292_000)
