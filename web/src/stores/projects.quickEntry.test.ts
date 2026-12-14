@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { composeAttachmentBlock, type AttachedFile } from '../lib/chatAttachments'
 import { useProjectStore } from './projects'
@@ -168,5 +169,37 @@ describe('bootstrapQuickEntry', () => {
     await store.bootstrapQuickEntry()
     expect(store.workspaceRegistryStatus).toBe('error')
     expect(store.activeWorkspace).toBe('work')
+  })
+})
+
+describe('unread sync', () => {
+  it('posts no sync-unread map to the service worker from the quick entry page', async () => {
+    const postMessage = vi.fn()
+    Object.defineProperty(navigator, 'serviceWorker', {
+      value: {
+        controller: { postMessage },
+        ready: Promise.resolve(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+      configurable: true,
+    })
+    window.history.pushState({}, '', '/quick')
+    try {
+      const store = useProjectStore()
+      store.projects = [{ project_id: 'p1', name: 'General', workspace: 'personal' }] as never
+      store.chats = [{
+        chat_id: 'c1', project_id: 'p1', title: 'Unread', archived: false, local: true,
+        last_activity_at: '2026-08-24T10:00:00Z', last_read_at: '2026-08-24T09:00:00Z',
+      }] as never
+      await nextTick()
+      await Promise.resolve()
+      await Promise.resolve()
+      const types = postMessage.mock.calls.map(([message]) => (message as { type?: string }).type)
+      expect(types).not.toContain('sync-unread')
+    } finally {
+      window.history.pushState({}, '', '/')
+      Reflect.deleteProperty(navigator, 'serviceWorker')
+    }
   })
 })

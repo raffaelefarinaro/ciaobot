@@ -324,6 +324,7 @@ from ciao.providers.base import (
 from ciao.schedules import (
     CARE_SCHEDULE_BASE_ID,
     LOOP_FAIL_LIMIT,
+    RUN_STATUS_RETRYING,
     ScheduleEntry,
     ScheduleStore,
     is_care_schedule_id,
@@ -9015,6 +9016,7 @@ class ProjectChatManager:
             return None
         if _owner is None:
             self._advance_retry_generation(chat_id)
+        self._claim_classifying_run(chat)
         self._publish_retry(chat)
         if _owner is not None:
             self._cancel_retry_task(chat_id, keep_current=True)
@@ -9153,7 +9155,7 @@ class ProjectChatManager:
         )
         if armed is None:
             return None
-        stream = self.try_chat_retry_now(chat_id, schedule_id=armed.retry_schedule_id)
+        stream = self.try_chat_retry_now(chat_id, schedule_id=armed.retry_schedule_id, _resend_failure=True)
         if stream is None:
             # Never leave an hourly retry behind a click that did not start.
             try:
@@ -9170,12 +9172,50 @@ class ProjectChatManager:
         self._clear_chat_retry(chat, status="stopped")
         self._settle_schedule_retry(chat.chat_id, succeeded=False)
 
+    def _reopen_failed_run(self, chat: ChatInfo) -> None:
+        """Give a failure-card replay the same settlement path as a network retry.
+
+        Only a fresh result chat identifies one dispatch. A fixed target may
+        have served several runs, even for different schedules.
+        """
+        store = self.schedule_store
+        if store is None:
+            return
+        try:
+            if store.update_fields(
+                chat.schedule_id, {"last_status": RUN_STATUS_RETRYING},
+                only_if=lambda row: not row.web_chat_id and row.last_run_chat_id == chat.chat_id
+                and row.last_status == "error",
+            ):
+                publish_automations_changed(self)
+        except Exception:
+            logger.exception("Could not reopen failed schedule run for %s", chat.chat_id)
+
+    def _claim_classifying_run(self, chat: ChatInfo) -> None:
+        """Transfer a provisional result to its retry before the timer can fire."""
+        store = self.schedule_store
+        if (store is None or not chat.schedule_id or chat.retry_status != "pending"
+                or chat.retry_kind not in {"network", "auth"}):
+            return
+        try:
+            claimed = store.update_fields(
+                chat.schedule_id, {"last_status": RUN_STATUS_RETRYING, "classifying_dispatch_id": ""},
+                only_if=lambda row: row.last_status == "ok" and row.last_run_chat_id == chat.chat_id
+                and bool(row.last_dispatch_id) and row.classifying_dispatch_id == row.last_dispatch_id,
+            )
+        except Exception:
+            # The chat's retry is already durable. A schedule write failure
+            # must not prevent its timer (or the rest of startup) from running.
+            logger.exception("Could not claim scheduled retry for %s", chat.chat_id)
+            return
+        if claimed:
+            publish_automations_changed(self)
+
     def _settle_schedule_retry(self, chat_id: str, *, succeeded: bool) -> None:
-        """Write ok/error on a schedule row waiting on this chat's network retry.
+        """Write ok/error on a schedule row waiting on this chat's retry.
 
         No-op while any retry is still pending on the chat. Reads the store only
-        for turns that began with a network retry pending (see
-        ChatStream.network_retry_turn), so ordinary turns cost nothing.
+        for retry settlement, so ordinary turns cost nothing.
         """
         store = getattr(self, "schedule_store", None)
         if store is None:
@@ -9193,6 +9233,7 @@ class ProjectChatManager:
 
     def try_chat_retry_now(
         self, chat_id: str, *, schedule_id: str | None = None, _confirmed_draft: bool = False,
+        _resend_failure: bool = False,
     ) -> ChatStream | None:
         """Start the saved retry prompt immediately if the chat is idle.
 
@@ -9298,8 +9339,17 @@ class ProjectChatManager:
                 chat.retry_recovery = previous_marker
                 return None
         self._publish_retry(chat)
+        # Capture the failed turn before start_stream clears its failure id
+        # and records the new author. A later conversation in this chat is
+        # not a replay of the scheduled work.
+        schedule_replay = False
+        if chat.schedule_id and chat.failure_id and (firing_expected is not None or _resend_failure):
+            index = chat.user_turn_count - 1
+            while index > 0 and chat.user_turn_origin.get(str(index)) == "retry":
+                index -= 1
+            schedule_replay = chat.user_turn_origin.get(str(index)) == "schedule"
         try:
-            return self.start_stream(
+            stream = self.start_stream(
                 chat_id, retry_prompt, images=images or None, is_retry=True,
                 unattended=not draft and (network or retry_unattended),
                 # A person's turn replays as a Retry; anyone else's keeps its author.
@@ -9311,6 +9361,9 @@ class ProjectChatManager:
             if firing_expected is not None:
                 self._release_recovery_claim(chat_id)
             raise
+        if schedule_replay and self._broker.get(chat_id) is stream:
+            self._reopen_failed_run(chat)
+        return stream
 
     def _park_retry_over_ceiling(self, chat: ChatInfo) -> None:
         """Turn an agent's retry into a waiting queue entry: the chat was raised above its sender.
@@ -9470,6 +9523,9 @@ class ProjectChatManager:
     def _ensure_retry_tasks(self) -> None:
         for chat in self._chats.values():
             if chat.retry_status == "pending" and not chat.archived:
+                # The chat save may have committed just before a crash, before
+                # the schedule write. Repair it before settlement or catch-up.
+                self._claim_classifying_run(chat)
                 if self._retired_memory_session(chat):
                     self._retire_memory_retry(chat)
                     continue

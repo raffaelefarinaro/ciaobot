@@ -47,11 +47,8 @@
       </template>
       <template #actions>
         <template v-if="schedule">
-          <!-- One primary (Run now), the pause toggle beside it, and the rare
-               destructive action behind the menu instead of a red button in
-               the header. On narrow panes the toggle joins the menu too; on a
-               phone Run now does as well, so the header is one line like a
-               chat's. -->
+          <!-- The primary action folds into the menu on phones. During
+               recovery only the explicit secondary action starts a new run. -->
           <!-- A chat loop is never paused and never run by hand: its one
                action is Stop, which ends it (the loop's row is deleted). -->
           <button
@@ -67,14 +64,11 @@
             :class="{ 'btn-running': showRunning }"
             :disabled="isStarting && !runningChatId"
             @click="onRunButtonClick"
-          >{{ showRunning ? 'Running...' : 'Run now' }}</button>
+          >{{ runButtonLabel }}</button>
           <button v-if="!narrowPane" class="btn-small desktop-only" :disabled="scheduleUpdating" @click="onToggleEnabled">
             {{ enabledToggleLabel(schedule) }}
           </button>
-          <!-- The shared ⋯ menu. A system routine has nothing in it on a wide
-               pane (Run now and the toggle are inline, it cannot be deleted),
-               so its trigger shows only once the toggle folds into it. -->
-          <span v-if="narrowPane || schedule.scope !== 'system'" class="item-menu-slot">
+          <span v-if="narrowPane || schedule.scope !== 'system' || recoveryChat" class="item-menu-slot">
           <ItemHeaderMenu label="More automation actions">
             <DropdownMenuItem as-child>
               <button
@@ -82,7 +76,10 @@
                 class="menu-run-item fold-phone"
                 :disabled="isStarting && !runningChatId"
                 @click="onRunButtonClick"
-              >{{ showRunning ? 'Running...' : 'Run now' }}</button>
+              >{{ runButtonLabel }}</button>
+            </DropdownMenuItem>
+            <DropdownMenuItem v-if="recoveryChat" as-child>
+              <button type="button" @click="runNow">Start new run</button>
             </DropdownMenuItem>
             <DropdownMenuItem v-if="narrowPane" as-child>
               <button type="button" class="menu-toggle-item" :disabled="scheduleUpdating" @click="onToggleEnabled">
@@ -245,7 +242,7 @@
       <p v-if="stopError" class="context-help" role="alert">{{ stopError }}</p>
       <p v-if="!schedule.enabled" class="disabled-banner">
         {{ isIntervalSchedule(schedule) ? 'Stopped' : 'Paused' }} — it won't run
-        on its own. "Run now" still works.
+        on its own. You can still start a run manually.
       </p>
       <div class="prop-cards">
         <!-- Schedule -->
@@ -662,8 +659,13 @@
               <span class="docked-row-detail">{{ lastRunChatTitle(schedule) }}</span>
             </router-link>
           </div>
-          <p v-if="schedule.missed && !slotNeverRan(schedule)" class="docked-window-note docked-attention">
-            The run due {{ formatWhen(schedule.last_expected_run) }} started but failed. Open its chat to see why, or use Run now.
+          <p v-if="schedule.last_status === 'retrying'" class="docked-window-note">
+            A retry is already scheduled.<template v-if="recoveryChat"> Open the run chat to manage it.</template>
+          </p>
+          <p v-else-if="recoveryChat || (schedule.missed && !slotNeverRan(schedule))" class="docked-window-note docked-attention">
+            <template v-if="schedule.missed">The run due {{ formatWhen(schedule.last_expected_run) }} started but failed. </template>
+            <template v-if="recoveryChat">Review the failure and retry in the same chat.</template>
+            <template v-else>Use Run now to start a new run.</template>
           </p>
           <p v-else-if="schedule.missed" class="docked-window-note docked-attention">
             A run was due {{ formatWhen(schedule.last_expected_run) }} and didn't happen. It is caught up on the next launch, or use Run now.
@@ -715,7 +717,7 @@ import ItemHeaderMenu from './ItemHeaderMenu.vue'
 import { listAnchor, roamFocus } from '../lib/listRoaming'
 import { railLeanStyle, railMotionClass } from '../lib/titleRail'
 import { takeScheduleRailArrival, useScheduleRail } from '../composables/useScheduleRail'
-import { relativeWhen, scheduleTitle, slotNeverRan } from '../lib/scheduleList'
+import { recoveryChatId, relativeWhen, scheduleTitle, slotNeverRan } from '../lib/scheduleList'
 import { isOwnedLoop, loopEndsWhen, loopRunsLeft } from '../lib/loops'
 import ModelSelector from './ModelSelector.vue'
 import WebhookTriggers from './WebhookTriggers.vue'
@@ -1047,6 +1049,9 @@ const showRunning = computed(() => {
   return chatId ? projectStore.isChatStreaming(chatId) : false
 })
 
+const recoveryChat = computed(() => schedule.value && !showRunning.value ? recoveryChatId(schedule.value) : null)
+const runButtonLabel = computed(() => showRunning.value ? 'Running...' : recoveryChat.value ? 'Open run chat' : 'Run now')
+
 function purgeFinishedRuns() {
   const next: Record<string, string> = {}
   for (const [sid, chatId] of Object.entries(runningBySchedule.value)) {
@@ -1081,7 +1086,7 @@ watch(
 // The Automations pages: which one the route shows, and the missed routines
 // Run all starts (the Schedules page's notice).
 const workspaceSchedules = useWorkspaceSchedules()
-const missedSchedules = computed(() => workspaceSchedules.value.filter(s => s.missed && !isOwnedLoop(s)))
+const missedSchedules = computed(() => workspaceSchedules.value.filter(s => s.missed && !isOwnedLoop(s) && !recoveryChatId(s)))
 const overviewPage = computed(() => automationsPageFor(route.path, schedule.value))
 
 // Moving between the three pages moves focus to the new page's heading, the
@@ -1348,7 +1353,7 @@ function intervalStatusLabel(s: Schedule): string {
   // run at all.
   if (s.last_status === 'skipped') return 'last run needs you — check the chat'
   // schedules.RUN_STATUS_RETRYING: a network retry is armed in the run chat.
-  if (s.last_status === 'retrying') return 'retrying — a service was unreachable, trying again'
+  if (s.last_status === 'retrying') return 'retrying automatically'
   if (s.last_status === 'ok') return 'ok'
   return s.enabled ? 'waiting for first run' : 'never ran'
 }
@@ -1715,18 +1720,14 @@ function showCardError(error: unknown) {
     : `Could not save automation: ${error instanceof Error ? error.message : 'Please try again.'}`
 }
 
-function openRunningChat() {
-  const chatId = runningChatId.value
-  if (!chatId) return
-  router.push(`/chat/${chatId}`)
-}
-
-function onRunButtonClick() {
-  if (showRunning.value && runningChatId.value) {
-    openRunningChat()
+async function onRunButtonClick() {
+  const chatId = showRunning.value ? runningChatId.value : recoveryChat.value
+  if (chatId) {
+    if (props.peekTarget && route.params.chatId === chatId) await requestClose()
+    else if (props.peekTarget || await canClose()) await router.push(`/chat/${chatId}`)
     return
   }
-  void runNow()
+  if (!showRunning.value) void runNow()
 }
 
 function stopStarting(scheduleKey: string) {
@@ -2308,7 +2309,7 @@ function closeSchedule() {
   margin-top: var(--space-2);
 }
 
-/* Header actions: Run now is the one primary; the toggle and Delete live in
+/* Header actions: the run or chat action is primary; the toggle and Delete live in
    the menu on narrow panes. */
 .btn-run {
   border-color: transparent;

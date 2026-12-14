@@ -736,3 +736,472 @@ describe('HomeIntake', () => {
     wrapper.unmount()
   })
 })
+
+describe('HomeIntake quick variant', () => {
+  const PDF_REF = 'drop_' + 'a'.repeat(32)
+
+  beforeEach(() => {
+    applyKeyboardSettings({ keyboard_shortcuts: {}, keyboard_send_mode: 'modifier' })
+    setActivePinia(createPinia())
+    openPicker.mockReset()
+    shared.read.mockReset()
+    shared.remove.mockReset().mockResolvedValue(undefined)
+    readPaths.mockReset()
+    vi.restoreAllMocks()
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:home-preview')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    window.history.replaceState({}, '', '/')
+  })
+
+  function deferred<T = void>() {
+    let resolve!: (value: T) => void
+    let reject!: (error: unknown) => void
+    const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
+    return { promise, resolve, reject }
+  }
+
+  function fakeXhr(status: number, body: unknown) {
+    const urls: string[] = []
+    class FakeXhr {
+      status = 0
+      responseText = ''
+      upload = { onprogress: null as null | ((event: unknown) => void) }
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      onabort: (() => void) | null = null
+      open(_method: string, url: string): void { urls.push(url) }
+      send(): void {
+        this.status = status
+        this.responseText = JSON.stringify(body)
+        queueMicrotask(() => this.onload?.())
+      }
+    }
+    return { FakeXhr, urls }
+  }
+
+  function setup(projects: unknown[] = [
+    { project_id: 'general', name: 'General', workspace: 'personal', order: 0 },
+    { project_id: 'other', name: 'Other', workspace: 'personal', order: 1 },
+  ]) {
+    const store = useProjectStore()
+    store.projects = projects as typeof store.projects
+    store.activeWorkspace = 'personal'
+    const spies = {
+      createChat: vi.spyOn(store, 'createChat').mockResolvedValue({ chat_id: 'new-chat' } as ChatInfo),
+      submitPrompt: vi.spyOn(store, 'submitPrompt').mockResolvedValue(undefined),
+      uploadImagesUnstaged: vi.spyOn(store, 'uploadImagesUnstaged').mockResolvedValue(imageResult()),
+      discardEmptyChat: vi.spyOn(store, 'discardEmptyChat').mockResolvedValue(undefined),
+      addPendingImageRefs: vi.spyOn(store, 'addPendingImageRefs'),
+      addPendingFiles: vi.spyOn(store, 'addPendingFiles'),
+      pushErrorToast: vi.spyOn(store, 'pushErrorToast'),
+      uploadImages: vi.spyOn(store, 'uploadImages'),
+      newChatInProject: vi.spyOn(store, 'newChatInProject'),
+      sendMessage: vi.spyOn(store, 'sendMessage'),
+      switchChat: vi.spyOn(store, 'switchChat'),
+    }
+    const wrapper = mount(HomeIntake, { props: { variant: 'quick' } })
+    const prompt = () => wrapper.get<HTMLTextAreaElement>('#home-intake-prompt')
+    const send = async () => {
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      // The quick send code is a dynamic import.
+      await vi.dynamicImportSettled()
+      await flushPromises()
+    }
+    const drop = async (...files: File[]) => {
+      await wrapper.get('form').trigger('drop', { dataTransfer: { items: [], files } })
+      await flushPromises()
+    }
+    const alertText = () => wrapper.find('[role="alert"]').exists() ? wrapper.get('[role="alert"]').text() : ''
+    const vm = wrapper.vm as unknown as {
+      focus(): void; discardFailedSend(): void; escapeTaken: boolean; layerOpen: boolean; sending: boolean
+    }
+    return { store, wrapper, prompt, send, drop, alertText, vm, ...spies }
+  }
+
+  async function refused(ctx: ReturnType<typeof setup>, text = 'Draft the launch note') {
+    ctx.submitPrompt.mockRejectedValueOnce(new Error('busy'))
+    await ctx.prompt().setValue(text)
+    await ctx.send()
+  }
+
+  it('neither variant carries the quick panel header: the page owns it', () => {
+    const ctx = setup()
+    expect(ctx.wrapper.find('.quick-entry-header').exists()).toBe(false)
+    expect(ctx.wrapper.findComponent({ name: 'Wordmark' }).exists()).toBe(false)
+    expect(ctx.wrapper.findComponent({ name: 'CiaoMark' }).exists()).toBe(false)
+    ctx.wrapper.unmount()
+
+    const home = mount(HomeIntake)
+    expect(home.find('.quick-entry-header').exists()).toBe(false)
+    expect(home.findComponent({ name: 'Wordmark' }).exists()).toBe(false)
+    expect(home.findComponent({ name: 'CiaoMark' }).exists()).toBe(false)
+    home.unmount()
+  })
+
+  it('quick variant emits sending, then created only after the first message was accepted', async () => {
+    const ctx = setup()
+    const accepted = deferred()
+    ctx.submitPrompt.mockReturnValueOnce(accepted.promise)
+    await ctx.prompt().setValue('Draft the launch note')
+    await ctx.send()
+    expect(ctx.wrapper.emitted('sending')).toHaveLength(1)
+    expect(ctx.wrapper.emitted('created')).toBeUndefined()
+    accepted.resolve()
+    await flushPromises()
+    expect(ctx.wrapper.emitted('created')).toEqual([['new-chat']])
+    expect(ctx.createChat).toHaveBeenCalledWith('general', undefined, undefined, undefined, { deferOpen: true })
+    expect(ctx.submitPrompt).toHaveBeenCalledWith('new-chat', 'Draft the launch note', { imageRefs: [], files: [] })
+    expect(ctx.newChatInProject).not.toHaveBeenCalled()
+    expect(ctx.sendMessage).not.toHaveBeenCalled()
+    expect(ctx.switchChat).not.toHaveBeenCalled()
+    expect(ctx.prompt().element.value).toBe('')
+    ctx.wrapper.unmount()
+  })
+
+  it('quick variant keeps Send disabled without text, with or without staged files', async () => {
+    const ctx = setup()
+    const button = () => ctx.wrapper.get('button[type="submit"]')
+    expect(button().attributes('disabled')).toBeDefined()
+    expect(button().attributes('aria-label')).toBe('Send')
+    expect(button().attributes('title')).toBe('Type a message to send')
+    await ctx.prompt().trigger('keydown', { key: 'Enter', ctrlKey: true })
+    await ctx.send()
+    expect(ctx.createChat).not.toHaveBeenCalled()
+    expect(ctx.wrapper.emitted('sending')).toBeUndefined()
+
+    await ctx.drop(new File(['x'], 'brief.pdf', { type: 'application/pdf' }))
+    await vi.waitFor(() => expect(ctx.wrapper.find('.file-chip-name').exists()).toBe(true))
+    expect(button().attributes('disabled')).toBeDefined()
+    expect(button().attributes('aria-label')).toBe('Send')
+    expect(ctx.wrapper.get('#home-intake-quick-hint').text()).toBe('Add a message to send the attachments.')
+    expect(button().attributes('aria-describedby')).toBe('home-intake-quick-hint')
+    await ctx.send()
+    expect(ctx.createChat).not.toHaveBeenCalled()
+
+    await ctx.prompt().setValue('Summarise this')
+    expect(button().attributes('disabled')).toBeUndefined()
+    expect(ctx.wrapper.find('#home-intake-quick-hint').exists()).toBe(false)
+    ctx.wrapper.unmount()
+  })
+
+  it('quick variant keeps the text and attachments and reports sendFailed when the engine refuses', async () => {
+    const ctx = setup()
+    await ctx.drop(new File(['y'], 'shot.png', { type: 'image/png' }))
+    ctx.uploadImagesUnstaged.mockResolvedValueOnce(imageResult({ refs: ['img_1'] }))
+    await refused(ctx)
+    expect(ctx.wrapper.emitted('sendFailed')).toHaveLength(1)
+    expect(ctx.wrapper.emitted('created')).toBeUndefined()
+    expect(ctx.alertText()).toContain('Message not sent')
+    expect(ctx.prompt().element.value).toBe('Draft the launch note')
+    expect(ctx.wrapper.findAll('.home-intake-attachment')).toHaveLength(1)
+    expect(readChatDraft('new-chat')).toBe('')
+    ctx.wrapper.unmount()
+  })
+
+  it('quick variant retries into the same chat', async () => {
+    const ctx = setup()
+    await refused(ctx)
+    await ctx.send()
+    expect(ctx.createChat).toHaveBeenCalledTimes(1)
+    expect(ctx.submitPrompt).toHaveBeenCalledTimes(2)
+    expect(ctx.submitPrompt).toHaveBeenLastCalledWith('new-chat', 'Draft the launch note', { imageRefs: [], files: [] })
+    expect(ctx.wrapper.emitted('created')).toEqual([['new-chat']])
+    expect(ctx.discardEmptyChat).not.toHaveBeenCalled()
+    ctx.wrapper.unmount()
+  })
+
+  it('quick variant deletes the abandoned chat when the project changes before a retry', async () => {
+    const ctx = setup()
+    await refused(ctx)
+    openPicker.mockResolvedValue('other')
+    await ctx.wrapper.get('.home-intake-project').trigger('click')
+    await flushPromises()
+    ctx.createChat.mockResolvedValueOnce({ chat_id: 'other-chat' } as ChatInfo)
+    await ctx.send()
+    expect(ctx.discardEmptyChat).toHaveBeenCalledTimes(1)
+    expect(ctx.discardEmptyChat).toHaveBeenCalledWith('new-chat')
+    expect(ctx.createChat).toHaveBeenCalledTimes(2)
+    expect(ctx.createChat).toHaveBeenLastCalledWith('other', undefined, undefined, undefined, { deferOpen: true })
+    expect(ctx.wrapper.emitted('created')).toEqual([['other-chat']])
+    ctx.wrapper.unmount()
+  })
+
+  it('quick variant deletes the failed chat when the failed send is discarded', async () => {
+    const ctx = setup()
+    ctx.uploadImagesUnstaged.mockResolvedValueOnce(imageResult({
+      files: [{ ref: PDF_REF, name: 'IMG.heic' }], notices: [{ filename: 'IMG.heic', message: 'Kept as a file.' }],
+    }))
+    await ctx.drop(new File(['h'], 'IMG.heic', { type: 'image/heic' }))
+    await refused(ctx)
+    expect(ctx.wrapper.find('.home-intake-quick-notice').exists()).toBe(true)
+    ctx.vm.discardFailedSend()
+    await flushPromises()
+    expect(ctx.discardEmptyChat).toHaveBeenCalledTimes(1)
+    expect(ctx.discardEmptyChat).toHaveBeenCalledWith('new-chat')
+    expect(ctx.wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(ctx.wrapper.find('.home-intake-quick-notice').exists()).toBe(false)
+    ctx.wrapper.unmount()
+
+    setActivePinia(createPinia())
+    const cleared = setup()
+    await refused(cleared)
+    await cleared.prompt().setValue('')
+    await flushPromises()
+    expect(cleared.discardEmptyChat).toHaveBeenCalledTimes(1)
+    expect(cleared.discardEmptyChat).toHaveBeenCalledWith('new-chat')
+    cleared.wrapper.unmount()
+  })
+
+  it('quick variant keeps the failed chat across a hide', async () => {
+    const ctx = setup()
+    await refused(ctx)
+    ctx.vm.focus()
+    window.dispatchEvent(new Event('blur'))
+    await flushPromises()
+    expect(ctx.discardEmptyChat).not.toHaveBeenCalled()
+    await ctx.send()
+    expect(ctx.createChat).toHaveBeenCalledTimes(1)
+    expect(ctx.submitPrompt).toHaveBeenLastCalledWith('new-chat', 'Draft the launch note', { imageRefs: [], files: [] })
+    ctx.wrapper.unmount()
+  })
+
+  it.each([
+    ['a missing chat', { status: 404 }],
+    ['an archived chat', { status: 409, payload: { archived: true } }],
+  ])('quick variant starts a fresh chat once when the retry chat is gone (%s)', async (_label, gone) => {
+    const ctx = setup()
+    ctx.createChat
+      .mockResolvedValueOnce({ chat_id: 'new-chat' } as ChatInfo)
+      .mockResolvedValueOnce({ chat_id: 'fresh-chat' } as ChatInfo)
+    await refused(ctx)
+    ctx.submitPrompt.mockImplementation(async chatId => { if (chatId === 'new-chat') throw gone })
+    await ctx.send()
+    expect(ctx.createChat).toHaveBeenCalledTimes(2)
+    expect(ctx.wrapper.emitted('created')).toEqual([['fresh-chat']])
+    expect(ctx.wrapper.emitted('sending')).toHaveLength(2)
+    expect(ctx.wrapper.emitted('sendFailed')).toHaveLength(1)
+    ctx.wrapper.unmount()
+  })
+
+  it('quick variant starts a fresh chat only once when that one fails too', async () => {
+    const ctx = setup()
+    ctx.createChat
+      .mockResolvedValueOnce({ chat_id: 'new-chat' } as ChatInfo)
+      .mockResolvedValueOnce({ chat_id: 'fresh-chat' } as ChatInfo)
+    await refused(ctx)
+    ctx.submitPrompt.mockRejectedValue({ status: 404 })
+    await ctx.send()
+    expect(ctx.alertText()).toContain('Message not sent')
+    expect(ctx.createChat).toHaveBeenCalledTimes(2)
+    expect(ctx.wrapper.emitted('created')).toBeUndefined()
+    ctx.wrapper.unmount()
+  })
+
+  it('quick variant uploads only what has not uploaded yet on a retry', async () => {
+    const ctx = setup()
+    const first = new File(['a'], 'a.png', { type: 'image/png' })
+    const second = new File(['b'], 'b.png', { type: 'image/png' })
+    await ctx.drop(first, second)
+    ctx.uploadImagesUnstaged
+      .mockResolvedValueOnce(imageResult({ refs: ['img_1'] }))
+      .mockResolvedValueOnce(imageResult({ failures: [{ filename: 'b.png', error: 'too large' }] }))
+    await ctx.prompt().setValue('Compare these')
+    await ctx.send()
+    expect(ctx.alertText()).toContain('Could not attach b.png')
+    expect(ctx.submitPrompt).not.toHaveBeenCalled()
+
+    ctx.uploadImagesUnstaged.mockResolvedValueOnce(imageResult({ refs: ['img_2'] }))
+    await ctx.send()
+    expect(ctx.uploadImagesUnstaged).toHaveBeenCalledTimes(3)
+    expect(ctx.uploadImagesUnstaged).toHaveBeenLastCalledWith('new-chat', [second], expect.any(Function))
+    expect(ctx.submitPrompt).toHaveBeenCalledWith('new-chat', 'Compare these', { imageRefs: ['img_1', 'img_2'], files: [] })
+    expect(ctx.wrapper.emitted('created')).toEqual([['new-chat']])
+    ctx.wrapper.unmount()
+  })
+
+  it('quick variant shows an upload notice', async () => {
+    const ctx = setup()
+    const heicFile = { ref: PDF_REF, name: 'IMG.heic' }
+    ctx.uploadImagesUnstaged.mockResolvedValueOnce(imageResult({
+      files: [heicFile], notices: [{ filename: 'IMG.heic', message: 'Kept as a file.' }],
+    }))
+    const accepted = deferred()
+    ctx.submitPrompt.mockReturnValueOnce(accepted.promise)
+    await ctx.drop(new File(['h'], 'IMG.heic', { type: 'image/heic' }))
+    await ctx.prompt().setValue('What is this')
+    await ctx.send()
+    expect(ctx.wrapper.get('[role="status"].home-intake-quick-notice').text()).toBe('IMG.heic attached as a file: Kept as a file.')
+    accepted.resolve()
+    await flushPromises()
+    expect(ctx.wrapper.emitted('created')).toEqual([['new-chat']])
+    expect(ctx.wrapper.find('.home-intake-quick-notice').exists()).toBe(false)
+    ctx.wrapper.unmount()
+  })
+
+  it('quick variant treats a 401 upload as sign-in required', async () => {
+    const { FakeXhr } = fakeXhr(401, { error: 'unauthorized' })
+    vi.stubGlobal('XMLHttpRequest', FakeXhr)
+    const signIn = vi.fn()
+    window.addEventListener('ciao:quick-sign-in-required', signIn)
+    try {
+      const ctx = setup()
+      await ctx.drop(new File(['x'], 'brief.pdf', { type: 'application/pdf' }))
+      await ctx.prompt().setValue('Summarise this')
+      await ctx.send()
+      expect(signIn).toHaveBeenCalledTimes(1)
+      expect(ctx.wrapper.emitted('sendFailed')).toHaveLength(1)
+      expect(ctx.alertText()).toBe('Sign in to Ciaobot to send.')
+      expect(ctx.submitPrompt).not.toHaveBeenCalled()
+      ctx.wrapper.unmount()
+    } finally {
+      window.removeEventListener('ciao:quick-sign-in-required', signIn)
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('quick variant ends every started send with exactly one sendFailed or created', async () => {
+    const rows: [string, (ctx: ReturnType<typeof setup>) => void, 'sendFailed' | 'created'][] = [
+      ['createChat rejects', ctx => { ctx.createChat.mockRejectedValue(new Error('offline')) }, 'sendFailed'],
+      ['createChat resolves null', ctx => { ctx.createChat.mockResolvedValue(null as unknown as ChatInfo) }, 'sendFailed'],
+      ['an upload failure', ctx => {
+        ctx.uploadImagesUnstaged.mockResolvedValue(imageResult({ failures: [{ filename: 'shot.png', error: 'too large' }] }))
+      }, 'sendFailed'],
+      ['submitPrompt rejects', ctx => { ctx.submitPrompt.mockRejectedValue(new Error('busy')) }, 'sendFailed'],
+      ['success', () => {}, 'created'],
+    ]
+    for (const [label, arrange, outcome] of rows) {
+      setActivePinia(createPinia())
+      const ctx = setup()
+      arrange(ctx)
+      await ctx.drop(new File(['y'], 'shot.png', { type: 'image/png' }))
+      if (outcome === 'created') ctx.uploadImagesUnstaged.mockResolvedValue(imageResult({ refs: ['img_1'] }))
+      await ctx.prompt().setValue('Send it')
+      await ctx.send()
+      expect(ctx.wrapper.emitted('sending'), label).toHaveLength(1)
+      const failed = ctx.wrapper.emitted('sendFailed')?.length ?? 0
+      const created = ctx.wrapper.emitted('created')?.length ?? 0
+      expect(failed + created, label).toBe(1)
+      expect(outcome === 'created' ? created : failed, label).toBe(1)
+      ctx.wrapper.unmount()
+    }
+  })
+
+  it('quick variant emits sendFailed from the outer catch only after sending', async () => {
+    const ctx = setup([{ project_id: 'mem', name: 'Memory', workspace: 'personal', kind: 'memory', order: 0 }])
+    openPicker.mockRejectedValue(new Error('picker failed'))
+    await ctx.prompt().setValue('Where does this go')
+    await ctx.send()
+    expect(ctx.wrapper.emitted('sending')).toBeUndefined()
+    expect(ctx.wrapper.emitted('sendFailed')).toBeUndefined()
+    expect(ctx.alertText()).toContain('Could not start the chat')
+    expect(ctx.pushErrorToast).not.toHaveBeenCalled()
+    ctx.wrapper.unmount()
+  })
+
+  it('quick variant shows chat-creation failure inline, not as a toast', async () => {
+    const ctx = setup()
+    ctx.createChat.mockRejectedValue(new Error('offline'))
+    await ctx.prompt().setValue('Draft the launch note')
+    await ctx.send()
+    expect(ctx.alertText()).toContain('Could not start the chat')
+    expect(ctx.pushErrorToast).not.toHaveBeenCalled()
+    expect(ctx.wrapper.emitted('sendFailed')).toHaveLength(1)
+    expect(ctx.prompt().element.value).toBe('Draft the launch note')
+    ctx.wrapper.unmount()
+  })
+
+  it('quick variant uploads without staging, one item per request, before delivering', async () => {
+    const { FakeXhr, urls } = fakeXhr(200, { file_refs: [{ ref: PDF_REF, name: 'brief.pdf' }] })
+    vi.stubGlobal('XMLHttpRequest', FakeXhr)
+    try {
+      const ctx = setup()
+      ctx.uploadImagesUnstaged.mockResolvedValue(imageResult({ refs: ['img_1'] }))
+      const doc = new File(['x'], 'brief.pdf', { type: 'application/pdf' })
+      const shot = new File(['y'], 'shot.png', { type: 'image/png' })
+      await ctx.drop(doc, shot)
+      await vi.waitFor(() => expect(ctx.wrapper.find('.file-chip-name').exists()).toBe(true))
+      expect(urls).toHaveLength(0)
+      await ctx.prompt().setValue('Summarise these')
+      await ctx.send()
+      expect(ctx.uploadImagesUnstaged).toHaveBeenCalledTimes(1)
+      expect(ctx.uploadImagesUnstaged).toHaveBeenCalledWith('new-chat', [shot], expect.any(Function))
+      expect(urls).toHaveLength(1)
+      expect(urls[0]).toContain('/api/chats/new-chat/attachments')
+      expect(ctx.uploadImagesUnstaged.mock.invocationCallOrder[0]).toBeLessThan(ctx.submitPrompt.mock.invocationCallOrder[0])
+      expect(ctx.submitPrompt).toHaveBeenCalledWith('new-chat', 'Summarise these', {
+        imageRefs: ['img_1'], files: [{ ref: PDF_REF, name: 'brief.pdf' }],
+      })
+      expect(ctx.addPendingImageRefs).not.toHaveBeenCalled()
+      expect(ctx.addPendingFiles).not.toHaveBeenCalled()
+      expect(ctx.uploadImages).not.toHaveBeenCalled()
+      expect(ctx.wrapper.emitted('created')).toEqual([['new-chat']])
+      ctx.wrapper.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('quick variant shows the attach button and marks the quick layout', async () => {
+    const ctx = setup()
+    expect(ctx.wrapper.findComponent(ComposerAttachButton).exists()).toBe(true)
+    expect(ctx.wrapper.get('.home-intake').classes()).toContain('home-intake--quick')
+    ctx.wrapper.unmount()
+    const home = mount(HomeIntake)
+    expect(home.findComponent(ComposerAttachButton).exists()).toBe(true)
+    expect(home.get('.home-intake').classes()).not.toContain('home-intake--quick')
+    home.unmount()
+  })
+
+  it('quick variant sends a file picked through Attach with the message and writes no ciao-* key', async () => {
+    const { FakeXhr, urls } = fakeXhr(200, { file_refs: [{ ref: PDF_REF, name: 'brief.pdf' }] })
+    vi.stubGlobal('XMLHttpRequest', FakeXhr)
+    try {
+      const ctx = setup()
+      const setItem = vi.spyOn(Storage.prototype, 'setItem')
+      const input = ctx.wrapper.get<HTMLInputElement>('input[type=file]')
+      const picker = vi.spyOn(input.element, 'click').mockImplementation(() => {})
+      await ctx.wrapper.get('button[aria-label="Attach files"]').trigger('click')
+      expect(picker).toHaveBeenCalledTimes(1)
+      Object.defineProperty(input.element, 'files', { configurable: true, value: [new File(['x'], 'brief.pdf', { type: 'application/pdf' })] })
+      await input.trigger('change')
+      await vi.waitFor(() => expect(ctx.wrapper.find('.file-chip-name').exists()).toBe(true))
+      await ctx.prompt().setValue('Summarise this')
+      await ctx.send()
+      expect(urls).toHaveLength(1)
+      expect(urls[0]).toContain('/api/chats/new-chat/attachments')
+      expect(ctx.submitPrompt).toHaveBeenCalledWith('new-chat', 'Summarise this', {
+        imageRefs: [], files: [{ ref: PDF_REF, name: 'brief.pdf' }],
+      })
+      expect(ctx.addPendingFiles).not.toHaveBeenCalled()
+      expect(ctx.wrapper.emitted('created')).toEqual([['new-chat']])
+      expect(setItem.mock.calls.map(([key]) => key).filter(key => key.startsWith('ciao-'))).toEqual([])
+      ctx.wrapper.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('quick variant exposes escapeTaken while a picker is opening or a send is in flight', async () => {
+    const ctx = setup()
+    expect(ctx.vm.escapeTaken).toBe(false)
+    expect(ctx.vm.layerOpen).toBe(false)
+    await ctx.wrapper.get('[aria-label^="Model for the new chat"]').trigger('click')
+    expect(ctx.vm.escapeTaken).toBe(true)
+    expect(ctx.vm.layerOpen).toBe(true)
+    await ctx.wrapper.get('[aria-label^="Model for the new chat"]').trigger('click')
+    await flushPromises()
+    expect(ctx.vm.layerOpen).toBe(false)
+
+    const accepted = deferred()
+    ctx.submitPrompt.mockReturnValueOnce(accepted.promise)
+    await ctx.prompt().setValue('Draft the launch note')
+    await ctx.send()
+    expect(ctx.vm.escapeTaken).toBe(true)
+    expect(ctx.vm.sending).toBe(true)
+    accepted.resolve()
+    await flushPromises()
+    expect(ctx.vm.sending).toBe(false)
+    ctx.wrapper.unmount()
+  })
+})

@@ -1085,6 +1085,15 @@ async def _run_server_locked(
             return True
         return pcm.resolve_automation_project(entry) is not None
 
+    def _recoverable_chat(entry) -> bool:
+        chat = pcm.get_chat(entry.last_run_chat_id)
+        if chat is None or chat.archived or chat.schedule_id != entry.schedule_id:
+            return False
+        if chat.retry_status == "pending":
+            return True
+        info = chat.to_dict()
+        return bool(info["resend_eligible"] or info["recovery_eligible"])
+
     from ciao.setup_marker import catch_up_grace_active
 
     schedule_manager = ScheduleManager(
@@ -1095,6 +1104,7 @@ async def _run_server_locked(
         chat_busy=pcm.chat_stream_active,
         chat_awaiting_answer=pcm.chat_needs_person,
         chat_dispatchable=_interval_target_dispatchable,
+        recoverable_chat=_recoverable_chat,
         target_refusal=pcm.schedule_target_refusal,
         admission_closed=_update_admission_closed,
         on_change=lambda: publish_automations_changed(pcm),

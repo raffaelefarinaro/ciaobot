@@ -148,7 +148,9 @@ def test_pin_of_a_viewer_path_for_a_subfolder_vault_resolves_first(tmp_path):
 
     assert client.get("/api/workspace-file-path", params={"path": "work/memory-vault/Nope.md"}).status_code == 404
     (tmp_path / "work" / "memory-vault" / "x.bin").write_bytes(b"\0")
-    assert client.get("/api/workspace-file-path", params={"path": "work/memory-vault/x.bin"}).status_code == 415
+    rejected = client.get("/api/workspace-file-path", params={"path": "work/memory-vault/x.bin"})
+    assert rejected.status_code == 415
+    assert rejected.json() == {"error": "Cannot pin this file: the .bin file extension is unsupported."}
 
 
 def test_chat_file_identity_missing_target_never_searches_another_workspace(tmp_path, monkeypatch):

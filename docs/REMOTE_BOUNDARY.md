@@ -58,7 +58,10 @@ carried by the session.
   managed-agent grant with the `ciaobot` scope. An ACP agent process presents one
   fixed credential for its lifetime; the registry resolves it to the grant of the
   turn that process runs now (`AgentSessionRegistry.link`), and to nothing once
-  that grant is revoked at turn end or the process is gone. Duplicate authority, authorization or length headers
+  that grant is revoked at turn end or the process is gone. A still-linked process
+  without a live grant receives 403 without an OAuth challenge; an unknown or
+  unlinked bearer receives 401. Either is refused before reading the body.
+  Duplicate authority, authorization or length headers
   are refused. Loopback alone is not authority: a proxy can connect from loopback,
   and a browser or DNS-rebound page can also be local. A browser session cookie
   confers no MCP access. Declared and streamed bodies
