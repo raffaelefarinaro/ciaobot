@@ -123,38 +123,16 @@ async function onStop(event: Event, id: string) {
 </script>
 
 <style scoped>
-/* The composer's chip shape (ChatPanel's `.composer-chip`), restated here
-   because scoped styles do not reach this component from the composer. */
-.chat-loop-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  max-width: 100%;
-  min-height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
-  background: var(--bg-elev);
-  color: var(--fg2);
-  font: inherit;
-  font-size: var(--text-sm);
-  cursor: pointer;
-  transition: border-color 120ms var(--ease), color 120ms var(--ease);
-}
-
-.chat-loop-chip:hover,
-.chat-loop-chip[aria-expanded="true"] {
-  border-color: var(--border-strong);
-  color: var(--fg);
-}
+/* The chip's shape, spacing and touch height come from the shared
+   `.composer-surface .composer-chip` rules in ComposerSurface.vue, which this
+   button carries; only what is particular to the loop chip lives here. It
+   keeps its width, since its short form is already compact. */
+.chat-loop-chip { flex: none; }
 
 .chat-loop-chip:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-
-.chat-loop-chip svg { flex: none; }
 
 .chat-loop-chip__label {
   white-space: nowrap;
@@ -221,10 +199,6 @@ async function onStop(event: Event, id: string) {
 }
 
 /* Narrow composers: the short form, which never wraps the bar. */
-@media (pointer: coarse), (max-width: 700px) {
-  .chat-loop-chip { min-height: var(--touch); }
-}
-
 @media (max-width: 700px) {
   .chat-loop-chip__label--full { display: none; }
   .chat-loop-chip__label--short { display: inline; }
