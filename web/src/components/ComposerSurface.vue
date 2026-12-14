@@ -186,6 +186,7 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
 }
 @container chat-composer (max-width: 320px) {
   .composer-surface .composer-kbd { display: none; }
+  .composer-surface .composer-chip--named { --composer-chip-gap: var(--space-1); padding-inline: 6px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .composer-surface { transition: none; }

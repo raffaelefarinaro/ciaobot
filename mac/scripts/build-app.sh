@@ -70,7 +70,17 @@ version_patch=${version_rest#*.}
     || { echo "pyproject.toml version $short_version: minor and patch must each be below 100" >&2; exit 1; }
 bundle_build=$((version_major * 10000 + version_minor * 100 + version_patch))
 
-swift build -c release
+# Keep the Rust decoder out of ordinary SwiftPM tests and extensions.
+phonon=
+if [ -f Phonon/Package.swift ] && [ "$(uname -m)" = arm64 ]; then
+    phonon=yes
+    swift build -c release --product CiaobotChatWidget
+    swift build -c release --product CiaobotShareExtension
+    sh scripts/phonon.sh mac
+else
+    echo "Building without Phonon (requires Apple Silicon)"
+    swift build -c release
+fi
 binary_dir=$(swift build -c release --show-bin-path)
 [ -d "$build_dir" ] && [ ! -L "$build_dir" ] \
     || { echo "refusing symlinked build directory: $build_dir" >&2; exit 1; }
@@ -123,6 +133,9 @@ mkdir -p "$frameworks"
 [ -d "$frameworks" ] && [ ! -L "$frameworks" ] \
     || { echo "Frameworks is not a real directory: $frameworks" >&2; exit 1; }
 scripts/install-sparkle-framework.sh "$xcframework" "$(uname -m)" "$frameworks" >/dev/null
+if [ -n "$phonon" ]; then
+    sh scripts/phonon.sh embed "$bundle/Contents" CiaobotMac
+fi
 
 command -v otool >/dev/null || { echo "otool is required to verify Sparkle linkage" >&2; exit 1; }
 otool -L "$bundle/Contents/MacOS/CiaobotMac" \
@@ -230,6 +243,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>$minimum_system_version</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Ciaobot uses the microphone when you dictate a chat message.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Ciaobot transcribes your dictation on this Mac using on-device speech recognition.</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 $update_plist
 </dict></plist>

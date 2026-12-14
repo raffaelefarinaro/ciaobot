@@ -1620,6 +1620,11 @@ async def test_managed_queue_review_is_scoped_to_clean_workspace_care(
     await dispatcher.dispatch_schedule(entry, entry.prompt, "opus", "auto", "claude")
     assert "QUEUE_CONTENT_OUTSIDE_PROVIDER" not in repr(host.started)
 
+    for name in ("work", "personal"):
+        guide = config.agent_root(name) / "AGENTS.md"
+        text = guide.read_text() if guide.exists() else ""
+        assert ("Holder" in text) == (name == "personal" and mode in {"clean", "follow-up"})
+
     store, source = queues["personal"]
     proposal, = store.get(source.capture_id).proposals
     assert proposal.revision == 1

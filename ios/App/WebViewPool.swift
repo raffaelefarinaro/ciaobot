@@ -7,6 +7,8 @@ import WebKit
 @MainActor
 final class WebViewPool: NSObject {
     private var views: [UUID: WKWebView] = [:]
+    private var voices: [UUID: VoiceBridge] = [:]
+    func stopVoice() { voices.values.forEach { $0.stop() } }
     func loadedView(for id: UUID) -> WKWebView? { views[id] }
     private var observers: [UUID: CookieObserver] = [:]
     private var urlObservations: [UUID: NSKeyValueObservation] = [:]
@@ -18,6 +20,14 @@ final class WebViewPool: NSObject {
         configuration.mediaTypesRequiringUserActionForPlayback = []
         let controller = configuration.userContentController
         controller.add(ScriptBridge(serverID: server.id), name: "ciaobot")
+        let voice = VoiceBridge(server: server)
+        voices[server.id] = voice
+        controller.add(voice, name: "ciaoVoice")
+        let intentWorld = WKContentWorld.world(name: VoiceBridge.intentWorldName)
+        controller.add(voice, contentWorld: intentWorld, name: "ciaoVoiceIntent")
+        controller.addUserScript(WKUserScript(source: VoiceBridge.intentScript,
+                                              injectionTime: .atDocumentStart,
+                                              forMainFrameOnly: true, in: intentWorld))
         Self.installScripts(in: controller)
 
         let view = WKWebView(frame: .zero, configuration: configuration)
@@ -30,6 +40,7 @@ final class WebViewPool: NSObject {
         view.backgroundColor = UIColor(named: "CanvasColor")
         view.underPageBackgroundColor = UIColor(named: "CanvasColor")
         let delegate = NavigationDelegate(origin: server.origin, serverID: server.id)
+        delegate.voice = voice
         objc_setAssociatedObject(view, &NavigationDelegate.key, delegate, .OBJC_ASSOCIATION_RETAIN)
         view.navigationDelegate = delegate
         view.uiDelegate = delegate
@@ -43,6 +54,7 @@ final class WebViewPool: NSObject {
 
         urlObservations[server.id] = view.observe(\.url, options: [.new]) { view, _ in
             Task { @MainActor in
+                voice.locationChanged(to: view.url)
                 guard AppModel.shared.selectedID == server.id || AppModel.shared.selected?.id == server.id else { return }
                 AppModel.shared.visibleChatID = Self.chatID(in: view.url)
             }
@@ -77,8 +89,13 @@ final class WebViewPool: NSObject {
     }
 
     func discard(_ serverID: UUID) {
+        voices.removeValue(forKey: serverID)?.stop()
         if let view = views.removeValue(forKey: serverID) {
-            view.configuration.userContentController.removeScriptMessageHandler(forName: "ciaobot")
+            let controller = view.configuration.userContentController
+            controller.removeScriptMessageHandler(forName: "ciaoVoice")
+            controller.removeScriptMessageHandler(forName: "ciaoVoiceIntent",
+                                                  contentWorld: .world(name: VoiceBridge.intentWorldName))
+            controller.removeScriptMessageHandler(forName: "ciaobot")
             if let observer = observers[serverID] { view.configuration.websiteDataStore.httpCookieStore.remove(observer) }
         }
         observers[serverID] = nil
@@ -185,6 +202,7 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
     let origin: ServerOrigin
     let serverID: UUID
     var onFinish: (() -> Void)?
+    weak var voice: VoiceBridge?
     init(origin: ServerOrigin, serverID: UUID) {
         self.origin = origin
         self.serverID = serverID
@@ -216,6 +234,10 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
             return .cancel
         }
         return .allow
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        voice?.stop()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -264,6 +286,7 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        voice?.stop()
         // iOS reclaimed the page's process (common after time in the
         // background). The view stays blank until a reload commits, so cover it
         // again: if the server is down, the reload's failure shows the reason

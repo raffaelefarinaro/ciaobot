@@ -27,6 +27,7 @@ from typing import TypedDict
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from ciao.jsonio import loads_untrusted
+from ciao.voice_vocabulary import record_voice_edits
 from ciao.web.auth import authorize_websocket
 from ciao.web.chat_broker import STREAM_KEEPALIVE_SECONDS, ChatStream
 from ciao.models import ImageAttachment
@@ -158,18 +159,26 @@ def _admit_message(pcm: ProjectChatManager, chat_id: str, msg: dict, send_id: st
     if pcm.get_active_stream(chat_id) is not None and pcm.queue_message(
         chat_id, text, images=images or None, entry_id=entry_id, send_id=send_id, **origin_kwargs,
     ):
-        return None  # the stream publishes its own queued acknowledgement
-    queued = pcm.queue_background_followup(
-        chat_id, text, images or None, entry_id=entry_id, send_id=send_id, **origin_kwargs,
-    )
-    if queued is not None:
-        return queued
-    if getattr(target, "memory_draft", None):
-        pcm.start_stream(chat_id, text, images=images or None, send_id=send_id,
-                         _memory_draft_intent="foreground", **origin_kwargs)
+        reply = None  # the stream publishes its own queued acknowledgement
     else:
-        pcm.start_stream(chat_id, text, images=images or None, send_id=send_id, **origin_kwargs)
-    return {"type": "status", "message": "thinking"}
+        reply = pcm.queue_background_followup(
+            chat_id, text, images or None, entry_id=entry_id, send_id=send_id, **origin_kwargs,
+        )
+        if reply is None:
+            if getattr(target, "memory_draft", None):
+                pcm.start_stream(chat_id, text, images=images or None, send_id=send_id,
+                                 _memory_draft_intent="foreground", **origin_kwargs)
+            else:
+                pcm.start_stream(chat_id, text, images=images or None, send_id=send_id, **origin_kwargs)
+            reply = {"type": "status", "message": "thinking"}
+    if send_id and isinstance(target, ChatInfo):
+        # Optional evidence must never fail an accepted send or escape into
+        # the stream, queue, acknowledgement or exception logs.
+        with contextlib.suppress(OSError, ValueError):
+            if project := pcm.get_project(target.project_id):
+                raw = msg.get("voice_corrections") if not msg.get("origin") and msg.get("send_id") == send_id else None
+                record_voice_edits(pcm._config, project, target, send_id, text, raw)
+    return reply
 
 
 async def _attach_streams(websocket: WebSocket, pcm, chat_id: str) -> None:
