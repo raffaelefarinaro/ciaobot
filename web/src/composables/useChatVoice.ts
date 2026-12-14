@@ -2,11 +2,12 @@ import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { askConfirm, pendingConfirm } from '../lib/confirm'
 import { LiveDictation } from '../lib/liveDictation'
+import { armedVoice, takeArmedVoice } from '../lib/voiceHandoff'
 import { MAX_PLAIN_TEXT, plainText } from '../lib/searchText'
 
 export type VoiceOutput = 'phonon' | 'apple'
 type Phase = 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
-type VoiceState = {
+export type VoiceState = {
   active: boolean
   blocked: boolean
   hasDraft: boolean
@@ -84,6 +85,8 @@ function unspoken(text: string, narration: Narration) {
 export function useChatVoice(
   key: string, state: VoiceState, send: (text: string) => boolean,
   draft: (text: string, action?: 'send' | 'recover', corrections?: LiveDictation['corrections']) => void,
+  // A composer without a chat (Home) starts voice mode its own way.
+  startConversation?: () => void,
 ) {
   const bridge = (window as Window & { webkit?: { messageHandlers?: { ciaoVoice?: NativeVoice } } })
     .webkit?.messageHandlers?.ciaoVoice
@@ -705,10 +708,16 @@ export function useChatVoice(
     if (e.code === 'KeyV' && e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey) {
       e.preventDefault()
       if (voice.open) void requestEnd()
+      else if (startConversation) startConversation()
       else start()
     }
   }
-  watch([active, () => state.blocked, () => state.loading, () => state.hasDraft, () => state.streaming, () => state.queued, latest], () => {
+  // A chat created by Home's or /quick's Start voice mode opens in voice mode.
+  function claimArmed() {
+    if (!sessions.has(key) && takeArmedVoice(key)) sessions.set(key, { heard: latest(), muted: false, waiting: false })
+    return sessions.get(key)
+  }
+  watch([active, () => state.blocked, () => state.loading, () => state.hasDraft, () => state.streaming, () => state.queued, latest, armedVoice], () => {
     if (!active() || state.blocked || state.loading) { leave(); return }
     if (voice.open && !session) return
     if (state.hasDraft) {
@@ -716,7 +725,7 @@ export function useChatVoice(
       return
     }
     if (!session) {
-      session = sessions.get(key)
+      session = claimArmed()
       if (!session) return
       voice.open = true
       voice.muted = session.muted
@@ -735,7 +744,7 @@ export function useChatVoice(
     window.addEventListener('ciao-voice', onEvent)
     document.addEventListener('visibilitychange', visibility)
     window.addEventListener('keydown', shortcut)
-    if (ready() && sessions.has(key)) {
+    if (ready() && claimArmed()) {
       session = sessions.get(key)!
       voice.open = true
       voice.muted = session.muted

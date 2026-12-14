@@ -13,17 +13,23 @@ const PNG_1X1 = Buffer.from(
   'base64',
 )
 
-type Message = { type: string; state?: string; height?: number; chatId?: string }
+type Message = { type: string; state?: string; height?: number; chatId?: string; voice?: boolean }
 
 test.use({ viewport: { width: 680, height: 160 } })
 
-async function openQuick(page: Page, id: string, prompt: { status?: number; body?: unknown } = {}) {
+async function openQuick(page: Page, id: string, prompt: { status?: number; body?: unknown } = {}, voice = false) {
   await isolate(page, id)
-  await page.addInitScript(() => {
-    const w = window as unknown as { __quick: unknown[]; webkit: unknown }
+  // `voice` adds a recorder for the native voice bridge, which is all the
+  // page checks to show Dictate and Start voice mode.
+  await page.addInitScript((withVoice) => {
+    const w = window as unknown as { __quick: unknown[]; __voice: unknown[]; webkit: unknown }
     w.__quick = []
-    w.webkit = { messageHandlers: { ciaobotQuickPanel: { postMessage: (m: unknown) => w.__quick.push(m) } } }
-  })
+    w.__voice = []
+    w.webkit = { messageHandlers: {
+      ciaobotQuickPanel: { postMessage: (m: unknown) => w.__quick.push(m) },
+      ...(withVoice ? { ciaoVoice: { postMessage: (m: unknown) => w.__voice.push(m) } } : {}),
+    } }
+  }, voice)
   const bodies: unknown[] = []
   await page.route('**/api/projects/*/chats', async (route) => {
     if (route.request().method() !== 'POST') return route.fallback()
@@ -101,6 +107,46 @@ for (const theme of ['light', 'dark'] as const) {
     })
   }
 }
+
+// With the native voice bridge (the panel in Ciaobot for Mac), the bar gains
+// the chat composer's Dictate and, on an empty composer, Start voice mode in
+// place of Send. With and without a draft, every bar control stays in view and
+// the chips keep their content inside their border.
+for (const width of [680, 360, 320]) {
+  test(`fits Dictate and Start voice mode beside the chips at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 240 })
+    await openQuick(page, `quick-entry-voice-${width}`, {}, true)
+    await page.goto('/quick')
+    await expect(prompt(page)).toBeVisible()
+    const bar = page.locator('.composer-bar')
+    for (const draft of ['', 'Draft the launch note for Friday']) {
+      await prompt(page).fill(draft)
+      await expect(bar.getByRole('button', { name: 'Dictate' })).toBeVisible()
+      await expect(bar.getByRole('button', { name: 'Start voice mode' })).toHaveCount(draft ? 0 : 1)
+      await expect(send(page)).toHaveCount(draft ? 1 : 0)
+      expect(await spillingComposerChips(page)).toEqual([])
+      for (const control of await bar.locator('button:visible').all()) {
+        await expect(control).toBeInViewport({ ratio: 1 })
+      }
+      expect((await prompt(page).boundingBox())!.width).toBeGreaterThan(width / 2)
+      await expect.poll(async () => (await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+      await page.screenshot({ path: testInfo.outputPath(`quick-voice-${width}-${draft ? 'draft' : 'empty'}.png`) })
+    }
+  })
+}
+
+test('Start voice mode creates the chat without a message and hands it to the main window', async ({ page }) => {
+  const { bodies } = await openQuick(page, 'quick-entry-voice-start', {}, true)
+  await page.goto('/quick')
+  await page.getByRole('button', { name: 'Start voice mode' }).click()
+  await expect.poll(async () => (await quickMessages(page)).find(m => m.type === 'created'))
+    .toEqual({ type: 'created', chatId: 'quick-chat-1', voice: true })
+  expect((await quickMessages(page)).map(m => m.type)).toContain('sending')
+  expect(bodies).toEqual([])
+  // The panel never listens: the main window owns the conversation.
+  expect(await page.evaluate(() => (window as unknown as { __voice: unknown[] }).__voice)).toEqual([])
+  expect(page.url()).toMatch(/\/quick$/)
+})
 
 test('keeps Send disabled until there is text', async ({ page }) => {
   await openQuick(page, 'quick-entry-2')

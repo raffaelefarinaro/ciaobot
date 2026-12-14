@@ -1,5 +1,5 @@
 <template>
-  <section class="home-intake" :class="{ 'home-intake--quick': quick }" aria-labelledby="home-intake-title">
+  <section class="home-intake" :class="{ 'home-intake--quick': quick, 'home-intake--voice': !!voiceControls }" aria-labelledby="home-intake-title">
     <!-- The composer is the page's subject, so it carries no visible headline;
          the heading stays for the document outline and screen readers. -->
     <h1 id="home-intake-title" class="sr-only">Start new work</h1>
@@ -63,12 +63,14 @@
       <textarea
         id="home-intake-prompt"
         ref="promptEl"
-        v-model="prompt"
+        v-model="inputText"
         class="chat-input"
         rows="1"
         autocomplete="off"
-        placeholder="Describe a task or ask a question"
+        :placeholder="voiceControls?.inline ? 'Dictating…' : 'Describe a task or ask a question'"
         :disabled="starting"
+        @compositionstart="voiceControls?.startComposition()"
+        @compositionend.capture="voiceControls?.finishComposition()"
         @click="slash.refresh()"
         @input="slash.refresh()"
         @keydown="onPromptKeydown"
@@ -141,11 +143,25 @@
           @in-place="composer.pickInPlace"
         />
         <span class="composer-spacer" aria-hidden="true" />
-        <span v-if="prompt.trim()" class="composer-kbd" aria-hidden="true"><kbd>{{ sendChord }}</kbd> send</span>
+        <span v-if="inputText.trim()" class="composer-kbd" aria-hidden="true"><kbd>{{ sendChord }}</kbd> send</span>
+        <!-- Ciaobot for Mac and iPhone: the chat composer's Dictate, and on an
+             empty composer Start voice mode in place of Send. -->
+        <HomeIntakeVoice
+          v-if="nativeVoice"
+          ref="voiceControls"
+          v-model:draft="prompt"
+          :input="promptEl"
+          :variant="variant"
+          :blocked="voiceBlocked"
+          :has-draft="hasDraft || starting"
+          @submit="startWork()"
+          @start="startVoiceMode"
+        />
         <!-- The accessible name is the title's wording: "Send" with a prompt,
              "New chat" without one (it opens an empty chat in the project the
              chip names). -->
         <button
+          v-if="!voiceControls || voiceControls.inline || hasDraft || starting"
           type="submit"
           class="send-btn"
           :disabled="starting || inPlacePending > 0 || !hasProjects || (quick && !prompt.trim())"
@@ -236,6 +252,7 @@ import { readSharedContent, removeSharedContent, sharedPrompt, type SharedConten
 import SlashCommandPicker from './SlashCommandPicker.vue'
 import ComposerAttachButton from './ComposerAttachButton.vue'
 import ComposerSurface from './ComposerSurface.vue'
+import { armVoiceMode, hasNativeVoice } from '../lib/voiceHandoff'
 
 // Home opens with an empty composer. Fetch the attachment tray and drag UI
 // the first time the user needs them, as chat's lazy panel does.
@@ -244,12 +261,16 @@ const ModelSelector = defineAsyncComponent(() => import('./ModelSelector.vue'))
 const ComposerDropOverlay = defineAsyncComponent(() => import('./ComposerDropOverlay.vue'))
 const ComposerImageChip = defineAsyncComponent(() => import('./ComposerImageChip.vue'))
 const ComposerUploadProgress = defineAsyncComponent(() => import('./ComposerUploadProgress.vue'))
+// Dictate and Start voice mode exist only with the native voice bridge
+// (Ciaobot for Mac and iPhone), so only there is their code fetched.
+const HomeIntakeVoice = defineAsyncComponent(() => import('./HomeIntakeVoice.vue'))
+const nativeVoice = hasNativeVoice()
 
 // `quick` is the composer alone on /quick (Ciaobot for Mac's New Chat panel):
 // Send needs text, the first message goes over HTTP so its acceptance is known,
 // and nothing is staged in or written to the store's shared localStorage maps.
 const props = withDefaults(defineProps<{ variant?: 'home' | 'quick' }>(), { variant: 'home' })
-const emit = defineEmits<{ sending: []; sendFailed: []; created: [chatId: string] }>()
+const emit = defineEmits<{ sending: []; sendFailed: []; created: [chatId: string, voice?: boolean] }>()
 const quick = computed(() => props.variant === 'quick')
 const quickError = ref('')
 const quickNotice = ref('')
@@ -281,8 +302,17 @@ const composer = useComposerFileInputs({
 const { dragOver, hoverZone, inPlacePending } = composer
 const { uploads, trackUpload } = useComposerUploads()
 const promptEl = ref<HTMLTextAreaElement>()
-watch(prompt, () => resizeComposerInput(promptEl.value), { flush: 'post' })
-const slash = useSlashCommands({ draft: prompt, input: promptEl })
+// Native dictation types into the textarea; only its final result becomes the draft.
+const voiceControls = ref<InstanceType<typeof HomeIntakeVoice> | null>(null)
+const inputText = computed<string>({
+  get: () => voiceControls.value ? voiceControls.value.text : prompt.value,
+  set(text) {
+    if (voiceControls.value) voiceControls.value.text = text
+    else prompt.value = text
+  },
+})
+watch(inputText, () => resizeComposerInput(promptEl.value), { flush: 'post' })
+const slash = useSlashCommands({ draft: inputText, input: promptEl })
 watch(prompt, () => { quickError.value = '' })
 const incoming = ref<SharedContent | null>(null)
 const shareError = ref('')
@@ -469,6 +499,7 @@ const stagedImages = computed(() => staged.value.flatMap(item => item.image && i
   ? [{ id: item.id, name: item.name, file: item.file }]
   : []))
 const hasDraft = computed(() => !!prompt.value.trim() || staged.value.length > 0)
+const voiceBlocked = computed(() => starting.value || inPlacePending.value > 0 || !hasProjects.value)
 const unregisterHomeDraftGuard = store.registerHomeDraftGuard(() => !!prompt.value || !!staged.value.length || !!incoming.value || inPlacePending.value > 0)
 onBeforeUnmount(unregisterHomeDraftGuard)
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -694,6 +725,10 @@ function errorText(error: unknown): string {
 }
 
 function onSubmit(): void {
+  if (voiceControls.value?.inline) {
+    voiceControls.value.sendDictation()
+    return
+  }
   void startWork()
 }
 
@@ -723,7 +758,7 @@ function onPromptKeydown(event: KeyboardEvent): void {
   const enterSend = enterSends() && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey
   if (!modifierSend && !enterSend) return
   event.preventDefault()
-  void startWork()
+  onSubmit()
 }
 
 async function chooseProject(): Promise<void> {
@@ -735,12 +770,19 @@ async function chooseProject(): Promise<void> {
   })
 }
 
-async function startWork(options: { workspace?: string; projectId?: string; rememberOnly?: boolean } = {}): Promise<void> {
+/** Create the chat as Send does on an empty composer, then open it in voice mode. */
+async function startVoiceMode(): Promise<void> {
+  if (hasDraft.value || voiceControls.value?.open) return
+  await startWork({ voice: true })
+}
+
+async function startWork(options: { workspace?: string; projectId?: string; rememberOnly?: boolean; voice?: boolean } = {}): Promise<void> {
   if (starting.value || inPlacePending.value || !hasProjects.value) return
   const workspace = options.workspace || store.activeWorkspace
   const submitted = homeDraftFor(store, workspace)
-  // The engine refuses an empty first prompt, so the quick bar needs text.
-  if (quick.value && !options.rememberOnly && !submitted.prompt.trim()) return
+  // The engine refuses an empty first prompt, so the quick bar needs text,
+  // except to start voice mode, which sends nothing.
+  if (quick.value && !options.rememberOnly && !options.voice && !submitted.prompt.trim()) return
   const text = submitted.prompt
   const message = options.rememberOnly ? '' : text.trim()
   const items = submitted.staged.slice()
@@ -772,6 +814,13 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
       quickNotice.value = ''
       emit('sending')
       sendingEmitted = true
+      if (options.voice) {
+        // Nothing to send or upload: the main window opens the chat in voice mode.
+        const chat = await store.createChat(projectId, undefined, undefined, runtime, { deferOpen: true })
+        slash.dismiss()
+        emit('created', chat.chat_id, true)
+        return
+      }
       // Quick-only code: Home never downloads it.
       const { quickSend } = await import('../lib/quickSend')
       await quickSend({
@@ -804,7 +853,7 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
       if (!stillHere()) return
       const attached = await attachStaged(chat.chat_id, projectId, items)
       submitted.staged = submitted.staged.filter(item => !items.includes(item))
-      if (!attached || !stillHere() || !store.sendMessage(chat.chat_id, message)) {
+      if (!attached || !stillHere() || !sendFirst(chat.chat_id, message)) {
         writeChatDraft(chat.chat_id, message, undefined, { projectId, workspace })
         if (!attached) store.pushErrorToast('First message not sent', 'Review the attachments in the new chat and send when ready.', { noFix: true })
       }
@@ -814,7 +863,8 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
         ? await store.newChatInProject(projectId, undefined, runtime)
         : await store.newChatInProject(projectId)
       if (!chat) return
-      if (message && !store.sendMessage(chat.chat_id, message)) return
+      if (options.voice) armVoiceMode(chat.chat_id)
+      if (message && !sendFirst(chat.chat_id, message)) return
     }
 
     if (submitted.prompt === text) submitted.prompt = ''
@@ -832,6 +882,16 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
   } finally {
     submitted.starting = false
   }
+}
+
+/** Send the first message with any spelling corrections dictation heard in it. */
+function sendFirst(chatId: string, message: string): boolean {
+  const corrections = voiceControls.value?.corrections() ?? []
+  const sent = corrections.length
+    ? store.sendMessage(chatId, message, undefined, undefined, corrections)
+    : store.sendMessage(chatId, message)
+  if (sent) voiceControls.value?.clearCorrections()
+  return sent
 }
 
 function focus(): void {
@@ -888,6 +948,25 @@ defineExpose({
 @media (max-width: 520px) {
   .home-intake-project .code-mark {
     display: none;
+  }
+}
+/* With Dictate and Start voice mode in a 320px phone's bar, the chips drop
+   their decorative folder and dot, and share the rest of the row evenly
+   (neither wider than its content; the spacer takes any rest), so each label
+   still shows a few characters. The project chip's basis already holds its
+   padding; the model's wrapper starts from a comparable one. */
+@container chat-composer (max-width: 290px) {
+  .home-intake--voice .home-intake-chip-icon,
+  .home-intake--voice .composer-model-dot {
+    display: none;
+  }
+  .home-intake--voice .home-intake-project,
+  .home-intake--voice .composer-model {
+    flex: 100 1 0;
+    max-width: max-content;
+  }
+  .home-intake--voice .composer-model {
+    flex-basis: var(--space-2);
   }
 }
 

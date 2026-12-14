@@ -74,8 +74,10 @@ export function postQuickSendFailed(): void {
   post({ type: 'sendFailed' })
 }
 
-export function postQuickCreated(chatId: string): void {
-  post({ type: 'created', chatId })
+/** `voice`: Start voice mode created the chat. The main window opens it and
+ *  then dispatches `ciaobot-voice-start` (`lib/voiceHandoff.ts`) there. */
+export function postQuickCreated(chatId: string, options: { voice?: boolean } = {}): void {
+  post(options.voice ? { type: 'created', chatId, voice: true } : { type: 'created', chatId })
 }
 
 export function postQuickNeedsSignIn(): void {

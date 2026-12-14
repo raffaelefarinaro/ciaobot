@@ -60,15 +60,18 @@ function remove(el: HTMLTextAreaElement) {
   layers.get(el)?.dispose()
   layers.delete(el)
 }
+/** Paint `ranges` (typed during capture) over the textarea; none removes the layer. */
+export function renderLiveInk(el: HTMLTextAreaElement, ranges: LiveDictation['typedRanges'] | undefined) {
+  if (!ranges || typeof ResizeObserver === 'undefined') return remove(el)
+  let layer = layers.get(el)
+  if (!layer) {
+    layer = attach(el)
+    layers.set(el, layer)
+  }
+  layer.render(ranges)
+}
+export { remove as removeLiveInk }
 export const vLiveInk: ObjectDirective<HTMLTextAreaElement, LiveDictation['typedRanges'] | undefined> = {
-  updated(el, { value }) {
-    if (!value || typeof ResizeObserver === 'undefined') return remove(el)
-    let layer = layers.get(el)
-    if (!layer) {
-      layer = attach(el)
-      layers.set(el, layer)
-    }
-    layer.render(value)
-  },
+  updated(el, { value }) { renderLiveInk(el, value) },
   beforeUnmount: remove,
 }

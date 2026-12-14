@@ -4,6 +4,7 @@ import { defineComponent, h, nextTick, reactive } from 'vue'
 import { mount } from '@vue/test-utils'
 import { useChatVoice } from './useChatVoice'
 import { pendingConfirm } from '../lib/confirm'
+import { armVoiceMode, listenForVoiceHandoff, takeArmedVoice, VOICE_START_EVENT } from '../lib/voiceHandoff'
 
 const post = vi.fn()
 const conversation = vi.fn()
@@ -905,4 +906,74 @@ test('non-secure LAN origins still allocate distinct capture IDs', () => {
   expect(last().id).not.toBe(id)
   p.voice.end()
   p.close()
+})
+
+test('a chat armed by Home opens in voice mode once ready, without replaying its last reply', async () => {
+  armVoiceMode('armed')
+  const p = pane('armed')
+  await nextTick()
+  expect(p.voice.open).toBe(true)
+  expect(last()).toEqual({ op: 'listen', language: 'auto', id: expect.any(String) })
+  p.voice.end()
+  p.close()
+  post.mockClear()
+  // The arm is claimed once: reopening the chat stays quiet.
+  const again = pane('armed')
+  await nextTick()
+  expect(again.voice.open).toBe(false)
+  expect(post).not.toHaveBeenCalled()
+  again.close()
+})
+
+test('an already mounted chat claims an arm once its history has loaded', async () => {
+  const p = pane('late')
+  p.state.loading = true
+  await nextTick()
+  armVoiceMode('other')
+  armVoiceMode('late')
+  await nextTick()
+  expect(p.voice.open).toBe(false)
+  p.state.loading = false
+  await nextTick()
+  expect(p.voice.open).toBe(true)
+  expect(last().op).toBe('listen')
+  p.voice.end()
+  p.close()
+  expect(takeArmedVoice('other')).toBe(true)
+})
+
+test('an expired arm never opens the microphone', async () => {
+  armVoiceMode('stale', Date.now() - 61_000)
+  const p = pane('stale')
+  await nextTick()
+  expect(p.voice.open).toBe(false)
+  expect(post).not.toHaveBeenCalled()
+  p.close()
+})
+
+test('the native voice start event arms the named chat only', () => {
+  const stop = listenForVoiceHandoff()
+  window.dispatchEvent(new CustomEvent(VOICE_START_EVENT, { detail: { chatId: 42 } }))
+  window.dispatchEvent(new CustomEvent(VOICE_START_EVENT, { detail: { chatId: 'from-panel' } }))
+  stop()
+  window.dispatchEvent(new CustomEvent(VOICE_START_EVENT, { detail: { chatId: 'after-stop' } }))
+  expect(takeArmedVoice('from-panel')).toBe(true)
+  expect(takeArmedVoice('42')).toBe(false)
+  expect(takeArmedVoice('after-stop')).toBe(false)
+})
+
+test('a composer without a chat replaces voice mode for Ctrl+Alt+V', () => {
+  vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage: post } } })
+  const start = vi.fn()
+  const state = reactive({ active: true, blocked: false, hasDraft: false, loading: false, streaming: false })
+  let voice!: ReturnType<typeof useChatVoice>
+  const wrapper = mount(defineComponent({ setup() {
+    voice = useChatVoice('composer', state, send, draft, start)
+    return () => h('div')
+  } }))
+  window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyV', ctrlKey: true, altKey: true }))
+  expect(start).toHaveBeenCalledTimes(1)
+  expect(voice.open).toBe(false)
+  expect(post).not.toHaveBeenCalled()
+  wrapper.unmount()
 })

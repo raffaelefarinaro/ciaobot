@@ -153,8 +153,12 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   await expect(page.locator('.messages')).toHaveAttribute('aria-busy', 'false')
   // Native voice adds inline dictation, the conversation dock and the voice
   // controls to a direct chat. CI measured 437,340 bytes on 2026-12-14, so
-  // the budget moves by 8,000 to account for the complete feature.
-  expect(compressedBytes(assets)).toBeLessThan(438_000)
+  // the budget moves by 8,000 to account for the complete feature. Home's
+  // Dictate and Start voice mode (#4074) share the composer dictation code,
+  // which moves out of ChatPanel into a chunk of its own: a local build
+  // measured 435,405 before and 437,112 after (+1,707), so the budget moves
+  // to 440,000.
+  expect(compressedBytes(assets)).toBeLessThan(440_000)
 })
 
 test('Home loads chat and file code only when the user needs it', async ({ page }, testInfo) => {
@@ -194,9 +198,14 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // quick send itself is a lazy chunk Home never loads). Grouping that stack
   // with manualChunks measured 280,569 on top of 279,920 and grew the chat
   // page and /quick, so the budget moved to 290,000. The native voice feature
-  // measured 290,280 on 2026-12-14, so the budget moves to 291,000. Raise only
-  // with a measurement, not to silence a regression.
-  expect(compressedHomeBytes).toBeLessThan(291_000)
+  // measured 290,280 on 2026-12-14, so the budget moves to 291,000. Home's
+  // voice controls (#4074) load as their own chunk only with the native voice
+  // bridge, which a browser lacks; what Home always ships is the intake's
+  // voice wiring and the main window's voice-mode handoff listener: a local
+  // build measured 289,547 before and 290,376 after (+829), so the budget
+  // moves to 292,000. Raise only with a measurement, not to silence a
+  // regression.
+  expect(compressedHomeBytes).toBeLessThan(292_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /Model for the new chat/ }).click()

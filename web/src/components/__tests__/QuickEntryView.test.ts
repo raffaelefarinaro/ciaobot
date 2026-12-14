@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import QuickEntryView from '../QuickEntryView.vue'
+import { takeArmedVoice } from '../../lib/voiceHandoff'
 import { useProjectStore } from '../../stores/projects'
 import { openNewChatPicker, pendingNewChat } from '../../lib/newChat'
 import { pendingConfirm } from '../../lib/confirm'
@@ -298,6 +299,21 @@ describe('QuickEntryView', () => {
     await mountView()
     intake.emit!('created', 'chat-1')
     expect(replace).toHaveBeenCalledWith({ name: 'chat-detail', params: { chatId: 'chat-1' } })
+  })
+
+  it('hands a voice start to the main window, or opens the chat armed for voice without the panel', async () => {
+    await mountView()
+    intake.emit!('created', 'chat-voice', true)
+    expect(messages.at(-1)).toEqual({ type: 'created', chatId: 'chat-voice', voice: true })
+    // The main window, not this page, starts the conversation.
+    expect(takeArmedVoice('chat-voice')).toBe(false)
+    wrapper!.unmount()
+
+    delete (globalThis as { webkit?: unknown }).webkit
+    await mountView()
+    intake.emit!('created', 'chat-voice', true)
+    expect(takeArmedVoice('chat-voice')).toBe(true)
+    expect(replace).toHaveBeenCalledWith({ name: 'chat-detail', params: { chatId: 'chat-voice' } })
   })
 
   it('asks for the layer height while a picker or dialog is open and its own height after', async () => {

@@ -1546,7 +1546,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, shallowRef, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { plainText } from '../lib/searchText'
 import { useProjectStore } from '../stores/projects'
@@ -1597,8 +1597,7 @@ import ComposerImageChip from './ComposerImageChip.vue'
 import ComposerSurface from './ComposerSurface.vue'
 import ChatVoiceButtons from './ChatVoiceButtons.vue'
 import ChatVoiceDock from './ChatVoiceDock.vue'
-import { useChatVoice } from '../composables/useChatVoice'
-import type { LiveDictation } from '../lib/liveDictation'
+import { useComposerDictation } from '../composables/useComposerDictation'
 import { vLiveInk } from '../lib/liveInk'
 import { markChatRailArrival, takeChatRailArrival, useChatRail } from '../composables/useChatRail'
 import { chatDetailsClosed, rememberChatDetails } from '../lib/chatDetailsPref'
@@ -1802,18 +1801,11 @@ const composer = useChatComposer({
   vaultFolder: () => project.value?.vault_folder,
   store,
 })
-// The composer and both pickers edit the same text. Only the final result
-// belongs in composer.draft, whose changes are saved synchronously.
-type DraftRange = { text: string; start: number; end: number; direction?: HTMLTextAreaElement['selectionDirection'] }
-const dictation = shallowRef<DraftRange>()
-let speechSelection = { start: 0, end: 0 }
-const inputText = computed<string>({
-  get: () => dictation.value && voice.inline ? voice.caption : composer.draft.value,
-  set(text) {
-    if (dictation.value && voice.inline) voice.updateTranscript(text)
-    else composer.draft.value = text
-  },
-})
+// Native dictation writes into this composer; only its final result lands in
+// composer.draft, whose changes are saved synchronously. Its voice session
+// connects below, once the state it watches exists.
+const composerDictation = useComposerDictation(composer.input, composer.draft)
+const { inputText, composition, startDictation, startComposition, finishComposition, confirmDictationExit } = composerDictation
 const inputEl = composer.input
 const dragOver = composer.dragOver
 const uploads = composer.uploads
@@ -4901,142 +4893,22 @@ const voiceState = {
     return step?.kind === 'text' ? plainText(step.content) : ''
   },
 }
-// Keep spelling evidence only while this exact draft is in the composer.
-let draftCorrections: LiveDictation['corrections'] = []
-watch([composer.draft, () => props.chatId], () => { draftCorrections = [] }, { flush: 'sync' })
-function startDictation() {
-  const el = inputEl.value
-  const text = inputText.value
-  const focused = el && document.activeElement === el
-  const range = {
-    text,
-    start: focused ? el.selectionStart : text.length,
-    end: focused ? el.selectionEnd : text.length,
-  }
-  voice.start(true, range)
-  if (voice.inline) {
-    // A blurred input appends. Its stale native caret is not a manual edit.
-    if (!focused) el?.setSelectionRange(range.start, range.end)
-    dictation.value = { ...range, direction: el?.selectionDirection }
-    speechSelection = { ...range }
-  }
-}
-function followsSpeech(el: HTMLTextAreaElement) {
-  return el.selectionStart === speechSelection.start && el.selectionEnd === speechSelection.end
-}
-// Anchor a manual selection in the unchanged suffix to the end of the
-// textarea, even when the recognizer shortens the last partial on Stop.
-function rebaseSelection(el: HTMLTextAreaElement, text: string): DraftRange {
-  const before = el.value
-  const delta = text.length - before.length
-  let suffix = before.length
-  while (suffix > speechSelection.end && suffix + delta > 0 && before[suffix - 1] === text[suffix + delta - 1]) suffix--
-  const move = (offset: number) => offset >= suffix ? offset + delta : Math.min(offset, suffix + delta)
-  return { text, start: move(el.selectionStart), end: move(el.selectionEnd), direction: el.selectionDirection }
-}
-const voice = useChatVoice(props.chatId, voiceState, text => {
-  if (voiceState.blocked || voiceState.hasDraft) return false
-  inputText.value = text
-  return !!send()
-}, (text, action, corrections) => {
-  if (!dictation.value) {
-    if (action === 'recover') {
-      inputText.value = [inputText.value, text].filter(Boolean).join(' ')
-      composer.persistDraft()
-      return
-    }
-    // A deferred hands-free send already left its text in the composer.
-    if (!inputText.value) inputText.value = text
-    nextTick(() => { autoResize(); focusComposer() })
-    return
-  }
-  const previous = draftCorrections
-  composer.draft.value = text
-  draftCorrections = action === 'recover' ? [] : [...previous, ...(corrections ?? [])]
-  const el = inputEl.value
-  dictation.value = el && !followsSpeech(el)
-    ? rebaseSelection(el, text)
-    : { text, start: voice.selectionEnd, end: voice.selectionEnd }
-  if (action === 'recover') composer.persistDraft()
-  if (action === 'send' && !voiceState.blocked) send()
+const voice = composerDictation.connect({
+  key: props.chatId,
+  state: voiceState,
+  resize: () => autoResize(),
+  focus: () => focusComposer(),
+  send: text => {
+    if (voiceState.blocked || voiceState.hasDraft) return false
+    inputText.value = text
+    return !!send()
+  },
+  submit: () => send(),
+  persist: () => composer.persistDraft(),
+  chatId: props.chatId,
 })
+watch(() => props.chatId, composerDictation.clearCorrections, { flush: 'sync' })
 const showVoiceButtons = computed(() => voice.available && !voiceState.blocked)
-const dictating = computed(() => voice.open && (voice.phase === 'dictating' || voice.reviewing))
-const confirmDictationExit = () => voice.confirmDictationExit()
-watch(dictating, (active, _, cleanup) => {
-  if (!active) return
-  const unregister = store.registerWorkspaceSwitchGuard(async () => confirmDictationExit() ?? true)
-  const warn = (event: BeforeUnloadEvent) => {
-    event.preventDefault()
-    event.returnValue = true
-  }
-  window.addEventListener('beforeunload', warn)
-  window.addEventListener('pagehide', voice.saveDictation)
-  cleanup(() => {
-    unregister()
-    window.removeEventListener('beforeunload', warn)
-    window.removeEventListener('pagehide', voice.saveDictation)
-  })
-}, { flush: 'sync' })
-// v-model replaces the native value on each partial. Follow the insertion
-// point until the user moves into another part of the draft to edit it.
-let restoreSelection: (() => void) | undefined
-watch(inputText, text => {
-  const el = inputEl.value
-  if (!voice.inline || !el || composition.value !== undefined) return
-  const { scrollTop } = el
-  const selection = el.value !== text && !followsSpeech(el) ? rebaseSelection(el, text) : undefined
-  speechSelection = { start: voice.selectionEnd, end: voice.selectionEnd }
-  if (el.value === text) return
-  restoreSelection = () => {
-    autoResize()
-    if (!selection) {
-      el.setSelectionRange(voice.selectionEnd, voice.selectionEnd)
-      if (voice.selectionEnd === text.length) el.scrollTop = el.scrollHeight
-    } else {
-      el.setSelectionRange(selection.start, selection.end, selection.direction)
-      el.scrollTop = scrollTop
-    }
-  }
-})
-watch(inputText, () => {
-  restoreSelection?.()
-  restoreSelection = undefined
-}, { flush: 'post' })
-watch(() => voice.open, open => {
-  if (open || !dictation.value) return
-  const range = dictation.value
-  dictation.value = undefined
-  composition.value = undefined
-  const el = inputEl.value
-  if (!el || !voiceState.active || document.hidden) return
-  autoResize()
-  if (window.innerWidth >= COMPOSER_FOCUS_MIN_WIDTH) el.focus()
-  if (inputText.value === range.text) el.setSelectionRange(range.start, range.end, range.direction)
-}, { flush: 'post' })
-
-const composition = ref<string>()
-function startComposition() {
-  if (voice.inline) composition.value = inputEl.value?.value
-}
-// Merge only the IME replacement before Vue's compositionend listener
-// dispatches input, retaining any speech received during composition.
-function finishComposition() {
-  const before = composition.value
-  composition.value = undefined
-  const el = inputEl.value
-  if (!el || before === undefined || !voice.inline || before === voice.caption) return
-  let start = 0
-  while (start < before.length && before[start] === el.value[start]) start++
-  let tail = 0
-  while (tail < Math.min(before.length, el.value.length) - start && before.at(-1 - tail) === el.value.at(-1 - tail)) tail++
-  const caret = el.selectionEnd
-  el.value = voice.caption.slice(0, start) + el.value.slice(start, el.value.length - tail) + voice.caption.slice(before.length - tail)
-  el.setSelectionRange(caret, caret)
-}
-watch(() => voice.error, body => {
-  if (body) store.pushToast({ chat_id: props.chatId, title: 'Voice', body })
-}, { flush: 'sync' })
 
 // One consistent full-screen state for "this chat isn't ready to show yet" —
 // previously this forked three ways depending on whether stale cached
@@ -5295,14 +5167,15 @@ function send() {
   // here. The user sees the actual content in their bubble, not a placeholder.
   const chatId = chat.value.chat_id
   const clear = () => composer.clearDraft(chatId)
-  const sent = draftCorrections.length
-    ? store.sendMessage(chatId, sendText, undefined, clear, draftCorrections)
+  const corrections = composerDictation.corrections()
+  const sent = corrections.length
+    ? store.sendMessage(chatId, sendText, undefined, clear, corrections)
     : store.sendMessage(chatId, sendText, undefined, clear)
   // If the send was deferred (chat WS is down), keep the text in the composer
   // and draft so the user doesn't lose it when the page updates/reloads.
   if (!sent) return
   nativeHaptic('send')
-  draftCorrections = []
+  composerDictation.clearCorrections()
   // Sending implies following the reply: jump to the bottom even if the
   // user had scrolled up, so their bubble and the response are in view.
   // Double nextTick + rAF: the user bubble and streaming row render after
