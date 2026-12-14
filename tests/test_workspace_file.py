@@ -60,6 +60,24 @@ def test_excalidraw_extension_is_no_longer_served(workspace: Path) -> None:
     client = _make_client(workspace)
     resp = client.get("/api/workspace-file", params={"path": "diagram.excalidraw"})
     assert resp.status_code == 415
+    assert resp.json() == {"error": "Cannot preview as text: the .excalidraw file extension is unsupported."}
+
+
+@pytest.mark.parametrize(
+    ("filename", "reason"),
+    [
+        ("private-filename", "the file has no extension"),
+        ("private-filename." + "x" * 80, "the file extension is unsupported"),
+    ],
+)
+def test_unsupported_text_preview_describes_type_without_exposing_filename(
+    workspace: Path, filename: str, reason: str,
+) -> None:
+    (workspace / filename).write_text("example", encoding="utf-8")
+    client = _make_client(workspace)
+    resp = client.get("/api/workspace-file", params={"path": filename})
+    assert resp.status_code == 415
+    assert resp.json() == {"error": f"Cannot preview as text: {reason}."}
 
 
 def test_valid_absolute_path_inside_workspace_returns_content(workspace: Path) -> None:
