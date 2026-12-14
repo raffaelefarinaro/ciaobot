@@ -1565,6 +1565,18 @@ def _probes_session_file(provider: str) -> bool:
     return provider_registry.flag("claude" if provider == "" else provider, "session_blob_on_disk")
 
 
+ReloadOutcome = Literal["reloaded", "blocked", "disconnect_failed"]
+
+
+@dataclass(frozen=True, slots=True)
+class PendingReloadContinuation:
+    """A `chat_reload` continuation waiting for the chat's background work to settle."""
+
+    scope: BackgroundFollowupScope
+    needs_reload: bool
+    unattended: bool
+
+
 class ProjectChatManager:
     """Manages projects and chats for the PWA web interface."""
 
@@ -1744,6 +1756,7 @@ class ProjectChatManager:
         # A live settlement owns only the entries it deferred. After restart
         # they remain in pending_queue as ordinary manually parked entries.
         self._background_followup_owners: dict[str, tuple[str, BackgroundFollowupScope]] = {}
+        self._reload_continuations: dict[str, PendingReloadContinuation] = {}
         # The oldest turn whose background work may still run in the chat's
         # agent process, while any does: a tool call carries the
         # least-trusted provenance from there to the current turn.
@@ -5056,6 +5069,8 @@ class ProjectChatManager:
         )
         chat.actions[index] = updated
         self._publish_actions(chat)
+        if action.state in ("open", "working", "waiting") and state not in ("open", "working", "waiting"):
+            self._release_reload_continuation_after_card(chat_id)
         return action_payload(updated)
 
     def dismiss_action(self, chat_id: str, action_id: str) -> dict[str, object] | None:
@@ -5078,7 +5093,16 @@ class ProjectChatManager:
         if remember:
             chat.dismissed_action_keys.add(action_dismissal_key(action.kind, action.params))
         self._publish_actions(chat)
+        if action.state in ("open", "working", "waiting"):
+            self._release_reload_continuation_after_card(chat_id)
         return action_payload(action)
+
+    def _release_reload_continuation_after_card(self, chat_id: str) -> None:
+        """A card stopped needing the person: a continuation held for it may run."""
+        # Soon, not now: Continue removes the card and then delivers its wake
+        # synchronously, and that wake's start_stream supersedes the entry first.
+        if chat_id in self._reload_continuations and _has_running_loop():
+            asyncio.get_running_loop().call_soon(self._run_pending_reload_continuation, chat_id)
 
     def get_action(self, chat_id: str, action_id: str) -> ChatAction | None:
         self.actions_runtime.prune_stale_input(chat_id)
@@ -6110,6 +6134,8 @@ class ProjectChatManager:
         """
         self.actions_runtime.invalidate_input(chat_id)
         self._drop_followup_owner(chat_id)
+        if self._reload_continuations.pop(chat_id, None) is not None:
+            logger.warning("Reload continuation for chat %s dropped: provider gone", chat_id)
         self._provider_last_used.pop(chat_id, None)
         self._provider_disconnect_failures.pop(chat_id, None)
         self._provider_kind.pop(chat_id, None)
@@ -6156,19 +6182,23 @@ class ProjectChatManager:
             return True
         return False
 
-    async def reload_provider(self, chat_id: str) -> bool:
+    async def reload_provider(self, chat_id: str) -> ReloadOutcome:
         """Drop the chat's provider so changed MCP servers, plugins and skills load.
 
         The chat row and ``session_id`` are untouched, so the next turn builds a
-        fresh provider and resumes the same session. False when background work
-        or a question form still holds the provider; True once it is gone (or
-        none was cached).
+        fresh provider and resumes the same session. ``"blocked"`` when
+        background work or a question form still holds the chat (nothing is
+        popped); ``"disconnect_failed"`` when the provider was popped but its
+        disconnect raised (the next turn still builds a fresh one);
+        ``"reloaded"`` once it is gone (or none was cached).
         """
         if self.provider_reload_blocked(chat_id):
-            return False
+            return "blocked"
         provider = self._pop_provider(chat_id)
         self._cancel_between_turns_drain(chat_id)
-        return await self._disconnect_provider(chat_id, provider)
+        if not await self._disconnect_provider(chat_id, provider):
+            return "disconnect_failed"
+        return "reloaded"
 
     # ── Idle provider reaping ────────────────────────────────────────────
 
@@ -7810,6 +7840,11 @@ class ProjectChatManager:
         live = self.queue_message(chat_id, text, images, resolved_id, origin, send_id)
         if not live:
             self._defer_background_followups(chat, [entry])
+            logger.info(
+                "Holding a follow-up for chat %s until native work settles "
+                "(native_unsettled=%s, between_turns_reader=%s)",
+                chat_id, self._native_followups_unsettled(chat_id), self._streaming.has_live_drain(chat_id),
+            )
             chat.archive_activity_generation += 1
             # A batch left waiting from a settled hold runs now, this entry included.
             self._recheck_edited_followup_queue(chat_id)
@@ -7884,6 +7919,70 @@ class ProjectChatManager:
         except Exception:
             self._drop_followup_owner(chat_id)
             logger.exception("Could not start settled queued follow-up for chat %s", chat_id)
+
+    def _background_settled(self, chat_id: str) -> None:
+        """Background work settled: held follow-ups first, then a pending reload continuation."""
+        self._resume_background_followups(chat_id)
+        self._run_pending_reload_continuation(chat_id)
+
+    def defer_reload_continuation(self, chat_id: str, *, needs_reload: bool, unattended: bool, reason: str) -> None:
+        """Record a `chat_reload` continuation to run once the chat's background work settles."""
+        chat = self._chats.get(chat_id)
+        scope = self._background_followup_scope(chat) if chat is not None else None
+        if scope is None:
+            logger.warning("Reload continuation for chat %s dropped: %s", chat_id, reason)
+            return
+        self._reload_continuations[chat_id] = PendingReloadContinuation(scope, needs_reload, unattended)
+        logger.warning("Reload continuation for chat %s deferred until background work settles: %s", chat_id, reason)
+
+    def _run_pending_reload_continuation(self, chat_id: str) -> None:
+        pending = self._reload_continuations.get(chat_id)
+        if pending is None:
+            return
+        chat = self._chats.get(chat_id)
+        stream = self._broker.get(chat_id)
+        keep = ""
+        if self._restart_draining or self._shutting_down:
+            keep = "engine draining"
+        elif stream is not None and not stream.background:
+            keep = "foreground turn running"
+        elif chat is None:
+            keep = "chat gone"
+        elif chat.pending_question or chat.pending_permission:
+            keep = "question or permission open"
+        elif self.chat_needs_person(chat_id):
+            # The reload would invalidate the person's open card (`_pop_provider`).
+            keep = "card open"
+        elif self._person_followups_held(chat_id):
+            keep = "native output unread"
+        elif chat_id in self._background_followup_owners:
+            keep = "held follow-ups"
+        elif chat.retry_status == "pending" and (chat.memory_draft is None or chat.retry_recovery != ""):
+            keep = "retry pending"
+        elif chat.memory_draft is not None:
+            keep = "memory draft"
+        if keep == "chat gone":
+            del self._reload_continuations[chat_id]
+            logger.warning("Reload continuation for chat %s dropped: chat gone", chat_id)
+            return
+        if keep:
+            logger.info("Reload continuation for chat %s kept: %s", chat_id, keep)
+            return
+        assert chat is not None
+        if pending.scope != self._background_followup_scope(chat):
+            del self._reload_continuations[chat_id]
+            logger.warning("Reload continuation for chat %s dropped: scope changed", chat_id)
+            return
+        if pending.needs_reload and self.provider_reload_blocked(chat_id):
+            logger.info("Reload continuation for chat %s kept: provider still in use", chat_id)
+            return
+        try:
+            self.start_stream(
+                chat_id, cli_envelopes.RELOAD_CONTINUE_PROMPT, unattended=pending.unattended,
+                _reload_continuation=True,
+            )
+        except Exception:
+            logger.warning("Reload continuation for chat %s kept: could not start", chat_id, exc_info=True)
 
     def _background_followup_terminal(self, chat_id: str, *, park: bool) -> None:
         if park:
@@ -8368,8 +8467,8 @@ class ProjectChatManager:
         self._restart_draining = False
         self._drain_owner = ""
         self._events.publish({"type": "server_restart_cancelled"})
-        for chat_id in tuple(self._background_followup_owners):
-            self._resume_background_followups(chat_id)
+        for chat_id in (*self._background_followup_owners, *self._reload_continuations):
+            self._background_settled(chat_id)
         return True
 
     @property
@@ -9617,6 +9716,7 @@ class ProjectChatManager:
         _memory_draft_intent: Literal["foreground", "retry_now"] | None = None,
         _queued_followup: dict | None = None,
         _send_now_entries: list[dict] | None = None,
+        _reload_continuation: bool = False,
     ) -> ChatStream:
         """Start (or return the in-flight) ChatStream for this chat.
 
@@ -9658,6 +9758,21 @@ class ProjectChatManager:
         if existing is not None and not existing.background:
             logger.debug("Chat %s already has an active stream; reusing", chat_id)
             return existing
+        if _reload_continuation:
+            # The hidden stream runs only for its own, still-valid entry.
+            pending_hidden = self._reload_continuations.get(chat_id)
+            drop = (
+                "not pending" if pending_hidden is None
+                else "scope changed"
+                if chat_meta is None or pending_hidden.scope != self._background_followup_scope(chat_meta)
+                else ""
+            )
+            if drop:
+                self._reload_continuations.pop(chat_id, None)
+                logger.warning("Reload continuation for chat %s dropped: %s", chat_id, drop)
+                unstarted = ChatStream()
+                unstarted.finish()
+                return unstarted
         if self._restart_draining:
             raise RestartDrainingError()
         if chat_meta is not None and self._retired_memory_session(chat_meta):
@@ -9668,8 +9783,11 @@ class ProjectChatManager:
             and chat_meta.retry_status == "pending"
             and chat_meta.retry_kind == _NETWORK_RETRY_KIND
         )
-        stream = ChatStream(prompt_text=prompt)
+        # A hidden continuation has no prompt of the person's to retry.
+        stream = ChatStream(prompt_text="" if _reload_continuation else prompt)
         stream.foreground_origin = transcript_input_origin(origin, excluded=_evidence_excluded or unattended)
+        if _reload_continuation:
+            stream.foreground_origin = "reload"
         if (
             chat_meta is not None and not (unattended or compact or is_retry)
             and (_queued_followup is not None or include_draft
@@ -9694,7 +9812,7 @@ class ProjectChatManager:
         stream.retry_generation = self._retry_generations.get(chat_id, 0)
         if not is_retry and chat_meta is not None and chat_meta.retry_status == "pending":
             stream.retry_generation = -1
-        stream.network_retry_turn = network_retry_turn
+        stream.network_retry_turn = network_retry_turn and not _reload_continuation
         image_refs: list[str] = []
         for img in images or []:
             ref = getattr(img, "ref", None) or getattr(img, "original_filename", None)
@@ -9748,7 +9866,7 @@ class ProjectChatManager:
                 if dead_permission_request:
                     chat_meta.pending_permission = ""
                     self._release_shell_finished_waiting(chat_id)
-                if not compact:
+                if not (compact or _reload_continuation):
                     chat_meta.pending_question = ""
                     self._release_shell_finished_waiting(chat_id)
                     chat_meta.last_error = ""
@@ -9790,7 +9908,7 @@ class ProjectChatManager:
                             chat_meta.record_send_ids(turn_index, [
                                 sid for entry in queue_entries for sid in _entry_send_ids(entry)
                             ])
-                if not is_retry and not compact:
+                if not is_retry and not (compact or _reload_continuation):
                     if not self._save_checked(reason="registry_mutation", _unrelated_turn=chat_id):
                         raise ValueError("recovery is in flight")
                 else:
@@ -9817,7 +9935,8 @@ class ProjectChatManager:
         if existing is not None and existing.background:
             self._cancel_between_turns_drain(chat_id)
             self._broker.clear(chat_id, existing)
-        self.actions_runtime.invalidate_input(chat_id)
+        if not _reload_continuation:
+            self.actions_runtime.invalidate_input(chat_id)
         self._broker.register(chat_id, stream)
         if chat_meta is not None:
             stream.waiting = lambda: chat_meta.pending_queue
@@ -9847,8 +9966,18 @@ class ProjectChatManager:
                 echo_payload["send_id"] = queued_send_id
         if sent_at_iso:
             echo_payload["sent_at"] = sent_at_iso
-        if not compact:
+        if not (compact or _reload_continuation):
             stream.publish(echo_payload)
+        if not compact and (pending_reload := self._reload_continuations.pop(chat_id, None)) is not None:
+            if chat_meta is None or pending_reload.scope != self._background_followup_scope(chat_meta):
+                logger.warning("Reload continuation for chat %s dropped: scope changed", chat_id)
+            else:
+                if not _reload_continuation:
+                    logger.info("Reload continuation for chat %s superseded by a new turn", chat_id)
+                if pending_reload.needs_reload:
+                    # An owed reload rides on whichever turn runs next: its own tail reloads.
+                    stream.reload_continue = True
+                    stream.reload_continue_unattended = pending_reload.unattended
 
         self._streaming.start_drive(
             chat_id=chat_id,
@@ -9861,6 +9990,7 @@ class ProjectChatManager:
             is_retry=is_retry,
             unattended=unattended,
             compact=compact,
+            hidden=_reload_continuation,
         )
         if committed_error is not None:
             try:
@@ -9898,7 +10028,7 @@ class ProjectChatManager:
         # with both sides of the exchange and overwrites the early title if it
         # disagrees, so the assistant's framing can still win on the rare cases
         # where it matters.
-        if (chat_meta and chat_meta.title == "New Chat" and prompt.strip() and not compact
+        if (chat_meta and chat_meta.title == "New Chat" and prompt.strip() and not (compact or _reload_continuation)
                 and not self.actions_runtime.input_handoff_in_progress(chat_id)):
             try:
                 chat_meta.title_status = "pending"
@@ -10612,7 +10742,7 @@ class ProjectChatManager:
         if self._shutting_down or self._native_followups_unsettled(chat_id):
             return
         self._ensure_shell_finished_flush(chat_id)
-        self._resume_background_followups(chat_id)
+        self._background_settled(chat_id)
 
     def _note_turn_start(self, chat_id: str, turn_index: int) -> None:
         """Keep the oldest earlier turn whose background work is still outstanding."""
@@ -10775,7 +10905,7 @@ class ProjectChatManager:
             self._announce_shell_finished(chat_id, due)
         self._shell_finished_pending.pop(chat_id, None)
         self._shell_finished_flushes.pop(chat_id, None)
-        self._resume_background_followups(chat_id)
+        self._background_settled(chat_id)
 
     def _announce_shell_finished(
         self, chat_id: str, events: list[ShellFinishedEvent], *, during_shutdown: bool = False
@@ -11647,6 +11777,8 @@ class ProjectChatManager:
         # memory pass after any plain Stop.
         self._stop_counts[chat_id] = self._stop_counts.get(chat_id, 0) + 1
         self._drop_followup_owner(chat_id)
+        if self._reload_continuations.pop(chat_id, None) is not None:
+            logger.warning("Reload continuation for chat %s dropped: stopped", chat_id)
         self.actions_runtime.invalidate_input(chat_id)
         provider = self._providers.get(chat_id)
         chat = self._chats.get(chat_id)
