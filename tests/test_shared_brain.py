@@ -26,8 +26,10 @@ from ciao.git_proc import GIT_TIMEOUT_DETAIL, run_git as real_run_git
 
 IDENT = ("-c", "user.name=Test", "-c", "user.email=test@example.com")
 # No background maintenance: a detached `git maintenance run --auto` left behind
-# by a commit or push writes lock files into the template while shutil.copytree
-# is copying it, and the copy fails on a lock that vanished mid-walk.
+# by a commit writes lock files into the template while shutil.copytree is
+# copying it, and the copy fails on a lock that vanished mid-walk. Git drops
+# `-c` settings before the receive-pack of a local push, so the bare origin
+# gets them in its own config too.
 NO_MAINTENANCE = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
 GITHUB_URL = "https://github.com/x/notes"
 
@@ -78,6 +80,8 @@ def _pair_template() -> Path:
         atexit.register(shutil.rmtree, root, ignore_errors=True)
         origin = root / "origin.git"
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+        git(origin, "config", "maintenance.auto", "false")
+        git(origin, "config", "gc.auto", "0")
         seed = make_checkout(root / "seed", str(origin))
         (seed / "a.md").write_text("one\n", encoding="utf-8")
         git(seed, "add", ".")
