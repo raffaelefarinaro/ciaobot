@@ -12,7 +12,6 @@
 
     <SlashCommandPicker
       v-if="slash.visible.value"
-      class="home-intake-commands"
       :commands="slash.matches.value"
       :highlight="slash.highlight.value"
       @pick="slash.insert($event)"
