@@ -63,7 +63,7 @@
             <strong>{{ sourceLabel[capture.kind] }}</strong>
             <span class="rq-count" :title="capture.id">Evidence {{ capture.id.slice(0, 8) }}</span>
           </span>
-          <span class="managed-queue-preview">{{ capture.evidence }}</span>
+          <span class="managed-queue-preview" aria-hidden="true">{{ capture.evidence }}</span>
         </summary>
         <p class="managed-queue-text">{{ capture.evidence }}</p>
         <div v-if="linkedExcerpt?.id === capture.id" class="managed-queue-form">

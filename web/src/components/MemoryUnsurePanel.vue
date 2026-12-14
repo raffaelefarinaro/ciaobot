@@ -148,7 +148,7 @@
           <p class="mu-approved-text">Workspace Care may still act on checked items.</p>
           <ul class="mu-sublist">
             <li v-for="item in approved" :key="item.id">
-              <span>{{ item.title }}</span>
+              <MemoryUnsureDetail :item="item" :list-path="listPath" :title-id="`mu-history-${item.id}`" compact />
               <button v-if="!item.malformed" type="button" class="rq-link" :disabled="locked(item)" :aria-label="`Undo approval: ${item.title}`" @click="unapprove(item)">Undo approval</button>
             </li>
           </ul>
@@ -169,7 +169,7 @@
             <h3 id="mu-list-title" class="rq-list-title">Waiting for you</h3>
             <span class="rq-count" data-unsure-count>{{ selected && !selected.checked ? `${position} of ${waiting.length}` : waiting.length }}</span>
           </div>
-          <div class="rq-list" @keydown="onListKeydown">
+          <div class="rq-list">
             <p v-if="!waiting.length" class="rq-list-empty">Nothing else is waiting.</p>
             <ul v-else class="mu-sublist" role="listbox" aria-labelledby="mu-list-title">
               <li
@@ -182,7 +182,7 @@
                 :aria-selected="entry.item === selected"
                 :tabindex="entry.item === (selected?.checked ? waiting[0] : selected) ? 0 : -1"
                 data-unsure-row
-                @focus="entry.item !== selected && select(entry.item)"
+                @keydown="onListKeydown($event, entry.item)"
                 @click="select(entry.item)"
               >
                 <span v-if="entry.question" class="rq-kind">{{ entry.question.answer ? 'Answered' : 'Question' }}</span>
@@ -207,7 +207,7 @@
                   :aria-selected="entry.item === selected"
                   :tabindex="entry.item === (selected?.checked ? selected : approved[0]) ? 0 : -1"
                   data-unsure-row
-                  @focus="entry.item !== selected && select(entry.item)"
+                  @keydown="onListKeydown($event, entry.item)"
                   @click="select(entry.item)"
                 >
                   <span class="rq-kind" :class="{ 'mu-kind--chat': effectOf(entry.item).chat }" aria-hidden="true">{{ entry.item.malformed ? 'line' : kindLabel(entry.item.kind) }}</span>
@@ -616,10 +616,13 @@ async function settleFocus(): Promise<void> {
 function focusCurrent(): void {
   const el = root.value
   if (!el) return
-  const target = deck.value
-    ? el.querySelector<HTMLElement>(`#${detailTitleId}`) ?? el.querySelector<HTMLElement>('[data-unsure-done]')
-    : el.querySelector<HTMLElement>('[data-unsure-row][aria-selected="true"]')
-  ;(target ?? emptyEl.value ?? el.querySelector<HTMLElement>('#mu-title'))?.focus()
+  const current = deck.value ? `#${detailTitleId}` : '[data-unsure-row][aria-selected="true"]'
+  const target = el.querySelector<HTMLElement>(current)
+    ?? el.querySelector<HTMLElement>('.mu-history summary, #mu-approved-title')
+    ?? emptyEl.value
+    ?? el.querySelector<HTMLElement>('[data-unsure-done]')
+    ?? el.querySelector<HTMLElement>('#mu-title')
+  target?.focus()
 }
 
 async function browseOtherFindings(): Promise<void> {
@@ -739,22 +742,31 @@ async function undo(): Promise<void> {
 }
 
 // ── Keys ────────────────────────────────────────────────────────────────────
-function move(step: 1 | -1): boolean {
+function move(step: 1 | -1, from = selected.value): boolean {
   const all = ordered.value
   if (!all.length) return false
-  const at = selected.value ? all.indexOf(selected.value) : -1
+  const at = from ? all.indexOf(from) : -1
   const next = all[Math.max(0, Math.min(all.length - 1, at + step))]
   if (!next || next === selected.value) return true
   select(next)
   return true
 }
 
-/** Arrows on a focused row move the selection and focus with it; the row announces itself. */
-function onListKeydown(event: KeyboardEvent): void {
+/** Tab can cross the other listbox without replacing the open decision. */
+function onListKeydown(event: KeyboardEvent, row: UnsureItem): void {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    select(row)
+    return
+  }
   const key = queueKey(event)
-  if (key !== 'next' && key !== 'previous') return
+  if (key !== 'next' && key !== 'previous') {
+    // A review shortcut must never act on a different row behind focus.
+    if (key && row !== selected.value) event.preventDefault()
+    return
+  }
   event.preventDefault()
-  move(key === 'next' ? 1 : -1)
+  move(key === 'next' ? 1 : -1, row)
   void nextTick(focusCurrent)
 }
 
