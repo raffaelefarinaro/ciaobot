@@ -4,15 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import heapq
+import json
+import os
 import re
 from collections import Counter
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Iterable
 
 from ciao import memory_tool
 from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.entity_types import VAULT_FILENAME, load_entity_types
-from ciao.os_support.definition import read_bounded_file
+from ciao.jsonio import loads_untrusted
+from ciao.os_support.definition import DefinitionReadError, read_bounded_file
+from ciao.os_support.private import mkstemp_private
 from ciao.transcripts import TranscriptStore, read_transcript_file, turn_log_path
 from ciao.workspace_guide import GUIDE_NAME, LEGACY_GUIDE_NAME
 
@@ -29,6 +34,20 @@ _MAX_TURNS = 64
 _MAX_MESSAGE = 512
 _MAX_TRANSCRIPT = 2 * 1024 * 1024
 _MAX_INPUT = 32 * 1024 * 1024
+_MAX_EDITS = 8
+_MAX_EDIT_SENDS = 128
+_MAX_EDIT_BYTES = 256 * 1024
+_MIN_SPELLING_RATIO = 0.6
+_DATE_TIME_NUMBER = frozenset(
+    "mon tue tues wed thu thur thurs fri sat sun monday tuesday wednesday thursday friday saturday sunday "
+    "jan feb mar apr may jun jul aug sep sept oct nov dec january february march april june july august "
+    "september october november december morning afternoon evening night tonight noon midnight midday "
+    "am pm o'clock second minute hour day week month year zero one two three four five six seven eight "
+    "nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty "
+    "forty fifty sixty seventy eighty ninety hundred thousand million billion trillion first third fourth "
+    "fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth "
+    "seventeenth eighteenth nineteenth twentieth thirtieth".split()
+)
 
 # Reject whole inputs rather than harvesting fragments of identifiers, pasted
 # code, links, credentials, commands or context blocks. Keep only word shapes
@@ -258,13 +277,115 @@ def _people(config: CiaoConfig, workspace: str) -> list[str]:
     return _unique(hints)
 
 
-def _count(runtime: Path, chats: list[ChatInfo]) -> tuple[Counter[str], Counter[tuple[str, str]]]:
+def _spelling_word(word: object) -> bool:
+    return (isinstance(word, str) and _word(word) and not _UNSAFE.search(word)
+            and all(c.isalpha() or c in "-'’" for c in word)
+            and _DATE_TIME_NUMBER.isdisjoint(word.casefold().replace("’", "'").split("-")))
+
+
+def _validated_edits(raw: object, text: str) -> list[dict[str, str]]:
+    if (not isinstance(raw, list) or not 1 <= len(raw) <= _MAX_EDITS
+            or not isinstance(text, str) or len(text) > _MAX_MESSAGE or _UNSAFE.search(text)):
+        return []
+    words = {token.strip(".,!?()“”\"") for token in text.split()}
+    edits = []
+    for pair in raw:
+        if not isinstance(pair, dict) or pair.keys() != {"heard", "intended"}:
+            continue
+        heard, intended = pair["heard"], pair["intended"]
+        if not (_spelling_word(heard) and _spelling_word(intended)):
+            continue
+        before, after = heard.casefold(), intended.casefold()
+        if (intended in words and heard not in words and before != after and pair not in edits
+                and SequenceMatcher(None, before, after).ratio() >= _MIN_SPELLING_RATIO):
+            edits.append(pair)
+    return edits
+
+
+def _edit_path(runtime: Path, workspace: WorkspaceConfig) -> Path:
+    scope = hashlib.sha256(f"{workspace.name}\0{workspace.lifetime_id}".encode()).hexdigest()
+    return runtime / f"voice-edits-{scope}.json"
+
+
+def _read_edits(path: Path) -> dict:
+    try:
+        data = read_bounded_file(path, max_bytes=_MAX_EDIT_BYTES, label="voice edits", require_private=True)
+        rows = loads_untrusted(data.data)
+        if isinstance(rows, dict) and len(rows) <= _MAX_EDIT_SENDS:
+            return rows
+    except (DefinitionReadError, ValueError, RecursionError):
+        pass
+    return {}
+
+
+def record_voice_edits(config: CiaoConfig, project: ProjectInfo, chat: ChatInfo,
+                       send_id: str, text: str, raw: object) -> None:
+    """Only the authenticated WS admission loop writes this disposable cache."""
+    workspace = config.workspaces.get(project.workspace)
+    if not workspace or project.is_system or chat.archived or chat.schedule_id or chat.helper:
+        return
+    path = _edit_path(config.state_path.parent, workspace)
+    edits = _validated_edits(raw, text)
+    if path.is_symlink() or (not edits and not path.exists()):
+        return
+    rows = _read_edits(path)
+    key = f"{chat.chat_id}:{send_id}"
+    # A removed queue entry releases its id. A fresh admission replaces even
+    # an old observation with no new edits, unlike a duplicate acknowledgement.
+    if rows.pop(key, None) is None and not edits:
+        return
+    if edits:
+        rows[key] = [hashlib.sha256(text.strip().encode()).hexdigest(), edits]
+    while len(rows) > _MAX_EDIT_SENDS:
+        rows.pop(next(iter(rows)))
+    payload = json.dumps(rows, ensure_ascii=False).encode()
+    if len(payload) > _MAX_EDIT_BYTES:
+        return
+    fd, name = mkstemp_private(dir=path.parent, prefix=".voice-edits-")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def _turn_edits(rows: dict, chat: ChatInfo, index: int, text: str) -> set[tuple[str, str]]:
+    key = str(index)
+    if (not rows or not text or not 0 <= index < chat.user_turn_count
+            or chat.user_turn_origin.get(key) or chat.user_turn_hops.get(key)
+            or chat.user_turn_unattended.get(key)):
+        return set()
+    ids = chat.user_turn_send_ids.get(key, [])
+    if isinstance(ids, str):
+        ids = [ids]
+    if not isinstance(ids, list) or not ids:
+        return set()
+    # Send-now can combine multiple queued messages. Require the original
+    # human text, not just a matching word elsewhere in the combined turn.
+    parts = {hashlib.sha256(part.encode("utf-8", "surrogatepass")).hexdigest(): part
+             for part in text.split("\n\n") if 0 < len(part) <= _MAX_MESSAGE}
+    votes = set()
+    for send_id in ids:
+        row = rows.pop(f"{chat.chat_id}:{send_id}", None)
+        if isinstance(row, list) and len(row) == 2 and isinstance(row[0], str):
+            for pair in _validated_edits(row[1], parts.get(row[0], "")):
+                votes.add((pair["heard"], pair["intended"].casefold()))
+    return votes
+
+
+def _count(
+    runtime: Path, chats: list[ChatInfo], workspace: WorkspaceConfig,
+) -> tuple[Counter[str], Counter[tuple[str, str]]]:
+    from ciao.web.chat_service import handover_transcript_start
+
     counts: Counter[str] = Counter()
     corrections: Counter[tuple[str, str]] = Counter()
     root = runtime / "transcripts"
     if root.is_symlink():
         return counts, corrections
     remaining = _MAX_INPUT
+    edits = _read_edits(_edit_path(runtime, workspace))
     for chat in chats[:_MAX_CHATS]:
         if not all(re.fullmatch(r"[\w-]+", key) for key in (chat.chat_id, chat.provider)):
             continue
@@ -283,18 +404,29 @@ def _count(runtime: Path, chats: list[ChatInfo]) -> tuple[Counter[str], Counter[
             continue
         if transcript.get("context_key") != chat.chat_id:
             continue
-        for turn in transcript["turns"][-_MAX_TURNS:]:
-            if turn.get("recovered_from"):
+        start = handover_transcript_start(chat.handover_messages)
+        index = chat.turn_index_base - 1
+        turns = transcript["turns"]
+        for position, turn in enumerate(turns):
+            if turn.get("origin"):
+                continue
+            if position >= start:
+                index += 1
+            if position < len(turns) - _MAX_TURNS or turn.get("recovered_from") or turn.get("is_partial"):
                 continue
             # One vote per human turn. The Queue selector verifies mixed
             # origins and strips the engine-provided prefix before extraction.
             text = TranscriptStore._queue_human_evidence({"turns": [turn]})
+            votes = _turn_edits(edits, chat, index, text) if position >= start else set()
             if match := _CORRECTION.fullmatch(text):
                 intended, heard = match.groups()
                 if _term(intended) and _term(heard):
-                    corrections[heard, intended.casefold()] += 1
+                    votes.add((heard, intended.casefold()))
             else:
-                counts.update(_terms(text))
+                # The correction cannot supply its own independent spelling.
+                targets = {target for _, target in votes}
+                counts.update(word for word in _terms(text) if word.casefold() not in targets)
+            corrections.update(votes)
     return counts, corrections
 
 
@@ -311,7 +443,7 @@ def refresh_voice_vocabulary(
         (c for c in chats if c.project_id in names and not c.archived and not c.schedule_id and not c.helper),
         key=lambda c: (c.last_activity_at, c.chat_id), reverse=True,
     )
-    counts, corrections = _count(config.state_path.parent, recent)
+    counts, corrections = _count(config.state_path.parent, recent, workspace)
     groups = sorted((group for group in names.values() if group), key=lambda g: (g[0].casefold(), g[0]))
     labels = _unique(word for group in groups for word in group)
     people = _people(config, workspace.name)

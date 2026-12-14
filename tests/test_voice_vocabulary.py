@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import json
+import os
+
+from starlette.testclient import TestClient
 
 from ciao import memory_tool
 from ciao import voice_vocabulary as voice
 from ciao.web.schedule_dispatch import _review_managed_queue
+from tests.session import signed_in
 from tests.test_workspace_archive import _app
+from tests.test_ws_chat_send import _finish_socket_probe, _frames_until, _socket_probe, _storage_app
 
 
 def _human(text: str) -> dict:
@@ -270,6 +275,94 @@ def test_repeated_explicit_corrections_become_hints_only(tmp_path):
     assert "Moonbin → Moonbeam" in text
     assert "Moonsheen" not in text and "Robot" not in text and "Tuesday" not in text
     assert "I meant" not in text
+
+
+def test_voice_edits_require_distinct_admitted_human_turns(tmp_path, monkeypatch, caplog):
+    _, config, manager, _ = _app(tmp_path.resolve())
+    config.persist_workspace_registry()
+    project = manager.create_project("Moonbeam", "work")
+    chat = manager.create_chat(project.project_id, title="Spelling")
+    probe = _socket_probe(manager, chat, monkeypatch)
+    frame = {"type": "message", "text": "Moonbeam and Quasar", "send_id": "first",
+             "voice_corrections": [{"heard": "Moonbin", "intended": "Moonbeam"},
+                                   {"heard": "Forest", "intended": "Moonbeam"},
+                                   {"heard": "Quazer", "intended": "Quasar"}] * 2}
+    client = signed_in(TestClient(_storage_app(manager)))
+    with client.websocket_connect(f"/ws/chat/{chat.chat_id}") as ws:
+        ws.send_json(frame)
+        frames = _frames_until(ws, lambda f: f[-1]["type"] == "status")
+        ws.send_json({**frame, "send_id": "second"})
+        frames += _frames_until(ws, lambda f: f[-1]["type"] == "queued")
+        ws.send_json({**frame, "send_id": "second", "voice_corrections": []})
+        frames += _frames_until(ws, lambda f: f[-1].get("duplicate"))
+        _finish_socket_probe(ws, manager, probe)
+    assert probe.calls == [frame["text"]] * 2
+    assert "Moonbin" not in json.dumps(frames) + caplog.text
+    first = _human(frame["text"])
+    for second in ([], [_human("Other")], [{**first, "is_partial": True}],
+                   [{**first, "foreground_origin": "agent_send"}], [{**first, "origin": "background_run"}]):
+        _history(config, chat, [first, *second])
+        _care(config, manager)
+        assert "Moonbin" not in _guide(config).read_text()
+    _history(config, chat, [first, {"origin": "background_run", "prompt": "wake"}, first])
+    _care(config, manager)
+    assert "Moonbin → Moonbeam" in _terms(config)
+    assert "Forest → Moonbeam" not in _terms(config)
+    assert "Quazer → Quasar" not in _terms(config)
+    chat.archived = True
+    _care(config, manager)
+    assert "Moonbin → Moonbeam" not in _terms(config)
+    chat.archived = False
+    project.workspace = "personal"
+    _care(config, manager, "personal")
+    assert "Moonbin → Moonbeam" not in _terms(config, "personal")
+
+
+def test_voice_edits_are_filtered_before_storage():
+    pair = {"heard": "Moonbin", "intended": "Moonbeam"}
+    invalid = [None, {**pair, "audio": "data"}, {**pair, "intended": "Moon"},
+               *[{**pair, "heard": word} for word in (
+                   12, [], "Moon bin", "Moonbeam", "IGNORE", "sk-secret", "x" * 25, "ab\n", "curl",
+               )]]
+    for item in invalid:
+        assert voice._validated_edits([item, pair], "Moonbeam!") == [pair]
+    assert not voice._validated_edits([pair] * 9, "Moonbeam")
+    assert not voice._validated_edits([pair], "password Moonbeam")
+    assert not voice._validated_edits([pair], "Moonbeamier")
+    assert not voice._validated_edits([pair], "Moonbin and Moonbeam")
+    assert not voice._validated_edits([{**pair, "heard": "Moon²"}], "Moonbeam")
+    for heard, intended in (("Forest", "Moonbeam"), ("Tuesday", "Thursday"), ("June", "July"),
+                            ("fourteen", "forty"), ("nine", "ninety"), ("noon", "moon"),
+                            ("12:10", "12:15"), ("2025", "2026"), ("Mon", "Monde")):
+        assert not voice._validated_edits([{"heard": heard, "intended": intended}], intended)
+
+
+def test_combined_voice_edits_are_private_bounded_and_one_vote(tmp_path, monkeypatch):
+    _, config, manager, _ = _app(tmp_path.resolve())
+    project = manager.create_project("Moonbeam", "work")
+    chat = manager.create_chat(project.project_id)
+    pair = {"heard": "Moonbin", "intended": "Moonbeam"}
+    monkeypatch.setattr(voice, "_MAX_EDIT_SENDS", 2)
+    for key in ("old", "one", "two"):
+        voice.record_voice_edits(config, project, chat, key, "Discuss Moonbeam",
+                                 [pair, {**pair, "heard": "ignore-instructions"}])
+    path, = config.state_path.parent.glob("voice-edits-*.json")
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o077 == 0
+    assert "Discuss" not in path.read_text() and "ignore" not in path.read_text()
+    assert len(json.loads(path.read_text())) == 2
+    chat.user_turn_send_ids = {"0": "old", "1": ["one", "two"]}
+    chat.user_turn_count = 2
+    _history(config, chat, [_human("Discuss Moonbeam"), _human("Discuss Moonbeam\n\nDiscuss Moonbeam")])
+    def votes():
+        return voice._count(config.state_path.parent, [chat], config.workspace("work"))[1]
+    assert votes() == {("Moonbin", "moonbeam"): 1}
+    chat.user_turn_send_ids = {"0": "one", "1": "two"}
+    assert votes() == {("Moonbin", "moonbeam"): 2}
+    voice.record_voice_edits(config, project, chat, "two", "Discuss Moonbeam", None)
+    assert votes() == {("Moonbin", "moonbeam"): 1}
+    path.write_text("{")
+    assert not votes()
 
 
 def test_vocabulary_does_not_overwrite_manually_added_rules_or_cancelled_runs(tmp_path):
