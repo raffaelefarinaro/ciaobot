@@ -116,6 +116,7 @@ async def test_the_watch_emits_a_settle_through_the_session_path_when_the_proces
     assert (settle.type, settle.tool_use_id, settle.background, settle.is_error, settle.exit_code) == (
         "tool_result", "call-bg", False, False, None,
     )
+    assert settle.polled_shell_settle
     assert not session._shells.tracking
     # The end event goes once, on the late path, and names the shell (no output file here).
     (end,) = [e for batch in ended for e in batch]

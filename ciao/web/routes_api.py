@@ -2332,6 +2332,16 @@ def _chat_pin_request(body: dict) -> tuple[str, int]:
     return raw_path.strip(), revision
 
 
+def _unsupported_file_type(operation: str, extension: str) -> JSONResponse:
+    if extension in {"", "."}:
+        reason = "the file has no extension"
+    elif re.fullmatch(r"\.[a-z0-9_+-]{1,32}", extension):
+        reason = f"the {extension} file extension is unsupported"
+    else:
+        reason = "the file extension is unsupported"
+    return JSONResponse({"error": f"Cannot {operation}: {reason}."}, status_code=415)
+
+
 def _resolve_pin_path(config, raw_path: str, *, agent_root: Path | None = None) -> Path | Response:
     """Resolve a nonempty manual pin path to the identity that gets stored.
 
@@ -2347,8 +2357,9 @@ def _resolve_pin_path(config, raw_path: str, *, agent_root: Path | None = None) 
     resolved = _resolve_workspace_path(roots, raw_path, allow_fuzzy=False)
     if isinstance(resolved, Response):
         return resolved
-    if resolved.suffix.lower() not in _WORKSPACE_PINNABLE_EXTS:
-        return JSONResponse({"error": "unsupported type"}, status_code=415)
+    extension = resolved.suffix.lower()
+    if extension not in _WORKSPACE_PINNABLE_EXTS:
+        return _unsupported_file_type("pin this file", extension)
     return resolved
 
 
@@ -3419,8 +3430,9 @@ async def chat_file_path(request: Request) -> Response:
     if isinstance(result, Response):
         return result
     extensions = _WORKSPACE_FILE_EXTS | _WORKSPACE_IMAGE_EXTS | _WORKSPACE_BINARY_EXTS
-    if result.suffix.lower() not in extensions:
-        return JSONResponse({"error": "unsupported type"}, status_code=415)
+    extension = result.suffix.lower()
+    if extension not in extensions:
+        return _unsupported_file_type("open this file from chat", extension)
     return JSONResponse({"path": result.as_posix()})
 
 
@@ -3928,9 +3940,10 @@ async def workspace_file(request: Request) -> Response:
     if display == "large" and resolved != Path(raw):
         return JSONResponse({"error": "file location changed"}, status_code=404)
 
-    if resolved.suffix.lower() not in _WORKSPACE_FILE_EXTS:
-        return JSONResponse({"error": "unsupported type"}, status_code=415)
-    if resolved.suffix.lower() not in _HTML_FILE_EXTS and display in {"normal", "large"}:
+    extension = resolved.suffix.lower()
+    if extension not in _WORKSPACE_FILE_EXTS:
+        return _unsupported_file_type("preview as text", extension)
+    if extension not in _HTML_FILE_EXTS and display in {"normal", "large"}:
         return _workspace_text_display(resolved, large=display == "large", head=request.method == "HEAD")
     if resolved.stat().st_size > _WORKSPACE_FILE_MAX_BYTES:
         return JSONResponse({"error": "file too large"}, status_code=413)
@@ -4014,8 +4027,9 @@ async def workspace_file_path(request: Request) -> Response:
     result = _resolve_workspace_path(_allowed_roots(config), raw, allow_fuzzy=False)
     if isinstance(result, Response):
         return result
-    if result.suffix.lower() not in _WORKSPACE_PINNABLE_EXTS:
-        return JSONResponse({"error": "unsupported type"}, status_code=415)
+    extension = result.suffix.lower()
+    if extension not in _WORKSPACE_PINNABLE_EXTS:
+        return _unsupported_file_type("pin this file", extension)
     return JSONResponse({"path": result.as_posix()}, headers={"Cache-Control": "no-store"})
 
 
@@ -5216,8 +5230,9 @@ async def vault_delete_note(request: Request) -> JSONResponse:
     raw = request.query_params.get("path", "").strip()
     if not raw:
         return JSONResponse({"error": "missing path"}, status_code=400)
-    if Path(raw).suffix.lower() not in {".md", ".markdown"}:
-        return JSONResponse({"error": "unsupported type"}, status_code=415)
+    extension = Path(raw).suffix.lower()
+    if extension not in {".md", ".markdown"}:
+        return _unsupported_file_type("delete as a vault note", extension)
 
     # The id is a path rendered by the scan, which is `memory-vault/...` on a
     # shared vault and `<root>/memory-vault/...` per agent root. Matching a fixed
@@ -5548,7 +5563,7 @@ async def workspace_binary(request: Request) -> Response:
     if download:
         extensions = extensions | _WORKSPACE_FILE_EXTS | _WORKSPACE_IMAGE_EXTS
     if source_ext not in extensions:
-        return JSONResponse({"error": "unsupported type"}, status_code=415)
+        return _unsupported_file_type("download this file" if download else "preview as a binary file", source_ext)
     if resolved.stat().st_size > _WORKSPACE_BINARY_MAX_BYTES:
         return JSONResponse({"error": "file too large"}, status_code=413)
 
@@ -5682,8 +5697,9 @@ async def workspace_image(request: Request) -> Response:
         return result
     resolved = result
 
-    if resolved.suffix.lower() not in _WORKSPACE_IMAGE_EXTS:
-        return JSONResponse({"error": "unsupported type"}, status_code=415)
+    extension = resolved.suffix.lower()
+    if extension not in _WORKSPACE_IMAGE_EXTS:
+        return _unsupported_file_type("display as an image", extension)
     if resolved.stat().st_size > _WORKSPACE_IMAGE_MAX_BYTES:
         return JSONResponse({"error": "file too large"}, status_code=413)
 
@@ -5796,8 +5812,9 @@ async def workspace_file_write(request: Request) -> Response:
             return JSONResponse({"error": "bad path"}, status_code=400)
     else:
         resolved = result
-    if resolved.suffix.lower() not in _WORKSPACE_FILE_EXTS:
-        return JSONResponse({"error": "unsupported type"}, status_code=415)
+    extension = resolved.suffix.lower()
+    if extension not in _WORKSPACE_FILE_EXTS:
+        return _unsupported_file_type("save as text", extension)
 
     if expected is not None:
         try:

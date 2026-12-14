@@ -35,7 +35,8 @@ in the Ciaobot picker. Point users to the live
 [`INTEGRATIONS.md`](https://github.com/raffaelefarinaro/ciaobot/blob/main/INTEGRATIONS.md)
 for current commands; do not invent version-sensitive install or login syntax.
 
-For provider login or installation prefer the existing Settings flow. For MCP
+For provider login or installation prefer the existing Settings flow. The
+engine manages `ciaobot` per turn; it has no CLI sign-in. For external MCP
 sign-in use [MCP servers](/settings/extensions#mcp) (Settings → Extensions → MCP servers), whose button runs the
 agent's own MCP command. Read `references/install-and-settings.md` for setup,
 manual setup details. For an operator-run command, raise it with

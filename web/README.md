@@ -100,6 +100,13 @@ requires a fresh edit against the updated row. A direct visit or modified
 click opens the regular Automations route. Viewing a link does not run or write
 the automation. One-off timing can be edited in the same When card.
 
+For a failed automation that created its own result chat, **Open run chat**
+returns to that conversation to review or retry the turn. For a failed
+automation with a fixed chat, **Run now** reuses that chat. While an automatic
+retry is pending, both kinds offer **Open run chat** to manage it. When that
+action is shown, **Start new run** in the ⋯ menu dispatches separately and
+bulk starts on the Schedules page exclude the run.
+
 The chat panel and pinned-file panel load when their views need them; a direct
 chat link starts the chat download alongside bootstrap data. The
 Home model picker loads on first open, rather than with the Home composer.
@@ -691,7 +698,10 @@ engine's computer: provider sign-in, skill updates, the engine's own update.
   `store.bracketedPasteMode()` is true, sends a single line raw otherwise, and
   copies a multi-line command when the shell has no bracketed paste. It never
   appends `\r`, so the user presses Enter. The engine only hears
-  `{step: 'typed'|'ran'}`.
+  `{step: 'typed'|'ran'}` from the start route. **I ran it** records `ran` and
+  calls Continue in one click. When Continue is accepted, the card clears and
+  the suggestion's terminal pane hides if its session is on screen. If the run
+  was recorded but Continue failed, the completed card offers a retry.
 
 ### Side-by-side chats
 
