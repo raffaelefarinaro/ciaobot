@@ -30,7 +30,7 @@ struct RootView: View {
                     }
                 }
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if !model.sidebarServers.contains(server.id) {
+                    if model.pageState[server.id] == .ready && !model.sidebarServers.contains(server.id) {
                         HStack {
                             Button { model.showingServers = true } label: {
                                 HStack(spacing: 5) {

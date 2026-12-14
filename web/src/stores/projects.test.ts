@@ -1818,6 +1818,23 @@ describe('per-chat WS auto-reconnect', () => {
     expect(store.currentTimeline.some(e => e.kind === 'tool' && e.content.includes('Read'))).toBe(false)
   })
 
+  test('live narration follows main text, excluding commentary, thought and child deltas', () => {
+    const store = useProjectStore()
+    const id = 'live-voice'
+    store.connectWs(id)
+    const send = (event: Record<string, unknown>) => fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
+    send({ type: 'text_delta', text: 'Progress.', phase: 'commentary' })
+    expect(store.narrationFor(id)).toBe('')
+    send({ type: 'text_delta', text: 'Answer.', phase: 'final_answer' })
+    send({ type: 'text_delta', text: 'Other.', parent_tool_use_id: 'child' })
+    expect(store.narrationFor(id)).toBe('Answer.')
+    send({ type: 'tool_use', tool_name: 'Read', tool_input: '{}' })
+    send({ type: 'thinking', text: 'Thinking.' })
+    expect(store.narrationFor(id)).toBe('')
+    send({ type: 'text_delta', text: 'Untagged.' })
+    expect(store.narrationFor(id)).toBe('Untagged.')
+  })
+
   test('a subagent call is one card: its launch keeps it running and its children nest under it', () => {
     const store = useProjectStore()
     const chatId = 'c-subagent-card'
@@ -2271,6 +2288,26 @@ describe('unacknowledged send recovery', () => {
       .flatMap(s => (s.send as Mock).mock.calls.map((c: unknown[]) => String(c[0])))
       .filter(raw => JSON.parse(raw).type === 'message')
   }
+
+  test('voice corrections accompany only the intended sends and stay out of local history', () => {
+    const store = useProjectStore()
+    const chatId = 'voice-hints'
+    store.activeChatId = chatId
+    store.connectWs(chatId)
+    const hints = [{ heard: 'Moonbin', intended: 'Moonbeam' }]
+    store.sendMessage(chatId, 'Ask Moonbeam', undefined, undefined, [
+      ...hints, { heard: 'person@example.com', intended: 'Moonbeam' }, { heard: 'secret1234', intended: 'Moonbeam' },
+      ...Array.from({ length: 10 }, () => ({ heard: 'Hospital', intended: 'Moonbeam' })),
+    ])
+    store.sendMessage(chatId, 'Check Moonbeam', undefined, undefined, hints)
+    store.sendMessage(chatId, 'Later')
+    const frames = sentMessageFrames().map(raw => JSON.parse(raw))
+    expect(frames[0]).toMatchObject({ text: 'Ask Moonbeam', voice_corrections: hints })
+    expect(frames[1]).toMatchObject({ text: 'Check Moonbeam', mode: 'queue', voice_corrections: hints })
+    expect(frames[2]).not.toHaveProperty('voice_corrections')
+    expect(JSON.stringify(localStorageData)).not.toContain('Moonbin')
+    expect(sessionStorage.getItem('ciao-unconfirmed-messages') ?? '').not.toContain('Moonbin')
+  })
 
   test('tracks a send until the server echoes it', () => {
     const store = useProjectStore()

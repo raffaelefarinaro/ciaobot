@@ -5,7 +5,7 @@
 - `unsure-and-proposals.md` in this folder for the proposal file format.
 
 ## Procedure
-Review the guide file's body (AGENTS.md), outside the fenced `ciao:memory` and `ciao:profile` regions, for the things `memory-audit` cannot judge on shape alone. The body is the workspace's standing contract with every session, so a wrong claim there is asserted before the operator has said a word.
+Review the guide file's body (AGENTS.md), outside the fenced `ciao:memory`, `ciao:profile` and generated `ciao:vocabulary` regions, for the things `memory-audit` cannot judge on shape alone. The body is the workspace's standing contract with every session, so a wrong claim there is asserted before the operator has said a word. The host maintains vocabulary after a successful run; leave it out of guide-edit proposals.
 
 This step is review-only. You do not edit the guide body. Write each admitted, exact change as a `guide-edit` proposal file (see `unsure-and-proposals.md`), checked with `ciao proposal-check`. Check the owning sources first; skip transient state and unverified drift. Use a discussion-only Unsure line for a genuine unresolved durable conflict, with no competing proposal. Each proposal is a `needs you` item; Unsure lines are only counted.
 

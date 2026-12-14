@@ -126,10 +126,46 @@ final class AppSettingsWebKitTests: XCTestCase {
         let with = try makeHarness(withBridge: true)
         try load(with)
         XCTAssertEqual(js(with.webView, "typeof window.webkit.messageHandlers.ciaobotAppSettings") as? String, "object")
+        XCTAssertEqual(js(with.webView, "typeof window.webkit.messageHandlers.ciaoVoice") as? String, "object")
+        XCTAssertEqual(js(with.webView, "typeof window.webkit.messageHandlers.ciaoVoiceIntent") as? String, "undefined")
 
         let without = try makeHarness(withBridge: false)
         try load(without)
         XCTAssertEqual(js(without.webView, "typeof window.webkit.messageHandlers.ciaobotAppSettings") as? String, "undefined")
+        XCTAssertEqual(js(without.webView, "typeof window.webkit.messageHandlers.ciaoVoice") as? String, "undefined")
+    }
+
+    func testVoiceOnlyAcceptsCurrentMainDocumentAndReturnsStructuredData() throws {
+        let h = try makeHarness()
+        try load(h)
+        let c = h.coordinator
+        func accepts(main: Bool = true, port: Int = 443) -> Bool {
+            c.acceptsVoice(view: h.webView, main: main, scheme: "https", host: "example.com", port: port)
+        }
+        XCTAssertTrue(accepts())
+        XCTAssertFalse(accepts(main: false))
+        XCTAssertFalse(accepts(port: 444))
+        let id = #"a'); throw Error('oops')"#
+        _ = js(h.webView, """
+            window.addEventListener('ciao-voice', e => window.voiceResult = e.detail);
+            window.webkit.messageHandlers.ciaoVoice.postMessage({op:'listen',id:"\(id)",language:'auto'});
+            """)
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline && js(h.webView, "!!window.voiceResult") as? Bool != true {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(js(h.webView, "window.voiceResult?.id") as? String, id)
+        XCTAssertEqual(js(h.webView, "window.voiceResult?.type") as? String, "error")
+        _ = js(h.webView, """
+            window.voiceSession = { active: true };
+            history.pushState({}, '', '/chat/next');
+            """)
+        XCTAssertTrue(accepts())
+        XCTAssertEqual(js(h.webView, "window.voiceSession.active") as? Bool, true)
+        c.handleProvisionalStart(from: h.webView, navigation: NSObject())
+        XCTAssertFalse(accepts())
+        c.prepareForRelease()
+        XCTAssertFalse(accepts())
     }
 
     /// The main window wires only the Settings bridge. The Dock icon is the

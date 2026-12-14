@@ -77,3 +77,38 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1280, height: 900
     })
   })
 }
+
+// A chip with no model name yet but a thinking level reads
+// "<provider> · think:high" even on a phone, so its separator shows there. The
+// separator's negative margin cancels the chip's gap, which tightens on a
+// phone; sized for the wider gap it would run into the provider and label.
+test.describe('model chip separator at 320px', () => {
+  test.use({ viewport: { width: 320, height: 740 }, isMobile: true, hasTouch: true })
+
+  test('sits between the provider and the thinking label without overlapping them', async ({ page }) => {
+    await isolate(page, 'model-chip-separator-320')
+    await page.route('**/api/models**', route => route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"unavailable"}' }))
+    // The chat names no model and the catalog is unreadable, so the chip has
+    // no model name; it keeps a thinking level.
+    const unnamed = (c: Record<string, unknown>) => c.chat_id === 'alpha-chat-1' ? { ...c, model: '', thinking_level: 'high' } : c
+    await page.route(/\/api\/chats(\/alpha-chat-1)?(\?[^/]*)?$/, async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback()
+      const response = await route.fetch()
+      const body = await response.json() as Record<string, unknown> | Array<Record<string, unknown>>
+      await route.fulfill({ response, json: Array.isArray(body) ? body.map(unnamed) : unnamed(body) })
+    })
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    const chip = page.locator('.model-picker-wrap.composer-model .composer-chip')
+    await expect(chip).toContainText('think:high')
+    const sep = chip.locator('.composer-chip-sep')
+    await expect(sep).toBeVisible()
+    const gaps = await sep.evaluate((el) => {
+      const r = el.getBoundingClientRect()
+      const prev = el.previousElementSibling!.getBoundingClientRect()
+      const next = el.nextElementSibling!.getBoundingClientRect()
+      return { before: r.left - prev.right, after: next.left - r.right }
+    })
+    expect(gaps.before).toBeGreaterThanOrEqual(-0.5)
+    expect(gaps.after).toBeGreaterThanOrEqual(-0.5)
+  })
+})

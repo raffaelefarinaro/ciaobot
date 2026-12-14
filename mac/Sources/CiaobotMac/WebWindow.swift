@@ -899,6 +899,7 @@ struct WebWindow: NSViewRepresentable {
         let gestureGate = UserGestureGate()
         /// Authorizes the Settings bridge's `notifications` op only.
         let clickGesture = DocumentClickGesture()
+        private var voiceBridge: VoiceBridge?
 
         private(set) var children: [ChildWindowController] = []
         private(set) var trustedActivationCount = 0
@@ -1025,6 +1026,9 @@ struct WebWindow: NSViewRepresentable {
             controller.add(coordinator, name: trustedClickMessageName)
             if coordinator.appSettings != nil {
                 controller.addScriptMessageHandler(coordinator, contentWorld: .page, name: appSettingsMessageName)
+                if coordinator.navigationProfile == .main {
+                    coordinator.voiceBridge = VoiceBridge(controller: controller, coordinator: coordinator)
+                }
             }
             if coordinator.nativeDrop != nil {
                 controller.addScriptMessageHandler(coordinator, contentWorld: .page, name: nativeDropMessageName)
@@ -1086,6 +1090,8 @@ struct WebWindow: NSViewRepresentable {
         /// remove its store.
         func prepareForRelease() {
             isReleased = true
+            resetVoice()
+            voiceBridge = nil
             if let modelPickerKeyMonitor {
                 NSEvent.removeMonitor(modelPickerKeyMonitor)
                 self.modelPickerKeyMonitor = nil
@@ -1105,6 +1111,7 @@ struct WebWindow: NSViewRepresentable {
 
         func attach(_ webView: WKWebView) {
             if self.webView !== webView {
+                resetVoice()
                 documentGeneration = 0
                 committedDocumentGeneration = 0
                 provisionalNavigation = nil
@@ -1132,6 +1139,18 @@ struct WebWindow: NSViewRepresentable {
 
         /// Test seam: the main-frame document URL the change dispatch checks.
         lazy var currentDocumentURL: () -> URL? = { [weak self] in self?.webView?.url }
+
+        func acceptsVoice(view: WKWebView?, main: Bool, scheme: String, host: String, port: Int) -> Bool {
+            guard let view, webView === view, main, !isReleased, appSettings != nil,
+                  navigationProfile == .main, committedDocumentGeneration == documentGeneration,
+                  documentIsOnOrigin(view.url) else { return false }
+            return origin.matches(scheme: scheme, host: host, port: port)
+        }
+
+        private func resetVoice() {
+            guard let voiceBridge else { return }
+            MainActor.assumeIsolated { voiceBridge.reset() }
+        }
 
         /// Whether the main-frame document's URL is on the selected origin.
         func documentIsOnOrigin(_ url: URL?) -> Bool {
@@ -1708,6 +1727,7 @@ struct WebWindow: NSViewRepresentable {
         /// identity.
         func handleProvisionalStart(from view: WKWebView, navigation: AnyObject?) {
             guard self.webView === view else { return }
+            resetVoice()
             documentGeneration += 1
             // A nil token is never an identity. Store a unique sentinel so two
             // nil-token starts cannot match each other or any nil callback.
@@ -1751,6 +1771,7 @@ struct WebWindow: NSViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            if self.webView === webView { resetVoice() }
             reportFailure(NSError(domain: NSURLErrorDomain, code: NSURLErrorUnknown))
         }
 

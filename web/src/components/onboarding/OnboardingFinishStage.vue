@@ -205,6 +205,7 @@ defineExpose({ refresh: loadSummary })
     <details class="tips">
       <summary>Tips</summary>
       <OnboardingStack gap="xl" class="tips-body">
+        <p><strong>Dictation</strong> — In the Mac and iPhone apps, tap the microphone to dictate on device. Choose Edit to review your words before sending.</p>
         <OnboardingStack as="section" aria-labelledby="tools-title">
           <h3 id="tools-title">Tools to pair with Ciaobot</h3>
           <p class="hint">
@@ -212,7 +213,6 @@ defineExpose({ refresh: loadSummary })
             <a href="https://www.raffaelefarinaro.com/ciaobot/companions.html" target="_blank" rel="noopener noreferrer">See the guide</a>.
           </p>
           <ul>
-            <li><strong>Dictation</strong> — FluidVoice, on-device speech to text (macOS).</li>
             <li><strong>Keeping the host awake</strong> — KeepingYouAwake (macOS); use the system power settings on Linux.</li>
             <li><strong>An agent browser</strong> — ego lite, for pages without an API.</li>
             <li><strong>Usage left</strong> — OpenUsage, to see a subscription limit coming.</li>

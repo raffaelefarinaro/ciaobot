@@ -1,0 +1,12 @@
+[package]
+name = "ciao-toby"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+ptts = { git = "https://github.com/gradium-ai/xn-ptts.git", rev = "8ca8cb0bb553eea63c2fa5c14646beffa6b67086", features = ["hf", "accelerate"] }
+xn = "=0.2.15"
