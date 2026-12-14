@@ -775,17 +775,6 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
   text-align: left;
 }
 
-.home-intake-commands {
-  margin-bottom: 6px;
-}
-
-/* The Home form's lid: the shared rule drops the bottom border so the chat
-   picker sits flush on its composer, but here the list closes above the form. */
-.home-intake-commands.commands-picker {
-  border-bottom: 1px solid var(--border);
-  border-radius: 10px;
-}
-
 .home-intake-form { position: relative; }
 .home-intake-chip-icon {
   color: var(--accent);

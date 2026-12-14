@@ -9,11 +9,12 @@
 .commands-picker {
   max-height: 240px;
   overflow-y: auto;
-  margin: 0;
+  /* A closed list above the composer, not a lid on it: an open bottom edge
+     cannot meet the composer's rounded corners. */
+  margin: 0 0 6px;
   padding: 4px 0;
   border: 1px solid var(--border);
-  border-bottom: none;
-  border-radius: 8px 8px 0 0;
+  border-radius: var(--radius);
   background: var(--bg);
   font-size: 0.9rem;
 }
