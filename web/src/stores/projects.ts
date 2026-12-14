@@ -2,8 +2,10 @@ import { defineStore } from 'pinia'
 import { ref, shallowRef, computed, nextTick, onScopeDispose, watch, toRaw } from 'vue'
 import { api } from '../lib/api'
 import {
+  composeAttachmentBlock,
   parseImageUploadResults,
   postFormWithProgress,
+  type AttachedFile,
   type ImageUploadResult,
   type UploadNotice,
   type UploadProgressHandler,
@@ -2049,6 +2051,43 @@ export const useProjectStore = defineStore('projects', () => {
 
   // ── Data fetching ───────────────────────────────────────────────────
 
+  /** Fall back from a saved workspace the boot read no longer lists. Shared by
+   *  `fetchAll` and `bootstrapQuickEntry`. */
+  function settleBootWorkspace(workspaceResponse: WorkspacesResponse, registryReadEpoch: number): void {
+    if (registryReadEpoch === workspaceRegistryEpoch && workspaceRegistryStatus.value !== 'loading') {
+      const names = workspaceOptions.value.map(w => w.name)
+      if (!names.includes(activeWorkspace.value)) {
+        if (workspaceRegistryStatus.value === 'error') {
+          activeWorkspace.value = workspaceResponse.active || names[0] || 'personal'
+        } else {
+          const epoch = invalidateWorkspaceRegistry()
+          if (epoch === workspaceRegistryEpoch) {
+            activeWorkspace.value = workspaceResponse.active || names[0] || 'personal'
+            if (epoch === workspaceRegistryEpoch) workspaceRegistryStatus.value = 'ready'
+          }
+        }
+      }
+    }
+  }
+
+  /** The composer-only boot used by /quick: saved active workspace,
+   *  /api/workspaces, /api/projects. The quick page shares localStorage with a
+   *  live main window, so this never reads chats, never persists anything,
+   *  never opens a socket and never sets `bootstrapped`. */
+  async function bootstrapQuickEntry(): Promise<void> {
+    try {
+      const ws = localStorage.getItem('ciao-active-workspace')
+      if (ws) activeWorkspace.value = ws
+    } catch { /* ignore */ }
+    // readWorkspaceRegistry bumps the epoch synchronously: read it after, as fetchAll does.
+    const workspaceRead = readWorkspaceRegistry(true)
+    const registryReadEpoch = workspaceRegistryEpoch
+    const [workspaceResponse, p] = await Promise.all([workspaceRead, api.get<ProjectInfo[]>('/api/projects')])
+    projects.value = p
+    bumpProjectOrderEpoch()
+    settleBootWorkspace(workspaceResponse, registryReadEpoch)
+  }
+
   async function fetchAll() {
     const { router } = await import('../router')
     const routeChatId = () => (router.currentRoute.value.params.chatId as string | undefined)
@@ -2093,20 +2132,7 @@ export const useProjectStore = defineStore('projects', () => {
       })
       projects.value = p
       bumpProjectOrderEpoch()
-      if (registryReadEpoch === workspaceRegistryEpoch && workspaceRegistryStatus.value !== 'loading') {
-        const names = workspaceOptions.value.map(w => w.name)
-        if (!names.includes(activeWorkspace.value)) {
-          if (workspaceRegistryStatus.value === 'error') {
-            activeWorkspace.value = workspaceResponse.active || names[0] || 'personal'
-          } else {
-            const epoch = invalidateWorkspaceRegistry()
-            if (epoch === workspaceRegistryEpoch) {
-              activeWorkspace.value = workspaceResponse.active || names[0] || 'personal'
-              if (epoch === workspaceRegistryEpoch) workspaceRegistryStatus.value = 'ready'
-            }
-          }
-        }
-      }
+      settleBootWorkspace(workspaceResponse, registryReadEpoch)
       // Keep an archived deep link's prefetched history through reconciliation.
       if (initialDetail) await initialDetail
       reconcileActiveChats(c, listReadStart)
@@ -6577,18 +6603,62 @@ export const useProjectStore = defineStore('projects', () => {
     return result.refs
   }
 
-  async function postImages(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<ImageUploadResult> {
+  async function postImages(
+    chatId: string,
+    files: File[],
+    onProgress?: UploadProgressHandler,
+    reportFailures = true,
+  ): Promise<ImageUploadResult> {
     const form = new FormData()
     for (const f of files) form.append(f.name, f)
     const { status, body } = await postFormWithProgress(`/api/chats/${chatId}/images`, form, onProgress)
-    if (status < 200 || status >= 300) throw new Error('Image upload failed')
+    // The status lets a caller tell a 401 (sign-in) or 404 (chat gone) apart:
+    // XHR uploads never pass through api.ts's 401 handler.
+    if (status < 200 || status >= 300) throw Object.assign(new Error('Image upload failed'), { status })
     const result = parseImageUploadResults(body)
     // A refused image is an input limit (size, format), not an engine fault:
     // a fix chat could only restate it, so the toast offers none.
-    for (const failure of result.failures) {
-      pushErrorToast(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
+    if (reportFailures) {
+      for (const failure of result.failures) {
+        pushErrorToast(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
+      }
     }
     return result
+  }
+
+  /** Upload images into a chat without staging them: no addPendingImageRefs,
+   *  addPendingFiles, failure toasts or notice toasts. The caller owns the
+   *  result (the quick entry page, which must not write shared annotation keys). */
+  async function uploadImagesUnstaged(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<ImageUploadResult> {
+    return postImages(chatId, files, onProgress, false)
+  }
+
+  /** Deliver a chat's first message over HTTP so the caller knows the engine
+   *  accepted it. Lays out `text.trim()` and `composeAttachmentBlock(files)` as
+   *  prepareMessage does (prompt, blank line, attachment block). Never reads or
+   *  writes annotation state or localStorage. Throws before posting when the
+   *  text is blank; throws the ApiError on refusal. */
+  async function submitPrompt(
+    chatId: string,
+    text: string,
+    attachments: { imageRefs?: string[]; files?: AttachedFile[] } = {},
+  ): Promise<void> {
+    const typed = text.trim()
+    if (!typed) throw new Error('Type a message to send.')
+    const block = composeAttachmentBlock(attachments.files ?? [])
+    const prompt = block ? `${typed}\n\n${block}` : typed
+    const images = attachments.imageRefs?.length ? attachments.imageRefs : undefined
+    await api.post<{ ok: boolean }>(`/api/chats/${encodeURIComponent(chatId)}/prompt`, images ? { prompt, images } : { prompt })
+  }
+
+  /** Best-effort DELETE /api/chats/{id}?only_if_empty=1. Never throws, never
+   *  touches localStorage (unlike deleteChat, whose clearChatDraft rewrites
+   *  ciao-chat-drafts); drops the chat from `chats` only when the server deleted it. */
+  async function discardEmptyChat(chatId: string): Promise<void> {
+    try {
+      const r = await api.del<{ deleted?: boolean }>(`/api/chats/${encodeURIComponent(chatId)}?only_if_empty=1`)
+      if (r?.deleted) chats.value = chats.value.filter(c => c.chat_id !== chatId)
+    } catch { /* best effort */ }
   }
 
   function pushUploadNotice(notice: UploadNotice): InAppToast {
@@ -7818,17 +7888,17 @@ export const useProjectStore = defineStore('projects', () => {
     canLoadOlderByChat, isLoadingOlderByChat,
     // Actions
     sendQueuedNow, unsentFor, retryUnsent, dismissUnsent,
-    fetchAll, fetchWorkspaces, createWorkspace, reorderWorkspaces, updateWorkspace,
+    fetchAll, bootstrapQuickEntry, fetchWorkspaces, createWorkspace, reorderWorkspaces, updateWorkspace,
     archiveWorkspace, fetchArchivedWorkspaces, restoreArchivedWorkspace,
     lastArchivedChatId, workspaceRegistryRevision, workspaceRegistryEvent, refreshWorkspaceRegistry,
     createProject, updateProject, reorderProjects, reorderableProjects, projectOrderEpoch, deleteProject, completeProject,
     fetchCompletedProjects, restoreProject,
     generalProject,
-    createChat, recoverDiscussionDraft, newChatInGeneral, newChatInProject, renameChat, updateChat, handoverChat, forkChat, moveChat, deleteChat, closeChat, clearActiveChatView, archiveChat, continueArchivedChat, newSession,
+    createChat, recoverDiscussionDraft, newChatInGeneral, newChatInProject, renameChat, updateChat, handoverChat, forkChat, moveChat, deleteChat, discardEmptyChat, closeChat, clearActiveChatView, archiveChat, continueArchivedChat, newSession,
     setChatRetry, stopChatRetry, stopRecovery, tryChatRetryNow, continueRecovery, resendFailedTurn, checkRecoveryStatus, acknowledgeRecoveryReconciled, unknownRecoveryOutcomes, recoveryOutcomeStorageUnavailable,
     switchChat, attachBesideChat, switchWorkspace, setWorkspaceSwitchGuard, clearWorkspaceSwitchGuard, registerWorkspaceSwitchGuard, registerHomeDraftGuard, hasHomeDraft, registerMountedChat, openChatFromDeepLink, ensureWorkspaceForChat,
     syncLatest, reconcileChatList,
-    sendMessage, stopChat, compactChat, compactRequests, compactState, contextReports, respondPermission, respondQuestion, respondCapability, markResolvedQuestion, uploadImages, uploadImageRefs, pushUploadNotice, addPendingImageRefs, removePendingImage, clearPendingImages, addPendingFiles, removePendingFile,
+    sendMessage, stopChat, compactChat, compactRequests, compactState, contextReports, respondPermission, respondQuestion, respondCapability, markResolvedQuestion, uploadImages, uploadImagesUnstaged, submitPrompt, uploadImageRefs, pushUploadNotice, addPendingImageRefs, removePendingImage, clearPendingImages, addPendingFiles, removePendingFile,
     addPendingComment, removePendingComment, clearPendingComments,
     addPendingChatComment, removePendingChatComment, clearPendingChatComments, updatePendingChatComment,
     addPendingChatCommentImage, removePendingChatCommentImage,

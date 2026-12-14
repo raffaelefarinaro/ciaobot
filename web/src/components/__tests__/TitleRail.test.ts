@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
+import { h, nextTick } from 'vue'
 import { useProjectStore } from '../../stores/projects'
 import { useTaskStore } from '../../stores/tasks'
 import { RAIL_SETTLE_MS, RAIL_SLIDE_MS, chatTierMark, railItemLabel, type RailItem } from '../../lib/titleRail'
@@ -667,4 +668,114 @@ describe('TitleRail', () => {
     expect(rule).not.toMatch(/overflow(-x)?:\s*(auto|scroll)/)
   })
 
+})
+
+describe('TitleRail recently opened', () => {
+  const mounted: { unmount: () => void }[] = []
+  type RecentsApi = { openRecents: () => boolean }
+
+  beforeEach(() => setActivePinia(createPinia()))
+
+  afterEach(() => {
+    for (const wrapper of mounted.splice(0)) wrapper.unmount()
+    document.body.innerHTML = ''
+  })
+
+  function mountWithRecents(rows = ['one', 'two', 'three']) {
+    seed(['a', 'b'])
+    const wrapper = mount(TitleRail, {
+      attachTo: document.body,
+      props: { items: [item('a'), item('b')], currentId: 'a', groupLabel: 'Chats in this workspace' },
+      slots: { recent: () => rows.map(name => h('button', { type: 'button', class: 'recent-row' }, name)) },
+    })
+    mounted.push(wrapper)
+    return wrapper
+  }
+  const rows = () => Array.from(document.querySelectorAll<HTMLButtonElement>('.recent-row'))
+  async function settle() { await flushPromises(); await nextTick() }
+  function press(key: string, init: KeyboardEventInit = {}): KeyboardEvent {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+    document.activeElement!.dispatchEvent(event)
+    return event
+  }
+  async function openFirst() {
+    const wrapper = mountWithRecents()
+    expect((wrapper.vm as unknown as RecentsApi).openRecents()).toBe(true)
+    await settle()
+    expect(document.activeElement).toBe(rows()[0])
+    return wrapper
+  }
+
+  it('opens on request with the first row focused, even from a text field', async () => {
+    const wrapper = mountWithRecents()
+    const textarea = document.createElement('textarea')
+    document.body.appendChild(textarea)
+    textarea.focus()
+    expect((wrapper.vm as unknown as RecentsApi).openRecents()).toBe(true)
+    await settle()
+    expect(document.activeElement).toBe(rows()[0])
+    const layer = document.querySelector('[data-dismissable-layer]')!
+    expect(layer.hasAttribute('data-recent-chats')).toBe(true)
+    expect(layer.classList.contains('title-rail-recents')).toBe(true)
+    expect(document.querySelector('.title-rail-item[aria-current="page"]')!.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('steps to the next row, wrapping, when asked again while open', async () => {
+    const wrapper = mountWithRecents()
+    const api = wrapper.vm as unknown as RecentsApi
+    expect(api.openRecents()).toBe(true)
+    await settle()
+    expect(document.activeElement).toBe(rows()[0])
+    expect(api.openRecents()).toBe(true)
+    expect(document.activeElement).toBe(rows()[1])
+    expect(api.openRecents()).toBe(true)
+    expect(document.activeElement).toBe(rows()[2])
+    expect(api.openRecents()).toBe(true)
+    expect(document.activeElement).toBe(rows()[0])
+  })
+
+  it('moves between rows with the arrow keys, wrapping, and jumps with Home and End', async () => {
+    await openFirst()
+    const [first, second, third] = rows()
+    expect(press('ArrowDown').defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(second)
+    press('ArrowUp')
+    expect(document.activeElement).toBe(first)
+    press('ArrowUp')
+    expect(document.activeElement).toBe(third)
+    press('ArrowDown')
+    expect(document.activeElement).toBe(first)
+    press('End')
+    expect(document.activeElement).toBe(third)
+    press('Home')
+    expect(document.activeElement).toBe(first)
+  })
+
+  it('leaves modified arrows alone', async () => {
+    await openFirst()
+    const first = rows()[0]
+    expect(press('ArrowDown', { altKey: true }).defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(first)
+    expect(press('ArrowDown', { shiftKey: true }).defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(first)
+  })
+
+  it('Escape closes and returns focus to the title', async () => {
+    await openFirst()
+    press('Escape')
+    await flushPromises()
+    await new Promise(r => setTimeout(r, 0))
+    await nextTick()
+    expect(document.querySelector('[data-dismissable-layer]')).toBeNull()
+    expect(document.activeElement).toBe(document.querySelector('.title-rail-item[aria-current="page"]'))
+  })
+
+  it('declines without a recent slot', async () => {
+    seed(['a', 'b'])
+    const wrapper = mountRail({ props: { items: [item('a'), item('b')], currentId: 'a' } })
+    mounted.push(wrapper)
+    expect((wrapper.vm as unknown as RecentsApi).openRecents()).toBe(false)
+    await settle()
+    expect(document.querySelector('[data-dismissable-layer]')).toBeNull()
+  })
 })

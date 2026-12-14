@@ -75,6 +75,18 @@ def test_keyboard_preferences_accept_chat_step_shortcuts(tmp_path):
     assert fresh.settings.keyboard_shortcuts == {"previousChat": "Alt+BracketLeft", "nextChat": "disabled"}
 
 
+def test_keyboard_preferences_accept_recent_chats_shortcut(tmp_path):
+    path = tmp_path / "app_settings.json"
+    store = AppSettingsStore(path)
+    store.update({"keyboard_shortcuts": {"recentChats": "Mod+KeyR"}})
+
+    fresh = AppSettingsStore(path)
+    assert fresh.settings.keyboard_shortcuts == {"recentChats": "Mod+KeyR"}
+
+    fresh.update({"keyboard_shortcuts": {"recentChats": "disabled"}})
+    assert AppSettingsStore(path).settings.keyboard_shortcuts == {"recentChats": "disabled"}
+
+
 def test_keyboard_preferences_accept_side_by_side_shortcuts(tmp_path):
     path = tmp_path / "app_settings.json"
     store = AppSettingsStore(path)

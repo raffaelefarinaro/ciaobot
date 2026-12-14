@@ -11,11 +11,13 @@ failure the caller can act on (400).
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from itsdangerous import URLSafeTimedSerializer
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -148,6 +150,30 @@ def test_local_status_reports_current_branch(tmp_path: Path) -> None:
     assert data["git_repo"] is True
     assert data["branch"] == "feature-x"
     assert data["dirty"] is False
+
+
+def test_local_status_ignores_git_warnings_on_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A git warning on stderr is not a dirty working tree.
+
+    Pointing git at a graft file makes every command print a deprecation hint
+    on stderr while ``status --porcelain`` prints nothing on stdout.
+    """
+    (tmp_path / "ws").mkdir()
+    _git_init(tmp_path / "ws", branch="feature-x")
+    monkeypatch.setenv("GIT_GRAFT_FILE", os.devnull)
+    probe = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=tmp_path / "ws",
+        capture_output=True, text=True, check=True,
+    )
+    if "graft" not in probe.stderr:
+        pytest.skip("this git prints no graft deprecation hint")
+    assert probe.stdout == ""
+    client, cookies = _client(tmp_path=tmp_path)
+    resp = client.get("/api/local/status", cookies=cookies)
+    assert resp.status_code == 200
+    assert resp.json()["dirty"] is False
 
 
 def test_local_handback_rejects_non_git_workspace(tmp_path: Path) -> None:

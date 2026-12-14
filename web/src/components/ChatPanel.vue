@@ -1871,6 +1871,13 @@ function selectAdjacentChat(direction: -1 | 1): boolean {
   return titleRailRef.value ? titleRailRef.value.slide(direction) : titleRail.step(direction)
 }
 
+// Recently opened on this pane's title, for the shortcut. Declines while the
+// title is being renamed: the rail is not mounted then.
+function openRecentChats(): boolean {
+  if (editingTitle.value || !titleRailRef.value) return false
+  return titleRailRef.value.openRecents()
+}
+
 // The needs-you actions this chat holds that have a card. A kind with no copy
 // yet has no card, so a half card never renders.
 const needsYouActions = computed(() => {
@@ -5840,7 +5847,7 @@ function archiveActiveChat() {
 }
 
 // Expose app-level shortcuts to the layout, which owns the global keydown.
-defineExpose({ toggleModelPicker, archiveActiveChat, handleQuestionShortcut, handlePermissionShortcut, handleSendShortcut, selectAdjacentChat, focusComposer })
+defineExpose({ toggleModelPicker, archiveActiveChat, handleQuestionShortcut, handlePermissionShortcut, handleSendShortcut, selectAdjacentChat, openRecentChats, focusComposer })
 
 // Keep the focused draft or question field visible after layout changes.
 let composerFrame = 0
