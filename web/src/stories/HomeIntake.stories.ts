@@ -148,16 +148,19 @@ export const Narrow: Story = {
   },
 }
 
-// The quick entry bar (/quick): the composer alone, Attach included,
-// and Send disabled until there is text.
+// The quick entry bar (/quick): the composer alone, led by the decorative
+// Ciaobot mark, Attach included, and Send disabled until there is text.
 const QuickHomeIntake = defineComponent({ name: 'QuickHomeIntake', setup: () => () => h(HomeIntake, { variant: 'quick' }) })
 
 export const Quick: Story = {
   parameters: { fixture: { routes: intakeRoutes() } },
   render: () => renderSeeded(QuickHomeIntake, { label: 'Synthetic quick composer' }),
-  play: async ({ canvas }) => {
+  play: async ({ canvas, canvasElement }) => {
     await assertFenceQuiet(canvas)
     expect(promptBox(canvas).value).toBe('')
+    const mark = canvasElement.querySelector('.composer-bar > .home-intake-quick-mark')
+    expect(mark?.getAttribute('aria-hidden')).toBe('true')
+    expect(mark?.querySelector('svg.ciao-mark')).toBeTruthy()
     expect(canvas.getByRole('button', { name: /^Attach/ })).toBeTruthy()
     expect(canvas.getByRole('button', { name: /Choose a project for the new chat — default General/ })).toBeTruthy()
     const send = canvas.getByRole('button', { name: 'Send' }) as HTMLButtonElement

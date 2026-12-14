@@ -67,6 +67,29 @@ test('renders only the composer and posts hello and its height', async ({ page }
   await expect.poll(async () => (await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
 })
 
+for (const width of [680, 320]) {
+  test(`leads the control row with the Ciaobot mark without crowding it at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 200 })
+    await openQuick(page, `quick-entry-mark-${width}`)
+    await page.goto('/quick')
+    await attachComposerFile(page, { name: 'launch-brief.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4') })
+    await prompt(page).fill('Draft the launch note for Friday')
+    const mark = page.locator('.composer-bar > .home-intake-quick-mark')
+    await expect(mark).toBeVisible()
+    await expect(mark).toHaveAttribute('aria-hidden', 'true')
+    const markBox = (await mark.boundingBox())!
+    const projectBox = (await page.getByRole('button', { name: /^Choose a project/ }).boundingBox())!
+    expect(markBox.width).toBe(18)
+    expect(markBox.x + markBox.width).toBeLessThanOrEqual(projectBox.x)
+    await expect(send(page)).toBeInViewport({ ratio: 1 })
+    const promptBox = (await prompt(page).boundingBox())!
+    const barBox = (await page.locator('.composer-bar').boundingBox())!
+    expect(promptBox.width).toBeGreaterThanOrEqual(barBox.width - 4)
+    await expect.poll(async () => (await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+    await page.screenshot({ path: testInfo.outputPath(`quick-mark-${width}.png`) })
+  })
+}
+
 test('keeps Send disabled until there is text', async ({ page }) => {
   await openQuick(page, 'quick-entry-2')
   await page.goto('/quick')

@@ -825,6 +825,22 @@ describe('HomeIntake quick variant', () => {
     await ctx.send()
   }
 
+  it('quick variant shows the decorative product mark; Home does not', () => {
+    const ctx = setup()
+    const mark = ctx.wrapper.get('.composer-bar .home-intake-quick-mark')
+    expect(mark.attributes('aria-hidden')).toBe('true')
+    expect(mark.attributes('tabindex')).toBeUndefined()
+    expect(mark.findComponent({ name: 'CiaoMark' }).exists()).toBe(true)
+    // It leads the control row, before the project chip.
+    expect(ctx.wrapper.get('.composer-bar').element.firstElementChild).toBe(mark.element)
+    ctx.wrapper.unmount()
+
+    const home = mount(HomeIntake)
+    expect(home.find('.home-intake-quick-mark').exists()).toBe(false)
+    expect(home.findComponent({ name: 'CiaoMark' }).exists()).toBe(false)
+    home.unmount()
+  })
+
   it('quick variant emits sending, then created only after the first message was accepted', async () => {
     const ctx = setup()
     const accepted = deferred()
