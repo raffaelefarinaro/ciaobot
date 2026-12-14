@@ -568,6 +568,53 @@ describe('SchedulePanel property cards', () => {
     expect(rows.some(r => r.includes('when the chat is free'))).toBe(true)
   })
 
+  it.each(['error', 'retrying'] as const)('opens the existing %s run without dispatching, including from the phone menu', async last_status => {
+    const wrapper = await mountPanel(makeSchedule({
+      last_status, last_run_chat_id: 'result', scope: 'system',
+    }))
+    const run = vi.spyOn(useTaskStore(), 'runScheduleNow').mockResolvedValue({ schedule_id: 'sched-1' })
+    const push = vi.spyOn(wrapper.vm.$router, 'push').mockResolvedValue()
+    expect(wrapper.get('.header-run').text()).toBe('Open run chat')
+    await wrapper.get('.header-run').trigger('click')
+    expect(push).toHaveBeenCalledWith('/chat/result')
+    const menu = async () => {
+      await wrapper.get('[aria-label^="More automation actions"]').trigger('click')
+      await flushPromises()
+      return Array.from(document.body.querySelectorAll<HTMLButtonElement>('.item-header-menu button'))
+    }
+    const primary = (await menu()).find(b => b.textContent === 'Open run chat')!
+    primary.click()
+    await flushPromises()
+    expect(push).toHaveBeenCalledTimes(2)
+    expect(run).not.toHaveBeenCalled()
+    const fresh = (await menu()).find(b => b.textContent === 'Start new run')!
+    fresh.click()
+    await flushPromises()
+    expect(run).toHaveBeenCalledExactlyOnceWith('sched-1')
+  })
+
+  it.each(['interval', 'weekly'] as const)('uses Run now for a failed fixed %s target but opens its pending retry', async frequency => {
+    const wrapper = await mountPanel(makeSchedule({
+      frequency, web_chat_id: 'fixed', web_project_id: null, last_run_chat_id: 'fixed',
+      last_status: 'error', missed: frequency === 'weekly', missed_reason: frequency === 'weekly' ? 'failed' : null,
+    }))
+    const store = useTaskStore()
+    const run = vi.spyOn(store, 'runScheduleNow').mockResolvedValue({ schedule_id: 'sched-1' })
+    expect(wrapper.get('.header-run').text()).toBe('Run now')
+    expect(wrapper.text()).not.toContain('retry in the same chat')
+    await wrapper.get('.header-run').trigger('click')
+    await flushPromises()
+    expect(run).toHaveBeenCalledExactlyOnceWith('sched-1')
+
+    Object.assign(store.schedules[0], { last_status: 'retrying', missed: false, missed_reason: null })
+    await flushPromises()
+    expect(wrapper.get('.header-run').text()).toBe('Open run chat')
+    await wrapper.get('.header-run').trigger('click')
+    await flushPromises()
+    expect(wrapper.vm.$route.path).toBe('/chat/fixed')
+    expect(run).toHaveBeenCalledTimes(1)
+  })
+
   it('shows a status row for a wall-clock entry whose last dispatch failed', async () => {
     // A dispatch failure stamps last_status on the row (issue #407). The
     // missed badge says a slot went unserved; this row says why, and without
@@ -579,6 +626,7 @@ describe('SchedulePanel property cards', () => {
     }))
     const rows = card(wrapper, 'When').findAll('.prop-row').map(r => r.text())
     expect(rows.some(r => r.includes('last run failed'))).toBe(true)
+    expect(wrapper.get('.header-run').text()).toBe('Run now')
   })
 
   it('shows a retrying status row and state for a wall-clock entry', async () => {
@@ -588,7 +636,7 @@ describe('SchedulePanel property cards', () => {
       last_status: 'retrying',
     }))
     const rows = card(wrapper, 'When').findAll('.prop-row').map(r => r.text())
-    expect(rows.some(r => r.includes('retrying — a service was unreachable'))).toBe(true)
+    expect(rows.some(r => r.includes('retrying automatically'))).toBe(true)
     expect(wrapper.text()).toContain('Retrying')
   })
 
@@ -885,6 +933,8 @@ describe('SchedulePanel property cards', () => {
     const failedRail = failed.get('.page-rail .docked-window')
     expect(failedRail.text()).toContain('Last run failed')
     expect(failedRail.text()).toContain('started but failed')
+    expect(failedRail.text()).toContain('retry in the same chat')
+    expect(failedRail.text()).not.toContain('Run now')
     expect(failedRail.text()).not.toContain("didn't happen")
     expect(failedRail.text()).not.toContain('Missed a run')
     failed.unmount()
@@ -981,7 +1031,7 @@ describe('SchedulePanel Automations pages', () => {
     expect(sections).toEqual(['ov-system-title', 'ov-routines-title'])
     expect(wrapper.get('#ov-system-title').text()).toBe('System routines')
     const system = wrapper.get('[aria-labelledby="ov-system-title"]')
-    expect(system.text()).toContain("Ciaobot's own upkeep. They run on their own and never need you.")
+    expect(system.text()).toContain("Ciaobot's own upkeep.")
     expect(rowTitles(system)).toEqual(['Workspace care'])
     const yours = wrapper.get('[aria-labelledby="ov-routines-title"]')
     expect(rowTitles(yours)).toEqual(['Morning brief', 'Call the bank', 'Late brief', 'Old sweep'])
@@ -1014,7 +1064,26 @@ describe('SchedulePanel Automations pages', () => {
     expect(quiet.find('.automation-state-word').exists()).toBe(false)
   })
 
-  it('keeps a slot whose run failed in Missed for Run all, but words it as a failed run', async () => {
+  it('keeps failed runs with a chat out of bulk dispatch', async () => {
+    const { wrapper } = await mountPage([
+      makeSchedule({ schedule_id: 'failed', missed: true, missed_reason: 'failed', last_status: 'error', last_run_chat_id: 'result' }),
+      makeSchedule({ schedule_id: 'missed', missed: true, missed_reason: 'not_run' }),
+    ])
+    const store = useTaskStore()
+    const run = vi.spyOn(store, 'runScheduleNow').mockResolvedValue({ schedule_id: 'missed' })
+    vi.spyOn(useProjectStore(), 'fetchAll').mockResolvedValue()
+    const notice = wrapper.get('[aria-labelledby="ov-missed-title"]')
+    expect(notice.get('button').text()).toBe('Run missed')
+    await notice.get('button').trigger('click')
+    await flushPromises()
+    expect(run).toHaveBeenCalledExactlyOnceWith('missed')
+    store.schedules = [store.schedules[0]]
+    await flushPromises()
+    expect(notice.find('button').exists()).toBe(false)
+    expect(notice.get('a').attributes('href')).toBe('/chat/result')
+  })
+
+  it('keeps a failed slot without a chat in Run all, but words it as a failed run', async () => {
     const { wrapper } = await mountPage([
       makeSchedule({
         schedule_id: 'care', title: 'Workspace care (Personal)', missed: true, missed_reason: 'failed',
@@ -1027,6 +1096,14 @@ describe('SchedulePanel Automations pages', () => {
     expect(notice.get('button').text()).toBe('Run all')
     const row = wrapper.findAll('.automation-row').find(r => r.text().includes('Workspace care'))!
     expect(row.get('.automation-state-word').text()).toBe('failed')
+  })
+
+  it('distinguishes a pending retry from a successful or failed run', async () => {
+    const { wrapper } = await mountPage([makeSchedule({ last_status: 'retrying', last_run_chat_id: 'result' })])
+    const row = wrapper.get('.automation-row')
+    expect(row.get('.automation-state-word').text()).toBe('retrying')
+    expect(row.find('.care-glyph--done').exists()).toBe(false)
+    expect(row.find('.activity-glyph--alert').exists()).toBe(false)
   })
 
   it('shows a run in progress as the working glyph, and a failed run as the alert and a word', async () => {

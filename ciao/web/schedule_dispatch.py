@@ -1202,10 +1202,10 @@ class ScheduleDispatcher:
                 chat_state = self._host._chats.get(target_id)
                 if chat_state is not None and chat_state.retry_status == "pending":
                     outcome.retry_pending = True
-                    return chat_state.retry_kind == "network"
+                    return chat_state.retry_kind in {"network", "auth"}
                 return False
 
-            network_retry = note_pending_retry()
+            automatic_retry = note_pending_retry()
 
             current_chat = self._host._chats.get(target_id)
             if current_chat is not None and any(
@@ -1266,7 +1266,7 @@ class ScheduleDispatcher:
             # Classification and Queue review both await work. A retry may
             # have been armed without a new turn; do not archive it or report
             # that the run completed while the retry is pending.
-            network_retry = note_pending_retry() or network_retry
+            automatic_retry = note_pending_retry() or automatic_retry
             if chat_service._should_auto_archive_schedule_run(entry, outcome, needs_user=needs_user):
                 chat_meta = self._host._chats.get(target_id)
                 project_meta = (
@@ -1305,9 +1305,8 @@ class ScheduleDispatcher:
             # retry) is not an error, but it is not a completed run either -- report
             # it as such rather than flattening it to "ok".
             _row_status = _sched_status
-            if network_retry:
-                # The agent could not reach an external service and armed a network
-                # retry; the retried turn settles the row (ProjectChatManager.
+            if automatic_retry:
+                # A network or authentication retry settles the row (ProjectChatManager.
                 # _settle_schedule_retry). The job-run log keeps "skipped".
                 _row_status = schedule_support.RUN_STATUS_RETRYING
             result["status"] = _row_status

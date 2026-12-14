@@ -1277,7 +1277,7 @@ def stamp_run_outcome(
 
 
 def settle_retrying_runs(store: "ScheduleStore", chat_id: str, status: str) -> bool:
-    """Write a network-retried run's final outcome. True when any row changed.
+    """Write a retried run's final outcome. True when any row changed.
 
     Only rows still saying "retrying" for this run chat are touched. A newer
     dispatch overwrites "retrying" with "running", so a row in that state still
@@ -1289,9 +1289,14 @@ def settle_retrying_runs(store: "ScheduleStore", chat_id: str, status: str) -> b
             continue
         base = dataclasses.replace(entry)
         if stamp_run_outcome(entry, entry.last_dispatch_id, status):
+            def still_retrying(current: ScheduleEntry, expected: ScheduleEntry = base) -> None:
+                if (current.last_dispatch_id != expected.last_dispatch_id
+                        or current.last_run_chat_id != chat_id or current.last_status != RUN_STATUS_RETRYING):
+                    raise ScheduleConflict("Schedule run changed")
+
             try:
-                store.replace(entry, base=base)
-            except ScheduleNotFound:
+                store.replace(entry, base=base, authorize=still_retrying)
+            except (ScheduleNotFound, ScheduleConflict):
                 continue
             changed = True
     return changed
@@ -3025,6 +3030,7 @@ class ScheduleManager:
         | None = None,
         chat_busy: Callable[[str], bool] | None = None,
         chat_dispatchable: Callable[[ScheduleEntry], bool] | None = None,
+        recoverable_chat: Callable[[ScheduleEntry], bool] | None = None,
         target_refusal: Callable[[ScheduleEntry], str] | None = None,
         admission_closed: Callable[[], bool] | None = None,
         on_change: Callable[[], None] | None = None,
@@ -3064,6 +3070,7 @@ class ScheduleManager:
         self._prepare_chat = prepare_chat
         self._chat_busy = chat_busy
         self._chat_dispatchable = chat_dispatchable
+        self._recoverable_chat = recoverable_chat
         # Why an entry's target is refused, or '' when it may run. The engine
         # owns that rule (its Memory project holds its own passes), and the
         # scheduler asks before it dispatches: a run that never happens must
@@ -4173,6 +4180,11 @@ class ScheduleManager:
             run_failed_since(entry, last_expected)
             and entry.last_recovered_on != expected_day
         )
+        # A fresh result chat with its own Retry already owns recovery.
+        # A later slot, or a crash without a usable retry, still catches up.
+        if (recovering and not entry.web_chat_id and entry.last_run_chat_id
+                and self._recoverable_chat and self._recoverable_chat(entry)):
+            return None
         if not recovering:
             if entry.last_triggered_on and entry.last_triggered_on >= expected_day:
                 return None

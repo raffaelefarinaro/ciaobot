@@ -107,7 +107,8 @@ async def test_fresh_archive_review_after_completion(tmp_path, monkeypatch, path
                 # A rejected process credential forces a respawn. Its script starts at prompt zero.
                 scenario("Verified green", new_session="unexpected_new_session")
                 late = await rpc("tools/call", {"name": "chat", "arguments": {"action": "archive"}})
-                assert late.status_code == 401
+                assert late.status_code == 403
+                assert "www-authenticate" not in late.headers
             await _until(lambda: check["completed_at"])
             assert check["status"] == "completed", check
             await _until(lambda: len(sessions) == 2 or pcm._broker.get(cid) is None)
