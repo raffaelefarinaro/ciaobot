@@ -506,6 +506,8 @@ def _run_mac_detector(
         ("rename_out", "true"),
         ("rename_in", "true"),
         ("engine_colors", "true"),
+        ("composer_radius", "true"),
+        ("quick_inset", "true"),
         ("pyproject", "true"),
         ("uv_lock", "true"),
         ("ciao", "false"),
@@ -527,6 +529,8 @@ def test_mac_change_detector_uses_pr_three_dot_diff(
         "native/a.swift": "n",
         "web/src/lib/other.ts": "w",
         "web/src/lib/workspaceColors.ts": "c",
+        "web/src/styles/app.css": "s",
+        "web/src/components/QuickEntryView.vue": "q",
         "pyproject.toml": "p",
         "uv.lock": "l",
         "ciao/a.py": "c",
@@ -553,6 +557,12 @@ def test_mac_change_detector_uses_pr_three_dot_diff(
     elif change == "engine_colors":
         head = _commit_file(
             repo, "web/src/lib/workspaceColors.ts", "changed", "engine colours"
+        )
+    elif change == "composer_radius":
+        head = _commit_file(repo, "web/src/styles/app.css", "changed", "composer radius")
+    elif change == "quick_inset":
+        head = _commit_file(
+            repo, "web/src/components/QuickEntryView.vue", "changed", "quick inset"
         )
     elif change == "pyproject":
         head = _commit_file(repo, "pyproject.toml", "changed", "pyproject change")

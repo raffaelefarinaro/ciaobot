@@ -73,7 +73,8 @@ enum QuickPanelLayout {
     /// The page's padding around the composer (`.quick-entry`, `--space-3`).
     static let pageInset: CGFloat = 12
 
-    /// Concentric with the composer it frames (its radius plus the page's inset),
+    /// Concentric with the composer across its side and bottom inset (its radius
+    /// plus the page's inset); the top corners surround the wordmark header instead.
     /// capped at half the height so a short native row reads as a capsule.
     static func cornerRadius(height: CGFloat) -> CGFloat {
         min(composerRadius + pageInset, max(height, 0) / 2)

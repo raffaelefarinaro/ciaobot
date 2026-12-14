@@ -847,9 +847,12 @@ final class QuickPanelLayoutTests: XCTestCase {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("web/src")
         let css = try String(contentsOf: web.appendingPathComponent("styles/app.css"), encoding: .utf8)
-        XCTAssertTrue(css.contains("--radius-composer: \(Int(QuickPanelLayout.composerRadius))px;"))
-        XCTAssertTrue(css.contains("--space-3: \(Int(QuickPanelLayout.pageInset))px;"))
+        XCTAssertTrue(css.contains("--radius-composer: \(Int(QuickPanelLayout.composerRadius))px;"),
+                      "--radius-composer in web/src/styles/app.css drifted; update QuickPanelLayout.composerRadius")
+        XCTAssertTrue(css.contains("--space-3: \(Int(QuickPanelLayout.pageInset))px;"),
+                      "--space-3 in web/src/styles/app.css drifted; update QuickPanelLayout.pageInset")
         let view = try String(contentsOf: web.appendingPathComponent("components/QuickEntryView.vue"), encoding: .utf8)
-        XCTAssertTrue(view.contains("padding: var(--space-3);"))
+        XCTAssertNotNil(view.range(of: #"\.quick-entry\s*\{[^}]*padding:\s*var\(--space-3\)"#, options: .regularExpression),
+                        ".quick-entry padding in QuickEntryView.vue is no longer var(--space-3); update QuickPanelLayout.pageInset")
     }
 }

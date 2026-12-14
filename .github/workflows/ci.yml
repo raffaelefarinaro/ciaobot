@@ -27,9 +27,12 @@ concurrency:
 # uses the PR's base/head commits and full history from the merge checkout.
 # `mac-app` builds and tests the Swift Mac app in `mac/` on macOS 15; on
 # develop PRs only when the diff changes `mac/`, `pyproject.toml`, `uv.lock` or
-# the engine colour table it pins (the `mac-scope` detector), and always on
-# release PRs and manual runs. The app bundle includes the full engine, so
-# `mac-app` builds it whenever it runs on macOS. Changes under `ciao/` or
+# a web file the Mac tests pin (the engine colour table
+# `web/src/lib/workspaceColors.ts`, and the composer radius and /quick inset in
+# `web/src/styles/app.css` and `web/src/components/QuickEntryView.vue` that
+# the New Chat panel's corner mirrors), per the `mac-scope` detector; and always
+# on release PRs and manual runs. The app bundle includes the full engine, so
+# `mac-app` builds it whenever it runs on macOS. Other changes under `ciao/` or
 # `web/` alone do not trigger `mac-app` on a develop PR (#3128 M4); the engine
 # build of such changes runs on release PRs and manual dispatch.
 # `linux-server-latest-python` runs the same backend gates
@@ -383,7 +386,7 @@ jobs:
             exit 1
           fi
         done
-        mac_paths="$(git diff --no-renames --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}" -- mac/ web/src/lib/workspaceColors.ts pyproject.toml uv.lock)"
+        mac_paths="$(git diff --no-renames --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}" -- mac/ web/src/lib/workspaceColors.ts web/src/styles/app.css web/src/components/QuickEntryView.vue pyproject.toml uv.lock)"
         if [[ -n "$mac_paths" ]]; then
           printf 'mac_changed=true\n' >> "$GITHUB_OUTPUT"
         else
@@ -394,8 +397,9 @@ jobs:
       if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'develop') }}
       run: printf 'mac_changed=true\n' >> "$GITHUB_OUTPUT"
 
-  # Stable required check. Without a mac/, pyproject.toml or uv.lock change it
-  # runs only the scope check, on Linux, so it never queues for a macOS runner.
+  # Stable required check. Without a change to mac/, pyproject.toml, uv.lock or
+  # a pinned web file (the mac-scope pathspec) it runs only the scope check, on
+  # Linux, so it never queues for a macOS runner.
   mac-app:
     needs: mac-scope
     if: ${{ !cancelled() }}
