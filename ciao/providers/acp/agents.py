@@ -286,6 +286,7 @@ class OpencodeAcpProvider(AcpProvider):
     """OpenCode routes native child notifications to the live session's normalizer."""
 
     spec = OPENCODE
+    auth_required_may_timeout = True
 
     @classmethod
     async def delete_session(

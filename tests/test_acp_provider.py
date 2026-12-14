@@ -782,6 +782,8 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
                     events = await _turn(provider, next_request)
                 assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
                 assert refusal.status_code == 409
+                assert "www-authenticate" not in refusal.headers
+                assert "active chat turn" in refusal.text
                 assert _count(calls, "initialize") == 1 and _count(calls, "session/prompt") == 2
                 assert [call["result"]["data"]["chat_id"] for call in _methods(calls, "mcp/context_get")] == [
                     chat.chat_id, chat.chat_id,
@@ -792,7 +794,10 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
             assert invalidated is not None
             registry.link(credential, invalidated.bearer)
             assert registry.revoke(invalidated.bearer)
-            assert (await http.post(mcp.mcp_url, json=body)).status_code == 401
+            late = await http.post(mcp.mcp_url, json=body)
+            assert late.status_code == 403
+            assert "www-authenticate" not in late.headers
+            assert "active chat turn" in late.text
             assert registry.link_rejected(credential)
             request = replace(manager.build_agent_request(chat, prompt="try again"), resume_session=ROOT)
             assert request.managed_mcp is not None

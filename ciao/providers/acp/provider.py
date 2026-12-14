@@ -475,6 +475,7 @@ def _capsule_block(capsule: str, *, embedded: bool) -> dict[str, Any]:
 
 class AcpProvider(BaseProvider):
     spec: ClassVar[AgentSpec]  # set by each subclass
+    auth_required_may_timeout: ClassVar[bool] = False
     capabilities = ProviderCapabilities(
         resume=True,
         images=True,
@@ -800,6 +801,11 @@ class AcpProvider(BaseProvider):
                 ),
                 prompt_not_sent=unsent,
                 network_unavailable=network,
+                retryable_setup_auth=(
+                    self.auth_required_may_timeout and unsent and discovery_outcome is None
+                    and isinstance(exc, RequestError)
+                    and exc.code == _ACP_AUTH_REQUIRED
+                ),
             )
         finally:
             register_handle(None)

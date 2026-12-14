@@ -863,7 +863,8 @@ async def _op_request_provider_settings(
     """Ask the user to open provider settings; no sign-in is inferred.
 
     Use claude_hosted_connectors only for Claude.ai account settings in a
-    Claude chat. Use cli_mcp for the current provider's CLI settings.
+    Claude chat. Use cli_mcp for external MCP servers only, never for
+    the engine-managed ciaobot server.
     If ownership is unclear, ask the user whether the connector is hosted
     or configured in the CLI first. No URL, command, or provider is accepted.
     """
@@ -901,7 +902,7 @@ async def _op_chat_needs_action(
     - restart: {reason, note?}. reason: config (a changed setting) or
       update (a staged update); the card points at the Settings control.
 
-    For an MCP server sign-in, use action=provider_settings; to
+    For an external MCP server sign-in, use action=provider_settings; to
     ask for information, request_input. Refusals name a reason, never the value.
     """
     return await service._invoke(

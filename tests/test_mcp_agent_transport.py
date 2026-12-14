@@ -1635,7 +1635,7 @@ async def test_discovery_response_only_marks_the_grant_that_admitted_it(tmp_path
                 try:
                     await asyncio.wait_for(sending_first.wait(), timeout=5)
                     assert registry.revoke(first)
-                    assert (await client.post(service.mcp_url, headers=headers, json=body)).status_code == 401
+                    assert (await client.post(service.mcp_url, headers=headers, json=body)).status_code == 403
                     second, _ = registry.issue(**scope, fresh=True)
                     registry.link(credential, second)
                 finally:
@@ -1649,6 +1649,8 @@ async def test_discovery_response_only_marks_the_grant_that_admitted_it(tmp_path
             assert isinstance(response.json()["result"]["tools"], list)
             assert registry.is_discovered(second)
             assert not registry.link_rejected(credential)
+            registry.unlink(credential)
+            assert (await client.post(service.mcp_url, headers=headers, json=body)).status_code == 401
 
 
 @pytest.mark.asyncio

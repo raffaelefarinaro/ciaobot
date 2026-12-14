@@ -830,7 +830,7 @@ class AcpSession:
                 # The same path a tool_result takes: the journal (history) and the live queue.
                 # The shell is already released, so this settle does not end it a second time.
                 self._note_update(
-                    [ToolUseEvent(type="tool_result", tool_use_id=call_id, is_error=False, exit_code=None)],
+                    [ToolUseEvent(type="tool_result", tool_use_id=call_id, is_error=False, polled_shell_settle=True)],
                     kind="shell_settle",
                 )
                 # The poll cannot tell how it ended: no exit code.

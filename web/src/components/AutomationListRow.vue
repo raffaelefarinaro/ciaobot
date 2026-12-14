@@ -17,11 +17,12 @@
     <template #end>
       <span v-if="!schedule.enabled" class="automation-tag">paused</span>
       <span v-else-if="schedule.frequency === 'once'" class="automation-tag">once</span>
-      <template v-if="schedule.enabled || alert">
+      <template v-if="schedule.enabled || alert || state === 'retrying'">
         <span class="list-row-when automation-when" :class="{ 'automation-when--alert': alert }">
           <span v-if="state !== 'none'" class="automation-state" :title="stateLabel">
             <ActivityGlyph v-if="alert" kind="alert" />
             <ActivityGlyph v-else-if="state === 'working'" kind="working" />
+            <AppIcon v-else-if="state === 'retrying'" name="clock" :size="14" />
             <CareGlyph v-else kind="done" :size="14" />
             <span v-if="word" class="automation-state-word">{{ word }}</span>
             <span class="sr-only">{{ stateLabel }}.</span>
@@ -37,6 +38,7 @@
 import { computed } from 'vue'
 import ListRow from './ListRow.vue'
 import ActivityGlyph from './ActivityGlyph.vue'
+import AppIcon from './AppIcon.vue'
 import CareGlyph from './CareGlyph.vue'
 import type { Schedule } from '../lib/types'
 import { cadenceSummary } from '../lib/scheduleClock'

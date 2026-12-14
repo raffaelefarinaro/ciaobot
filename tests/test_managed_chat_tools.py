@@ -1846,6 +1846,7 @@ async def test_a_process_credential_stands_for_the_linked_turn_grant(tmp_path, m
         async with httpx.AsyncClient(transport=transport, headers={"Authorization": f"Bearer {credential}"}) as http:
             response = await http.post(service.mcp_url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
             assert response.status_code == 409
+            assert "www-authenticate" not in response.headers
         registry.unlink(credential)
         assert registry.resolve(credential) == credential
 
@@ -1869,6 +1870,7 @@ async def test_revoking_a_chat_closes_its_linked_process_credential(tmp_path, mo
             transport=transport, headers={"Authorization": "Bearer process-credential"},
         ) as http:
             response = await http.post(service.mcp_url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-            assert response.status_code == 401
+            assert response.status_code == 403
+            assert "www-authenticate" not in response.headers
     # The refusal is remembered, so the next turn respawns an idle process.
     assert registry.link_rejected("process-credential")
