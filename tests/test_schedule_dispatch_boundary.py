@@ -446,8 +446,9 @@ async def test_a_run_without_a_denial_is_unchanged(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("superseded", [False, True])
 async def test_restart_during_archive_classification_does_not_replay_completed_turn(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, superseded: bool,
 ) -> None:
     store = ScheduleStore(tmp_path)
     entry = store.create(
@@ -456,7 +457,8 @@ async def test_restart_during_archive_classification_does_not_replay_completed_t
     )
     entry.created_at = "2026-09-01T00:00:00Z"
     store.replace(entry)
-    await ScheduleManager(store=store).tick(now=datetime(2026, 9, 2, 8, tzinfo=UTC))
+    manager = ScheduleManager(store=store)
+    await manager.tick(now=datetime(2026, 9, 2, 8, tzinfo=UTC))
     running = store.get(entry.schedule_id)
     assert running is not None and running.last_status == "running"
     host = _ScheduleHost(tmp_path, [{"type": "result", "text": "done", "is_error": False}])
@@ -464,6 +466,8 @@ async def test_restart_during_archive_classification_does_not_replay_completed_t
 
     async def interrupted_classifier(entry, outcome, *, chat_id):
         assert outcome.final_text == "done"
+        if superseded:
+            await manager.dispatch_now(entry.schedule_id, now=datetime(2026, 9, 2, 8, 1, tzinfo=UTC))
         raise asyncio.CancelledError
 
     monkeypatch.setattr(host, "_schedule_run_needs_user", interrupted_classifier)
@@ -473,7 +477,8 @@ async def test_restart_during_archive_classification_does_not_replay_completed_t
 
     restarted = ScheduleManager(store=ScheduleStore(tmp_path))
     assert await restarted.catch_up(now=datetime(2026, 9, 2, 8, 37, tzinfo=UTC)) == []
-    assert store.get(entry.schedule_id).last_status == "ok"
+    assert store.get(entry.schedule_id).last_status == ("error" if superseded else "ok")
+    assert store.get(entry.schedule_id).last_completed_on == "2026-09-02"
 
 
 @pytest.mark.asyncio

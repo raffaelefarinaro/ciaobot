@@ -1241,7 +1241,7 @@ def run_failed_since(entry: "ScheduleEntry", when: datetime) -> bool:
 
 
 def stamp_run_outcome(
-    entry: "ScheduleEntry", dispatch_id: str, status: str
+    entry: "ScheduleEntry", dispatch_id: str, status: str, *, classifying: bool = False,
 ) -> bool:
     """Record one run's outcome on the stored row. True when the row changed.
 
@@ -1265,12 +1265,16 @@ def stamp_run_outcome(
     costs no write.
     """
     changed = False
-    if status in COMPLETED_RUN_STATUSES:
+    # While classification awaits a possible retry, the current dispatch's
+    # clean status protects it at restart without granting irreversible credit.
+    # A superseded dispatch can no longer own a retry on this row.
+    current = dispatch_is_current(entry, dispatch_id)
+    if status in COMPLETED_RUN_STATUSES and not (classifying and current):
         slot = dispatch_slot(dispatch_id)
         if slot and slot > (entry.last_completed_on or ""):
             entry.last_completed_on = slot
             changed = True
-    if dispatch_is_current(entry, dispatch_id) and entry.last_status != status:
+    if current and entry.last_status != status:
         entry.last_status = status
         changed = True
     return changed
@@ -3419,6 +3423,10 @@ class ScheduleManager:
             slot_day = (
                 last_expected.date().isoformat() if last_expected is not None else ""
             )
+        # Preserve a clean turn still in archive classification before its
+        # dispatch identity is replaced. Its retry can no longer own this row.
+        if entry.last_status == "ok":
+            stamp_run_outcome(entry, entry.last_dispatch_id, "ok")
         dispatch_id = new_dispatch_id(slot_day)
         entry.last_dispatch_id = dispatch_id
         if is_agent_routine(entry) if agent_routine is None else agent_routine:
@@ -4078,9 +4086,15 @@ class ScheduleManager:
         repaired: list[str] = []
         for entry in self._store.list_entries():
             base = dataclasses.replace(entry)
-            if entry.last_status != "running":
-                continue
             if entry.schedule_id in self._dispatched_ids:
+                continue
+            if entry.last_status == "ok":
+                # A restart during archive classification left a clean status
+                # but no final slot credit. No classifier is left to recheck.
+                if stamp_run_outcome(entry, entry.last_dispatch_id, "ok"):
+                    self._persist(entry, base)
+                continue
+            if entry.last_status != "running":
                 continue
             entry.last_status = "error"
             self._persist(entry, base)
