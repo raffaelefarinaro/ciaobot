@@ -25,12 +25,17 @@ from ciao.config import SharedBrainLink
 from ciao.git_proc import GIT_TIMEOUT_DETAIL, run_git as real_run_git
 
 IDENT = ("-c", "user.name=Test", "-c", "user.email=test@example.com")
+# No background maintenance: a detached `git maintenance run --auto` left behind
+# by a commit or push writes lock files into the template while shutil.copytree
+# is copying it, and the copy fails on a lock that vanished mid-walk.
+NO_MAINTENANCE = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
 GITHUB_URL = "https://github.com/x/notes"
 
 
 def git(cwd: Path, *args: str) -> str:
     return subprocess.run(
-        ["git", *IDENT, "-C", str(cwd), *args], check=True, capture_output=True, text=True
+        ["git", *IDENT, *NO_MAINTENANCE, "-C", str(cwd), *args],
+        check=True, capture_output=True, text=True,
     ).stdout.strip()
 
 
