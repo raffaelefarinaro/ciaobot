@@ -7339,6 +7339,9 @@ onMounted(() => {
   gap: var(--space-2);
   margin-left: auto;
 }
+/* It stands in for the composer, so its buttons are pills like the composer's
+   own controls and sit concentric inside its rounded corners. */
+.archived-notice-actions .btn-small { border-radius: var(--radius-pill); }
 
 /* On a phone the actions take their own full-width row, as even buttons. */
 @media (max-width: 767px) {
