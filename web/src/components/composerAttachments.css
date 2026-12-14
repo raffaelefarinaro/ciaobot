@@ -18,7 +18,8 @@
   min-height: 32px;
   padding: 0 var(--space-1) 0 var(--space-2);
   border: 1px solid color-mix(in srgb, var(--accent2) 45%, var(--border));
-  border-radius: 8px;
+  /* A pill, concentric with the composer's corner like the bar controls. */
+  border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--accent2) 12%, transparent);
   color: var(--fg);
   font-size: var(--text-xs);
@@ -31,7 +32,7 @@
   width: 24px;
   height: 24px;
   object-fit: cover;
-  border-radius: 5px;
+  border-radius: 50%;
   background: var(--bg);
 }
 .composer-surface .comment-chip-icon { flex: none; line-height: 1; color: var(--accent2); }
@@ -74,7 +75,7 @@
   height: 24px;
   padding: 0;
   border: none;
-  border-radius: 5px;
+  border-radius: 50%;
   background: transparent;
   color: var(--fg2);
   font-size: 16px;

@@ -61,6 +61,7 @@ rounded:
   sm: 6px
   md: 10px
   lg: 14px
+  composer: 28px
   full: 9999px
 spacing:
   xs: 4px
@@ -107,6 +108,11 @@ components:
     textColor: "{colors.text}"
     rounded: "{rounded.lg}"
     width: 520px
+  composer:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.text}"
+    rounded: "{rounded.composer}"
+    padding: 7px
 ---
 
 # Ciaobot Design System
@@ -179,7 +185,7 @@ Use tonal layers, space and hairlines for hierarchy. Reserve shadows for overlap
 
 ## Shapes
 
-Reuse production spacing and radius roles. Squared tags label attributes; pills carry counts, selection or a compact status control. Keep borders structural: a slim edge can mark active navigation, while warning callouts and quotations use quiet perimeter or divider lines. Avoid decorative stripes, glass and stacks of nested cards.
+Reuse production spacing and radius roles. Squared tags label attributes; pills carry counts, selection or a compact status control. The prompt surface (chat, Home and /quick composer, and the archived-chat notice in its place) uses `--radius-composer` (28px) at every width; its bar controls, attachment chips and the notice's buttons are pills so they sit concentric inside it. Single-line fields, search boxes and other text areas keep the input radius (`--radius`, 10px). Keep borders structural: a slim edge can mark active navigation, while warning callouts and quotations use quiet perimeter or divider lines. Avoid decorative stripes, glass and stacks of nested cards.
 
 ## Components
 
