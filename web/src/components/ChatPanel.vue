@@ -1117,7 +1117,7 @@
         </div>
       </template>
       <ChatVoiceDock
-        v-else-if="voice.open"
+        v-else-if="voice.open && !voice.inline"
         v-model:follow="voice.follow"
         v-model:language="voice.language"
         v-model:output="voice.output"
@@ -1212,9 +1212,12 @@
           <textarea
             ref="inputEl"
             v-model="inputText"
+            v-live-ink="voice.inline && composition === undefined ? voice.typedRanges : undefined"
             class="chat-input"
-            :placeholder="inputPlaceholder"
+            :placeholder="voice.inline ? 'Dictating…' : inputPlaceholder"
             rows="1"
+            @compositionstart="startComposition"
+            @compositionend.capture="finishComposition"
             @keydown="handleKeydown"
             @input="handleInput"
             @paste="handlePaste"
@@ -1354,12 +1357,14 @@
             <ChatVoiceButtons
               v-if="showVoiceButtons"
               :has-draft="hasComposerContent || view.isStreaming"
+              :dictating="voice.inline"
               :available="!voiceState.loading"
-              @dictate="startDictation"
+              @dictate="voice.inline ? voice.submit() : startDictation()"
+              @cancel="voice.requestEnd"
               @start="voice.start()"
             />
             <button
-              v-if="!showVoiceButtons || hasComposerContent || view.isStreaming"
+              v-if="!showVoiceButtons || voice.inline || hasComposerContent || view.isStreaming"
               class="send-btn"
               :class="{ 'is-stop': showStopAction }"
               :disabled="!showStopAction && !canSend"
@@ -1541,7 +1546,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { ref, shallowRef, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { plainText } from '../lib/searchText'
 import { useProjectStore } from '../stores/projects'
@@ -1593,6 +1598,8 @@ import ComposerSurface from './ComposerSurface.vue'
 import ChatVoiceButtons from './ChatVoiceButtons.vue'
 import ChatVoiceDock from './ChatVoiceDock.vue'
 import { useChatVoice } from '../composables/useChatVoice'
+import type { LiveDictation } from '../lib/liveDictation'
+import { vLiveInk } from '../lib/liveInk'
 import { markChatRailArrival, takeChatRailArrival, useChatRail } from '../composables/useChatRail'
 import { chatDetailsClosed, rememberChatDetails } from '../lib/chatDetailsPref'
 import { useChatView } from '../composables/useChatView'
@@ -1671,7 +1678,7 @@ import { useMentionPicker,
 import { useSlashCommands } from '../composables/useSlashCommands'
 import { useThinkingPreference } from '../composables/useThinkingPreference'
 import { useTypeToComment } from '../composables/useTypeToComment'
-import { useChatComposer } from '../composables/useChatComposer'
+import { renumberImageRefs, useChatComposer } from '../composables/useChatComposer'
 import ChatCommentPopover from './ChatCommentPopover.vue'
 import CommentComposePopover from './CommentComposePopover.vue'
 import SlashCommandPicker from './SlashCommandPicker.vue'
@@ -1795,7 +1802,18 @@ const composer = useChatComposer({
   vaultFolder: () => project.value?.vault_folder,
   store,
 })
-const inputText = composer.draft
+// The composer and both pickers edit the same text. Only the final result
+// belongs in composer.draft, whose changes are saved synchronously.
+type DraftRange = { text: string; start: number; end: number; direction?: HTMLTextAreaElement['selectionDirection'] }
+const dictation = shallowRef<DraftRange>()
+let speechSelection = { start: 0, end: 0 }
+const inputText = computed<string>({
+  get: () => dictation.value && voice.inline ? voice.caption : composer.draft.value,
+  set(text) {
+    if (dictation.value && voice.inline) voice.updateTranscript(text)
+    else composer.draft.value = text
+  },
+})
 const inputEl = composer.input
 const dragOver = composer.dragOver
 const uploads = composer.uploads
@@ -1841,9 +1859,15 @@ const {
   handlePaste,
   handlePromptHistoryKey,
   pickInPlace,
-  removePendingImage,
   removePendingFile,
 } = composer
+function removePendingImage(index: number) {
+  composer.removePendingImage(index)
+  // Removal survives Cancel, but the saved draft must not acquire partial speech.
+  if (!voice.inline) return
+  const updated = renumberImageRefs(voice.caption, index + 1)
+  if (updated !== voice.caption) voice.updateTranscript(updated)
+}
 const isContinuing = ref(false)
 
 // Ticks once a second while a turn is streaming, so the live elapsed-time
@@ -4870,26 +4894,45 @@ const voiceState = {
     return step?.kind === 'text' ? plainText(step.content) : ''
   },
 }
-// The voice dock unmounts the textarea, so save its range before opening it.
-let dictation: { text: string; start: number; end: number } | undefined
+// Keep spelling evidence only while this exact draft is in the composer.
+let draftCorrections: LiveDictation['corrections'] = []
+watch([composer.draft, () => props.chatId], () => { draftCorrections = [] }, { flush: 'sync' })
 function startDictation() {
   const el = inputEl.value
   const text = inputText.value
   const focused = el && document.activeElement === el
-  dictation = {
+  const range = {
     text,
     start: focused ? el.selectionStart : text.length,
     end: focused ? el.selectionEnd : text.length,
   }
-  voice.start(true)
-  if (!voice.open) dictation = undefined
+  voice.start(true, range)
+  if (voice.inline) {
+    // A blurred input appends. Its stale native caret is not a manual edit.
+    if (!focused) el?.setSelectionRange(range.start, range.end)
+    dictation.value = { ...range, direction: el?.selectionDirection }
+    speechSelection = { ...range }
+  }
+}
+function followsSpeech(el: HTMLTextAreaElement) {
+  return el.selectionStart === speechSelection.start && el.selectionEnd === speechSelection.end
+}
+// Anchor a manual selection in the unchanged suffix to the end of the
+// textarea, even when the recognizer shortens the last partial on Stop.
+function rebaseSelection(el: HTMLTextAreaElement, text: string): DraftRange {
+  const before = el.value
+  const delta = text.length - before.length
+  let suffix = before.length
+  while (suffix > speechSelection.end && suffix + delta > 0 && before[suffix - 1] === text[suffix + delta - 1]) suffix--
+  const move = (offset: number) => offset >= suffix ? offset + delta : Math.min(offset, suffix + delta)
+  return { text, start: move(el.selectionStart), end: move(el.selectionEnd), direction: el.selectionDirection }
 }
 const voice = useChatVoice(props.chatId, voiceState, text => {
   if (voiceState.blocked || voiceState.hasDraft) return false
   inputText.value = text
   return !!send()
-}, (text, action) => {
-  if (!dictation) {
+}, (text, action, corrections) => {
+  if (!dictation.value) {
     if (action === 'recover') {
       inputText.value = [inputText.value, text].filter(Boolean).join(' ')
       composer.persistDraft()
@@ -4900,15 +4943,15 @@ const voice = useChatVoice(props.chatId, voiceState, text => {
     nextTick(() => { autoResize(); focusComposer() })
     return
   }
-  const current = inputText.value
-  const range = action !== 'recover' && current === dictation.text ? dictation : undefined
-  const before = current.slice(0, range?.start ?? current.length)
-  const after = current.slice(range?.end ?? current.length)
-  const inserted = before + (/\S$/.test(before) ? ' ' : '') + text
-  inputText.value = inserted + (/^[^\s.,!?;:]/.test(after) ? ' ' : '') + after
-  dictation = { text: inputText.value, start: inserted.length, end: inserted.length }
+  const previous = draftCorrections
+  composer.draft.value = text
+  draftCorrections = action === 'recover' ? [] : [...previous, ...(corrections ?? [])]
+  const el = inputEl.value
+  dictation.value = el && !followsSpeech(el)
+    ? rebaseSelection(el, text)
+    : { text, start: voice.selectionEnd, end: voice.selectionEnd }
   if (action === 'recover') composer.persistDraft()
-  if (action === 'send' && range && !voiceState.blocked) send()
+  if (action === 'send' && !voiceState.blocked) send()
 })
 const showVoiceButtons = computed(() => voice.available && !voiceState.blocked)
 const dictating = computed(() => voice.open && (voice.phase === 'dictating' || voice.reviewing))
@@ -4928,18 +4971,62 @@ watch(dictating, (active, _, cleanup) => {
     window.removeEventListener('pagehide', voice.saveDictation)
   })
 }, { flush: 'sync' })
-watch(() => voice.open, async open => {
-  if (open || !dictation) return
-  const range = dictation
-  dictation = undefined
-  // Wait for v-model to populate the remounted textarea before setting its range.
-  await nextTick()
+// v-model replaces the native value on each partial. Follow the insertion
+// point until the user moves into another part of the draft to edit it.
+let restoreSelection: (() => void) | undefined
+watch(inputText, text => {
+  const el = inputEl.value
+  if (!voice.inline || !el || composition.value !== undefined) return
+  const { scrollTop } = el
+  const selection = el.value !== text && !followsSpeech(el) ? rebaseSelection(el, text) : undefined
+  speechSelection = { start: voice.selectionEnd, end: voice.selectionEnd }
+  if (el.value === text) return
+  restoreSelection = () => {
+    autoResize()
+    if (!selection) {
+      el.setSelectionRange(voice.selectionEnd, voice.selectionEnd)
+      if (voice.selectionEnd === text.length) el.scrollTop = el.scrollHeight
+    } else {
+      el.setSelectionRange(selection.start, selection.end, selection.direction)
+      el.scrollTop = scrollTop
+    }
+  }
+})
+watch(inputText, () => {
+  restoreSelection?.()
+  restoreSelection = undefined
+}, { flush: 'post' })
+watch(() => voice.open, open => {
+  if (open || !dictation.value) return
+  const range = dictation.value
+  dictation.value = undefined
+  composition.value = undefined
   const el = inputEl.value
   if (!el || !voiceState.active || document.hidden) return
   autoResize()
-  el.focus()
-  if (inputText.value === range.text) el.setSelectionRange(range.start, range.end)
-})
+  if (window.innerWidth >= COMPOSER_FOCUS_MIN_WIDTH) el.focus()
+  if (inputText.value === range.text) el.setSelectionRange(range.start, range.end, range.direction)
+}, { flush: 'post' })
+
+const composition = ref<string>()
+function startComposition() {
+  if (voice.inline) composition.value = inputEl.value?.value
+}
+// Merge only the IME replacement before Vue's compositionend listener
+// dispatches input, retaining any speech received during composition.
+function finishComposition() {
+  const before = composition.value
+  composition.value = undefined
+  const el = inputEl.value
+  if (!el || before === undefined || !voice.inline || before === voice.caption) return
+  let start = 0
+  while (start < before.length && before[start] === el.value[start]) start++
+  let tail = 0
+  while (tail < Math.min(before.length, el.value.length) - start && before.at(-1 - tail) === el.value.at(-1 - tail)) tail++
+  const caret = el.selectionEnd
+  el.value = voice.caption.slice(0, start) + el.value.slice(start, el.value.length - tail) + voice.caption.slice(before.length - tail)
+  el.setSelectionRange(caret, caret)
+}
 watch(() => voice.error, body => {
   if (body) store.pushToast({ chat_id: props.chatId, title: 'Voice', body })
 }, { flush: 'sync' })
@@ -5126,7 +5213,7 @@ function handleKeydown(e: KeyboardEvent) {
   // so ArrowUp/ArrowDown keep their normal cursor-navigation meaning while a
   // prompt is being edited. Once recall starts, the arrows walk that session's
   // bounded history and Down restores the draft that was present beforehand.
-  if (handlePromptHistoryKey(e)) return
+  if (!voice.inline && handlePromptHistoryKey(e)) return
 
   if (e.key === 'Enter' && enterSends() && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
     e.preventDefault()
@@ -5179,6 +5266,10 @@ function send() {
   if (chat.value.archived) return
   if (modeWritePending.value) return
   if (uploadsInFlight.value) return
+  if (voice.inline) {
+    voice.sendDictation()
+    return
+  }
   const text = inputText.value.trim()
   const hasAttachments = view.pendingImages.length > 0 || view.pendingFiles.length > 0
     || view.pendingComments.length > 0 || view.pendingChatComments.length > 0
@@ -5195,13 +5286,16 @@ function send() {
   // When any comments exist and there is no typed text, sendMessage builds
   // the composed content from the comment blocks, so we pass an empty string
   // here. The user sees the actual content in their bubble, not a placeholder.
-  const sent = store.sendMessage(chat.value.chat_id, sendText, undefined, () => {
-    composer.clearDraft(chat.value.chat_id)
-  })
+  const chatId = chat.value.chat_id
+  const clear = () => composer.clearDraft(chatId)
+  const sent = draftCorrections.length
+    ? store.sendMessage(chatId, sendText, undefined, clear, draftCorrections)
+    : store.sendMessage(chatId, sendText, undefined, clear)
   // If the send was deferred (chat WS is down), keep the text in the composer
   // and draft so the user doesn't lose it when the page updates/reloads.
   if (!sent) return
   nativeHaptic('send')
+  draftCorrections = []
   // Sending implies following the reply: jump to the bottom even if the
   // user had scrolled up, so their bubble and the response are in view.
   // Double nextTick + rAF: the user bubble and streaming row render after

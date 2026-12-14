@@ -12,7 +12,7 @@
         @input="emit('update:caption', ($event.target as HTMLTextAreaElement).value)" />
       <component v-else :is="canExtend ? 'button' : 'div'" class="transcript"
         :type="canExtend ? 'button' : undefined" :aria-label="canExtend ? 'Keep talking' : undefined"
-        :class="{ capturing, timed }" :title="canExtend ? 'Keep talking before sending' : undefined"
+        :class="{ capturing }" :title="canExtend ? 'Keep talking before sending' : undefined"
         @keydown="scrollCaption"
         @pointerdown="hold" @pointerup="release" @pointercancel="stopHolding" @lostpointercapture="stopHolding"
         @blur="stopHolding" @contextmenu="canExtend && $event.preventDefault()"
@@ -38,16 +38,12 @@
           </svg>
         </button>
         <button v-else-if="capturing || reviewing" class="btn-icon edit-action" type="button"
-          :disabled="!reviewing && !caption.trim()" :aria-label="finishReview ? 'Finish dictation' : 'Edit transcript'"
-          :title="finishReview ? 'Finish dictation' : 'Edit transcript'"
+          :disabled="!reviewing && !caption.trim()" aria-label="Edit transcript" title="Edit transcript"
           @pointerdown="canExtend && emit('extend')" @click="emit('edit')">
-          <template v-if="finishReview">Finish</template>
-          <template v-else>
-            <svg class="pencil" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M15 5l4 4M4 20l4.5-1L21 6.5a1.4 1.4 0 0 0 0-2l-1.5-1.5a1.4 1.4 0 0 0-2 0L5 15.5Z" />
-            </svg>
-            <span class="edit-text">Edit</span>
-          </template>
+          <svg class="pencil" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M15 5l4 4M4 20l4.5-1L21 6.5a1.4 1.4 0 0 0 0-2l-1.5-1.5a1.4 1.4 0 0 0-2 0L5 15.5Z" />
+          </svg>
+          <span class="edit-text">Edit</span>
         </button>
         <button v-if="!reviewing && (showMic || micPaused)" class="btn-icon" type="button" :aria-label="muteLabel" :title="muteLabel" @click="emit('mute')">
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -110,10 +106,9 @@
         </DialogRoot>
         <template v-if="dictating || editing">
           <div v-if="!reviewing || editing" class="draft-actions">
-            <button :disabled="emptyEdit" class="btn-icon draft-action" :class="{ accept: standalone }" type="button"
-              :aria-label="standalone ? 'Finish dictation' : 'Use text'" title="Insert text into draft"
-              @click="emit('submit')">{{ standalone ? 'Finish' : 'Use text' }}</button>
-            <button :disabled="emptyEdit" class="btn-icon send-action" :class="{ accept: !standalone }" type="button" aria-label="Send" title="Send message with dictation" @click="emit('send')">
+            <button :disabled="emptyEdit" class="btn-icon draft-action" type="button"
+              aria-label="Use text" title="Insert text into draft" @click="emit('submit')">Use text</button>
+            <button :disabled="emptyEdit" class="btn-icon send-action accept" type="button" aria-label="Send" title="Send message with dictation" @click="emit('send')">
               <AppIcon class="up" name="arrow" :size="22" />
               <span>Send</span>
             </button>
@@ -167,11 +162,8 @@ const languages = {
 const rates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
 const dictating = computed(() => props.phase === 'dictating')
 const emptyEdit = computed(() => props.editing && !props.caption.trim())
-const standalone = computed(() => dictating.value && !props.followUp && !props.editing)
-const finishReview = computed(() => standalone.value && props.reviewing)
 const capturing = computed(() => dictating.value || (props.phase === 'listening' && !props.muted))
-const timed = computed(() => capturing.value && !standalone.value && !props.editing)
-const canExtend = computed(() => timed.value && !!props.caption.trim())
+const canExtend = computed(() => capturing.value && !props.editing && !!props.caption.trim())
 const holding = ref(false)
 const showPause = computed(() => canExtend.value && !!props.countdown && !holding.value)
 let renewal: ReturnType<typeof setInterval> | undefined
@@ -350,8 +342,7 @@ button.transcript {
   -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;
 }
 .pause-hint { font-size: var(--text-sm); color: var(--fg2); line-height: 1.4; }
-.capturing .caption { height: 3lh; max-height: none; }
-.timed .caption { height: 2lh; }
+.capturing .caption { height: 2lh; max-height: none; }
 .caption {
   overflow-wrap: anywhere; min-width: 0;
   max-height: 3lh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none;
@@ -373,7 +364,11 @@ button.transcript {
 .editing .controls { padding-top: 6px; border-top: 1px solid var(--border); }
 .controls button:disabled { opacity: .5; cursor: default; }
 @container voice (max-width: 520px) {
-  .top { grid-template-columns: minmax(0, 1fr); }
+  /* Match the composer's 7px shell + 10px top and 12px inline text inset. */
+  .top { grid-template-columns: minmax(0, 1fr); padding-top: 9px; }
+  .top .transcript { margin-inline: 3px 11px; }
+  .top .editor { padding-inline: 3px 11px; }
+  .top .transcript, .top .editor { font-size: max(16px, var(--text-base)); line-height: 1.45; }
   .controls { flex-wrap: wrap; min-width: 0; gap: 2px; }
   .draft-tools {
     justify-content: flex-start;

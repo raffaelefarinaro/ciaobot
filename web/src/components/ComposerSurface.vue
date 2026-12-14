@@ -165,7 +165,6 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
 @media (max-width: 520px) {
   .composer-surface .composer-chip--named .composer-chip-provider,
   .composer-surface .composer-chip--named .composer-chip-sep { display: none; }
-  .composer-surface .composer-chip--named .composer-chip-label { min-width: min(8ch, 100%); }
 }
 @media (pointer: coarse), (max-width: 700px) {
   .composer-surface .composer-chip { min-height: var(--touch); }
@@ -186,6 +185,7 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
 }
 @container chat-composer (max-width: 320px) {
   .composer-surface .composer-kbd { display: none; }
+  .composer-surface .composer-chip--named { gap: 4px; padding-inline: 6px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .composer-surface { transition: none; }

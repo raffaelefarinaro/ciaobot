@@ -2289,6 +2289,26 @@ describe('unacknowledged send recovery', () => {
       .filter(raw => JSON.parse(raw).type === 'message')
   }
 
+  test('voice corrections accompany only the intended sends and stay out of local history', () => {
+    const store = useProjectStore()
+    const chatId = 'voice-hints'
+    store.activeChatId = chatId
+    store.connectWs(chatId)
+    const hints = [{ heard: 'Moonbin', intended: 'Moonbeam' }]
+    store.sendMessage(chatId, 'Ask Moonbeam', undefined, undefined, [
+      ...hints, { heard: 'person@example.com', intended: 'Moonbeam' }, { heard: 'secret1234', intended: 'Moonbeam' },
+      ...Array.from({ length: 10 }, () => ({ heard: 'Hospital', intended: 'Moonbeam' })),
+    ])
+    store.sendMessage(chatId, 'Check Moonbeam', undefined, undefined, hints)
+    store.sendMessage(chatId, 'Later')
+    const frames = sentMessageFrames().map(raw => JSON.parse(raw))
+    expect(frames[0]).toMatchObject({ text: 'Ask Moonbeam', voice_corrections: hints })
+    expect(frames[1]).toMatchObject({ text: 'Check Moonbeam', mode: 'queue', voice_corrections: hints })
+    expect(frames[2]).not.toHaveProperty('voice_corrections')
+    expect(JSON.stringify(localStorageData)).not.toContain('Moonbin')
+    expect(sessionStorage.getItem('ciao-unconfirmed-messages') ?? '').not.toContain('Moonbin')
+  })
+
   test('tracks a send until the server echoes it', () => {
     const store = useProjectStore()
     const chatId = 'chat-unacked'

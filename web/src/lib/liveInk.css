@@ -1,0 +1,20 @@
+.composer-surface:has(> .live-ink) { position: relative; }
+.composer-surface > .chat-input.live-ink { display: none; }
+@media (forced-colors: none) {
+  .composer-surface > textarea.live-ink-active {
+    color: transparent;
+    caret-color: var(--fg);
+  }
+  .composer-surface > .live-ink-active + .chat-input.live-ink {
+    display: block;
+    position: absolute;
+    pointer-events: none;
+    user-select: none;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    overflow: hidden;
+    min-height: 0;
+    color: color-mix(in srgb, var(--accent) 28%, var(--fg));
+  }
+  .live-ink > span { color: var(--fg); }
+}

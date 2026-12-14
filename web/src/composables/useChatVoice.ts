@@ -1,6 +1,7 @@
 import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { askConfirm, pendingConfirm } from '../lib/confirm'
+import { LiveDictation } from '../lib/liveDictation'
 import { MAX_PLAIN_TEXT, plainText } from '../lib/searchText'
 
 export type VoiceOutput = 'phonon' | 'apple'
@@ -82,7 +83,7 @@ function unspoken(text: string, narration: Narration) {
 
 export function useChatVoice(
   key: string, state: VoiceState, send: (text: string) => boolean,
-  draft: (text: string, action?: 'send' | 'recover') => void,
+  draft: (text: string, action?: 'send' | 'recover', corrections?: LiveDictation['corrections']) => void,
 ) {
   const bridge = (window as Window & { webkit?: { messageHandlers?: { ciaoVoice?: NativeVoice } } })
     .webkit?.messageHandlers?.ciaoVoice
@@ -90,6 +91,7 @@ export function useChatVoice(
   const voice = reactive({
     available: !!bridge, canRead: !!bridge,
     editing: false, reviewing: false, followUp: false, edit, updateTranscript, resumeDictation, dictateFollowUp,
+    inline: false, selectionEnd: 0, typedRanges: [] as LiveDictation['typedRanges'],
     levels: { mic: [] as number[], output: [] as number[] },
     open: false, phase: 'paused' as Phase, caption: '', muted: false, playing: '', error: '',
     progress: '', countdown: 0,
@@ -110,6 +112,15 @@ export function useChatVoice(
   }
   let current = ''
   let capture = false
+  let inline: LiveDictation | undefined
+  type Selection = { text: string; start: number; end: number }
+  let original = ''
+  function showDraft(text: string) {
+    if (!inline) return
+    voice.selectionEnd = inline.selectionEnd
+    voice.typedRanges = inline.typedRanges
+    voice.caption = text
+  }
   let prefix = ''
   let edited = false
   const hasTranscript = () => voice.open && (voice.phase === 'dictating' || voice.reviewing)
@@ -191,6 +202,10 @@ export function useChatVoice(
     clearTimeout(timer)
     const id = current
     current = ''
+    inline = undefined
+    original = ''
+    voice.inline = false
+    voice.typedRanges = []
     automaticReply = false
     replyKey = ''
     voice.levels.mic.length = voice.levels.output.length = 0
@@ -202,9 +217,9 @@ export function useChatVoice(
     bridge?.postMessage({ op: capture ? 'cancel' : 'stop', id })
   }
   function leave(preserve = true) {
-    if (preserve && hasTranscript() && voice.caption.trim()) {
-      draft(voice.caption.trim(), 'recover')
-    }
+    const recovered = preserve && hasTranscript()
+      ? inline ? (voice.caption !== original ? voice.caption : undefined) : voice.caption.trim() || undefined
+      : undefined
     if (voice.reviewing || voice.followUp) sessions.delete(key)
     voice.editing = voice.reviewing = voice.followUp = false
     prefix = ''
@@ -214,6 +229,7 @@ export function useChatVoice(
     session = undefined
     voice.open = false
     voice.error = ''
+    if (recovered !== undefined) draft(recovered, 'recover')
   }
   function end() {
     sessions.delete(key)
@@ -264,7 +280,7 @@ export function useChatVoice(
       voice.error = text
       return
     }
-    if (hasTranscript() && voice.caption.trim()) {
+    if (inline || (hasTranscript() && voice.caption.trim())) {
       saveDictation()
       voice.error = text
       return
@@ -275,7 +291,7 @@ export function useChatVoice(
     voice.phase = 'error'
     voice.caption = text
   }
-  function listen(dictation = false) {
+  function listen(dictation = false, selection?: Selection) {
     cancel()
     if (!bridge || !ready(dictation) || (!dictation && state.streaming && !live?.skipped)) return
     setConversation(!!session)
@@ -285,7 +301,12 @@ export function useChatVoice(
       return
     }
     voice.phase = dictation ? 'dictating' : 'listening'
-    voice.caption = prefix
+    if (dictation && !session) {
+      original = selection?.text ?? ''
+      inline = new LiveDictation(selection)
+      showDraft(original)
+      voice.inline = true
+    } else voice.caption = prefix
     edited = false
     capture = true
     current = requestID()
@@ -435,7 +456,7 @@ export function useChatVoice(
       }, 30000)
     } else if (!current) listen()
   }
-  function start(dictation = false) {
+  function start(dictation = false, selection?: Selection) {
     if (!bridge || !ready(dictation) || (!dictation && state.streaming)) return
     sessions.delete(key)
     leave()
@@ -445,7 +466,7 @@ export function useChatVoice(
       session = { heard: latest(), muted: false, waiting: false }
       sessions.set(key, session)
     }
-    listen(dictation)
+    listen(dictation, selection)
   }
   function receive({ id, type, text, mic, output, reason }: VoiceEvent) {
     // Native releases its idle hold on errors, even when the conversation
@@ -507,7 +528,8 @@ export function useChatVoice(
     if (!capture || !ready(!session) || voice.muted) return
     if (type === 'silence') { if (session) silence(Number(text)); return }
     if (type === 'partial') {
-      voice.caption = appendTake(text)
+      if (inline) showDraft(inline.recognize(text ?? ''))
+      else voice.caption = appendTake(text)
       return
     }
     if (type !== 'final') return
@@ -520,12 +542,24 @@ export function useChatVoice(
       voice.editing = true
       return
     }
-    const words = text?.trim()
+    let words = text?.trim()
+    if (inline) {
+      if (words) showDraft(inline.recognize(words))
+      words = voice.caption
+      if (!words.trim()) {
+        const cleared = edited && original !== ''
+        end()
+        if (cleared) draft(words)
+        return
+      }
+    }
     if (!words) { fail('No speech detected. Try again.'); return }
     if (!session || (voice.followUp && (finishAction === 'draft' || exitPrompt))) {
       const action = exitPrompt ? 'recover' : finishAction === 'send' ? 'send' : undefined
+      const hints = !exitPrompt && edited ? inline?.corrections : undefined
       end()
-      if (action) draft(words, action)
+      if (hints?.length) draft(words, action, hints)
+      else if (action) draft(words, action)
       else draft(words)
       return
     }
@@ -574,12 +608,19 @@ export function useChatVoice(
     return prefix + (text && /\S$/.test(prefix) ? ' ' : '') + text
   }
   function edit() {
-    if (!current || !capture || voice.editing) return
+    if (!current || !capture || inline || voice.editing) return
     // Take ownership before finish: even a pending Send must now return to review.
     voice.reviewing = voice.editing = true
     finishCapture('draft')
   }
   function updateTranscript(text: string) {
+    if (inline && current && capture) {
+      if (finishAction === 'send') finishAction = 'draft'
+      edited = true
+      inline.edit(text)
+      showDraft(text)
+      return
+    }
     if (!voice.editing) return
     // Let finish complete to preserve native follow-up activation, but ignore its text.
     edited = true

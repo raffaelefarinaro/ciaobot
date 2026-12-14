@@ -108,6 +108,7 @@ import {
   type CapabilityQuestion,
 } from '../lib/chatQuestions'
 import { ChatPinConflict, createChatAnnotations, type PreparedMessage } from './chatAnnotations'
+import { spellingHints, type LiveDictation } from '../lib/liveDictation'
 
 // Moved to focused modules; re-exported so importers of this store keep
 // resolving them. `lib/chatWs.ts` owns the reconnect policy and
@@ -5943,6 +5944,7 @@ export const useProjectStore = defineStore('projects', () => {
     text: string,
     prepared?: PreparedMessage,
     onSent?: () => void,
+    corrections?: LiveDictation['corrections'],
     _deferredAttempt = 0,
   ): boolean {
     // A native V2 form owns the turn until its reply/cancel is acknowledged.
@@ -6019,7 +6021,7 @@ export const useProjectStore = defineStore('projects', () => {
       }
       connectWs(chatId)
       scheduleTimer(
-        () => sendMessage(chatId, text, message, onSent, _deferredAttempt + 1),
+        () => sendMessage(chatId, text, message, onSent, corrections, _deferredAttempt + 1),
         500,
       )
       // Accepted, not sent: the bubble is on screen and the composer is
@@ -6033,6 +6035,9 @@ export const useProjectStore = defineStore('projects', () => {
     // Two distinct submissions can have identical text and attachments.
     const tracked = unackedSends[chatId]
     const sendId = message.sendId ?? newSendId()
+    // Attach spelling hints on the wire only, never to persisted retry frames.
+    const pairs = corrections?.length && !origin ? spellingHints(text, corrections) : []
+    const hints = pairs.length ? { voice_corrections: pairs } : undefined
     if (alreadyStreaming) {
       // Queue: don't push to the main messages list yet. Queued messages live
       // in queuedMessages until the server echoes them.
@@ -6056,7 +6061,7 @@ export const useProjectStore = defineStore('projects', () => {
       payload.entry_id = queueId
       retainFrame(chatId, payload)
       sendingIds.value.add(sendId)
-      ws.send(JSON.stringify(payload))
+      ws.send(JSON.stringify({ ...payload, ...hints }))
       onSent?.()
       return true
     }
@@ -6108,7 +6113,7 @@ export const useProjectStore = defineStore('projects', () => {
     if (tracked && tracked.id !== sendId) retainFrame(chatId, frameForUnacked(tracked))
     unackedSends[chatId] = { id: sendId, text: composed, images: imageRefs, origin }
     persistUnackedSends()
-    ws.send(JSON.stringify(payload))
+    ws.send(JSON.stringify({ ...payload, ...hints }))
     onSent?.()
     return true
   }
