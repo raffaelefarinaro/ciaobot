@@ -77,10 +77,6 @@
       ></textarea>
 
       <div class="composer-bar" role="group" aria-label="Message composer">
-        <!-- The quick bar floats over other apps with no page chrome, so the
-             static C says whose composer it is. Decorative, so it is
-             hidden from assistive technology and takes no focus. -->
-        <span v-if="quick" class="home-intake-quick-mark" aria-hidden="true"><CiaoMark /></span>
         <button
           type="button"
           class="composer-chip home-intake-project"
@@ -228,7 +224,6 @@ import { isApplePlatform } from '../lib/platform'
 import { isMemoryProject } from '../lib/memoryPass'
 import { inCodeMode, projectCodeTitle } from '../lib/repo'
 import CodeMark from './CodeMark.vue'
-import CiaoMark from './CiaoMark.vue'
 import type { ModelSection } from '../lib/modelSections'
 import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
 import { importDesktopDrop, isImageUpload, readDesktopPaths, uploadChatAttachments, type UploadProgressHandler } from '../lib/chatAttachments'
@@ -877,21 +872,6 @@ defineExpose({
 .home-intake--quick {
   width: 100%;
   margin: 0;
-}
-
-/* The product mark in the quick bar: the C in the text colour with its accent
-   dots, slightly larger than the chips' icons. It never shrinks; where the bar
-   has no room for it and both chips' content (measured: below 348px, a 388px
-   panel), it hides instead of squeezing the chips past their borders. */
-.home-intake-quick-mark {
-  flex: none;
-  width: 18px;
-  height: 18px;
-  margin: 0 0 0 4px;
-  color: var(--fg);
-}
-@container chat-composer (max-width: 347px) {
-  .home-intake-quick-mark { display: none; }
 }
 
 .home-intake-commands {

@@ -1,5 +1,11 @@
 <template>
   <main ref="root" class="quick-entry" aria-label="New chat">
+    <!-- The panel floats over other apps with no window chrome, so a quiet
+         wordmark says whose it is. The image's alt is its one accessible name;
+         nothing here takes focus. -->
+    <div class="quick-entry-header">
+      <Wordmark size="sm" />
+    </div>
     <HomeIntake
       v-if="state === 'ready'"
       ref="intake"
@@ -27,6 +33,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import HomeIntake from './HomeIntake.vue'
+import Wordmark from './Wordmark.vue'
 import { useAuthStore } from '../stores/auth'
 import { useProjectStore } from '../stores/projects'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
@@ -239,6 +246,13 @@ onBeforeUnmount(() => {
 .quick-entry {
   flex: 0 0 auto;
   padding: var(--space-3);
+}
+/* Shown in every state, so an error line still reads as Ciaobot's. */
+.quick-entry-header {
+  display: flex;
+  align-items: center;
+  padding: 0 var(--space-1);
+  margin-bottom: var(--space-2);
 }
 .quick-entry-alert {
   display: flex;

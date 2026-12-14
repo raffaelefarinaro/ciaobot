@@ -67,41 +67,44 @@ test('renders only the composer and posts hello and its height', async ({ page }
   await expect.poll(async () => (await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
 })
 
-// The mark hides below a 348px bar (a 388px panel): there it would squeeze the
-// chips past their borders. At 320px the chips spill even without it, as on
-// Home, so containment is asserted only where the bar has room.
-const chipsContained = (page: Page) => page.evaluate(() =>
+// The panel floats over other apps, so a small wordmark header names it. At
+// 320px the chips spill on Home too (a separate bug), so chip containment is
+// asserted only at 680px; the header, the text field, Send and the page width
+// hold at both.
+const spillingChips = (page: Page) => page.evaluate(() =>
   [...document.querySelectorAll<HTMLElement>('.composer-bar .composer-chip')]
     .filter(chip => chip.scrollWidth > chip.clientWidth)
     .map(chip => chip.className))
 
-for (const { width, mark, contained } of [
-  { width: 680, mark: true, contained: true },
-  { width: 386, mark: false, contained: true },
-  { width: 320, mark: false, contained: false },
-]) {
-  test(`${mark ? 'leads the control row with' : 'hides'} the Ciaobot mark at ${width}px`, async ({ page }, testInfo) => {
-    await page.setViewportSize({ width, height: 200 })
-    await openQuick(page, `quick-entry-mark-${width}`)
-    await page.goto('/quick')
-    await attachComposerFile(page, { name: 'launch-brief.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4') })
-    await prompt(page).fill('Draft the launch note for Friday')
-    const markEl = page.locator('.composer-bar > .home-intake-quick-mark')
-    await expect(markEl).toHaveAttribute('aria-hidden', 'true')
-    if (mark) {
-      await expect(markEl).toBeVisible()
-      const markBox = (await markEl.boundingBox())!
-      const projectBox = (await page.getByRole('button', { name: /^Choose a project/ }).boundingBox())!
-      expect(markBox.width).toBe(18)
-      expect(markBox.x + markBox.width).toBeLessThanOrEqual(projectBox.x)
-    } else {
-      await expect(markEl).toBeHidden()
-    }
-    if (contained) expect(await chipsContained(page)).toEqual([])
-    await expect(send(page)).toBeInViewport({ ratio: 1 })
-    await expect.poll(async () => (await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
-    await page.screenshot({ path: testInfo.outputPath(`quick-mark-${width}.png`) })
-  })
+for (const theme of ['light', 'dark'] as const) {
+  for (const width of [680, 320]) {
+    test(`heads the panel with the Ciaobot wordmark at ${width}px in the ${theme} theme`, async ({ page }, testInfo) => {
+      await page.setViewportSize({ width, height: 240 })
+      await page.addInitScript(t => localStorage.setItem('ciao-theme', t), theme)
+      await openQuick(page, `quick-entry-header-${theme}-${width}`)
+      await page.goto('/quick')
+      await attachComposerFile(page, { name: 'launch-brief.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4') })
+      await prompt(page).fill('Draft the launch note for Friday')
+      const header = page.locator('.quick-entry-header')
+      const logo = header.getByRole('img', { name: 'Ciaobot' })
+      await expect(logo).toBeVisible()
+      await expect(logo).toHaveJSProperty('complete', true)
+      expect(await logo.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+      expect(await logo.getAttribute('src')).toContain(theme === 'light' ? 'ciaobot-wordmark.png' : 'ciaobot-wordmark-light.png')
+      // One accessible name, no focus stop.
+      expect(await header.locator('a, button, [tabindex]').count()).toBe(0)
+      const logoBox = (await logo.boundingBox())!
+      const composerBox = (await page.locator('.composer-surface').boundingBox())!
+      expect(logoBox.height).toBeLessThanOrEqual(16)
+      expect(logoBox.y + logoBox.height).toBeLessThanOrEqual(composerBox.y)
+      await expect(page.locator('.composer-bar > .home-intake-quick-mark')).toHaveCount(0)
+      if (width === 680) expect(await spillingChips(page)).toEqual([])
+      expect((await prompt(page).boundingBox())!.width).toBeGreaterThan(width / 2)
+      await expect(send(page)).toBeInViewport({ ratio: 1 })
+      await expect.poll(async () => (await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+      await page.screenshot({ path: testInfo.outputPath(`quick-header-${theme}-${width}.png`) })
+    })
+  }
 }
 
 test('keeps Send disabled until there is text', async ({ page }) => {
