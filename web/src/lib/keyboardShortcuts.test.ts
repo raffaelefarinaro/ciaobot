@@ -77,3 +77,33 @@ describe('keyboard shortcuts', () => {
     expect(keyboardMatches(new KeyboardEvent('keydown', { code: 'BracketLeft', ctrlKey: true }), DEFAULT_SHORTCUTS.focusPaneLeft)).toBe(false)
   })
 })
+
+it('recentChats defaults to Option/Alt+R in browsers and Command+R in the Mac app', () => {
+  const defaults = { keyboard_shortcuts: {}, keyboard_send_mode: 'modifier' as const, revision: '' }
+  expect(DEFAULT_SHORTCUTS.recentChats).toBe('Alt+KeyR')
+  expect(effectiveBinding(defaults, 'recentChats')).toBe('Alt+KeyR')
+  expect(effectiveBinding(defaults, 'recentChats', 'mac-app')).toBe('Mod+KeyR')
+  expect(effectiveBinding(defaults, 'recentChats', 'mac-app-legacy')).toBe('Mod+KeyR')
+})
+
+it('the Mac Command+R default yields to a saved binding that already uses it', () => {
+  const defaults = { keyboard_shortcuts: {}, keyboard_send_mode: 'modifier' as const, revision: '' }
+  const settings = { ...defaults, keyboard_shortcuts: { archiveChat: 'Mod+KeyR' } }
+  expect(effectiveBinding(settings, 'recentChats', 'mac-app')).toBe('disabled')
+  expect(matchesConfiguredShortcut(new KeyboardEvent('keydown', { code: 'KeyR', ctrlKey: true }), defaults, 'recentChats', 'mac-app')).toBe(false)
+  expect(matchesConfiguredShortcut(new KeyboardEvent('keydown', { code: 'KeyR', metaKey: true }), defaults, 'recentChats', 'mac-app')).toBe(true)
+})
+
+it('records Command+R only in the native Mac app', () => {
+  expect(bindingFromEvent(new KeyboardEvent('keydown', { code: 'KeyR', metaKey: true }))).toBeNull()
+  expect(bindingFromEvent(new KeyboardEvent('keydown', { code: 'KeyR', ctrlKey: true }))).toBeNull()
+  expect(bindingFromEvent(new KeyboardEvent('keydown', { code: 'KeyR', metaKey: true }), false, true)).toBe('Mod+KeyR')
+  expect(bindingFromEvent(new KeyboardEvent('keydown', { code: 'KeyR', altKey: true }))).toBe('Alt+KeyR')
+  expect(bindingFromEvent(new KeyboardEvent('keydown', { code: 'KeyW', metaKey: true }), false, true)).toBeNull()
+})
+
+it('labels the recent chats chord', () => {
+  expect(displayBinding('Alt+KeyR', true)).toBe('⌥R')
+  expect(displayBinding('Alt+KeyR', false)).toBe('Alt+R')
+  expect(displayBinding('Mod+KeyR', true)).toBe('⌘R')
+})

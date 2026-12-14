@@ -33,7 +33,7 @@ async function shortcutLabels(platform: string): Promise<string[]> {
 
 it('shows the Option glyph for browser shortcuts on Apple platforms', async () => {
   const labels = await shortcutLabels('MacIntel')
-  expect(labels).toEqual(expect.arrayContaining(['⌥N', '⌥⌫', '⌥S', '⌥M', '⌥=', '⌥-', '⌥←', '⌥→', '⌘\\', '⌘⌥[', '⌘⌥]']))
+  expect(labels).toEqual(expect.arrayContaining(['⌥N', '⌥⌫', '⌥S', '⌥M', '⌥=', '⌥-', '⌥←', '⌥→', '⌥R', '⌘\\', '⌘⌥[', '⌘⌥]']))
   expect(labels.some(l => l.startsWith('Alt+'))).toBe(false)
 })
 
@@ -41,12 +41,12 @@ it('shows Command shortcuts in the native Mac app', async () => {
   vi.stubGlobal('__CIAOBOT_DESKTOP__', true)
   vi.stubGlobal('__CIAOBOT_DESKTOP_COMMAND_M__', true)
   const labels = await shortcutLabels('MacIntel')
-  expect(labels).toEqual(expect.arrayContaining(['⌘N', '⌘⌫', '⌘S', '⌘M', '⌘=', '⌘-', '⌘←', '⌘→', '⌘1', '⌘9']))
+  expect(labels).toEqual(expect.arrayContaining(['⌘N', '⌘⌫', '⌘S', '⌘M', '⌘=', '⌘-', '⌘←', '⌘→', '⌘R', '⌘1', '⌘9']))
 })
 
 it.each(['Win32', 'Linux x86_64'])('shows Alt labels for browser shortcuts on %s', async (platform) => {
   const labels = await shortcutLabels(platform)
-  expect(labels).toEqual(expect.arrayContaining(['Alt+N', 'Alt+Backspace', 'Alt+S', 'Alt+M', 'Alt+=', 'Alt+-', 'Alt+←', 'Alt+→', 'Ctrl+\\', 'Ctrl+Alt+[', 'Ctrl+Alt+]']))
+  expect(labels).toEqual(expect.arrayContaining(['Alt+N', 'Alt+Backspace', 'Alt+S', 'Alt+M', 'Alt+=', 'Alt+-', 'Alt+←', 'Alt+→', 'Alt+R', 'Ctrl+\\', 'Ctrl+Alt+[', 'Ctrl+Alt+]']))
   expect(labels.some(l => l.includes('⌥'))).toBe(false)
 })
 
@@ -61,7 +61,7 @@ it('groups all bindings on General', async () => {
   const wrapper = mount(SettingsView, { global: { plugins: [router], stubs: { Teleport: true } } })
   try {
     await flushPromises()
-    expect(wrapper.findAll('.shortcut-setting-row')).toHaveLength(21)
+    expect(wrapper.findAll('.shortcut-setting-row')).toHaveLength(22)
     expect(wrapper.get('.shortcut-send-setting').text()).toContain('Send a message with')
     expect(wrapper.findAll('.shortcut-disclosure').map(group => group.attributes('open'))).toEqual(Array(4).fill(undefined))
     expect(wrapper.findAll('button').map(button => button.text())).toContain('Restore all defaults')
@@ -108,5 +108,16 @@ it('restore defaults sends only shortcuts and send mode', async () => {
     expect(save).toHaveBeenCalledTimes(1)
     const body = save.mock.calls[0][1] as Record<string, unknown>
     expect(Object.keys(body).sort()).toEqual(['keyboard_send_mode', 'keyboard_shortcuts', 'revision'])
+  } finally { wrapper.unmount() }
+})
+
+it('lists Open recently opened chats in the Chats group', async () => {
+  const settings = { keyboard_shortcuts: {}, keyboard_send_mode: 'modifier', revision: '' }
+  vi.spyOn(api, 'get').mockResolvedValue(settings)
+  const wrapper = mount(SettingsKeyboardShortcuts)
+  try {
+    await flushPromises()
+    const chats = wrapper.findAll('.shortcut-disclosure').find(group => group.text().includes('Chats') && group.text().includes('Previous chat'))!
+    expect(chats.findAll('.shortcut-setting-row').some(row => row.text().includes('Open recently opened chats'))).toBe(true)
   } finally { wrapper.unmount() }
 })

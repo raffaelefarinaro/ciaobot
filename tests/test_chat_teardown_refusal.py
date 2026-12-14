@@ -429,7 +429,7 @@ async def test_reload_and_the_reaper_skip_an_unsettled_chat(tmp_path: Path) -> N
     )
     gate, task = await _handoff(pcm, chat.chat_id)
     try:
-        assert await pcm.reload_provider(chat.chat_id) is False
+        assert await pcm.reload_provider(chat.chat_id) == "blocked"
         assert await pcm.reap_idle_providers() == []
         assert chat.chat_id in pcm._providers and provider.disconnected == 0
         gate.set()

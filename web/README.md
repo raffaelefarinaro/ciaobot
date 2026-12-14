@@ -556,6 +556,11 @@ navigate behind it. Settings › Keyboard shortcuts can rebind or disable
 shortcuts, and its preferences (including Enter-to-send) are engine-wide.
 Keep composing/IME input out of both paths.
 
+Option/Alt+R (Command+R in the Mac app) opens Recently opened on the focused
+chat's title, also from the composer. The recents popover is the only open
+layer the shortcut dispatcher reaches past (`data-recent-chats`), and only for
+that chord. Browsers keep Command/Ctrl+R as reload.
+
 In chat, Cmd/Ctrl+Enter sends, and bare Enter inserts a newline unless
 Enter-to-send is enabled and the keyboard is not a touch keyboard. Shift+Enter
 inserts a newline. Give the mention and slash pickers their navigation and
