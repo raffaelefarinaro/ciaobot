@@ -272,8 +272,9 @@ def test_repeated_explicit_corrections_become_hints_only(tmp_path):
     ])
     _care(config, manager)
     text = _guide(config).read_text()
-    assert "Moonbin → Moonbeam" in text
-    assert "Moonsheen" not in text and "Robot" not in text and "Tuesday" not in text
+    assert "Moonbeam" in text
+    assert "Moonbin" not in text and "Moonsheen" not in text and "Robot" not in text
+    assert "Tuesday" not in text and "Variants" not in text and "→" not in text
     assert "I meant" not in text
 
 
@@ -306,9 +307,8 @@ def test_voice_edits_require_distinct_admitted_human_turns(tmp_path, monkeypatch
         assert "Moonbin" not in _guide(config).read_text()
     _history(config, chat, [first, {"origin": "background_run", "prompt": "wake"}, first])
     _care(config, manager)
-    assert "Moonbin → Moonbeam" in _terms(config)
-    assert "Forest → Moonbeam" not in _terms(config)
-    assert "Quazer → Quasar" not in _terms(config)
+    assert "Moonbeam" in _terms(config)
+    assert all(word not in _guide(config).read_text() for word in ("Moonbin", "Forest", "Quazer", "→"))
     chat.archived = True
     _care(config, manager)
     assert "Moonbin → Moonbeam" not in _terms(config)

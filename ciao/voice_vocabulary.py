@@ -443,15 +443,13 @@ def refresh_voice_vocabulary(
         (c for c in chats if c.project_id in names and not c.archived and not c.schedule_id and not c.helper),
         key=lambda c: (c.last_activity_at, c.chat_id), reverse=True,
     )
-    counts, corrections = _count(config.state_path.parent, recent, workspace)
+    counts, _ = _count(config.state_path.parent, recent, workspace)
     groups = sorted((group for group in names.values() if group), key=lambda g: (g[0].casefold(), g[0]))
     labels = _unique(word for group in groups for word in group)
     people = _people(config, workspace.name)
     known = {name.casefold(): name for name in [*people, *labels]}
     frequent = [word for word in _unique(_rank(counts)) if word.casefold() not in known]
-    known.update({name.casefold(): name for name in frequent})
-    # Only repeated, explicit corrections anchored to an independently known spelling.
-    variants = [f"{heard} → {known[target]}" for (heard, target), n in sorted(corrections.items())
-                if n >= 2 and target in known and heard.casefold() not in known]
-    body = _render({"Projects": labels, "People": people, "Common terms": frequent, "Variants": variants})
+    # Correction pairs stay in the owner-only cache. This guide is loaded into
+    # provider context, so never publish a misheard word or its mapping here.
+    body = _render({"Projects": labels, "People": people, "Common terms": frequent})
     _publish(config.agent_root(workspace.name), body, still_current)
