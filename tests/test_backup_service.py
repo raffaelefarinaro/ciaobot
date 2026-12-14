@@ -59,6 +59,13 @@ def _git(repo: Path, *args: str) -> str:
         "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@e.com",
         "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
         "HOME": str(repo),
+        # No background maintenance: a detached `git maintenance run --auto`
+        # left behind by a commit or push writes lock files into the template
+        # while shutil.copytree is copying it, and the copy fails on a lock
+        # that vanished mid-walk.
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false",
+        "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0",
     }
     return subprocess.run(
         ["git", *args], cwd=str(repo), check=True, capture_output=True, text=True, env=env
