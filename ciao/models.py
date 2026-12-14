@@ -305,6 +305,8 @@ class ToolUseEvent(StreamEvent):
     output_path: str = ""
     exit_code: int | None = None
     output_tail: str = ""
+    # An engine-observed shell exit updates the trace but is not a provider turn.
+    polled_shell_settle: bool = False
     # On a ``tool_result`` for a managed ``schedule`` create or update that saved a schedule:
     # ``{"id", "action", "title"}`` read from the result. None for every other call.
     schedule: dict[str, str] | None = None

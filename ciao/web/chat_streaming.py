@@ -2545,6 +2545,10 @@ class ChatStreaming:
                 if isinstance(event, SessionTitleEvent):
                     self._host.apply_adapter_title(chat_id, event.title)
                     continue
+                if stream is None and isinstance(event, ToolUseEvent) and event.polled_shell_settle:
+                    # The shell poll can update an open trace, but never sends
+                    # a terminal result that could close a new stream.
+                    continue
                 if (
                     isinstance(event, ResultEvent)
                     and event.origin
