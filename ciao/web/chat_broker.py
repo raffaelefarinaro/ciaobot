@@ -856,6 +856,7 @@ class ChatStream:
         # image-capability pre-flight, resolved via `resolve_capability`.
         "pending_capability",
         "reload_continue",
+        "reload_continue_unattended",
         "network_retry_turn",
         "network_retry_armed",
         "retry_generation",
@@ -924,6 +925,9 @@ class ChatStream:
         self.accepting_queue: bool = True
         self.pending_capability: dict[str, dict] | None = None
         self.reload_continue: bool = False
+        # The reload this stream owes came from an unattended run (a superseded
+        # pending continuation): the hidden pass after it stays unattended.
+        self.reload_continue_unattended: bool = False
         # True when this turn began with a network retry pending on the chat: the
         # retried turn itself, or a user turn that just cleared it. Its end settles
         # the schedule row (ProjectChatManager._settle_schedule_retry).
