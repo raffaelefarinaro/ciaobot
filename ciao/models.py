@@ -505,6 +505,8 @@ class ResultEvent(StreamEvent):
     # Of those, a failure caused by the network: the provider's endpoint was
     # unreachable. The engine arms the network retry for it.
     network_unavailable: bool = False
+    # ACP auth_required can also mean a timeout during OpenCode startup.
+    retryable_setup_auth: bool = False
     cost_usd: float | None = None
     # True when the turn ended because the user pressed Stop and the provider's
     # terminal frame carried no answer. It is a cancellation, not a failure:

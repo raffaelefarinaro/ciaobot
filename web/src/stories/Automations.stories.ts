@@ -419,7 +419,7 @@ export const WebhookWriteError: Story = {
 }
 
 // A routine whose slot was missed and then run, and that run failed: the
-// server still lists it as missed (so Run all can recover it), with
+// server still lists it as missed, with
 // `missed_reason: 'failed'`. Every surface says it failed, not that it never ran.
 const failedSlot = {
   ...schedule, schedule_id: 'care-failed', title: 'Workspace care (Personal)', scope: 'system',
@@ -440,7 +440,9 @@ export const SchedulesPageFailedSlot: Story = {
   parameters: { fixture: { routes: [emptyHooks] } },
   render: () => routedPanel(seedFailedSlot),
   play: async ({ canvas }) => {
-    expect(await canvas.findByRole('region', { name: 'Needs a rerun' })).toHaveTextContent('Workspace care (Personal) ran but failed.')
+    const notice = within(await canvas.findByRole('region', { name: 'Needs attention' }))
+    expect(notice.getByRole('link', { name: /Open run chat/ })).toHaveAttribute('href', '/chat/chat-care-failed')
+    expect(notice.queryByRole('button')).toBeNull()
     expect(canvas.getByRole('region', { name: 'System routines' })).toHaveTextContent('failed')
   },
 }
@@ -449,6 +451,7 @@ export const ScheduleDetailFailedSlot: Story = {
   play: async ({ canvas }) => {
     const status = within(await canvas.findByRole('region', { name: 'Status' }))
     expect(status.getByText(/started but failed/)).toBeVisible()
+    expect(canvas.getByRole('button', { name: 'Open run chat' })).toBeEnabled()
   },
 }
 export const SidebarFailedSlot: Story = {
