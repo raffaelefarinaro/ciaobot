@@ -829,3 +829,27 @@ final class QuickPanelControllerTests: XCTestCase {
         XCTAssertEqual(log.events, events)
     }
 }
+
+final class QuickPanelLayoutTests: XCTestCase {
+    func testCornerIsConcentricWithTheComposer() {
+        XCTAssertEqual(QuickPanelLayout.cornerRadius(height: 150), 40)
+        XCTAssertEqual(QuickPanelLayout.cornerRadius(height: QuickPanelLayout.maxHeight), 40)
+    }
+
+    func testShortRowCornerIsCappedAtHalfItsHeight() {
+        XCTAssertEqual(QuickPanelLayout.cornerRadius(height: QuickPanelLayout.nativeRowHeight), 36)
+        XCTAssertEqual(QuickPanelLayout.cornerRadius(height: 0), 0)
+    }
+
+    /// The radius and inset mirror the /quick page; a page change must move them too.
+    func testLayoutMatchesTheQuickPage() throws {
+        let web = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("web/src")
+        let css = try String(contentsOf: web.appendingPathComponent("styles/app.css"), encoding: .utf8)
+        XCTAssertTrue(css.contains("--radius-composer: \(Int(QuickPanelLayout.composerRadius))px;"))
+        XCTAssertTrue(css.contains("--space-3: \(Int(QuickPanelLayout.pageInset))px;"))
+        let view = try String(contentsOf: web.appendingPathComponent("components/QuickEntryView.vue"), encoding: .utf8)
+        XCTAssertTrue(view.contains("padding: var(--space-3);"))
+    }
+}

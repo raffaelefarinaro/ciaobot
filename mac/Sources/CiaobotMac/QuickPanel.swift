@@ -68,6 +68,16 @@ enum QuickPanelLayout {
     /// Above the page's 460 pt layer height.
     static let maxHeight: CGFloat = 520
     static let topInsetFraction: CGFloat = 0.2
+    /// The page's composer radius (`--radius-composer` in web/src/styles/app.css).
+    static let composerRadius: CGFloat = 28
+    /// The page's padding around the composer (`.quick-entry`, `--space-3`).
+    static let pageInset: CGFloat = 12
+
+    /// Concentric with the composer it frames (its radius plus the page's inset),
+    /// capped at half the height so a short native row reads as a capsule.
+    static func cornerRadius(height: CGFloat) -> CGFloat {
+        min(composerRadius + pageInset, max(height, 0) / 2)
+    }
 }
 
 enum QuickPanelLink {
@@ -319,6 +329,7 @@ final class QuickEntryPanelHost: NSObject, QuickPanelHosting, NSWindowDelegate {
         frame.size.height = height
         frame.origin.y = top - height
         panel.setFrame(frame, display: true)
+        applyCornerRadius()
     }
 
     func present() {
@@ -331,6 +342,7 @@ final class QuickEntryPanelHost: NSObject, QuickPanelHosting, NSWindowDelegate {
             panel.setFrame(NSRect(x: visible.midX - QuickPanelLayout.width / 2, y: top - contentHeight,
                                   width: QuickPanelLayout.width, height: contentHeight), display: true)
         }
+        applyCornerRadius()
         panel.orderFrontRegardless()
         panel.makeKey()
     }
@@ -379,7 +391,8 @@ final class QuickEntryPanelHost: NSObject, QuickPanelHosting, NSWindowDelegate {
         content.blendingMode = .behindWindow
         content.state = .active
         content.wantsLayer = true
-        content.layer?.cornerRadius = 12
+        content.layer?.cornerRadius = QuickPanelLayout.cornerRadius(height: contentHeight)
+        content.layer?.cornerCurve = .continuous
         content.layer?.masksToBounds = true
 
         let spinner = NSProgressIndicator()
@@ -409,6 +422,15 @@ final class QuickEntryPanelHost: NSObject, QuickPanelHosting, NSWindowDelegate {
         self.stateRow = row
         self.panel = panel
         return panel
+    }
+
+    /// The shadow follows the clear panel's shape, so it is recomputed with it.
+    private func applyCornerRadius() {
+        guard let panel, let layer = panel.contentView?.layer else { return }
+        let radius = QuickPanelLayout.cornerRadius(height: panel.frame.height)
+        guard layer.cornerRadius != radius else { return }
+        layer.cornerRadius = radius
+        panel.invalidateShadow()
     }
 
     private func installPage() {
