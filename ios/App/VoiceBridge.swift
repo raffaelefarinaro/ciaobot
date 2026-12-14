@@ -1,0 +1,1160 @@
+import AVFoundation
+import Accelerate
+import Speech
+import WebKit
+
+enum PhononPlayback {
+    enum Result { case finish, fallback, cancelled }
+
+    static func supports(language: String) -> Bool {
+        PhononSpeech.supports(language: language)
+    }
+
+    static func rate(output: String?, speed: Float, supported: @autoclosure () -> Bool) -> Float? {
+        guard (output ?? "phonon") == "phonon", supported() else { return nil }
+        return min(2, max(0.5, speed))
+    }
+
+    @MainActor
+    static func stream(
+        render: (@escaping @MainActor (AVAudioPCMBuffer) -> Void) async throws -> Void,
+        receive: @escaping @MainActor (AVAudioPCMBuffer) -> Void
+    ) async -> Result {
+        var started = false
+        do {
+            try Task.checkCancellation()
+            try await render { buffer in
+                guard !Task.isCancelled, buffer.frameLength > 0 else { return }
+                started = true
+                receive(buffer)
+            }
+        } catch {
+            // After any audio, drain the queue rather than repeating the answer.
+        }
+        if Task.isCancelled { return .cancelled }
+        return started ? .finish : .fallback
+    }
+}
+
+extension ServerOrigin {
+    func allowsVoice(mainFrame: Bool, scheme: String, host: String, port: Int) -> Bool {
+        let standard = isSecure ? 443 : 80
+        return mainFrame && scheme == self.scheme && host.lowercased() == self.host
+            && (port == 0 ? standard : port) == (self.port ?? standard)
+    }
+}
+
+/// A microphone start needs a native trusted click. Only a real transcript can
+/// authorize a conversational follow-up; playback alone never grants capture.
+struct VoiceActivation {
+    private var gestureAt: Date?
+    private var followUp: Date?
+    private var renewAfterPlayback = false
+    private static let gestureInterval: TimeInterval = 1
+    private static let followUpInterval: TimeInterval = 300
+
+    mutating func record(now: Date = Date()) {
+        gestureAt = now
+    }
+
+    mutating func consume(now: Date = Date()) -> Bool {
+        defer { clear() }
+        if let gestureAt, now >= gestureAt,
+           now.timeIntervalSince(gestureAt) <= Self.gestureInterval { return true }
+        return canMonitor(now: now)
+    }
+
+    mutating func beginPlayback(conversational: Bool, now: Date = Date()) {
+        renewAfterPlayback = conversational && canMonitor(now: now)
+    }
+
+    mutating func completed(_ type: String?, text: String? = nil, now: Date = Date()) {
+        switch type {
+        case "interrupt": clear()
+        case "final": followUp = text?.isEmpty == false ? now : nil
+        case "end":
+            if renewAfterPlayback { followUp = now }
+            renewAfterPlayback = false
+        case "error": renewAfterPlayback = false
+        default: break
+        }
+    }
+
+    func canMonitor(now: Date = Date()) -> Bool {
+        guard let followUp else { return false }
+        return (0...Self.followUpInterval).contains(now.timeIntervalSince(followUp))
+    }
+
+    mutating func interrupt(_ op: String) {
+        if op == "cancel" || op == "stop" {
+            followUp = nil
+            renewAfterPlayback = false
+        }
+    }
+
+    mutating func clear() {
+        gestureAt = nil
+        followUp = nil
+        renewAfterPlayback = false
+    }
+}
+
+enum VoiceRecognition {
+    case analyzer(LiveSpeechAnalyzer)
+    case legacy(SFSpeechRecognizer)
+
+    enum Failure: LocalizedError {
+        case microphone, speech, unavailable(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .microphone: return "Allow microphone access in Settings."
+            case .speech: return "Allow speech recognition in Settings."
+            case .unavailable(let language):
+                return "On-device speech recognition is unavailable for \(language). Choose a supported language installed on this device."
+            }
+        }
+    }
+
+    static var usesAnalyzer: Bool {
+        if #available(iOS 26, *) { return true }
+        return false
+    }
+
+    @MainActor
+    static func prepare(
+        locale: Locale, monitoring: Bool, modern: Bool = usesAnalyzer,
+        microphone: (Bool) async -> Bool = { prompt in
+            if prompt { return await AVAudioApplication.requestRecordPermission() }
+            return AVAudioApplication.shared.recordPermission == .granted
+        },
+        speech: (Bool) async -> Bool = { prompt in
+            if !prompt { return SFSpeechRecognizer.authorizationStatus() == .authorized }
+            return await withCheckedContinuation { continuation in
+                SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0 == .authorized) }
+            }
+        },
+        start: @MainActor (Locale, @escaping @MainActor (LiveSpeechAnalyzer.Event) -> Void) async -> LiveSpeechAnalyzer? = LiveSpeechAnalyzer.start,
+        result: @escaping @MainActor (LiveSpeechAnalyzer.Event) -> Void
+    ) async throws -> VoiceRecognition {
+        try Task.checkCancellation()
+        guard await microphone(!monitoring) else { throw Failure.microphone }
+        try Task.checkCancellation()
+        if modern {
+            guard let live = await start(locale, result) else { throw Failure.unavailable(locale.identifier) }
+            return .analyzer(live)
+        }
+        guard await speech(!monitoring) else { throw Failure.speech }
+        try Task.checkCancellation()
+        guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.supportsOnDeviceRecognition
+        else { throw Failure.unavailable(locale.identifier) }
+        return .legacy(recognizer)
+    }
+}
+
+enum DictationPhase {
+    typealias Instant = ContinuousClock.Instant
+    case authorizing
+    case continuous
+    case recording(started: Instant, text: String = "", changed: Instant? = nil, activity: Instant? = nil)
+    case finalizing(until: Instant)
+
+    var deadline: Instant? {
+        switch self {
+        case .authorizing, .continuous: return nil
+        case .recording(let start, _, let changed, let activity):
+            let limit = start + .seconds(60)
+            guard let changed else { return limit }
+            // The dock filters out 350 ms of brief pauses before showing its three-second countdown.
+            let silence = (activity ?? changed) + .milliseconds(3350)
+            return min(silence, changed + .seconds(6), limit)
+        case .finalizing(let until): return until
+        }
+    }
+
+    mutating func partial(_ text: String, at now: Instant) -> Instant? {
+        guard case .recording(let start, let previous, _, _) = self,
+              text != previous, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        self = .recording(started: start, text: text, changed: now)
+        return deadline
+    }
+
+    mutating func extend(at now: Instant) -> Bool {
+        guard case .recording(let start, let text, .some, _) = self,
+              let deadline, now < deadline else { return false }
+        self = .recording(started: start, text: text, changed: now)
+        return true
+    }
+
+    mutating func sample(level: Float, at now: Instant) {
+        guard level >= VoiceMeter.speechLevel, case .recording(let start, let text, let changed?, _) = self else { return }
+        self = .recording(started: start, text: text, changed: changed, activity: now)
+    }
+
+    enum FinishAction { case completeEmpty, endAudio, waitForResult }
+
+    mutating func finish(at now: Instant) -> FinishAction {
+        switch self {
+        case .authorizing: return .completeEmpty
+        case .recording, .continuous:
+            self = .finalizing(until: now + .seconds(8))
+            return .endAudio
+        case .finalizing: return .waitForResult
+        }
+    }
+}
+
+/// Segment timestamps restart at zero on each new Apple recognition task.
+struct DictationWords {
+    enum Action: Equatable { case rearm(String), finish(String), failure }
+    private var committed = ""
+    private var current = VoiceTranscript()
+    private(set) var text = ""
+
+    mutating func update(_ hypothesis: VoiceTranscript.Hypothesis, text override: String? = nil) -> String {
+        let phrase = current.update(hypothesis, text: override)
+        text = [committed, phrase].filter { !$0.isEmpty }.joined(separator: " ")
+        return text
+    }
+
+    mutating func terminal(final: Bool, phase: DictationPhase?, at now: ContinuousClock.Instant,
+                           noSpeech: Bool = false) -> Action {
+        let canRearm: Bool
+        switch phase {
+        case .continuous:
+            guard final || noSpeech else { return .failure }
+            canRearm = true
+        case .recording: canRearm = final && (phase?.deadline.map { now < $0 } ?? false)
+        default: canRearm = false
+        }
+        if canRearm {
+            committed = text
+            current = VoiceTranscript()
+            return .rearm(text)
+        }
+        // A silent replacement task can return "no speech" after endAudio.
+        return final || !committed.isEmpty ? .finish(text) : .failure
+    }
+}
+
+/// Keep the tap live across task boundaries. A final can arrive *after* the
+/// next word has started; replay recent whole buffers beyond its last segment.
+final class DictationInput {
+    private let lock = NSLock()
+    private var send: (AVAudioPCMBuffer) -> Void
+    private var elapsed = 0.0
+    private var tail: [(start: Double, buffer: AVAudioPCMBuffer)] = []
+
+    private let keepTail: Bool
+
+    init(keepTail: Bool = true, send: @escaping (AVAudioPCMBuffer) -> Void) {
+        self.send = send
+        self.keepTail = keepTail
+    }
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        lock.withLock {
+            send(buffer)
+            guard keepTail else { return }
+            if let copy = buffer.copy() as? AVAudioPCMBuffer {
+                tail.append((elapsed, copy))
+            }
+            elapsed += Double(buffer.frameLength) / buffer.format.sampleRate
+            tail.removeAll { $0.start < elapsed - 0.8 }
+        }
+    }
+
+    func replace(after end: Double?, send: @escaping (AVAudioPCMBuffer) -> Void) {
+        lock.withLock {
+            self.send = send
+            elapsed = 0
+            if let end, end > 0 {
+                for (start, buffer) in tail where start >= end {
+                    send(buffer)
+                    elapsed += Double(buffer.frameLength) / buffer.format.sampleRate
+                }
+            }
+            tail.removeAll(keepingCapacity: true)
+        }
+    }
+}
+
+struct SilenceProgress {
+    private var reported: ContinuousClock.Instant?
+
+    mutating func update(_ phase: DictationPhase?, at now: ContinuousClock.Instant) -> String? {
+        guard case .recording(_, _, .some, _) = phase, let deadline = phase?.deadline else {
+            guard reported != nil else { return nil }
+            reported = nil
+            return "0"
+        }
+        guard deadline != reported else { return nil }
+        reported = deadline
+        let remaining = max(.zero, deadline - now)
+        return String(Int(ceil(remaining / .milliseconds(1))))
+    }
+}
+
+enum VoicePlayback {
+    static func start(monitored: Bool, attempt: (Bool) throws -> Void) throws {
+        do { try attempt(monitored) }
+        catch {
+            guard monitored else { throw error }
+            try attempt(false)
+        }
+    }
+}
+
+struct PlaybackPhase {
+    enum Control: Equatable { case end, monitor(Bool) }
+    let speaking: Bool
+    let conversational: Bool
+
+    // JS may still consider this playback while `interrupt` crosses WebKit.
+    func control(_ op: String, enabled: Bool? = nil) -> Control? {
+        switch op {
+        case "stop" where speaking || conversational: return .end
+        case "monitor" where speaking && conversational: return enabled.map(Control.monitor)
+        case "monitor" where conversational && enabled == false: return .end
+        default: return nil
+        }
+    }
+}
+
+enum VoiceMeter {
+    static let speechLevel: Float = 0.10 // -54 dBFS
+    static func level(_ buffer: AVAudioPCMBuffer) -> Float {
+        guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
+        var rms: Float = 0
+        vDSP_rmsqv(samples, vDSP_Stride(buffer.stride), &rms, vDSP_Length(buffer.frameLength))
+        // Map -60...0 dBFS onto the display range.
+        return rms > 0 ? min(1, max(0, 1 + log10(rms) / 3)) : 0
+    }
+}
+
+@MainActor
+final class MonitorRecovery {
+    private var attempts = 0
+    private var pending: Task<Void, Never>?
+
+    func reset() {
+        pending?.cancel()
+        pending = nil
+        attempts = 0
+    }
+
+    @discardableResult
+    func restart(failed: Bool, start: @escaping @MainActor () -> Void) -> Task<Void, Never>? {
+        pending?.cancel()
+        guard attempts < 3 else { return nil }
+        attempts += 1
+        guard failed else {
+            start()
+            return nil
+        }
+        let delay = 200 * attempts
+        pending = Task {
+            do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+            guard !Task.isCancelled else { return }
+            start()
+        }
+        return pending
+    }
+}
+
+/// Count captured audio rather than elapsed time between recognition callbacks.
+struct SpeechGate {
+    private var echo: VoiceEcho
+    private var active = 0.0
+    private var span = 0.0
+    private var quiet = 0.0
+    private var candidate: String?
+    private var age = 0.0
+    private var discarded = ""
+    private var latest = ""
+
+    init(spoken: String) { echo = VoiceEcho(reply: spoken) }
+
+    mutating func sample(level: Float, seconds: Double) {
+        age += seconds
+        // -54 dBFS on the iOS meter. Only bridge a gap once speech resumes.
+        if level >= VoiceMeter.speechLevel {
+            if quiet >= 0.35 { discard() }
+            span += seconds + (active > 0 ? quiet : 0)
+            active += seconds
+            quiet = 0
+        } else {
+            quiet += seconds
+            // Allow a late transcript, but don't credit known playback echo.
+            if quiet >= 0.65 || (echo.isEcho && quiet >= 0.35) { discard() }
+        }
+    }
+
+    private mutating func discard() {
+        active = 0
+        span = 0
+        discarded = latest
+        candidate = nil
+        // The next phrase starts after the discarded recognition history.
+        _ = echo.filter("")
+    }
+
+    private func phrase(_ text: String) -> String {
+        guard !discarded.isEmpty, text.hasPrefix(discarded) else { return text }
+        return text.dropFirst(discarded.count).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func transcript(_ text: String) -> String {
+        echo.transcript(phrase(text))
+    }
+
+    mutating func heard(_ text: String) {
+        latest = text
+        let phrase = phrase(text)
+        let wasEcho = echo.isEcho
+        let previous = echo.transcript(phrase)
+        candidate = echo.filter(phrase)
+        // Start a fresh second at the echo boundary, not on each revision
+        // of the same user suffix. An unrelated first word keeps its audio.
+        if wasEcho || echo.isEcho || (candidate != nil && candidate != previous) {
+            active = 0
+            span = 0
+        }
+        age = 0
+    }
+
+    var interruption: String? {
+        guard span.nextUp >= 1, active >= 0.6 * span, age <= 1 else { return nil }
+        return candidate
+    }
+}
+
+/// A pooled page can outlive its time on screen. Bind each operation to both
+/// its document and a native token, even if a later page reuses the same JS id.
+@MainActor
+final class VoiceBridge: NSObject, WKScriptMessageHandler {
+    /// Page scripts cannot reach this handler: it lives in an isolated world
+    /// and records only genuine taps for the main frame.
+    static let intentWorldName = "CiaobotVoice"
+    static let intentScript = """
+    (() => {
+      const send = value => window.webkit.messageHandlers.ciaoVoiceIntent.postMessage(value);
+      addEventListener('click', e => { if (e.isTrusted) send('activate'); }, true);
+      addEventListener('keydown', e => {
+        if (e.isTrusted && e.code === 'KeyV' && e.ctrlKey && e.altKey &&
+            !e.shiftKey && !e.metaKey && !e.repeat) send('activate');
+      }, true);
+      addEventListener('pagehide', () => send('hide'), true);
+      document.addEventListener('visibilitychange', () => { if (document.hidden) send('hide'); });
+    })();
+    """
+
+    nonisolated static func listenLanguage(_ body: [String: Any]) -> String? {
+        guard Set(body.keys).isSubset(of: ["op", "id", "language", "continuous"]),
+              body["continuous"] == nil || body["continuous"] is Bool else { return nil }
+        return (body["language"] ?? "auto") as? String
+    }
+
+    private let server: Server
+    private weak var view: WKWebView?
+    private var location: URL?
+    private var id: String? { didSet { updateIdleTimer() } }
+    private(set) var activation = VoiceActivation()
+    var isRequestActive: Bool { id != nil }
+    private var conversation = false
+    private let idleOwner = UUID()
+    private static var idleOwners = Set<UUID>()
+
+    private static func holdIdleTimer(_ hold: Bool, owner: UUID) {
+        let wasEmpty = idleOwners.isEmpty
+        if hold { idleOwners.insert(owner) } else { idleOwners.remove(owner) }
+        if wasEmpty != idleOwners.isEmpty {
+            UIApplication.shared.isIdleTimerDisabled = !idleOwners.isEmpty
+        }
+    }
+
+    private func updateIdleTimer() {
+        Self.holdIdleTimer(conversation || id != nil, owner: idleOwner)
+    }
+
+    func setConversation(_ active: Bool, at url: URL?) {
+        if active { location = url }
+        conversation = active
+        updateIdleTimer()
+    }
+
+    deinit {
+        Task { @MainActor [idleOwner] in VoiceBridge.holdIdleTimer(false, owner: idleOwner) }
+    }
+    private var token = UUID()
+    private var silence = SilenceProgress()
+    private var dictation: DictationPhase? {
+        didSet {
+            if let remaining = silence.update(dictation, at: .now) {
+                emit("silence", text: remaining)
+            }
+        }
+    }
+    private var timer: Task<Void, Never>?
+    private var restoreAudioSession: (() -> Void)?
+    private var engine: AVAudioEngine?
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var recognition: SFSpeechRecognitionTask?
+    private var speaker: AVSpeechSynthesizer?
+    private var synthesis: Task<Void, Never>?
+    private var pendingMonitor: Bool?
+    private let recovery = MonitorRecovery()
+    private var player: AVAudioPlayerNode?
+    private var queued = 0
+    private var rendered = false
+    private var language = "auto"
+    private var spoken = ""
+    private var conversational = false
+    private var gate: SpeechGate?
+    private var monitoredHypothesis: VoiceTranscript.Hypothesis?
+    private var transcript = DictationWords()
+    private var inputStream: DictationInput?
+    private var recognizer: SFSpeechRecognizer?
+    private var preparing: Task<Void, Never>?
+    private var analyzer: LiveSpeechAnalyzer?
+    private var caption = ""
+    private var taskToken = UUID()
+    private var captureToken = UUID()
+
+    init(server: Server) {
+        self.server = server
+        super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(interrupted),
+            name: AVAudioSession.interruptionNotification, object: nil)
+    }
+
+    @objc private func interrupted(_ notification: Notification) {
+        guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+        stop()
+    }
+
+    private func visible(_ page: WKWebView) -> Bool {
+        let model = AppModel.shared
+        return model.selected?.id == server.id && model.selected?.origin == server.origin
+            && model.webViews.loadedView(for: server.id) === page
+            && model.pageState[server.id] == .ready
+            && !model.showingAddServer && !model.showingServers && !page.isLoading
+            && page.window?.windowScene?.activationState != .background && page.window != nil
+            && page.url.map(server.origin.matches) == true
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        let frame = message.frameInfo
+        let origin = frame.securityOrigin
+        guard server.origin.allowsVoice(mainFrame: frame.isMainFrame, scheme: origin.protocol,
+                                        host: origin.host, port: origin.port),
+              let page = message.webView, visible(page) else { return }
+        let foreground = page.window?.windowScene?.activationState == .foregroundActive
+        if message.name == "ciaoVoiceIntent" {
+            if foreground, message.body as? String == "activate" { activation.record() }
+            else { activation.clear() }
+            return
+        }
+        guard let body = message.body as? [String: Any] else { return }
+        handle(body, from: page, foreground: foreground)
+    }
+
+    func recordActivation(now: Date = Date()) {
+        activation.record(now: now)
+    }
+
+    func handle(_ body: [String: Any], from page: WKWebView, foreground: Bool) {
+        guard let op = body["op"] as? String else { return }
+        if op == "conversation" {
+            guard let active = body["active"] as? Bool, !active || foreground else { return }
+            setConversation(active, at: page.url)
+            return
+        }
+        guard let key = body["id"] as? String, !key.isEmpty else { return }
+        switch op {
+        case "monitor" where key == id, "stop" where key == id:
+            let phase = PlaybackPhase(speaking: speaker != nil, conversational: conversational)
+            switch phase.control(op, enabled: body["enabled"] as? Bool) {
+            case .end: complete("end")
+            case .monitor(let enabled): monitor(enabled)
+            case nil: break
+            }
+        case "extend" where key == id:
+            if dictation?.extend(at: .now) == true { scheduleDeadline() }
+        case "finish" where key == id && speaker == nil:
+            finish()
+        case "cancel" where key == id && speaker == nil:
+            complete("error", cancelled: true)
+        case "listen", "speak":
+            guard foreground else { return }
+            let language: String
+            if op == "listen" {
+                guard let selected = Self.listenLanguage(body) else { return }
+                language = selected
+                // Do not even interrupt playback for an unauthorized start.
+                guard activation.consume() else { return }
+            } else {
+                language = body["language"] as? String ?? "auto"
+            }
+            let requestedMonitor = body["monitor"] as? Bool
+            let monitored = requestedMonitor != nil && activation.canMonitor()
+            if op == "speak" { activation.beginPlayback(conversational: monitored) }
+            activation.interrupt(op)
+            if id != nil { complete(speaker == nil ? "error" : "end", cancelled: true) }
+            id = key
+            view = page
+            location = page.url
+            if op == "listen" {
+                dictation = .authorizing
+                let continuous = body["continuous"] as? Bool == true
+                preparing = Task { [weak self, token] in
+                    await self?.listen(language, continuous: continuous, token: token)
+                }
+            } else {
+                speak(body["text"] as? String ?? "", language: language, rate: body["rate"] as? Float,
+                      monitor: monitored ? requestedMonitor : nil, output: body["output"] as? String)
+            }
+        default: break
+        }
+    }
+
+    func locationChanged(to url: URL?) {
+        if location != url { stop() }
+    }
+
+    private func emit(_ type: String, text: String? = nil, mic: Float? = nil, output: Float? = nil) {
+        guard let id, let view, let location, view.url == location else { return }
+        activation.completed(type, text: text)
+        var detail: [String: Any] = ["id": id, "type": type]
+        detail["text"] = text
+        detail["mic"] = mic
+        detail["output"] = output
+        view.callAsyncJavaScript("""
+            if (location.href === expected) window.dispatchEvent(new CustomEvent('ciao-voice', {detail}));
+            """, arguments: ["expected": location.absoluteString, "detail": detail],
+            in: nil, in: .page, completionHandler: nil)
+    }
+
+    func stop() {
+        activation.clear()
+        setConversation(false, at: nil)
+        guard id != nil else { return }
+        complete(speaker == nil ? "error" : "end")
+    }
+
+    private func complete(_ type: String, text: String? = nil, cancelled: Bool = false) {
+        if type == "error" && !cancelled { conversation = false }
+        dictation = nil
+        emit(type, text: text)
+        id = nil
+        timer?.cancel()
+        timer = nil
+        token = UUID()
+        preparing?.cancel()
+        preparing = nil
+        stopPlayback()
+        endAudio()
+        captureToken = UUID()
+        analyzer?.cancel()
+        analyzer = nil
+        caption = ""
+        recognition?.cancel()
+        recognition = nil
+        gate = nil
+        monitoredHypothesis = nil
+        transcript = DictationWords()
+        conversational = false
+    }
+
+    private func stopPlayback() {
+        recovery.reset()
+        guard speaker != nil else { return }
+        synthesis?.cancel()
+        synthesis = nil
+        pendingMonitor = nil
+        speaker?.stopSpeaking(at: .immediate)
+        speaker = nil
+        if let player {
+            player.stop()
+            engine?.mainMixerNode.removeTap(onBus: 0)
+            self.player = nil
+        }
+        spoken = ""
+        queued = 0
+        rendered = false
+    }
+
+    private func finish() {
+        switch dictation?.finish(at: .now) {
+        case .completeEmpty: complete("final", text: "")
+        case .endAudio:
+            endAudio()
+            analyzer?.finish()
+            scheduleDeadline()
+        case .waitForResult, nil: break
+        }
+    }
+
+    // One timer covers the recording cap, silence and the final-result wait.
+    private func scheduleDeadline() {
+        timer?.cancel()
+        guard let deadline = dictation?.deadline else { return }
+        timer = Task { [weak self, token] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard !Task.isCancelled, let self, self.token == token else { return }
+            // Audio can extend the deadline without recreating a timer on every buffer.
+            if self.dictation?.deadline != deadline {
+                self.scheduleDeadline()
+                return
+            }
+            switch self.dictation {
+            case .recording: self.finish()
+            case .finalizing:
+                let text = self.analyzer == nil ? self.transcript.text : self.caption
+                if text.isEmpty { self.complete("error", text: "Dictation timed out.") }
+                else { self.complete("final", text: text) }
+            case .authorizing, .continuous, nil: break
+            }
+        }
+    }
+
+    private func endAudio() {
+        engine?.stop()
+        if inputStream != nil { engine?.inputNode.removeTap(onBus: 0) }
+        self.engine = nil
+        request?.endAudio()
+        request = nil
+        inputStream = nil
+        recognizer = nil
+        restoreAudioSession?()
+        restoreAudioSession = nil
+    }
+
+    static func dictationRequest() -> SFSpeechAudioBufferRecognitionRequest {
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.requiresOnDeviceRecognition = true
+        request.shouldReportPartialResults = true
+        return request
+    }
+
+    // AVAudioEngine invokes the tap on its audio thread, outside the main actor.
+    private nonisolated static func installTap(_ node: AVAudioNode,
+                                               stream: DictationInput? = nil,
+                                               report: @escaping @MainActor (Float, Double) -> Void) {
+        node.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+            stream?.append(buffer)
+            let level = VoiceMeter.level(buffer)
+            let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
+            DispatchQueue.main.async { report(level, seconds) }
+        }
+    }
+
+    private func configureSession(_ category: AVAudioSession.Category, mode: AVAudioSession.Mode) throws {
+        let session = AVAudioSession.sharedInstance()
+        if restoreAudioSession == nil {
+            let old = (session.category, session.mode, session.categoryOptions)
+            restoreAudioSession = {
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+                try? session.setCategory(old.0, mode: old.1, options: old.2)
+            }
+        }
+        try session.setCategory(category, mode: mode, options: category == .playAndRecord ? [.defaultToSpeaker] : [])
+        try session.setActive(true)
+    }
+
+    private func prepareRecognition(_ language: String, monitoring: Bool) async -> VoiceRecognition? {
+        let capture = captureToken
+        let locale = language == "auto" ? Locale.current : Locale(identifier: language)
+        do {
+            let source = try await VoiceRecognition.prepare(locale: locale, monitoring: monitoring) { [weak self] event in
+                guard let self, self.captureToken == capture else { return }
+                self.analyzed(event)
+            }
+            guard captureToken == capture, !Task.isCancelled else {
+                if case .analyzer(let live) = source { live.cancel() }
+                return nil
+            }
+            preparing = nil
+            guard let view, visible(view), location == view.url,
+                  !monitoring || view.window?.windowScene?.activationState == .foregroundActive else {
+                if case .analyzer(let live) = source { live.cancel() }
+                if !monitoring { stop() }
+                return nil
+            }
+            return source
+        } catch {
+            guard captureToken == capture, !Task.isCancelled else { return nil }
+            preparing = nil
+            // A missing model or permission must not stop the spoken reply.
+            if !monitoring { complete("error", text: error.localizedDescription) }
+            return nil
+        }
+    }
+
+    private func analyzed(_ event: LiveSpeechAnalyzer.Event) {
+        if speaker != nil {
+            switch event {
+            case .partial(let text):
+                gate?.heard(text)
+                checkInterruption()
+            case .final: restartMonitor(failed: false)
+            case .error: restartMonitor(failed: true)
+            }
+            return
+        }
+        switch event {
+        case .partial(let text):
+            caption = gate?.transcript(text) ?? text
+            partial(caption)
+        case .final(let text): complete("final", text: gate?.transcript(text) ?? text)
+        case .error: complete("error", text: "On-device dictation failed.")
+        }
+    }
+
+    private func listen(_ language: String, continuous: Bool, token: UUID) async {
+        guard self.token == token, let source = await prepareRecognition(language, monitoring: false) else { return }
+        do {
+            try configureSession(.record, mode: .measurement)
+            let engine = AVAudioEngine()
+            self.engine = engine
+            guard capture(engine, source: source) else {
+                complete("error", text: "No microphone available.")
+                return
+            }
+            try engine.start()
+            dictation = continuous ? .continuous : .recording(started: .now)
+            scheduleDeadline()
+        } catch {
+            complete("error", text: "Could not start the microphone.")
+        }
+    }
+
+    private func capture(_ engine: AVAudioEngine, source: VoiceRecognition) -> Bool {
+        let recognizer: SFSpeechRecognizer
+        switch source {
+        case .analyzer(let live):
+            analyzer = live
+            return attach(engine, stream: DictationInput(keepTail: false, send: live.append))
+        case .legacy(let legacy): recognizer = legacy
+        }
+        let request = Self.dictationRequest()
+        let stream = DictationInput(send: request.append)
+        guard attach(engine, stream: stream) else { return false }
+        transcript = DictationWords()
+        self.recognizer = recognizer
+        self.request = request
+        startTask(recognizer, request)
+        return true
+    }
+
+    private func attach(_ engine: AVAudioEngine, stream: DictationInput) -> Bool {
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else { return false }
+        inputStream = stream
+        Self.installTap(input, stream: stream) { [weak self, captureToken] level, seconds in
+            guard let self, self.captureToken == captureToken, self.inputStream != nil else { return }
+            self.emit("level", mic: level)
+            if self.speaker != nil {
+                self.gate?.sample(level: level, seconds: seconds)
+                self.checkInterruption()
+            } else {
+                self.dictation?.sample(level: level, at: .now)
+            }
+        }
+        return true
+    }
+
+    private func startTask(_ recognizer: SFSpeechRecognizer, _ request: SFSpeechAudioBufferRecognitionRequest) {
+        taskToken = UUID()
+        recognition = recognizer.recognitionTask(with: request) { [weak self, captureToken, taskToken] result, error in
+            DispatchQueue.main.async {
+                guard let self, self.captureToken == captureToken, self.taskToken == taskToken else { return }
+                self.recognized(result, error: error as NSError?)
+            }
+        }
+    }
+
+    private func recognized(_ result: SFSpeechRecognitionResult?, error: NSError?) {
+        let failed = error != nil
+        if speaker != nil {
+            if let result {
+                let hypothesis = VoiceTranscript.Hypothesis(result)
+                monitoredHypothesis = hypothesis
+                gate?.heard(hypothesis.text)
+                if checkInterruption() != nil {
+                    if result.isFinal || failed { terminal(result) }
+                    return
+                }
+            }
+            if failed || result?.isFinal == true { restartMonitor(failed: failed) }
+            return
+        }
+        if let result {
+            let hypothesis = VoiceTranscript.Hypothesis(result)
+            let text = transcript.update(hypothesis, text: gate?.transcript(hypothesis.text))
+            if !result.isFinal && !failed { partial(text) }
+        }
+        if failed || result?.isFinal == true {
+            // Apple also ends a task after a long pause with "No speech detected".
+            terminal(result, noSpeech: error?.domain == "kAFAssistantErrorDomain" && error?.code == 1110)
+        }
+    }
+
+    private func terminal(_ result: SFSpeechRecognitionResult?, noSpeech: Bool = false) {
+        switch transcript.terminal(final: result?.isFinal == true, phase: dictation, at: .now, noSpeech: noSpeech) {
+        case .finish(let text): complete("final", text: text)
+        case .failure: complete("error", text: "On-device dictation failed.")
+        case .rearm(let text):
+            guard let recognizer, let inputStream else { complete("final", text: text); return }
+            let next = Self.dictationRequest()
+            inputStream.replace(after: result.map { VoiceTranscript.Hypothesis($0) }?.end, send: next.append)
+            request = next
+            gate = nil // The new task has no playback history to strip.
+            startTask(recognizer, next)
+            partial(text)
+        }
+    }
+
+    private func partial(_ text: String) {
+        emit("partial", text: text)
+        if dictation?.partial(text, at: .now) != nil { scheduleDeadline() }
+    }
+
+    @discardableResult
+    private func checkInterruption() -> String? {
+        guard speaker != nil, let opening = gate?.interruption else { return nil }
+        let text: String
+        if analyzer != nil {
+            caption = opening
+            text = opening
+        } else if let hypothesis = monitoredHypothesis {
+            text = transcript.update(hypothesis, text: opening)
+        } else { return nil }
+        monitoredHypothesis = nil
+        // Leave the input tap, recognition task and operation id intact.
+        stopPlayback()
+        dictation = .recording(started: .now)
+        emit("level", output: 0)
+        emit("interrupt", text: text)
+        partial(text)
+        return text
+    }
+
+    private func restartMonitor(failed: Bool) {
+        stopMonitoring()
+        recovery.restart(failed: failed) { [weak self, captureToken] in
+            guard let self, self.captureToken == captureToken else { return }
+            self.monitor(true, rearming: true)
+        }
+    }
+
+    private func stopMonitoring() {
+        captureToken = UUID()
+        preparing?.cancel()
+        preparing = nil
+        analyzer?.cancel()
+        analyzer = nil
+        guard let engine, inputStream != nil else { return }
+        engine.inputNode.isVoiceProcessingInputMuted = true
+        engine.inputNode.removeTap(onBus: 0)
+        request?.endAudio()
+        self.request = nil
+        inputStream = nil
+        recognizer = nil
+        recognition?.cancel()
+        recognition = nil
+        gate = nil
+        monitoredHypothesis = nil
+        emit("level", mic: 0)
+    }
+
+    private func monitor(_ enabled: Bool, rearming: Bool = false) {
+        guard conversational, speaker != nil else { return }
+        if !enabled { recovery.reset() }
+        if pendingMonitor != nil {
+            pendingMonitor = enabled
+            return
+        }
+        if !enabled {
+            stopMonitoring()
+            return
+        }
+        guard let engine, inputStream == nil, preparing == nil,
+              let view, visible(view), view.window?.windowScene?.activationState == .foregroundActive else { return }
+        preparing = Task { [weak self, captureToken] in
+            guard let self, self.captureToken == captureToken,
+                  let source = await self.prepareRecognition(self.language, monitoring: true) else { return }
+            self.startMonitoring(engine, source: source, rearming: rearming)
+        }
+    }
+
+    private func startMonitoring(_ engine: AVAudioEngine, source: VoiceRecognition, rearming: Bool) {
+        // A terminal recognition task doesn't require restarting the player.
+        let paused = !rearming && engine.isRunning
+        if paused { engine.pause() }
+        do {
+            if !rearming {
+                try configureSession(.playAndRecord, mode: .voiceChat)
+                if !engine.inputNode.isVoiceProcessingEnabled {
+                    try engine.inputNode.setVoiceProcessingEnabled(true)
+                }
+            }
+            let input = engine.inputNode
+            if capture(engine, source: source) {
+                input.isVoiceProcessingInputMuted = false
+                gate = SpeechGate(spoken: spoken)
+            } else {
+                input.isVoiceProcessingInputMuted = true
+                restartMonitor(failed: true)
+            }
+            if paused { try engine.start() }
+        } catch {
+            monitor(false)
+            do {
+                try configureSession(.playback, mode: .spokenAudio)
+                if paused { try engine.start() }
+            } catch { complete("error", text: "Could not resume voice playback.") }
+        }
+    }
+
+    private func speak(_ text: String, language: String, rate: Float?, monitor: Bool?, output: String?) {
+        guard !text.isEmpty else { complete("end"); return }
+        let speaker = AVSpeechSynthesizer()
+        self.speaker = speaker
+        self.language = language
+        spoken = text
+        engine = AVAudioEngine()
+        do { try configureSession(.playback, mode: .spokenAudio) }
+        catch { complete("error", text: "Could not activate voice playback."); return }
+        // Omitted means standalone Listen. Explicit false allows a later unmute.
+        conversational = monitor != nil
+        if let speed = PhononPlayback.rate(output: output, speed: rate ?? 1,
+                                           supported: PhononPlayback.supports(language: language)) {
+            pendingMonitor = monitor
+            emit("loading", text: "Preparing Phonon · Toby…")
+            synthesis = Task { [weak self, token] in
+                let result = await PhononPlayback.stream { send in
+                    try await PhononSpeech.render(text, onBuffer: send)
+                } receive: { [weak self] buffer in
+                    guard let self, self.token == token, self.speaker === speaker else { return }
+                    if self.player == nil {
+                        self.emit("ready")
+                        self.resumeMonitor()
+                    }
+                    self.enqueue(buffer, rate: speed)
+                }
+                guard let self, self.token == token, self.speaker === speaker else { return }
+                self.synthesis = nil
+                switch result {
+                case .finish: self.enqueue(nil)
+                case .fallback:
+                    self.emit("fallback", text: "Phonon unavailable. Using Apple voice.")
+                    self.resumeMonitor()
+                    self.speakApple(rate: rate)
+                case .cancelled: break
+                }
+            }
+            return
+        }
+        if monitor == true { self.monitor(true) }
+        speakApple(rate: rate)
+    }
+
+    private func resumeMonitor() {
+        let enabled = pendingMonitor
+        pendingMonitor = nil
+        if enabled == true { monitor(true) }
+    }
+
+    private func speakApple(rate: Float?) {
+        guard let speaker else { return }
+        let utterance = AVSpeechUtterance(string: spoken)
+        utterance.voice = AVSpeechSynthesisVoice(language: language == "auto" ? nil : language)
+        let speed = AVSpeechUtteranceDefaultSpeechRate * (rate ?? 1)
+        utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate, max(AVSpeechUtteranceMinimumSpeechRate, speed))
+        Self.render(speaker, utterance: utterance) { [weak self, token] buffer in
+            guard let self, self.token == token, self.speaker != nil else { return }
+            self.enqueue(buffer)
+        }
+    }
+
+    private nonisolated static func render(_ speaker: AVSpeechSynthesizer, utterance: AVSpeechUtterance,
+                                           receive: @escaping @MainActor (AVAudioPCMBuffer?) -> Void) {
+        speaker.write(utterance) { buffer in
+            DispatchQueue.main.async { receive(buffer as? AVAudioPCMBuffer) }
+        }
+    }
+
+    // Synthesis runs ahead of the speaker. Meter the rendered mixer and wait for
+    // the last buffer to reach the device before handing the turn back to JS.
+    private func enqueue(_ buffer: AVAudioPCMBuffer?, rate: Float = 1) {
+        guard let engine, speaker != nil else { return }
+        guard let buffer, buffer.frameLength > 0 else {
+            guard player != nil else { complete("error", text: "The voice produced no audio."); return }
+            rendered = true
+            if queued == 0 { complete("end") }
+            return
+        }
+        if player == nil {
+            let monitored = AVAudioSession.sharedInstance().category == .playAndRecord
+            do {
+                try VoicePlayback.start(monitored: monitored) { withInput in
+                    var graph = engine
+                    if monitored && !withInput {
+                        // No buffer has been scheduled yet. Discard the failed
+                        // voice-processing graph, not the first words of the reply.
+                        recovery.reset()
+                        stopMonitoring()
+                        engine.stop()
+                        engine.mainMixerNode.removeTap(onBus: 0)
+                        player = nil
+                        try configureSession(.playback, mode: .spokenAudio)
+                        graph = AVAudioEngine()
+                        self.engine = graph
+                    }
+                    try startPlayer(graph, format: buffer.format, rate: rate)
+                }
+            } catch {
+                complete("error", text: "Could not start voice playback.")
+                return
+            }
+        }
+        guard let player else { return }
+        queued += 1
+        Self.schedule(buffer, on: player) { [weak self, token] in
+            guard let self, self.token == token, self.player != nil else { return }
+            self.queued -= 1
+            if self.rendered && self.queued == 0 { self.complete("end") }
+        }
+        if !player.isPlaying { player.play() }
+    }
+
+    private func startPlayer(_ engine: AVAudioEngine, format: AVAudioFormat, rate: Float) throws {
+        let node = AVAudioPlayerNode()
+        engine.attach(node)
+        if rate == 1 {
+            engine.connect(node, to: engine.mainMixerNode, format: format)
+        } else {
+            let pitch = AVAudioUnitTimePitch()
+            pitch.rate = rate
+            engine.attach(pitch)
+            engine.connect(node, to: pitch, format: format)
+            engine.connect(pitch, to: engine.mainMixerNode, format: format)
+        }
+        player = node
+        Self.installTap(engine.mainMixerNode) { [weak self, token] level, _ in
+            guard let self, self.token == token, self.player != nil else { return }
+            self.emit("level", output: level)
+        }
+        try engine.start()
+    }
+
+    private nonisolated static func schedule(_ buffer: AVAudioPCMBuffer, on player: AVAudioPlayerNode,
+                                             played: @escaping @MainActor @Sendable () -> Void) {
+        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { @Sendable _ in
+            DispatchQueue.main.async { played() }
+        }
+    }
+}

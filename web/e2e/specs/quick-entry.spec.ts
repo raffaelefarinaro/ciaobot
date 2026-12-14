@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { attachComposerFile, horizontalOverflow, isolate } from '../support/app'
+import { attachComposerFile, horizontalOverflow, isolate, spillingComposerChips } from '../support/app'
 
 /**
  * The quick entry page (`/quick`) that Ciaobot for Mac's New Chat panel hosts:
@@ -69,16 +69,11 @@ test('renders only the wordmark header and the composer and posts hello and its 
 })
 
 // The panel floats over other apps, so a small wordmark header names it. At
-// 320px the chips spill on Home too (a separate bug), so chip containment is
-// asserted only at 680px; the header, the text field, Send and the page width
-// hold at both.
-const spillingChips = (page: Page) => page.evaluate(() =>
-  [...document.querySelectorAll<HTMLElement>('.composer-bar .composer-chip')]
-    .filter(chip => chip.scrollWidth > chip.clientWidth)
-    .map(chip => chip.className))
+// every width the header, the text field, Send and the page width hold, and
+// both chips keep their content (dropdown arrow included) inside their border.
 
 for (const theme of ['light', 'dark'] as const) {
-  for (const width of [680, 320]) {
+  for (const width of [680, 360, 320]) {
     test(`heads the panel with the Ciaobot wordmark at ${width}px in the ${theme} theme`, async ({ page }, testInfo) => {
       await page.setViewportSize({ width, height: 240 })
       await page.addInitScript(t => localStorage.setItem('ciao-theme', t), theme)
@@ -98,7 +93,7 @@ for (const theme of ['light', 'dark'] as const) {
       const composerBox = (await page.locator('.composer-surface').boundingBox())!
       expect(logoBox.height).toBeLessThanOrEqual(16)
       expect(logoBox.y + logoBox.height).toBeLessThanOrEqual(composerBox.y)
-      if (width === 680) expect(await spillingChips(page)).toEqual([])
+      expect(await spillingComposerChips(page)).toEqual([])
       expect((await prompt(page).boundingBox())!.width).toBeGreaterThan(width / 2)
       await expect(send(page)).toBeInViewport({ ratio: 1 })
       await expect.poll(async () => (await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
