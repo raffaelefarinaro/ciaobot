@@ -1,5 +1,5 @@
 <template>
-  <section class="home-intake" :class="{ 'home-intake--quick': quick, 'home-intake--voice': !!voiceControls }" aria-labelledby="home-intake-title">
+  <section class="home-intake" :class="{ 'home-intake--quick': quick, 'home-intake--voice': nativeVoice }" aria-labelledby="home-intake-title">
     <!-- The composer is the page's subject, so it carries no visible headline;
          the heading stays for the document outline and screen readers. -->
     <h1 id="home-intake-title" class="sr-only">Start new work</h1>
@@ -161,7 +161,7 @@
              "New chat" without one (it opens an empty chat in the project the
              chip names). -->
         <button
-          v-if="!voiceControls || voiceControls.inline || hasDraft || starting"
+          v-if="!nativeVoice || voiceControls?.inline || hasDraft || starting"
           type="submit"
           class="send-btn"
           :disabled="starting || inPlacePending > 0 || !hasProjects || (quick && !prompt.trim())"

@@ -117,6 +117,45 @@ describe('HomeIntake voice controls', () => {
     wrapper.unmount()
   })
 
+  it('keeps Send out of an empty bar while the voice controls load', async () => {
+    native()
+    const store = useProjectStore()
+    store.projects = [{ project_id: 'general', name: 'General', workspace: 'personal', order: 0 }] as unknown as typeof store.projects
+    store.activeWorkspace = 'personal'
+    const wrapper = mount(HomeIntake, { attachTo: document.body })
+    // The bridge decides the bar, not the lazy chunk: no Send → Start swap after load.
+    expect(wrapper.find('.composer-bar button[type="submit"]').exists()).toBe(false)
+    await vi.dynamicImportSettled()
+    await flushPromises()
+    expect(wrapper.find('.composer-bar button[type="submit"]').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="Start voice mode"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it.each(['send', 'stop', 'edit'] as const)('only sent corrections accompany the matching draft (%s)', async how => {
+    native()
+    const { wrapper, prompt, bar, sendMessage } = await setup()
+    await bar().get('[aria-label="Dictate"]').trigger('click')
+    const id = listenId()
+    voiceEvent({ id, type: 'partial', text: 'first' })
+    await nextTick()
+    await prompt().setValue('FirstName')
+    if (how === 'send') await wrapper.get('form').trigger('submit')
+    else await bar().get('[aria-label="Stop dictation"]').trigger('click')
+    voiceEvent({ id, type: 'final', text: 'first' })
+    await flushPromises()
+    if (how !== 'send') {
+      expect(sendMessage).not.toHaveBeenCalled()
+      if (how === 'edit') await prompt().setValue('FirstName again')
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+    }
+    expect(sendMessage).toHaveBeenCalledTimes(1)
+    expect(sendMessage.mock.calls[0][1]).toBe(how === 'edit' ? 'FirstName again' : 'FirstName')
+    expect(sendMessage.mock.calls[0][4]).toEqual(how === 'edit' ? undefined : [{ heard: 'first', intended: 'FirstName' }])
+    wrapper.unmount()
+  })
+
   it('Start voice mode on Home opens a new chat armed for voice mode', async () => {
     native()
     const { wrapper, bar, newChatInProject, sendMessage } = await setup()

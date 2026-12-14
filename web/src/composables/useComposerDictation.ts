@@ -55,8 +55,15 @@ export function useComposerDictation(
     },
   })
   // Keep spelling evidence only while this exact draft is in the composer.
+  // A draft that is a prop (Home) catches up to dictation's own write a
+  // render later, so only text dictation did not write drops the evidence.
   let corrections: LiveDictation['corrections'] = []
-  watch(draft, () => { corrections = [] }, { flush: 'sync' })
+  let written: string | undefined
+  function clearCorrections() {
+    corrections = []
+    written = undefined
+  }
+  watch(draft, text => { if (text !== written) clearCorrections() }, { flush: 'sync' })
   const composition = ref<string>()
 
   function startDictation() {
@@ -126,6 +133,7 @@ export function useComposerDictation(
         return
       }
       const previous = corrections
+      written = text
       draft.value = text
       corrections = action === 'recover' ? [] : [...previous, ...(heard ?? [])]
       const el = input.value
@@ -206,6 +214,6 @@ export function useComposerDictation(
     confirmDictationExit,
     /** Spelling corrections heard in the current draft, for its send. */
     corrections: () => corrections,
-    clearCorrections() { corrections = [] },
+    clearCorrections,
   }
 }
