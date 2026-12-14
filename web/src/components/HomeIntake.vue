@@ -12,7 +12,6 @@
 
     <SlashCommandPicker
       v-if="slash.visible.value"
-      class="home-intake-commands"
       :commands="slash.matches.value"
       :highlight="slash.highlight.value"
       @pick="slash.insert($event)"
@@ -872,17 +871,6 @@ defineExpose({
 .home-intake--quick {
   width: 100%;
   margin: 0;
-}
-
-.home-intake-commands {
-  margin-bottom: 6px;
-}
-
-/* The Home form's lid: the shared rule drops the bottom border so the chat
-   picker sits flush on its composer, but here the list closes above the form. */
-.home-intake-commands.commands-picker {
-  border-bottom: 1px solid var(--border);
-  border-radius: 10px;
 }
 
 .home-intake-form { position: relative; }

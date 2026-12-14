@@ -71,7 +71,7 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
   min-height: 32px;
   padding: 0 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-pill);
   background: var(--bg-elev);
   color: var(--fg2);
   font: inherit;
@@ -134,7 +134,7 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
   justify-content: center;
   width: 36px;
   height: 36px;
-  border-radius: 8px;
+  border-radius: var(--radius-pill);
   color: var(--fg2);
   transition: background 120ms var(--ease), color 120ms var(--ease);
 }
@@ -147,7 +147,7 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
   height: 36px;
   padding: 0;
   border: 0;
-  border-radius: 9px;
+  border-radius: var(--radius-pill);
   cursor: pointer;
   transition: background 120ms var(--ease), transform 120ms var(--ease);
   background: var(--accent);
@@ -178,11 +178,6 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
 }
 @media (max-width: 767px) {
   .composer-surface .chat-input { padding: 12px; line-height: 1.25; min-height: var(--touch); }
-}
-@media (max-width: 768px) and (pointer: coarse) {
-  .composer-surface .composer-chip,
-  .composer-surface .image-btn,
-  .composer-surface .send-btn { border-radius: 999px; }
 }
 @container chat-composer (max-width: 320px) {
   .composer-surface .composer-kbd { display: none; }

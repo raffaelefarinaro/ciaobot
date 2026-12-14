@@ -70,7 +70,7 @@ import { isApplePlatform } from '../../lib/platform'
 
 const shortcutIds = Object.keys(DEFAULT_SHORTCUTS) as ShortcutId[]
 const shortcutGroups: { title: string; detail: string; ids: ShortcutId[] }[] = [
-  { title: 'Chats', detail: 'Start, move between and close chats.', ids: ['newChat', 'archiveChat', 'modelPicker', 'closeChat', 'previousChat', 'nextChat'] },
+  { title: 'Chats', detail: 'Start, move between and close chats.', ids: ['newChat', 'archiveChat', 'modelPicker', 'closeChat', 'previousChat', 'nextChat', 'recentChats'] },
   { title: 'Sidebar and text size', detail: 'Show the sidebar and adjust the text.', ids: ['toggleSidebar', 'fontIncrease', 'fontDecrease'] },
   { title: 'Side-by-side chats', detail: 'Open two chats and move focus between them.', ids: ['splitChat', 'focusPaneLeft', 'focusPaneRight'] },
   { title: 'Workspaces', detail: 'Number shortcuts follow the workspace order in the sidebar.', ids: shortcutIds.filter(id => id.startsWith('workspace')) },

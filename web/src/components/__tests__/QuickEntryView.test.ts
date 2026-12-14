@@ -129,6 +129,25 @@ describe('QuickEntryView', () => {
     expect(wrapper!.find('.intake-stub').exists()).toBe(true)
   })
 
+  it('heads the panel with the Ciaobot wordmark: one accessible name, no focus stop', async () => {
+    const view = await mountView()
+    const header = view.get('.quick-entry-header')
+    // It leads the page, before the composer.
+    expect(view.get('main').element.firstElementChild).toBe(header.element)
+    const imgs = header.findAll('img')
+    expect(imgs).toHaveLength(1)
+    expect(imgs[0].attributes('alt')).toBe('Ciaobot')
+    expect(header.findAll('a, button, input, [tabindex]')).toHaveLength(0)
+    expect(header.attributes('aria-hidden')).toBeUndefined()
+    view.unmount()
+
+    // The header stays when the composer cannot load, so the alert still reads as Ciaobot's.
+    fetchMock.mockRejectedValueOnce(new TypeError('offline'))
+    const offline = await mountView()
+    expect(offline.find('.quick-entry-header img[alt="Ciaobot"]').exists()).toBe(true)
+    expect(offline.get('[role="alert"]').text()).toMatch(/isn't reachable/)
+  })
+
   it('posts hello in every state', async () => {
     fetchMock.mockResolvedValueOnce(response(401))
     let view = await mountView()

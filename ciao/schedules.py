@@ -199,6 +199,7 @@ SYSTEM_STATE_FIELDS = {
     "last_status",
     "last_recovered_on",
     "last_dispatch_id",
+    "classifying_dispatch_id",
     "last_completed_on",
     "workspace",
     "model",
@@ -1241,7 +1242,7 @@ def run_failed_since(entry: "ScheduleEntry", when: datetime) -> bool:
 
 
 def stamp_run_outcome(
-    entry: "ScheduleEntry", dispatch_id: str, status: str
+    entry: "ScheduleEntry", dispatch_id: str, status: str, *, classifying: bool = False,
 ) -> bool:
     """Record one run's outcome on the stored row. True when the row changed.
 
@@ -1265,19 +1266,28 @@ def stamp_run_outcome(
     costs no write.
     """
     changed = False
-    if status in COMPLETED_RUN_STATUSES:
+    # While classification awaits a possible retry, the current dispatch's
+    # clean status protects it at restart without granting irreversible credit.
+    # A superseded dispatch can no longer own a retry on this row.
+    current = dispatch_is_current(entry, dispatch_id)
+    if current:
+        marker = dispatch_id if classifying else ""
+        if entry.classifying_dispatch_id != marker:
+            entry.classifying_dispatch_id = marker
+            changed = True
+    if status in COMPLETED_RUN_STATUSES and not (classifying and current):
         slot = dispatch_slot(dispatch_id)
         if slot and slot > (entry.last_completed_on or ""):
             entry.last_completed_on = slot
             changed = True
-    if dispatch_is_current(entry, dispatch_id) and entry.last_status != status:
+    if current and entry.last_status != status:
         entry.last_status = status
         changed = True
     return changed
 
 
 def settle_retrying_runs(store: "ScheduleStore", chat_id: str, status: str) -> bool:
-    """Write a network-retried run's final outcome. True when any row changed.
+    """Write a retried run's final outcome. True when any row changed.
 
     Only rows still saying "retrying" for this run chat are touched. A newer
     dispatch overwrites "retrying" with "running", so a row in that state still
@@ -1289,9 +1299,14 @@ def settle_retrying_runs(store: "ScheduleStore", chat_id: str, status: str) -> b
             continue
         base = dataclasses.replace(entry)
         if stamp_run_outcome(entry, entry.last_dispatch_id, status):
+            def still_retrying(current: ScheduleEntry, expected: ScheduleEntry = base) -> None:
+                if (current.last_dispatch_id != expected.last_dispatch_id
+                        or current.last_run_chat_id != chat_id or current.last_status != RUN_STATUS_RETRYING):
+                    raise ScheduleConflict("Schedule run changed")
+
             try:
-                store.replace(entry, base=base)
-            except ScheduleNotFound:
+                store.replace(entry, base=base, authorize=still_retrying)
+            except (ScheduleNotFound, ScheduleConflict):
                 continue
             changed = True
     return changed
@@ -1384,6 +1399,9 @@ class ScheduleEntry:
     # manual "Run now" started just before the cron slot) paired the newer
     # timestamp with the older run's result (issue #490).
     last_dispatch_id: str = ""
+    # A clean result awaiting the final retry check. A completed slot can
+    # have a second dispatch, so its completion day cannot identify this phase.
+    classifying_dispatch_id: str = ""
     # The latest occurrence day (YYYY-MM-DD, entry tz) for which *some* dispatch
     # produced a completed run — the slot it was dispatched for, not the day it
     # happened to finish on. Unlike ``last_status`` this is not scoped to the
@@ -1483,6 +1501,7 @@ RUN_STATE_FIELDS = frozenset({
     "last_status",
     "last_recovered_on",
     "last_dispatch_id",
+    "classifying_dispatch_id",
     "last_completed_on",
     "run_count",
     "fail_streak",
@@ -3025,6 +3044,7 @@ class ScheduleManager:
         | None = None,
         chat_busy: Callable[[str], bool] | None = None,
         chat_dispatchable: Callable[[ScheduleEntry], bool] | None = None,
+        recoverable_chat: Callable[[ScheduleEntry], bool] | None = None,
         target_refusal: Callable[[ScheduleEntry], str] | None = None,
         admission_closed: Callable[[], bool] | None = None,
         on_change: Callable[[], None] | None = None,
@@ -3064,6 +3084,7 @@ class ScheduleManager:
         self._prepare_chat = prepare_chat
         self._chat_busy = chat_busy
         self._chat_dispatchable = chat_dispatchable
+        self._recoverable_chat = recoverable_chat
         # Why an entry's target is refused, or '' when it may run. The engine
         # owns that rule (its Memory project holds its own passes), and the
         # scheduler asks before it dispatches: a run that never happens must
@@ -3412,6 +3433,12 @@ class ScheduleManager:
             slot_day = (
                 last_expected.date().isoformat() if last_expected is not None else ""
             )
+        # Preserve a clean turn still in archive classification before its
+        # dispatch identity is replaced. Its retry can no longer own this row.
+        if (entry.last_status == "ok" and entry.last_dispatch_id
+                and entry.classifying_dispatch_id == entry.last_dispatch_id):
+            stamp_run_outcome(entry, entry.last_dispatch_id, "ok")
+        entry.classifying_dispatch_id = ""
         dispatch_id = new_dispatch_id(slot_day)
         entry.last_dispatch_id = dispatch_id
         if is_agent_routine(entry) if agent_routine is None else agent_routine:
@@ -4071,9 +4098,16 @@ class ScheduleManager:
         repaired: list[str] = []
         for entry in self._store.list_entries():
             base = dataclasses.replace(entry)
-            if entry.last_status != "running":
-                continue
             if entry.schedule_id in self._dispatched_ids:
+                continue
+            if (entry.last_status == "ok" and entry.last_dispatch_id
+                    and entry.classifying_dispatch_id == entry.last_dispatch_id):
+                # A restart during archive classification left a clean status
+                # but no final slot credit. No classifier is left to recheck.
+                if stamp_run_outcome(entry, entry.last_dispatch_id, "ok"):
+                    self._persist(entry, base)
+                continue
+            if entry.last_status != "running":
                 continue
             entry.last_status = "error"
             self._persist(entry, base)
@@ -4173,6 +4207,11 @@ class ScheduleManager:
             run_failed_since(entry, last_expected)
             and entry.last_recovered_on != expected_day
         )
+        # A fresh result chat with its own Retry already owns recovery.
+        # A later slot, or a crash without a usable retry, still catches up.
+        if (recovering and not entry.web_chat_id and entry.last_run_chat_id
+                and self._recoverable_chat and self._recoverable_chat(entry)):
+            return None
         if not recovering:
             if entry.last_triggered_on and entry.last_triggered_on >= expected_day:
                 return None

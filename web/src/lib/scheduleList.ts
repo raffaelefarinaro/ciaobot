@@ -142,11 +142,19 @@ export function relativeWhen(iso: string | null | undefined, now: number = Date.
  * progress (the working grid), a clean last run (the done tick), or nothing
  * yet. A missed slot outranks everything: it is the one the owner must act on.
  */
-export type LastRunState = 'missed' | 'failed' | 'working' | 'done' | 'none'
+export type LastRunState = 'missed' | 'failed' | 'retrying' | 'working' | 'done' | 'none'
 
 /** A missed slot that was never dispatched, as opposed to one whose run failed. */
 export function slotNeverRan(s: Schedule): boolean {
   return s.missed && s.missed_reason !== 'failed'
+}
+
+/** A fixed chat can host multiple runs. Only a pending retry is unambiguous there. */
+export function recoveryChatId(s: Schedule): string | null {
+  if (isOwnedLoop(s) || !s.last_run_chat_id) return null
+  if (s.last_status === 'retrying') return s.last_run_chat_id
+  if (s.web_chat_id || s.missed_reason === 'not_run') return null
+  return s.last_status === 'error' || s.missed_reason === 'failed' ? s.last_run_chat_id : null
 }
 
 export function lastRunState(s: Schedule, isStreaming: (chatId: string) => boolean): LastRunState {
@@ -155,12 +163,12 @@ export function lastRunState(s: Schedule, isStreaming: (chatId: string) => boole
   // chat, or an enabled entry that missed a slot or failed. A run that stopped
   // on a question or an approval ('skipped') is not one: its chat carries the
   // needs-you signal itself.
-  // The server also reports a slot whose run started and failed as missed (so
-  // Run all can recover it); that one ran, so it reads as failed, dated by its run.
+  // A failed slot is also reported as missed, but it ran: date it by its run.
   if (scheduleNeedsAttention(s)) return s.last_status !== 'missing-chat' && slotNeverRan(s) ? 'missed' : 'failed'
   if (s.last_status === 'running'
     || (!!s.last_run_chat_id && isStreaming(s.last_run_chat_id))
     || (s.enabled && !!s.web_chat_id && isStreaming(s.web_chat_id))) return 'working'
+  if (s.last_status === 'retrying') return 'retrying'
   // A clean status with no run on record (an imported entry) says nothing yet.
   if (s.last_status === 'ok' && (s.last_dispatched_at || s.last_triggered_on)) return 'done'
   return 'none'
@@ -168,6 +176,7 @@ export function lastRunState(s: Schedule, isStreaming: (chatId: string) => boole
 
 /** The word beside the state's glyph ('' where the glyph needs none on screen). */
 export function lastRunWord(s: Schedule, state: LastRunState): string {
+  if (state === 'retrying') return 'retrying'
   if (state === 'missed') return 'missed'
   if (state === 'failed') {
     if (s.last_status === 'missing-chat') return 'chat deleted'
@@ -178,6 +187,7 @@ export function lastRunWord(s: Schedule, state: LastRunState): string {
 
 /** The state in words for assistive tech and the glyph's tooltip. */
 export function lastRunLabel(s: Schedule, state: LastRunState): string {
+  if (state === 'retrying') return 'Retrying automatically'
   if (state === 'missed') return 'Missed a run'
   if (state === 'failed') {
     if (s.last_status === 'missing-chat') return 'Its chat was deleted, so it is turned off'

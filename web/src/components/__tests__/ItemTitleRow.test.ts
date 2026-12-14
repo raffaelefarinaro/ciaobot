@@ -25,19 +25,20 @@ describe('ItemTitleRow', () => {
     expect(wrapper.emitted('close')).toHaveLength(1)
   })
 
-  it('hides close on a phone, and the hosts fold their actions with the shared CSS', () => {
+  it('hides close on a phone, and schedules and tasks use the shared action styles', () => {
     const here = join(__dirname, '..')
     expect(readFileSync(join(here, 'ItemTitleRow.vue'), 'utf8')).toMatch(/@media \(max-width: 767px\)\s*\{\s*\.close-btn \{ display: none; \}/)
     const fold = readFileSync(join(here, 'headerFold.css'), 'utf8')
     expect(fold).toMatch(/min-width: 768px[^}]*\.fold-phone/)
     expect(fold).toMatch(/max-width: 767px[^}]*\.fold-wide/)
-    for (const host of ['SchedulePanel.vue', 'ProjectView.vue', 'TaskWorkspaceSurface.vue']) {
+    for (const host of ['SchedulePanel.vue', 'TaskWorkspaceSurface.vue']) {
       const source = readFileSync(join(here, host), 'utf8')
       expect(source, host).toContain('<style scoped src="./headerFold.css">')
       expect(source, host).toContain('<ItemTitleRow')
     }
-    // ProjectView folded its actions with a media-query listener; it is CSS now.
-    expect(readFileSync(join(here, 'ProjectView.vue'), 'utf8')).not.toContain('matchMedia(')
+    const project = readFileSync(join(here, 'ProjectView.vue'), 'utf8')
+    expect(project).toContain('<ItemTitleRow')
+    expect(project).not.toContain('matchMedia(')
     expect(readFileSync(join(here, 'ChatPanel.vue'), 'utf8')).toContain('<ItemTitleRow')
   })
 })

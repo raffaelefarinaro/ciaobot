@@ -392,21 +392,23 @@ describe('MemoryMapView keyboard and touch access', () => {
 
   it('repaints filters without moving settled clusters or running physics again', async () => {
     apiGet.mockImplementation(async (url: string) => url.includes('shared-brain-graph') ? sharedPayload() : graphPayload())
+    // Advance within frames for the warmup budget and between frames for cooling.
+    let frameTime = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => ++frameTime)
     let frame: FrameRequestCallback | undefined
     vi.stubGlobal('requestAnimationFrame', vi.fn((callback: FrameRequestCallback) => { frame = callback; return 1 }))
     const runFrame = () => {
       const callback = frame
       frame = undefined
-      callback?.(performance.now())
+      frameTime += 50
+      callback?.(frameTime)
     }
     const { wrapper, mm } = await mountGraph()
     const layout = vi.mocked(stepSimulation)
     runFrame()
     expect(layout).toHaveBeenCalled()
     // Settle the current run before changing filters.
-    const now = vi.spyOn(performance, 'now').mockImplementation(() => Number.MAX_SAFE_INTEGER)
-    for (let n = 0; n < 120; n++) runFrame()
-    now.mockRestore()
+    for (let n = 0; frame && n < 120; n++) runFrame()
     expect(frame).toBeUndefined()
     layout.mockClear()
     vi.mocked(fitCameraFor).mockClear()
@@ -983,6 +985,8 @@ describe('MemoryMapView sections', () => {
     expect(mm.section).toBe('queue')
     expect(apiGet).toHaveBeenCalledWith('/api/memory/unsure?workspace=personal')
     const panel = wrapper.get('.mu')
+    expect(panel.findAll('.rq-row-title').map(t => t.text())).toEqual(['Do you prefer tea?'])
+    await panel.get('.mu-group-title').trigger('click')
     expect(panel.findAll('.rq-row-title').map(t => t.text())).toEqual(['Do you prefer tea?', 'Ada is a client.'])
     expect(panel.text()).toContain('Previously checked')
     // The rail: how it works, with the counts, and the Always loaded window.

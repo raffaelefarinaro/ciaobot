@@ -101,6 +101,45 @@ test.describe('project title rail, desktop', () => {
     await isolate(page, `project-rail-desktop-${testInfo.workerIndex}-${testInfo.title.length}`)
   })
 
+  test('a narrow desktop project pane gives the title room and folds actions into the menu', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('ciao:sidebar-width', '500'))
+    await page.route('**/api/projects', async route => {
+      const response = await route.fetch()
+      const projects = await response.json()
+      await route.fulfill({
+        response,
+        json: projects.map((project: { project_id: string }) => project.project_id === NOTES
+          ? { ...project, name: 'Kitchen renovation', vault_folder: 'projects/active/kitchen' }
+          : project),
+      })
+    })
+    await boot(page, `/project/${NOTES}`, CURRENT)
+    const header = page.locator('.project-view .pane-header')
+    const title = page.locator(`${CURRENT} .title-rail-title`)
+    const newChat = header.getByRole('button', { name: 'New chat' })
+    const complete = header.getByRole('button', { name: 'Complete', exact: true })
+    const actions = header.getByRole('button', { name: 'Project actions' })
+
+    await expect(newChat).toBeVisible()
+    await expect(complete).toBeVisible()
+    await page.setViewportSize({ width: 1100, height: 800 })
+    await expect.poll(() => title.evaluate(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth)).toBe(true)
+    await expect(header.getByRole('button', { name: 'Close project' })).toBeVisible()
+    await expect(newChat).toBeHidden()
+    await expect(complete).toBeHidden()
+    await actions.focus()
+    await page.keyboard.press('Enter')
+    await expect(header.getByRole('menuitem', { name: 'New chat' })).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(header.getByRole('menuitem', { name: 'Complete', exact: true })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(actions).toBeFocused()
+
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await expect(newChat).toBeVisible()
+    await expect(complete).toBeVisible()
+  })
+
   test('arrow keys on the title and Option+arrows step along the rail, with no wrap-around', async ({ page }) => {
     await boot(page, '/project/alpha-general', CURRENT)
     await expect(page.locator('.project-view .close-btn svg')).toBeVisible()

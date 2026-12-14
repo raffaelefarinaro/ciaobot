@@ -3,29 +3,33 @@
     <div class="page-main">
       <h2 class="sr-only" tabindex="-1" data-page-heading>Schedules</h2>
 
-      <!-- A missed or failed routine keeps its row (the alert and "missed" or
-           "failed" on it); this "Needs a rerun" notice says so before the lists
-           and runs them all at once. -->
+      <!-- Bulk starts are only for slots without a run chat to recover. -->
       <section v-if="missed.length" class="ov-section automations-missed" aria-labelledby="ov-missed-title">
         <div class="ov-head">
-          <h2 id="ov-missed-title"><ActivityGlyph kind="alert" />Needs a rerun</h2>
+          <h2 id="ov-missed-title"><ActivityGlyph kind="alert" />{{ recoverable.length ? 'Needs attention' : 'Needs a rerun' }}</h2>
           <button
+            v-if="restartable.length"
             type="button"
             class="btn-small ov-run-all"
             :disabled="runningAllMissed"
             :aria-busy="runningAllMissed"
             @click.stop="emit('run-all-missed')"
-          >{{ runningAllMissed ? 'Starting…' : 'Run all' }}</button>
+          >{{ runningAllMissed ? 'Starting…' : recoverable.length ? 'Run missed' : 'Run all' }}</button>
         </div>
-        <p class="ov-intro automations-missed-text">
-          {{ missedSentence }} Time-of-day runs are caught up on the next launch, or run them now.
-        </p>
+        <p v-if="restartable.length" class="ov-intro automations-missed-text">{{ missedSentence }}</p>
+        <ListRow
+          v-for="s in recoverable" :key="s.schedule_id" :to="`/chat/${s.last_run_chat_id}`"
+          class="ov-item" :text="scheduleTitle(s)"
+        >
+          <template #sub>{{ s.last_status === 'retrying' ? 'Retrying automatically' : 'Last run failed' }}</template>
+          <template #end>Open run chat</template>
+        </ListRow>
       </section>
 
       <section v-if="groups.system.length" class="ov-section" aria-labelledby="ov-system-title">
         <div class="ov-head ov-head--stacked">
           <h2 id="ov-system-title">System routines</h2>
-          <p class="ov-intro">Ciaobot's own upkeep. They run on their own and never need you.</p>
+          <p class="ov-intro">Ciaobot's own upkeep. These routines run automatically.</p>
         </div>
         <AutomationListRow v-for="s in groups.system" :key="s.schedule_id" :schedule="s" />
       </section>
@@ -75,8 +79,9 @@ import { RouterLink } from 'vue-router'
 import ActivityGlyph from './ActivityGlyph.vue'
 import AutomationListRow from './AutomationListRow.vue'
 import DockedWindow from './DockedWindow.vue'
+import ListRow from './ListRow.vue'
 import { useWorkspaceSchedules } from '../composables/useWorkspaceSchedules'
-import { groupAutomations, relativeWhen, scheduleTitle, slotNeverRan } from '../lib/scheduleList'
+import { groupAutomations, recoveryChatId, relativeWhen, scheduleTitle, slotNeverRan } from '../lib/scheduleList'
 import { isOwnedLoop } from '../lib/loops'
 import { useProjectStore } from '../stores/projects'
 import type { Schedule } from '../lib/types'
@@ -91,8 +96,8 @@ const groups = computed(() => groupAutomations(schedules.value))
 // Missed is a wall-clock slot that passed with no run (the server's `missed`);
 // a loop never has one.
 const missed = computed(() => schedules.value.filter(s => s.missed && !isOwnedLoop(s)))
-// A slot whose run started and failed is listed too (Run all recovers it), but
-// it did run: say it failed rather than that it never ran.
+const recoverable = computed(() => missed.value.filter(recoveryChatId))
+const restartable = computed(() => missed.value.filter(s => !recoveryChatId(s)))
 function missedClause(list: Schedule[], one: string, many: string): string {
   const names = list.map(scheduleTitle)
   if (!names.length) return ''
@@ -101,8 +106,8 @@ function missedClause(list: Schedule[], one: string, many: string): string {
   return `${names.length} routines ${many}.`
 }
 const missedSentence = computed(() => [
-  missedClause(missed.value.filter(slotNeverRan), 'did not run when it was due', 'did not run when they were due'),
-  missedClause(missed.value.filter(s => !slotNeverRan(s)), 'ran but failed', 'ran but failed'),
+  missedClause(restartable.value.filter(slotNeverRan), 'did not run when it was due', 'did not run when they were due'),
+  missedClause(restartable.value.filter(s => !slotNeverRan(s)), 'ran but failed', 'ran but failed'),
 ].filter(Boolean).join(' '))
 
 const recentRuns = computed(() =>

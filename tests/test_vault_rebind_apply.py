@@ -456,7 +456,15 @@ def real_setup(tmp_path: Path) -> tuple[Path, Path, Path]:
     from ciao import cli
 
     install = tmp_path / "ws"
-    assert cli.main(["setup", "--workspace", str(install), "--launch-agents-dir", str(tmp_path / "la")]) == 0
+    # Setup commits into the vault, and a detached `git maintenance run --auto`
+    # would write lock files while the copy below walks it.
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("GIT_CONFIG_COUNT", "2")
+        env.setenv("GIT_CONFIG_KEY_0", "maintenance.auto")
+        env.setenv("GIT_CONFIG_VALUE_0", "false")
+        env.setenv("GIT_CONFIG_KEY_1", "gc.auto")
+        env.setenv("GIT_CONFIG_VALUE_1", "0")
+        assert cli.main(["setup", "--workspace", str(install), "--launch-agents-dir", str(tmp_path / "la")]) == 0
     vault = install / "personal" / "memory-vault"
     cloud = tmp_path / "cloud-notes"
     shutil.copytree(vault, cloud)

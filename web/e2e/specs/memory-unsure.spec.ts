@@ -149,13 +149,53 @@ test.describe('Memory › Unsure', () => {
     await expect(detailTitle(page)).toHaveText(SECOND.title)
   })
 
+  test('tabbing through expanded history preserves the decision until explicit selection', async ({ page }) => {
+    const state = await answerList(page, [FIRST, { ...SECOND, checked: true }, { ...THIRD, checked: true }])
+    await boot(page, '/memory/unsure', '[data-unsure-row]')
+    const history = page.getByRole('button', { name: /Previously checked/ })
+    await history.press('Enter')
+    await page.keyboard.press('Tab')
+    const checked = page.locator('.mu-row--approved')
+    await expect(checked.first()).toBeFocused()
+    await page.keyboard.press('d')
+    await expect(detailTitle(page)).toHaveText(FIRST.title)
+    await page.keyboard.press('Tab')
+    await expect(page.locator('.mu .rq-detail')).toBeFocused()
+    await expect(page.getByRole('button', { name: `Approve: ${FIRST.title}` })).toBeVisible()
+    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press('ArrowDown')
+    await expect(checked.last()).toBeFocused()
+    await expect(detailTitle(page)).toHaveText(THIRD.title)
+    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press('Shift+Tab')
+    await expect(detailTitle(page)).toHaveText(THIRD.title)
+    await page.keyboard.press('Enter')
+    await expect(detailTitle(page)).toHaveText(FIRST.title)
+    expect(state.posts).toEqual([])
+  })
+
+  test('finishing the last waiting row focuses the collapsed history control', async ({ page }) => {
+    await answerList(page, [FIRST])
+    await boot(page, '/memory/unsure', '[data-unsure-row]')
+    await page.locator('[data-unsure-row]').press('a')
+    const history = page.getByRole('button', { name: /Previously checked/ })
+    await expect(history).toBeFocused()
+    await expect(history).toHaveAttribute('aria-expanded', 'false')
+  })
+
   test('shows the queue beside the open item, with what approving saves and where', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 960 })
     await answerList(page)
     await boot(page, '/memory/unsure', '[data-unsure-row]')
 
     await expect(page.locator('.page-tag')).toContainText('Queue')
+    await expect(page.locator('[data-unsure-row]')).toHaveCount(12)
+    const history = page.getByRole('button', { name: /Previously checked/ })
+    await expect(history).toHaveAttribute('aria-expanded', 'false')
+    await history.press('Enter')
     await expect(page.locator('[data-unsure-row]')).toHaveCount(13)
+    await history.press('Space')
+    await expect(page.locator('[data-unsure-row]')).toHaveCount(12)
     await expect(page.locator('[data-unsure-count]')).toHaveText('1 of 12')
     await expect(detailTitle(page)).toHaveText(FIRST.title)
     await expect(page.locator('.mud-effect-line')).toHaveText(FIRST.proposal)
@@ -270,6 +310,10 @@ test.describe('Memory › Unsure', () => {
     await page.keyboard.press('s')
     await expect(detailTitle(page)).toHaveText(UNSURE_FIXTURE_ITEMS[3].title)
     expect(state.posts).toHaveLength(3)
+    await expect(page.locator('[data-unsure-row][aria-selected="true"]')).toBeFocused()
+    await page.keyboard.press('d')
+    await expect(detailTitle(page)).toHaveText(UNSURE_FIXTURE_ITEMS[4].title)
+    expect(state.posts[3]).toEqual({ workspace: 'alpha', op: 'remove', id: UNSURE_FIXTURE_ITEMS[3].id })
   })
 
   test('a stale page is told and reads the list again', async ({ page }) => {
@@ -279,7 +323,7 @@ test.describe('Memory › Unsure', () => {
     state.conflictNext = true
     await page.getByRole('button', { name: `Dismiss: ${FIRST.title}` }).click()
     await expect(page.locator('[data-unsure-notice]')).toContainText('The list changed since this page read it')
-    await expect(page.locator('[data-unsure-row]')).toHaveCount(13)
+    await expect(page.locator('[data-unsure-row]')).toHaveCount(12)
   })
 
   test('Discuss opens a General chat and reload can reopen the same discussion', async ({ page }, testInfo) => {
@@ -381,6 +425,9 @@ test.describe('Memory › Unsure on a phone', () => {
     await expect(undo).toBeHidden()
     await summary.click()
     await expect(undo).toBeVisible()
+    await expect(page.locator('.mu-history a[href="/chat/chat-30605c3a"]')).toBeVisible()
+    await expect(page.locator('.mu-history textarea')).toHaveCount(0)
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
     await undo.click()
     await expect(summary).toHaveCount(0)
     expect(state.posts.at(-1)).toMatchObject({ op: 'untick', id: SECOND.id })

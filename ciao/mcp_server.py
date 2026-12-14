@@ -138,6 +138,7 @@ class AgentSessionRegistry:
         # runs now. The credential sits in the agent's MCP config for the whole
         # process, so each turn's grant is linked to it instead of respawning
         # the process (which would kill its background shells and subagents).
+        # An empty grant marks a process whose turn finished normally.
         self._links: dict[str, str] = {}
         # Credentials whose process has already listed the tools.
         self._discovered_links: set[str] = set()
@@ -243,6 +244,18 @@ class AgentSessionRegistry:
             self._discovered_links.discard(credential)
             self._rejected_links.discard(credential)
 
+    def complete_linked_turn(self, credential: str, token: str) -> None:
+        """Close the grant without invalidating the live process's attachment."""
+        with self._lock:
+            item = self._by_token.get(token)
+            if (
+                self._links.get(credential) == token and item is not None
+                and item.execution_active and item.expires_at > int(time.time())
+                and credential in self._discovered_links and credential not in self._rejected_links
+            ):
+                self._links[credential] = ""
+            self.revoke(token)
+
     def note_rejected(self, credential: str) -> bool:
         """Record a refused request on a linked credential; False for an unknown bearer."""
         with self._lock:
@@ -256,7 +269,7 @@ class AgentSessionRegistry:
             return credential in self._rejected_links
 
     def resolve(self, presented: str) -> str:
-        """The grant a presented bearer stands for: a linked credential's current grant, else itself."""
+        """Return the linked grant, empty after a normal turn, or the unlinked bearer."""
         with self._lock:
             return self._links.get(presented, presented)
 
@@ -850,7 +863,8 @@ async def _op_request_provider_settings(
     """Ask the user to open provider settings; no sign-in is inferred.
 
     Use claude_hosted_connectors only for Claude.ai account settings in a
-    Claude chat. Use cli_mcp for the current provider's CLI settings.
+    Claude chat. Use cli_mcp for external MCP servers only, never for
+    the engine-managed ciaobot server.
     If ownership is unclear, ask the user whether the connector is hosted
     or configured in the CLI first. No URL, command, or provider is accepted.
     """
@@ -888,7 +902,7 @@ async def _op_chat_needs_action(
     - restart: {reason, note?}. reason: config (a changed setting) or
       update (a staged update); the card points at the Settings control.
 
-    For an MCP server sign-in, use action=provider_settings; to
+    For an external MCP server sign-in, use action=provider_settings; to
     ask for information, request_input. Refusals name a reason, never the value.
     """
     return await service._invoke(

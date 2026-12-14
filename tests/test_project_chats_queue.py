@@ -708,10 +708,10 @@ async def test_send_id_stays_pending_during_provider_reload_before_flush(
     reload_started = asyncio.Event()
     finish_reload = asyncio.Event()
 
-    async def pause_reload(_chat_id: str) -> bool:
+    async def pause_reload(_chat_id: str) -> str:
         reload_started.set()
         await finish_reload.wait()
-        return False
+        return "blocked"
 
     pcm.reload_provider = pause_reload  # type: ignore[method-assign]
     release_turn.set()
@@ -734,8 +734,8 @@ async def test_send_id_stays_pending_during_provider_reload_before_flush(
     assert owned["turn_index"] == 1
 
 
-@pytest.mark.parametrize("reloaded", [True, False])
-async def test_send_arriving_during_empty_provider_reload_is_next(tmp_path: Path, reloaded: bool) -> None:
+@pytest.mark.parametrize("reloaded", ["reloaded", "blocked"])
+async def test_send_arriving_during_empty_provider_reload_is_next(tmp_path: Path, reloaded: str) -> None:
     pcm, chat, _, release, calls, _, consumer = await _start_blocked_turn(tmp_path, _SteerProvider())
     entered, finish = asyncio.Event(), asyncio.Event()
 
@@ -775,10 +775,10 @@ async def test_cancelled_provider_reload_parks_draining_and_pending_entries(
 
     reload_started = asyncio.Event()
 
-    async def pause_reload(_chat_id: str) -> bool:
+    async def pause_reload(_chat_id: str) -> str:
         reload_started.set()
         await asyncio.Event().wait()
-        return False
+        return "blocked"
 
     pcm.reload_provider = pause_reload  # type: ignore[method-assign]
     release_turn.set()

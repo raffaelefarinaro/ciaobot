@@ -1871,6 +1871,13 @@ function selectAdjacentChat(direction: -1 | 1): boolean {
   return titleRailRef.value ? titleRailRef.value.slide(direction) : titleRail.step(direction)
 }
 
+// Recently opened on this pane's title, for the shortcut. Declines while the
+// title is being renamed: the rail is not mounted then.
+function openRecentChats(): boolean {
+  if (editingTitle.value || !titleRailRef.value) return false
+  return titleRailRef.value.openRecents()
+}
+
 // The needs-you actions this chat holds that have a card. A kind with no copy
 // yet has no card, so a half card never renders.
 const needsYouActions = computed(() => {
@@ -2793,7 +2800,8 @@ function checkScroll() {
   onChatScrollReanchor()
   // Paginated history: near the top of a windowed timeline, pull the older
   // page in. The store's loadingOlder flag debounces repeat fires.
-  if (el.scrollTop <= 80) {
+  // The loading skeleton also sits at zero. It is not the top of history.
+  if (!blockingHistoryLoad.value && el.scrollTop <= 80) {
     const chatId = props.chatId
     if (chatId && store.canLoadOlderByChat[chatId] && !store.isLoadingOlderByChat[chatId]) {
       void loadOlderAnchored()
@@ -5839,7 +5847,7 @@ function archiveActiveChat() {
 }
 
 // Expose app-level shortcuts to the layout, which owns the global keydown.
-defineExpose({ toggleModelPicker, archiveActiveChat, handleQuestionShortcut, handlePermissionShortcut, handleSendShortcut, selectAdjacentChat, focusComposer })
+defineExpose({ toggleModelPicker, archiveActiveChat, handleQuestionShortcut, handlePermissionShortcut, handleSendShortcut, selectAdjacentChat, openRecentChats, focusComposer })
 
 // Keep the focused draft or question field visible after layout changes.
 let composerFrame = 0
@@ -7331,6 +7339,9 @@ onMounted(() => {
   gap: var(--space-2);
   margin-left: auto;
 }
+/* It stands in for the composer, so its buttons are pills like the composer's
+   own controls and sit concentric inside its rounded corners. */
+.archived-notice-actions .btn-small { border-radius: var(--radius-pill); }
 
 /* On a phone the actions take their own full-width row, as even buttons. */
 @media (max-width: 767px) {

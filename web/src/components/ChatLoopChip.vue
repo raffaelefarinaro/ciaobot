@@ -134,7 +134,7 @@ async function onStop(event: Event, id: string) {
   min-height: 32px;
   padding: 0 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-pill);
   background: var(--bg-elev);
   color: var(--fg2);
   font: inherit;

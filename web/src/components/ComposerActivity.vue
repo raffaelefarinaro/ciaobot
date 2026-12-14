@@ -222,7 +222,7 @@ onBeforeUnmount(() => {
   height: 28px;
   padding: 0 var(--space-2);
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   background: transparent;
   color: var(--fg2);
   font: inherit;

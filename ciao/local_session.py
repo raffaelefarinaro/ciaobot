@@ -213,9 +213,14 @@ def backoff_reason(detail: str) -> str | None:
 
 
 def _git_sync(workspace: Path, *args: str) -> tuple[int, str]:
-    """Synchronous git for the quick read helpers (branch name, etc.)."""
-    rc, out, err = run_git_sync(Path(workspace), *args)
-    return rc, (out.strip() or err.strip())
+    """Synchronous git for the quick read helpers (branch name, etc.).
+
+    Returns stdout only: a git warning on stderr (a deprecated graft file, a
+    config hint) is not output, and reading it as output made a clean
+    workspace look dirty.
+    """
+    rc, out, _err = run_git_sync(Path(workspace), *args)
+    return rc, out.strip()
 
 
 def is_git_repo(workspace: Path) -> bool:

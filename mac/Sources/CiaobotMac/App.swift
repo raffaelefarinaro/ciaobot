@@ -1164,10 +1164,11 @@ struct ConnectionView: View {
                 // Only a connection that actually answered is remembered. A
                 // typo, an unreachable host, or a hostile address never
                 // becomes the startup target or a saved host.
-                self.lastServer.remember(candidate)
+                // Save before remembering: with no saved list yet, the previous last origin is the list's read-through entry and is kept.
                 if !self.isTestLaunch {
                     self.hostStore.add(candidate)
                 }
+                self.lastServer.remember(candidate)
                 self.establishSession(candidate)
             } else {
                 self.error = Self.startupFailureText(offersThisMac: self.offersThisMac)
@@ -1387,10 +1388,10 @@ struct ConnectionView: View {
             if let destination {
                 guard destination.expiresAt > Date(), self.hostStore.hosts.contains(where: { $0.origin == target.canonicalKey }) else { return }
             }
-            self.lastServer.remember(target)
             if !self.isTestLaunch {
                 self.hostStore.add(target)
             }
+            self.lastServer.remember(target)
             // Sign-in persistence and its default are computed for the address,
             // so the field names the new host before its session is built.
             self.address = target.url.absoluteString

@@ -291,6 +291,40 @@ test.describe('chat title rail, desktop', () => {
     await expect(page).toHaveURL(/\/chat\/alpha-chat-1$/)
     await expect(page.locator(COMPOSER)).toHaveValue('A draft to keep')
   })
+
+  test('Option+R opens recently opened chats from the composer and the arrows and Enter work', async ({ page }) => {
+    await boot(page, '/chat/alpha-chat-2', COMPOSER)
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+
+    const composer = page.locator(COMPOSER)
+    const title = page.locator('.title-rail-item[aria-current="page"]')
+    const recents = page.getByRole('dialog', { name: 'Recently opened in alpha' })
+    const row = recents.getByRole('button', { name: /alpha second conversation/ })
+    await composer.click()
+    const draft = await composer.inputValue()
+
+    await page.keyboard.press('Alt+KeyR')
+    await expect(recents).toBeVisible()
+    await expect(row).toBeFocused()
+    await expect(composer).toHaveValue(draft)
+
+    // One row: the arrows and the chord again wrap back onto it.
+    await page.keyboard.press('ArrowDown')
+    await expect(row).toBeFocused()
+    await page.keyboard.press('Alt+KeyR')
+    await expect(row).toBeFocused()
+    await expect(recents).toBeVisible()
+
+    await page.keyboard.press('Escape')
+    await expect(recents).toBeHidden()
+    await expect(title).toBeFocused()
+
+    await page.keyboard.press('Alt+KeyR')
+    await expect(row).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
+    await expect(recents).toBeHidden()
+  })
 })
 
 test.describe('chat title rail, phone', () => {

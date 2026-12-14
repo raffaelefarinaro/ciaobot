@@ -825,6 +825,20 @@ describe('HomeIntake quick variant', () => {
     await ctx.send()
   }
 
+  it('neither variant carries the quick panel header: the page owns it', () => {
+    const ctx = setup()
+    expect(ctx.wrapper.find('.quick-entry-header').exists()).toBe(false)
+    expect(ctx.wrapper.findComponent({ name: 'Wordmark' }).exists()).toBe(false)
+    expect(ctx.wrapper.findComponent({ name: 'CiaoMark' }).exists()).toBe(false)
+    ctx.wrapper.unmount()
+
+    const home = mount(HomeIntake)
+    expect(home.find('.quick-entry-header').exists()).toBe(false)
+    expect(home.findComponent({ name: 'Wordmark' }).exists()).toBe(false)
+    expect(home.findComponent({ name: 'CiaoMark' }).exists()).toBe(false)
+    home.unmount()
+  })
+
   it('quick variant emits sending, then created only after the first message was accepted', async () => {
     const ctx = setup()
     const accepted = deferred()
