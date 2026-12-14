@@ -73,6 +73,7 @@ final class AppSettingsBridgeTests: XCTestCase {
         XCTAssertEqual(snapshot["v"] as? Int, 1)
         XCTAssertTrue(snapshot["notifications"] is NSNull)
         XCTAssertTrue(snapshot["updates"] is NSNull)
+        XCTAssertTrue(snapshot["newChatShortcut"] is NSNull)
     }
 
     func testRefreshNotificationsReadsTheProviderWithoutPerformingAnAction() {

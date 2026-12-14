@@ -38,6 +38,16 @@ final class FakeStatusItem: MenuBarStatusItem {
     }
 }
 
+/// The tray's view of the global New Chat shortcut, without Carbon. Internal so
+/// `AppSettingsWebKitTests` can use it too.
+@MainActor
+final class FakeNewChatShortcutControl: NewChatShortcutControlling {
+    var shortcut: NewChatShortcut = .optionCommandK
+    var registrationFailed = false
+    private(set) var setShortcutCalls: [NewChatShortcut] = []
+    func setShortcut(_ shortcut: NewChatShortcut) { setShortcutCalls.append(shortcut); self.shortcut = shortcut }
+}
+
 @MainActor
 final class FakeStatusItemFactory: StatusItemFactory {
     private(set) var requestedLengths: [CGFloat] = []
@@ -540,6 +550,144 @@ final class MenuBarTests: XCTestCase {
         XCTAssertEqual(newChatCount, 2)
         XCTAssertEqual(openCount, 0)
         XCTAssertEqual(quitCount, 0)
+    }
+
+    func testNewChatRowNeverHasAKeyEquivalent() throws {
+        let shortcut = FakeNewChatShortcutControl()
+        for choice in NewChatShortcut.allCases {
+            shortcut.shortcut = choice
+            for refused in [false, true] {
+                shortcut.registrationFailed = refused
+                let controller = MenuBarController(
+                    status: AppSessionStatus(),
+                    statusItemFactory: FakeStatusItemFactory(),
+                    openWindow: {},
+                    quit: {},
+                    newChat: {},
+                    newChatShortcut: shortcut
+                )
+                controller.start()
+                let row = try XCTUnwrap(controller.menu?.item(withTitle: MenuBarController.newChatTitle))
+                XCTAssertEqual(row.keyEquivalent, "", "\(choice)")
+                XCTAssertNil(row.attributedTitle, "\(choice)")
+                controller.stop()
+            }
+        }
+    }
+
+    func testSettingsSubmenuListsTheShortcutChoicesOnlyWhenProvided() throws {
+        let shortcut = FakeNewChatShortcutControl()
+        shortcut.shortcut = .optionCommandJ
+        let controller = MenuBarController(
+            status: AppSessionStatus(),
+            statusItemFactory: FakeStatusItemFactory(),
+            openWindow: {},
+            quit: {},
+            newChat: {},
+            newChatShortcut: shortcut
+        )
+        controller.start()
+        defer { controller.stop() }
+        let parent = try XCTUnwrap(controller.menu?.deepItem(withTitle: MenuBarController.newChatShortcutTitle))
+        let rows = try XCTUnwrap(parent.submenu).items
+        XCTAssertEqual(rows.map(\.title), ["⌥⌘K", "⌥⌘J", "⌥⌘N", "Off"])
+        XCTAssertEqual(rows.filter { $0.state == .on }.map(\.title), ["⌥⌘J"])
+        XCTAssertEqual(rows.map { $0.representedObject as? String }, NewChatShortcut.allCases.map(\.rawValue))
+        XCTAssertTrue(rows.allSatisfy { $0.target === controller && $0.isEnabled && $0.toolTip == nil })
+
+        let without = MenuBarController(
+            status: AppSessionStatus(),
+            statusItemFactory: FakeStatusItemFactory(),
+            openWindow: {},
+            quit: {},
+            newChat: {}
+        )
+        without.start()
+        defer { without.stop() }
+        XCTAssertNil(without.menu?.deepItem(withTitle: MenuBarController.newChatShortcutTitle))
+        XCTAssertNil(without.menu?.deepItem(withTitle: MenuBarController.newChatShortcutUnavailableTitle))
+    }
+
+    func testRefusedShortcutIsNamedInTheSettingsSubmenu() throws {
+        let shortcut = FakeNewChatShortcutControl()
+        shortcut.registrationFailed = true
+        let controller = MenuBarController(
+            status: AppSessionStatus(),
+            statusItemFactory: FakeStatusItemFactory(),
+            openWindow: {},
+            quit: {},
+            newChatShortcut: shortcut
+        )
+        controller.start()
+        defer { controller.stop() }
+        XCTAssertNil(controller.menu?.deepItem(withTitle: MenuBarController.newChatShortcutTitle))
+        let parent = try XCTUnwrap(controller.menu?.deepItem(withTitle: MenuBarController.newChatShortcutUnavailableTitle))
+        let rows = try XCTUnwrap(parent.submenu).items
+        let checked = try XCTUnwrap(rows.first { $0.state == .on })
+        XCTAssertEqual(checked.title, "⌥⌘K")
+        XCTAssertEqual(checked.toolTip, MenuBarController.newChatShortcutTakenToolTip)
+        XCTAssertTrue(rows.filter { $0.state != .on }.allSatisfy { $0.toolTip == nil })
+    }
+
+    func testChoosingAShortcutRowStoresItAndNotifiesTheWindow() throws {
+        let shortcut = FakeNewChatShortcutControl()
+        let controller = MenuBarController(
+            status: AppSessionStatus(),
+            statusItemFactory: FakeStatusItemFactory(),
+            openWindow: {},
+            quit: {},
+            newChatShortcut: shortcut
+        )
+        controller.start()
+        defer { controller.stop() }
+        var changes = 0
+        let sink = controller.deviceSettingsChanges.sink { changes += 1 }
+        defer { sink.cancel() }
+        let parent = try XCTUnwrap(controller.menu?.deepItem(withTitle: MenuBarController.newChatShortcutTitle))
+        let off = try XCTUnwrap(parent.submenu?.item(withTitle: "Off"))
+        XCTAssertEqual(off.action, #selector(MenuBarController.selectNewChatShortcut(_:)))
+        controller.selectNewChatShortcut(off)
+        XCTAssertEqual(shortcut.setShortcutCalls, [.off])
+        XCTAssertEqual(changes, 1)
+        let rebuilt = try XCTUnwrap(controller.menu?.deepItem(withTitle: MenuBarController.newChatShortcutTitle))
+        XCTAssertEqual(rebuilt.submenu?.items.filter { $0.state == .on }.map(\.title), ["Off"])
+    }
+
+    func testBridgeReportsAndSetsTheNewChatShortcut() throws {
+        let shortcut = FakeNewChatShortcutControl()
+        let bridge = AppSettingsBridge()
+        let controller = MenuBarController(
+            status: AppSessionStatus(), statusItemFactory: FakeStatusItemFactory(), image: nil,
+            openWindow: {}, quit: {}, newChatShortcut: shortcut
+        )
+        controller.start()
+        defer { controller.stop() }
+        bridge.bindDeviceSettings(controller)
+
+        let value = try XCTUnwrap(bridge.snapshot()["newChatShortcut"] as? [String: Any])
+        XCTAssertEqual(Set(value.keys), ["selected", "choices", "available"])
+        XCTAssertEqual(value["selected"] as? String, "option-command-k")
+        XCTAssertEqual(value["available"] as? Bool, true)
+        let choices = try XCTUnwrap(value["choices"] as? [[String: String]])
+        XCTAssertEqual(choices.map { $0["id"] }, NewChatShortcut.allCases.map(\.rawValue))
+        XCTAssertEqual(choices.map { $0["title"] }, NewChatShortcut.allCases.map(\.title))
+
+        XCTAssertTrue(bridge.setNewChatShortcut("off"))
+        XCTAssertEqual((bridge.snapshot()["newChatShortcut"] as? [String: Any])?["selected"] as? String, "off")
+        XCTAssertFalse(bridge.setNewChatShortcut("bogus"))
+        XCTAssertEqual(shortcut.setShortcutCalls, [.off])
+
+        shortcut.registrationFailed = true
+        XCTAssertEqual((bridge.snapshot()["newChatShortcut"] as? [String: Any])?["available"] as? Bool, false)
+
+        let unbound = MenuBarController(
+            status: AppSessionStatus(), statusItemFactory: FakeStatusItemFactory(), image: nil,
+            openWindow: {}, quit: {}
+        )
+        let other = AppSettingsBridge()
+        other.bindDeviceSettings(unbound)
+        XCTAssertTrue(other.snapshot()["newChatShortcut"] is NSNull)
+        XCTAssertFalse(other.setNewChatShortcut("off"))
     }
 
     func testOpenItemCallsOnlyTheOpenHandler() throws {
