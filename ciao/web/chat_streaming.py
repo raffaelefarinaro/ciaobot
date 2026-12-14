@@ -1041,7 +1041,10 @@ class ChatStreaming:
                                         reason=result_text or "connection error",
                                         unattended=run_unattended,
                                     )
-                                elif chat_service._is_retryable_auth_error(result_text):
+                                elif chat_service._is_retryable_auth_error(result_text) or (
+                                    event.retryable_setup_auth and unsent_failure
+                                    and run_unattended and run_origin == "schedule"
+                                ):
                                     _arm_retry(
                                         chat_id,
                                         stream,

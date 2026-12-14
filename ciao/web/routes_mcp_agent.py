@@ -110,9 +110,15 @@ class ManagedMcpEndpoint:
         access = await service.registry.verify_token(token) if token else None
         if access is None or "ciaobot" not in access.scopes:
             if presented and service.registry.note_rejected(presented):
-                # A request between turns invalidates discovery reuse until
-                # a fresh list succeeds or the next turn starts a new process.
+                # The process is known, but has no authority between turns.
+                # A 401 can send MCP clients into OAuth for an engine-owned
+                # credential. Still require fresh discovery after the refusal.
                 logger.info("Refused a managed agent request with no current turn grant.")
+                await PlainTextResponse(
+                    "Ciaobot tools require an active chat turn. No sign-in is needed.",
+                    status_code=403,
+                )(scope, receive, send)
+                return
             await reject(401)
             return
         lengths = values(b"content-length")

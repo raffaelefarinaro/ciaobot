@@ -772,7 +772,10 @@ async def test_candidate_request_through_real_mcp_listener_and_fake_acp(
                 "params": {"name": "context", "arguments": {"action": "get"}}}
         registry = mcp.registry
         async with httpx.AsyncClient(headers=headers) as http:
-            assert (await http.post(mcp.mcp_url, json=body)).status_code == 401
+            late = await http.post(mcp.mcp_url, json=body)
+            assert late.status_code == 403
+            assert "www-authenticate" not in late.headers
+            assert "active chat turn" in late.text
             assert registry.link_rejected(credential)
             request = replace(manager.build_agent_request(chat, prompt="try again"), resume_session=ROOT)
             assert request.managed_mcp is not None
