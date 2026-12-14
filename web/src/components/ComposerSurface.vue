@@ -165,7 +165,10 @@ withDefaults(defineProps<{ as?: 'div' | 'form' }>(), { as: 'div' })
 @media (max-width: 520px) {
   .composer-surface .composer-chip--named .composer-chip-provider,
   .composer-surface .composer-chip--named .composer-chip-sep { display: none; }
-  .composer-surface .composer-chip--named .composer-chip-label { min-width: min(8ch, 100%); }
+  /* No room to spare on a phone: the chips tighten, and their labels carry no
+     minimum width, so a chip shrinks by ellipsising its label and keeps its
+     icon and dropdown arrow inside its border. */
+  .composer-surface .composer-chip { gap: var(--space-1); padding: 0 var(--space-2); }
 }
 @media (pointer: coarse), (max-width: 700px) {
   .composer-surface .composer-chip { min-height: var(--touch); }

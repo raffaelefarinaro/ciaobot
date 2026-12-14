@@ -81,6 +81,7 @@
           class="composer-chip home-intake-project"
           :disabled="!hasProjects"
           :aria-label="`Choose a project for the new chat — default ${defaultProjectLabel}${defaultProjectCode}`"
+          :title="defaultProjectLabel"
           aria-haspopup="dialog"
           @click="chooseProject"
         >
@@ -879,7 +880,6 @@ defineExpose({
 }
 .home-intake-project { flex: 0 1 auto; }
 .home-intake-project:disabled { cursor: default; opacity: 0.6; }
-.home-intake-project .composer-chip-label { min-width: min(5ch, 100%); }
 .composer-model { display: flex; flex: 0 2 auto; }
 
 /* On a phone the row has no room to spare: the glyph is decorative and the
