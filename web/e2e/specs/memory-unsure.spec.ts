@@ -310,6 +310,10 @@ test.describe('Memory › Unsure', () => {
     await page.keyboard.press('s')
     await expect(detailTitle(page)).toHaveText(UNSURE_FIXTURE_ITEMS[3].title)
     expect(state.posts).toHaveLength(3)
+    await expect(page.locator('[data-unsure-row][aria-selected="true"]')).toBeFocused()
+    await page.keyboard.press('d')
+    await expect(detailTitle(page)).toHaveText(UNSURE_FIXTURE_ITEMS[4].title)
+    expect(state.posts[3]).toEqual({ workspace: 'alpha', op: 'remove', id: UNSURE_FIXTURE_ITEMS[3].id })
   })
 
   test('a stale page is told and reads the list again', async ({ page }) => {

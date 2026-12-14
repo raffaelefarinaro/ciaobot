@@ -788,7 +788,11 @@ function onWindowKeydown(event: KeyboardEvent): void {
     return
   }
   event.preventDefault()
-  if (key === 'skip') { skip(); return }
+  if (key === 'skip') {
+    skip()
+    if (selected.value !== item) void nextTick(focusCurrent)
+    return
+  }
   if (questionsByItem.value.has(item.id)) return
   if (item.checked) { say('This one is already approved.'); return }
   if (key === 'approve') {
