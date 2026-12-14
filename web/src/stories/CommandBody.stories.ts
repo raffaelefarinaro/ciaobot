@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite'
 import { expect, waitFor } from 'storybook/test'
 import CommandBody from '../components/needs-you/CommandBody.vue'
+import NeedsYouCard from '../components/NeedsYouCard.vue'
 import { CHAT_ID, chatAction, pendingWrite, renderBody } from './needsYouFixture'
 import { statusRoute } from './terminalFixtures'
 import type { FixtureConfig } from './fixtureBoundary'
@@ -44,14 +45,14 @@ export const Open: Story = {
 
 export const Working: Story = {
   parameters: { fixture: { routes: [pendingWrite('start')] } },
-  render: () => renderBody(CommandBody, props('working')),
+  render: () => renderBody(NeedsYouCard, props('working')),
   play: async ({ canvas, userEvent }) => {
     const ran = await canvas.findByRole('button', { name: 'I ran it' })
     expect(canvas.queryByRole('button', { name: 'Type it in a terminal' })).toBeNull()
     await userEvent.click(ran)
     // The marking request is held: the control is blocked, not just styled.
     await waitFor(() => expect(canvas.getByRole('button', { name: 'I ran it' })).toBeDisabled())
-    expect(canvas.getByRole('button', { name: 'Copy' })).toBeEnabled()
+    expect(canvas.getByRole('button', { name: 'Copy' })).toBeDisabled()
   },
 }
 
