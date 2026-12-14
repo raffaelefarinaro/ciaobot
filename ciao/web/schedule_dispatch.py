@@ -1213,6 +1213,7 @@ class ScheduleDispatcher:
             ):
                 outcome.question_requested = True
             needs_user = outcome.question_requested or outcome.permission_requested
+            completion_recorded = False
             # A loop's own chat is never archived by its run: its archive policy is
             # manual, and the owner decides when the chat goes.
             if (
@@ -1220,6 +1221,11 @@ class ScheduleDispatcher:
                 and getattr(entry, "archive_policy", "manual") == "auto"
                 and chat_service._schedule_run_clean(outcome)
             ):
+                # A restart during classification or archiving must not replay
+                # the completed turn. Only wall-clock runs have catch-up slots.
+                if schedule_support.dispatch_slot(_sched_dispatch_id):
+                    self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, "ok")
+                    completion_recorded = True
                 needs_user = await self._host._schedule_run_needs_user(
                     entry, outcome, chat_id=target_id
                 )
@@ -1330,7 +1336,8 @@ class ScheduleDispatcher:
             # overlap: the health field belongs to the dispatch the row still names,
             # while a completed run credits the occurrence it was dispatched for
             # either way (issue #490).
-            self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, _row_status)
+            if not completion_recorded or _row_status != "ok":
+                self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, _row_status)
             if care_run:
                 text = care_run_end_text(
                     outcome, _sched_status, counts=counts, needs=needs, error=_sched_error,

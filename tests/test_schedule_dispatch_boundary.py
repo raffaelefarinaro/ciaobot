@@ -34,7 +34,7 @@ from ciao.memory_queue_capture import CaptureStore, ModelRoute, SourceRef
 from ciao.models import BridgeMode, ResultEvent
 from ciao.provider_service import ProviderService
 from ciao.schedule_command import CommandRun
-from ciao.schedules import ScheduleEntry
+from ciao.schedules import ScheduleEntry, ScheduleManager, ScheduleStore
 from ciao.sessions import StateStore
 from ciao.transcripts import TranscriptStore
 from ciao.web.app import create_app
@@ -443,6 +443,37 @@ async def test_a_run_without_a_denial_is_unchanged(
 
     assert result == {"chat_id": "chat-1", "status": "ok"}
     assert rows[0].status == "ok" and rows[0].error is None
+
+
+@pytest.mark.asyncio
+async def test_restart_during_archive_classification_does_not_replay_completed_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = ScheduleStore(tmp_path)
+    entry = store.create(
+        daily_time_utc="08:00", timezone_name="UTC", prompt="Brief me", model="opus",
+        chat_id=0, frequency="daily", web_project_id="project-1", archive_policy="auto",
+    )
+    entry.created_at = "2026-09-01T00:00:00Z"
+    store.replace(entry)
+    await ScheduleManager(store=store).tick(now=datetime(2026, 9, 2, 8, tzinfo=UTC))
+    running = store.get(entry.schedule_id)
+    assert running is not None and running.last_status == "running"
+    host = _ScheduleHost(tmp_path, [{"type": "result", "text": "done", "is_error": False}])
+    host.schedule_store = store
+
+    async def interrupted_classifier(entry, outcome, *, chat_id):
+        assert outcome.final_text == "done"
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(host, "_schedule_run_needs_user", interrupted_classifier)
+    dispatcher = ScheduleDispatcher(cast(ScheduleDispatchHost, host))
+    with pytest.raises(asyncio.CancelledError):
+        await dispatcher.dispatch_schedule(running, running.prompt, "opus", "auto", "claude")
+
+    restarted = ScheduleManager(store=ScheduleStore(tmp_path))
+    assert await restarted.catch_up(now=datetime(2026, 9, 2, 8, 37, tzinfo=UTC)) == []
+    assert store.get(entry.schedule_id).last_status == "ok"
 
 
 @pytest.mark.asyncio
