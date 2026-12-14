@@ -29,7 +29,7 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from ciao.models import ChatContext, ResultEvent
+from ciao.models import ChatContext, ResultEvent, SystemStatusEvent
 from ciao.providers import reachability
 from ciao.providers.acp.provider import pre_agent_failure_cause
 from ciao.providers.acp.session import ManagedMcpError
@@ -187,9 +187,11 @@ async def test_auth_error_at_session_new_is_not_a_network_failure(
     assert result.retryable_setup_auth is may_timeout
 
 
-@pytest.mark.parametrize("unsent", [True, False])
+@pytest.mark.parametrize(("unsent", "recovery"), [
+    (False, "none"), (True, "retry"), (True, "unrelated"), (True, "denied"),
+])
 async def test_opencode_schedule_only_replays_auth_failure_before_submission(
-    tmp_path: Path, unsent: bool,
+    tmp_path: Path, unsent: bool, recovery: str,
 ) -> None:
     pcm = _make_manager(tmp_path)
     store = ScheduleStore(tmp_path / ".runtime")
@@ -217,13 +219,18 @@ async def test_opencode_schedule_only_replays_auth_failure_before_submission(
     assert chat.retry_kind == "auth" and chat.retry_prompt == "brief"
 
     async def recover(chat_id, prompt, **kwargs):
+        if recovery == "denied":
+            yield SystemStatusEvent(type="system", status="Approval denied", denied_tool="Write")
         yield ResultEvent(type="result", result="brief ready", is_error=False)
 
     pcm.stream_chat = recover
-    stream = pcm.try_chat_retry_now(chat.chat_id)
+    if recovery == "unrelated":
+        stream = pcm.start_stream(chat.chat_id, "What time is it?")
+    else:
+        stream = pcm.try_chat_retry_now(chat.chat_id)
     assert stream is not None
     await _consume(stream)
-    assert store.get(entry.schedule_id).last_status == "ok"
+    assert store.get(entry.schedule_id).last_status == ("ok" if recovery == "retry" else "error")
 
 
 async def test_prompt_phase_failure_is_not_flagged_unsent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

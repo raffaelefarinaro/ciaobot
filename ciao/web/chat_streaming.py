@@ -691,6 +691,7 @@ class ChatStreaming:
         # complete reply for the transcript handover and the title (#2139).
         last_answer_text = ""
         had_error = False
+        permission_denied = False
         # One-line error text that ended the turn, persisted as chat.last_error.
         last_error_text = ""
         had_provider_progress = False
@@ -817,7 +818,7 @@ class ChatStreaming:
                 ) -> None:
                     nonlocal turn_assistant_text, turn_answer_text, turn_answer_ready
                     nonlocal turn_succeeded, terminal_succeeded, turn_verify_index
-                    nonlocal question_paused, had_error, last_error_text
+                    nonlocal question_paused, had_error, last_error_text, permission_denied
                     nonlocal had_provider_progress, turn_result_published
                     nonlocal last_assistant_text, last_answer_text
                     nonlocal not_started, unsent_failure
@@ -984,6 +985,8 @@ class ChatStreaming:
                             return
                         if isinstance(event, ToolUseEvent):
                             repo_hints.extend(repo_location.tool_event_hints(event))
+                        if isinstance(event, SystemStatusEvent) and event.denied_tool:
+                            permission_denied = True
                         if isinstance(event, ResultEvent):
                             if event.stopped:
                                 # A normalized user stop settles the turn as a
@@ -1651,7 +1654,8 @@ class ChatStreaming:
                     logger.info("chat %s: a person's turn succeeded; dropping the pending %s retry",
                                 chat_id, chat_now.retry_kind)
                     self._host._clear_chat_retry(chat_now)
-                    self._host._settle_schedule_retry(chat_id, succeeded=True)
+                    # Superseding a retry does not complete the scheduled work.
+                    self._host._settle_schedule_retry(chat_id, succeeded=False)
             if not had_error and not_started is None and last_answer_text.strip():
                 snippet = self._host._result_snippet(last_answer_text)
                 chat_now = self._host._chats.get(chat_id)
@@ -1705,7 +1709,7 @@ class ChatStreaming:
                         self._host._clear_chat_retry(current_chat, status="stopped")
             if (stream.network_retry_turn or is_retry) and not began_compact and owns_retry:
                 self._host._settle_schedule_retry(
-                    chat_id, succeeded=not had_error and bool(last_assistant_text.strip())
+                    chat_id, succeeded=not (had_error or permission_denied) and bool(last_assistant_text.strip())
                 )
             if stream.reload_continue and not stream.user_stopped:
                 # A reload still owed here was not paid by any tail: the turn was refused
