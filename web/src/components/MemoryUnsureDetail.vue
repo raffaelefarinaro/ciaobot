@@ -29,7 +29,7 @@
       </p>
     </section>
 
-    <section class="mud-section" :aria-labelledby="`${titleId}-approve`">
+    <section v-if="!item.checked || !discussionOnly" class="mud-section" :aria-labelledby="`${titleId}-approve`">
       <h4 :id="`${titleId}-approve`" class="mud-label">{{ discussionOnly ? 'Needs an answer' : 'Proposed change' }}</h4>
       <div class="mud-effect">
         <p v-if="effect.line" class="mud-effect-line">
@@ -54,7 +54,7 @@
       </div>
     </section>
 
-    <div v-if="discussionOnly && context !== undefined" class="mud-context">
+    <div v-if="!item.checked && discussionOnly && context !== undefined" class="mud-context">
       <label :for="`${titleId}-context`">Add context (optional)</label>
       <p :id="`${titleId}-context-hint`">Discuss opens a draft with your comment.</p>
       <textarea

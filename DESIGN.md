@@ -232,7 +232,10 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
   complete supported change names its exact text, destination and timing for
   approval; incomplete legacy items open an unsent discussion draft. Sources
   lead the detail on both widths. Previously checked ambiguous items must not
-  be described as a specific approved change.
+  be described as a specific approved change. Keep previously checked findings
+  collapsed by default, even when nothing is waiting. Expanded history retains
+  sources and undo without asking for comments. Captured activity uses one
+  review window with source, evidence ID and a single-line preview per disclosure.
 - Chat details keeps **Unsure discussion** as the chat’s origin after archive
   or a list rewrite. **Open finding** selects only a freshly verified link.
   A missing link never selects a matching line of text or implies resolution.

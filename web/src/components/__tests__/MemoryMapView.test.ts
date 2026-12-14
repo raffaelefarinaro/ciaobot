@@ -985,6 +985,8 @@ describe('MemoryMapView sections', () => {
     expect(mm.section).toBe('queue')
     expect(apiGet).toHaveBeenCalledWith('/api/memory/unsure?workspace=personal')
     const panel = wrapper.get('.mu')
+    expect(panel.findAll('.rq-row-title').map(t => t.text())).toEqual(['Do you prefer tea?'])
+    await panel.get('.mu-group-title').trigger('click')
     expect(panel.findAll('.rq-row-title').map(t => t.text())).toEqual(['Do you prefer tea?', 'Ada is a client.'])
     expect(panel.text()).toContain('Previously checked')
     // The rail: how it works, with the counts, and the Always loaded window.

@@ -9016,6 +9016,7 @@ class ProjectChatManager:
             return None
         if _owner is None:
             self._advance_retry_generation(chat_id)
+        self._claim_classifying_run(chat)
         self._publish_retry(chat)
         if _owner is not None:
             self._cancel_retry_task(chat_id, keep_current=True)
@@ -9189,6 +9190,26 @@ class ProjectChatManager:
                 publish_automations_changed(self)
         except Exception:
             logger.exception("Could not reopen failed schedule run for %s", chat.chat_id)
+
+    def _claim_classifying_run(self, chat: ChatInfo) -> None:
+        """Transfer a provisional result to its retry before the timer can fire."""
+        store = self.schedule_store
+        if (store is None or not chat.schedule_id or chat.retry_status != "pending"
+                or chat.retry_kind not in {"network", "auth"}):
+            return
+        try:
+            claimed = store.update_fields(
+                chat.schedule_id, {"last_status": RUN_STATUS_RETRYING, "classifying_dispatch_id": ""},
+                only_if=lambda row: row.last_status == "ok" and row.last_run_chat_id == chat.chat_id
+                and bool(row.last_dispatch_id) and row.classifying_dispatch_id == row.last_dispatch_id,
+            )
+        except Exception:
+            # The chat's retry is already durable. A schedule write failure
+            # must not prevent its timer (or the rest of startup) from running.
+            logger.exception("Could not claim scheduled retry for %s", chat.chat_id)
+            return
+        if claimed:
+            publish_automations_changed(self)
 
     def _settle_schedule_retry(self, chat_id: str, *, succeeded: bool) -> None:
         """Write ok/error on a schedule row waiting on this chat's retry.
@@ -9502,6 +9523,9 @@ class ProjectChatManager:
     def _ensure_retry_tasks(self) -> None:
         for chat in self._chats.values():
             if chat.retry_status == "pending" and not chat.archived:
+                # The chat save may have committed just before a crash, before
+                # the schedule write. Repair it before settlement or catch-up.
+                self._claim_classifying_run(chat)
                 if self._retired_memory_session(chat):
                     self._retire_memory_retry(chat)
                     continue
