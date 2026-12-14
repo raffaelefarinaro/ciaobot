@@ -1371,8 +1371,9 @@ struct WebWindow: NSViewRepresentable {
         /// the main frame of the exact selected origin, the document the
         /// committed one, and the body a dictionary with a string `op`. `get`
         /// reads the snapshot and takes no other key. The actions
-        /// (`notifications`, `checkForUpdates`, and the setters with a strict
-        /// boolean `on`) each take exactly their keys, spend a trusted
+        /// (`notifications`, `checkForUpdates`, the setters with a strict
+        /// boolean `on`, and `setNewChatShortcut` with a 1…40-byte string
+        /// `id`) each take exactly their keys, spend a trusted
         /// click made in this committed document, and perform exactly the tray
         /// row's action. The click is spent only once the action ran. Anything
         /// else is refused with no side effect.
@@ -1423,6 +1424,11 @@ struct WebWindow: NSViewRepresentable {
                     return .failure(RefusedError())
                 }
                 return spendingClick { appSettings.setDevicePreference(op, on: on) }
+            case "setNewChatShortcut":
+                guard payload.count == 2, let id = payload["id"] as? String, (1...40).contains(id.utf8.count) else {
+                    return .failure(RefusedError())
+                }
+                return spendingClick { appSettings.setNewChatShortcut(id) }
             default:
                 return .failure(RefusedError())
             }

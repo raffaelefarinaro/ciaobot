@@ -1042,7 +1042,7 @@ heading bars and project indentation as the loaded sidebar.
   capability-help section linking to the public feature guide, then Use Ciaobot
   as an app, Notifications, Keyboard shortcuts (the binding list is collapsed
   by default), Start at sign-in, Appearance (`#appearance`) and Open source.
-  On Ciaobot for Mac, This Mac offers Start at sign-in and Show in Menu Bar.
+  On Ciaobot for Mac, This Mac offers Start at sign-in, Show in Menu Bar and the New chat shortcut (`newChatShortcut` in the `ciaobotAppSettings` snapshot).
   On a phone (`isPhone()` in `lib/pwaPlatform.ts`: iPhone or Android phone,
   not iPad), General drops Keyboard shortcuts and Start at sign-in, and the
   Devices pairing card shows the address to add instead of its QR code.

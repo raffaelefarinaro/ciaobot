@@ -138,6 +138,9 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     static let loginItemFailedTitle = "Start at Login Failed"
     static let loginItemRemoveFailedTitle = "Start at Login — Stop Failed"
     static let hideDockIconTitle = "Hide Dock Icon"
+    static let newChatShortcutTitle = "New Chat Shortcut"
+    static let newChatShortcutUnavailableTitle = "New Chat Shortcut — Unavailable"
+    static let newChatShortcutTakenToolTip = "macOS refused this shortcut; another app has registered it."
     static let changeHostTitle = "Change Connected Host…"
     /// The top-level Servers section, shown only with more than one choice.
     static let serversTitle = "Servers"
@@ -160,6 +163,8 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     private let quit: () -> Void
     /// Opens the New Chat panel; always a show, never a toggle.
     private let newChatHandler: (() -> Void)?
+    /// The global New Chat shortcut choice; nil on an addressed test launch.
+    private let newChatShortcutControl: NewChatShortcutControlling?
     private let chatList: ChatListProviding?
     /// The Dock badge reads the same snapshot as the status-bar badge; it is
     /// optional so a test never touches the real Dock tile.
@@ -254,6 +259,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         openWindow: @escaping () -> Void,
         quit: @escaping () -> Void,
         newChat: (() -> Void)? = nil,
+        newChatShortcut: NewChatShortcutControlling? = nil,
         chatList: ChatListProviding? = nil,
         dockBadge: DockBadgeApplying? = nil,
         openChat: ((String) -> Bool)? = nil,
@@ -294,6 +300,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         self.openWindow = openWindow
         self.quit = quit
         self.newChatHandler = newChat
+        self.newChatShortcutControl = newChatShortcut
         self.chatList = chatList
         self.dockBadge = dockBadge
         self.openChatHandler = openChat
@@ -837,6 +844,7 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
 
     private var hasSettingsControls: Bool {
         notifications != nil || loginItem != nil || dockIcon != nil || menuBarDefaults != nil || changeHost != nil || updates != nil
+            || newChatShortcutControl != nil
             || widgetFeed?.workspaceChoices.isEmpty == false
     }
 
@@ -882,6 +890,9 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         }
         if let dockIcon {
             otherItems.append(dockIconItem(dockIcon))
+        }
+        if let newChatShortcutControl {
+            otherItems.append(newChatShortcutItem(newChatShortcutControl))
         }
         if let widgetFeed, !widgetFeed.workspaceChoices.isEmpty {
             let workspaceItem = NSMenuItem(title: "Widget Workspace", action: nil, keyEquivalent: "")
@@ -1246,6 +1257,31 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
         rebuildMenu()
     }
 
+    /// One checkmark row per choice. The New Chat… row itself never shows the
+    /// chord: only this submenu and the window's This Mac section do.
+    private func newChatShortcutItem(_ control: NewChatShortcutControlling) -> NSMenuItem {
+        let failed = control.registrationFailed
+        let item = NSMenuItem(
+            title: failed ? Self.newChatShortcutUnavailableTitle : Self.newChatShortcutTitle,
+            action: nil,
+            keyEquivalent: ""
+        )
+        let choices = NSMenu(title: item.title)
+        choices.autoenablesItems = false
+        for choice in NewChatShortcut.allCases {
+            let row = NSMenuItem(title: choice.title, action: #selector(selectNewChatShortcut(_:)), keyEquivalent: "")
+            row.target = self
+            row.representedObject = choice.rawValue
+            row.state = choice == control.shortcut ? .on : .off
+            if failed, choice == control.shortcut {
+                row.toolTip = Self.newChatShortcutTakenToolTip
+            }
+            choices.addItem(row)
+        }
+        item.submenu = choices
+        return item
+    }
+
     private func dockIconItem(_ dockIcon: DockIconControlling) -> NSMenuItem {
         let item = NSMenuItem(
             title: Self.hideDockIconTitle,
@@ -1546,6 +1582,30 @@ final class MenuBarController: NSObject, MenuBarControlling, NSMenuDelegate {
     @objc func toggleMenuBarVisibility(_ sender: Any?) {
         guard let showInMenuBar else { return }
         _ = setShowInMenuBar(!showInMenuBar)
+    }
+
+    /// The bridge's `newChatShortcut` value; nil without a controller.
+    var newChatShortcutSnapshot: [String: Any]? {
+        guard let control = newChatShortcutControl else { return nil }
+        return [
+            "selected": control.shortcut.rawValue,
+            "choices": NewChatShortcut.allCases.map { ["id": $0.rawValue, "title": $0.title] },
+            "available": !control.registrationFailed,
+        ]
+    }
+
+    /// Shared by the tray rows and the window. An unknown id, or a tray with
+    /// no shortcut controller, changes nothing.
+    func setNewChatShortcut(_ id: String) -> Bool {
+        guard let control = newChatShortcutControl, let choice = NewChatShortcut(rawValue: id) else { return false }
+        control.setShortcut(choice)
+        rebuildMenu()
+        deviceSettingsChanges.send()
+        return true
+    }
+
+    @objc func selectNewChatShortcut(_ sender: NSMenuItem) {
+        _ = setNewChatShortcut(sender.representedObject as? String ?? "")
     }
 
     /// The explicit opt-in. When macOS refuses the registration, the row keeps
