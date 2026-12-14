@@ -138,6 +138,7 @@ class AgentSessionRegistry:
         # runs now. The credential sits in the agent's MCP config for the whole
         # process, so each turn's grant is linked to it instead of respawning
         # the process (which would kill its background shells and subagents).
+        # An empty grant marks a process whose turn finished normally.
         self._links: dict[str, str] = {}
         # Credentials whose process has already listed the tools.
         self._discovered_links: set[str] = set()
@@ -243,6 +244,18 @@ class AgentSessionRegistry:
             self._discovered_links.discard(credential)
             self._rejected_links.discard(credential)
 
+    def complete_linked_turn(self, credential: str, token: str) -> None:
+        """Close the grant without invalidating the live process's attachment."""
+        with self._lock:
+            item = self._by_token.get(token)
+            if (
+                self._links.get(credential) == token and item is not None
+                and item.execution_active and item.expires_at > int(time.time())
+                and credential in self._discovered_links and credential not in self._rejected_links
+            ):
+                self._links[credential] = ""
+            self.revoke(token)
+
     def note_rejected(self, credential: str) -> bool:
         """Record a refused request on a linked credential; False for an unknown bearer."""
         with self._lock:
@@ -256,7 +269,7 @@ class AgentSessionRegistry:
             return credential in self._rejected_links
 
     def resolve(self, presented: str) -> str:
-        """The grant a presented bearer stands for: a linked credential's current grant, else itself."""
+        """Return the linked grant, empty after a normal turn, or the unlinked bearer."""
         with self._lock:
             return self._links.get(presented, presented)
 

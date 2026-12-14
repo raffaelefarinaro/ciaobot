@@ -107,6 +107,12 @@ class ManagedMcpEndpoint:
         # A provider process presents its fixed credential; it stands for the
         # grant of the turn that process runs now.
         token = service.registry.resolve(presented) if presented else ""
+        if presented and not token:
+            # The process is still attached; only this turn's grant is absent.
+            # Don't report an authentication failure or invalidate discovery:
+            # a reused ACP session may never list its tools a second time.
+            await reject(409)
+            return
         access = await service.registry.verify_token(token) if token else None
         if access is None or "ciaobot" not in access.scopes:
             if presented and service.registry.note_rejected(presented):
