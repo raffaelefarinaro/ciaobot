@@ -28,7 +28,8 @@ struct CiaobotMacApp: App {
                 thisMac: appDelegate.thisMac,
                 engineMode: appDelegate.mode,
                 modeStore: appDelegate.engineMode,
-                onModeChange: { appDelegate.modeDidChange($0) }
+                onModeChange: { appDelegate.modeDidChange($0) },
+                viewTracker: appDelegate.sessionViews
             )
             .onOpenURL { appDelegate.openWidgetURL($0) }
         }
@@ -477,7 +478,9 @@ struct ConnectionView: View {
     @State private var forgetMessage: String?
     @State private var canRetryLocalForget = false
     @State private var didAutoConnect = false
-    @State private var viewTracker = SessionViewTracker()
+    /// Shared with the app delegate so forget also waits for the New Chat
+    /// panel's view on the same store.
+    @State private var viewTracker: SessionViewTracker
     /// The server this window shows: This Mac (local) or another (external).
     /// Initialized from the launch's resolved mode; **Connect to Another
     /// Server…** switches it to external mid-session while the engine keeps
@@ -560,7 +563,8 @@ struct ConnectionView: View {
         onModeChange: (@MainActor (EngineMode) -> Void)? = nil,
         testHooks: ConnectionViewTestHooks? = nil,
         hostIsArm64: Bool = EngineSupervisor.hostIsArm64,
-        connectionResult: ConnectionResult? = nil
+        connectionResult: ConnectionResult? = nil,
+        viewTracker: SessionViewTracker? = nil
     ) {
         self.onModeChange = onModeChange
         self.hostIsArm64 = hostIsArm64
@@ -623,6 +627,7 @@ struct ConnectionView: View {
         _address = State(initialValue: initialAddress)
         _error = State(initialValue: testError)
         _connectionResult = State(initialValue: connectionResult)
+        _viewTracker = State(initialValue: viewTracker ?? SessionViewTracker())
     }
 
     var body: some View {

@@ -495,6 +495,53 @@ final class MenuBarTests: XCTestCase {
         XCTAssertNil(statusEntry.action)
     }
 
+    func testNewChatRowSitsAboveOpenOnlyWhenProvided() throws {
+        let controller = MenuBarController(
+            status: AppSessionStatus(),
+            statusItemFactory: FakeStatusItemFactory(),
+            openWindow: {},
+            quit: {},
+            newChat: {}
+        )
+        controller.start()
+
+        let menu = try XCTUnwrap(controller.menu)
+        XCTAssertEqual(menu.items.filter { !$0.isSeparatorItem }.map(\.title), [
+            MenuBarController.disconnectedTitle,
+            MenuBarController.newChatTitle,
+            MenuBarController.openTitle,
+            MenuBarController.quitTitle,
+        ])
+    }
+
+    func testNewChatRowCallsOnlyTheNewChatHandler() throws {
+        var newChatCount = 0
+        var openCount = 0
+        var quitCount = 0
+        let controller = MenuBarController(
+            status: AppSessionStatus(),
+            statusItemFactory: FakeStatusItemFactory(),
+            openWindow: { openCount += 1 },
+            quit: { quitCount += 1 },
+            newChat: { newChatCount += 1 }
+        )
+        controller.start()
+
+        let menu = try XCTUnwrap(controller.menu)
+        let item = try XCTUnwrap(menu.item(withTitle: MenuBarController.newChatTitle))
+        XCTAssertTrue(item.target === controller)
+        XCTAssertEqual(item.action, #selector(MenuBarController.startNewChat(_:)))
+        controller.startNewChat(item)
+        XCTAssertEqual(newChatCount, 1)
+        XCTAssertEqual(openCount, 0)
+        XCTAssertEqual(quitCount, 0)
+        // The row never toggles: a second choice calls the handler again.
+        controller.startNewChat(item)
+        XCTAssertEqual(newChatCount, 2)
+        XCTAssertEqual(openCount, 0)
+        XCTAssertEqual(quitCount, 0)
+    }
+
     func testOpenItemCallsOnlyTheOpenHandler() throws {
         var openCount = 0
         var quitCount = 0

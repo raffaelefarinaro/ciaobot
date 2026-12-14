@@ -94,6 +94,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The in-window Settings bridge. Created here so the connected main window
     /// can be handed it before the menu-bar controller exists.
     let appSettings = AppSettingsBridge()
+    /// The views that use the connection's store: the main window's and the
+    /// New Chat panel's. Forget waits for all of them.
+    let sessionViews = SessionViewTracker()
+    /// The New Chat panel, created with the production menu bar.
+    private var quickPanel: QuickPanelController?
     /// The stored engine-mode choice (`CiaobotEngineMode`).
     let engineMode: EngineModeStoring
     /// The server the window shows: `local` is This Mac's bundled engine,
@@ -564,10 +569,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             serverOverviewFeed = chatList
             let activity = ChatActivityModel(context: session)
             widgetFeed?.start(list: chatList, activity: activity, session: session)
+            let quickPanel = QuickPanelController(session: session, presentMain: present, sessionViews: sessionViews)
+            self.quickPanel = quickPanel
             let nativeMenu = MenuBarController(
                 status: session,
                 openWindow: open,
                 quit: quit,
+                newChat: { [weak quickPanel] in quickPanel?.show() },
                 chatList: chatList,
                 dockBadge: dockBadge,
                 openChat: { session.openChat(chatID: $0) },
@@ -608,6 +616,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         widgetFeed = nil
         shareInbox?.stop()
         shareInbox = nil
+        quickPanel?.tearDown()
+        quickPanel = nil
         menuBar?.stop()
         menuBar = nil
     }
