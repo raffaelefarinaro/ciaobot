@@ -672,6 +672,23 @@ def test_guard_blocks_network_subprocess_and_foreign_imports(tmp_path, label) ->
     assert list(parent.iterdir()) == []
 
 
+@pytest.mark.parametrize("sysconfig_side", ["symlink", "real"])
+def test_stdlib_roots_keep_lib_dynload_across_a_symlinked_prefix(tmp_path, monkeypatch, sysconfig_side) -> None:
+    # Homebrew: sysconfig reports /opt/homebrew/opt/python@3.X/... (a symlink) while
+    # sys.path holds the resolved Cellar path, or the other way round (#4075).
+    real = tmp_path / "Cellar" / "python@3.12" / "3.12.9" / "lib" / "python3.12"
+    for leaf in ("lib-dynload", "site-packages"):
+        (real / leaf).mkdir(parents=True)
+    (tmp_path / "opt").mkdir()
+    (tmp_path / "opt" / "python@3.12").symlink_to(real.parents[1], target_is_directory=True)
+    link = tmp_path / "opt" / "python@3.12" / "lib" / "python3.12"
+    reported, on_path = (link, real) if sysconfig_side == "symlink" else (real, link)
+    monkeypatch.setattr(mod.sysconfig, "get_path", lambda name: str(reported))
+    entries = [str(on_path), str(on_path / "lib-dynload"), str(on_path / "site-packages")]
+    monkeypatch.setattr(mod.sys, "path", ["", *entries, str(tmp_path / "elsewhere")])
+    assert mod._stdlib_roots() == [str(on_path), str(on_path / "lib-dynload"), str(reported)]
+
+
 @pytest.mark.parametrize("event", [
     "socket.connect", "socket.getaddrinfo", "socket.bind", "socket.gethostbyname", "socket.gethostbyaddr",
     "socket.getnameinfo", "socket.sendto", "socket.sendmsg", "urllib.Request", "subprocess.Popen",
