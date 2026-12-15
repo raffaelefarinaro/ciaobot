@@ -19,6 +19,7 @@ final class NativeVoice {
     private let listen: Listen
     private var recording: VoiceRecording?
     private var continuous = false
+    private(set) var emittingConversationFinal = false
     private var finishing = false
     private var id: String?
     private var generation = 0
@@ -96,7 +97,7 @@ final class NativeVoice {
         return number.boolValue
     }
 
-    func receive(_ body: Any, activated: Bool) {
+    func receive(_ body: Any, activated: Bool, mayStart: (() -> Bool)? = nil) {
         guard let payload = body as? [String: Any],
               let op = payload["op"] as? String,
               let id = payload["id"] as? String, !id.isEmpty, id.utf8.count <= 128 else { return }
@@ -141,6 +142,7 @@ final class NativeVoice {
                     guard let self, self.generation == generation else { return }
                     self.receive(result)
                 }
+                recording?.mayStart = mayStart
             } else {
                 let monitored = Self.boolean(payload["monitor"])
                 let output = payload["output"] as? String ?? "phonon"
@@ -253,7 +255,12 @@ final class NativeVoice {
                 }
                 return
             }
+            // Capture mode belongs to the accepted request, not the last
+            // message from the page. reset() clears it before delivery.
+            let conversational = !continuous
             reset()
+            emittingConversationFinal = conversational
+            defer { emittingConversationFinal = false }
             emit(["id": id, "type": "final", "text": text])
         case .error(let text):
             // Ending a replacement request in silence can yield no speech

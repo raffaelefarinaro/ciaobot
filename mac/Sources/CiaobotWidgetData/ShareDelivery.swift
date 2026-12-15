@@ -195,22 +195,36 @@ public struct ShareDelivery {
     /// the one a new chat lands in when nothing else is chosen: the primary
     /// workspace's General project, as Home does.
     public func projects() async throws -> (projects: [ShareProject], defaultID: String?) {
-        struct Summary: Decodable {
-            let project_id: String
-            let name: String
-            let workspace: String?
-            let is_auto: Bool?
-            let is_system: Bool?
-        }
+        let visible = try await visibleProjects()
+        let projects = visible.map { ShareProject(id: $0.project_id, name: $0.name, workspace: $0.workspace ?? "") }
+        let general = visible.first(where: \.isGeneral)?.project_id
+        return (projects, general ?? projects.first?.id)
+    }
+
+    /// A widget never falls back to another workspace or sends a prompt.
+    public func createGeneralChat(workspace: String) async throws -> String? {
+        guard let project = try await visibleProjects().first(where: { $0.workspace == workspace && $0.isGeneral })
+        else { return nil }
+        try Task.checkCancellation()
+        return try await createChat(projectID: project.project_id, title: "New Chat")
+    }
+
+    private struct Summary: Decodable {
+        let project_id: String
+        let name: String
+        let workspace: String?
+        let is_auto: Bool?
+        let is_system: Bool?
+        var isGeneral: Bool { is_auto == true && name == "General" }
+    }
+
+    private func visibleProjects() async throws -> [Summary] {
         let data = try check(await transport(.init(method: "GET", path: "/api/projects", contentType: nil,
                                                    body: nil, isUpload: false)))
         guard let list = try? JSONDecoder().decode([Summary].self, from: data) else {
             throw ShareDeliveryError.invalidResponse
         }
-        let visible = list.filter { $0.is_system != true && !$0.project_id.isEmpty }
-        let projects = visible.map { ShareProject(id: $0.project_id, name: $0.name, workspace: $0.workspace ?? "") }
-        let general = visible.first { $0.is_auto == true && $0.name == "General" }?.project_id
-        return (projects, general ?? projects.first?.id)
+        return list.filter { $0.is_system != true && !$0.project_id.isEmpty }
     }
 
     // MARK: - Steps

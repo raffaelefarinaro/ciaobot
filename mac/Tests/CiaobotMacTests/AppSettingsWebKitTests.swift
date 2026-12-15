@@ -1,4 +1,5 @@
 import XCTest
+import CiaobotWidgetData
 import Combine
 import WebKit
 import AppKit
@@ -133,6 +134,74 @@ final class AppSettingsWebKitTests: XCTestCase {
         try load(without)
         XCTAssertEqual(js(without.webView, "typeof window.webkit.messageHandlers.ciaobotAppSettings") as? String, "undefined")
         XCTAssertEqual(js(without.webView, "typeof window.webkit.messageHandlers.ciaoVoice") as? String, "undefined")
+    }
+
+    func testWarmQuickChatKeepsHomeStateAcrossRejectionErrorAndSuccessfulRoute() async throws {
+        let h = try makeHarness()
+        defer {
+            h.coordinator.prepareForRelease()
+            h.webView.window?.contentView = nil
+        }
+        let page = h.webView
+        let target = try XCTUnwrap(ChatLink.url(origin: origin, chatID: "fresh"))
+        page.loadHTMLString("""
+            <script>
+            Object.defineProperty(document, 'hidden', {value:false});
+            window.draft = new WeakMap([[document, "unsent"]]);
+            window.__ciaobotOpenQuickChat = async id => {
+                if (window.mode === 'reject') return false;
+                if (window.mode === 'error') throw new Error('cancelled');
+                await Promise.resolve();
+                history.pushState({}, '', '/chat/' + id);
+                return true;
+            };
+            </script>
+            """, baseURL: origin.url)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while page.isLoading, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        let initial = try XCTUnwrap(h.coordinator.committedNavigation)
+        let initialURL = try XCTUnwrap(page.url)
+        for mode in ["reject", "error", "success"] {
+            _ = try await page.evaluateJavaScript("window.mode = '\(mode)'")
+            let opened = await AppSessionStatus.routeQuickChat(in: page, from: initialURL, chatID: "fresh", target: target)
+            XCTAssertEqual(opened, mode == "success")
+            XCTAssertTrue(h.coordinator.committedNavigation === initial)
+            XCTAssertEqual(page.url, mode == "success" ? target : initialURL)
+            let draft = try await page.evaluateJavaScript("window.draft.get(document)")
+            XCTAssertEqual(draft as? String, "unsent")
+        }
+    }
+
+    func testWidgetDispatchRequiresVisibleReadyComposerOnExactRoute() async throws {
+        let h = try makeHarness()
+        defer {
+            h.coordinator.prepareForRelease()
+            h.webView.window?.contentView = nil
+        }
+        let url = try XCTUnwrap(ChatLink.url(origin: origin, chatID: "fresh"))
+        h.webView.loadHTMLString("""
+            <script>
+            window.received = [];
+            window.addEventListener('ciaobot-quick-action', e => received.push(e.detail.action));
+            Object.defineProperty(document, 'hidden', {configurable: true, value: false});
+            </script>
+            """, baseURL: url)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while h.webView.isLoading, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let notReady = try await QuickAction.voice.dispatch(to: h.webView, target: url)
+        XCTAssertFalse(notReady)
+        _ = try await h.webView.evaluateJavaScript("window.__ciaobotQuickActionsReady = true")
+        let wrongChat = try await QuickAction.voice.dispatch(to: h.webView, target: origin.url)
+        XCTAssertFalse(wrongChat)
+        let dispatched = try await QuickAction.dictate.dispatch(to: h.webView, target: url)
+        XCTAssertTrue(dispatched)
+        _ = try await h.webView.evaluateJavaScript("void Object.defineProperty(document, 'hidden', {value:true})")
+        let hidden = try await QuickAction.voice.dispatch(to: h.webView, target: url)
+        XCTAssertFalse(hidden)
+        let received = try await h.webView.evaluateJavaScript("window.received") as? [String]
+        XCTAssertEqual(received, ["dictate"])
     }
 
     func testVoiceOnlyAcceptsCurrentMainDocumentAndReturnsStructuredData() throws {

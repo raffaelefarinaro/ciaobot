@@ -221,6 +221,7 @@ final class NativeVoiceTests: XCTestCase {
     }
 
     private final class Recording: VoiceRecording {
+        var mayStart: (() -> Bool)?
         var finishes = 0
         var rearms = 0
         func rearm(after end: Double?) { rearms += 1 }

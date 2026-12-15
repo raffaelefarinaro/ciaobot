@@ -253,6 +253,7 @@ final class ChatWidgetTests: XCTestCase {
         widget.start(list: list, activity: activity, session: session)
         publish(at: .now)
         let active = try stored()
+        XCTAssertEqual(active.quickActionServer?.id, WidgetServerChoice(origin: origin.canonicalKey, label: "").id)
         let key = try XCTUnwrap(active.routeKey)
         XCTAssertTrue(widget.accepts(key, origin: origin, chatID: "chat"))
         XCTAssertFalse(widget.accepts(key, origin: origin, chatID: "unknown"))
@@ -275,9 +276,12 @@ final class ChatWidgetTests: XCTestCase {
         XCTAssertEqual(try stored().content.workspace, "Work")
 
         session.reportConnected(other)
+        let switched = try XCTUnwrap(stored().quickActionServer)
+        XCTAssertNotEqual(switched.id, active.quickActionServer?.id)
         XCTAssertFalse(widget.accepts(key, origin: other, chatID: "chat"))
         XCTAssertTrue(try stored().content.rows.isEmpty)
         widget.stop()
+        XCTAssertEqual(try stored().quickActionServer, switched)
         XCTAssertEqual(try stored().content, .init(status: .closed))
     }
 }

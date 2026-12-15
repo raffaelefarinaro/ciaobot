@@ -1,4 +1,5 @@
 import XCTest
+import CiaobotWidgetData
 import AppKit
 import SwiftUI
 @testable import CiaobotMac
@@ -228,6 +229,22 @@ final class LocalEngineWiringTests: XCTestCase {
                         "Local HTTPS persistence follows the verified candidate even though the address field starts as HTTP.")
         XCTAssertNil(lastServer.savedOrigin, "The engine's ephemeral loopback origin is not a saved server.")
         XCTAssertTrue(hostStore.hosts.isEmpty, "...and not a saved host.")
+    }
+
+    func testWidgetColdLaunchSurvivesFirstLocalIdentityOnly() throws {
+        let session = AppSessionStatus()
+        let hooks = ConnectionViewTestHooks()
+        let origin = try XCTUnwrap(Origin("https://127.0.0.1:8778"))
+        let targets = AppShareTargets(session: session, hosts: hostStore, localAvailable: true, ownPorts: { [8778] })
+        let (_, window) = mount(try makeLocalView(probe: StubProbe(responds: true), session: session, testHooks: hooks))
+        defer { window.orderOut(nil); window.close() }
+        session.openQuickAction(.voice, server: WidgetServerChoice.thisMac.id, targets: targets, deadline: .now + .seconds(15))
+        let pending = try XCTUnwrap(session.quickActionID)
+        let connect = try XCTUnwrap(hooks.connectRunningEngine)
+        connect(origin, testTLSIdentity(origin, startupID: "one"))
+        XCTAssertEqual(session.quickActionID, pending)
+        connect(origin, testTLSIdentity(origin, startupID: "two"))
+        XCTAssertNil(session.quickActionID)
     }
 
     func testARepeatedRunningOriginKeepsTheSession() throws {

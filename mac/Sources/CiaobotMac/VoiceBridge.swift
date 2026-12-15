@@ -1,4 +1,5 @@
 import AppKit
+import CiaobotWidgetData
 import Combine
 import OSLog
 import WebKit
@@ -115,6 +116,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
     private var observations = Set<AnyCancellable>()
     private var voice: NativeVoice?
     private var activation = VoiceActivation()
+    private var widgetActivation: ((Bool) -> (() -> Bool)?)?
     private let ownership: VoiceOwnership
     private let makeVoice: @MainActor (@escaping ([String: String]) -> Void) -> NativeVoice
 
@@ -156,6 +158,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
     }
 
     func reset() {
+        widgetActivation = nil
         if voice != nil { Self.log.notice("Voice session reset") }
         activation.clear()
         voice?.reset()
@@ -202,6 +205,18 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         activation.record()
     }
 
+    /// Never grant a general document click. Only the first listen on the
+    /// foreground composer may consume this intent, within the normal click TTL.
+    func activateQuickAction(_ action: QuickAction, whileCurrent: @escaping () -> Bool) {
+        guard action != .chat else { widgetActivation = nil; return }
+        let gesture = DocumentClickGesture()
+        gesture.record(generation: 0)
+        widgetActivation = { continuous in
+            guard continuous == (action == .dictate), gesture.isPending(generation: 0), whileCurrent() else { return nil }
+            return whileCurrent
+        }
+    }
+
     /// One `ciaoVoice` message from an accepted document. `deliver` sends a
     /// `ciao-voice` detail to that page; it is captured by the first request.
     func handle(_ messageBody: Any, visible: Bool, deliver: @escaping ([String: String]) -> Void) {
@@ -214,13 +229,13 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         if voice == nil {
             let voice = makeVoice { [weak self] detail in
                 guard let self else { return }
-                self.activation.completed(detail["type"], text: detail["text"])
+                let conversational = self.voice?.emittingConversationFinal == true
+                self.activation.completed(detail["type"], text: conversational ? detail["text"] : nil)
                 if detail["type"] == "final" || detail["type"] == "end" {
                     Self.log.notice("Voice turn finished; follow-up authorized: \(self.activation.canMonitor())")
                 }
-                // Finished playback with no follow-up turn due frees the voice.
-                // After a final the view keeps it: its reply may follow up.
-                if ["end", "error"].contains(detail["type"]), self.voice?.isLive != true,
+                // Dictation and empty finals, like finished read-aloud, free the voice.
+                if ["end", "error", "final"].contains(detail["type"]), self.voice?.isLive != true,
                    !self.activation.canMonitor() {
                     self.ownership.release(self)
                 }
@@ -234,12 +249,14 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         }
         if op == "speak" && !visible { return }
         if op == "speak" { activation.beginPlayback(conversational: body["monitor"] != nil) }
-        let activated = visible && (op == "listen" ? activation.consume() :
+        let widgetListen = op == "listen" && visible ? widgetActivation?(body["continuous"] as? Bool == true) : nil
+        if op == "listen" { widgetActivation = nil }
+        let activated = visible && (op == "listen" ? activation.consume() || widgetListen != nil :
             (op == "speak" || op == "monitor") && activation.canMonitor())
         activation.interrupt(op)
         if op == "listen" || op == "speak" || op == "cancel" || op == "stop" {
             Self.log.notice("Voice \(op, privacy: .public); visible: \(visible); authorized: \(activated)")
         }
-        voice?.receive(body, activated: activated)
+        voice?.receive(body, activated: activated, mayStart: widgetListen)
     }
 }

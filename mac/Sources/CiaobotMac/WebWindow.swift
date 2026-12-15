@@ -1,4 +1,5 @@
 import SwiftUI
+import CiaobotWidgetData
 import Combine
 import WebKit
 import AppKit
@@ -915,6 +916,17 @@ struct WebWindow: NSViewRepresentable {
         /// them differ until WebKit commits.
         private var documentGeneration = 0
         private var committedDocumentGeneration = 0
+        private(set) var committedNavigation: AnyObject?
+        var currentGeneration: Int? {
+            guard !isReleased, navigationProfile == .main, hasNativeVoice,
+                  committedDocumentGeneration == documentGeneration else { return nil }
+            return documentGeneration
+        }
+
+        @MainActor
+        func activateQuickAction(_ action: QuickAction, whileCurrent: @escaping () -> Bool) {
+            voiceBridge?.activateQuickAction(action, whileCurrent: whileCurrent)
+        }
         /// The provisional navigation currently in flight, as the identity
         /// WebKit handed us at `didStartProvisionalNavigation`. Commit and
         /// failure callbacks act only when they belong to this navigation and
@@ -1090,6 +1102,7 @@ struct WebWindow: NSViewRepresentable {
         /// remove its store.
         func prepareForRelease() {
             isReleased = true
+            committedNavigation = nil
             resetVoice()
             voiceBridge = nil
             if let modelPickerKeyMonitor {
@@ -1111,6 +1124,7 @@ struct WebWindow: NSViewRepresentable {
 
         func attach(_ webView: WKWebView) {
             if self.webView !== webView {
+                committedNavigation = nil
                 resetVoice()
                 documentGeneration = 0
                 committedDocumentGeneration = 0
@@ -1747,6 +1761,7 @@ struct WebWindow: NSViewRepresentable {
         func handleProvisionalStart(from view: WKWebView, navigation: AnyObject?) {
             guard self.webView === view else { return }
             resetVoice()
+            committedNavigation = nil
             documentGeneration += 1
             // A nil token is never an identity. Store a unique sentinel so two
             // nil-token starts cannot match each other or any nil callback.
@@ -1758,6 +1773,7 @@ struct WebWindow: NSViewRepresentable {
         func handleCommit(from view: WKWebView, navigation: AnyObject?) {
             guard isCurrentProvisionalNavigation(from: view, navigation: navigation) else { return }
             committedDocumentGeneration = provisionalNavigationGeneration
+            committedNavigation = navigation
             clearProvisionalNavigation()
         }
 

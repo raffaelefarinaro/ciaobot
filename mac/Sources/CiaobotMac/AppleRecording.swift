@@ -3,6 +3,8 @@ import Speech
 
 @MainActor
 protocol VoiceRecording {
+    /// Called on the main actor just before opening a delayed input tap.
+    var mayStart: (() -> Bool)? { get set }
     func rearm(after end: Double?)
     func finish()
     func cancel()
@@ -65,6 +67,7 @@ final class RecognitionInput: @unchecked Sendable {
 /// also invalidates permission replies: a system prompt can outlive the page.
 @MainActor
 final class AppleRecording: VoiceRecording {
+    var mayStart: (() -> Bool)?
     private let result: NativeVoice.RecognitionCallback
     private var work: Task<Void, Never>?
     private var engine: AVAudioEngine?
@@ -136,6 +139,14 @@ final class AppleRecording: VoiceRecording {
             }
         }
         guard !Task.isCancelled else { live?.cancel(); return }
+        // A widget tap may have been revoked while permissions or the model
+        // were pending. No suspension between this check and opening input.
+        guard mayStart?() != false else {
+            live?.cancel()
+            result(.error("Voice activation expired. Select the microphone to start again."))
+            return
+        }
+        mayStart = nil
         if let live {
             analyzer = live
             audio.connect(live)
