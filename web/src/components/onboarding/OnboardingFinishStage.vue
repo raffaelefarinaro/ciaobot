@@ -120,7 +120,7 @@ async function loadSummary(): Promise<void> {
   } else {
     rows.push(
       chosenModel
-        ? row('model', 'Model', `${chosenModel}; Ciaobot checks this on your first chat`, 'attention', SETTINGS_HREF)
+        ? row('model', 'Model', chosenModel, 'ready', SETTINGS_HREF)
         : row('model', 'Model', 'No model chosen yet', 'deferred', SETTINGS_HREF),
     )
   }

@@ -30,6 +30,6 @@ export function providerStateView(connKey: string, state: ProviderState): Provid
     default:
       // failed, and any row without a known state: installed but not usable,
       // in the error tone, so nothing reads as ready by accident.
-      return { label: connKey === 'opencode' ? 'Installed, not ready' : 'Installed, not signed in', tone: 'error' }
+      return { label: connKey === 'opencode' ? 'Installed, can\'t connect' : 'Installed, not signed in', tone: 'error' }
   }
 }
