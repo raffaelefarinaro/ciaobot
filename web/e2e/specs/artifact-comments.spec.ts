@@ -66,8 +66,8 @@ async function openArtifact(page: Page, session: string, doc = TABLE_DOC) {
 
 test.use({ viewport: { width: 1280, height: 900 } })
 
-test('a selection across header cells comments like Markdown and keeps the table intact', async ({ page }, testInfo) => {
-  const frame = await openArtifact(page, `artifact-comments-${testInfo.workerIndex}`)
+async function openTableComment(page: Page, session: string) {
+  const frame = await openArtifact(page, session)
   const row = frame.locator('thead tr')
   const before = await row.evaluate(tr => tr.childNodes.length)
 
@@ -88,7 +88,7 @@ test('a selection across header cells comments like Markdown and keeps the table
   await expect(trigger).toBeVisible()
   await expect(trigger).toHaveText('Comment')
   await expect(frame.locator('#ciao-comment-pill')).toHaveCount(0)
-  await page.screenshot({ path: testInfo.outputPath('artifact-comment-trigger.png'), fullPage: false })
+  await page.screenshot({ path: test.info().outputPath('artifact-comment-trigger.png'), fullPage: false })
 
   // Typing with focus in the frame opens the composer, seeded with the key.
   await page.keyboard.press('W')
@@ -98,6 +98,37 @@ test('a selection across header cells comments like Markdown and keeps the table
   await expect(textarea).toHaveValue('W')
   await expect(textarea).toBeFocused()
   await expect(trigger).toBeHidden()
+  return { frame, row, before, dialog, textarea }
+}
+
+test('native dictation edits the comment and leaves it open for typing', async ({ page }, info) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('ciao-theme', 'dark')
+    const postMessage = ({ op, id }: { op: string; id: string }) => {
+      if (op !== 'listen' && op !== 'finish') return
+      queueMicrotask(() => window.dispatchEvent(new CustomEvent('ciao-voice', {
+        detail: { id, type: op === 'listen' ? 'partial' : 'final', text: 'Which owner' },
+      })))
+    }
+    Object.defineProperty(window, 'webkit', { value: { messageHandlers: { ciaoVoice: { postMessage } } } })
+  })
+  const { dialog, textarea } = await openTableComment(page, `dictate-comment-${info.workerIndex}`)
+  await textarea.selectText()
+  await dialog.getByRole('button', { name: 'Dictate', exact: true }).click()
+  await expect(textarea).toHaveValue('Which owner')
+  await expect(textarea).toBeFocused()
+  await dialog.screenshot({ path: info.outputPath('recording.png') })
+  await dialog.getByRole('button', { name: 'Stop dictation' }).click()
+  await expect(dialog.getByRole('button', { name: 'Dictate', exact: true })).toBeVisible()
+  await page.keyboard.type('?')
+  await expect(textarea).toHaveValue('Which owner?')
+  await dialog.screenshot({ path: info.outputPath('comment.png') })
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toBeHidden()
+})
+
+test('a selection across header cells comments like Markdown and keeps the table intact', async ({ page }, testInfo) => {
+  const { frame, row, before, dialog } = await openTableComment(page, `artifact-comments-${testInfo.workerIndex}`)
   await page.keyboard.type('hich owner?')
   await dialog.getByRole('button', { name: 'Add comment', exact: true }).click()
   await expect(dialog).toBeHidden()

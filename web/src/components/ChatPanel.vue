@@ -747,6 +747,7 @@
 
       </Teleport>
       <CommentComposePopover
+        v-if="commentDraft && draftAnchor"
         ref="commentComposeDraftRef"
         :anchor="commentDraft && draftAnchor ? draftAnchor : null"
         v-model="composeText"
@@ -760,6 +761,7 @@
            opened it rather than to a selection, since the text it annotates may
            be scrolled out of view. -->
       <CommentComposePopover
+        v-if="editingChatCommentId && chipEditAnchor"
         ref="commentComposeEditRef"
         :anchor="editingChatCommentId ? chipEditAnchor : null"
         v-model="editingChatCommentText"
@@ -1337,7 +1339,7 @@
               v-if="showVoiceButtons"
               :has-draft="hasComposerContent || view.isStreaming"
               :dictating="voice.inline"
-              :available="!voiceState.loading"
+              :available="!voiceState.loading && !voice.micBusy"
               @dictate="voice.inline ? voice.submit() : startDictation()"
               @cancel="voice.requestEnd"
               @start="voice.start()"
@@ -1659,12 +1661,13 @@ import { useThinkingPreference } from '../composables/useThinkingPreference'
 import { useTypeToComment } from '../composables/useTypeToComment'
 import { renumberImageRefs, useChatComposer } from '../composables/useChatComposer'
 import ChatCommentPopover from './ChatCommentPopover.vue'
-import CommentComposePopover from './CommentComposePopover.vue'
 import SlashCommandPicker from './SlashCommandPicker.vue'
 import { handleAppLinkClick } from '../lib/appLinks'
 
 // Only discussion chats need the memory finding lookup in their details rail.
 const ChatUnsureOrigin = defineAsyncComponent(() => import('./ChatUnsureOrigin.vue'))
+// Comment composers mount only when a comment is being written or edited.
+const CommentComposePopover = defineAsyncComponent(() => import('./CommentComposePopover.vue'))
 
 /** The footer facts for one turn: when it landed, how long it took, which
  *  model answered and what it cost. Collected across the turn's assistant

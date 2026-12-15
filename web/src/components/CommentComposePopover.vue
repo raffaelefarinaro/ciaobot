@@ -21,11 +21,12 @@
       >
       <textarea
         ref="inputEl"
-        :value="modelValue"
+        v-model="text"
         class="compose-input"
         placeholder="Add a note for Ciao"
         rows="3"
-        @input="onInput"
+        @compositionstart="mic?.startComposition()"
+        @compositionend.capture="mic?.finishComposition()"
       ></textarea>
       <div v-if="images.length" class="compose-images">
         <span v-for="(img, i) in images" :key="img" class="compose-image">
@@ -43,12 +44,22 @@
           <input type="file" accept="image/*" multiple hidden @change="onUpload" />
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
         </label>
+        <CommentVoice
+          v-if="nativeVoice"
+          ref="mic"
+          :input="inputEl"
+          :draft="modelValue"
+          :has-draft="!!modelValue"
+          :blocked="false"
+          @update:draft="emit('update:modelValue', $event)"
+          @submit="emit('save')"
+        />
         <span class="compose-spacer" aria-hidden="true" />
-        <button class="compose-btn" @click="emit('cancel')" type="button">Cancel</button>
+        <button class="compose-btn" @click="cancel" type="button">Cancel</button>
         <button
           class="compose-btn primary"
-          :disabled="!modelValue.trim()"
-          @click="emit('save')"
+          :disabled="!text.trim()"
+          @click="save"
           type="button"
         >Add comment</button>
       </div>
@@ -70,7 +81,8 @@
 // could put its Save button past the fold, where `position: fixed` means no
 // amount of scrolling reaches it.
 import { FocusScope } from 'reka-ui'
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
+import { hasNativeVoice } from '../lib/voiceHandoff'
 
 import { useViewportHeight } from '../composables/useViewportHeight'
 import { clampAnchorLeft, clampAnchorTop } from '../lib/popoverAnchor'
@@ -148,8 +160,26 @@ function measure(): void {
 watch(() => props.anchor, (a) => { if (a) measure() })
 watch(images, () => { if (props.anchor) measure() })
 
-function onInput(e: Event): void {
-  emit('update:modelValue', (e.target as HTMLTextAreaElement).value)
+const nativeVoice = hasNativeVoice()
+const CommentVoice = defineAsyncComponent(() => import('./CommentVoice.vue'))
+const mic = ref<InstanceType<typeof CommentVoice> | null>(null)
+watch(mic, controls => { if (controls) measure() })
+const text = computed({
+  get: () => mic.value?.text ?? props.modelValue,
+  set(value: string) {
+    if (mic.value) mic.value.text = value
+    else emit('update:modelValue', value)
+  },
+})
+
+function save() {
+  if (mic.value?.inline) mic.value.sendDictation()
+  else if (text.value.trim()) emit('save')
+}
+
+function cancel() {
+  mic.value?.discard()
+  emit('cancel')
 }
 
 function onUpload(e: Event): void {
@@ -162,15 +192,20 @@ function onMountAutoFocus(event: Event): void {
 }
 
 function onKeydown(e: KeyboardEvent): void {
+  if (e.isComposing) return
+  if (nativeVoice && e.code === 'KeyV' && e.ctrlKey && e.altKey) {
+    e.stopPropagation()
+    return
+  }
   if (e.key === 'Escape') {
     e.preventDefault()
     e.stopPropagation()
-    emit('cancel')
+    cancel()
     return
   }
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
     e.preventDefault()
-    emit('save')
+    save()
     return
   }
 }
@@ -264,12 +299,14 @@ defineExpose({ focus })
 }
 .compose-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
   gap: 6px;
   margin-top: 8px;
 }
-.compose-attach {
+.compose-attach, .compose-actions :deep(.dictate) {
+  flex: none;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -279,10 +316,11 @@ defineExpose({ focus })
   border-radius: 6px;
   color: var(--fg2);
 }
-.compose-attach:hover {
+.compose-attach:hover, .compose-actions :deep(.dictate:hover) {
   background: var(--bg3);
   color: var(--fg);
 }
+.compose-actions :deep(.dictate.recording) { color: var(--error-text); }
 .compose-btn {
   flex: none;
   white-space: nowrap;
@@ -335,13 +373,14 @@ defineExpose({ focus })
   }
 }
 @media (pointer: coarse) {
-  /* Only the attachment is icon-only. Text actions must size to their label. */
-  .compose-attach {
+  .compose-attach, .compose-actions :deep(.dictate) {
     min-width: var(--touch);
     min-height: var(--touch);
     width: var(--touch);
     height: var(--touch);
   }
+  .compose-actions:has(.dictate) { gap: 4px; }
+  .compose-actions:has(.dictate) .compose-btn { padding-inline: 6px; }
 
   .compose-image-remove {
     box-sizing: content-box;

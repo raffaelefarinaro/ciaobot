@@ -9,6 +9,7 @@ import { MAX_PLAIN_TEXT, plainText } from '../lib/searchText'
 export type VoiceOutput = 'phonon' | 'apple'
 type Phase = 'listening' | 'dictating' | 'thinking' | 'speaking' | 'paused' | 'error'
 export type VoiceState = {
+  dictationOnly?: boolean
   active: boolean
   blocked: boolean
   hasDraft: boolean
@@ -83,6 +84,9 @@ function unspoken(text: string, narration: Narration) {
   return rest
 }
 
+// A comment can sit over an already active composer. Native capture is shared.
+const openVoices = reactive(new Map<symbol, boolean>())
+
 export function useChatVoice(
   key: string, state: VoiceState, send: (text: string) => boolean,
   draft: (text: string, action?: 'send' | 'recover', corrections?: LiveDictation['corrections']) => void,
@@ -92,7 +96,14 @@ export function useChatVoice(
   const bridge = (window as Window & { webkit?: { messageHandlers?: { ciaoVoice?: NativeVoice } } })
     .webkit?.messageHandlers?.ciaoVoice
   const visible = ref(!document.hidden)
+  const owner = Symbol(key)
   const voice = reactive({
+    get micBusy() {
+      for (const [id, comment] of openVoices) {
+        if (id !== owner && (comment || state.dictationOnly)) return true
+      }
+      return false
+    },
     available: !!bridge, canRead: !!bridge,
     editing: false, reviewing: false, followUp: false, edit, updateTranscript, resumeDictation, dictateFollowUp,
     inline: false, selectionEnd: 0, typedRanges: [] as LiveDictation['typedRanges'],
@@ -107,6 +118,10 @@ export function useChatVoice(
     start, end, requestEnd, read, submit, sendDictation, saveDictation, confirmDictationExit,
     interrupt, mute, toggleSound, extend,
   })
+  watch(() => voice.open, open => {
+    if (open) openVoices.set(owner, !!state.dictationOnly)
+    else openVoices.delete(owner)
+  }, { flush: 'sync' })
   let session: Session | undefined
   let conversationActive = false
   function setConversation(active: boolean) {
@@ -484,7 +499,7 @@ export function useChatVoice(
     } else if (!current) listen()
   }
   function start(dictation = false, selection?: Selection) {
-    if (!bridge || !ready(dictation) || (!dictation && state.streaming)) return
+    if (!bridge || voice.micBusy || !ready(dictation) || (!dictation && state.streaming)) return
     sessions.delete(key)
     leave()
     voice.open = true
@@ -683,6 +698,10 @@ export function useChatVoice(
     if (voice.open && voice.phase === 'dictating') finishCapture('send')
   }
   function finishCapture(action: 'draft' | 'send') {
+    if (state.dictationOnly && finishAction === 'draft' && action === 'send') {
+      finishAction = 'send'
+      return
+    }
     if (!current || !capture || finishAction) return
     finishAction = action
     silence()
@@ -771,7 +790,7 @@ export function useChatVoice(
   onMounted(() => {
     window.addEventListener('ciao-voice', onEvent)
     document.addEventListener('visibilitychange', visibility)
-    window.addEventListener('keydown', shortcut)
+    if (!state.dictationOnly) window.addEventListener('keydown', shortcut)
     if (ready() && claimArmed()) {
       session = sessions.get(key)!
       voice.open = true
