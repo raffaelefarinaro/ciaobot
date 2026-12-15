@@ -147,6 +147,7 @@ async function mountPanel(
       plugins: [pinia],
       stubs: {
         ComposerSurface: false,
+        ModelChipLabel: false,
         PaneHeader: PaneHeaderStub,
         ModelSelector: ChildStub,
         ChatCommentPopover: ChatCommentPopoverStub,
@@ -456,6 +457,7 @@ describe('ChatPanel model summary', () => {
     const summary = wrapper.get('.model-picker-summary')
     // The readable name, never the raw id.
     expect(summary.text()).toContain('Claude Sonnet-4-6')
+    expect(summary.get('.composer-provider-mark').attributes('data-provider')).toBe('opencode')
     expect(summary.text()).not.toContain('think:auto')
     wrapper.unmount()
   })

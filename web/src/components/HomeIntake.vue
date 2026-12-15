@@ -111,13 +111,8 @@
             :aria-expanded="showModelPicker || modelPickerPending"
             @click="toggleModelPicker"
           >
-            <span class="composer-model-dot" aria-hidden="true" />
-            <span v-if="modelView.providerLabel" class="composer-chip-provider">{{ modelView.providerLabel }}</span>
-            <template v-if="modelView.modelLabel">
-              <span class="composer-chip-sep"> · </span>
-              <span class="composer-chip-label">{{ modelView.modelLabel }}</span>
-            </template>
-            <span v-if="!modelView.providerLabel" class="composer-chip-label">Loading model…</span>
+            <ModelChipLabel v-if="modelView.providerLabel" :provider="providerForModelSection(modelView.activeSection)" :provider-label="modelView.providerLabel" :model="modelView.modelLabel" />
+            <span v-else class="composer-chip-label">Loading model…</span>
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="m7 9 5 5 5-5" />
             </svg>
@@ -240,7 +235,7 @@ import { isApplePlatform } from '../lib/platform'
 import { isMemoryProject } from '../lib/memoryPass'
 import { inCodeMode, projectCodeTitle } from '../lib/repo'
 import CodeMark from './CodeMark.vue'
-import type { ModelSection } from '../lib/modelSections'
+import { providerForModelSection, type ModelSection } from '../lib/modelSections'
 import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
 import { importDesktopDrop, isImageUpload, readDesktopPaths, uploadChatAttachments, type UploadProgressHandler } from '../lib/chatAttachments'
 import { writeChatDraft } from '../lib/chatDrafts'
@@ -251,6 +246,7 @@ import { useSlashCommands } from '../composables/useSlashCommands'
 import { readSharedContent, removeSharedContent, sharedPrompt, type SharedContent } from '../lib/sharedContent'
 import SlashCommandPicker from './SlashCommandPicker.vue'
 import ComposerAttachButton from './ComposerAttachButton.vue'
+import ModelChipLabel from './ModelChipLabel.vue'
 import ComposerSurface from './ComposerSurface.vue'
 import { armVoiceMode, hasNativeVoice } from '../lib/voiceHandoff'
 
@@ -951,13 +947,13 @@ defineExpose({
   }
 }
 /* With Dictate and Start voice mode in a 320px phone's bar, the chips drop
-   their decorative folder and dot, and share the rest of the row evenly
+   their decorative folder and provider mark, and share the rest of the row evenly
    (neither wider than its content; the spacer takes any rest), so each label
    still shows a few characters. The project chip's basis already holds its
    padding; the model's wrapper starts from a comparable one. */
 @container chat-composer (max-width: 290px) {
   .home-intake--voice .home-intake-chip-icon,
-  .home-intake--voice .composer-model-dot {
+  .home-intake--voice :deep(.composer-provider-mark) {
     display: none;
   }
   .home-intake--voice .home-intake-project,

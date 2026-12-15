@@ -182,6 +182,7 @@ async function mountPanel(options: MountOptions = {}): Promise<{
       plugins: [pinia],
       stubs: {
         ComposerSurface: false,
+        ModelChipLabel: false,
         PaneHeader: PaneHeaderStub,
         ModelSelector: ModelSelectorStub,
         ChatCommentPopover: ChatCommentPopoverStub,
@@ -2051,7 +2052,8 @@ describe('ChatPanel recovery model picker', () => {
     it('a chat on the pick shows and highlights its concrete row, and picking that row changes nothing', async () => {
       const { wrapper, store } = await mountPanel({ chat: { provider: 'claude', model: 'default' }, models: PICK_MODELS })
       const updateChat = vi.spyOn(store, 'updateChat')
-      expect(wrapper.get('.model-picker-wrap.composer-model .composer-chip').text()).toBe('Claude Code · Opus 4.5')
+      expect(wrapper.get('.model-picker-wrap.composer-model .composer-chip').text()).toBe('Opus 4.5')
+      expect(wrapper.get('.model-picker-wrap.composer-model .composer-chip').attributes('title')).toBe('Claude Code · Opus 4.5')
       await openComposerPicker(wrapper)
       const claude = (picker(wrapper).vm.$attrs.sections as Section[]).find(section => section.key === 'anthropic')!
       expect(claude.models).toEqual(['opus', 'sonnet'])

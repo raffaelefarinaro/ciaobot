@@ -1246,12 +1246,7 @@
                 :aria-expanded="showModelPicker"
                 @click.stop="toggleModelPicker"
               >
-                <span class="composer-model-dot" aria-hidden="true"></span>
-                <span class="composer-chip-provider">{{ chipProviderLabel }}</span>
-                <template v-if="chipModelLabel || chipThinkingLabel">
-                  <span class="composer-chip-sep"> · </span>
-                  <span class="composer-chip-label">{{ chipModelLabel }}<template v-if="chipThinkingLabel">{{ chipModelLabel ? ' · ' : '' }}{{ chipThinkingLabel }}</template></span>
-                </template>
+                <ModelChipLabel :provider="activeBucket" :provider-label="chipProviderLabel" :model="chipModelLabel" :thinking="chipThinkingLabel" />
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 9 5 5 5-5" /></svg>
               </button>
               <ModelSelector
@@ -1594,6 +1589,7 @@ import ComposerAttachButton from './ComposerAttachButton.vue'
 import ComposerAttachmentChip from './ComposerAttachmentChip.vue'
 import ComposerDropOverlay from './ComposerDropOverlay.vue'
 import ComposerImageChip from './ComposerImageChip.vue'
+import ModelChipLabel from './ModelChipLabel.vue'
 import ComposerSurface from './ComposerSurface.vue'
 import ChatVoiceButtons from './ChatVoiceButtons.vue'
 import ChatVoiceDock from './ChatVoiceDock.vue'
