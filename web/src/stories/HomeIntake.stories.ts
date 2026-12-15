@@ -58,7 +58,7 @@ export const Draft: Story = {
 }
 
 export const Attachments: Story = {
-  parameters: { fixture: { routes: intakeRoutes() } },
+  parameters: { fixture: { routes: intakeRoutes({ starting: true }) } },
   render: () => renderSeeded(HomeIntake, { label: 'Synthetic staged attachment' }),
   play: async ({ canvas, canvasElement }) => {
     await assertFenceQuiet(canvas)
