@@ -147,9 +147,11 @@ final class NativeVoice {
                 let monitored = Self.boolean(payload["monitor"])
                 let output = payload["output"] as? String ?? "phonon"
                 guard ["apple", "phonon"].contains(output),
-                      Set(payload.keys).isSubset(of: ["op", "id", "language", "text", "rate", "monitor", "output"]),
+                      Set(payload.keys).isSubset(of: ["op", "id", "language", "text", "rate", "monitor", "output", "phrases"]),
                       payload["monitor"] == nil || monitored != nil,
                       let text = payload["text"] as? String, !text.isEmpty, text.utf8.count <= 32_768,
+                      monitored == nil || payload["phrases"] == nil,
+                      let speech = SpeechPlan(text: text, phrases: payload["phrases"]),
                       let rate = (payload["rate"] ?? 1) as? NSNumber,
                       CFGetTypeID(rate) != CFBooleanGetTypeID(), rate.floatValue.isFinite else {
                     emit(["id": id, "type": "error", "text": "Invalid speech request."])
@@ -162,7 +164,7 @@ final class NativeVoice {
                 reset()
                 self.id = id
                 if monitored != nil && activated { conversation = (language, text) }
-                speak(text, language: language, rate: rate.floatValue, monitor: monitored == true, output: output)
+                speak(speech, language: language, rate: rate.floatValue, monitor: monitored == true, output: output)
             }
         default: break
         }
@@ -368,11 +370,11 @@ final class NativeVoice {
         }
     }
 
-    private func speak(_ text: String, language: String, rate: Float, monitor: Bool, output: String) {
+    private func speak(_ speech: SpeechPlan, language: String, rate: Float, monitor: Bool, output: String) {
         let player = makePlayback()
         playback = player
         pendingMonitor = monitor
-        player.start(text, language: language, rate: rate, output: output) { [weak self, generation] event in
+        player.start(speech, language: language, rate: rate, output: output) { [weak self, generation] event in
             guard let self, self.generation == generation, self.playback != nil, let id = self.id else { return }
             switch event {
             case .loading:
@@ -385,6 +387,8 @@ final class NativeVoice {
                 self.pendingMonitor = nil
                 if enabled { self.monitor(true) }
                 self.emit(["id": id, "type": "ready"])
+            case .phrase(let index):
+                self.emit(["id": id, "type": "phrase", "text": String(index)])
             case .level(let value):
                 self.emit(["id": id, "type": "level", "output": String(value)])
             case .end:

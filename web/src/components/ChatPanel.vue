@@ -471,7 +471,7 @@
                 class="message-action-btn"
                 :class="{ 'voice-playing': voice.playing === voiceKey(item) }"
                 :aria-label="voice.playing === voiceKey(item) ? 'Stop reading' : 'Listen to message'"
-                @click.stop="voice.read(voiceKey(item), item.msg.content)"
+                @click.stop="readAnswer($event, item)"
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect v-if="voice.playing === voiceKey(item)" x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/>
@@ -4776,6 +4776,10 @@ const transcriptEmpty = computed(() => renderItems.value.length === 0)
 // Server history can replace the optimistic timestamp. Keep the turn and
 // reply fingerprint stable across navigation without retaining conversation text.
 const voiceKeys = new WeakMap<ChatMessage, { text: string; hash: number }>()
+function readAnswer(event: MouseEvent, item: RenderItem & { kind: 'assistant' }) {
+  const row = (event.currentTarget as HTMLElement).closest('.message-row')
+  voice.read(voiceKey(item), item.msg.content, row?.querySelector('.message-content'))
+}
 function voiceKey(item: RenderItem & { kind: 'assistant' }) {
   const text = item.msg.content
   const cached = voiceKeys.get(item.msg)
@@ -5980,6 +5984,11 @@ onMounted(() => {
 </script>
 
 <style scoped>
+:global(::highlight(ciao-listen)) {
+  background-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: var(--fg);
+}
+
 .background-activity {
   color: var(--fg2);
   font-size: var(--text-sm);

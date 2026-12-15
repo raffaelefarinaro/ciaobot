@@ -70,13 +70,57 @@ struct BargeIn {
     }
 }
 
+struct SpeechPlan {
+    let parts: [String]
+    let indexed: Bool
+
+    init?(text: String, phrases: Any?) {
+        indexed = phrases != nil
+        guard let phrases else { parts = [text]; return }
+        let length = text.utf16.count
+        guard length <= 2_000, let strings = phrases as? [String],
+              !strings.isEmpty, strings.count <= (length + 1) / 2 else { return nil }
+        var remaining = length - (strings.count - 1)
+        for part in strings {
+            guard !part.isEmpty, part.utf16.count <= remaining else { return nil }
+            remaining -= part.utf16.count
+        }
+        guard strings.joined(separator: " ").utf16.elementsEqual(text.utf16) else { return nil }
+        parts = strings
+    }
+}
+
+/// Key boundaries by the number of buffers that must finish playing first.
+/// An empty queue means the next buffer starts immediately, even after a stall.
+struct SpeechQueue {
+    private var scheduled = 0
+    private var completed = 0
+    private var lastPhrase: Int?
+    private var boundaries = [Int: Int]()
+    var drained: Bool { scheduled == completed }
+
+    mutating func schedule(phrase: Int?) -> Int? {
+        defer { scheduled += 1 }
+        guard let phrase, phrase != lastPhrase else { return nil }
+        lastPhrase = phrase
+        if drained { return phrase }
+        boundaries[scheduled] = phrase
+        return nil
+    }
+
+    mutating func played() -> Int? {
+        completed += 1
+        return boundaries.removeValue(forKey: completed)
+    }
+}
+
 enum PlaybackEvent {
-    case loading, fallback, ready, level(Float), end, error(String)
+    case loading, fallback, ready, phrase(Int), level(Float), end, error(String)
 }
 
 @MainActor
 protocol VoicePlayback {
-    func start(_ text: String, language: String, rate: Float, output: String, event: @escaping @MainActor (PlaybackEvent) -> Void)
+    func start(_ speech: SpeechPlan, language: String, rate: Float, output: String, event: @escaping @MainActor (PlaybackEvent) -> Void)
     func monitor(language: String, result: @escaping NativeVoice.RecognitionCallback) -> VoiceRecording?
     func stop()
 }
@@ -90,7 +134,8 @@ final class ApplePlayback: VoicePlayback {
     private let synthesizer = AVSpeechSynthesizer()
     private var event: (@MainActor (PlaybackEvent) -> Void)?
     private var format: AVAudioFormat?
-    private var pending = 0
+    private var queue = SpeechQueue()
+    private var appleIndex = 0
     private var written = false
     private var generation: Task<Void, Never>?
     private var tempo: Float = 1
@@ -148,7 +193,7 @@ final class ApplePlayback: VoicePlayback {
         return AppleRecording(language: language, playback: engine, result: result)
     }
 
-    func start(_ text: String, language: String, rate: Float, output: String, event: @escaping @MainActor (PlaybackEvent) -> Void) {
+    func start(_ speech: SpeechPlan, language: String, rate: Float, output: String, event: @escaping @MainActor (PlaybackEvent) -> Void) {
         self.event = event
         #if canImport(CiaoPhonon)
         if output == "phonon", PhononSpeech.supports(language: language) {
@@ -156,47 +201,64 @@ final class ApplePlayback: VoicePlayback {
             tempo = min(2, max(0.5, rate))
             generation = Task { [weak self] in
                 do {
-                    try await PhononSpeech.render(text) { [weak self] buffer in
-                        self?.enqueue(buffer)
+                    for (index, text) in speech.parts.enumerated() {
+                        try Task.checkCancellation()
+                        try await PhononSpeech.render(text) { [weak self] buffer in
+                            self?.enqueue(buffer, phrase: speech.indexed ? index : nil)
+                        }
                     }
-                    self?.enqueue(nil)
+                    self?.finishWriting()
                 } catch {
                     guard !Task.isCancelled, let self, let event = self.event else { return }
                     guard self.format == nil else { event(.error("Phonon playback stopped.")); return }
                     self.tempo = 1
                     event(.fallback)
-                    self.startApple(text, language: language, rate: rate)
+                    self.startApple(speech, language: language, rate: rate)
                 }
             }
             return
         }
         #endif
-        startApple(text, language: language, rate: rate)
+        startApple(speech, language: language, rate: rate)
     }
 
-    private func startApple(_ text: String, language: String, rate: Float) {
+    private func startApple(_ speech: SpeechPlan, language: String, rate: Float) {
         guard let event else { return }
         let tag = language == "auto" ? AVSpeechSynthesisVoice.currentLanguageCode() : language
         guard let voice = AVSpeechSynthesisVoice(language: tag), voice.identifier.hasPrefix("com.apple.") else {
             event(.error("No Apple voice is available for this language."))
             return
         }
-        let utterance = AVSpeechUtterance(string: text)
+        writeApple(speech, voice: voice, rate: rate)
+    }
+
+    private func writeApple(_ speech: SpeechPlan, voice: AVSpeechSynthesisVoice, rate: Float) {
+        let index = appleIndex
+        let utterance = AVSpeechUtterance(string: speech.parts[index])
         utterance.voice = voice
         utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate,
                              max(AVSpeechUtteranceMinimumSpeechRate, AVSpeechUtteranceDefaultSpeechRate * rate))
         synthesizer.write(utterance) { @Sendable [weak self] audio in
-            DispatchQueue.main.async { [weak self] in self?.enqueue(audio as? AVAudioPCMBuffer) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.event != nil, self.appleIndex == index else { return }
+                if let buffer = audio as? AVAudioPCMBuffer, buffer.frameLength > 0 {
+                    self.enqueue(buffer, phrase: speech.indexed ? index : nil)
+                } else {
+                    self.appleIndex += 1
+                    if self.appleIndex == speech.parts.count { self.finishWriting() }
+                    else { self.writeApple(speech, voice: voice, rate: rate) }
+                }
+            }
         }
     }
 
-    private func enqueue(_ audio: AVAudioPCMBuffer?) {
+    private func finishWriting() {
+        written = true
+        if queue.drained { event?(.end) }
+    }
+
+    private func enqueue(_ audio: AVAudioPCMBuffer, phrase: Int?) {
         guard let event, !written else { return }
-        guard let audio, audio.frameLength > 0 else {
-            written = true
-            if pending == 0 { event(.end) }
-            return
-        }
         guard let buffer = Self.standardPCM(audio), format == nil || format == buffer.format else {
             event(.error("Unsupported speech audio format."))
             return
@@ -222,15 +284,16 @@ final class ApplePlayback: VoicePlayback {
                 return
             }
         }
-        pending += 1
+        let starting = queue.schedule(phrase: phrase)
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { @Sendable [weak self] _ in
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.pending -= 1
-                if self.written && self.pending == 0 { self.event?(.end) }
+                guard let self, self.event != nil else { return }
+                if let index = self.queue.played() { self.event?(.phrase(index)) }
+                if self.written && self.queue.drained { self.event?(.end) }
             }
         }
         if !player.isPlaying { player.play() }
+        if let starting { event(.phrase(starting)) }
     }
 
     static func standardPCM(_ audio: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {

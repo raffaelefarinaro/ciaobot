@@ -237,7 +237,9 @@ final class NativeVoiceTests: XCTestCase {
         var output: ((PlaybackEvent) -> Void)?
         var chosen: String?
         var preparing = false
-        func start(_ text: String, language: String, rate: Float, output: String, event: @escaping @MainActor (PlaybackEvent) -> Void) {
+        var speech: SpeechPlan?
+        func start(_ speech: SpeechPlan, language: String, rate: Float, output: String, event: @escaping @MainActor (PlaybackEvent) -> Void) {
+            self.speech = speech
             chosen = output
             self.output = event
             event(preparing ? .loading : .ready)
@@ -249,6 +251,61 @@ final class NativeVoiceTests: XCTestCase {
             return recording
         }
         func stop() { stopped = true }
+    }
+
+    func testListenPhrasesFollowPlaybackAndIgnoreReplacedCallbacks() throws {
+        let playback = Playback()
+        var events = [[String: String]]()
+        let voice = NativeVoice(emit: { events.append($0) }, playback: { playback })
+        let parts = ["Hello.", "Again!"]
+        voice.receive(["op": "speak", "id": "r", "language": "auto", "text": "Hello. Again!",
+                       "phrases": parts], activated: false)
+        XCTAssertEqual(playback.speech?.parts, parts)
+        XCTAssertEqual(events.map { $0["type"] }, ["ready"])
+        let first = try XCTUnwrap(playback.output)
+        first(.phrase(0))
+        XCTAssertEqual(events.last, ["id": "r", "type": "phrase", "text": "0"])
+        voice.receive(["op": "speak", "id": "r", "language": "auto", "text": "Plain reply",
+                       "monitor": false], activated: true)
+        XCTAssertEqual(playback.speech?.parts, ["Plain reply"])
+        XCTAssertEqual(playback.speech?.indexed, false)
+        first(.phrase(1))
+        XCTAssertEqual(events.count, 3)
+    }
+
+    func testInvalidPhrasesCannotReplacePlayback() {
+        let playback = Playback()
+        var events = [[String: String]]()
+        let voice = NativeVoice(emit: { events.append($0) }, playback: { playback })
+        let limit = String(repeating: "😀", count: 1000)
+        func send(_ text: String, _ phrases: Any) {
+            voice.receive(["op": "speak", "id": "r", "language": "auto", "text": text,
+                           "phrases": phrases], activated: false)
+        }
+        send(limit, [limit])
+        XCTAssertEqual(playback.speech?.indexed, true)
+        send(limit + "a", [limit + "a"])
+        send("a ", ["a", ""])
+        send("a b", ["a", "c"])
+        send("a", "a")
+        send("é", ["e\u{301}"])
+        XCTAssertEqual(events.compactMap { $0["type"] }, ["ready"] + Array(repeating: "error", count: 5))
+        XCTAssertFalse(playback.stopped)
+    }
+
+    func testPhraseBoundariesWaitForPriorAudioAndHandleUnderrun() {
+        var queue = SpeechQueue()
+        XCTAssertEqual(queue.schedule(phrase: 0), 0)
+        XCTAssertNil(queue.schedule(phrase: 0))
+        XCTAssertNil(queue.schedule(phrase: 1))
+        XCTAssertNil(queue.schedule(phrase: 2))
+        XCTAssertNil(queue.played())
+        XCTAssertEqual(queue.played(), 1)
+        XCTAssertEqual(queue.played(), 2)
+        XCTAssertNil(queue.played())
+        XCTAssertNil(queue.schedule(phrase: 2))
+        XCTAssertNil(queue.played())
+        XCTAssertEqual(queue.schedule(phrase: 3), 3)
     }
 
     func testNativeOutputSelectionDoesNotArmStandaloneListen() {

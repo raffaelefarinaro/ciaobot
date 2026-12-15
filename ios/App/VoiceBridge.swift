@@ -17,16 +17,21 @@ enum PhononPlayback {
 
     @MainActor
     static func stream(
-        render: (@escaping @MainActor (AVAudioPCMBuffer) -> Void) async throws -> Void,
-        receive: @escaping @MainActor (AVAudioPCMBuffer) -> Void
+        _ parts: [String],
+        render: (String, @escaping @MainActor (AVAudioPCMBuffer) -> Void) async throws -> Void,
+        receive: @escaping @MainActor (Int, AVAudioPCMBuffer) -> Void
     ) async -> Result {
         var started = false
         do {
-            try Task.checkCancellation()
-            try await render { buffer in
-                guard !Task.isCancelled, buffer.frameLength > 0 else { return }
-                started = true
-                receive(buffer)
+            for (index, part) in parts.enumerated() {
+                try Task.checkCancellation()
+                var active = true
+                defer { active = false }
+                try await render(part) { buffer in
+                    guard active, !Task.isCancelled, buffer.frameLength > 0 else { return }
+                    started = true
+                    receive(index, buffer)
+                }
             }
         } catch {
             // After any audio, drain the queue rather than repeating the answer.
@@ -344,12 +349,47 @@ struct SilenceProgress {
 }
 
 enum VoicePlayback {
+    static func phrases(_ value: Any?, text: String) -> [String]? {
+        guard let parts = value as? [String], !parts.isEmpty, text.utf16.count <= 2000,
+              parts.count <= 1000 else { return nil }
+        var remaining = text.utf16.count - (parts.count - 1)
+        for part in parts {
+            remaining -= part.utf16.count
+            guard remaining >= 0, !part.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        }
+        return parts.joined(separator: " ").utf16.elementsEqual(text.utf16) ? parts : nil
+    }
+
     static func start(monitored: Bool, attempt: (Bool) throws -> Void) throws {
         do { try attempt(monitored) }
         catch {
             guard monitored else { throw error }
             try attempt(false)
         }
+    }
+}
+
+/// Synthesis can be many phrases ahead. A boundary becomes audible when all
+/// preceding buffers have played, or immediately on starting an empty queue.
+struct PlaybackQueue {
+    private var scheduled = 0
+    private var drained = 0
+    private var lastPhrase: Int?
+    private var boundaries: [Int: Int] = [:]
+    var isEmpty: Bool { drained == scheduled }
+
+    mutating func schedule(phrase: Int?) -> Int? {
+        defer { scheduled += 1 }
+        guard let phrase, phrase != lastPhrase else { return nil }
+        lastPhrase = phrase
+        if isEmpty { return phrase }
+        boundaries[scheduled] = phrase
+        return nil
+    }
+
+    mutating func played() -> Int? {
+        drained += 1
+        return boundaries.removeValue(forKey: drained)
     }
 }
 
@@ -554,7 +594,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     private var pendingMonitor: Bool?
     private let recovery = MonitorRecovery()
     private var player: AVAudioPlayerNode?
-    private var queued = 0
+    private var queue = PlaybackQueue()
     private var rendered = false
     private var language = "auto"
     private var spoken = ""
@@ -675,7 +715,9 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                     await self?.listen(language, continuous: continuous, token: token)
                 }
             } else {
-                speak(body["text"] as? String ?? "", language: language, rate: body["rate"] as? Float,
+                let text = body["text"] as? String ?? ""
+                let phrases = requestedMonitor == nil ? VoicePlayback.phrases(body["phrases"], text: text) : nil
+                speak(text, phrases: phrases, language: language, rate: body["rate"] as? Float,
                       monitor: monitored ? requestedMonitor : nil, output: body["output"] as? String)
             }
         default: break
@@ -744,7 +786,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             self.player = nil
         }
         spoken = ""
-        queued = 0
+        queue = PlaybackQueue()
         rendered = false
     }
 
@@ -1091,7 +1133,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         }
     }
 
-    private func speak(_ text: String, language: String, rate: Float?, monitor: Bool?, output: String?) {
+    private func speak(_ text: String, phrases: [String]?, language: String, rate: Float?, monitor: Bool?, output: String?) {
         guard !text.isEmpty else { complete("end"); return }
         let speaker = AVSpeechSynthesizer()
         self.speaker = speaker
@@ -1107,15 +1149,15 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             pendingMonitor = monitor
             emit("loading", text: "Preparing Phonon · Toby…")
             synthesis = Task { [weak self, token] in
-                let result = await PhononPlayback.stream { send in
-                    try await PhononSpeech.render(text, onBuffer: send)
-                } receive: { [weak self] buffer in
+                let result = await PhononPlayback.stream(phrases ?? [text]) { part, send in
+                    try await PhononSpeech.render(part, onBuffer: send)
+                } receive: { [weak self] index, buffer in
                     guard let self, self.token == token, self.speaker === speaker else { return }
                     if self.player == nil {
                         self.emit("ready")
                         self.resumeMonitor()
                     }
-                    self.enqueue(buffer, rate: speed)
+                    self.enqueue(buffer, rate: speed, phrase: phrases == nil ? nil : index)
                 }
                 guard let self, self.token == token, self.speaker === speaker else { return }
                 self.synthesis = nil
@@ -1124,14 +1166,14 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                 case .fallback:
                     self.emit("fallback", text: "Phonon unavailable. Using Apple voice.")
                     self.resumeMonitor()
-                    self.speakApple(rate: rate)
+                    self.speakApple(rate: rate, phrases: phrases)
                 case .cancelled: break
                 }
             }
             return
         }
         if monitor == true { self.monitor(true) }
-        speakApple(rate: rate)
+        speakApple(rate: rate, phrases: phrases)
     }
 
     private func resumeMonitor() {
@@ -1140,15 +1182,25 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         if enabled == true { monitor(true) }
     }
 
-    private func speakApple(rate: Float?) {
+    private func speakApple(rate: Float?, phrases: [String]?, index: Int = 0) {
         guard let speaker else { return }
-        let utterance = AVSpeechUtterance(string: spoken)
+        let utterance = AVSpeechUtterance(string: phrases?[index] ?? spoken)
         utterance.voice = AVSpeechSynthesisVoice(language: language == "auto" ? nil : language)
         let speed = AVSpeechUtteranceDefaultSpeechRate * (rate ?? 1)
         utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate, max(AVSpeechUtteranceMinimumSpeechRate, speed))
+        var finished = false
         Self.render(speaker, utterance: utterance) { [weak self, token] buffer in
-            guard let self, self.token == token, self.speaker != nil else { return }
-            self.enqueue(buffer)
+            guard !finished, let self, self.token == token, self.speaker != nil else { return }
+            if let buffer, buffer.frameLength > 0 {
+                self.enqueue(buffer, phrase: phrases == nil ? nil : index)
+                return
+            }
+            finished = true
+            if let phrases, index + 1 < phrases.count {
+                self.speakApple(rate: rate, phrases: phrases, index: index + 1)
+            } else {
+                self.enqueue(nil)
+            }
         }
     }
 
@@ -1161,12 +1213,12 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
 
     // Synthesis runs ahead of the speaker. Meter the rendered mixer and wait for
     // the last buffer to reach the device before handing the turn back to JS.
-    private func enqueue(_ buffer: AVAudioPCMBuffer?, rate: Float = 1) {
+    private func enqueue(_ buffer: AVAudioPCMBuffer?, rate: Float = 1, phrase: Int? = nil) {
         guard let engine, speaker != nil else { return }
         guard let buffer, buffer.frameLength > 0 else {
             guard player != nil else { complete("error", text: "The voice produced no audio."); return }
             rendered = true
-            if queued == 0 { complete("end") }
+            if queue.isEmpty { complete("end") }
             return
         }
         if player == nil {
@@ -1194,13 +1246,14 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
             }
         }
         guard let player else { return }
-        queued += 1
+        let starting = queue.schedule(phrase: phrase)
         Self.schedule(buffer, on: player) { [weak self, token] in
             guard let self, self.token == token, self.player != nil else { return }
-            self.queued -= 1
-            if self.rendered && self.queued == 0 { self.complete("end") }
+            if let index = self.queue.played() { self.emit("phrase", text: String(index)) }
+            if self.rendered && self.queue.isEmpty { self.complete("end") }
         }
         if !player.isPlaying { player.play() }
+        if let starting { emit("phrase", text: String(starting)) }
     }
 
     private func startPlayer(_ engine: AVAudioEngine, format: AVAudioFormat, rate: Float) throws {

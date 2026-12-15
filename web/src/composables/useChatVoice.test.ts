@@ -846,6 +846,47 @@ test('standalone Listen uses the saved output and can stop while loading', async
   q.close()
 })
 
+test('Listen tracks playback markers across inline markup, repeats and stale requests', async ({ onTestFinished }) => {
+  const highlights = new Map<string, Set<Range>>()
+  vi.stubGlobal('CSS', { highlights })
+  vi.stubGlobal('Highlight', class extends Set<Range> {
+    constructor(...ranges: Range[]) { super(ranges) }
+  })
+  const p = pane('markers')
+  onTestFinished(p.close)
+  const body = document.createElement('div')
+  body.innerHTML = '<p>Take <strong>the train</strong>. Take the train.</p><p>Walk home.</p>'
+  p.voice.read('old', 'Take the train.', body)
+  expect(last()).not.toHaveProperty('phrases')
+  event('end')
+  vi.stubGlobal('ciaoVoicePhrases', true)
+  const range = () => [...(highlights.get('ciao-listen') ?? [])][0]
+  await p.voice.read('r', 'Take **the train**. Take the train.\n\nWalk home.', body)
+  const { id, text, phrases } = last()
+  expect(phrases).toEqual(['Take the train.', 'Take the train.', 'Walk home.'])
+  expect(phrases.join(' ')).toBe(text)
+  event('ready')
+  expect(range()).toBeUndefined()
+  event('phrase', '0')
+  expect(range().toString()).toBe('Take the train.')
+  event('phrase', '1')
+  expect(range().startContainer).toBe(body.firstChild!.lastChild)
+  event('end')
+  expect(range()).toBeUndefined()
+  body.innerHTML = '<p>Walk home.</p>'
+  await p.voice.read('b', 'Walk home.', body)
+  event('phrase', '0', id)
+  expect(range()).toBeUndefined()
+  event('phrase', '0')
+  expect(range().toString()).toBe('Walk home.')
+  p.voice.read('b', 'Walk home.', body)
+  expect(highlights.size).toBe(0)
+  const pending = p.voice.read('r', 'Walk home.', body)
+  p.voice.end()
+  await pending
+  expect(last().op).toBe('end')
+})
+
 test('one-off Listen never enables the microphone and can be stopped', () => {
   const p = pane('single')
   p.voice.read('a', 'Hello')
