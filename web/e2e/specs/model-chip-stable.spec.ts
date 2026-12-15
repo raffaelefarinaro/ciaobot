@@ -49,7 +49,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1280, height: 900
 
     test('on Home, and again after a workspace switch', async ({ page }) => {
       await boot(page, '/', BOOTED)
-      const chip = page.locator('.home-intake-model-trigger')
+      const chip = page.locator('.model-picker-summary')
       await checkChip(page, chip)
       // A switch drops the catalog; the chip reads the new workspace's
       // default without the picker being opened.
