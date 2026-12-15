@@ -8,6 +8,7 @@ import dataclasses
 import errno
 import functools
 import hashlib
+import hmac
 import html
 import json
 import logging
@@ -32,6 +33,8 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Iterable, Iterator
 # Imported lazily inside the handlers (see `_housekeeping_context`); only
 # the annotations need the name at module scope.
 if TYPE_CHECKING:
+    from ciao.memory_audit import EntryVerdict
+    from ciao.note_entries import EntryDocument
     from ciao import operator_actions
 
 from urllib.parse import parse_qsl, quote, urlsplit
@@ -4507,6 +4510,125 @@ async def vault_backlinks(request: Request) -> JSONResponse:
 # the alternative is a node card the height of a note with fifty overdue
 # bullets, inside a graph that is a picture of the whole vault.
 _MAP_ENTRY_FINDINGS = 3
+_MAP_FACT_KEY = secrets.token_bytes(32)
+
+
+def _sign_map_fact(workspace: str, path: str, digest: str) -> str:
+    payload = json.dumps([workspace, path, digest]).encode()
+    return digest + "." + hmac.digest(_MAP_FACT_KEY, payload, "sha256").hex()
+
+
+def _map_fact_ids(
+    document: EntryDocument, findings: tuple[EntryVerdict, ...], info: os.stat_result | None,
+) -> dict[str, str]:
+    """Only attest to a complete, unambiguous assertion the card shows."""
+    if info is None or not findings:
+        return {}
+    from ciao.note_entries import DIAG_STAMP_DUPLICATE, strip_markdown_noise
+
+    visible = {v.identity: v for v in findings[:_MAP_ENTRY_FINDINGS]}
+    ids = {}
+    for entry in document.entries:
+        verdict = visible.get(entry.identity)
+        if not verdict or DIAG_STAMP_DUPLICATE in entry.diagnostics:
+            continue
+        # Compare the complete card prose (including link labels) before
+        # the audit's excerpt cap. The signed revision still covers the URLs.
+        if len(entry.text.rstrip("\r\n").splitlines()) != 1:
+            continue
+        assertion = " ".join(strip_markdown_noise(entry.text).split())
+        if not assertion or assertion != verdict.excerpt:
+            continue
+        digest = _map_fact_digest(verdict, info)
+        ids[entry.identity] = _sign_map_fact(entry.workspace, verdict.path, digest)
+    return ids
+
+
+def _map_fact_digest(verdict: EntryVerdict, info: os.stat_result) -> str:
+    # Identity distinguishes duplicate bullets but deliberately survives a
+    # re-stamp. Bind the whole file too, including the inherited age clock.
+    key = f"{verdict.identity}:{verdict.revision}:{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def _read_map_note(root: Path, relative: Path) -> tuple[str, os.stat_result]:
+    from ciao.os_support.folder_io import open_chain, read_regular
+
+    parent, _ = open_chain(str(root), relative.parts)
+    try:
+        size = os.stat(relative.name, dir_fd=parent, follow_symlinks=False).st_size
+        raw, info = read_regular(parent, relative.name, size + 1)
+        if info.st_nlink != 1 or len(raw) != info.st_size or len(raw) != size:
+            raise ValueError("Unsafe or changed note")
+        return raw.decode("utf-8"), info
+    finally:
+        os.close(parent)
+
+
+def _confirm_memory_fact(config: Any, workspace: str, path: str, fact_id: str) -> None:
+    from ciao import file_kernel, memory_audit, note_entries
+
+    digest = fact_id.partition(".")[0]
+    if not fact_id.isascii() or not hmac.compare_digest(fact_id, _sign_map_fact(workspace, path, digest)):
+        raise ValueError("Invalid confirmation")
+    [(root, prefix)] = [(root, prefix) for root, name, prefix in config.vault_scan_targets()
+                        if name == workspace]
+    relative = Path(path).relative_to(prefix)
+    if (relative.suffix != ".md" or ".." in relative.parts or Path(path).as_posix() != path
+            or memory_audit.never_aged(path) or not config.ciao_owned_vault_index(workspace)):
+        raise ValueError("Not a writable graph note")
+    target = root / relative
+    with file_kernel.queue_lock(target):
+        text, info = _read_map_note(root, relative)
+        # Use the graph's own ignore rules, type inference and detector on
+        # this one locked snapshot, without rescanning the whole workspace.
+        notes = scan_vault(root, workspace=workspace, path_prefix=prefix,
+                           captured={relative: text.replace("\r\n", "\n")})
+        if len(notes) != 1 or notes[0].path_key != path:
+            raise ValueError("Not a graph note")
+        note = notes[0]
+        today = datetime.now(UTC).date()
+        _, findings, document = memory_audit.note_entry_coverage(
+            text, note_type=note.type, updated=note.updated, mtime=info.st_mtime,
+            note_path=relative.as_posix(), rendered=path, title=note.title,
+            workspace=workspace, today=today,
+        )
+        ids = _map_fact_ids(document, findings, info)
+        entry = next((e for e in document.entries if ids.get(e.identity) == fact_id), None)
+        if entry is None:
+            raise ValueError("Fact changed")
+        updated = note_entries.verify_entry(document, entry, today)
+
+        @contextlib.contextmanager
+        def unchanged() -> Iterator[None]:
+            current, stat = _read_map_note(root, relative)
+            if current != text or not os.path.samestat(info, stat) or info.st_ctime_ns != stat.st_ctime_ns:
+                raise ValueError("Note changed during confirmation")
+            yield
+
+        file_kernel.write_queue_atomically(
+            target, updated, publish_guard=unchanged,
+            mtime_ns=None if memory_audit.parse_verified_date(note.updated) else info.st_mtime_ns,
+        )
+
+
+async def confirm_memory_fact(request: Request) -> JSONResponse:
+    config = request.app.state.config
+    workspace = request.query_params.get("workspace", "").strip()
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+    if (not workspace or config.workspace(workspace) is None or not isinstance(body, dict)
+            or not all(isinstance(body.get(k), str) and body[k] for k in ("path", "fact_id"))):
+        return JSONResponse({"error": "Expected workspace, path and fact_id"}, status_code=400)
+    try:
+        await asyncio.to_thread(_confirm_memory_fact, config, workspace, body["path"], body["fact_id"])
+    except QueueLockError:
+        return JSONResponse({"error": "The note is busy"}, status_code=503)
+    except (OSError, ValueError):
+        return JSONResponse({"error": "The note changed or cannot be safely confirmed"}, status_code=409)
+    return JSONResponse({"ok": True})
 
 
 def _vault_graph_payload(config: Any, workspace: str | None) -> dict[str, Any]:
@@ -4539,6 +4661,7 @@ def _vault_graph_payload(config: Any, workspace: str | None) -> dict[str, Any]:
                 logger.warning("Cannot build the local index for %s: %s", name, exc)
                 connected[name] = []
     entries, absolute = scan_targets(scan_list, connected=connected)
+    writable = {name: (root, prefix) for root, name, prefix in scan_list if name and name not in connected}
     if in_scope:
         # The picker lists every workspace, and this scan only saw one. Taken
         # from the targets whose vault exists, which is the same set the full
@@ -4610,17 +4733,19 @@ def _vault_graph_payload(config: Any, workspace: str | None) -> dict[str, Any]:
         target = absolute.get(e.path_key)
         if target is None:
             return None
+        info = None
         try:
-            text = target.read_bytes().decode("utf-8")
-        except (OSError, UnicodeDecodeError):
+            if e.workspace in writable:
+                root, prefix = writable[e.workspace]
+                tail = e.path.relative_to(prefix)
+                relative = tail.as_posix()
+                text, info = _read_map_note(root, tail)
+            else:
+                text = target.read_bytes().decode("utf-8")
+                relative = target.relative_to(config.workspace_vault_root(e.workspace)).as_posix()
+        except (OSError, ValueError):
             return None
-        try:
-            relative = target.relative_to(
-                Path(config.workspace_vault_root(str(e.workspace or ""))).resolve()
-            ).as_posix()
-        except (AttributeError, ValueError, OSError):
-            relative = e.path_key
-        coverage, selected, _document = note_entry_coverage(
+        coverage, selected, document = note_entry_coverage(
             text,
             note_type=e.type or "",
             updated=e.updated or "",
@@ -4631,6 +4756,7 @@ def _vault_graph_payload(config: Any, workspace: str | None) -> dict[str, Any]:
             workspace=str(e.workspace or ""),
             today=current_date,
         )
+        fact_ids = _map_fact_ids(document, selected, info)
         return {
             "entries": coverage.entries,
             "checked": coverage.checked,
@@ -4651,6 +4777,7 @@ def _vault_graph_payload(config: Any, workspace: str | None) -> dict[str, Any]:
             "stale_entries": [
                 {
                     "identity": verdict.identity,
+                    **({"fact_id": fact_ids[verdict.identity]} if verdict.identity in fact_ids else {}),
                     "excerpt": verdict.excerpt,
                     "reason": verdict.reason_code,
                     "detail": verdict.reason,

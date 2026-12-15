@@ -235,6 +235,8 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 
 ## Do's and Don'ts
 
+- In Memory Map, show **Confirm** beside each eligible unchecked fact. Wrap the text, keep the note open, and refresh the remaining facts after saving. Confirmation applies only to that fact, independently of the note’s review date.
+
 - **Show what is known.** Distinguish loading, stale, empty, unavailable and failed reads. Do not invent boot progress or call a queue clear before its sources settle. Configured does not mean verified, local availability does not mean synced, and approved does not mean saved. Use live counts on their action; snapshot prose describes the run that produced it. Historical tool use is not a health signal. A seeded welcome can name an import skill; it cannot claim that it imported anything.
 - The Memory Map draws the local vault and each shared brain on one free-form canvas. Category colors and local review rings keep their meaning; a distinct citation line joins the actual notes across sources. List names both endpoints of every displayed relationship and separates Settings registration and scan status from note links. Shared notes expose read-only metadata and no file actions.
 - The Map toolbar pairs the Graph/List switch and notes filter at the same height. The unchecked count remains a compact chip alongside the other figures. When the map surface narrows, including beside note details, the counts wrap below the controls within the shared page gutters.
