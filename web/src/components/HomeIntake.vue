@@ -35,9 +35,7 @@
         :host="composer.dropHost"
         :hover="hoverZone"
       />
-      <!-- Staged attachments. Nothing is uploaded until the chat exists:
-           uploads belong to a chat, so they go out right after it is created
-           and ride the first message. -->
+      <!-- Uploads belong to the draft until Send hands their references to the chat. -->
       <ComposerUploadProgress v-if="uploads.length" :uploads="uploads" />
       <div v-if="staged.length" class="pending-attachments" role="group" aria-label="Attachments">
         <ComposerImageChip
@@ -81,7 +79,7 @@
         <button
           type="button"
           class="composer-chip home-intake-project"
-          :disabled="!hasProjects"
+          :disabled="!hasProjects || starting"
           :aria-label="`Choose a project for the new chat — default ${defaultProjectLabel}${defaultProjectCode}`"
           :title="defaultProjectLabel"
           aria-haspopup="dialog"
@@ -100,6 +98,7 @@
         <!-- The model the next chat starts on. Unset means the workspace
              default, which the server resolves; a pick rides the create call. -->
         <ComposerModelPicker
+          :disabled="starting"
           v-model:open="showModelPicker"
           :provider="providerForModelSection(modelView.activeSection)"
           :provider-label="modelView.providerLabel"
@@ -176,9 +175,10 @@
 <script lang="ts">
 import type { QuickRetry } from '../lib/quickSend'
 
-type StagedItem = { id: number; name: string } & (
+type StagedItem = { id: number; name: string; preview?: string } & (
   | { file: File; image: boolean; grantId?: never }
   | { grantId: string; file?: never; image: false }
+  | { grantId?: never; file?: never; image: boolean }
 )
 interface HomeDraft {
   prompt: string
@@ -187,8 +187,7 @@ interface HomeDraft {
   preferredProjectId: string
   selectedModel: NewChatRuntime | null
   starting: boolean
-  /** Quick variant: the chat a failed send created, kept for a retry with the
-   *  same project and model, with the staged items (by id) already uploaded into it. */
+  preparing?: Promise<void>
   quickRetry: QuickRetry | null
 }
 
@@ -223,7 +222,8 @@ import CodeMark from './CodeMark.vue'
 import ComposerModelPicker from './ComposerModelPicker.vue'
 import { providerForModelSection, type ModelSection } from '../lib/modelSections'
 import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
-import { importDesktopDrop, isImageUpload, readDesktopPaths, uploadChatAttachments, type UploadProgressHandler } from '../lib/chatAttachments'
+import { isImageUpload, readDesktopPaths } from '../lib/chatAttachments'
+import { renumberImageRefs } from '../composables/useChatComposer'
 import { writeChatDraft } from '../lib/chatDrafts'
 import { dragHasFiles, type NativeDropGrant } from '../lib/nativeDrop'
 import { composerInsertion, resizeComposerInput, useComposerFileInputs, useComposerUploads } from '../composables/useComposerInputs'
@@ -381,9 +381,10 @@ function modelPickerLoadError(): void {
 }
 
 function selectModel(value: string | string[], sectionKey: string): void {
-  if (!tasks.modelWorkspaceEligible) return
+  if (starting.value || !tasks.modelWorkspaceEligible || !canRetarget()) return
   const model = Array.isArray(value) ? value[0] : value
   selectedModel.value = chosenRuntimeFor(model || '', sectionKey, selectedModel.value, tasks.models, activeWorkspaceInfo.value)
+  prepareAttachments()
 }
 
 // Same send chord as the chat composer: bare Enter is a newline everywhere.
@@ -415,9 +416,18 @@ watch(() => store.projects, () => {
 }, { deep: true })
 
 // ── Attachments ──────────────────────────────────────────────────────
-const stagedImages = computed(() => staged.value.flatMap(item => item.image && item.file
-  ? [{ id: item.id, name: item.name, file: item.file }]
-  : []))
+const stagedImages = computed(() => staged.value.flatMap(item => {
+  const file = item.file ?? item.preview
+  return item.image && file ? [{ id: item.id, name: item.name, file }] : []
+}))
+
+function canRetarget(): boolean {
+  if (staged.value.every(item => item.file)) return true
+  const message = 'Remove Finder drops before changing project or model, then drop them again.'
+  if (quick.value) quickError.value = message
+  else store.pushErrorToast('Attachments belong to this chat', message, { noFix: true })
+  return false
+}
 const hasDraft = computed(() => !!prompt.value.trim() || staged.value.length > 0)
 const voiceBlocked = computed(() => starting.value || inPlacePending.value > 0 || !hasProjects.value)
 const unregisterHomeDraftGuard = store.registerHomeDraftGuard(() => !!prompt.value || !!staged.value.length || !!incoming.value || inPlacePending.value > 0)
@@ -428,14 +438,29 @@ const dropOverlay = ref<InstanceType<typeof ComposerDropOverlay>>()
 function stageFiles(files: File[]): void {
   if (starting.value) return
   quickError.value = ''
+  const first = stagedImages.value.length
   for (const file of files) {
     staged.value.push({ id: ++draft.value.attachmentSequence, name: file.name || 'pasted image', image: isImageUpload(file), file })
   }
+  const tokens = stagedImages.value.slice(first).map((_, i) => `[Image ${first + i + 1}]`)
+  if (tokens.length) {
+    const el = promptEl.value
+    const insertion = composerInsertion(prompt.value, tokens.join(' '), el?.selectionStart, el?.selectionEnd)
+    prompt.value = insertion.text
+    void nextTick(() => {
+      if (el && el.value === insertion.text) el.setSelectionRange(insertion.caret, insertion.caret)
+    })
+  }
+  if (files.length) prepareAttachments()
 }
 
 function removeStaged(id: number): void {
   quickError.value = ''
+  const index = stagedImages.value.findIndex(item => item.id === id)
+  if (index >= 0) prompt.value = renumberImageRefs(prompt.value, index + 1)
   staged.value = staged.value.filter(item => item.id !== id)
+  if (draft.value.quickRetry) delete draft.value.quickRetry.uploaded[id]
+  if (!staged.value.length) discardQuickRetry()
 }
 
 function onDragOver(event: DragEvent): void {
@@ -459,7 +484,7 @@ function onDrop(event: DragEvent): void {
 }
 
 // The desktop app delivers Finder drops as a short-lived grant (5 minutes)
-// rather than a DOM drop; hold it and import it once the chat exists.
+// rather than a DOM drop; redeem it while the person is composing.
 function stageNative(grant: NativeDropGrant): void {
   if (starting.value) return
   staged.value.push({
@@ -468,6 +493,7 @@ function stageNative(grant: NativeDropGrant): void {
     image: false,
     grantId: grant.grantId,
   })
+  prepareAttachments()
 }
 function beginInPlace(): (grant: NativeDropGrant) => Promise<void> {
   const target = draft.value
@@ -564,60 +590,73 @@ onBeforeUnmount(() => {
   window.removeEventListener('blur', composer.handleNativeFileDragLeave)
 })
 
-/** Upload staged items into the new chat's pending attachments. */
-async function attachStaged(chatId: string, projectId: string, items: StagedItem[]): Promise<boolean> {
-  const images = items.flatMap(item => item.file && item.image ? [item.file] : [])
-  const files = items.flatMap(item => item.file && !item.image ? [item.file] : [])
-  const grants = items.flatMap(item => item.grantId ? [item] : [])
-  let ok = true
-  const trackFiles = <T,>(batch: File[], run: (onProgress: UploadProgressHandler) => Promise<T>) => {
-    const label = batch.length === 1 ? batch[0].name : `${batch.length} files`
-    return trackUpload(label, batch.reduce((total, file) => total + file.size, 0), run)
-  }
-  const report = (failures: { filename: string; error: string }[]) => {
-    if (failures.length) ok = false
-    // A file the engine refused by name (a size or format limit) is the file's
-    // own problem, not an engine fault: a fix chat could only restate it.
-    for (const failure of failures) store.pushErrorToast(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
-  }
-  if (images.length) {
-    try {
-      // The store has already named each image the engine refused.
-      const result = await trackFiles(images, onProgress => store.uploadImages(chatId, images, onProgress))
-      if (result.failures.length) ok = false
-      if (result.refs.length + result.files.length + result.failures.length !== images.length) {
-        ok = false
-        store.pushErrorToast('Could not attach images', 'Some images did not finish uploading. Attach them again in the chat.')
+/** Serialize additions per workspace draft. Send joins the same promise,
+ * even after a Home remount. Keep refs outside the chat tray until Send. */
+function prepareAttachments(projectId = defaultProject.value?.project_id): void {
+  if (!projectId || !staged.value.length) return
+  const target = draft.value
+  const runtime = target.selectedModel ?? undefined
+  const runtimeKey = JSON.stringify(runtime ?? null)
+  const previous = target.preparing
+  target.preparing = (async () => {
+    await previous
+    if (!target.staged.length) return
+    let retry = target.quickRetry
+    if (retry && (retry.projectId !== projectId || retry.runtimeKey !== runtimeKey)) {
+      void store.discardEmptyChat(retry.chatId)
+      target.quickRetry = retry = null
+    }
+    if (!retry) {
+      const chat = await store.createChat(projectId, undefined, undefined, runtime, { deferOpen: true })
+      if (!target.staged.length) {
+        void store.discardEmptyChat(chat.chat_id)
+        return
       }
-    } catch (error) {
-      ok = false
-      store.pushErrorToast('Could not attach images', error instanceof Error ? error.message : String(error))
+      target.quickRetry = { chatId: chat.chat_id, projectId, runtimeKey, uploaded: {} }
+      retry = target.quickRetry
     }
-  }
-  if (files.length) {
-    try {
-      const result = await trackFiles(files, onProgress => uploadChatAttachments(chatId, files, onProgress))
-      report(result.failures)
-      store.addPendingFiles(chatId, result.files)
-    } catch (error) {
-      ok = false
-      store.pushErrorToast('Could not attach files', error instanceof Error ? error.message : String(error))
+    const { uploadDraftItems } = await import('../lib/quickSend')
+    const items = target.staged.slice()
+    const result = await uploadDraftItems({ store, projectId, items, trackUpload }, retry)
+    if (target.quickRetry !== retry) return
+    for (const item of items) {
+      if (!target.staged.includes(item)) continue
+      const uploaded = retry.uploaded[item.id]
+      if (item.grantId && uploaded) {
+        // A Finder grant is single-use. Replace it with independently
+        // removable chips in completion order, just like the chat tray.
+        target.staged.splice(target.staged.indexOf(item), 1)
+        delete retry.uploaded[item.id]
+        for (const ref of uploaded.imageRefs) {
+          const id = ++target.attachmentSequence
+          target.staged.push({ id, name: ref, image: true, preview: `/api/images/${ref}` })
+          retry.uploaded[id] = { imageRefs: [ref], files: [] }
+        }
+        for (const file of uploaded.files) {
+          const id = ++target.attachmentSequence
+          target.staged.push({ id, name: file.name, image: false })
+          retry.uploaded[id] = { imageRefs: [], files: [file] }
+        }
+      }
+      if (item.image && retry.uploaded[item.id]?.files.length) {
+        const index = target.staged.filter(other => other.image).indexOf(item)
+        target.prompt = renumberImageRefs(target.prompt, index + 1)
+        item.image = false
+      }
     }
-  }
-  for (const grant of grants) {
-    try {
-      const result = await trackUpload(grant.name, 0,
-        () => importDesktopDrop(grant.grantId, { chatId, projectId }))
-      report(result.failures)
-      for (const notice of result.notices) store.pushUploadNotice(notice)
-      store.addPendingFiles(chatId, result.files)
-      store.addPendingImageRefs(chatId, result.imageRefs)
-    } catch (error) {
-      ok = false
-      store.pushErrorToast(`Could not attach ${grant.name}`, `${error instanceof Error ? error.message : String(error)} Drop the files again if this was more than five minutes ago.`)
+    if (target !== draft.value) return
+    if (quick.value) {
+      if (result.notices.length) quickNotice.value = result.notices.join(' ')
+      if (!result.ok) quickError.value = result.error
+    } else {
+      for (const notice of result.notices) store.pushToast({ chat_id: '', title: notice, body: '' })
+      if (!result.ok) store.pushErrorToast('Attachment failed', result.error, { noFix: true })
     }
-  }
-  return ok
+  })().catch(error => {
+    if (target !== draft.value) return
+    if (quick.value) quickError.value = errorText(error)
+    else store.pushErrorToast('Could not prepare attachments', errorText(error))
+  })
 }
 
 // ── Quick variant ────────────────────────────────────────────────────
@@ -682,7 +721,7 @@ function onPromptKeydown(event: KeyboardEvent): void {
 }
 
 async function chooseProject(): Promise<void> {
-  if (starting.value || inPlacePending.value || !hasProjects.value) return
+  if (starting.value || inPlacePending.value || !hasProjects.value || !canRetarget()) return
   await startWork({
     workspace: store.activeWorkspace,
     projectId: defaultProject.value?.project_id,
@@ -703,9 +742,6 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
   // The engine refuses an empty first prompt, so the quick bar needs text,
   // except to start voice mode, which sends nothing.
   if (quick.value && !options.rememberOnly && !options.voice && !submitted.prompt.trim()) return
-  const text = submitted.prompt
-  const message = options.rememberOnly ? '' : text.trim()
-  const items = submitted.staged.slice()
   const runtime = submitted.selectedModel ?? undefined
   const stillHere = () => mounted && store.activeWorkspace === workspace
   let sendingEmitted = false
@@ -724,14 +760,28 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
 
     if (options.rememberOnly) {
       preferredProjectId.value = projectId
+      prepareAttachments(projectId)
       return
     }
 
+    if (submitted.staged.length) {
+      await submitted.preparing
+      if (!stillHere()) return
+      const cache = submitted.quickRetry
+      if (!cache || cache.projectId !== projectId || cache.runtimeKey !== JSON.stringify(runtime ?? null)) {
+        prepareAttachments(projectId)
+        await submitted.preparing
+        if (!stillHere()) return
+      }
+    }
+    const items = submitted.staged.slice()
+    const text = submitted.prompt
+    const message = text.trim()
     if (quick.value) {
+      if (!message && !options.voice) return
       const project = store.projects.find(p => p.project_id === projectId)
       if (project?.workspace !== workspace) return
       quickError.value = ''
-      quickNotice.value = ''
       emit('sending')
       sendingEmitted = true
       if (options.voice) {
@@ -741,7 +791,6 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
         emit('created', chat.chat_id, true)
         return
       }
-      // Quick-only code: Home never downloads it.
       const { quickSend } = await import('../lib/quickSend')
       await quickSend({
         store,
@@ -767,17 +816,24 @@ async function startWork(options: { workspace?: string; projectId?: string; reme
     if (items.length) {
       const project = store.projects.find(project => project.project_id === projectId)
       if (project?.workspace !== workspace) return
-      // Finish uploads before the chat composer mounts. If an upload fails
-      // or a path needs review, the new composer reads the unsent draft.
-      const chat = await store.createChat(projectId, undefined, undefined, runtime, { deferOpen: true })
-      if (!stillHere()) return
-      const attached = await attachStaged(chat.chat_id, projectId, items)
+      const cache = submitted.quickRetry
+      if (!cache || cache.projectId !== projectId || cache.runtimeKey !== JSON.stringify(runtime ?? null)) return
+      const chatId = cache.chatId
+      const uploads = items.flatMap(item => cache.uploaded[item.id] ?? [])
+      const attached = uploads.length === items.length
+      store.addPendingImageRefs(chatId, uploads.flatMap(upload => upload.imageRefs))
+      store.addPendingFiles(chatId, uploads.flatMap(upload => upload.files))
+      submitted.quickRetry = null
       submitted.staged = submitted.staged.filter(item => !items.includes(item))
-      if (!attached || !stillHere() || !sendFirst(chat.chat_id, message)) {
-        writeChatDraft(chat.chat_id, message, undefined, { projectId, workspace })
+      if (!attached || !stillHere() || !sendFirst(chatId, message)) {
+        // The recovery tray contains only successes. Remove missing numbers
+        // from the end so the remaining references still name the right image.
+        const recovery = items.filter(item => item.image).reduceRight((text, item, index) =>
+          cache.uploaded[item.id] ? text : renumberImageRefs(text, index + 1), message)
+        writeChatDraft(chatId, recovery, undefined, { projectId, workspace })
         if (!attached) store.pushErrorToast('First message not sent', 'Review the attachments in the new chat and send when ready.', { noFix: true })
       }
-      if (stillHere()) void store.switchChat(chat.chat_id, { skipHistory: true, shouldOpen: stillHere })
+      if (stillHere()) void store.switchChat(chatId, { skipHistory: true, shouldOpen: stillHere })
     } else {
       const chat = runtime
         ? await store.newChatInProject(projectId, undefined, runtime)

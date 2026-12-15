@@ -234,9 +234,13 @@ test('leaves the main window\'s saved state alone', async ({ page }) => {
       return setItem.call(this, key, value)
     }
   }, seeded)
-  await page.route('**/api/chats/*/images', route => route.fulfill({
-    status: 200, contentType: 'application/json', body: JSON.stringify([{ ref: 'img-quick-1', filename: 'shot.png' }]),
-  }))
+  let uploads = 0
+  await page.route('**/api/chats/*/images', route => {
+    uploads++
+    return route.fulfill({
+      status: 200, contentType: 'application/json', body: JSON.stringify([{ ref: 'img-quick-1', filename: 'shot.png' }]),
+    })
+  })
   await page.goto('/quick')
   await expect(prompt(page)).toBeVisible()
   await expect.poll(async () => (await quickMessages(page)).some(m => m.type === 'hello' && m.state === 'ready')).toBe(true)
@@ -245,10 +249,14 @@ test('leaves the main window\'s saved state alone', async ({ page }) => {
   // Through the visible Attach button and the browser's file chooser.
   await attachComposerFile(page, { name: 'shot.png', mimeType: 'image/png', buffer: PNG_1X1 })
   await expect(page.locator('.image-preview')).toHaveCount(1)
+  await expect(prompt(page)).toHaveValue('[Image 1] ')
+  await expect.poll(() => uploads).toBe(1)
+  expect(bodies).toHaveLength(0)
   await prompt(page).fill('Look at this')
   await send(page).click()
   await expect.poll(async () => (await quickMessages(page)).some(m => m.type === 'created')).toBe(true)
   expect(bodies).toEqual([{ prompt: 'Look at this', images: ['img-quick-1'] }])
+  expect(uploads).toBe(1)
 
   const stored = await page.evaluate(() => {
     const out: Record<string, string> = {}

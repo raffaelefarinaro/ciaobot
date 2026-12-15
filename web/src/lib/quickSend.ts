@@ -1,7 +1,6 @@
 /**
  * The quick entry bar's send (`HomeIntake` with `variant="quick"` on `/quick`).
- * `HomeIntake` loads this module with a dynamic import only when a quick send
- * starts, so Home never downloads it.
+ * Home and quick entry share the draft upload cache, loaded on first attachment.
  *
  * It creates the chat without opening it, uploads each staged item on its own
  * without staging anything in the store, and delivers the first message over
@@ -19,8 +18,7 @@ import {
 import { QUICK_SIGN_IN_REQUIRED_EVENT } from './quickPanelBridge'
 import type { NewChatRuntime, useProjectStore } from '../stores/projects'
 
-/** The chat a failed quick send created, kept for a retry with the same project
- *  and model, with the staged items (by id) already uploaded into it. */
+/** Uploads belong to a single chat and are keyed by stable draft item id. */
 export interface QuickRetry {
   chatId: string
   projectId: string
@@ -81,7 +79,7 @@ function chatGone(error: unknown): boolean {
 /** Upload the staged items into the quick chat, one item per request, without
  *  staging anything in the store. Items already uploaded into this chat are
  *  reused. Never throws. */
-async function uploadQuickStaged(ctx: QuickSendContext, retry: QuickRetry): Promise<QuickUpload> {
+export async function uploadDraftItems(ctx: Pick<QuickSendContext, 'store' | 'trackUpload' | 'projectId' | 'items'>, retry: QuickRetry): Promise<QuickUpload> {
   const { store, trackUpload, projectId, items } = ctx
   const result: QuickUpload = { ok: true, error: '', notices: [], imageRefs: [], files: [], chatGone: false, signInRequired: false }
   // XHR uploads and desktop drops bypass api.ts's 401 handler: watch their status.
@@ -117,14 +115,16 @@ async function uploadQuickStaged(ctx: QuickSendContext, retry: QuickRetry): Prom
         const file = item.file
         const upload = await trackUpload(item.name, file.size, onProgress => uploadChatAttachments(retry.chatId, [file], onProgress, watchedPost))
         if (upload.failures.length) failed(upload.failures[0].filename, upload.failures[0].error)
+        else if (!upload.files.length) failed(item.name, 'The upload did not finish.')
         else retry.uploaded[item.id] = { imageRefs: [], files: upload.files }
       } else if (item.grantId) {
         const grantId = item.grantId
         const upload = await trackUpload(item.name, 0, () => importDesktopDrop(grantId, { chatId: retry.chatId, projectId }, watchedFetch))
         result.notices.push(...upload.notices.map(notice => `${notice.filename} attached as a file: ${notice.message}`))
         if (upload.failures.length) failed(upload.failures[0].filename, upload.failures[0].error)
+        else if (!upload.imageRefs.length && !upload.files.length) failed(item.name, 'Drop the files again.')
         else retry.uploaded[item.id] = { imageRefs: upload.imageRefs, files: upload.files }
-      }
+      } else failed(item.name, 'Drop the files again.')
     } catch (error) {
       noteStatus((error as { status?: number } | null)?.status)
       failed(item.name, errorText(error))
@@ -157,7 +157,7 @@ export async function quickSend(ctx: QuickSendContext): Promise<void> {
         retry = draft.quickRetry = { chatId: chat.chat_id, projectId, runtimeKey, uploaded: {} }
       } catch (error) { return ctx.fail(`Could not start the chat. ${errorText(error)}`) }
     }
-    const upload = await uploadQuickStaged(ctx, retry)
+    const upload = await uploadDraftItems(ctx, retry)
     if (upload.notices.length) ctx.setNotice(upload.notices.join(' '))
     if (upload.chatGone && reused && attempt === 0) { draft.quickRetry = null; continue }
     if (upload.signInRequired) window.dispatchEvent(new Event(QUICK_SIGN_IN_REQUIRED_EVENT))
