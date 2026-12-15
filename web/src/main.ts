@@ -6,6 +6,7 @@ import { installViewportPlumbing } from './lib/viewport'
 import { installTapHaptics } from './lib/pwaPlatform'
 import { listenForInstallPrompt, probeInstalledApp } from './lib/installPrompt'
 import { installTheme, restoreAppearanceFromCache } from './lib/appearance'
+import { listenForVoiceHandoff } from './lib/voiceHandoff'
 import { DEFAULT_FONT_SCALE, FONT_SCALE_STORAGE_KEY } from './composables/useFontScale'
 
 // Restore theme, font scale and appearance paint caches from localStorage as early as possible
@@ -40,6 +41,9 @@ if ('serviceWorker' in navigator) {
 // to exist before any card is mounted.
 listenForInstallPrompt()
 void probeInstalledApp()
+// Ciaobot for Mac opens a chat the New Chat panel started in voice mode, then
+// asks for voice mode; it may ask before the chat's panel has mounted.
+listenForVoiceHandoff()
 
 // iOS viewport / keyboard plumbing (--app-h, .keyboard-open, scroll lock).
 installViewportPlumbing()

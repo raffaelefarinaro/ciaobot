@@ -28,6 +28,7 @@ function postEverything() {
   postQuickSending()
   postQuickSendFailed()
   postQuickCreated('c-1')
+  postQuickCreated('c-2', { voice: true })
   postQuickNeedsSignIn()
 }
 
@@ -42,7 +43,7 @@ describe('quickPanelBridge', () => {
     expect(postEverything).not.toThrow()
   })
 
-  it('posts the seven message shapes exactly', () => {
+  it('posts the eight message shapes exactly', () => {
     const postMessage = install()
     expect(hasQuickPanel()).toBe(true)
     postEverything()
@@ -53,6 +54,7 @@ describe('quickPanelBridge', () => {
       { type: 'sending' },
       { type: 'sendFailed' },
       { type: 'created', chatId: 'c-1' },
+      { type: 'created', chatId: 'c-2', voice: true },
       { type: 'needsSignIn' },
     ])
   })
@@ -66,7 +68,7 @@ describe('quickPanelBridge', () => {
   it('swallows a throwing handler', () => {
     const postMessage = install(() => { throw new Error('gone') })
     expect(postEverything).not.toThrow()
-    expect(postMessage).toHaveBeenCalledTimes(7)
+    expect(postMessage).toHaveBeenCalledTimes(8)
   })
 
   it('recognises only the exact quick path', () => {

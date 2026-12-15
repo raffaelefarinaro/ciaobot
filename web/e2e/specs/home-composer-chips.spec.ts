@@ -31,3 +31,42 @@ for (const width of [320, 360, 390]) {
     })
   })
 }
+
+/**
+ * In Ciaobot for Mac and iPhone, Home's bar also carries the chat composer's
+ * Dictate and, on an empty composer, Start voice mode in place of Send. The
+ * bridge is a recorder installed before the page loads. With and without a
+ * draft, the chips keep their content inside their border, every bar control
+ * stays a 44px target in view, and nothing scrolls sideways.
+ */
+for (const width of [320, 360]) {
+  test.describe(`Home composer with voice at ${width}px`, () => {
+    test.use({ viewport: { width, height: 740 }, isMobile: true, hasTouch: true })
+
+    test('keeps the chips and the voice controls inside the bar', async ({ page }) => {
+      await isolate(page, `home-composer-voice-${width}`)
+      await page.addInitScript(() => {
+        const w = window as unknown as { webkit: unknown }
+        w.webkit = { messageHandlers: { ciaoVoice: { postMessage: () => {} } } }
+      })
+      await boot(page, '/', '#home-intake-prompt')
+      const bar = page.locator('.home-intake .composer-bar')
+      await expect(page.locator('.home-intake-model-trigger')).toContainText('Synthetic Model')
+      for (const draft of ['', 'Draft the launch note for Friday']) {
+        await page.locator('#home-intake-prompt').fill(draft)
+        await expect(bar.getByRole('button', { name: 'Dictate' })).toBeVisible()
+        await expect(bar.getByRole('button', { name: 'Start voice mode' })).toHaveCount(draft ? 0 : 1)
+        await expect(bar.getByRole('button', { name: 'Send', exact: true })).toHaveCount(draft ? 1 : 0)
+        expect(await spillingComposerChips(page)).toEqual([])
+        for (const chip of [page.locator('.home-intake-project'), page.locator('.home-intake-model-trigger')]) {
+          expect((await chip.locator('.composer-chip-label').first().boundingBox())!.width).toBeGreaterThan(16)
+        }
+        for (const control of await bar.locator('button:visible').all()) {
+          await expect(control).toBeInViewport({ ratio: 1 })
+          expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+        }
+        await expect.poll(async () => (await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+      }
+    })
+  })
+}

@@ -40,6 +40,7 @@ import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { pendingNewChat } from '../lib/newChat'
 import { pendingConfirm } from '../lib/confirm'
 import { pendingPrompt } from '../lib/prompt'
+import { armVoiceMode } from '../lib/voiceHandoff'
 import {
   QUICK_ENTRY_PATH,
   QUICK_PANEL_LAYER_HEIGHT,
@@ -211,9 +212,13 @@ function onEscape(event: KeyboardEvent): void {
   event.preventDefault()
 }
 
-function onCreated(chatId: string): void {
-  if (hasQuickPanel()) postQuickCreated(chatId)
-  else void router.replace({ name: 'chat-detail', params: { chatId } })
+function onCreated(chatId: string, voice = false): void {
+  if (hasQuickPanel()) postQuickCreated(chatId, { voice })
+  else {
+    // Same document: the chat's panel claims the arm when it mounts.
+    if (voice) armVoiceMode(chatId)
+    void router.replace({ name: 'chat-detail', params: { chatId } })
+  }
 }
 
 onMounted(() => {
