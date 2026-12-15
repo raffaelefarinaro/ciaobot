@@ -1044,6 +1044,20 @@ CIAOBOT_AUTO_TITLE_ORIGINS = ("default", "fallback")
 ADAPTER_REPLACEABLE_TITLE_ORIGINS = ("default", "fallback", "adapter")
 
 
+def _same_workspace_slot(a: ProjectInfo, b: ProjectInfo) -> bool:
+    """Whether one workspace can hold only one of ``a`` and ``b``.
+
+    The General and the Memory project are one per workspace, and a vault
+    folder backs one project. Two ordinary projects that merely share a name
+    are both kept.
+    """
+    if a.kind == MEMORY_PROJECT_KIND or b.kind == MEMORY_PROJECT_KIND:
+        return a.kind == b.kind
+    if a.name == "General" or b.name == "General":
+        return a.name == b.name
+    return bool(a.vault_folder) and a.vault_folder == b.vault_folder
+
+
 @dataclass(slots=True)
 class ChatInfo:
     chat_id: str
@@ -1787,6 +1801,7 @@ class ProjectChatManager:
         self._load()
         self._mark_persisted_native_forms_stale()
         self._migrate_remove_claude_code_cli_project()
+        self._adopt_registered_workspace_spelling()
         self._migrate_drop_qn_prefix()
         self._ensure_defaults()
         self._discover_vault_projects()
@@ -1981,6 +1996,76 @@ class ProjectChatManager:
                 len(removed_chats),
             )
             self._save()
+
+    def _adopt_registered_workspace_spelling(self) -> None:
+        """File every project under its workspace's registered spelling.
+
+        Older builds lowercased workspace names, and an install that predates
+        its registry seeded rows under the fallback ``personal``. Once the
+        workspace is registered as ``Personal`` those rows name a workspace that
+        does not exist: the PWA shows them as a second workspace and their
+        General never meets the registered one. Names are unique
+        case-insensitively, so each such row has exactly one home.
+
+        A row whose workspace already has its twin (the General, the Memory
+        project, or the project bound to the same vault folder) is merged into
+        the twin the registered workspace already uses: its chats move there and
+        the duplicate row is dropped. Any other row is renamed in place. A row
+        naming no registered workspace even ignoring case is left alone.
+        Schedules that pointed at a dropped row follow it to the survivor.
+        """
+        names = self._config.workspace_names()
+        if not names:
+            return
+        stale = sorted(
+            (
+                (project, canonical)
+                for project in self._projects.values()
+                if project.workspace not in names
+                and (canonical := registered_workspace_name(project.workspace, names))
+            ),
+            key=lambda pair: (pair[0].created_at or "", pair[0].project_id),
+        )
+        merged: dict[str, str] = {}
+        for project, canonical in stale:
+            twin = next(
+                (
+                    other
+                    for other in self._projects.values()
+                    if other is not project
+                    and other.workspace == canonical
+                    and _same_workspace_slot(project, other)
+                ),
+                None,
+            )
+            if twin is None:
+                logger.info(
+                    "Filed project %s (%s) under workspace %r instead of %r",
+                    project.project_id, project.name, canonical, project.workspace,
+                )
+                project.workspace = canonical
+                continue
+            moved = 0
+            for chat in self._chats.values():
+                if chat.project_id == project.project_id:
+                    self._invalidate_chat_note_effects(chat.chat_id)
+                    chat.project_id = twin.project_id
+                    moved += 1
+            self._projects.pop(project.project_id, None)
+            merged[project.project_id] = twin.project_id
+            logger.info(
+                "Merged project %s (%s in %r) into %s in %r; moved %d chat(s)",
+                project.project_id, project.name, project.workspace,
+                twin.project_id, canonical, moved,
+            )
+            self._events.publish({"type": "project_deleted", "project_id": project.project_id})
+        if stale:
+            self._save(reason="workspace_spelling")
+        if self.schedule_store is not None:
+            try:
+                self.schedule_store.adopt_registered_workspace_spelling(names, project_ids=merged)
+            except Exception:  # noqa: BLE001 - dispatch already resolves the case at run time
+                logger.exception("Could not file schedules under registered workspace names")
 
     def _state_payload(self) -> dict[str, Any]:
         """Serialize this manager's in-memory project/chat view."""

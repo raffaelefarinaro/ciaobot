@@ -40,6 +40,7 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import Any, Awaitable, Callable, Coroutine, Protocol
 from zoneinfo import ZoneInfo
 
+from ciao.config import registered_workspace_name
 from ciao.jsonio import read_json_dict
 from ciao.os_support.locks import lock_exclusive, unlock
 from ciao.schedule_command import normalize_schedule_command
@@ -2532,6 +2533,73 @@ class ScheduleStore:
                 self._save_system_state(rebuilt)
         return renamed
 
+    def adopt_registered_workspace_spelling(
+        self, names: Sequence[str], *, project_ids: Mapping[str, str] | None = None
+    ) -> int:
+        """File rows under the registered spelling of their workspace.
+
+        Older builds lowercased the workspace of a schedule they saved, so a
+        row of ``Personal`` could be stored as ``personal``. Each row whose
+        workspace matches a registered name only ignoring case takes that
+        name; so does a system overlay keyed ``<base>@personal``. When the
+        registered key already has an overlay, that one is in use and the stale
+        twin is dropped. ``project_ids`` maps a project merged away to its
+        survivor, and a row targeting it follows. A name that matches nothing,
+        even ignoring case, is left alone. Returns how many user rows changed;
+        writes nothing when nothing does.
+        """
+        remap = dict(project_ids or {})
+        changed = 0
+        with self._txn():
+            if self._path.exists():
+                data = self._load_for_write()
+                for item in data.get("schedules", []):
+                    if not isinstance(item, dict) or item.get("scope") == "system":
+                        continue
+                    row_changed = False
+                    stored = str(item.get("workspace") or "")
+                    canonical = registered_workspace_name(stored, names)
+                    if canonical and canonical != stored:
+                        item["workspace"] = canonical
+                        row_changed = True
+                    target = item.get("web_project_id")
+                    if isinstance(target, str) and target in remap:
+                        item["web_project_id"] = remap[target]
+                        row_changed = True
+                    if row_changed:
+                        bump_row_revision(item)
+                        changed += 1
+                        logger.info(
+                            "Filed schedule %s under workspace %r", item.get("schedule_id"), canonical or stored
+                        )
+                if changed:
+                    self._save(data)
+            if not self._system_state_path.exists():
+                return changed
+            state = self._load_system_state(strict=True)
+            rebuilt: dict[str, dict] = {}
+            moved: list[tuple[str, str]] = []
+            for schedule_id, overlay in state.items():
+                base, separator, row_workspace = schedule_id.partition(SYSTEM_ID_SEPARATOR)
+                canonical = registered_workspace_name(row_workspace, names) if separator else ""
+                if canonical and canonical != row_workspace:
+                    moved.append((schedule_id, system_schedule_id(base, canonical)))
+                    continue
+                rebuilt[schedule_id] = overlay
+            for stale_id, canonical_id in moved:
+                if canonical_id in rebuilt:
+                    logger.info("Dropped system schedule state %s; %s is in use", stale_id, canonical_id)
+                    continue
+                overlay = dict(state[stale_id])
+                if "workspace" in overlay:
+                    overlay["workspace"] = canonical_id.partition(SYSTEM_ID_SEPARATOR)[2]
+                overlay[_REV_KEY] = _rev_value(overlay.get(_REV_KEY)) + 1
+                rebuilt[canonical_id] = overlay
+                logger.info("Moved system schedule state %s to %s", stale_id, canonical_id)
+            if moved:
+                self._save_system_state(rebuilt)
+        return changed
+
     def _load(self) -> dict:
         if not self._path.exists():
             return {"schedules": []}
@@ -2808,8 +2876,13 @@ class ScheduleStore:
             return overlay
         if self._workspace_names is None:
             return overlay
-        if workspace in self._fanout_workspaces():
+        registered = registered_workspace_name(workspace, self._fanout_workspaces())
+        if registered == workspace:
             return overlay
+        if registered:
+            # Stored by a build that lowercased names: the registered spelling
+            # is the same workspace, not an unresolvable one.
+            return {**overlay, "workspace": registered}
         logger.info(
             "Dropping unresolvable workspace %r from system schedule state",
             workspace,
