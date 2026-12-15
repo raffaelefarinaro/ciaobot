@@ -2,7 +2,7 @@ import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { askConfirm, pendingConfirm } from '../lib/confirm'
 import { LiveDictation } from '../lib/liveDictation'
-import { listenHighlight } from '../lib/listenHighlight'
+import type { listenHighlight } from '../lib/listenHighlight'
 import { armedVoice, takeArmedVoice } from '../lib/voiceHandoff'
 import { MAX_PLAIN_TEXT, plainText } from '../lib/searchText'
 
@@ -135,6 +135,7 @@ export function useChatVoice(
   let replyKey = ''
   let chunks: string[] = []
   let highlight: ReturnType<typeof listenHighlight> | undefined
+  let readGeneration = 0
   let markers: ReturnType<ReturnType<typeof listenHighlight>['prepare']> | undefined
   function clearHighlight() {
     highlight?.clear()
@@ -203,6 +204,7 @@ export function useChatVoice(
     bridge?.postMessage({ op: 'extend', id: current })
   }
   function cancel() {
+    readGeneration++
     clearHighlight()
     exitPrompt?.resolve(false)
     exitPrompt = null
@@ -347,12 +349,9 @@ export function useChatVoice(
       ...(markers ? { phrases: markers.phrases } : {}),
       ...(automaticReply ? { monitor: !voice.muted } : {}) })
   }
-  function speak(id: string, text: string, done: () => void, conversational = false, body?: Element | null) {
+  function speak(id: string, text: string, done: () => void, conversational = false, tracker?: typeof highlight) {
     cancel()
-    // A connected server may be newer than its native client. Older Mac
-    // bridges reject the entire speak request if it has an unknown key.
-    if (body && (window as Window & { ciaoVoicePhrases?: boolean }).ciaoVoicePhrases &&
-        globalThis.CSS?.highlights && typeof Highlight !== 'undefined') highlight = listenHighlight(body)
+    highlight = tracker
     automaticReply = conversational
     voice.error = ''
     if (conversational) replyKey = id
@@ -361,11 +360,21 @@ export function useChatVoice(
     afterSpeech = done
     nextChunk()
   }
-  function read(id: string, text: string, body?: Element | null) {
+  async function read(id: string, text: string, body?: Element | null) {
     if (!active() || !voice.canRead) return
     if (voice.playing === id) { interrupt(); return }
+    // Older Mac bridges reject unknown keys. Load the range mapper only
+    // for explicit Listen on a client that advertises playback markers.
+    let tracker: typeof highlight
+    if (body && (window as Window & { ciaoVoicePhrases?: boolean }).ciaoVoicePhrases &&
+        globalThis.CSS?.highlights && typeof Highlight !== 'undefined') {
+      const generation = ++readGeneration
+      const module = await import('../lib/listenHighlight').catch(() => null)
+      if (generation !== readGeneration || !active()) return
+      tracker = module?.listenHighlight(body)
+    }
     if (voice.open && (!session || voice.reviewing || voice.followUp)) leave()
-    speak(id, text, () => { if (session) reconcile() }, false, body)
+    speak(id, text, () => { if (session) reconcile() }, false, tracker)
   }
   function narrate(stable = false) {
     clearTimeout(sentenceTimer)

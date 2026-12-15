@@ -846,7 +846,7 @@ test('standalone Listen uses the saved output and can stop while loading', async
   q.close()
 })
 
-test('Listen tracks playback markers across inline markup, repeats and stale requests', ({ onTestFinished }) => {
+test('Listen tracks playback markers across inline markup, repeats and stale requests', async ({ onTestFinished }) => {
   const highlights = new Map<string, Set<Range>>()
   vi.stubGlobal('CSS', { highlights })
   vi.stubGlobal('Highlight', class extends Set<Range> {
@@ -861,7 +861,7 @@ test('Listen tracks playback markers across inline markup, repeats and stale req
   event('end')
   vi.stubGlobal('ciaoVoicePhrases', true)
   const range = () => [...(highlights.get('ciao-listen') ?? [])][0]
-  p.voice.read('r', 'Take **the train**. Take the train.\n\nWalk home.', body)
+  await p.voice.read('r', 'Take **the train**. Take the train.\n\nWalk home.', body)
   const { id, text, phrases } = last()
   expect(phrases).toEqual(['Take the train.', 'Take the train.', 'Walk home.'])
   expect(phrases.join(' ')).toBe(text)
@@ -874,13 +874,17 @@ test('Listen tracks playback markers across inline markup, repeats and stale req
   event('end')
   expect(range()).toBeUndefined()
   body.innerHTML = '<p>Walk home.</p>'
-  p.voice.read('b', 'Walk home.', body)
+  await p.voice.read('b', 'Walk home.', body)
   event('phrase', '0', id)
   expect(range()).toBeUndefined()
   event('phrase', '0')
   expect(range().toString()).toBe('Walk home.')
   p.voice.read('b', 'Walk home.', body)
   expect(highlights.size).toBe(0)
+  const pending = p.voice.read('r', 'Walk home.', body)
+  p.voice.end()
+  await pending
+  expect(last().op).toBe('end')
 })
 
 test('one-off Listen never enables the microphone and can be stopped', () => {

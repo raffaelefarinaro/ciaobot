@@ -28,6 +28,7 @@ for (const phone of [true, false]) {
       const listen = row.getByRole('button', { name: 'Listen to message' })
       if (phone) await listen.tap()
       else await listen.press('Enter')
+      await expect(row.getByRole('button', { name: 'Stop reading' })).toBeVisible()
       expect(await page.evaluate(() => [...CSS.highlights.get('ciao-listen')!][0].toString()))
         .toBe('Follow the river into the old town.')
       expect(await body.boundingBox()).toEqual(before)
