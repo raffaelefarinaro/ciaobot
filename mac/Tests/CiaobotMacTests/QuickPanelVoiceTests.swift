@@ -112,7 +112,7 @@ final class QuickPanelVoiceTests: XCTestCase {
         var started = 0
         var stopped = false
         var event: (@MainActor (PlaybackEvent) -> Void)?
-        func start(_ text: String, language: String, rate: Float, output: String,
+        func start(_ speech: SpeechPlan, language: String, rate: Float, output: String,
                    event: @escaping @MainActor (PlaybackEvent) -> Void) {
             started += 1
             self.event = event

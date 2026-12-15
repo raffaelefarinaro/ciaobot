@@ -55,6 +55,12 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   Backgrounding, navigating away, or an audio error releases the hold. If the
   monitored playback engine cannot start, the app retries the first buffer
   without microphone monitoring. Playback failures report `error` rather than `end`.
+- **Listen highlighting.** When `window.ciaoVoicePhrases` is true, standalone
+  `speak` can include `phrases`, nonempty
+  strings joined by one space to reproduce `text` exactly (up to 2,000 UTF-16
+  units). The bridge sends `{id, type: "phrase", text: "0"}` with the zero-based
+  index as each phrase reaches playback. Missing or invalid metadata uses
+  whole-text playback without phrase events.
 - **Standalone dictation.** Add `continuous: true` to `listen` to record across
   pauses and recognition segments without a silence deadline or 60-second cap.
   Send `{op: "finish", id}` to collect the transcript or `{op: "cancel", id}` to discard.

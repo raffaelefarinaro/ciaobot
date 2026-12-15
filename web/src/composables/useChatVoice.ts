@@ -2,6 +2,7 @@ import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { askConfirm, pendingConfirm } from '../lib/confirm'
 import { LiveDictation } from '../lib/liveDictation'
+import { listenHighlight } from '../lib/listenHighlight'
 import { armedVoice, takeArmedVoice } from '../lib/voiceHandoff'
 import { MAX_PLAIN_TEXT, plainText } from '../lib/searchText'
 
@@ -133,6 +134,12 @@ export function useChatVoice(
   // Only explicit Listen owns the message-row Stop button.
   let replyKey = ''
   let chunks: string[] = []
+  let highlight: ReturnType<typeof listenHighlight> | undefined
+  let markers: ReturnType<ReturnType<typeof listenHighlight>['prepare']> | undefined
+  function clearHighlight() {
+    highlight?.clear()
+    highlight = markers = undefined
+  }
   let afterSpeech: (() => void) | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let sentenceTimer: ReturnType<typeof setTimeout> | undefined
@@ -196,6 +203,7 @@ export function useChatVoice(
     bridge?.postMessage({ op: 'extend', id: current })
   }
   function cancel() {
+    clearHighlight()
     exitPrompt?.resolve(false)
     exitPrompt = null
     finishAction = undefined
@@ -320,6 +328,7 @@ export function useChatVoice(
     voice.progress = ''
     const text = chunks[0]
     if (!text) {
+      clearHighlight()
       replyKey = ''
       voice.playing = ''
       const done = afterSpeech
@@ -333,11 +342,17 @@ export function useChatVoice(
       voice.phase = 'speaking'
       voice.caption = text
     }
+    markers = highlight?.prepare(text)
     bridge?.postMessage({ op: 'speak', id, text, language: voice.language, rate: voice.rate, output: voice.output,
+      ...(markers ? { phrases: markers.phrases } : {}),
       ...(automaticReply ? { monitor: !voice.muted } : {}) })
   }
-  function speak(id: string, text: string, done: () => void, conversational = false) {
+  function speak(id: string, text: string, done: () => void, conversational = false, body?: Element | null) {
     cancel()
+    // A connected server may be newer than its native client. Older Mac
+    // bridges reject the entire speak request if it has an unknown key.
+    if (body && (window as Window & { ciaoVoicePhrases?: boolean }).ciaoVoicePhrases &&
+        globalThis.CSS?.highlights && typeof Highlight !== 'undefined') highlight = listenHighlight(body)
     automaticReply = conversational
     voice.error = ''
     if (conversational) replyKey = id
@@ -346,11 +361,11 @@ export function useChatVoice(
     afterSpeech = done
     nextChunk()
   }
-  function read(id: string, text: string) {
+  function read(id: string, text: string, body?: Element | null) {
     if (!active() || !voice.canRead) return
     if (voice.playing === id) { interrupt(); return }
     if (voice.open && (!session || voice.reviewing || voice.followUp)) leave()
-    speak(id, text, () => { if (session) reconcile() })
+    speak(id, text, () => { if (session) reconcile() }, false, body)
   }
   function narrate(stable = false) {
     clearTimeout(sentenceTimer)
@@ -490,6 +505,10 @@ export function useChatVoice(
       return
     }
     if (!id || current !== id || !active()) return
+    if (type === 'phrase' && text && /^\d+$/.test(text)) {
+      markers?.show(Number(text))
+      return
+    }
     if (voice.editing && type !== 'final' && type !== 'error') return
     if (type === 'level') {
       if (!voice.muted && (capture || automaticReply)) appendLevel(voice.levels.mic, mic)

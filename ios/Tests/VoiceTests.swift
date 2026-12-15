@@ -198,6 +198,39 @@ final class VoiceTests: XCTestCase {
         })
     }
 
+    func testListenPhrasesMustExactlyReconstructBoundedText() {
+        let pair = ["One.", "Two."]
+        XCTAssertEqual(VoicePlayback.phrases(pair, text: "One. Two."), pair)
+        XCTAssertNil(VoicePlayback.phrases(nil, text: "One. Two."))
+        XCTAssertNil(VoicePlayback.phrases([], text: ""))
+        XCTAssertNil(VoicePlayback.phrases(["One.", ""], text: "One. "))
+        XCTAssertNil(VoicePlayback.phrases(["One.", 2], text: "One. 2"))
+        XCTAssertNil(VoicePlayback.phrases(pair, text: "Other."))
+        XCTAssertNil(VoicePlayback.phrases(["é"], text: "e\u{301}"))
+        let full = String(repeating: "😀", count: 1000)
+        XCTAssertEqual(VoicePlayback.phrases([full], text: full), [full])
+        XCTAssertNil(VoicePlayback.phrases([full + "!"], text: full + "!"))
+    }
+
+    func testPhraseChangesFollowPlayedBuffersIncludingUnderruns() {
+        var queue = PlaybackQueue()
+        XCTAssertEqual(queue.schedule(phrase: 0), 0)
+        XCTAssertNil(queue.schedule(phrase: 0))
+        XCTAssertNil(queue.schedule(phrase: 1))
+        XCTAssertNil(queue.schedule(phrase: 2))
+        XCTAssertNil(queue.played())
+        XCTAssertEqual(queue.played(), 1)
+        XCTAssertEqual(queue.played(), 2)
+        XCTAssertNil(queue.played())
+        XCTAssertTrue(queue.isEmpty)
+        XCTAssertNil(queue.schedule(phrase: 2))
+        XCTAssertNil(queue.played())
+        XCTAssertEqual(queue.schedule(phrase: 3), 3)
+        queue = PlaybackQueue()
+        XCTAssertNil(queue.schedule(phrase: nil))
+        XCTAssertNil(queue.played())
+    }
+
     func testPhononSelectionAndSpeed() {
         #if targetEnvironment(simulator)
         XCTAssertFalse(PhononPlayback.supports(language: "en-US"))
@@ -210,16 +243,37 @@ final class VoiceTests: XCTestCase {
     }
 
     @MainActor
+    func testPhononRendersInOrderAndDoesNotReplayOnLaterFailure() async {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1)!
+        buffer.frameLength = 1
+        var rendered: [String] = []
+        var received: [Int] = []
+        var late: (@MainActor (AVAudioPCMBuffer) -> Void)?
+        let result = await PhononPlayback.stream(["One.", "Two.", "Three."]) { part, send in
+            rendered.append(part)
+            late?(buffer)
+            late = send
+            send(buffer)
+            if part == "Two." { throw CocoaError(.fileReadCorruptFile) }
+        } receive: { index, _ in received.append(index) }
+        late?(buffer)
+        XCTAssertEqual(rendered, ["One.", "Two."])
+        XCTAssertEqual(received, [0, 1])
+        XCTAssertEqual(result, .finish)
+    }
+
+    @MainActor
     func testPhononFallsBackOnlyBeforeAudio() async {
         let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1)!
         for frames: AVAudioFrameCount in [0, 1] {
             buffer.frameLength = frames
             var received = 0
-            let result = await PhononPlayback.stream { send in
+            let result = await PhononPlayback.stream(["One.", "Two."]) { _, send in
                 send(buffer)
                 throw CocoaError(.fileReadCorruptFile)
-            } receive: { _ in received += 1 }
+            } receive: { _, _ in received += 1 }
             XCTAssertEqual(received, Int(frames))
             XCTAssertEqual(result, frames == 0 ? .fallback : .finish)
         }
@@ -228,14 +282,14 @@ final class VoiceTests: XCTestCase {
     @MainActor
     func testCancelledPhononIgnoresLateAudioAndErrors() async {
         let task = Task { @MainActor in
-            await PhononPlayback.stream { send in
+            await PhononPlayback.stream(["One.", "Two."]) { text, send in
+                XCTAssertEqual(text, "One.")
                 withUnsafeCurrentTask { $0?.cancel() }
                 let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
                 let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1)!
                 buffer.frameLength = 1
                 send(buffer)
-                throw CancellationError()
-            } receive: { _ in XCTFail("Played after stop") }
+            } receive: { _, _ in XCTFail("Played after stop") }
         }
         let result = await task.value
         XCTAssertEqual(result, .cancelled)

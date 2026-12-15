@@ -179,6 +179,7 @@ final class QuickPanelWebKitTests: XCTestCase {
         let panel = makeHarness()
         load(panel)
         XCTAssertEqual(js(panel.webView, "typeof window.webkit.messageHandlers.ciaoVoice") as? String, "object")
+        XCTAssertEqual(js(panel.webView, "window.ciaoVoicePhrases") as? Bool, true)
         XCTAssertEqual(js(panel.webView, "typeof window.webkit.messageHandlers.ciaoVoiceIntent") as? String, "undefined",
                        "The activation channel lives in its own content world")
 

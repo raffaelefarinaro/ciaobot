@@ -126,6 +126,8 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
         self.makeVoice = makeVoice ?? { NativeVoice(emit: $0) }
         super.init()
         controller.add(self, name: "ciaoVoice")
+        controller.addUserScript(WKUserScript(source: "window.ciaoVoicePhrases = true",
+                                              injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // Page scripts cannot manufacture activation by posting to the intent
         // handler. Record only actual clicks and the PWA's voice shortcut.
         let world = WKContentWorld.world(name: "CiaobotVoice")
