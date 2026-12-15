@@ -83,16 +83,192 @@ final class QuickPanelVoiceTests: XCTestCase {
         XCTAssertEqual(panel.yields, 0, "A released owner is never stopped")
     }
 
-    func testReadAloudTakesOnlyAFreeVoice() {
+    func testAdmitClaimsWhenActivatedAndOtherwiseOnlyAFreeVoice() {
         let ownership = VoiceOwnership()
         let main = Owner(), panel = Owner()
-        ownership.claim(panel)
-        ownership.claimIfFree(main)
+        XCTAssertTrue(ownership.admit(panel, activated: true))
+        XCTAssertFalse(ownership.admit(main, activated: false), "Read-aloud never plays over another view")
         XCTAssertTrue(ownership.current === panel)
         XCTAssertEqual(panel.yields, 0)
+        XCTAssertTrue(ownership.admit(panel, activated: false), "The owner itself may read aloud")
         ownership.release(panel)
-        ownership.claimIfFree(main)
+        XCTAssertTrue(ownership.admit(main, activated: false))
         XCTAssertTrue(ownership.current === main)
+        XCTAssertTrue(ownership.admit(panel, activated: true))
+        XCTAssertEqual(main.yields, 1)
+    }
+
+    // MARK: - Two bridges
+
+    private final class FakeRecording: VoiceRecording {
+        var cancelled = false
+        func rearm(after end: Double?) {}
+        func finish() {}
+        func cancel() { cancelled = true }
+    }
+
+    @MainActor
+    private final class FakePlayback: VoicePlayback {
+        var started = 0
+        var stopped = false
+        var event: (@MainActor (PlaybackEvent) -> Void)?
+        func start(_ text: String, language: String, rate: Float, output: String,
+                   event: @escaping @MainActor (PlaybackEvent) -> Void) {
+            started += 1
+            self.event = event
+            event(.ready)
+        }
+        func monitor(language: String, result: @escaping NativeVoice.RecognitionCallback) -> VoiceRecording? { nil }
+        func stop() { stopped = true }
+    }
+
+    /// One real `VoiceBridge` with fake audio; `handle` is the entry its
+    /// `ciaoVoice` handler uses once the document is accepted.
+    @MainActor
+    private final class Side {
+        let bridge: VoiceBridge
+        var events: [[String: String]] = []
+        var recordings: [FakeRecording] = []
+        var callbacks: [NativeVoice.RecognitionCallback] = []
+        let playback = FakePlayback()
+        private static var retained: [AnyObject] = []
+
+        init(ownership: VoiceOwnership, origin: Origin) {
+            let coordinator = WebWindow.Coordinator(
+                origin: origin, onFailure: nil, downloadFailure: { _ in },
+                filePanel: { _, completion in completion(nil) },
+                downloadDestination: { _, completion in completion(nil) }, openExternal: { _ in })
+            Self.retained.append(coordinator)
+            weak var weakSelf: Side?
+            let playback = self.playback
+            bridge = VoiceBridge(controller: WKUserContentController(), coordinator: coordinator,
+                                 ownership: ownership, makeVoice: { emit in
+                NativeVoice(emit: emit, listen: { _, callback in
+                    let recording = FakeRecording()
+                    weakSelf?.recordings.append(recording)
+                    weakSelf?.callbacks.append(callback)
+                    return recording
+                }, playback: { playback })
+            })
+            weakSelf = self
+        }
+
+        func send(_ body: [String: Any]) {
+            bridge.handle(body, visible: true) { [weak self] in self?.events.append($0) }
+        }
+
+        func listen(_ id: String, extra: [String: Any] = [:]) {
+            bridge.activate()
+            send(["op": "listen", "id": id, "language": "auto", "continuous": true].merging(extra) { $1 })
+        }
+
+        func speak(_ id: String) {
+            send(["op": "speak", "id": id, "language": "auto", "text": "Hello", "monitor": true])
+        }
+    }
+
+    private func sides() -> (VoiceOwnership, Side, Side) {
+        let ownership = VoiceOwnership()
+        return (ownership, Side(ownership: ownership, origin: origin), Side(ownership: ownership, origin: origin))
+    }
+
+    func testAClickedListenTakesTheVoiceAndTellsTheOtherPageOnce() {
+        let (ownership, main, panel) = sides()
+        main.listen("m1")
+        XCTAssertTrue(ownership.current === main.bridge)
+        panel.listen("p1")
+        XCTAssertTrue(main.recordings[0].cancelled)
+        XCTAssertEqual(main.events.filter { $0["type"] == "error" },
+                       [["id": "m1", "type": "error", "text": VoiceBridge.movedText]])
+        XCTAssertTrue(ownership.current === panel.bridge)
+        XCTAssertFalse(panel.recordings[0].cancelled)
+    }
+
+    func testAnUnclickedListenTakesNothing() {
+        let (ownership, main, panel) = sides()
+        main.listen("m1")
+        panel.send(["op": "listen", "id": "p1", "language": "auto"])
+        XCTAssertTrue(panel.recordings.isEmpty)
+        XCTAssertEqual(panel.events.last?["reason"], "activation")
+        XCTAssertFalse(main.recordings[0].cancelled)
+        XCTAssertTrue(ownership.current === main.bridge)
+    }
+
+    func testAMalformedClickedListenDoesNotStopTheOtherView() {
+        let (ownership, main, panel) = sides()
+        main.listen("m1")
+        panel.bridge.activate()
+        panel.send(["op": "listen", "id": "p1", "language": "not a language"])
+        panel.listen("p2", extra: ["bogus": 1])
+        XCTAssertTrue(panel.recordings.isEmpty)
+        XCTAssertFalse(main.recordings[0].cancelled)
+        XCTAssertTrue(main.events.filter { $0["type"] == "error" }.isEmpty)
+        XCTAssertTrue(ownership.current === main.bridge)
+    }
+
+    /// Review #4083 R1: a voice-mode reply arriving in the main window while
+    /// the panel dictates must not play into the panel's microphone.
+    func testAnUnactivatedReplyIsRefusedWhileAnotherViewDictates() {
+        let (ownership, main, panel) = sides()
+        panel.listen("p1")
+        main.speak("m1")
+        XCTAssertEqual(main.playback.started, 0)
+        XCTAssertEqual(main.events.last, ["id": "m1", "type": "error", "reason": "busy", "text": NativeVoice.busyText])
+        XCTAssertFalse(panel.recordings[0].cancelled)
+        XCTAssertTrue(ownership.current === panel.bridge)
+    }
+
+    func testReadAloudPlaysWhenTheVoiceIsFreeAndReleasesItWhenDone() throws {
+        let (ownership, main, panel) = sides()
+        main.speak("m1")
+        XCTAssertEqual(main.playback.started, 1)
+        XCTAssertTrue(ownership.current === main.bridge)
+        try XCTUnwrap(main.playback.event)(.end)
+        XCTAssertEqual(main.events.last?["type"], "end")
+        XCTAssertNil(ownership.current, "A finished read-aloud frees the voice")
+        panel.speak("p1")
+        XCTAssertEqual(panel.playback.started, 1)
+        XCTAssertTrue(ownership.current === panel.bridge)
+    }
+
+    func testAClickedListenStopsAnotherViewsReadAloud() {
+        let (ownership, main, panel) = sides()
+        main.speak("m1")
+        panel.listen("p1")
+        XCTAssertTrue(main.playback.stopped)
+        XCTAssertEqual(main.events.last, ["id": "m1", "type": "error", "text": VoiceBridge.movedText])
+        XCTAssertTrue(ownership.current === panel.bridge)
+    }
+
+    /// The review's scenario end to end: a voice-mode turn ends in the main
+    /// window, the panel dictates, and the main window's reply then arrives.
+    func testAReplyAfterThePanelTookTheVoiceIsRefused() throws {
+        let (ownership, main, panel) = sides()
+        main.listen("m1")
+        main.send(["op": "finish", "id": "m1"])
+        try XCTUnwrap(main.callbacks.first)(.final("book a table"))
+        XCTAssertEqual(main.events.last?["type"], "final")
+        XCTAssertTrue(ownership.current === main.bridge, "A view keeps the voice while its follow-up is due")
+
+        panel.listen("p1")
+        XCTAssertTrue(ownership.current === panel.bridge)
+        main.speak("m2")
+        XCTAssertEqual(main.playback.started, 0)
+        XCTAssertEqual(main.events.last?["reason"], "busy")
+        XCTAssertFalse(panel.recordings[0].cancelled)
+    }
+
+    func testAnActivatedReplyInTheOwningViewPlaysAndKeepsTheVoice() throws {
+        let (ownership, main, _) = sides()
+        main.listen("m1")
+        main.send(["op": "finish", "id": "m1"])
+        try XCTUnwrap(main.callbacks.first)(.final("book a table"))
+        main.speak("m2")
+        XCTAssertEqual(main.playback.started, 1)
+        try XCTUnwrap(main.playback.event)(.end)
+        XCTAssertTrue(ownership.current === main.bridge, "The reply's follow-up listen is still due")
+        main.send(["op": "end"])
+        XCTAssertNil(ownership.current)
     }
 
     func testOwnershipHoldsItsOwnerWeakly() {
