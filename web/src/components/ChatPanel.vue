@@ -1525,7 +1525,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, defineAsyncComponent, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useQuickActions } from '../composables/useQuickActions'
 import { useResizeObserver } from '@vueuse/core'
 import { plainText } from '../lib/searchText'
@@ -1536,7 +1536,6 @@ import { isLandingLandmarkFocus } from '../lib/landingFocus'
 import { isApplePlatform } from '../lib/platform'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { memoryPassChatId, memoryPassSource } from '../lib/memoryPass'
-import ChatUnsureOrigin from './ChatUnsureOrigin.vue'
 import { useFileViewerStore } from '../stores/fileViewer'
 import { useTerminalStore } from '../stores/terminal'
 import AgentContextSection from './AgentContextSection.vue'
@@ -1663,6 +1662,9 @@ import ChatCommentPopover from './ChatCommentPopover.vue'
 import CommentComposePopover from './CommentComposePopover.vue'
 import SlashCommandPicker from './SlashCommandPicker.vue'
 import { handleAppLinkClick } from '../lib/appLinks'
+
+// Only discussion chats need the memory finding lookup in their details rail.
+const ChatUnsureOrigin = defineAsyncComponent(() => import('./ChatUnsureOrigin.vue'))
 
 /** The footer facts for one turn: when it landed, how long it took, which
  *  model answered and what it cost. Collected across the turn's assistant
