@@ -448,7 +448,7 @@ describe('HomeIntake', () => {
     const create = vi.spyOn(store, 'newChatInProject').mockResolvedValue({ chat_id: 'x' } as ChatInfo)
     vi.spyOn(store, 'sendMessage').mockReturnValue(true)
     const wrapper = mount(HomeIntake, { attachTo: document.body })
-    const trigger = wrapper.get('.home-intake-model-trigger')
+    const trigger = wrapper.get('.model-picker-summary')
     expect(trigger.text()).toBe('Claude Code · Opus 4.5')
 
     const options = () => Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
@@ -512,7 +512,7 @@ describe('HomeIntake', () => {
     vi.spyOn(store, 'sendMessage').mockReturnValue(true)
 
     const wrapper = mount(HomeIntake, { attachTo: document.body })
-    const trigger = wrapper.get('.home-intake-model-trigger')
+    const trigger = wrapper.get('.model-picker-summary')
     // The workspace default, named concretely: never "default".
     expect(trigger.text()).toBe('OpenCode · GPT-5.2')
     expect(wrapper.get('button[type="submit"]').attributes('aria-label')).toBe('New chat')
@@ -536,7 +536,7 @@ describe('HomeIntake', () => {
     // own default.
     store.activeWorkspace = 'work'
     await nextTick()
-    expect(wrapper.get('.home-intake-model-trigger').text()).not.toContain('sonnet')
+    expect(wrapper.get('.model-picker-summary').text()).not.toContain('sonnet')
     wrapper.unmount()
   })
 

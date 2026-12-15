@@ -99,41 +99,20 @@
 
         <!-- The model the next chat starts on. Unset means the workspace
              default, which the server resolves; a pick rides the create call. -->
-        <div ref="modelRegion" class="composer-model">
-          <button
-            ref="modelTrigger"
-            type="button"
-            class="composer-chip home-intake-model-trigger"
-            :class="{ 'composer-chip--named': !!modelView.modelLabel }"
-            :title="modelLabel"
-            :aria-label="`Model for the new chat — ${modelLabel}`"
-            aria-haspopup="listbox"
-            :aria-expanded="showModelPicker || modelPickerPending"
-            @click="toggleModelPicker"
-          >
-            <span class="composer-model-dot" aria-hidden="true" />
-            <span v-if="modelView.providerLabel" class="composer-chip-provider">{{ modelView.providerLabel }}</span>
-            <template v-if="modelView.modelLabel">
-              <span class="composer-chip-sep"> · </span>
-              <span class="composer-chip-label">{{ modelView.modelLabel }}</span>
-            </template>
-            <span v-if="!modelView.providerLabel" class="composer-chip-label">Loading model…</span>
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="m7 9 5 5 5-5" />
-            </svg>
-          </button>
-          <ModelSelector
-            v-if="showModelPicker"
-            triggerless
-            mobile-sheet
-            :model-value="modelView.activeModel"
-            :active-models="modelView.activeModel ? [modelView.activeModel] : []"
-            :sections="modelSections"
-            placeholder="Model"
-            placement="top-start"
-            v-on="{ select: modelSelectionHandler(tasks.modelTransition), close: modelCloseHandler(tasks.modelTransition) }"
-          />
-        </div>
+        <ComposerModelPicker
+          v-model:open="showModelPicker"
+          :provider-label="modelView.providerLabel"
+          :model-label="modelView.modelLabel"
+          :aria-label="`Model for the new chat — ${modelLabel}`"
+          :model-value="modelView.activeModel"
+          :active-models="modelView.activeModel ? [modelView.activeModel] : []"
+          :sections="modelSections"
+          :reset-key="tasks.modelTransition"
+          :refreshing="modelsRefreshing"
+          @select="selectModel"
+          @refresh="refreshModels"
+          @load-error="modelPickerLoadError"
+        />
 
         <input ref="fileInput" class="composer-attach-input" type="file" multiple hidden @change="composer.handleFileSelect" />
         <ComposerAttachButton
@@ -240,6 +219,7 @@ import { isApplePlatform } from '../lib/platform'
 import { isMemoryProject } from '../lib/memoryPass'
 import { inCodeMode, projectCodeTitle } from '../lib/repo'
 import CodeMark from './CodeMark.vue'
+import ComposerModelPicker from './ComposerModelPicker.vue'
 import type { ModelSection } from '../lib/modelSections'
 import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
 import { importDesktopDrop, isImageUpload, readDesktopPaths, uploadChatAttachments, type UploadProgressHandler } from '../lib/chatAttachments'
@@ -257,7 +237,6 @@ import { armVoiceMode, hasNativeVoice } from '../lib/voiceHandoff'
 // Home opens with an empty composer. Fetch the attachment tray and drag UI
 // the first time the user needs them, as chat's lazy panel does.
 const ComposerAttachmentChip = defineAsyncComponent(() => import('./ComposerAttachmentChip.vue'))
-const ModelSelector = defineAsyncComponent(() => import('./ModelSelector.vue'))
 const ComposerDropOverlay = defineAsyncComponent(() => import('./ComposerDropOverlay.vue'))
 const ComposerImageChip = defineAsyncComponent(() => import('./ComposerImageChip.vue'))
 const ComposerUploadProgress = defineAsyncComponent(() => import('./ComposerUploadProgress.vue'))
@@ -358,8 +337,8 @@ const defaultProvider = computed(() => store.workspaceOptions.find(
 
 const tasks = useTaskStore()
 const showModelPicker = ref(false)
-const modelPickerPending = ref(false)
-let modelPickerRequest = 0
+const modelsRefreshing = ref(false)
+const modelRequested = ref(false)
 const activeWorkspaceInfo = computed(() => store.workspaceOptions.find(
   workspace => workspace.name === store.activeWorkspace,
 ))
@@ -373,96 +352,36 @@ const modelLabel = computed(() => (
 ))
 const modelSections = computed<ModelSection[]>(() => modelView.value.sections)
 
-const modelTrigger = ref<HTMLButtonElement | null>(null)
-const modelRegion = ref<HTMLElement | null>(null)
-const modelRequested = ref(false)
-
-// The triggerless selector does not own the chip, so return focus to it
-// ourselves when the list closes (Escape, outside click, or a pick).
-function closeModelPicker(): void {
-  modelPickerRequest++
-  modelPickerPending.value = false
-  const focused = document.activeElement
-  const restore = !!focused && !!modelRegion.value?.querySelector('.model-selector__popover')?.contains(focused)
-  showModelPicker.value = false
-  const transition = tasks.modelTransition
-  void nextTick(() => {
-    if (restore && transition === tasks.modelTransition && modelTrigger.value?.isConnected
-      && (document.activeElement === document.body || document.activeElement === focused)) modelTrigger.value.focus()
-  })
-}
-
-function toggleModelPicker(): void {
+watch(showModelPicker, open => {
+  if (!open) return
   modelRequested.value = true
-  if (showModelPicker.value || modelPickerPending.value) {
-    closeModelPicker()
-    return
-  }
   if (!tasks.models && !tasks.modelLoading) void tasks.fetchModels()
-  modelPickerPending.value = true
-  const request = ++modelPickerRequest
-  void import('./ModelSelector.vue').then(() => {
-    if (request !== modelPickerRequest) return
-    modelPickerPending.value = false
-    showModelPicker.value = true
-  }).catch(() => {
-    if (request !== modelPickerRequest) return
-    modelPickerPending.value = false
-    store.pushErrorToast('Could not load the model picker', 'Please try again.')
-  })
-}
+}, { flush: 'sync' })
 
-watch(() => tasks.modelTransition, transition => {
-  modelPickerRequest++
-  modelPickerPending.value = false
-  const focused = document.activeElement
-  const restore = !!focused && !!modelRegion.value?.querySelector('.model-selector__popover')?.contains(focused)
-  showModelPicker.value = false
-  void nextTick(() => {
-    if (restore && transition === tasks.modelTransition && modelTrigger.value?.isConnected
-      && (document.activeElement === document.body || document.activeElement === focused)) modelTrigger.value.focus()
-  })
+watch(() => tasks.modelTransition, () => {
   // The chip names the new workspace's default model, so its catalog is read
   // on every switch, opened or not; otherwise the chip would shrink to the
   // provider alone until the picker is next opened.
   if (tasks.modelWorkspaceEligible && !tasks.modelLoading && !tasks.models) void tasks.fetchModels()
 }, { flush: 'sync' })
 
-// Until the lazy selector mounts it cannot handle dismissal or guard its
-// autofocus. Cancel the pending open instead of stealing focus later.
-function dismissPendingModelPicker(event: Event): void {
-  if (!modelPickerPending.value) return
-  if (event instanceof KeyboardEvent) {
-    if (event.key !== 'Escape') return
-    event.preventDefault()
-    event.stopPropagation()
-  } else if (event.target instanceof Node && modelTrigger.value?.contains(event.target)) return
-  closeModelPicker()
-}
-onMounted(() => {
-  document.addEventListener('keydown', dismissPendingModelPicker, true)
-  document.addEventListener('pointerdown', dismissPendingModelPicker, true)
-  document.addEventListener('focusin', dismissPendingModelPicker, true)
-})
-onBeforeUnmount(() => {
-  modelPickerRequest++
-  document.removeEventListener('keydown', dismissPendingModelPicker, true)
-  document.removeEventListener('pointerdown', dismissPendingModelPicker, true)
-  document.removeEventListener('focusin', dismissPendingModelPicker, true)
-})
-
-function modelSelectionHandler(transition: number) {
-  return (value: string | string[], section: string) => {
-    if (transition === tasks.modelTransition && tasks.modelWorkspaceEligible) selectModel(value, section)
+async function refreshModels(): Promise<void> {
+  if (modelsRefreshing.value) return
+  modelsRefreshing.value = true
+  try {
+    await tasks.fetchModels(store.activeWorkspace, { refresh: true })
+  } finally {
+    modelsRefreshing.value = false
   }
 }
-function modelCloseHandler(transition: number) {
-  return () => { if (transition === tasks.modelTransition) closeModelPicker() }
+
+function modelPickerLoadError(): void {
+  store.pushErrorToast('Could not load the model picker', 'Please try again.')
 }
 
 function selectModel(value: string | string[], sectionKey: string): void {
+  if (!tasks.modelWorkspaceEligible) return
   const model = Array.isArray(value) ? value[0] : value
-  closeModelPicker()
   selectedModel.value = chosenRuntimeFor(model || '', sectionKey, selectedModel.value, tasks.models, activeWorkspaceInfo.value)
 }
 
@@ -901,8 +820,8 @@ function focus(): void {
 defineExpose({
   focus,
   discardFailedSend,
-  escapeTaken: computed(() => slash.visible.value || showModelPicker.value || modelPickerPending.value || starting.value),
-  layerOpen: computed(() => showModelPicker.value || modelPickerPending.value),
+  escapeTaken: computed(() => slash.visible.value || showModelPicker.value || starting.value),
+  layerOpen: computed(() => showModelPicker.value),
   sending: computed(() => starting.value),
 })
 </script>
@@ -957,15 +876,15 @@ defineExpose({
    padding; the model's wrapper starts from a comparable one. */
 @container chat-composer (max-width: 290px) {
   .home-intake--voice .home-intake-chip-icon,
-  .home-intake--voice .composer-model-dot {
+  .home-intake--voice :deep(.composer-model-dot) {
     display: none;
   }
   .home-intake--voice .home-intake-project,
-  .home-intake--voice .composer-model {
+  .home-intake--voice :deep(.composer-model) {
     flex: 100 1 0;
     max-width: max-content;
   }
-  .home-intake--voice .composer-model {
+  .home-intake--voice :deep(.composer-model) {
     flex-basis: var(--space-2);
   }
 }
