@@ -258,7 +258,13 @@ export function careRailDetail(report: CareReport, now: Date = new Date()): stri
     default: {
       const when = whenWords(report.modified_at, now)
       const lead = when ? `Done ${when}` : 'Done'
-      return total ? `${lead} · ${done} of ${total} steps` : `${lead} · nothing was due`
+      if (!total) return `${lead} · nothing was due`
+      const steps = `${lead} · ${done} of ${plural(total, 'step')}`
+      // Only the stale step's standard evidence reports the batch size. Its
+      // later "re-checked in full" count is a different, often smaller number.
+      const review = report.steps.find(s => s.id === 'stale' && s.state === 'done')
+      const match = review?.evidence.match(/^(?:done:\s*)?checked (\d+) notes?\b/i)
+      return match ? `${steps} · ${plural(Number(match[1]), 'note')} reviewed` : steps
     }
   }
 }

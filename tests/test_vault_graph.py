@@ -183,8 +183,7 @@ def _age(path, days):
     os.utime(path, (old, old))
 
 
-def test_vault_graph_never_flags_what_the_review_queue_never_lists(client, tmp_path):
-    """The map's "unchecked" count must equal what the queue can show."""
+def test_vault_graph_never_flags_exempt_types_or_paths(client, tmp_path):
     vault = tmp_path / "personal" / "memory-vault"
     notes = {
         "Workspace/Proposals.md": "note",
@@ -207,53 +206,54 @@ def test_vault_graph_never_flags_what_the_review_queue_never_lists(client, tmp_p
         assert node["age_days"] >= 400, rel
 
 
-# ---- The managed check state, as the map reports it -------------------------
-#
-# A note somebody checked is not "unchecked" however old its own `updated:` says,
-# and neither is one a proposal is waiting on. Without this the map flagged the
-# note and linked onward to a queue that had deliberately stopped asking.
+def test_map_and_care_share_eligible_notes_but_not_fact_ages(client, tmp_path):
+    from datetime import date, timedelta
 
+    from ciao.memory_audit import find_stale_notes
+    from ciao.vault_index import scan_vault
 
-def _checked_client(tmp_path):
-    """A graph client over a vault whose notes carry recorded checks.
-
-    Returns the client, the config, and the vault root. The check state is filed
-    under `config.workspace_vault_root`, which is the same answer
-    `note_verification.note_check_state_path` gives, and the note key inside it
-    is the vault-relative path — the route resolves that from the scan's own
-    absolute map rather than by stripping a prefix.
-    """
-    from ciao.config import CiaoConfig
-    from ciao.web.app import create_app
-
-    vault = tmp_path / "memory-vault"
-    (tmp_path / "personal" / "memory-vault").mkdir(parents=True, exist_ok=True)
-    for name in ("Checked", "Pending", "Untouched"):
-        (tmp_path / "personal" / "memory-vault" / f"{name}.md").write_text(
-            f"---\ntype: note\nupdated: 2025-01-01\n---\n# {name}\n", encoding="utf-8", newline=""
-        )
-    cfg = CiaoConfig(
-        pwa_auth_token="test-secret",
-        workspace_root=tmp_path,
-        state_path=tmp_path / ".runtime",
-        media_root=tmp_path / "media",
-        vault_root=vault,
+    today = date.today()
+    vault = tmp_path / "personal" / "memory-vault"
+    for rel in [
+        "Workspace/Report.md", "projects/completed/Old.md", "People/_template.md",
+        "People/Rae.md", "Expired.md", "Future.md", "Bad.md",
+    ]:
+        path = vault / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("---\ntype: note\nupdated: 2020-01-01\n---\n- A fact [verified: 2020-01-01]\n")
+    (vault / "Workspace/.care-stale-checked").write_text(
+        f"People/Rae.md | {today - timedelta(days=29)}\n"
+        f"Expired.md | {today - timedelta(days=30)}\n"
+        f"Future.md | {today + timedelta(days=1)}\nBad.md | 2026-02-30\n"
     )
-    return signed_in(TestClient(create_app(cfg))), cfg, vault
+    other = tmp_path / "work/memory-vault/People/Rae.md"
+    other.parent.mkdir()
+    other.write_bytes((vault / "People/Rae.md").read_bytes())
+    report = find_stale_notes(scan_vault(vault, workspace="personal"), vault_root=vault)
+    expected = {"memory-vault/" + name for name in ("Expired.md", "Future.md", "Bad.md")}
+    assert {n["path"] for n in report["stale_notes"]} == expected
+    nodes = {n["id"]: n for n in client.get("/api/vault/graph").json()["nodes"]}
+    assert {key for key, node in nodes.items() if node["stale"]} == {
+        *("personal/" + name for name in expected), "work/memory-vault/People/Rae.md",
+    }
+    recent = nodes["personal/memory-vault/People/Rae.md"]
+    assert recent["check"] == {"checked_on": str(today - timedelta(days=29))}
+    assert recent["age_days"] > 30
+    assert recent["entry_coverage"]["stale"] == 1
+    assert nodes["work/memory-vault/People/Rae.md"]["check"] is None
 
 
-def _graph_node(client, title):
-    return next(
-        n for n in client.get("/api/vault/graph").json()["nodes"] if n["title"] == title
-    )
+def test_care_cooldown_does_not_follow_a_link_outside_the_vault(client, tmp_path):
+    from datetime import date
 
-
-def test_an_unchecked_note_still_reports_no_check_at_all(client, tmp_path):
-    """`null` is the honest answer, and it must not read as a stale note."""
-    _checked, _cfg, _vault = _checked_client(tmp_path)
-
-    node = _graph_node(_checked, "Untouched")
-
+    vault = tmp_path / "personal/memory-vault"
+    _age(vault / "A.md", 60)
+    (vault / "Workspace").mkdir()
+    outside = tmp_path / "checks"
+    outside.write_text(f"A.md | {date.today()}\n")
+    (vault / "Workspace/.care-stale-checked").symlink_to(outside)
+    data = client.get("/api/vault/graph?workspace=personal").json()
+    node = next(n for n in data["nodes"] if n["id"].endswith("/A.md"))
     assert node["check"] is None
     assert node["stale"] is True
 

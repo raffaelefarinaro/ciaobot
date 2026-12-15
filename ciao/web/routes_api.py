@@ -4579,24 +4579,23 @@ def _vault_graph_payload(config: Any, workspace: str | None) -> dict[str, Any]:
     # Aging uses the one predicate the audit and ``note_related`` also use. Notes
     # that are bookkeeping (Workspace/ files, templates, completed projects) and
     # exempt types (logs, journals) keep their age but are never flagged.
-    from ciao.memory_audit import never_aged, note_verification
+    from ciao.entity_types import load_entity_types
+    from ciao.memory_audit import never_aged, note_review_due, note_verification, recent_care_checks
 
-    current_date = datetime.now(UTC).date()
+    current_date = datetime.now().date()
+    checks = {name: recent_care_checks(root, current_date) for root, name, _ in scan_list}
+    registries = {name: load_entity_types(root) for root, name, _ in scan_list}
+    prefixes = {name: prefix for _, name, prefix in scan_list}
 
-    def _entry_coverage_for(e) -> dict[str, Any] | None:
+    def _entry_coverage_for(e, relative: str) -> dict[str, Any] | None:
         """One node's per-entry freshness, from the audit's own detector.
 
         ``None`` for a node whose body could not be read, which is the honest
         answer: this node cannot say what is inside the note, and a coverage
         figure of zero would read as "nothing to check".
 
-        The counts come from :func:`ciao.memory_audit.note_entry_coverage`, the
-        same function the care run's ``stale_entry`` pass and ``os-audit`` call, so
-        the map, the audit and the plan cannot disagree about which bullet is
-        overdue. A node whose note is exempt (a journal is as true as the day it
-        was written) or one the review queue would never show still reports its
-        counts — the map has always shown an exempt note's age — but the map's
-        own "unchecked" flag stays off it, exactly as it does for notes.
+        Like ``os-audit``, report overdue bullets independently of whole-note
+        eligibility. A Care review does not verify every bullet.
 
         The findings list is capped: the map is a picture of the whole vault, and
         a note with fifty overdue bullets must not become a fifty-row card. The
@@ -4605,7 +4604,7 @@ def _vault_graph_payload(config: Any, workspace: str | None) -> dict[str, Any]:
         from ciao.memory_audit import note_entry_coverage
 
         # Bookkeeping notes are never flagged, so their entries are not worth parsing.
-        if never_aged(e.path_key):
+        if never_aged(relative):
             return None
         target = absolute.get(e.path_key)
         if target is None:
@@ -4614,12 +4613,6 @@ def _vault_graph_payload(config: Any, workspace: str | None) -> dict[str, Any]:
             text = target.read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError):
             return None
-        try:
-            relative = target.relative_to(
-                Path(config.workspace_vault_root(str(e.workspace or ""))).resolve()
-            ).as_posix()
-        except (AttributeError, ValueError, OSError):
-            relative = e.path_key
         coverage, selected, _document = note_entry_coverage(
             text,
             note_type=e.type or "",
@@ -4630,6 +4623,7 @@ def _vault_graph_payload(config: Any, workspace: str | None) -> dict[str, Any]:
             title=e.title,
             workspace=str(e.workspace or ""),
             today=current_date,
+            registry=registries[e.workspace],
         )
         return {
             "entries": coverage.entries,
@@ -4668,54 +4662,20 @@ def _vault_graph_payload(config: Any, workspace: str | None) -> dict[str, Any]:
         }
 
     def _staleness_fields(e) -> dict[str, Any]:
-        """One node's aging, and what the managed pass concluded about it.
-
-        ``stale`` is the age rule, and the check state only ever *clears* it. A
-        note somebody checked inside its cooldown is not "unchecked" however old
-        its own ``updated:`` reads, and neither is one a proposal is waiting on:
-        in both cases the question has been asked and the queue has deliberately
-        stopped asking. Leaving the flag on would put this map and the queue it
-        links to into open disagreement about the same notes, which is the one
-        thing the shared predicate above exists to prevent.
-
-        The check rides along either way, so the map can say *why* a note is not
-        being asked about again rather than silently dropping it off the
-        "unchecked" count.
-
-        ``entry_coverage`` is the same honesty one level in, and the reason a
-        ``stale`` note is not the only thing this route can say. A note whose
-        ``updated:`` was re-stamped yesterday clears the flag above while still
-        holding a fact from two years ago; without this block the map would show
-        that note as clean, and the reader would have no way to learn otherwise
-        from the surface that sent them there. It never *raises* the flag — the
-        flag is the whole-note verdict, and the entry worklist is where a stale
-        bullet becomes a plan — it reports beside it.
-        """
+        """Care defers a reviewed path without changing note age or fact coverage."""
+        relative = e.path.relative_to(prefixes[e.workspace]).as_posix()
+        recent = checks[e.workspace]
+        checked = recent.get(relative)
         verification = note_verification(
-            e.type or "", e.updated or "", _mtime(e.path_key), today=current_date
+            e.type or "", e.updated or "", _mtime(e.path_key), today=current_date,
+            registry=registries[e.workspace],
         )
-        if verification is None:
-            return {
-                "stale": False,
-                "age_days": None,
-                "threshold_days": None,
-                "check": None,
-                # Reported even here. A note with no usable date has no age to
-                # show, but its *entries* can each carry their own `[verified:]`
-                # stamp and be current or not on that — the one case where the
-                # whole-note answer is "I cannot tell" and the entry answer is
-                # not.
-                "entry_coverage": _entry_coverage_for(e),
-            }
-        stale = verification.stale and not never_aged(e.path_key)
         return {
-            "stale": stale,
-            # The horizon travels with the flag so the map can name the rule
-            # without keeping its own copy of the thresholds table.
-            "age_days": verification.age_days,
-            "threshold_days": verification.threshold_days,
-            "check": None,
-            "entry_coverage": _entry_coverage_for(e),
+            "stale": note_review_due(relative, verification, recent),
+            "age_days": verification.age_days if verification else None,
+            "threshold_days": verification.threshold_days if verification else None,
+            "check": {"checked_on": checked} if checked else None,
+            "entry_coverage": _entry_coverage_for(e, relative),
         }
 
     nodes = [

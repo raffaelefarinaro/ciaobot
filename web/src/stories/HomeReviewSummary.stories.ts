@@ -154,7 +154,7 @@ function careStory(report: CareReport, detail: RegExp, glyph: string, title = 'W
   }
 }
 
-export const CareComplete: Story = careStory(careReports.complete, /Done .* · 5 of 5 steps/, 'done')
+export const CareComplete: Story = careStory(careReports.complete, /Done .* · 5 of 5 steps · 4 notes reviewed/, 'done')
 export const CareNeedsYou: Story = careStory(careReports.needsYou, /4 things need you/, 'blocked', 'Care needs you')
 export const CareBlocked: Story = careStory(careReports.blocked, /4 of 6 steps · 2 blocked/, 'blocked', 'Care did not finish')
 export const CareInterrupted: Story = careStory(careReports.interrupted, /Interrupted · 2 of 6 steps/, 'blocked', 'Care was cut off')

@@ -100,12 +100,23 @@ describe('careNeedChatTitle', () => {
 
 describe('the At a glance line', () => {
   it('says each state in the approved words', () => {
-    expect(careRailDetail(careReports.complete, NOW)).toBe(`Done today ${CLOCK} · 5 of 5 steps`)
+    expect(careRailDetail(careReports.complete, NOW)).toBe(`Done today ${CLOCK} · 5 of 5 steps · 4 notes reviewed`)
     expect(careRailDetail(careReports.needsYou, NOW)).toBe('4 things need you')
     expect(careRailDetail(careReports.running, NOW)).toBe('Running now · step 3 of 6: Learnings')
     expect(careRailDetail(careReports.interrupted, NOW)).toBe('Interrupted · 2 of 6 steps')
     expect(careRailDetail(careReports.blocked, NOW)).toBe('4 of 6 steps · 2 blocked')
     expect(careRailDetail(careReports.never, NOW)).toBe('Not run yet. It runs every day.')
+  })
+
+  it('counts only reviews explicitly reported by the stale step, not eligible or fully verified notes', () => {
+    const report = careReports.complete
+    const review = report.steps.find(s => s.id === 'stale')!
+    const detail = (evidence: string) => careRailDetail({
+      ...report, steps: [{ ...review, evidence }], counts: { total: 1, done: 1, open: 0, blocked: 0 },
+    }, NOW)
+    expect(detail('checked 10 notes, re-checked in full 2')).toContain('1 of 1 step · 10 notes reviewed')
+    expect(detail('checked 1 note')).toContain('1 note reviewed')
+    expect(detail('12 eligible, re-checked 4 notes')).not.toContain('reviewed')
   })
 
   it('covers the edges without inventing a step', () => {
