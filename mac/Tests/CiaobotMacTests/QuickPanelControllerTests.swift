@@ -78,6 +78,7 @@ private final class FakeQuickPanelPage: QuickPanelPage {
     var duringLoad: (() -> Void)?
     private(set) var loadCount = 0
     private(set) var notifyCount = 0
+    private(set) var stopVoiceCount = 0
     private(set) var tearDownCount = 0
 
     init(log: QuickPanelEventLog, bridge: QuickPanelBridge, onLoadFailure: @escaping @MainActor () -> Void) {
@@ -97,6 +98,11 @@ private final class FakeQuickPanelPage: QuickPanelPage {
     func notifyShown() {
         notifyCount += 1
         log.events.append("page.notifyShown")
+    }
+
+    func stopVoice() {
+        stopVoiceCount += 1
+        log.events.append("page.stopVoice")
     }
 
     func tearDown() {
@@ -589,6 +595,46 @@ final class QuickPanelControllerTests: XCTestCase {
         let url = try XCTUnwrap(loads.first)
         XCTAssertEqual(url.path, "/chat/chat-1")
         XCTAssertEqual(origin.navigation(url, userInitiated: false), .inWindow)
+    }
+
+    func testCreatedForVoiceOpensTheChatAndStartsVoiceThere() throws {
+        var observed = 0
+        session.observeLoading = { _, _ in
+            observed += 1
+            return NSObject()
+        }
+        let controller = makeController()
+        controller.show()
+        page.send(.hello(state: .ready))
+        page.send(.created(chatID: "chat-1", voice: true))
+        XCTAssertFalse(controller.isVisible)
+        XCTAssertEqual(page.stopVoiceCount, 1, "The panel's own dictation stops before the handoff")
+        XCTAssertEqual(presentMainCount, 1)
+        XCTAssertEqual(loads.map(\.path), ["/chat/chat-1"])
+        XCTAssertEqual(observed, 1, "The main window waits for the chat to load, then starts voice")
+
+        controller.show()
+        page.send(.created(chatID: "chat-2"))
+        XCTAssertEqual(loads.map(\.path), ["/chat/chat-1", "/chat/chat-2"])
+        XCTAssertEqual(observed, 1, "A plain created keeps the existing handoff")
+    }
+
+    func testEveryHideStopsThePanelDictation() throws {
+        let controller = makeController()
+        controller.show()
+        page.send(.hello(state: .ready))
+        controller.hide()
+        XCTAssertEqual(page.stopVoiceCount, 1)
+        XCTAssertLessThan(try XCTUnwrap(index(of: "page.stopVoice")), try XCTUnwrap(index(of: "host.dismiss")))
+        controller.show()
+        host.onResignKey?()
+        XCTAssertEqual(page.stopVoiceCount, 2)
+        controller.show()
+        page.send(.close)
+        XCTAssertEqual(page.stopVoiceCount, 3)
+        controller.show()
+        controller.toggle()
+        XCTAssertEqual(page.stopVoiceCount, 4)
     }
 
     func testCreatedWhileHiddenIsIgnored() {

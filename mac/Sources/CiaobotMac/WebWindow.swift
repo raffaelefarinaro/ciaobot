@@ -1026,9 +1026,9 @@ struct WebWindow: NSViewRepresentable {
             controller.add(coordinator, name: trustedClickMessageName)
             if coordinator.appSettings != nil {
                 controller.addScriptMessageHandler(coordinator, contentWorld: .page, name: appSettingsMessageName)
-                if coordinator.navigationProfile == .main {
-                    coordinator.voiceBridge = VoiceBridge(controller: controller, coordinator: coordinator)
-                }
+            }
+            if coordinator.hasNativeVoice {
+                coordinator.voiceBridge = VoiceBridge(controller: controller, coordinator: coordinator)
             }
             if coordinator.nativeDrop != nil {
                 controller.addScriptMessageHandler(coordinator, contentWorld: .page, name: nativeDropMessageName)
@@ -1140,16 +1140,35 @@ struct WebWindow: NSViewRepresentable {
         /// Test seam: the main-frame document URL the change dispatch checks.
         lazy var currentDocumentURL: () -> URL? = { [weak self] in self?.webView?.url }
 
+        /// Native voice (`ciaoVoice`) belongs to the connected main window and
+        /// to the New Chat panel's `/quick` page; never to a host chat or child.
+        var hasNativeVoice: Bool {
+            switch navigationProfile {
+            case .main: appSettings != nil
+            case .quickPanel: quickPanel != nil
+            case .hostChat: false
+            }
+        }
+
         func acceptsVoice(view: WKWebView?, main: Bool, scheme: String, host: String, port: Int) -> Bool {
-            guard let view, webView === view, main, !isReleased, appSettings != nil,
-                  navigationProfile == .main, committedDocumentGeneration == documentGeneration,
+            guard let view, webView === view, main, !isReleased, hasNativeVoice,
+                  committedDocumentGeneration == documentGeneration,
                   documentIsOnOrigin(view.url) else { return false }
+            // The panel may only ever show `/quick`; refuse anything else.
+            if navigationProfile == .quickPanel, !QuickPanelLink.isQuickURL(view.url, origin: origin) { return false }
             return origin.matches(scheme: scheme, host: host, port: port)
         }
 
         private func resetVoice() {
             guard let voiceBridge else { return }
             MainActor.assumeIsolated { voiceBridge.reset() }
+        }
+
+        /// Ends this view's voice session and tells its page (the New Chat
+        /// panel is hiding).
+        @MainActor
+        func stopVoice(_ text: String) {
+            voiceBridge?.stop(text)
         }
 
         /// Whether the main-frame document's URL is on the selected origin.

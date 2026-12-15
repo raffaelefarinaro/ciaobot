@@ -11,7 +11,11 @@ final class NativeVoice {
     typealias RecognitionCallback = @MainActor (Recognition) -> Void
     typealias Listen = @MainActor (String, @escaping RecognitionCallback) -> VoiceRecording
 
+    static let busyText = "Ciaobot is using the microphone in another window."
     private let emit: ([String: String]) -> Void
+    /// Asked once a valid `listen` or `speak` is about to start, with its
+    /// activation; false refuses it (another web view holds the voice).
+    var admit: @MainActor (_ activated: Bool) -> Bool = { _ in true }
     private let listen: Listen
     private var recording: VoiceRecording?
     private var continuous = false
@@ -60,6 +64,19 @@ final class NativeVoice {
         promoted = false
         promotedEcho = nil
         stopPlayback()
+    }
+
+    /// Capturing or playing right now.
+    var isLive: Bool { recording != nil || playback != nil || promoted }
+
+    /// Ends a live capture or playback for a native reason (another web view
+    /// took the microphone, the New Chat panel closed) and tells the page with
+    /// one `error` for its request, so it leaves the listening state and keeps
+    /// what it already heard. Idle: nothing is emitted.
+    func yield(_ text: String) {
+        let live = isLive ? id : nil
+        reset()
+        if let live { emit(["id": live, "type": "error", "text": text]) }
     }
 
     private func stopPlayback() {
@@ -116,6 +133,7 @@ final class NativeVoice {
                           "text": "Select the microphone to start dictation."])
                     return
                 }
+                guard admit(true) else { return }
                 reset()
                 self.id = id
                 self.continuous = continuous
@@ -133,6 +151,10 @@ final class NativeVoice {
                       let rate = (payload["rate"] ?? 1) as? NSNumber,
                       CFGetTypeID(rate) != CFBooleanGetTypeID(), rate.floatValue.isFinite else {
                     emit(["id": id, "type": "error", "text": "Invalid speech request."])
+                    return
+                }
+                guard admit(activated) else {
+                    emit(["id": id, "type": "error", "reason": "busy", "text": Self.busyText])
                     return
                 }
                 reset()

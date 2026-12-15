@@ -14,13 +14,15 @@ enum QuickPanelMessage: Equatable {
     case close
     case sending
     case sendFailed
-    case created(chatID: String)
+    /// `voice`: the page's Start voice mode created the chat; the main window
+    /// opens it in voice mode.
+    case created(chatID: String, voice: Bool = false)
     case needsSignIn
 
     /// The only decoder. Exact key sets; anything else is nil.
     ///   {type:"hello", v:1, state:<QuickPageState raw value>}  {type:"resize", height:<finite number 1...10000>}
     ///   {type:"close"}  {type:"sending"}  {type:"sendFailed"}
-    ///   {type:"created", chatId:<ChatLink.isValidChatID>}  {type:"needsSignIn"}
+    ///   {type:"created", chatId:<ChatLink.isValidChatID>[, voice:<boolean>]}  {type:"needsSignIn"}
     /// Numbers must be NSNumber and not CFBoolean; strings must be String.
     static func decode(_ body: Any) -> QuickPanelMessage? {
         guard let payload = body as? [String: Any], let type = payload["type"] as? String else { return nil }
@@ -43,12 +45,19 @@ enum QuickPanelMessage: Equatable {
         case "needsSignIn":
             return payload.count == 1 ? .needsSignIn : nil
         case "created":
-            guard payload.count == 2, let chatID = payload["chatId"] as? String,
-                  ChatLink.isValidChatID(chatID) else { return nil }
-            return .created(chatID: chatID)
+            guard let chatID = payload["chatId"] as? String, ChatLink.isValidChatID(chatID) else { return nil }
+            if payload.count == 2 { return .created(chatID: chatID) }
+            guard payload.count == 3, let voice = boolean(payload["voice"]) else { return nil }
+            return .created(chatID: chatID, voice: voice)
         default:
             return nil
         }
+    }
+
+    /// A JavaScript boolean and nothing else; a number is refused.
+    private static func boolean(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
     }
 
     /// A JavaScript number and nothing else; a boolean is refused.
@@ -139,6 +148,8 @@ protocol QuickPanelPage: AnyObject {
     func load()
     /// Dispatches `ciaobot-quick-show` on a committed `/quick` document.
     func notifyShown()
+    /// Ends the page's native dictation, if any, and tells the page.
+    func stopVoice()
     /// Releases the view: the coordinator, delegates and handlers are dropped.
     func tearDown()
 }
@@ -223,6 +234,10 @@ final class QuickPanelWebPage: QuickPanelPage {
         guard let coordinator, !coordinator.isReleased, let webView,
               QuickPanelLink.isQuickURL(webView.url, origin: origin) else { return }
         webView.evaluateJavaScript("window.dispatchEvent(new Event('ciaobot-quick-show'))", in: nil, in: .page) { _ in }
+    }
+
+    func stopVoice() {
+        coordinator?.stopVoice(VoiceBridge.panelClosedText)
     }
 
     func tearDown() {
@@ -618,9 +633,11 @@ final class QuickPanelController {
     }
 
     /// Orders the panel out only; the page, its draft and any pending send stay.
-    /// An open picker is ended first, or its sheet would be orphaned.
+    /// An open picker is ended first, or its sheet would be orphaned, and
+    /// dictation stops: the microphone never outlives the visible panel.
     func hide() {
         endPicker()
+        page?.stopVoice()
         host?.dismiss()
     }
 
@@ -685,12 +702,12 @@ final class QuickPanelController {
         case .sendFailed:
             sendPending = false
             cancelSendTimer()
-        case .created(let chatID):
+        case .created(let chatID, let voice):
             guard isVisible || sendPending else { return }
             sendPending = false
             cancelSendTimer()
             hide()
-            if presentMain() { session.openChat(chatID: chatID) }
+            if presentMain() { session.openChat(chatID: chatID, startVoice: voice) }
         }
     }
 

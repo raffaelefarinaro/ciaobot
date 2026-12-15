@@ -148,6 +148,12 @@ final class QuickPanelWebKitTests: XCTestCase {
             ["type": "created", "chatId": String(repeating: "a", count: 201)],
             ["type": "created", "chatId": "é"],
             ["type": "created", "chatId": 42],
+            ["type": "created", "chatId": "abc-1", "voice": 1],
+            ["type": "created", "chatId": "abc-1", "voice": "true"],
+            ["type": "created", "chatId": "abc-1", "voice": NSNull()],
+            ["type": "created", "chatId": "abc-1", "voice": true, "x": 1],
+            ["type": "created", "chatId": "abc-1", "x": true],
+            ["type": "created", "chatId": "../x", "voice": true],
             ["type": "close", "x": 1],
             ["type": "open"],
             "close",
@@ -161,6 +167,74 @@ final class QuickPanelWebKitTests: XCTestCase {
         XCTAssertEqual(QuickPanelMessage.decode(["type": "hello", "v": 1, "state": "signIn"]), .hello(state: .signIn))
         XCTAssertEqual(QuickPanelMessage.decode(["type": "resize", "height": 300]), .resize(height: 300))
         XCTAssertEqual(QuickPanelMessage.decode(["type": "created", "chatId": "abc-1"]), .created(chatID: "abc-1"))
+        XCTAssertEqual(QuickPanelMessage.decode(["type": "created", "chatId": "abc-1", "voice": true]),
+                       .created(chatID: "abc-1", voice: true))
+        XCTAssertEqual(QuickPanelMessage.decode(["type": "created", "chatId": "abc-1", "voice": false]),
+                       .created(chatID: "abc-1"))
+    }
+
+    // MARK: - Voice
+
+    func testOnlyThePanelPageAndTheMainWindowGetTheVoiceBridge() {
+        let panel = makeHarness()
+        load(panel)
+        XCTAssertEqual(js(panel.webView, "typeof window.webkit.messageHandlers.ciaoVoice") as? String, "object")
+        XCTAssertEqual(js(panel.webView, "typeof window.webkit.messageHandlers.ciaoVoiceIntent") as? String, "undefined",
+                       "The activation channel lives in its own content world")
+
+        let panelWithoutBridge = makeHarness(withBridge: false)
+        load(panelWithoutBridge)
+        XCTAssertEqual(js(panelWithoutBridge.webView, "typeof window.webkit.messageHandlers.ciaoVoice") as? String, "undefined")
+
+        let hostChat = makeHarness(profile: .hostChat, withBridge: true)
+        load(hostChat)
+        XCTAssertEqual(js(hostChat.webView, "typeof window.webkit.messageHandlers.ciaoVoice") as? String, "undefined")
+    }
+
+    func testPanelVoiceOnlyAcceptsTheCommittedQuickDocument() {
+        let h = makeHarness()
+        load(h)
+        func accepts(main: Bool = true, host: String = "example.com", port: Int = 443) -> Bool {
+            h.coordinator.acceptsVoice(view: h.webView, main: main, scheme: "https", host: host, port: port)
+        }
+        XCTAssertTrue(accepts())
+        XCTAssertFalse(accepts(main: false))
+        XCTAssertFalse(accepts(host: "foreign.example"))
+        XCTAssertFalse(accepts(port: 444))
+        XCTAssertFalse(h.coordinator.acceptsVoice(view: makeHarness().webView, main: true, scheme: "https",
+                                                  host: "example.com", port: 443))
+
+        // The same origin but not `/quick` (a page that rewrote its URL).
+        _ = js(h.webView, "history.pushState({}, '', '/chat/x')")
+        XCTAssertFalse(accepts())
+        _ = js(h.webView, "history.pushState({}, '', '/quick')")
+        XCTAssertTrue(accepts())
+
+        h.coordinator.handleProvisionalStart(from: h.webView, navigation: NSObject())
+        XCTAssertFalse(accepts(), "A document that has not committed yet gets no voice")
+
+        let released = makeHarness()
+        load(released)
+        released.coordinator.prepareForRelease()
+        XCTAssertFalse(released.coordinator.acceptsVoice(view: released.webView, main: true, scheme: "https",
+                                                         host: "example.com", port: 443))
+    }
+
+    /// A listen without a trusted click is refused exactly like the main
+    /// window's: no microphone, an `activation` error to the page.
+    func testPanelListenWithoutAClickIsRefused() {
+        let h = makeHarness()
+        load(h)
+        _ = js(h.webView, """
+            window.addEventListener('ciao-voice', e => window.voiceResult = e.detail);
+            window.webkit.messageHandlers.ciaoVoice.postMessage({op:'listen',id:'q1',language:'auto'});
+            """)
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline && js(h.webView, "!!window.voiceResult") as? Bool != true {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(js(h.webView, "window.voiceResult?.type") as? String, "error")
+        XCTAssertEqual(js(h.webView, "window.voiceResult?.reason") as? String, "activation")
     }
 
     func testCoordinatorRefusesMessagesOutsideTheCommittedQuickDocument() {

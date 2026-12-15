@@ -59,16 +59,71 @@ struct VoiceActivation {
     }
 }
 
+/// A web view's native voice session that another one can take over.
 @MainActor
-final class VoiceBridge: NSObject, WKScriptMessageHandler {
+protocol VoiceSessionOwner: AnyObject {
+    /// Stop capture and playback now: another web view is starting its own.
+    func yieldVoice()
+}
+
+/// The Mac has one microphone and one speaker, so only one web view (the main
+/// window or the New Chat panel) runs native voice at a time. `admit` is asked
+/// after a request validated, just before it starts. An activated request (a
+/// `listen` within a second of a click, or a `speak` while a voice turn may
+/// follow up) claims the voice and stops the previous owner first. An
+/// unactivated `speak` (read-aloud, or a reply after the follow-up lapsed)
+/// starts only when no other view holds the voice, and is refused otherwise,
+/// so it never plays into another view's capture. An owner keeps the voice
+/// through a voice-mode turn and releases it on `end` (or a reset) once nothing
+/// is live and no follow-up is due, as after a read-aloud.
+@MainActor
+final class VoiceOwnership {
+    static let shared = VoiceOwnership()
+    private weak var owner: VoiceSessionOwner?
+
+    nonisolated init() {}
+
+    func claim(_ claimant: VoiceSessionOwner) {
+        let previous = owner
+        owner = claimant
+        if let previous, previous !== claimant { previous.yieldVoice() }
+    }
+
+    func admit(_ claimant: VoiceSessionOwner, activated: Bool) -> Bool {
+        if activated {
+            claim(claimant)
+            return true
+        }
+        if let owner, owner !== claimant { return false }
+        owner = claimant
+        return true
+    }
+
+    func release(_ claimant: VoiceSessionOwner) {
+        if owner === claimant { owner = nil }
+    }
+
+    var current: VoiceSessionOwner? { owner }
+}
+
+@MainActor
+final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
+    static let movedText = "Voice moved to another Ciaobot window."
+    static let panelClosedText = "Voice stopped when the panel closed."
     private static let log = Logger(subsystem: "app.ciaobot.voice", category: "handoff")
     private weak var coordinator: WebWindow.Coordinator?
     private var observations = Set<AnyCancellable>()
     private var voice: NativeVoice?
     private var activation = VoiceActivation()
+    private let ownership: VoiceOwnership
+    private let makeVoice: @MainActor (@escaping ([String: String]) -> Void) -> NativeVoice
 
-    init(controller: WKUserContentController, coordinator: WebWindow.Coordinator) {
+    init(controller: WKUserContentController, coordinator: WebWindow.Coordinator,
+         ownership: VoiceOwnership? = nil,
+         makeVoice: (@MainActor (@escaping ([String: String]) -> Void) -> NativeVoice)? = nil) {
         self.coordinator = coordinator
+        self.ownership = ownership ?? .shared
+        self.makeVoice = makeVoice ?? { NativeVoice(emit: $0) }
         super.init()
         controller.add(self, name: "ciaoVoice")
         // Page scripts cannot manufacture activation by posting to the intent
@@ -105,6 +160,19 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         activation.clear()
         voice?.reset()
         voice = nil
+        ownership.release(self)
+    }
+
+    /// Stops a live session and tells the page why, unlike `reset`, which
+    /// relies on the page seeing its own hide.
+    func stop(_ text: String) {
+        voice?.yield(text)
+        reset()
+    }
+
+    func yieldVoice() {
+        Self.log.notice("Voice moved to another web view")
+        stop(Self.movedText)
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -116,27 +184,53 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         let visible = view.window?.isVisible == true && view.window?.isMiniaturized == false &&
             !NSApp.isHidden && !view.isHiddenOrHasHiddenAncestor
         if message.name == "ciaoVoiceIntent" {
-            if visible, message.body as? String == "activate" { activation.record() }
+            if visible, message.body as? String == "activate" { activate() }
             else { reset() }
             return
         }
-        guard let body = message.body as? [String: Any], let op = body["op"] as? String else { return }
+        handle(message.body, visible: visible) { [weak coordinator, weak view] detail in
+            guard let view, let coordinator, coordinator.webView === view,
+                  !coordinator.isReleased, coordinator.documentIsOnOrigin(view.url) else { return }
+            view.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('ciao-voice', {detail}));",
+                                     arguments: ["detail": detail], in: nil, in: .page) { _ in }
+        }
+    }
+
+    /// A trusted click or the voice shortcut in this view (the isolated-world
+    /// intent). Internal so tests can stand in for the click.
+    func activate() {
+        activation.record()
+    }
+
+    /// One `ciaoVoice` message from an accepted document. `deliver` sends a
+    /// `ciao-voice` detail to that page; it is captured by the first request.
+    func handle(_ messageBody: Any, visible: Bool, deliver: @escaping ([String: String]) -> Void) {
+        guard let body = messageBody as? [String: Any], let op = body["op"] as? String else { return }
         if op == "conversation" { return }
         if op == "end" {
             reset()
             return
         }
         if voice == nil {
-            voice = NativeVoice(emit: { [weak self, weak coordinator, weak view] detail in
-                guard let self, let view, let coordinator, coordinator.webView === view,
-                      !coordinator.isReleased, coordinator.documentIsOnOrigin(view.url) else { return }
+            let voice = makeVoice { [weak self] detail in
+                guard let self else { return }
                 self.activation.completed(detail["type"], text: detail["text"])
                 if detail["type"] == "final" || detail["type"] == "end" {
                     Self.log.notice("Voice turn finished; follow-up authorized: \(self.activation.canMonitor())")
                 }
-                view.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('ciao-voice', {detail}));",
-                                         arguments: ["detail": detail], in: nil, in: .page) { _ in }
-            })
+                // Finished playback with no follow-up turn due frees the voice.
+                // After a final the view keeps it: its reply may follow up.
+                if ["end", "error"].contains(detail["type"]), self.voice?.isLive != true,
+                   !self.activation.canMonitor() {
+                    self.ownership.release(self)
+                }
+                deliver(detail)
+            }
+            voice.admit = { [weak self] activated in
+                guard let self else { return false }
+                return self.ownership.admit(self, activated: activated)
+            }
+            self.voice = voice
         }
         if op == "speak" && !visible { return }
         if op == "speak" { activation.beginPlayback(conversational: body["monitor"] != nil) }
