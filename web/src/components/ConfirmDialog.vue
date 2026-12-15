@@ -34,7 +34,17 @@
                 {{ request?.cancelLabel }}
               </button>
             </DialogClose>
+            <a
+              v-if="request?.confirmHref"
+              ref="confirmButton"
+              class="confirm-action confirm-action--primary"
+              :href="request.confirmHref"
+              target="_blank"
+              rel="noopener noreferrer"
+              @click="accept"
+            >{{ request.confirmLabel }}</a>
             <button
+              v-else
               ref="confirmButton"
               class="confirm-action"
               :class="request?.destructive ? 'confirm-action--danger' : 'confirm-action--primary'"
@@ -66,7 +76,7 @@ import DecisionReason from './DecisionReason.vue'
 
 const request = pendingConfirm
 const cancelButton = ref<HTMLButtonElement | null>(null)
-const confirmButton = ref<HTMLButtonElement | null>(null)
+const confirmButton = ref<HTMLElement | null>(null)
 
 const reasonText = ref('')
 watch(request, () => { reasonText.value = '' })
@@ -146,6 +156,8 @@ onBeforeUnmount(() => {
   gap: var(--space-2);
 }
 .confirm-action {
+  text-decoration: none;
+  text-align: center;
   display: inline-flex;
   align-items: center;
   justify-content: center;

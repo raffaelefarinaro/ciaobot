@@ -1,0 +1,559 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["pillow==13.0.0"]
+# ///
+"""Render the illustrated release clips on macOS with uv and ffmpeg.
+
+Each scene draws at time t in seconds on a fresh 960×540 canvas. Reuse the
+shared controls and palette, then register the scene and its poster time below.
+Drawing is supersampled at 2× and frames stream directly to the encoder.
+"""
+
+import argparse
+import shutil
+import subprocess
+from functools import lru_cache
+from math import cos, pi, sin
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from PIL import Image, ImageDraw, ImageFont
+
+OUTPUT = Path(__file__).resolve().parents[1] / "site/assets/demos"
+FONT = Path("/System/Library/Fonts/HelveticaNeue.ttc")
+FPS = 24
+SECONDS = 6
+SIZE = (960, 540)
+d: ImageDraw.ImageDraw
+ink = "#1a1a2e"
+paper = "#f4f4fa"
+gold = "#fb923c"
+violet = "#b49cf0"
+faint = "#b4b4c4"
+panel = "#1f2240"
+edge = "#414674"
+
+
+def box(x, y, w, h, r, c, b=None, s=2):
+    d.rounded_rectangle(
+        tuple(round(z * 2) for z in (x, y, x + w, y + h)), round(2 * r), c, b, s * 2
+    )
+
+
+def dot(x, y, r, c):
+    box(x - r, y - r, r * 2, r * 2, r, c)
+
+
+def line(p, c, w=3):
+    d.line([(round(x * 2), round(y * 2)) for x, y in p], c, w * 2, joint="curve")
+
+
+@lru_cache(None)
+def font(n, b):
+    return ImageFont.truetype(FONT, n * 2, b)
+
+
+def txt(x, y, t, n=32, c=paper, b=1, a="lm"):
+    f = font(n, b)
+    d.text((x * 2, y * 2), t, c, font=f, anchor=a)
+    return x + f.getlength(t) / 2
+
+
+def mid(x, y, t, *args):
+    txt(x, y, t, *args, "mm")
+
+
+def mark(x, y, r=24):
+    p = [
+        (x + r * 0.76 * cos(i * pi / 180), y + r * 0.76 * sin(i * pi / 180))
+        for i in range(62, 289, 2)
+    ]
+    line(p, gold, round(r * 0.29))
+    for xx, yy in (p[0], p[-1]):
+        dot(xx, yy, r * 0.145, gold)
+    dot(x + 0.62 * r, y - 0.69 * r, r * 0.23, gold)
+    dot(x + 0.60 * r, y + 0.48 * r, r * 0.15, gold)
+
+
+def ease(z):
+    z = max(0, min(1, z))
+    return z * z * (3 - 2 * z)
+
+
+def mic(x, y):
+    box(x - 8, y - 20, 16, 26, 8, None, paper, 4)
+    d.arc(((x - 16) * 2, (y - 17) * 2, (x + 16) * 2, (y + 15) * 2), 0, 180, paper, 8)
+    line([(x, y + 14), (x, y + 22)], paper, 4)
+
+
+def wave(x, y, c):
+    for i, h in enumerate([12, 28, 44, 24, 12]):
+        box(x + 10 * i - 22, y - h / 2, 5, h, 2, c)
+
+
+def send(x, y):
+    dot(x, y, 34, gold)
+    line([(x, y + 16), (x, y - 16)], ink, 5)
+    line([(x - 15, y), (x, y - 16), (x + 15, y)], ink, 5)
+
+
+def pulse(x, y, u):
+    if 0 <= u < 0.48:
+        r = 20 + u * 92
+        box(x - r, y - r, 2 * r, 2 * r, r, None, paper, 3)
+
+
+def pointer(x, y):
+    p = [
+        (x + a, y + b)
+        for a, b in [
+            (0, 0),
+            (3, 44),
+            (14, 33),
+            (24, 52),
+            (33, 47),
+            (23, 29),
+            (39, 28),
+            (0, 0),
+        ]
+    ]
+    d.polygon([(a * 2, b * 2) for a, b in p], ink)
+    line(p, paper, 3)
+
+
+def laptop(label):
+    """Use a desktop frame only when the Mac context matters."""
+    box(65, 18, 830, 460, 27, "#10101b", "#9495b2", 3)
+    box(79, 33, 802, 431, 16, panel)
+    box(421, 30, 118, 18, 8, "#10101b")
+    dot(480, 37, 4, edge)
+    txt(105, 68, label, 24)
+    txt(851, 68, "9:41", 23, faint, 0, "rm")
+    line([(80, 95), (880, 95)], edge, 2)
+    box(17, 475, 926, 26, 13, "#b9bad3")
+    box(398, 475, 164, 10, 5, "#8286a7")
+
+
+def window(label):
+    box(68, 61, 824, 440, 38, "#14152a")
+    box(68, 52, 824, 440, 38, panel, edge)
+    for i, c in enumerate(["#ff6862", "#ffbf4c", "#61ce85"]):
+        dot(117 + i * 29, 100, 9, c)
+    mid(480, 100, label, 31, paper, 1)
+    line([(69, 145), (891, 145)], edge, 2)
+
+
+def composer(t, voice):
+    box(107, 186, 746, 251, 31, ink, edge)
+    active = t >= 1.45
+    rec = active and t < 4.85
+    if voice or not active:
+        txt(143, 253, "Describe a task or ask a question", 36, faint, 0)
+    else:
+        phrase = "Find a lunch spot near the lake."
+        if rec:
+            phrase = phrase[: int(len(phrase) * min(1, (t - 1.45) / 2.55))]
+        x = txt(143, 253, phrase, 41, paper, 0)
+        line([(x + 3, 231), (x + 3, 275)], gold, 3)
+    line([(143, 375), (177, 375)], faint, 4)
+    line([(160, 358), (160, 392)], faint, 4)
+    if rec:
+        box(694, 358, 34, 34, 6, "#ff8989")
+        for i in range(20):
+            h = 9 + 31 * sin(i * 0.7 + t * 8) ** 2
+            box(208 + 11 * i, 375 - h / 2, 6, h, 3, gold)
+    else:
+        mic(711, 375)
+    if active:
+        send(788, 375)
+    else:
+        dot(788, 375, 34, gold)
+        wave(788, 375, ink)
+    if not active or rec:
+        x = 788 if voice else 711
+        text = "Start voice mode" if voice else "Stop dictation" if rec else "Dictate"
+        w = font(29, 1).getlength(text) / 2 + 42
+        box(x + 29 - w, 287, w, 51, 14, paper)
+        mid(x + 29 - w / 2, 312, text, 29, ink, 1)
+        if rec and t < 4.2:
+            return
+        u = ease((t - (4.2 if rec else 0.35)) / 0.64)
+        pointer(x + 8 - 95 * (1 - u), 382 + 62 * (1 - u))
+        pulse(x, 375, t - (4.64 if rec else 1.23))
+    elif t > 5:
+        u = ease((t - 5) / 0.55)
+        pointer(796 - 95 * (1 - u), 382 + 62 * (1 - u))
+        pulse(788, 375, t - 5.6)
+
+
+def shortcut(t):
+    laptop("Notes")
+    y = 225 - 65 * ease((t - 0.94) / 0.59)
+    for i, x in enumerate((344, 480, 616)):
+        v = ease((t - 0.46 - 0.14 * i) / 0.18) - ease((t - 1.63) / 0.26)
+        box(x - 58, y - 55, 116, 116, 23, "#787ba1")
+        j = y + v * 9
+        box(x - 58, j - 55, 116, 106, 23, gold if v > 0.4 else paper)
+        if i == 0:
+            line(
+                [
+                    (x - 32, j - 21),
+                    (x - 14, j - 21),
+                    (x + 11, j + 18),
+                    (x + 32, j + 18),
+                ],
+                ink,
+                6,
+            )
+            line([(x + 5, j - 21), (x + 31, j - 21)], ink, 6)
+        elif i == 1:
+            for a in (-1, 1):
+                for b in (-1, 1):
+                    box(x + a * 20 - 10, j + b * 20 - 12, 20, 20, 10, None, ink, 5)
+            box(x - 10, j - 12, 20, 20, 0, None, ink, 5)
+            for a in (-1, 1):
+                line([(x + a * 10, j - 22), (x + a * 10, j + 18)], ink, 5)
+                line([(x - 20, j - 2 + a * 10), (x + 20, j - 2 + a * 10)], ink, 5)
+        else:
+            mid(x, j - 2, "K", 64, ink, 1)
+    if t < 0.95:
+        mid(480, 354, "New Chat…", 42, paper, 1)
+    else:
+        y = 226 + 22 * (1 - ease((t - 0.95) / 0.57))
+        box(97, y, 766, 210, 28, ink, edge)
+        mark(150, y + 40)
+        txt(193, y + 40, "New Chat…", 31, paper)
+        msg = "Plan a weekend in Lisbon."[: int(max(0, t - 2.12) * 14)]
+        x = txt(
+            130,
+            y + 99,
+            msg or "Describe a task or ask a question",
+            38,
+            paper if msg else faint,
+            0,
+        )
+        if msg:
+            line([(x + 4, y + 79), (x + 4, y + 119)], gold, 3)
+        txt(130, y + 163, "Personal", 29, violet)
+        mic(712, y + 163)
+        if msg:
+            send(796, y + 163)
+        else:
+            dot(796, y + 163, 34, gold)
+            wave(796, y + 163, ink)
+
+
+def widgets(t):
+    box(91, 13, 778, 800, 92, "#10101b", "#656888", 4)
+    box(110, 32, 740, 770, 76, "#373769")
+    box(378, 49, 204, 48, 24, "#10101b")
+    txt(182, 76, "9:41", 30)
+    for i in range(4):
+        box(679 + i * 11, 84 - i * 5, 7, 8 + i * 5, 2, paper)
+    box(737, 67, 52, 25, 7, None, paper, 3)
+    box(742, 72, 37, 15, 3, paper)
+    box(792, 74, 4, 11, 2, paper)
+    u = ease((t - 2.56) / 0.45)
+    if u < 1:
+        box(145, 132, 670, 346, 55, ink)
+        mark(204, 185)
+        txt(245, 185, "Tasks", 35)
+        txt(769, 185, "Studio Mac", 28, faint, 0, "rm")
+        txt(187, 248, "In review", 30, faint)
+        txt(187, 298, "Approve the cover art", 42)
+        dot(757, 298, 10, gold)
+        dot(196, 351, 7, gold)
+        txt(218, 351, "Summer issue", 29, faint, 0)
+        line([(186, 391), (774, 391)], edge, 2)
+        txt(187, 433, "2 in progress", 29, faint, 0)
+        txt(774, 433, "New task", 30, gold, 1, "rm")
+        mid(480, 508, "Ciaobot", 27, paper, 1)
+        if t > 1.64:
+            r = 26 + 9 * sin((t - 1.64) * 5)
+            dot(680, 311, r, paper)
+            dot(680, 311, r - 5, "#8784bc")
+            pulse(680, 311, t - 2.12)
+    if u:
+        y = 121 + 420 * (1 - u)
+        box(110, y, 740, 530, 39, ink)
+        box(428, y + 15, 104, 8, 4, edge)
+        mark(176, y + 78)
+        txt(218, y + 78, "Tasks", 33)
+        txt(765, y + 78, "×", 48, faint, 0)
+        line([(150, y + 129), (810, y + 129)], edge, 2)
+        txt(161, y + 195, "Approve the cover art", 49)
+        box(161, y + 245, 170, 53, 20, "#393361")
+        mid(246, y + 271, "In review", 30, violet, 1)
+        txt(363, y + 271, "Summer issue", 31, faint, 0)
+        txt(161, y + 360, "Check the crop before printing.", 36, paper, 0)
+
+
+def voice(t):
+    window("Voice mode" if t >= 1.45 else "Ciaobot")
+    if t < 1.45:
+        return composer(t, True)
+    speak = t >= 3.65
+    think = 3.1 <= t < 3.65
+    c = violet if speak else gold
+    txt(
+        128, 213, "Speaking…" if speak else "Thinking" if think else "Listening…", 34, c
+    )
+    box(725, 184, 105, 57, 28, "#353859")
+    mid(777, 213, "End", 30, paper, 1)
+    for i in range(57):
+        h = 8 + (9 if think else 87) * (sin(i * pi / 56) ** 0.8) * (
+            0.25 + 0.75 * sin(i * 0.42 + t * 6) ** 2
+        ) * (0.63 + 0.37 * cos(i * 0.17 - t * 4) ** 2)
+        box(140 + i * 12, 310 - h / 2, 7, h, 3, c)
+    msg = (
+        "The train leaves at 10:15."
+        if speak
+        else "When is my train?"[: max(0, int((t - 1.45) * 15))]
+    )
+    mid(480, 413, msg, 43, paper, 1)
+
+
+def dictation(t):
+    mic(342, 120)
+    txt(386, 120, "Dictation", 41)
+    composer(t, False)
+
+
+def second_brain(t):
+    # Show the same decision on its way from a chat to a reusable note.
+    stages = ["Archived chat", "Your note", "New chat"]
+    stage = 0 if t < 1.7 else 1 if t < 3.7 else 2
+    for i, label in enumerate(stages):
+        x = 190 + i * 290
+        if i:
+            line([(x - 179, 110), (x - 113, 110)], faint, 3)
+            line([(x - 125, 98), (x - 113, 110), (x - 125, 122)], faint, 3)
+        mid(x, 110, label, 30, gold if stage == i else paper, 1)
+    top = 180 + 22 * (1 - ease((t - [0, 1.7, 3.7][stage]) / 0.3))
+    box(90, top, 780, 235, 28, ink, edge)
+    if stage == 0:
+        txt(140, top + 65, "Summer fair", 31, violet)
+        txt(140, top + 145, "Let’s book the garden for June 8.", 39)
+    elif stage == 1:
+        txt(140, top + 65, "After your review", 31, gold)
+        txt(140, top + 132, "Summer fair.md", 40)
+        txt(140, top + 188, "June 8 · Garden", 34, faint, 0)
+    else:
+        txt(140, top + 65, "When and where is the fair?", 38)
+        mark(157, top + 155)
+        txt(
+            205,
+            top + 155,
+            "June 8, in the garden."[: int(24 * ease((t - 4) / 0.8))],
+            40,
+            violet,
+        )
+
+
+def shared_brains(t):
+    laptop("Ciaobot")
+    if t < 3:
+        txt(130, 153, "Shared brains", 41)
+        box(128, 203, 704, 102, 19, ink, edge)
+        txt(161, 255, "Team handbook", 36)
+        txt(790, 255, "Folder", 28, faint, 0, "rm")
+        box(545, 345, 285, 77, 21, gold)
+        mid(687, 383, "Link folder", 32, ink, 1)
+        progress = ease((t - 0.6) / 1.3)
+        pointer(329 + 378 * progress, 313 + 75 * progress)
+        pulse(706, 388, t - 2.1)
+    else:
+        txt(130, 166, "How many days off do we get?", 38)
+        mark(153, 264)
+        txt(199, 264, "25 days a year."[: int(16 * ease((t - 3.2) / 0.9))], 41)
+        if t >= 4.1:
+            txt(130, 358, "Team handbook:Leave.md", 32, violet)
+
+
+def conversation_import(t):
+    mid(480, 78, "Import past conversations", 40, paper, 1)
+    for i, name in enumerate(["Claude Code", "Codex", "OpenCode"]):
+        y = 190 + 95 * i
+        box(62, y - 36, 290, 72, 18, ink, edge)
+        mid(207, y, name, 32, paper, 1)
+        u = ease((t - 0.7 - i * 0.65) / 1.6)
+        line([(352, y), (520, 285)], faint, 3)
+        dot(352 + 168 * u, y + (285 - y) * u, 10, gold)
+    box(520, 158, 377, 254, 24, panel, edge)
+    mid(709, 214, "Review together", 32, violet, 1)
+    for i, label in enumerate(["Trip dates", "Packing list", "Hotel options"]):
+        if t >= 2.3 + i * 0.65:
+            txt(576, 270 + 48 * i, label, 31)
+
+
+def recent_chats(t):
+    chats = [
+        ("Poster proofs", "Summer fair"),
+        ("Lunch spots", "Lisbon"),
+        ("Train times", "Lisbon"),
+        ("Guest list", "Summer fair"),
+        ("Paint samples", "Kitchen"),
+    ]
+    opened, selected = 1.25, 3.85
+    showing = opened <= t < selected
+    switched = t >= selected
+    title, project = chats[2] if switched else ("Tile order", "Kitchen")
+    window("")
+    mid(480, 85, title, 31, paper, 1)
+    mid(480, 121, project, 21, faint, 0)
+    x = 502 + font(31, 1).getlength(title) / 4
+    dy = -4 if showing else 4
+    line([(x - 9, 85 - dy), (x, 85 + dy), (x + 9, 85 - dy)], faint, 3)
+
+    question, answer = (
+        ("When do we leave?", "The train leaves at 10:15.")
+        if switched
+        else ("How many tiles?", "You’ll need 84 tiles.")
+    )
+    box(396, 208, 354, 78, 26, "#353859")
+    mid(573, 247, question, 32, paper, 1)
+    mark(244, 366)
+    txt(288, 366, answer, 34, paper, 0)
+
+    approach = ease((t - 0.25) / 0.85)
+    choose = ease((t - 1.85) / 1.1)
+    leave = ease((t - selected) / 0.75)
+    px = 756 - 220 * approach + 68 * choose + 148 * leave
+    py = 325 - 230 * approach + 235 * choose + 87 * leave
+    if showing:
+        top = 152 - 10 * (1 - ease((t - opened) / 0.18))
+        box(204, top, 552, 330, 20, ink, edge)
+        txt(232, top + 26, "Recently opened in Studio", 22, faint)
+        for i, (name, category) in enumerate(chats):
+            y = top + 47 + i * 55
+            if y <= py < y + 55:
+                box(216, y, 528, 55, 12, "#353859")
+            txt(232, y + 15, name, 24)
+            txt(232, y + 40, category, 19, faint, 0)
+    pulse(536, 95, t - opened)
+    pulse(604, 330, t - selected)
+    pointer(px, py)
+
+
+# Stable page anchor / file stem: (scene, poster time in seconds).
+SCENES = {
+    "recent-chats": (recent_chats, 3.25),
+    "shortcut": (shortcut, 4.4),
+    "dictation": (dictation, 4.1),
+    "voice": (voice, 4.6),
+    "widgets": (widgets, 1.2),
+    "second-brain": (second_brain, 2.8),
+    "shared-brains": (shared_brains, 2.0),
+    "conversation-import": (conversation_import, 4.2),
+}
+
+
+@lru_cache(None)
+def background():
+    bg = Image.new("RGB", (240, 135))
+    for x in range(240):
+        for y in range(135):
+            a = max(0, 1 - ((x - 30) ** 2 + (y - 18) ** 2) / 47000) ** 3
+            b = max(0, 1 - ((x - 235) ** 2 + (y - 150) ** 2) / 28000) ** 3
+            bg.putpixel(
+                (x, y),
+                (
+                    int(35 + 54 * a + 57 * b),
+                    int(38 + 29 * a + 19 * b),
+                    int(74 + 86 * a + 27 * b),
+                ),
+            )
+    return bg.resize((1920, 1080))
+
+
+def frame(name, t):
+    global d
+    im = background().copy()
+    d = ImageDraw.Draw(im)
+    scene, _ = SCENES[name]
+    scene(t)
+    return im.resize(SIZE, Image.Resampling.LANCZOS)
+
+
+def render(name, output):
+    # Keep the previous assets intact if drawing or encoding fails.
+    with TemporaryDirectory(dir=output) as tmp:
+        movie = Path(tmp) / f"{name}.mp4"
+        poster = movie.with_suffix(".jpg")
+        _, poster_time = SCENES[name]
+        command = [
+            "ffmpeg",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-s",
+            f"{SIZE[0]}x{SIZE[1]}",
+            "-r",
+            str(FPS),
+            "-i",
+            "-",
+            "-an",
+            "-vcodec",
+            "libx264",
+            "-crf",
+            "19",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            str(movie),
+        ]
+        with subprocess.Popen(command, stdin=subprocess.PIPE) as encoder:
+            with encoder.stdin as stream:
+                for i in range(SECONDS * FPS):
+                    image = frame(name, i / FPS)
+                    if i == round(poster_time * FPS):
+                        image.save(poster, quality=91, optimize=True)
+                    stream.write(image.tobytes())
+            if encoder.wait():
+                raise subprocess.CalledProcessError(encoder.returncode, command)
+        for path in (poster, movie):
+            path.replace(output / path.name)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "names", nargs="*", help="Scene names (default: all): " + ", ".join(SCENES)
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=OUTPUT,
+        help="Output directory (default: site/assets/demos)",
+    )
+    parser.add_argument(
+        "--sheet", type=Path, help="Write a contact sheet instead of encoding"
+    )
+    args = parser.parse_args()
+    names = args.names or list(SCENES)
+    unknown = set(names) - SCENES.keys()
+    if unknown:
+        parser.error("Unknown scenes: " + ", ".join(sorted(unknown)))
+    if not FONT.is_file():
+        parser.error("Run on a Mac with Helvetica Neue installed.")
+    if args.sheet:
+        sheet = Image.new("RGB", (1440, 202 * len(names)))
+        for row, name in enumerate(names):
+            for col, t in enumerate([0.55, 2.3, 3.5, 5.3]):
+                sheet.paste(frame(name, t).resize((360, 202)), (360 * col, 202 * row))
+        sheet.save(args.sheet)
+        return
+    if not shutil.which("ffmpeg"):
+        parser.error("Install ffmpeg with libx264 support first.")
+    args.output.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        print("Rendering", name, flush=True)
+        render(name, args.output)
+
+
+if __name__ == "__main__":
+    main()

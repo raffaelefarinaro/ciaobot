@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, shallowRef, computed, nextTick, onScopeDispose, watch, toRaw } from 'vue'
 import { api } from '../lib/api'
+import { UPDATE_TOAST_SEEN_KEY } from '../lib/releaseNotes'
 import {
   composeAttachmentBlock,
   parseImageUploadResults,
@@ -1571,8 +1572,6 @@ export const useProjectStore = defineStore('projects', () => {
   // installed yet. The Settings nav badge (ProjectSidebar.vue) is intentionally
   // not gated the same way: it just mirrors packageStatus.update_available for
   // as long as that stays true, the way the bell badge mirrors unread count.
-  const UPDATE_TOAST_SEEN_KEY = 'ciao-update-toast-seen-version'
-
   async function checkPackageStatus() {
     try {
       const status = await api.get<PackageStatus>('/api/package/status')

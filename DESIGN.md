@@ -145,6 +145,11 @@ records a review without offering note creation for this source.
 
 ## Overview
 
+After an installed release upgrade, the shared confirmation dialog names the
+version and offers **See what’s possible now** in a new tab. **Dismiss** has
+initial focus. Setup and active dialogs take priority; the notice appears at
+most once per release in each browser.
+
 Settings has six pages. **Ciaobot** holds General (Appearance is its last card before Open source), Devices, Providers and Advanced. The active workspace's named heading owns the indented **Workspace** and **Extensions** links. Workspace shows the selected workspace's settings first, then All workspaces (create, reorder, archive, restore). Extensions stacks Skills, Subagents, Commands and MCP servers as anchored sections under a jump bar of pills; each pill carries the section's real count, or none while it loads or after a failed read. Devices leads with what a phone needs: with an HTTPS address, one pairing card (QR code with the Ciaobot mark, the encoded address with Copy, the App Store link), and other browser routes behind it with same-Wi-Fi addresses in a closed disclosure. Without one, a three-step setup card with the guide and Check again. The password has its own card. Where a native app serves the device better, install guidance points to it: the iPhone app on iPhone or iPad, Ciaobot for Mac in a Mac browser; other platforms keep the web-app install steps.
 
 In the Mac app, General → Notifications warns when macOS blocks delivery and names the settings path, controls to change, and how to turn Chat Notifications back on. The warning includes an **Open System Settings** button and updates when the user returns.

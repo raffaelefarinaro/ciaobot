@@ -238,6 +238,59 @@ dev, unpublished or unsupported OpenCode unless `--untested-provider opencode`);
 runs the full check suite; commits
 `release: prepare vX.Y.Z`; pushes; opens the PR into `main`.
 
+### Publish the visual notes with the release PR
+
+After `--apply` succeeds, on `release/vX.Y.Z` (never dirty `develop` before
+the cut), turn `/ciao-release-notes`'s selections into `site/releases.html`:
+
+1. Prepend one `<section id="vX-Y-Z" data-release="vX.Y.Z">` under the
+   release picker, newest first. If `#next` exists, promote it in place:
+   replace its ID, `data-release` and “Next release” label with the actual
+   version and changelog date. Preserve all demo IDs. Include the new actions,
+   improvements and fixes that matter, and a link to the full GitHub tag.
+   Never ship `#next` or label an available feature a preview. The picker and
+   previous/newer links follow section order. GitHub and the update dialog
+   both link to `releases.html#vX-Y-Z`. For a bundled Mac change name the
+   required Mac app version (the DMG
+   follows the engine); keep independently pending features such as an iOS
+   build in review marked preview until available. Update `site/features.html` links
+   and remove stale roadmap copy. A fixes-only cut needs no new movie.
+2. **Generate the illustrations yourself.** For each selected workflow, check
+   the actual labels, platform and result against the candidate. Reuse an
+   existing scene when the steps match. Otherwise add a `scene(t)` function
+   and a `SCENES` entry to `scripts/render_demos.py` using the demo anchor
+   as the key. Reuse the shared palette, type, window, pointer and controls.
+   Lead both the headline and the clip with the new capability, not a
+   secondary detail. Use a laptop for Mac-specific actions, a phone for
+   mobile interactions and no device frame when the action stands alone.
+   Show one action and its result in six seconds with fictional data. Never
+   capture the operator’s workspace.
+
+   On macOS with `uv` and `ffmpeg` (libx264), run both commands, replacing
+   `voice` with the changed scene names. Omit names to rebuild the catalogue.
+   The isolated script pins Pillow separately from the engine.
+
+   ```bash
+   uv --no-config run --no-project scripts/render_demos.py --sheet "$TMPDIR/demo-review.png" voice
+   uv --no-config run --no-project scripts/render_demos.py voice
+   ```
+
+   Inspect the sheet for clipping and readable actions. The render writes a
+   silent H.264 MP4 and matching JPG in `site/assets/demos/`. Copy the existing
+   `.demo` pattern with controls, no autoplay, a descriptive label and the
+   steps in text. Link it from the page index and Features.
+3. During Step 5 compare each demo to the candidate, play it at phone and
+   desktop widths, and verify the release body’s demo links against local IDs.
+   Check the bare URL selects the new release, previous/newer round-trips,
+   and opening an older version or demo directly selects the right section.
+   Run `GITHUB_BASE_REF=main python -m pytest tests/test_documentation_navigation.py`
+   to enforce the same current-version check as the release PR. Show the
+   preview to the operator. Before merge, commit the reviewed site files
+   and any changed scene source together
+   on the release branch, push and wait for checks on that SHA. If a linked
+   demo is missing, resolve the mismatch before merge. Pages deploys from
+   `main`; verify the published links after deployment.
+
 ## Step 5 — Install the candidate and walk it
 
 Nothing above this line ever *starts* the thing you are about to ship. `pytest`
@@ -369,6 +422,11 @@ findings land as inline comments.
    `develop` is final, upload to TestFlight, then submit the App Store version
    for review. The release is not done until that version is submitted.
 6. A follow-up job merges `main` back into `develop`.
+
+After Mac promotion, verify the live demos and availability text against the
+downloadable build. For a platform still in review, include a handoff in the
+release report: on store availability, remove its preview wording on both
+site pages through the next release PR and verify the deployed links.
 
 No manual tag, no `gh release create`, no tap push, no separate desktop release —
 one merge ships the engine and `install.sh`. The DMG is the one artifact attached

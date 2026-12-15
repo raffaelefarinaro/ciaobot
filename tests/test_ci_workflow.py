@@ -46,6 +46,45 @@ def _run_bash_step(
 
 
 @pytest.mark.parametrize(
+    ("version", "anchor", "expected_notes"),
+    [
+        ("2.2.0", "v2-2-0", "## v2.2.0 - 2026-12-15\n\n- New feature"),
+        ("2.10.12", "v2-10-12", "Release v2.10.12"),
+    ],
+)
+def test_new_release_links_to_visual_notes(
+    tmp_path: Path, version: str, anchor: str, expected_notes: str
+) -> None:
+    import yaml
+
+    path = Path(__file__).parents[1] / ".github/workflows/release-on-main.yml"
+    steps = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["release"]["steps"]
+    run = _step(steps, "Create GitHub release")["run"]
+    (tmp_path / "CHANGELOG.md").write_text(
+        "## v2.2.0 - 2026-12-15\n\n- New feature\n\n## v2.1.0 - 2026-12-01\n\n- Older\n",
+        encoding="utf-8",
+    )
+    # Simulate a missing tag and capture the body passed to gh without publishing.
+    stubs = """
+    set -e
+    git() { return 1; }
+    gh() {
+        [[ "$1 $2 $3" == "release create $TAG" ]] || return 1
+        while [[ $# -gt 0 && "$1" != --notes-file ]]; do shift; done
+        cat "$2"
+    }
+    """
+    result = _run_bash_step(
+        stubs + run.replace("${{ github.sha }}", "abc123"),
+        {"VERSION": version, "TAG": f"v{version}", "GITHUB_OUTPUT": str(tmp_path / "output")},
+        cwd=tmp_path,
+    )
+    assert result.returncode == 0, result.stderr
+    url = f"https://www.raffaelefarinaro.com/ciaobot/releases.html#{anchor}"
+    assert result.stdout == f"{expected_notes}\n\n[Visual release notes]({url})\n"
+
+
+@pytest.mark.parametrize(
     ("tag", "published"),
     [("v2.0.0", "true"), ("v1.10.1", "false"), ("v2.0.1", "false"), ("v2.1.0", "false")],
 )

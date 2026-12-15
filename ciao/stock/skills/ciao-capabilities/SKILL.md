@@ -59,9 +59,20 @@ Each area has a reference file next to this one. Open only the file the question
 | Terminal | the browser terminal panel: where it runs, the grant and the session it rides on, sessions, the socket protocol, how to offer a suggested command, and what an agent can and cannot do | `references/terminal.md` |
 | App and system | Settings page, MCP, installing and updating, other devices, forgotten password, Linux, local API | `references/install-and-settings.md` |
 
-## Left to companion tools
+## Short demos
 
-Ciaobot deliberately does not build in dictation, keeping the host awake, an agent browser, or subscription usage tracking: those tools change fast, so the user picks their own. The maintainer's open-source picks, each installable by asking the agent: dictation, [FluidVoice](https://github.com/altic-dev/FluidVoice); keeping a Mac awake, [KeepingYouAwake](https://github.com/newmarcel/KeepingYouAwake); an agent browser, [ego lite](https://github.com/citrolabs/ego-lite); usage left, [OpenUsage](https://github.com/robinebers/openusage). The list lives at https://www.raffaelefarinaro.com/ciaobot/companions.html and is linked from Settings → What can Ciaobot do?.
+Link to [What’s new](https://www.raffaelefarinaro.com/ciaobot/releases.html) with the relevant fragment. Check platform and version.
+
+- `#shortcut`: Option–Command–K toggles New Chat from any Mac app (menu bar → Settings → New Chat Shortcut).
+- `#dictation`: Use the microphone to dictate a message, stop, then send. Spelling edits can be saved privately on send.
+- `#voice`: Empty composer → Start voice mode. Resume if paused. Enable Listen after replies for follow-ups.
+- `#widgets`: Ciaobot Tasks and Chats on Mac desktop or iPhone Home Screen.
+- `#recent-chats`: Tap a chat title for recent chats in that workspace.
+- `#second-brain`: Review a decision and recall it later. `#shared-brains`: Link a team folder. `#conversation-import`: Review past chats.
+
+## Companion tools
+
+The maintainer's open-source picks, each installable by asking the agent: system-wide dictation, [FluidVoice](https://github.com/altic-dev/FluidVoice); keeping a Mac awake, [KeepingYouAwake](https://github.com/newmarcel/KeepingYouAwake); an agent browser, [ego lite](https://github.com/citrolabs/ego-lite); usage left, [OpenUsage](https://github.com/robinebers/openusage). The list lives at https://www.raffaelefarinaro.com/ciaobot/companions.html and is linked from Settings → What can Ciaobot do?.
 
 ## Privacy and trust posture
 
