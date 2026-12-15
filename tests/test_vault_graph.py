@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+from datetime import UTC, datetime
+
 import pytest
 from starlette.testclient import TestClient
 from ciao.config import CiaoConfig
@@ -58,6 +61,121 @@ def client(tmp_path):
 
 def _node(data, title):
     return next(n for n in data["nodes"] if n["title"] == title)
+
+
+_CONFIRM = "/api/memory/confirm-fact?workspace=personal"
+
+
+def _facts(client):
+    node = _node(client.get("/api/vault/graph?workspace=personal").json(), "A")
+    return node["id"], node["entry_coverage"]["stale_entries"]
+
+
+def test_confirm_one_duplicate_preserves_other_ages_and_bytes(client, tmp_path):
+    note = tmp_path / "personal/memory-vault/A.md"
+    original = "# A\r\n\r\n- Same  \r\n- Same  \r\n- Old [verified: 2020-02-02]"
+    note.write_bytes(original.encode())
+    os.utime(note, (1500000000, 1500000000))
+    path, facts = _facts(client)
+    assert len({f["fact_id"] for f in facts}) == 3
+    body = {"path": path, "fact_id": facts[1]["fact_id"]}
+    assert client.post(_CONFIRM, json=body).json() == {"ok": True}
+    today = datetime.now(UTC).date()
+    assert note.read_bytes() == original.replace("Same  \r\n- Old", f"Same [verified: {today}]  \r\n- Old").encode()
+    _, remaining = _facts(client)
+    assert [f["age_days"] for f in remaining] == [facts[0]["age_days"], facts[2]["age_days"]]
+    assert client.post(_CONFIRM, json=body).status_code == 409
+
+
+@pytest.mark.parametrize("stamp", ["[verified: 2019-03-01]", "[verified: yesterday]", "[verified 2020-01-01]"])
+def test_confirm_replaces_only_the_opening_stamp(client, tmp_path, stamp):
+    note = tmp_path / "personal/memory-vault/A.md"
+    text = f"---\ntype: note\nupdated: 2018-01-01\n---\n# A\n1. Café {stamp}\n- Other\n"
+    note.write_bytes(text.encode())
+    path, facts = _facts(client)
+    response = client.post(_CONFIRM, json={"path": path, "fact_id": facts[0]["fact_id"]})
+    assert response.status_code == 200
+    assert note.read_bytes() == text.replace(stamp, f"[verified: {datetime.now(UTC).date()}]").encode()
+
+
+def test_confirm_rejects_wrong_scope_and_unrelated_edits(client, tmp_path):
+    note = tmp_path / "personal/memory-vault/A.md"
+    text = "# A\n- Fact [verified: 2020-01-01]\n"
+    note.write_bytes(text.encode())
+    path, facts = _facts(client)
+    body = {"path": path, "fact_id": facts[0]["fact_id"]}
+    assert client.post(_CONFIRM, json={}).status_code == 400
+    assert client.post(_CONFIRM.replace("personal", "work"), json=body).is_error
+    assert client.post(_CONFIRM, json={**body, "path": path.replace("A.md", "../memory-vault/A.md")}).is_error
+    assert note.read_bytes() == text.encode()
+    changed = (text + "\nUnrelated change").encode()
+    note.write_bytes(changed)
+    assert client.post(_CONFIRM, json=body).status_code == 409
+    assert note.read_bytes() == changed
+    note.rename(tmp_path / "outside.md")
+    note.symlink_to(tmp_path / "outside.md")
+    assert client.post(_CONFIRM, json=body).is_error
+    assert note.is_symlink()
+
+
+def test_confirm_rechecks_revision_at_publish(client, tmp_path, monkeypatch):
+    from ciao import file_kernel
+
+    note = tmp_path / "personal/memory-vault/A.md"
+    original = b"# A\n- Fact [verified: 2020-01-01]\n"
+    note.write_bytes(original)
+    path, facts = _facts(client)
+    publish = file_kernel.write_queue_atomically
+
+    def editor_race(target, text, **kwargs):
+        note.write_bytes(original + b"Edited\n")
+        return publish(target, text, **kwargs)
+
+    monkeypatch.setattr(file_kernel, "write_queue_atomically", editor_race)
+    body = {"path": path, "fact_id": facts[0]["fact_id"]}
+    assert client.post(_CONFIRM, json=body).status_code == 409
+    assert note.read_bytes() == original + b"Edited\n"
+    assert not list(note.parent.glob("*.tmp"))
+
+
+def test_confirm_requires_valid_request(client):
+    assert client.post(_CONFIRM, content=b"").status_code == 400
+    assert client.post(_CONFIRM, json={"path": 1, "fact_id": "bad"}).status_code == 400
+    assert client.post(_CONFIRM.split("?")[0], json={"path": "A.md", "fact_id": "bad"}).status_code == 400
+
+
+def test_graph_only_issues_tokens_for_fully_visible_facts(client, tmp_path):
+    note = tmp_path / "personal/memory-vault/A.md"
+    note.write_text("---\ntype: note\nupdated: 2018-01-01\n---\n# A\n"
+                    "- One\n  continuation\n- Old [verified: 2018-01-01] [verified: 2019-01-01]\n- " + "word " * 50)
+    _, facts = _facts(client)
+    assert len(facts) == 3
+    assert all("fact_id" not in fact for fact in facts)
+
+
+def test_confirm_linked_fact_preserves_exact_markdown(client, tmp_path):
+    note = tmp_path / "personal/memory-vault/A.md"
+    original = "---\ntype: note\nupdated: 2018-01-01\n---\n# A\n- Alex is married to [Sam](Sam.md)."
+    note.write_bytes(original.encode())
+    path, [fact] = _facts(client)
+    assert fact["excerpt"] == "Alex is married to Sam."
+    response = client.post(_CONFIRM, json={"path": path, "fact_id": fact["fact_id"]})
+    assert response.json() == {"ok": True}
+    assert note.read_bytes() == f"{original} [verified: {datetime.now(UTC).date()}]".encode()
+
+
+def test_confirm_rejects_forged_tokens_before_reading(client, tmp_path, monkeypatch):
+    note = tmp_path / "personal/memory-vault/A.md"
+    note.write_text("# A\n- Example [verified: 2020-01-01]\n")
+    path, facts = _facts(client)
+    def unexpected_read(*args):
+        pytest.fail("invalid token reached note read")
+
+    monkeypatch.setattr("ciao.web.routes_api._read_map_note", unexpected_read)
+    token = facts[0]["fact_id"]
+    for candidate in (facts[0]["identity"], token[:-1] + ("0" if token[-1] != "0" else "1")):
+        assert client.post(_CONFIRM, json={"path": path, "fact_id": candidate}).is_error
+    assert client.post(_CONFIRM, json={"path": path.replace("A.md", "B.md"), "fact_id": token}).is_error
 
 
 def test_vault_graph_unscoped_covers_all_workspaces(client):

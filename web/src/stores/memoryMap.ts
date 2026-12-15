@@ -104,6 +104,8 @@ export interface MemoryGraphEntryCoverage {
 
 /** One overdue entry, named in a map node. */
 export interface MemoryGraphEntryFinding {
+  /** Revision-bound token, present only when the server can stamp this fact. */
+  fact_id?: string
   identity: string
   excerpt: string
   /** `aged` | `no-stamp` | `unusable-stamp`. */
@@ -418,7 +420,7 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
     const nodePart = ns.map(n => {
       const cov = n.entryCoverage
       const covPart = cov
-        ? `${cov.stale}/${cov.unverified}/${cov.uncovered}/${cov.fully_verified ? 1 : 0}`
+        ? `${cov.stale}/${cov.unverified}/${cov.uncovered}/${cov.fully_verified ? 1 : 0}/${cov.stale_entries.map(e => e.fact_id || e.identity).join(',')}`
         : '-'
       return `${n.id}|${n.updated}|${n.degree}|${n.stale ? 1 : 0}|${covPart}`
     }).join('\n')
@@ -522,13 +524,16 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
         // mostly new notes at random coordinates is not.
         warm: Boolean(previous?.warm) && carried >= incoming.length * 0.5,
       }
+      const hidden = background && loadedWorkspace.value === workspace
+        ? categoryList.value.filter(c => !activeCats.has(c.key))
+        : []
       graphCache.set(workspace, snap)
       nodes.value = snap.nodes
       edges.value = snap.edges
       loadedWorkspace.value = workspace
       graphIsWarm.value = snap.warm
-      activeCats.clear()
-      categoryList.value.forEach(c => activeCats.add(c.key))
+      resetCategories()
+      for (const category of hidden) activeCats.delete(category.key)
     } catch (err) {
       // A silent background refresh must not replace the graph on screen with
       // an error card; the data we are showing is still the data we had. Nor
@@ -536,6 +541,7 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
       if (!background && seq === graphRequestSeq) {
         loadError.value = err instanceof Error ? err.message : 'Failed to load the vault graph.'
       }
+      return false
     } finally {
       // The newest load owns the spinner; clearing it from an older one would
       // drop the skeleton while its request is still in flight.

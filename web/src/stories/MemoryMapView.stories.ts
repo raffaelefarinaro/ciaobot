@@ -361,6 +361,7 @@ export const DetailFacts: Story = {
     await waitFor(() => expect(canvas.getByText(/Facts inside this note/)).toBeTruthy())
     expect(canvas.getByText('No verification date')).toBeTruthy()
     expect(canvas.getByText('Storybook fact recorded in the vault.')).toBeTruthy()
+    expect(canvas.getByRole('button', { name: /Confirm: Storybook fact/ })).toBeTruthy()
     await assertSettled(canvas)
   },
 }

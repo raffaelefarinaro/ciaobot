@@ -74,7 +74,7 @@ const factsCoverage: MemoryGraphEntryCoverage = {
   entries: 4, checked: 3, exempt: 0, unverified: 1, uncovered: 1, stale: 1,
   coverage_ratio: 0.75, fully_verified: false, more_stale_entries: 0,
   stale_entries: [{
-    identity: 'storybook-fact-1', excerpt: 'Storybook fact recorded in the vault.',
+    identity: 'storybook-fact-1', fact_id: 'fixture-revision', excerpt: 'Storybook fact recorded in the vault.',
     reason: 'no-stamp', detail: 'Never stamped.', age_days: null, last_verified: '', own_date: false,
   }],
 }
@@ -360,6 +360,17 @@ export function mapRoutes(options: { graph: GraphMode; dense?: boolean; shared?:
     ...memoryPageRoutes(options.unsure),
   ]
   if (options.skills) routes.push(...skillsRoutes(options.skills))
+  if (options.notes?.includes(mapNoteIds.facts)) {
+    routes.push({
+      method: 'POST',
+      path: `/api/memory/confirm-fact?workspace=${mapWorkspace}`,
+      respond: () => {
+        const note = local.nodes.find(n => n.id === mapNoteIds.facts)!
+        note.entry_coverage = { ...factsCoverage, stale: 0, unverified: 0, stale_entries: [] }
+        return response({ ok: true })
+      },
+    })
+  }
   for (const id of options.notes ?? []) routes.push(noteFileRoute(id))
   routes.push(markdownPathsRoute)
   return routes

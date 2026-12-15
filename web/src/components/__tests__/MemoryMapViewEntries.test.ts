@@ -22,9 +22,10 @@ import { useMemoryMapStore } from '../../stores/memoryMap'
 import { useProjectStore } from '../../stores/projects'
 
 const apiGet = vi.hoisted(() => vi.fn())
+const apiPost = vi.hoisted(() => vi.fn())
 
 vi.mock('../../lib/api', () => ({
-  api: { get: apiGet, post: vi.fn(), patch: vi.fn(), del: vi.fn() },
+  api: { get: apiGet, post: apiPost, patch: vi.fn(), del: vi.fn() },
 }))
 
 const Stub = { template: '<div />' }
@@ -41,6 +42,7 @@ const PinnedFilePanelStub = {
 function finding(over: Record<string, unknown> = {}) {
   return {
     identity: 'a'.repeat(64),
+    fact_id: 'revision-one',
     excerpt: '- Landlord is Mr Silva [verified: 2019-05-01]',
     reason: 'aged',
     detail: 'unverified for 2698d against a 30d horizon',
@@ -51,7 +53,7 @@ function finding(over: Record<string, unknown> = {}) {
   }
 }
 
-function payload() {
+function payload(overdue = [finding()]) {
   const base = (over: Record<string, unknown> = {}) => ({
     tags: [], aliases: [], description: '', workspace: 'personal', degree: 1,
     mtime: 1, updated: '2026-09-29', age_days: 1, threshold_days: 30, ...over,
@@ -64,9 +66,9 @@ function payload() {
         // fact from 2019. This is the case the level exists for.
         stale: false,
         entry_coverage: {
-          entries: 2, checked: 2, exempt: 0, unverified: 0, uncovered: 0, stale: 1,
+          entries: 2, checked: 2, exempt: 0, unverified: 0, uncovered: 0, stale: overdue.length,
           coverage_ratio: 0.8, fully_verified: false,
-          stale_entries: [finding()], more_stale_entries: 0,
+          stale_entries: overdue, more_stale_entries: 0,
         },
       }),
       base({
@@ -122,6 +124,7 @@ describe('MemoryMapView entry coverage', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     apiGet.mockReset()
+    apiPost.mockReset()
     apiGet.mockImplementation((url: string) => {
       if (url.includes('/api/vault/graph')) return Promise.resolve(payload())
       return Promise.resolve({})
@@ -149,6 +152,46 @@ describe('MemoryMapView entry coverage', () => {
     await nextTick()
     return { wrapper, mm }
   }
+
+  it('confirms only the selected fact and reloads the remaining facts and counts', async () => {
+    const data = payload([finding(), finding({ identity: 'other', fact_id: 'second', excerpt: 'Lives in Paris' })])
+    apiGet.mockImplementation(async url => url.includes('/api/vault/graph') ? data : {})
+    const { wrapper, mm } = await open('mixed')
+    apiPost.mockResolvedValue({ ok: true })
+    apiGet.mockResolvedValue(payload())
+    await wrapper.findAll('.mm-tile-entry-list button')[1].trigger('click')
+    await flushPromises()
+    expect(apiPost).toHaveBeenCalledWith('/api/memory/confirm-fact?workspace=personal', {
+      path: 'mixed', fact_id: 'second',
+    })
+    expect(wrapper.get('.mm-tile-entries').text()).toContain('1 past due')
+    expect(wrapper.get('.mm-tile-entry-list').text()).not.toContain('Lives in Paris')
+    expect(mm.selectedId).toBe('mixed')
+    expect(wrapper.get('[role="status"].mm-fact-status').text()).toContain('Fact confirmed')
+    wrapper.unmount()
+  })
+
+  it('refreshes a changed fact even when the counts match, without retrying the write', async () => {
+    const { wrapper } = await open('mixed')
+    apiGet.mockResolvedValue(payload([finding({ fact_id: 'new', excerpt: 'New landlord' })]))
+    apiPost.mockRejectedValue({ status: 409 })
+    await wrapper.get('.mm-tile-entry-list button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.mm-tile-entry-list').text()).toContain('New landlord')
+    expect(wrapper.get('.mm-fact-status').text()).toContain('note changed')
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('keeps the fact available for retry after a failed save', async () => {
+    const { wrapper } = await open('mixed')
+    apiPost.mockRejectedValue(new Error('Offline'))
+    await wrapper.get('.mm-tile-entry-list button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.mm-fact-status').text()).toContain('Try again')
+    expect(wrapper.get('.mm-tile-entry-list button').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
 
   it('names the overdue fact on a node whose own date is current', async () => {
     const { wrapper } = await open('mixed')
