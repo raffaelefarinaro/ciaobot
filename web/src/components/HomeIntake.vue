@@ -101,6 +101,7 @@
              default, which the server resolves; a pick rides the create call. -->
         <ComposerModelPicker
           v-model:open="showModelPicker"
+          :provider="providerForModelSection(modelView.activeSection)"
           :provider-label="modelView.providerLabel"
           :model-label="modelView.modelLabel"
           :aria-label="`Model for the new chat — ${modelLabel}`"
@@ -220,7 +221,7 @@ import { isMemoryProject } from '../lib/memoryPass'
 import { inCodeMode, projectCodeTitle } from '../lib/repo'
 import CodeMark from './CodeMark.vue'
 import ComposerModelPicker from './ComposerModelPicker.vue'
-import type { ModelSection } from '../lib/modelSections'
+import { providerForModelSection, type ModelSection } from '../lib/modelSections'
 import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
 import { importDesktopDrop, isImageUpload, readDesktopPaths, uploadChatAttachments, type UploadProgressHandler } from '../lib/chatAttachments'
 import { writeChatDraft } from '../lib/chatDrafts'
@@ -870,13 +871,13 @@ defineExpose({
   }
 }
 /* With Dictate and Start voice mode in a 320px phone's bar, the chips drop
-   their decorative folder and dot, and share the rest of the row evenly
+   their decorative folder and provider mark, and share the rest of the row evenly
    (neither wider than its content; the spacer takes any rest), so each label
    still shows a few characters. The project chip's basis already holds its
    padding; the model's wrapper starts from a comparable one. */
 @container chat-composer (max-width: 290px) {
   .home-intake--voice .home-intake-chip-icon,
-  .home-intake--voice :deep(.composer-model-dot) {
+  .home-intake--voice :deep(.composer-provider-mark) {
     display: none;
   }
   .home-intake--voice .home-intake-project,

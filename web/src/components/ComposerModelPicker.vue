@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 
+import marks from './providerMarks.svg?no-inline'
 import type { ModelSection } from '../lib/modelSections'
 
 /**
@@ -14,6 +15,7 @@ interface Props {
   sections: ModelSection[]
   modelValue: string
   activeModels: string[]
+  provider: string
   providerLabel: string
   modelLabel: string
   thinkingLabel?: string
@@ -169,9 +171,12 @@ onBeforeUnmount(() => {
       :aria-expanded="open"
       @click.stop="toggle"
     >
-      <span class="composer-model-dot" aria-hidden="true"></span>
-      <span v-if="providerLabel" class="composer-chip-provider">{{ providerLabel }}</span>
-      <span v-if="providerLabel && label" class="composer-chip-sep"> · </span>
+      <svg v-if="modelLabel && ['claude', 'opencode', 'codex'].includes(provider)"
+        class="composer-provider-mark" :data-provider="provider" width="16" height="16"
+        viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true">
+        <use :href="`${marks}#${provider}`" />
+      </svg>
+      <span v-else-if="providerLabel" class="composer-chip-provider">{{ providerLabel }}</span>
       <span v-if="label || !providerLabel" class="composer-chip-label">{{ label || 'Loading model…' }}</span>
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 9 5 5 5-5" /></svg>
     </button>

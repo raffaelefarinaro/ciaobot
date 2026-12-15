@@ -1236,6 +1236,7 @@
                  levels, Option+M) is unchanged; it opens upward from here. -->
             <ComposerModelPicker
               v-model:open="showModelPicker"
+              :provider="activeBucket"
               :provider-label="chipProviderLabel"
               :model-label="chipModelLabel"
               :thinking-label="chipThinkingLabel"
