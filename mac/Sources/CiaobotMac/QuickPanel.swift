@@ -76,11 +76,12 @@ enum QuickPanelLayout {
     static let nativeRowHeight: CGFloat = 72
     /// Above the page's 460 pt layer height.
     static let maxHeight: CGFloat = 520
-    static let topInsetFraction: CGFloat = 0.2
-    /// The page's composer radius (`--radius-composer` in web/src/styles/app.css).
-    static let composerRadius: CGFloat = 28
-    /// The page's padding around the composer (`.quick-entry`, `--space-3`).
-    static let pageInset: CGFloat = 12
+    /// Gap above the bottom of the visible frame (and the Dock when shown).
+    static let bottomInset: CGFloat = 16
+    /// The page's desktop composer radius (`--radius-composer` in web/src/styles/app.css).
+    static let composerRadius: CGFloat = 15
+    /// The page's padding around the composer (`.quick-entry`, `--space-5`).
+    static let pageInset: CGFloat = 24
 
     /// Concentric with the composer across its side and bottom inset (its radius
     /// plus the page's inset), capped at half the height so a short native row
@@ -339,11 +340,9 @@ final class QuickEntryPanelHost: NSObject, QuickPanelHosting, NSWindowDelegate {
     func setContentHeight(_ height: CGFloat) {
         contentHeight = height
         guard let panel else { return }
-        // Height changes keep the top edge fixed.
+        // Height changes keep the bottom edge fixed, growing upward.
         var frame = panel.frame
-        let top = frame.maxY
         frame.size.height = height
-        frame.origin.y = top - height
         panel.setFrame(frame, display: true)
         applyCornerRadius()
     }
@@ -354,8 +353,8 @@ final class QuickEntryPanelHost: NSObject, QuickPanelHosting, NSWindowDelegate {
         applyState()
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
         if let visible = screen?.visibleFrame {
-            let top = visible.maxY - visible.height * QuickPanelLayout.topInsetFraction
-            panel.setFrame(NSRect(x: visible.midX - QuickPanelLayout.width / 2, y: top - contentHeight,
+            let bottom = visible.minY + QuickPanelLayout.bottomInset
+            panel.setFrame(NSRect(x: visible.midX - QuickPanelLayout.width / 2, y: bottom,
                                   width: QuickPanelLayout.width, height: contentHeight), display: true)
         }
         applyCornerRadius()

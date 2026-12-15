@@ -250,14 +250,18 @@ onBeforeUnmount(() => {
 /* Content-sized, so the measured height is the header's and the composer's. */
 .quick-entry {
   flex: 0 0 auto;
-  padding: var(--space-3);
+  padding: var(--space-5);
+}
+@media (max-width: 480px) {
+  .quick-entry { padding: var(--space-4); }
 }
 /* Shown in every state, so an error line still reads as Ciaobot's. */
 .quick-entry-header {
   display: flex;
   align-items: center;
-  padding: 0 var(--space-1);
-  margin-bottom: var(--space-2);
+  justify-content: center;
+  padding: 0;
+  margin-bottom: var(--space-3);
 }
 .quick-entry-alert {
   display: flex;
