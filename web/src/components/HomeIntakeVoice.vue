@@ -2,7 +2,7 @@
   <ChatVoiceButtons
     :has-draft="hasDraft"
     :dictating="voice.inline"
-    :available="!blocked"
+    :available="!blocked && !voice.micBusy"
     @dictate="voice.inline ? voice.submit() : startDictation()"
     @cancel="voice.requestEnd"
     @start="emit('start')"

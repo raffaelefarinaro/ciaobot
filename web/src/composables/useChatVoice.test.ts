@@ -10,11 +10,11 @@ const post = vi.fn()
 const conversation = vi.fn()
 const send = vi.fn(() => true)
 const draft = vi.fn()
-function pane(key: string, native = true) {
+function pane(key: string, native = true, dictationOnly = false) {
   if (native) vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: {
     postMessage: (message: { op: string }) => (message.op === 'conversation' ? conversation : post)(message),
   } } })
-  const state = reactive({ active: true, blocked: false, hasDraft: false, loading: false, streaming: false, update: '',
+  const state = reactive({ dictationOnly, active: true, blocked: false, hasDraft: false, loading: false, streaming: false, update: '',
     queued: false, liveText: '', reply: { key: 'old', text: 'Old reply' } })
   let voice!: ReturnType<typeof useChatVoice>
   const wrapper = mount(defineComponent({ setup() {
@@ -62,6 +62,22 @@ test('dictation replaces a draft selection live and preserves surrounding whites
   expect(p.voice.inline).toBe(false)
   expect(draft.mock.calls).toEqual([['  ask Ada Lovelace now\n', 'send']])
   p.close()
+})
+
+test('a comment cannot take over the chat microphone or lose Add while Stop is pending', () => {
+  const chat = pane('chat')
+  const comment = pane('comment', true, true)
+  chat.voice.start(true)
+  comment.voice.start(true)
+  expect(comment.voice.inline).toBe(false)
+  chat.close()
+  comment.voice.start(true)
+  event('partial', 'check')
+  comment.voice.submit()
+  comment.voice.sendDictation()
+  event('final', 'check this')
+  expect(draft.mock.calls).toEqual([['check this', 'send']])
+  comment.close()
 })
 
 test('failed capture leaves the composer mounted, even before the first word', () => {

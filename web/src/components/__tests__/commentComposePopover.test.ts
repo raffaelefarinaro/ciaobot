@@ -76,7 +76,31 @@ describe('CommentComposePopover', () => {
     expect(document.body.textContent).toContain('Cancel')
     expect(document.body.textContent).not.toMatch(/^"/)
     expect(document.body.querySelector('.compose-input')).not.toBeNull()
+    expect(document.querySelector('.compose .dictate')).toBeNull()
     wrapper.unmount()
+  })
+
+  it('dictates into the selected text and waits for final speech before adding a comment', async () => {
+    const postMessage = vi.fn()
+    vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
+    const wrapper = mountCompose({ modelValue: 'Explain this' })
+    await vi.waitFor(() => expect(composeEl()?.querySelector('[aria-label="Dictate"]')).toBeTruthy())
+    const input = composeEl()!.querySelector('textarea')!
+    input.setSelectionRange(8, 12)
+    composeEl()!.querySelector<HTMLButtonElement>('[aria-label="Dictate"]')!.click()
+    const { id } = postMessage.mock.calls.find(([m]) => m.op === 'listen')![0]
+    const speech = (type: string, text: string) => window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text } }))
+    speech('partial', 'why')
+    await nextTick()
+    expect(input.value).toBe('Explain why')
+    expect(composeEl()!.querySelector('.voice-start')).toBeNull()
+    composeEl()!.querySelector<HTMLButtonElement>('.primary')!.click()
+    expect(wrapper.emitted('save')).toBeUndefined()
+    expect(postMessage).toHaveBeenCalledWith({ op: 'finish', id })
+    speech('final', 'why please')
+    await nextTick()
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['Explain why please'])
+    expect(wrapper.emitted('save')).toHaveLength(1)
   })
 
   it('exposes dialog semantics and keeps keyboard focus in the composer', async () => {

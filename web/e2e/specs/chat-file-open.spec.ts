@@ -214,9 +214,12 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // (ComposerModelPicker.vue) replaces Home's duplicate chip and picker
   // lifecycle: a local build measured 291,631 on 2026-12-15 (CI measured
   // 292,710 on the first version before trimming), so the budget moves to
-  // 293,000. Raise only with a measurement, not to silence a regression.
+  // 293,000. Comment dictation keeps its voice component lazy, but the new
+  // chunk shifted the shared build: a local build measured 292,985 on
+  // 2026-12-15, so the budget moves to 294,000. Raise only with a measurement,
+  // not to silence a regression.
   console.log(`bundle budget: Home ${compressedHomeBytes} compressed bytes`)
-  expect(compressedHomeBytes).toBeLessThan(293_000)
+  expect(compressedHomeBytes).toBeLessThan(294_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /Model for the new chat/ }).click()
