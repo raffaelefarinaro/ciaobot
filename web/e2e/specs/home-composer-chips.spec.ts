@@ -17,7 +17,7 @@ for (const width of [320, 360, 390]) {
       await boot(page, '/', '#home-intake-prompt')
       const prompt = page.locator('#home-intake-prompt')
       await prompt.fill('Draft the launch note for Friday')
-      const model = page.locator('.home-intake-model-trigger')
+      const model = page.locator('.model-picker-summary')
       await expect(model).toContainText('Synthetic Model')
       expect(await spillingComposerChips(page)).toEqual([])
       for (const chip of [page.locator('.home-intake-project'), model]) {
@@ -51,14 +51,14 @@ for (const width of [320, 360]) {
       })
       await boot(page, '/', '#home-intake-prompt')
       const bar = page.locator('.home-intake .composer-bar')
-      await expect(page.locator('.home-intake-model-trigger')).toContainText('Synthetic Model')
+      await expect(page.locator('.model-picker-summary')).toContainText('Synthetic Model')
       for (const draft of ['', 'Draft the launch note for Friday']) {
         await page.locator('#home-intake-prompt').fill(draft)
         await expect(bar.getByRole('button', { name: 'Dictate' })).toBeVisible()
         await expect(bar.getByRole('button', { name: 'Start voice mode' })).toHaveCount(draft ? 0 : 1)
         await expect(bar.getByRole('button', { name: 'Send', exact: true })).toHaveCount(draft ? 1 : 0)
         expect(await spillingComposerChips(page)).toEqual([])
-        for (const chip of [page.locator('.home-intake-project'), page.locator('.home-intake-model-trigger')]) {
+        for (const chip of [page.locator('.home-intake-project'), page.locator('.model-picker-summary')]) {
           expect((await chip.locator('.composer-chip-label').first().boundingBox())!.width).toBeGreaterThan(16)
         }
         for (const control of await bar.locator('button:visible').all()) {

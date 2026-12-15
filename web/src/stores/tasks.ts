@@ -206,7 +206,10 @@ export const useTaskStore = defineStore('tasks', () => {
     status.value = await api.get<StatusResponse>('/api/status')
   }
 
-  async function fetchModels(workspace = projects.activeWorkspace): Promise<ModelFetchResult> {
+  async function fetchModels(
+    workspace = projects.activeWorkspace,
+    options: { refresh?: boolean } = {},
+  ): Promise<ModelFetchResult> {
     if (!modelWorkspaceEligible.value || workspace !== projects.activeWorkspace) {
       return { status: 'superseded', workspace, generation: null }
     }
@@ -219,7 +222,9 @@ export const useTaskStore = defineStore('tasks', () => {
     modelResult.value = null
     modelStale.value = models.value !== null
     try {
-      const response = await api.get<ModelsResponse>(`/api/models?${new URLSearchParams({ workspace })}`)
+      const query = new URLSearchParams({ workspace })
+      if (options.refresh) query.set('refresh', '1')
+      const response = await api.get<ModelsResponse>(`/api/models?${query}`)
       if (!current()) return { status: 'superseded', workspace, generation }
       models.value = withoutProviderCatalogs(response, [...new Set([...uncertainAtStart, ...uncertainModelProviders.value])])
       modelResult.value = 'success'
