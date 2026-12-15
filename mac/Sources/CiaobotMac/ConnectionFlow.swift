@@ -136,12 +136,25 @@ enum PersistentSignInCopy {
 final class SessionViewTracker {
     static let pollInterval: TimeInterval = 0.01
 
-    private weak var view: AnyObject?
+    private final class WeakBox {
+        weak var value: AnyObject?
+        init(_ value: AnyObject) { self.value = value }
+    }
 
-    var isReleased: Bool { view == nil }
+    private weak var view: AnyObject?
+    /// Other views on the same store (the New Chat panel's page). Forget
+    /// waits for every one of them, not just the main view.
+    private var auxiliary: [WeakBox] = []
+
+    var isReleased: Bool { view == nil && auxiliary.allSatisfy { $0.value == nil } }
 
     func attach(_ view: AnyObject) {
         self.view = view
+    }
+
+    func attachAuxiliary(_ view: AnyObject) {
+        auxiliary.removeAll { $0.value == nil }
+        auxiliary.append(WeakBox(view))
     }
 
     func whenReleased(timeout: TimeInterval, completion: @escaping (Bool) -> Void) {
@@ -149,7 +162,7 @@ final class SessionViewTracker {
     }
 
     private func poll(deadline: Date, completion: @escaping (Bool) -> Void) {
-        if view == nil {
+        if isReleased {
             completion(true)
             return
         }

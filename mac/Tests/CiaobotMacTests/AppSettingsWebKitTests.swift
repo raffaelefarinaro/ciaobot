@@ -457,6 +457,50 @@ final class AppSettingsWebKitTests: XCTestCase {
         XCTAssertEqual(login.state, .enabled)
     }
 
+    func testNewChatShortcutOpSpendsAClickAndValidatesItsKeys() throws {
+        let fake = FakeNewChatShortcutControl()
+        let controller = MenuBarController(
+            status: AppSessionStatus(), statusItemFactory: FakeStatusItemFactory(), image: nil,
+            openWindow: {}, quit: {}, newChatShortcut: fake
+        )
+        controller.start()
+        defer { controller.stop() }
+        let h = try makeHarness(deviceSettings: controller)
+        try load(h)
+
+        func send(_ body: [String: Any], main: Bool = true, host: String = "example.com") -> [String: Any]? {
+            if case .success(let snapshot) = h.coordinator.handleAppSettingsMessage(
+                isMainFrame: main, scheme: "https", host: host, port: 443, view: h.webView, body: body
+            ) { return snapshot }
+            return nil
+        }
+
+        XCTAssertNil(send(["op": "setNewChatShortcut", "id": "off"]), "No click, no change.")
+        XCTAssertEqual(fake.setShortcutCalls, [])
+
+        click(h)
+        XCTAssertNil(send(["op": "setNewChatShortcut", "id": 3]))
+        XCTAssertNil(send(["op": "setNewChatShortcut"]))
+        XCTAssertNil(send(["op": "setNewChatShortcut", "id": "off", "x": 1]))
+        XCTAssertNil(send(["op": "setNewChatShortcut", "id": ""]))
+        XCTAssertNil(send(["op": "setNewChatShortcut", "id": String(repeating: "a", count: 41)]))
+        XCTAssertNil(send(["op": "setNewChatShortcut", "id": "bogus"]))
+        XCTAssertEqual(fake.setShortcutCalls, [])
+
+        // The refusals above left the click unspent.
+        let reply = try XCTUnwrap(send(["op": "setNewChatShortcut", "id": "off"]))
+        XCTAssertEqual((reply["newChatShortcut"] as? [String: Any])?["selected"] as? String, "off")
+        XCTAssertEqual(fake.setShortcutCalls, [.off])
+        XCTAssertNil(send(["op": "setNewChatShortcut", "id": "option-command-j"]), "The click was spent.")
+        XCTAssertEqual(fake.setShortcutCalls, [.off])
+
+        click(h)
+        XCTAssertNil(send(["op": "setNewChatShortcut", "id": "off"], main: false))
+        click(h)
+        XCTAssertNil(send(["op": "setNewChatShortcut", "id": "off"], host: "evil.example"))
+        XCTAssertEqual(fake.setShortcutCalls, [.off])
+    }
+
     func testIframeCallIsRefusedEvenWithAGesture() throws {
         let h = try makeHarness()
         try load(h, body: "<iframe id='f' srcdoc='<p>frame</p>'></iframe>")

@@ -29,25 +29,47 @@
       @toggle="write('setShowInMenuBar', !showInMenuBar)"
     />
   </div>
+  <div v-if="shortcut" class="device-row">
+    <div>
+      <h3 class="section-title">New chat shortcut</h3>
+      <p id="mac-new-chat-shortcut-detail" class="hint">{{ shortcutDetail }}</p>
+    </div>
+    <!-- Plain buttons, not SettingsRadioGroup: its arrow keys select without a
+         click, and the Mac app refuses an action without a trusted click. -->
+    <div class="device-choices" role="group" aria-label="New chat shortcut" aria-describedby="mac-new-chat-shortcut-detail">
+      <button
+        v-for="choice in shortcut.choices" :key="choice.id"
+        type="button" class="btn-small"
+        :aria-pressed="choice.id === shortcut.selected" :disabled="!!pending"
+        @click="writeShortcut(choice.id)"
+      >{{ choice.title }}</button>
+    </div>
+  </div>
   <p v-if="error" class="action-result" role="alert">{{ error }}</p>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  MAC_APP_SETTINGS_CHANGED, readMacAppSettings, requestMacDevicePreference,
+  MAC_APP_SETTINGS_CHANGED, readMacAppSettings, requestMacDevicePreference, requestMacNewChatShortcut,
   type MacAppSettings, type MacDevicePreference,
 } from '../../lib/macAppSettings'
 import SettingsSwitch from './SettingsSwitch.vue'
 
 const emit = defineEmits<{ summary: [value: { login: string; menuBar: string }] }>()
 const snapshot = ref<MacAppSettings | null>(null)
-const pending = ref<MacDevicePreference | null>(null)
+const pending = ref<MacDevicePreference | 'setNewChatShortcut' | null>(null)
 const loaded = ref(false)
 const error = ref('')
 const login = computed(() => snapshot.value?.startAtSignIn)
 const loginEnabled = computed(() => login.value?.enabled ?? null)
 const showInMenuBar = computed(() => snapshot.value?.showInMenuBar ?? null)
+const shortcut = computed(() => snapshot.value?.newChatShortcut ?? null)
+const shortcutDetail = computed(() => {
+  if (!shortcut.value?.available) return 'macOS refused this shortcut; another app has registered it.'
+  if (shortcut.value.selected === 'off') return 'Off. Use New Chat… in the Ciaobot menu.'
+  return 'Opens a new chat over any app.'
+})
 const loginDetail = computed(() => {
   if (!loaded.value) return 'Checking macOS login items…'
   if (login.value?.detail) return login.value.detail
@@ -83,11 +105,22 @@ async function refresh(): Promise<void> {
 }
 
 async function write(op: MacDevicePreference, on: boolean): Promise<void> {
+  await apply(op, () => requestMacDevicePreference(op, on))
+}
+
+async function writeShortcut(id: string): Promise<void> {
+  await apply('setNewChatShortcut', () => requestMacNewChatShortcut(id))
+}
+
+async function apply(
+  op: MacDevicePreference | 'setNewChatShortcut',
+  request: () => Promise<MacAppSettings | null>,
+): Promise<void> {
   if (pending.value) return
   pending.value = op
   error.value = ''
   const current = ++sequence
-  const next = await requestMacDevicePreference(op, on)
+  const next = await request()
   if (current === sequence && next) snapshot.value = next
   if (!next) {
     error.value = 'The Mac app did not change this setting. Try again or check the Ciaobot menu.'
@@ -121,6 +154,13 @@ onBeforeUnmount(() => {
 .device-row > div { min-width: 0; overflow-wrap: anywhere; }
 .device-row :deep(.settings-switch) { margin-inline-start: auto; }
 .device-row .section-title { margin-bottom: var(--space-1); }
+.device-choices { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.device-choices .btn-small { min-height: var(--touch); }
+.device-choices .btn-small[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg2));
+  color: var(--fg);
+}
 @container chat-pane (max-width: 360px) {
   .device-row { gap: var(--space-2); }
 }
