@@ -59,16 +59,57 @@ struct VoiceActivation {
     }
 }
 
+/// A web view's native voice session that another one can take over.
 @MainActor
-final class VoiceBridge: NSObject, WKScriptMessageHandler {
+protocol VoiceSessionOwner: AnyObject {
+    /// Stop capture and playback now: another web view is starting its own.
+    func yieldVoice()
+}
+
+/// The Mac has one microphone and one speaker, so only one web view (the main
+/// window or the New Chat panel) runs native voice at a time. A user-started
+/// request (an activated listen, or a reply that monitors the microphone)
+/// claims it and stops the previous owner first; plain read-aloud only takes
+/// it when nobody holds it, so it never stops another window's dictation.
+@MainActor
+final class VoiceOwnership {
+    static let shared = VoiceOwnership()
+    private weak var owner: VoiceSessionOwner?
+
+    nonisolated init() {}
+
+    func claim(_ claimant: VoiceSessionOwner) {
+        let previous = owner
+        owner = claimant
+        if let previous, previous !== claimant { previous.yieldVoice() }
+    }
+
+    func claimIfFree(_ claimant: VoiceSessionOwner) {
+        if owner == nil { owner = claimant }
+    }
+
+    func release(_ claimant: VoiceSessionOwner) {
+        if owner === claimant { owner = nil }
+    }
+
+    var current: VoiceSessionOwner? { owner }
+}
+
+@MainActor
+final class VoiceBridge: NSObject, WKScriptMessageHandler, VoiceSessionOwner {
+    static let movedText = "Voice moved to another Ciaobot window."
+    static let panelClosedText = "Voice stopped when the panel closed."
     private static let log = Logger(subsystem: "app.ciaobot.voice", category: "handoff")
     private weak var coordinator: WebWindow.Coordinator?
     private var observations = Set<AnyCancellable>()
     private var voice: NativeVoice?
     private var activation = VoiceActivation()
+    private let ownership: VoiceOwnership
 
-    init(controller: WKUserContentController, coordinator: WebWindow.Coordinator) {
+    init(controller: WKUserContentController, coordinator: WebWindow.Coordinator,
+         ownership: VoiceOwnership? = nil) {
         self.coordinator = coordinator
+        self.ownership = ownership ?? .shared
         super.init()
         controller.add(self, name: "ciaoVoice")
         // Page scripts cannot manufacture activation by posting to the intent
@@ -105,6 +146,19 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         activation.clear()
         voice?.reset()
         voice = nil
+        ownership.release(self)
+    }
+
+    /// Stops a live session and tells the page why, unlike `reset`, which
+    /// relies on the page seeing its own hide.
+    func stop(_ text: String) {
+        voice?.yield(text)
+        reset()
+    }
+
+    func yieldVoice() {
+        Self.log.notice("Voice moved to another web view")
+        stop(Self.movedText)
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -143,6 +197,9 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         let activated = visible && (op == "listen" ? activation.consume() :
             (op == "speak" || op == "monitor") && activation.canMonitor())
         activation.interrupt(op)
+        // Only a user-started request takes the microphone from another web view.
+        if (op == "listen" || op == "speak") && activated { ownership.claim(self) }
+        else if op == "speak" { ownership.claimIfFree(self) }
         if op == "listen" || op == "speak" || op == "cancel" || op == "stop" {
             Self.log.notice("Voice \(op, privacy: .public); visible: \(visible); authorized: \(activated)")
         }

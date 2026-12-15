@@ -30,7 +30,9 @@ concurrency:
 # a web file the Mac tests pin (the engine colour table
 # `web/src/lib/workspaceColors.ts`, and the composer radius and /quick inset in
 # `web/src/styles/app.css` and `web/src/components/QuickEntryView.vue` that
-# the New Chat panel's corner mirrors), per the `mac-scope` detector; and always
+# the New Chat panel's corner mirrors, and the panel's voice handoff in
+# `web/src/lib/voiceHandoff.ts` and `web/src/lib/quickPanelBridge.ts`), per the
+# `mac-scope` detector; and always
 # on release PRs and manual runs. The app bundle includes the full engine, so
 # `mac-app` builds it whenever it runs on macOS. Other changes under `ciao/` or
 # `web/` alone do not trigger `mac-app` on a develop PR (#3128 M4); the engine
@@ -386,7 +388,7 @@ jobs:
             exit 1
           fi
         done
-        mac_paths="$(git diff --no-renames --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}" -- mac/ web/src/lib/workspaceColors.ts web/src/styles/app.css web/src/components/QuickEntryView.vue pyproject.toml uv.lock)"
+        mac_paths="$(git diff --no-renames --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}" -- mac/ web/src/lib/workspaceColors.ts web/src/styles/app.css web/src/components/QuickEntryView.vue web/src/lib/voiceHandoff.ts web/src/lib/quickPanelBridge.ts pyproject.toml uv.lock)"
         if [[ -n "$mac_paths" ]]; then
           printf 'mac_changed=true\n' >> "$GITHUB_OUTPUT"
         else

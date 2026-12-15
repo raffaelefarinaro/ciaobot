@@ -508,6 +508,8 @@ def _run_mac_detector(
         ("engine_colors", "true"),
         ("composer_radius", "true"),
         ("quick_inset", "true"),
+        ("voice_handoff", "true"),
+        ("quick_bridge", "true"),
         ("pyproject", "true"),
         ("uv_lock", "true"),
         ("ciao", "false"),
@@ -531,6 +533,8 @@ def test_mac_change_detector_uses_pr_three_dot_diff(
         "web/src/lib/workspaceColors.ts": "c",
         "web/src/styles/app.css": "s",
         "web/src/components/QuickEntryView.vue": "q",
+        "web/src/lib/voiceHandoff.ts": "v",
+        "web/src/lib/quickPanelBridge.ts": "b",
         "pyproject.toml": "p",
         "uv.lock": "l",
         "ciao/a.py": "c",
@@ -563,6 +567,12 @@ def test_mac_change_detector_uses_pr_three_dot_diff(
     elif change == "quick_inset":
         head = _commit_file(
             repo, "web/src/components/QuickEntryView.vue", "changed", "quick inset"
+        )
+    elif change == "voice_handoff":
+        head = _commit_file(repo, "web/src/lib/voiceHandoff.ts", "changed", "voice event")
+    elif change == "quick_bridge":
+        head = _commit_file(
+            repo, "web/src/lib/quickPanelBridge.ts", "changed", "created voice flag"
         )
     elif change == "pyproject":
         head = _commit_file(repo, "pyproject.toml", "changed", "pyproject change")

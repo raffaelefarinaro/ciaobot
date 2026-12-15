@@ -223,9 +223,9 @@ The engine release carries the wheel and the stamped `install.sh` that pins it. 
   Mac app in `mac/` is built by its own `mac-app` job (`swift test`,
   `swift build`, `scripts/build-app.sh`, which builds the bundled engine, the
   asset test and a plist lint on `macos-15`), which runs on develop PRs whose
-  three-dot diff changes `mac/`, `pyproject.toml`, `uv.lock` or
-  `web/src/lib/workspaceColors.ts`, the engine colour table it pins (decided by
-  the fast `mac-scope` detector), and on every release PR and manual
+  three-dot diff changes `mac/`, `pyproject.toml`, `uv.lock` or a web file the
+  Mac tests pin (listed in [mac/AGENTS.md](../mac/AGENTS.md); decided by the
+  fast `mac-scope` detector), and on every release PR and manual
   run; other develop PRs run only its scope check, on Linux. Changes under `ciao/` or
   `web/` alone therefore do not trigger `mac-app` on a develop PR (#3128 M4); the
   engine build of such changes runs on release PRs and manual dispatch. The engine
@@ -288,7 +288,7 @@ applies protection to both branches. The checked-in declaration adds
 `linux-e2e` to develop's required contexts; without a `web/` change it still
 reports the scope check and skips the expensive steps. `mac-app` is required
 on both branches: on develop PRs without a change to `mac/`, `pyproject.toml`,
-`uv.lock` or `web/src/lib/workspaceColors.ts`, it reports only the scope check.
+`uv.lock` or a web file the Mac tests pin, it reports only the scope check.
 Activating `mac-app` in branch protection is a separate admin action, after it
 has reported on a PR. `linux-install-smoke` is likewise required on both
 branches, with no scope condition. Activating its context after the workflow

@@ -32,6 +32,35 @@ final class AppSessionStatus: ObservableObject {
     /// Invalidates a queued attach load when a newer selection or connection
     /// change supersedes it.
     private var chatNavigationGeneration = 0
+    /// A chat the New Chat panel created with Start voice mode. Once its
+    /// document has loaded in the main view, the page is asked to open voice
+    /// mode (`ciaobot-voice-start`, web/src/lib/voiceHandoff.ts). Any newer
+    /// navigation request or connection change drops it.
+    private var pendingVoiceStart: (chatID: String, url: URL)?
+    private var voiceStartObservation: AnyObject?
+
+    /// Event the PWA's main document listens for (web/src/lib/voiceHandoff.ts).
+    static let voiceStartEvent = "ciaobot-voice-start"
+
+    /// Seams for the voice handoff. Production observes `isLoading` and
+    /// dispatches the event in the page world; tests replace them.
+    var observeLoading: (WKWebView, @escaping @MainActor (Bool) -> Void) -> AnyObject = { webView, changed in
+        webView.observe(\.isLoading, options: [.initial, .new]) { view, _ in
+            let loading = view.isLoading
+            MainActor.assumeIsolated { changed(loading) }
+        }
+    }
+    var documentURL: (WKWebView) -> URL? = { $0.url }
+    var dispatchVoiceStart: (WKWebView, String, String) -> Void = { webView, chatID, path in
+        webView.callAsyncJavaScript(
+            """
+            if (location.pathname !== path) return;
+            window.dispatchEvent(new CustomEvent(name, { detail: { chatId } }));
+            """,
+            arguments: ["name": AppSessionStatus.voiceStartEvent, "chatId": chatID, "path": path],
+            in: nil, in: .page, completionHandler: nil
+        )
+    }
 
     /// The one place a chat URL is handed to this session's own view.
     /// Production calls `WKWebView.load`; tests replace it to observe the exact
@@ -54,6 +83,7 @@ final class AppSessionStatus: ObservableObject {
         }
         pendingPicker = nil
         pendingChatURL = nil
+        dropVoiceStart()
         chatNavigationGeneration += 1
         currentOrigin = origin
         self.dataStore = dataStore
@@ -68,6 +98,7 @@ final class AppSessionStatus: ObservableObject {
         tlsIdentity = nil
         webView = nil
         pendingChatURL = nil
+        dropVoiceStart()
         chatNavigationGeneration += 1
         connection = .disconnected
     }
@@ -92,6 +123,7 @@ final class AppSessionStatus: ObservableObject {
                   self.currentOrigin?.canonicalKey == origin.canonicalKey,
                   let webView = self.webView else { return }
             self.loadChatURL(webView, url)
+            self.watchVoiceStart(webView, url: url, generation: generation)
         }
     }
 
@@ -100,11 +132,13 @@ final class AppSessionStatus: ObservableObject {
     /// view's navigation delegate then re-checks it like any other navigation.
     /// If the view is not attached yet, the request is queued for the next
     /// attach on this same origin and reported as accepted, not as opened.
+    /// `startVoice`: the New Chat panel's Start voice mode created the chat;
+    /// its page opens voice mode once loaded.
     @discardableResult
-    func openChat(chatID: String) -> Bool {
+    func openChat(chatID: String, startVoice: Bool = false) -> Bool {
         guard let origin = currentOrigin,
               let url = ChatLink.url(origin: origin, chatID: chatID) else { return false }
-        openChatURL(url)
+        openChatURL(url, voiceChatID: startVoice ? chatID : nil)
         return true
     }
 
@@ -180,13 +214,49 @@ final class AppSessionStatus: ObservableObject {
         }
     }
 
-    private func openChatURL(_ url: URL) {
+    private func openChatURL(_ url: URL, voiceChatID: String? = nil) {
         chatNavigationGeneration += 1
+        dropVoiceStart()
+        if let voiceChatID { pendingVoiceStart = (voiceChatID, url) }
         guard let webView else {
             pendingChatURL = url
             return
         }
         pendingChatURL = nil
         loadChatURL(webView, url)
+        watchVoiceStart(webView, url: url, generation: chatNavigationGeneration)
+    }
+
+    private func dropVoiceStart() {
+        pendingVoiceStart = nil
+        voiceStartObservation = nil
+    }
+
+    /// Waits for the load that `loadChatURL` started to finish, then asks
+    /// that document to start voice mode, once. A load that ends anywhere but
+    /// the chat drops the request.
+    private func watchVoiceStart(_ webView: WKWebView, url: URL, generation: Int) {
+        guard let pending = pendingVoiceStart, pending.url == url, let origin = currentOrigin else { return }
+        var sawLoading = false
+        voiceStartObservation = observeLoading(webView) { [weak self, weak webView] loading in
+            guard let self, let webView else { return }
+            if loading {
+                sawLoading = true
+                return
+            }
+            guard sawLoading else { return }
+            guard self.chatNavigationGeneration == generation, self.webView === webView,
+                  self.currentOrigin == origin, let pending = self.pendingVoiceStart, pending.url == url else {
+                return
+            }
+            // Released on the next turn, not inside its own callback.
+            let finished = self.voiceStartObservation
+            DispatchQueue.main.async { withExtendedLifetime(finished) {} }
+            self.dropVoiceStart()
+            guard let loaded = self.documentURL(webView),
+                  origin.navigation(loaded, userInitiated: false) == .inWindow,
+                  loaded.path == url.path else { return }
+            self.dispatchVoiceStart(webView, pending.chatID, url.path)
+        }
     }
 }

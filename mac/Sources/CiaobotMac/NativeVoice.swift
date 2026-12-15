@@ -62,6 +62,16 @@ final class NativeVoice {
         stopPlayback()
     }
 
+    /// Ends a live capture or playback for a native reason (another web view
+    /// took the microphone, the New Chat panel closed) and tells the page with
+    /// one `error` for its request, so it leaves the listening state and keeps
+    /// what it already heard. Idle: nothing is emitted.
+    func yield(_ text: String) {
+        let live = recording != nil || playback != nil || promoted ? id : nil
+        reset()
+        if let live { emit(["id": live, "type": "error", "text": text]) }
+    }
+
     private func stopPlayback() {
         retry?.cancel()
         retry = nil
