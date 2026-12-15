@@ -107,7 +107,6 @@
           :model-value="modelView.activeModel"
           :active-models="modelView.activeModel ? [modelView.activeModel] : []"
           :sections="modelSections"
-          placeholder="Model"
           :reset-key="tasks.modelTransition"
           :refreshing="modelsRefreshing"
           @select="selectModel"

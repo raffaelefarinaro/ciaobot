@@ -1243,7 +1243,6 @@
               :active-models="activeModelHighlights"
               :sections="pickerModelSections"
               :filter-section="capabilityPickerSection"
-              placeholder="Model"
               :labelled-by="isRecoveryPicker ? domId('model-picker-recovery-title') : ''"
               :described-by="isRecoveryPicker ? domId('model-picker-recovery-note') : ''"
               :refreshing="modelsRefreshing"

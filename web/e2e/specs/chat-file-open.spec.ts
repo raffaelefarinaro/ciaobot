@@ -157,11 +157,15 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   // Dictate and Start voice mode (#4074) share the composer dictation code,
   // which moves out of ChatPanel into a chunk of its own: CI measured 439,077
   // on 2026-12-14 (a local build: 435,405 before, 437,112 after), so the
-  // budget moves to 440,000.
+  // budget moves to 440,000. The shared composer model picker moves the chip,
+  // picker lifecycle and focus handling into ComposerModelPicker.vue for Home
+  // and chat: a local build measured 438,223 on 2026-12-15 (CI measured
+  // 440,541 on the first version before trimming), so the budget moves to
+  // 441,000.
   const chatBytes = compressedBytes(assets)
   // Printed so a CI log records the measurement a budget change cites.
   console.log(`bundle budget: direct chat ${chatBytes} compressed bytes`)
-  expect(chatBytes).toBeLessThan(440_000)
+  expect(chatBytes).toBeLessThan(441_000)
 })
 
 test('Home loads chat and file code only when the user needs it', async ({ page }, testInfo) => {
@@ -206,10 +210,13 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // bridge, which a browser lacks; what Home always ships is the intake's
   // voice wiring and the main window's voice-mode handoff listener: CI
   // measured 291,144 on 2026-12-14 (a local build: 289,547 before, 290,376
-  // after), so the budget moves to 292,000. Raise only with a measurement, not to silence a
-  // regression.
+  // after), so the budget moves to 292,000. The shared composer model picker
+  // (ComposerModelPicker.vue) replaces Home's duplicate chip and picker
+  // lifecycle: a local build measured 291,631 on 2026-12-15 (CI measured
+  // 292,710 on the first version before trimming), so the budget moves to
+  // 293,000. Raise only with a measurement, not to silence a regression.
   console.log(`bundle budget: Home ${compressedHomeBytes} compressed bytes`)
-  expect(compressedHomeBytes).toBeLessThan(292_000)
+  expect(compressedHomeBytes).toBeLessThan(293_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /Model for the new chat/ }).click()
