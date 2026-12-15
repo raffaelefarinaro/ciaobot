@@ -20,7 +20,7 @@ async function checkChip(page: Page, chip: Locator) {
   await expect(modelPart).toHaveText('Synthetic Model')
   // A long name may ellipsise on a phone, but at least ~8 characters show.
   expect((await modelPart.boundingBox())!.width).toBeGreaterThanOrEqual(48)
-  await expect(chip.locator('.composer-provider-mark[data-provider="claude"]')).toBeVisible()
+  await expect(chip.locator('.composer-provider-mark[data-provider="claude"] use')).toBeVisible()
   await expect(chip).toHaveText('Synthetic Model')
   const closed = await box(chip)
   await chip.click()
