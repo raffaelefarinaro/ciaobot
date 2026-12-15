@@ -28,7 +28,7 @@
           @click="startEditingText"
           title="Edit"
           aria-label="Edit"
-          :disabled="loading || !!error"
+          :disabled="loading || !!error || writePending"
         >Edit</button>
         <!-- File utilities share one menu, like the file viewer modal, instead
              of a row of look-alike icons. -->
@@ -399,6 +399,7 @@ const props = defineProps<{
   /** Mounted as the memory map's note tile: "Open in memory map" would open
    * the page it is already on, so the menu drops it. */
   inMemoryMap?: boolean
+  writePending?: boolean
   /** The close control's name; the chat's tile unpins, the map's closes. */
   closeLabel?: string
   /** Disable the close control while a pin write is in flight. */
@@ -1439,8 +1440,7 @@ watch(
     // not clobber an edit — or a comment the user is mid-way through writing
     // while the model works — so it waits for them to finish.
     if (isModified && (justStoppedStreaming || justFlippedModified)) {
-      if (isBusyAuthoring.value) deferredReload.value = true
-      else refresh()
+      refreshAfterWrite()
     }
   }
 )
@@ -1467,7 +1467,12 @@ watch(() => props.filePath, () => {
 // while a text edit or comment draft is open here, focus can sit on this
 // panel's own Save/Add-comment button rather than a textarea, so the global
 // handler would otherwise send the unrelated chat composer draft instead.
-defineExpose({ isBusyAuthoring })
+function refreshAfterWrite() {
+  if (isBusyAuthoring.value) deferredReload.value = true
+  else refresh()
+}
+
+defineExpose({ isBusyAuthoring, refreshAfterWrite })
 </script>
 
 <style scoped>
