@@ -276,6 +276,8 @@
       >
         <PinnedFilePanel
           v-if="mm.selectedNode"
+          ref="notePanel"
+          :write-pending="!!confirmingFact"
           :key="mm.selectedNode.id"
           :file-path="mm.selectedNode.id"
           in-memory-map
@@ -311,13 +313,25 @@
                   v-for="entry in mm.selectedNode.entryCoverage.stale_entries"
                   :key="entry.identity"
                 >
-                  <span class="mm-tile-entry-why">{{ entryReasonWords(entry) }}</span>
-                  <span class="mm-tile-entry-text">{{ entry.excerpt }}</span>
+                  <div class="mm-fact-copy">
+                    <span class="mm-tile-entry-why">{{ entryReasonWords(entry) }}</span>
+                    <span class="mm-tile-entry-text">{{ entry.excerpt }}</span>
+                  </div>
+                  <button
+                    v-if="entry.fact_id"
+                    type="button"
+                    class="btn-small"
+                    :aria-label="`Confirm: ${entry.excerpt}`"
+                    :disabled="!!confirmingFact || notePanel?.isBusyAuthoring || mm.loadedWorkspace !== store.activeWorkspace"
+                    @click="confirmFact(entry.fact_id)"
+                  >{{ confirmingFact === entry.fact_id ? 'Saving…' : 'Confirm' }}</button>
+                  <span v-else class="mm-hint">Use Edit to review the full entry and its verification date.</span>
                 </li>
               </ul>
               <p v-if="mm.selectedNode.entryCoverage.more_stale_entries" class="mm-hint">
                 And {{ mm.selectedNode.entryCoverage.more_stale_entries }} more.
               </p>
+              <p class="mm-fact-status" role="status" tabindex="-1" ref="factStatusEl">{{ factStatus }}</p>
             </div>
           </template>
           <template #after>
@@ -654,6 +668,44 @@ function openNoteOnMap(id: string) {
 function openNeighbor(id: string, event: Event) {
   detailReturnFocus.value = { id, el: (event.currentTarget as HTMLElement | null) }
   openNoteOnMap(id)
+}
+
+const notePanel = ref<InstanceType<typeof PinnedFilePanel> | null>(null)
+const confirmingFact = ref('')
+const factStatus = ref('')
+const factStatusEl = ref<HTMLElement | null>(null)
+watch([() => mm.selectedId, () => store.activeWorkspace], () => { factStatus.value = '' })
+
+async function confirmFact(factId: string) {
+  const workspace = store.activeWorkspace
+  const path = mm.selectedId
+  const panel = notePanel.value
+  if (!path || confirmingFact.value || panel?.isBusyAuthoring || workspace !== mm.loadedWorkspace) return
+  confirmingFact.value = factId
+  factStatus.value = ''
+  const stillOpen = () => workspace === store.activeWorkspace && path === mm.selectedId && panel === notePanel.value
+  try {
+    let conflict = false
+    try {
+      await api.post(`/api/memory/confirm-fact?workspace=${encodeURIComponent(workspace)}`, { path, fact_id: factId })
+    } catch (err) {
+      if ((err as { status?: number })?.status !== 409) {
+        if (stillOpen()) factStatus.value = 'Could not confirm this fact. Try again.'
+        return
+      }
+      conflict = true
+    }
+    if (workspace !== store.activeWorkspace) return
+    if (stillOpen()) panel?.refreshAfterWrite?.()
+    const refreshed = await mm.loadGraph(workspace, { background: true })
+    if (!stillOpen()) return
+    factStatus.value = conflict ? 'The note changed. Review it before confirming.' : 'Fact confirmed.'
+    if (refreshed === false) factStatus.value += ' Reopen the map to refresh the list.'
+    await nextTick()
+    if (document.activeElement === document.body) factStatusEl.value?.focus({ preventScroll: true })
+  } finally {
+    confirmingFact.value = ''
+  }
 }
 
 const deletingNote = ref(false)
@@ -1649,6 +1701,7 @@ function entryCoverageWords(cov: MemoryGraphEntryCoverage): string {
       : 'nothing in this note is written as a list item, so there is nothing to check fact by fact.')
   }
   const parts = [`${facts} fact${facts === 1 ? '' : 's'}`]
+  if (cov.fully_verified) parts.push('all checked')
   if (cov.stale) parts.push(`${cov.stale} past due`)
   if (cov.unverified) parts.push(`${cov.unverified} not verified`)
   if (cov.exempt) parts.push(`${cov.exempt} recorded as events`)
@@ -2054,19 +2107,20 @@ onBeforeUnmount(() => {
 }
 .mm-tile-entry-list li {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
   padding-left: var(--space-2);
   border-left: 2px solid var(--border);
 }
+.mm-fact-copy { flex: 1 1 12em; min-width: 0; overflow-wrap: anywhere; }
+.mm-tile-entry-list button { min-height: 44px; }
+.mm-fact-status { margin: var(--space-2) 0 0; }
+.mm-fact-status:empty { margin: 0; }
 .mm-tile-entry-why { color: var(--warning); font-weight: 600; }
 .mm-tile-entry-text {
-  color: var(--fg2);
-  /* The excerpt is capped server-side. A single bullet that is a whole
-     paragraph would otherwise be a wall inside a tile. */
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: block;
+  color: var(--fg);
 }
 .mm-tile-links {
   margin-top: var(--space-6);
