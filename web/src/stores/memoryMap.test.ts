@@ -330,6 +330,19 @@ describe('graph snapshots', () => {
     expect(mm.nodes[0].x).toBe(77)
   })
 
+  test('a background refresh shows new categories and preserves explicit filters', async () => {
+    const mm = useMemoryMapStore()
+    const notes = [node('a', 0), node('b', 0, { type: 'resource' })]
+    vi.mocked(api.get).mockResolvedValueOnce({ nodes: notes, edges: [] })
+    await mm.loadGraph('work')
+    mm.toggleCategory('resource')
+    vi.mocked(api.get).mockResolvedValueOnce({
+      nodes: [...notes, node('c', 0, { type: 'project' })], edges: [],
+    })
+    await mm.loadGraph('work', { background: true })
+    expect(mm.visibleNodes.map(n => n.id)).toEqual(['a', 'c'])
+  })
+
   test('a failed background refresh leaves the visible graph and shows no error', async () => {
     vi.mocked(api.get).mockResolvedValue(payload(['a']))
     const mm = useMemoryMapStore()

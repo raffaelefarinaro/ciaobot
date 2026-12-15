@@ -542,13 +542,16 @@ export const useMemoryMapStore = defineStore('memoryMap', () => {
         // mostly new notes at random coordinates is not.
         warm: Boolean(previous?.warm) && carried >= incoming.length * 0.5,
       }
-      const keepFilters = background && loadedWorkspace.value === workspace
+      const hidden = background && loadedWorkspace.value === workspace
+        ? categoryList.value.filter(c => !activeCats.has(c.key))
+        : []
       graphCache.set(workspace, snap)
       nodes.value = snap.nodes
       edges.value = snap.edges
       loadedWorkspace.value = workspace
       graphIsWarm.value = snap.warm
-      if (!keepFilters) resetCategories()
+      resetCategories()
+      for (const category of hidden) activeCats.delete(category.key)
     } catch (err) {
       // A silent background refresh must not replace the graph on screen with
       // an error card; the data we are showing is still the data we had. Nor
