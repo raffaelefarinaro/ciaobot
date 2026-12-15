@@ -1,6 +1,61 @@
 import { devices, expect, test } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
 
+for (const first of ['result', 'done']) test(`a clipped live update gives way to the last line of a long reply (${first} first)`, async ({ page }, info) => {
+  await isolate(page, `long-reply-${info.project.name}-${info.workerIndex}`)
+  const chat_id = 'alpha-chat-1'
+  const text = Array.from({ length: 40 }, (_, i) => `Finding ${i + 1}.`).join('\n\n')
+  const rows = [{ role: 'user', content: 'Show all findings.', turn_index: 0 }]
+  let delayHistory = false
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route(`**/api/chats/${chat_id}/messages*`, async route => {
+    if (delayHistory) await held
+    await route.fulfill({ json: rows })
+  })
+  await page.request.post('/__fixture__/streams', { data: { chat_ids: [chat_id] } })
+  await boot(page, `/chat/${chat_id}`, COMPOSER)
+  const transcript = page.locator('.chat-panel .messages')
+  await expect(transcript.locator('.trace-block.live')).toBeVisible()
+  await page.request.post('/__fixture__/chat-frame', { data: { chat_id, frames: [{ type: 'text_delta', text }] } })
+  await expect(transcript.getByText('Show more', { exact: true })).toBeInViewport()
+  await page.screenshot({ path: info.outputPath('live-preview.png') })
+  // The result and end-of-stream signals travel on separate sockets. Catch
+  // even a single render that drops the preview before showing the answer.
+  await transcript.evaluate(el => {
+    const observer = new MutationObserver(() => {
+      if (el.querySelector('.message.assistant')) {
+        observer.disconnect()
+        requestAnimationFrame(() => {
+          el.setAttribute('data-first-gap', String(el.scrollHeight - el.clientHeight - el.scrollTop))
+        })
+      } else if (!el.querySelector('.trace-block.live .live-update')) {
+        el.setAttribute('data-gap', 'true')
+      }
+    })
+    observer.observe(el, { childList: true, subtree: true })
+  })
+  if (first === 'done') {
+    delayHistory = true
+    const read = page.waitForRequest(`**/api/chats/${chat_id}/messages*`)
+    await page.request.post('/__fixture__/streams', { data: { chat_ids: [] } })
+    await read
+    await expect(transcript.locator('.trace-block.live .live-update')).toBeInViewport()
+  }
+  const final = { role: 'assistant', content: text, phase: 'final_answer', turn_index: 0 }
+  rows.push(final)
+  await page.request.post('/__fixture__/chat-frame', { data: { chat_id, frames: [{ type: 'result', text, session_id: 's1' }] } })
+  if (first === 'result') await page.request.post('/__fixture__/streams', { data: { chat_ids: [] } })
+  release()
+  await expect(transcript.locator('.trace-block.live')).toHaveCount(0)
+  expect(await transcript.getAttribute('data-gap')).toBeNull()
+  await expect(transcript).toHaveAttribute('data-first-gap', /.+/)
+  expect(Number(await transcript.getAttribute('data-first-gap'))).toBeLessThanOrEqual(4)
+  await expect(transcript.locator('.message.assistant').getByText('Finding 40.', { exact: true })).toBeInViewport()
+  await expect.poll(() => transcript.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(4)
+  await page.screenshot({ path: info.outputPath('long-reply.png') })
+})
+
 test('reopening a paged fork lands on the reply without paging from the loading skeleton', async ({ page }, info) => {
   await isolate(page, `fork-${info.project.name}-${info.workerIndex}`)
   const id = 'alpha-chat-1'

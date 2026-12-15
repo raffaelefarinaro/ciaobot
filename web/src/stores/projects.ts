@@ -335,6 +335,8 @@ export const useProjectStore = defineStore('projects', () => {
   // response issued before the latest start cannot speak for that turn.
   const streamStartEpochs = new Map<string, number>()
   function noteStreamStart(chatId: string): void {
+    delete pendingFinal.value[chatId]
+    delete pendingTrace.value[chatId]
     streamStartEpochs.set(chatId, (streamStartEpochs.get(chatId) || 0) + 1)
   }
   // Chats whose cached transcript an open judged possibly stale. messagesFor()
@@ -354,6 +356,10 @@ export const useProjectStore = defineStore('projects', () => {
   const sockets = ref<Record<string, WebSocket>>({})
   const streaming = ref<Record<string, boolean>>({})
   const streamingText = ref<Record<string, string>>({})
+  // A socket answer can precede both the broker's done event and the
+  // transcript write. Track the exact row so a later turn never inherits it.
+  const pendingFinal = ref<Record<string, ChatMessage | undefined>>({})
+  const pendingTrace = ref<Record<string, StreamEntry[] | undefined>>({})
   const streamingTextPhase = ref<Record<string, ChatMessage['phase']>>({})
   // Per chat, the subagent call whose own event (text, thinking, tool call or
   // result with `parent_tool_use_id`) arrived after the main agent's last one.
@@ -1232,7 +1238,15 @@ export const useProjectStore = defineStore('projects', () => {
   }
   function isMessageHistoryLoading(chatId: string): boolean { return Boolean(loadingMessages.value[chatId]) }
   function isChatWakeStreaming(chatId: string): boolean { return Boolean(wakeStreaming.value[chatId]) }
-  function streamingTextFor(chatId: string): string { return streamingText.value[chatId] || '' }
+  function streamingTextFor(chatId: string): string {
+    // The panel hides the trailing historical turn while the broker is live.
+    // Keep its answer visible without feeding it into the next delta buffer.
+    const pending = pendingFinal.value[chatId]
+    if (pending && projectStreaming.value[chatId] && !streaming.value[chatId] && !wakeStreaming.value[chatId]) {
+      return pending.content
+    }
+    return streamingText.value[chatId] || ''
+  }
   function narrationFor(chatId: string): string {
     // ACP normally leaves phase unset. Explicit commentary uses the slower progress cues.
     return streamingTextPhase.value[chatId] === 'commentary' ? '' : streamingTextFor(chatId)
@@ -1240,7 +1254,10 @@ export const useProjectStore = defineStore('projects', () => {
   function liveSubagentActivityFor(chatId: string): string { return liveSubagentActivity.value[chatId] || '' }
   function streamingThinkingFor(chatId: string): string { return streamingThinking.value[chatId] || '' }
   function queuedFor(chatId: string): QueuedMessage[] { return queuedMessages.value[chatId] || [] }
-  function timelineFor(chatId: string): StreamEntry[] { return streamingTimeline.value[chatId] || [] }
+  function timelineFor(chatId: string): StreamEntry[] {
+    // A retained trace is display-only: never flush it into another result.
+    return pendingTrace.value[chatId] ?? streamingTimeline.value[chatId] ?? []
+  }
   function deniedToolUseIdsFor(chatId: string): string[] { return deniedToolUseIds.value[chatId] || [] }
   function streamStartedAtFor(chatId: string): number { return streamStartedAt.value[chatId] || 0 }
 
@@ -2677,6 +2694,7 @@ export const useProjectStore = defineStore('projects', () => {
 
   function clearStreamingState(chatId: string) {
     delete optimisticStreamOwner[chatId]
+    delete pendingTrace.value[chatId]
     streaming.value[chatId] = false
     streamingText.value[chatId] = ''
     streamingThinking.value[chatId] = ''
@@ -4035,6 +4053,18 @@ export const useProjectStore = defineStore('projects', () => {
       }
       if (requestSeq < (messageRequestsApplied.get(chatId) || 0)) return
       messageRequestsApplied.set(chatId, requestSeq)
+      const pending = pendingFinal.value[chatId]
+      if (pending && pending === messages.value[chatId]?.at(-1)) {
+        const rows = (Array.isArray(serverMsgs) ? serverMsgs : serverMsgs.items).map(toChatMessage)
+        const tail = rows.at(-1)
+        // A first page can otherwise replace the entire unindexed live turn
+        // with just its user bubble and trace. Retry without flashing it.
+        if (!isSettledHistoryRow(tail)) return false
+        // The mid-stream cut below would discard even matching text before
+        // its completion stamp lands. Only hand over if it will render.
+        if (projectStreaming.value[chatId] && !historyEndsBelievedStream(chatId, rows, streamEpochAtRequest)) return false
+        delete pendingFinal.value[chatId]
+      }
       if (activityAtRequest === undefined) historySyncedActivity.delete(chatId)
       else historySyncedActivity.set(chatId, activityAtRequest)
       if (Array.isArray(serverMsgs) && !serverMsgs.length) {
@@ -4555,17 +4585,20 @@ export const useProjectStore = defineStore('projects', () => {
   // rendered, so it must not flash the "Updating conversation…" indicator on
   // each of its up-to-6 retries.
   async function reconcileAfterResult(chatId: string) {
+    const epoch = streamStartEpochs.get(chatId)
     const delays = [0, 300, 700, 1500, 3000, 5000]
     for (const delay of delays) {
       if (delay) await sleep(delay)
+      if (streamStartEpochs.get(chatId) !== epoch) return
       await loadMessages(chatId, { background: true })
       // The events socket owns `projectStreaming`, and it can flip back on
       // while this loop is awaiting: a new turn has started. Nothing read from
       // history before that moment describes it, so end here rather than
       // clearing the live turn's buffers. Its own result frame reconciles it.
-      if (projectStreaming.value[chatId]) return
+      if (projectStreaming.value[chatId] || streamStartEpochs.get(chatId) !== epoch) return
       const msgs = messages.value[chatId] || []
       const last = msgs[msgs.length - 1]
+      if (last && pendingFinal.value[chatId] === last) continue
       if (!last) {
         // A turn can legitimately end with nothing on the transcript (the
         // image-capability pre-flight aborts before dispatch, so /messages
@@ -4590,6 +4623,7 @@ export const useProjectStore = defineStore('projects', () => {
     // spinner running over a turn the server had already finished, until the
     // next send silently replaced it. The server says this chat is idle, so
     // the turn is over whatever the last row is.
+    delete pendingFinal.value[chatId]
     if (!projectStreaming.value[chatId]) clearStreamingState(chatId)
     // But a missing reply is not proof there is none: a fetch that failed
     // while a resumed phone was still waking its network reads the same as an
@@ -5528,7 +5562,7 @@ export const useProjectStore = defineStore('projects', () => {
           // already down, skipping reconciliation here is what left the reply
           // blank until the user opened Activity to force a refetch.
           const turnSettled = last !== null && !last.is_error && isSettledHistoryRow(last)
-          if (!turnSettled || streaming.value[msg.chat_id]) {
+          if (!turnSettled || streaming.value[msg.chat_id] || pendingFinal.value[msg.chat_id]) {
             void reconcileAfterResult(msg.chat_id)
           }
         } else if (streaming.value[msg.chat_id]) {
@@ -5736,6 +5770,8 @@ export const useProjectStore = defineStore('projects', () => {
         if (messages.value[msg.chat_id]) delete messages.value[msg.chat_id]
         if (streaming.value[msg.chat_id]) delete streaming.value[msg.chat_id]
         if (streamingText.value[msg.chat_id]) delete streamingText.value[msg.chat_id]
+        delete pendingFinal.value[msg.chat_id]
+        delete pendingTrace.value[msg.chat_id]
         delete streamingTextPhase.value[msg.chat_id]
         if (queuedMessages.value[msg.chat_id]) delete queuedMessages.value[msg.chat_id]
         if (unread.value[msg.chat_id]) {
@@ -7455,6 +7491,7 @@ export const useProjectStore = defineStore('projects', () => {
         // pollute history. Claude emits "requesting" while tools are pending;
         // those belong in the Activity trace via tool_use, not as chat lines.
         const message = (event.message || '').trim()
+        if (message === 'stopped' && pendingTrace.value[chatId]) clearStreamingState(chatId)
         const ephemeral = new Set(['thinking', 'stopped', 'requesting', 'rate_limit', 'model_rerouted'])
         // Drop rate-limit telemetry — allowance pings, warnings, and rejected ticks alike.
         // They are usage status for Settings, not conversation. A hard "Rate limit exceeded"
@@ -7504,6 +7541,8 @@ export const useProjectStore = defineStore('projects', () => {
         break
 
       case 'result': {
+        delete pendingTrace.value[chatId]
+        const compacting = compactState.value[chatId]?.running || timelineFor(chatId).some(e => e.kind === 'status')
         settleCompactState(chatId)
         // The broker replays its whole event buffer to every new subscriber,
         // so a reconnect receives the terminal `result` of a turn the history
@@ -7684,12 +7723,21 @@ export const useProjectStore = defineStore('projects', () => {
           }
         }
         messages.value[chatId] = normalizeMessages([...msgs])
-        streaming.value[chatId] = false
+        const last = messages.value[chatId].at(-1)
+        const successful = !event.is_error && !event.stopped && !event.background_progress
+        if (successful && text && last?.phase === 'final_answer') pendingFinal.value[chatId] = last
+        // A result with no answer can beat the transcript write. Keep the
+        // existing live trace until reconciliation swaps it for the answer
+        // (or its bounded retry budget expires for a genuinely empty turn).
+        const waiting = successful && !text && !compacting && isViewedChat(chatId)
+          && streaming.value[chatId] && !isSettledHistoryRow(last)
+        if (waiting) pendingTrace.value[chatId] = entries
+        else streaming.value[chatId] = false
         streamingText.value[chatId] = ''
         streamingThinking.value[chatId] = ''
         delete streamingTextPhase.value[chatId]
         delete liveUsage.value[chatId]
-        delete streamStartedAt.value[chatId]
+        if (!waiting) delete streamStartedAt.value[chatId]
         persistStreamStartedAt()
         // A terminal SSE frame is not proof that an OpenCode permission was
         // delivered. Keep the card until its response result or authoritative
@@ -7733,6 +7781,7 @@ export const useProjectStore = defineStore('projects', () => {
           beginServerRestart(event.message)
           break
         }
+        delete pendingTrace.value[chatId]
         _flushTimeline(chatId)
         msgs.push({
           role: 'system',
