@@ -161,6 +161,19 @@ final class AppSettingsWebKitTests: XCTestCase {
         while page.isLoading, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
         let initial = try XCTUnwrap(h.coordinator.committedNavigation)
         let initialURL = try XCTUnwrap(page.url)
+        // A cancelled provisional load leaves the live PWA and its drafts
+        // intact. The old activation must expire even though the token returns.
+        let prior = try XCTUnwrap(h.coordinator.currentGeneration)
+        let first = NSObject(), second = NSObject()
+        h.coordinator.handleProvisionalStart(from: page, navigation: first)
+        h.coordinator.handleProvisionalStart(from: page, navigation: second)
+        h.coordinator.handleProvisionalFailure(from: page, navigation: first, error: URLError(.cancelled))
+        XCTAssertNil(h.coordinator.committedNavigation)
+        h.coordinator.handleProvisionalFailure(from: page, navigation: second, error: URLError(.cancelled))
+        let restored = try XCTUnwrap(h.coordinator.currentGeneration)
+        XCTAssertNotEqual(restored, prior)
+        XCTAssertNil(h.coordinator.committedNavigation(for: prior))
+        XCTAssertTrue(h.coordinator.committedNavigation(for: restored) === initial)
         for mode in ["reject", "error", "success"] {
             _ = try await page.evaluateJavaScript("window.mode = '\(mode)'")
             let opened = await AppSessionStatus.routeQuickChat(in: page, from: initialURL, chatID: "fresh", target: target)

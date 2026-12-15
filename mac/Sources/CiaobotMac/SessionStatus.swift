@@ -142,6 +142,7 @@ final class AppSessionStatus: ObservableObject {
             guard let view = webView, !view.isLoading, Self.foreground(view),
                   let coordinator = view.navigationDelegate as? WebWindow.Coordinator,
                   let generation = coordinator.currentGeneration,
+                  let committed = coordinator.committedNavigation as? WKNavigation,
                   let origin = currentOrigin, coordinator.documentIsOnOrigin(view.url),
                   let source = view.url, targets.currentServerID == server else {
                 try? await Task.sleep(for: .milliseconds(100))
@@ -173,23 +174,24 @@ final class AppSessionStatus: ObservableObject {
                 guard let load = view.load(URLRequest(url: url)) else { return }
                 navigation = load
             } else {
-                guard let committed = coordinator.committedNavigation as? WKNavigation,
-                      let destination = URL(string: url.path, relativeTo: source)?.absoluteURL else { return }
+                guard let destination = URL(string: url.path, relativeTo: source)?.absoluteURL else { return }
                 watchQuickActionRoute(view, id: id, allowing: (source, destination))
                 guard await Self.routeQuickChat(in: view, from: source, chatID: chat, target: url),
                       quickActionID == id, webView === view, currentOrigin == origin,
-                      coordinator.currentGeneration == generation, coordinator.committedNavigation === committed,
+                      coordinator.committedNavigation(for: generation) === committed,
                       targets.currentServerID == server, view.url == destination, Self.foreground(view) else { return }
                 navigation = committed
             }
+            // Only the cold load is expected to start a new document.
             await dispatchQuickAction(action, id: id, view: view, coordinator: coordinator,
+                                      generation: coldStart ? generation + 1 : generation,
                                       navigation: navigation, url: url, deadline: deadline)
             return
         }
     }
 
     private func dispatchQuickAction(_ action: QuickAction, id: UUID, view: WKWebView,
-                                     coordinator: WebWindow.Coordinator, navigation: WKNavigation,
+                                     coordinator: WebWindow.Coordinator, generation: Int, navigation: WKNavigation,
                                      url: URL, deadline: ContinuousClock.Instant) async {
         guard let origin = currentOrigin else { return }
         var gate = QuickActionGate(action: action, navigation: navigation, origin: origin, url: url)
@@ -197,18 +199,18 @@ final class AppSessionStatus: ObservableObject {
             try? await Task.sleep(for: .milliseconds(100))
             guard quickActionID == id, webView === view, Self.foreground(view), .now < deadline else { return }
             guard !view.isLoading else { continue }
-            guard coordinator.committedNavigation === navigation, gate.matches(view.url) else { return }
+            guard coordinator.committedNavigation(for: generation) === navigation, gate.matches(view.url) else { return }
             if quickActionRoute == nil { watchQuickActionRoute(view, id: id) }
             let ready = try? await view.evaluateJavaScript("window.__ciaobotQuickActionsReady === true && !document.hidden") as? Bool
             guard quickActionID == id, webView === view, .now < deadline else { return }
-            gate.commit(coordinator.committedNavigation)
+            gate.commit(coordinator.committedNavigation(for: generation))
             guard let selected = gate.take(url: view.url, foreground: Self.foreground(view), ready: ready == true) else { continue }
             if selected != .chat {
                 coordinator.activateQuickAction(selected) { [weak self, weak view, weak coordinator, gate] in
                     guard let self, let view else { return false }
                     return self.quickActionID == id && .now < deadline &&
                         self.currentOrigin == origin && self.webView === view && Self.foreground(view) &&
-                        coordinator?.committedNavigation === navigation && gate.matches(view.url)
+                        coordinator?.committedNavigation(for: generation) === navigation && gate.matches(view.url)
                 }
             }
             if (try? await selected.dispatch(to: view, target: url)) != true, quickActionID == id {
