@@ -44,11 +44,15 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   app retains `NSSpeechRecognitionUsageDescription` for those versions.
   Playback never prompts: without permission or a model the reply continues
   without interruption detection.
-- **Trusted activation.** Microphone capture starts only after a genuine tap in
-  the paired main frame. The intent runs in an isolated WebKit content world,
-  so page scripts cannot forge a click. One activation starts one `listen`;
-  monitored playback may listen again only after a real transcript and for five
-  minutes. Leaving the page or the foreground clears that authorization.
+- **Trusted activation.** Microphone capture requires a genuine gesture in
+  the paired main frame (observed in an isolated WebKit content world) or an
+  authenticated foreground Voice or Dictate AppIntent. A URL never grants
+  microphone access. The intent grants one matching `listen` on the newly
+  created chat for one second, after the visible composer is ready. Interruption
+  during microphone preparation cancels the widget start. Only a nonempty
+  transcript in an active conversation allows a follow-up for five minutes.
+  Dictation never grants another listen. Ending the conversation, leaving the
+  page or backgrounding the app clears the follow-up.
 - **Foreground voice.** `{op: "conversation", active: true}` keeps the screen
   awake between turns, including while waiting for a reply. Send `active: false`
   on close. Capture and playback (including Listen) also keep the screen awake.
@@ -96,8 +100,24 @@ screenshots. Tests: `xcodebuild test -scheme Ciaobot -destination 'platform=iOS 
   They show the age of the data when the server can't be reached. The live
   event stream asks WidgetKit for a reload on chat and task changes, coalesced
   to one a second; iOS may still defer it, and in the background the widget
-  refreshes when the system runs the background task. Plus a Control Center
-  "New chat" button.
+  refreshes when the system runs the background task.
+- **Quick Actions.** Add the small Home Screen widget and optionally edit it to
+  choose a server. Each row targets the displayed server. Add the three controls
+  individually to the Lock Screen or Control Center to use the app's selected
+  server. **New chat** focuses a blank composer, **Voice** starts a hands-free
+  conversation and **Dictate** records an editable draft without sending it.
+  Each opens a fresh chat in the default project. A loaded app navigates in
+  place via `window.__ciaobotOpenQuickChat(chatId)` to preserve unsent Home
+  text and staged files. A missing or failed hook or a failed creation never
+  triggers a reload. Only a cold start needs a full navigation. If the origin
+  has already committed, the app waits for it to finish loading and register
+  the router hook. Leaving that page cancels the pending launch.
+  The app waits up to 15 seconds for the exact chat route and
+  `window.__ciaobotQuickActionsReady === true` before
+  sending `ciaobot-quick-action` with `detail.action` set to `chat`, `voice` or
+  `dictate`. A cold-start intent retains its original deadline. A successful
+  creation after that deadline still opens the chat, without microphone access.
+  Preview both appearances with `-CiaobotDebugWidgets YES` in Debug.
 - **Share extension.** Text, links, photos and files (≤ 50 MB each, 10 items) go
   to a new chat in the project you pick: images through `/images`, other files
   through `/attachments` and referenced as `ciao-drop:` refs in the prompt.

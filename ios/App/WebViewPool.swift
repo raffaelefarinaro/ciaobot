@@ -8,7 +8,35 @@ import WebKit
 final class WebViewPool: NSObject {
     private var views: [UUID: WKWebView] = [:]
     private var voices: [UUID: VoiceBridge] = [:]
-    func stopVoice() { voices.values.forEach { $0.stop() } }
+    private var launch: QuickActionLaunch?
+
+    func cancelQuickAction() {
+        launch?.cancel()
+        launch = nil
+    }
+
+    func stopVoice() {
+        cancelQuickAction()
+        voices.values.forEach { $0.stop() }
+    }
+
+    func interruptQuickAction() {
+        cancelQuickAction()
+        voices.values.forEach { $0.interruptQuickAction() }
+    }
+
+    func start(_ action: QuickAction, on server: Server, deadline: ContinuousClock.Instant) {
+        cancelQuickAction()
+        let page = webView(for: server)
+        guard let delegate = page.navigationDelegate as? NavigationDelegate,
+              let voice = voices[server.id] else { return }
+        let request = QuickActionLaunch()
+        launch = request
+        delegate.launch = request
+        request.start(action, server: server, page: page, voice: voice, deadline: deadline) { [weak self, weak request] in
+            if self?.launch === request { self?.launch = nil }
+        }
+    }
     func loadedView(for id: UUID) -> WKWebView? { views[id] }
     private var observers: [UUID: CookieObserver] = [:]
     private var urlObservations: [UUID: NSKeyValueObservation] = [:]
@@ -71,6 +99,7 @@ final class WebViewPool: NSObject {
     }
 
     func navigate(_ serverID: UUID?, path: String) {
+        cancelQuickAction()
         guard let serverID, let server = ServerStore.shared.server(id: serverID) else { return }
         let view = webView(for: server)
         let target = URL(string: server.origin.description + path) ?? server.origin.url
@@ -89,6 +118,7 @@ final class WebViewPool: NSObject {
     }
 
     func discard(_ serverID: UUID) {
+        if AppModel.shared.selected?.id == serverID { cancelQuickAction() }
         voices.removeValue(forKey: serverID)?.stop()
         if let view = views.removeValue(forKey: serverID) {
             let controller = view.configuration.userContentController
@@ -203,6 +233,7 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
     let serverID: UUID
     var onFinish: (() -> Void)?
     weak var voice: VoiceBridge?
+    weak var launch: QuickActionLaunch?
     init(origin: ServerOrigin, serverID: UUID) {
         self.origin = origin
         self.serverID = serverID
@@ -237,10 +268,12 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        launch?.started(navigation)
         voice?.stop()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        launch?.finished(navigation, in: webView)
         // The cookie observer can miss a cookie set by a redirect, so the
         // sign-in is re-read whenever a page finishes loading.
         onFinish?()
@@ -257,10 +290,12 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        launch?.failed(navigation)
         report(error)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        launch?.failed(navigation)
         report(error)
     }
 
@@ -286,6 +321,7 @@ private final class NavigationDelegate: NSObject, WKNavigationDelegate, WKUIDele
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        launch?.cancel()
         voice?.stop()
         // iOS reclaimed the page's process (common after time in the
         // background). The view stays blank until a reload commits, so cover it

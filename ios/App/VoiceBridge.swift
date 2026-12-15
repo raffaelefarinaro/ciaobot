@@ -44,24 +44,63 @@ extension ServerOrigin {
     }
 }
 
-/// A microphone start needs a native trusted click. Only a real transcript can
+/// A microphone start needs a trusted gesture or foreground AppIntent. Only a real transcript can
 /// authorize a conversational follow-up; playback alone never grants capture.
 struct VoiceActivation {
     private var gestureAt: Date?
+    private var quickAction: (url: URL, continuous: Bool)?
+    private var conversationalCapture = false
+    private enum Preparation { case none, ordinary, widget }
+    private var preparation = Preparation.none
     private var followUp: Date?
     private var renewAfterPlayback = false
     private static let gestureInterval: TimeInterval = 1
     private static let followUpInterval: TimeInterval = 300
 
     mutating func record(now: Date = Date()) {
+        quickAction = nil
         gestureAt = now
     }
 
-    mutating func consume(now: Date = Date()) -> Bool {
-        defer { clear() }
-        if let gestureAt, now >= gestureAt,
-           now.timeIntervalSince(gestureAt) <= Self.gestureInterval { return true }
-        return canMonitor(now: now)
+    mutating func record(_ action: QuickAction, at url: URL, now: Date = Date()) {
+        clear()
+        guard action != .chat else { return }
+        quickAction = (url, action == .dictate)
+        gestureAt = now
+    }
+
+    mutating func consume(at url: URL? = nil, continuous: Bool = false,
+                          conversational: Bool = false, now: Date = Date()) -> Bool {
+        let intent = quickAction
+        let gesture = gestureAt.map { (0...Self.gestureInterval).contains(now.timeIntervalSince($0)) } ?? false
+        gestureAt = nil
+        quickAction = nil
+        if let intent, intent.url != url || intent.continuous != continuous { return false }
+        let session = conversational && !continuous
+        guard gesture || (session && canMonitor(now: now)) else { return false }
+        endConversation()
+        conversationalCapture = session
+        preparation = intent == nil ? .ordinary : .widget
+        return true
+    }
+
+    func canStartCapture(foreground: Bool) -> Bool {
+        preparation == .ordinary || (preparation == .widget && foreground)
+    }
+
+    mutating func captureStarted() { preparation = .none }
+
+    @discardableResult
+    mutating func interruptPreparation() -> Bool {
+        guard quickAction != nil || preparation == .widget else { return false }
+        clear()
+        return true
+    }
+
+    mutating func endConversation() {
+        conversationalCapture = false
+        followUp = nil
+        renewAfterPlayback = false
     }
 
     mutating func beginPlayback(conversational: Bool, now: Date = Date()) {
@@ -70,8 +109,16 @@ struct VoiceActivation {
 
     mutating func completed(_ type: String?, text: String? = nil, now: Date = Date()) {
         switch type {
-        case "interrupt": clear()
-        case "final": followUp = text?.isEmpty == false ? now : nil
+        case "interrupt":
+            // The monitor becomes the recording. Spend the previous grant;
+            // only this recording's final transcript can authorize another.
+            let wasMonitoring = renewAfterPlayback
+            clear()
+            conversationalCapture = wasMonitoring
+        case "final":
+            followUp = conversationalCapture && text?.isEmpty == false ? now : nil
+            conversationalCapture = false
+            preparation = .none
         case "end":
             if renewAfterPlayback { followUp = now }
             renewAfterPlayback = false
@@ -93,9 +140,10 @@ struct VoiceActivation {
     }
 
     mutating func clear() {
+        quickAction = nil
         gestureAt = nil
-        followUp = nil
-        renewAfterPlayback = false
+        preparation = .none
+        endConversation()
     }
 }
 
@@ -479,6 +527,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
 
     func setConversation(_ active: Bool, at url: URL?) {
         if active { location = url }
+        else { activation.endConversation() }
         conversation = active
         updateIdleTimer()
     }
@@ -564,6 +613,19 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
         activation.record(now: now)
     }
 
+    func interruptQuickAction() {
+        if activation.interruptPreparation() { stop() }
+    }
+
+    func authorize(_ action: QuickAction, on page: WKWebView, target: URL) -> Bool {
+        guard visible(page), page.url == target, page.window?.isKeyWindow == true,
+              page.window?.rootViewController?.presentedViewController == nil,
+              page.window?.windowScene?.activationState == .foregroundActive else { return false }
+        location = target
+        activation.record(action, at: target)
+        return true
+    }
+
     func handle(_ body: [String: Any], from page: WKWebView, foreground: Bool) {
         guard let op = body["op"] as? String else { return }
         if op == "conversation" {
@@ -593,15 +655,16 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
                 guard let selected = Self.listenLanguage(body) else { return }
                 language = selected
                 // Do not even interrupt playback for an unauthorized start.
-                guard activation.consume() else { return }
+                guard activation.consume(at: page.url, continuous: body["continuous"] as? Bool == true,
+                                         conversational: conversation) else { return }
             } else {
                 language = body["language"] as? String ?? "auto"
             }
             let requestedMonitor = body["monitor"] as? Bool
             let monitored = requestedMonitor != nil && activation.canMonitor()
-            if op == "speak" { activation.beginPlayback(conversational: monitored) }
             activation.interrupt(op)
             if id != nil { complete(speaker == nil ? "error" : "end", cancelled: true) }
+            if op == "speak" { activation.beginPlayback(conversational: monitored) }
             id = key
             view = page
             location = page.url
@@ -644,7 +707,7 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
     }
 
     private func complete(_ type: String, text: String? = nil, cancelled: Bool = false) {
-        if type == "error" && !cancelled { conversation = false }
+        if type == "error" && !cancelled { setConversation(false, at: nil) }
         dictation = nil
         emit(type, text: text)
         id = nil
@@ -814,6 +877,15 @@ final class VoiceBridge: NSObject, WKScriptMessageHandler {
 
     private func listen(_ language: String, continuous: Bool, token: UUID) async {
         guard self.token == token, let source = await prepareRecognition(language, monitoring: false) else { return }
+        guard self.token == token, !Task.isCancelled, let view, visible(view), view.url == location,
+              activation.canStartCapture(foreground: view.window?.windowScene?.activationState == .foregroundActive
+                && view.window?.isKeyWindow == true && view.window?.rootViewController?.presentedViewController == nil)
+        else {
+            if case .analyzer(let live) = source { live.cancel() }
+            if self.token == token { stop() }
+            return
+        }
+        activation.captureStarted()
         do {
             try configureSession(.record, mode: .measurement)
             let engine = AVAudioEngine()

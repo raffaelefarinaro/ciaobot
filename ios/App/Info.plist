@@ -47,7 +47,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Ciaobot uses the camera to scan the QR code shown in Settings → Devices on your Ciaobot server.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Ciaobot uses the microphone when you dictate a chat message.</string>
+	<string>Ciaobot uses the microphone for voice conversations and dictating chat messages.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Ciaobot turns your speech into chat text on this device.</string>
 	<key>UIBackgroundModes</key>

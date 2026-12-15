@@ -8,6 +8,10 @@ struct CiaobotApp: App {
     @StateObject private var model = AppModel.shared
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        QuickActionDispatcher.shared.install(AppModel.shared.start)
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()

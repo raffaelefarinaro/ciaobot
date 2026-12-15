@@ -558,6 +558,16 @@ In timed voice mode, **Edit** requests `finish` and opens the transcript in plac
 
 The Mac and iPhone apps expose `window.webkit.messageHandlers.ciaoVoice`. Regular browsers show no voice controls, even when browser speech synthesis is available. **Dictate** keeps the composer mounted and preserves keyboard focus. **Listen** beside **Fork** plays one answer without enabling the microphone. **Start voice mode** (Control–Option–V) uses the separate conversation dock and pauses for questions and approvals.
 
+For widget actions the shell creates a chat. On a warm main window it awaits
+`window.__ciaobotOpenQuickChat(chatId)` to open `/chat/<id>` in place, keeping
+Home drafts and staged files alive. A `true` result confirms the route only.
+The active, empty native composer publishes `window.__ciaobotQuickActionsReady
+=== true` only after a successful empty history read. The shell checks that
+navigation and dispatches a single
+`ciaobot-quick-action` window event with `detail.action` set to `chat`, `voice`
+or `dictate`. The composer withdraws readiness before focusing or starting
+capture. The native bridge owns microphone authorization; a URL cannot request it.
+
 **Voice settings → Output** saves the choice on this device. Each `speak` request, including **Listen**, carries `output: 'phonon'` (Toby, English, default) or `'apple'`. Phonon Q8 uses about 65 MB of local voice assets. Apple handles microphone transcription and non-English speech. Native `loading` updates appear in the dock or beside **Stop**. `ready` restores the current chunk’s caption; `fallback` explains the switch to Apple in a toast.
 
 The normal composer keeps **Dictate** beside Stop while the agent works. **Send** sends or queues the combined message. Leaving dictation saves recognized words as a draft unless explicitly discarded. In voice mode, **Thinking · Mic paused** means speech is not recorded. If the agent has not started speaking after four seconds, the app speaks a short committed update or one acknowledgement. Further progress cues are spaced at least twenty seconds apart. **Voice settings → Spoken replies** controls both updates and answers. Skip silences narration. End closes voice mode; use Stop in the normal composer to cancel the running turn.

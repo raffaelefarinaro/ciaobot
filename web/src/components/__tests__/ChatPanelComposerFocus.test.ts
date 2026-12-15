@@ -199,6 +199,94 @@ describe('native composer dictation', () => {
     vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
   })
 
+  const ready = () => Reflect.get(window, '__ciaobotQuickActionsReady')
+  const activate = (action: string) => window.dispatchEvent(new CustomEvent('ciaobot-quick-action', { detail: { action } }))
+
+  async function loadEmptyHistory() {
+    apiGet.mockResolvedValueOnce({ items: [], total: 0, offset: 0, limit: 50, hasMore: false, nextOffset: null })
+    await useProjectStore().loadMessages(CHAT_ID)
+    await nextTick()
+  }
+
+  test('a failed history read cannot advertise an empty chat, even after a successful open', async () => {
+    const { wrapper, store } = await mountLayout()
+    expect(ready()).toBeUndefined()
+    await loadEmptyHistory()
+    expect(ready()).toBe(true)
+    await store.loadMessages(CHAT_ID)
+    await nextTick()
+    expect(ready()).toBeUndefined()
+    activate('voice')
+    expect(postMessage).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  test.each(['chat', 'voice', 'dictate'])('consumes one native %s action on a fresh phone chat', async action => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+    const { wrapper, store } = await mountLayout()
+    await loadEmptyHistory()
+    const send = vi.spyOn(store, 'sendMessage')
+    const input = wrapper.get<HTMLTextAreaElement>('textarea.chat-input')
+    expect(ready()).toBe(true)
+    activate('unknown')
+    activate(action)
+    expect(ready()).toBeUndefined()
+    activate('voice')
+    const listens = postMessage.mock.calls.map(([message]) => message).filter(message => message.op === 'listen')
+    if (action === 'chat') {
+      expect(document.activeElement).toBe(input.element)
+      expect(input.element.value).toBe('')
+      expect(listens).toHaveLength(0)
+    } else {
+      expect(listens).toHaveLength(1)
+      expect(!!listens[0].continuous).toBe(action === 'dictate')
+      await nextTick()
+      if (action === 'dictate') {
+        await wrapper.get('[aria-label="Stop dictation"]').trigger('click')
+        window.dispatchEvent(new CustomEvent('ciao-voice', {
+          detail: { type: 'final', id: listens[0].id, text: 'Draft only' },
+        }))
+        await flushPromises()
+        expect(input.element.value).toBe('Draft only')
+        await input.setValue('Edited')
+        expect(readChatDraft(CHAT_ID)).toBe('Edited')
+      } else {
+        await wrapper.get('[aria-label="End voice mode"]').trigger('click')
+        expect(ready()).toBeUndefined()
+      }
+    }
+    expect(send).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  test('withdraws readiness and removes the native listener on unmount', async () => {
+    const { wrapper } = await mountLayout()
+    await loadEmptyHistory()
+    expect(ready()).toBe(true)
+    wrapper.unmount()
+    expect(ready()).toBeUndefined()
+    activate('voice')
+    expect(postMessage).not.toHaveBeenCalled()
+  })
+
+  test('never activates over restored text, a prior message or an unmounted composer', async () => {
+    writeChatDraft(CHAT_ID, 'Keep this')
+    const { wrapper, store } = await mountLayout()
+    await loadEmptyHistory()
+    expect(ready()).toBeUndefined()
+    activate('dictate')
+    expect(readChatDraft(CHAT_ID)).toBe('Keep this')
+    await wrapper.get('textarea.chat-input').setValue('')
+    expect(ready()).toBe(true)
+    store.messages[CHAT_ID] = [{ role: 'user', content: 'Existing', timestamp: '2026-11-13T09:00:05Z' }]
+    await nextTick()
+    expect(ready()).toBeUndefined()
+    activate('voice')
+    wrapper.unmount()
+    activate('dictate')
+    expect(postMessage).not.toHaveBeenCalled()
+  })
+
   async function dictating() {
     const layout = await mountLayout()
     layout.store.chats.push({ ...layout.store.chats[0], chat_id: 'chat-other' })
