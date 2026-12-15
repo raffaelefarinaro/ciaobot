@@ -6,18 +6,33 @@ struct CiaobotWidgetBundle: WidgetBundle {
     var body: some Widget {
         ChatsWidget()
         TasksWidget()
+        QuickActionsWidget()
         NewChatControl()
+        VoiceControl()
+        DictateControl()
     }
 }
 
 struct NewChatControl: ControlWidget {
-    var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "CiaobotNewChat") {
-            ControlWidgetButton(action: NewChatIntent()) {
-                Label("New Ciaobot Chat", systemImage: "square.and.pencil")
+    var body: some ControlWidgetConfiguration { QuickAction.chat.control("CiaobotNewChat") }
+}
+
+struct VoiceControl: ControlWidget {
+    var body: some ControlWidgetConfiguration { QuickAction.voice.control("CiaobotVoice") }
+}
+
+struct DictateControl: ControlWidget {
+    var body: some ControlWidgetConfiguration { QuickAction.dictate.control("CiaobotDictate") }
+}
+
+private extension QuickAction {
+    func control(_ kind: String) -> some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: kind) {
+            ControlWidgetButton(action: QuickActionIntent(self)) {
+                Label(label, systemImage: symbol)
             }
         }
-        .displayName("New Ciaobot Chat")
-        .description("Open Ciaobot ready to start a chat.")
+        .displayName("\(label)")
+        .description("\(explanation)")
     }
 }

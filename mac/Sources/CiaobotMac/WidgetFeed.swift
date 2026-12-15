@@ -80,7 +80,7 @@ final class WidgetFeed {
         let coalescer = WidgetReloadCoalescer { kinds in
             kinds.forEach { WidgetCenter.shared.reloadTimelines(ofKind: $0) }
         }
-        return { coalescer.request(WidgetSnapshot.kind, TaskGlance.kind) }
+        return { coalescer.request(WidgetSnapshot.kind, TaskGlance.kind, QuickActionsView.kind) }
     }
 
     /// The shortest gap between two reads of one board that a `tasks_changed`
@@ -305,11 +305,16 @@ final class WidgetFeed {
 
     private func publish(_ value: WidgetContent) {
         var content = Self.routeBoards(value, previous: published)
+        var server: WidgetServerChoice?
         if let currentOrigin, let origin = Origin(currentOrigin) {
-            content.serverLabel = ServerSwitchChoices.isThisMac(origin, ownPorts: ownPorts(), localAvailable: localAvailable)
-                ? "This Mac" : hosts?.hosts.first { $0.origin == currentOrigin }?.label
+            let local = ServerSwitchChoices.isThisMac(origin, ownPorts: ownPorts(), localAvailable: localAvailable)
+            content.serverLabel = local ? "This Mac" : hosts?.hosts.first { $0.origin == currentOrigin }?.label
+            server = local ? .thisMac : WidgetServerChoice(origin: currentOrigin, label: content.serverLabel ?? "Current server")
+        } else if content.status == .closed {
+            server = published?.quickActionServer
         }
-        let snapshot = WidgetSnapshot(content: content, routeKey: routeKey, updatedAt: Date())
+        var snapshot = WidgetSnapshot(content: content, routeKey: routeKey, updatedAt: Date())
+        snapshot.quickActionServer = server
         do {
             if let hosts {
                 let shelfFile = file.deletingLastPathComponent().appendingPathComponent("widget-servers.json")
@@ -349,7 +354,8 @@ final class WidgetFeed {
             reload()
             return
         }
-        let changed = published?.content != content || published?.routeKey != routeKey
+        let changed = published?.content != content || published?.routeKey != routeKey ||
+            published?.quickActionServer != snapshot.quickActionServer
         published = snapshot
         if changed {
             reload()

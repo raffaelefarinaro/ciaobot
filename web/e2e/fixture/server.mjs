@@ -1238,7 +1238,10 @@ const server = http.createServer(async (req, res) => {
       // engine's prompt, and the chat carries the task_delegation helper that
       // makes the PWA draw it as the Task handed over card.
       state.delegatedChatId = String(body?.shape).startsWith('task-handover') ? 'alpha-chat-1' : ''
-      state.transcript = body?.shape === 'opencode-fold'
+      state.transcript = body?.shape === 'listen' ? [
+        { ...TRANSCRIPT[0], content: 'Where should I walk in Zürich?', images: [] },
+        { ...TRANSCRIPT[1], content: 'Start at the main station. Follow **the river** into the old town. Cross the bridge and walk down to the lake.' },
+      ] : body?.shape === 'opencode-fold'
         ? FOLD_TRANSCRIPT
         : body?.shape === 'comment'
           ? COMMENT_TRANSCRIPT

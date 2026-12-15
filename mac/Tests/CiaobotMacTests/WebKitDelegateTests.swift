@@ -1198,10 +1198,12 @@ final class WebKitDelegateTests: XCTestCase {
         <!doctype html><script>window.__fixtureReady = true;</script>
         """)
         let (coordinator, webView) = try makeHarness(origin: origin, javaScriptCanOpenWindowsAutomatically: true)
-        coordinator.noteTrustedActivationForTesting()
         webView.load(URLRequest(url: origin.url.appendingPathComponent("single-navigation")))
         try waitForReady(webView)
 
+        // The user activates the loaded page. WebKit startup under suite
+        // load can outlast the one-second trusted gesture.
+        coordinator.noteTrustedActivationForTesting()
         webView.evaluateJavaScript("window.open('/child','_blank')")
         XCTAssertTrue(waitFor(timeout: 3) { coordinator.children.count == 1 })
         let child = try XCTUnwrap(coordinator.children.first)

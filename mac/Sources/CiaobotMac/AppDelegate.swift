@@ -559,8 +559,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let widgetFeed = WidgetFeed(hosts: hostStore, localAvailable: localEngineAvailable, ownPorts: ownPorts)
             self.widgetFeed = widgetFeed
-            let shareInbox = ShareInbox(targets: AppShareTargets(
-                session: session, hosts: hostStore, localAvailable: localEngineAvailable, ownPorts: ownPorts))
+            let targets = AppShareTargets(
+                session: session, hosts: hostStore, localAvailable: localEngineAvailable, ownPorts: ownPorts)
+            QuickActionIntent.open = { [weak self] action, server, deadline in
+                guard let self, self.presenter.present() else { return }
+                self.session.openQuickAction(action, server: server, targets: targets, deadline: deadline)
+            }
+            let shareInbox = ShareInbox(targets: targets)
             self.shareInbox = shareInbox
             shareInbox?.start()
             // One feed pair bound to the connected server feeds both the tray and the widget.
@@ -619,6 +624,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        QuickActionIntent.open = nil
         #if DEBUG
         testWindowReporter?.stop()
         testWindowReporter = nil
@@ -689,6 +695,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             presenter.present()
         }
         return true
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        session.cancelQuickAction()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {

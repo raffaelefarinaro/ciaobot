@@ -1,5 +1,57 @@
 import { expect, test } from '@playwright/test'
-import { boot, COMPOSER, horizontalOverflow, isolate, spillingComposerChips, TOUCH_FLOOR } from '../support/app'
+import { attachComposerFile, boot, COMPOSER, horizontalOverflow, isolate, spillingComposerChips, TOUCH_FLOOR } from '../support/app'
+
+test.describe('native New chat', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+
+  test.beforeEach(async ({ page }, info) => {
+    await isolate(page, `native-new-chat-${info.workerIndex}`)
+    await page.addInitScript(() => {
+      Object.assign(window, { webkit: { messageHandlers: { ciaoVoice: { postMessage() {} } } } })
+    })
+  })
+
+  test('opens in place, preserving Home text and staged files; a failed next history stays unready', async ({ page }) => {
+    await boot(page, '/', '#home-intake-prompt')
+    const home = page.locator('#home-intake-prompt')
+    await home.fill('Keep my draft')
+    await attachComposerFile(page, { name: 'keep.txt', mimeType: 'text/plain', buffer: Buffer.from('keep') })
+    const attachment = page.getByRole('group', { name: 'Attachments' })
+    await expect(attachment).toContainText('keep.txt')
+    const open = (id: string) => page.evaluate(id => window.__ciaobotOpenQuickChat!(id), id)
+    expect(await open('../settings')).toBe(false)
+    expect(await open('alpha-chat-1')).toBe(true)
+    await expect(page).toHaveURL(/\/chat\/alpha-chat-1$/)
+    await page.waitForFunction(() => window.__ciaobotQuickActionsReady === true)
+    await page.route('**/api/chats/alpha-chat-2/messages?*', route => route.fulfill({ status: 500, json: {} }))
+    const failed = page.waitForResponse(response => response.url().includes('/alpha-chat-2/messages?') && response.status() === 500)
+    expect(await page.evaluate(async () => {
+      const opening = window.__ciaobotOpenQuickChat!('alpha-chat-2')
+      const stale = window.__ciaobotQuickActionsReady === true
+      return { stale, routed: await opening }
+    })).toEqual({ stale: false, routed: true })
+    await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
+    await failed
+    await expect(page.locator('.messages')).toHaveAttribute('aria-busy', 'false')
+    expect(await page.evaluate(() => window.__ciaobotQuickActionsReady)).toBeUndefined()
+    await page.goBack()
+    await expect(page).toHaveURL(/\/chat\/alpha-chat-1$/)
+    await page.goBack()
+    await expect(home).toHaveValue('Keep my draft')
+    await expect(attachment).toContainText('keep.txt')
+  })
+
+  test('the first typed character lands in the phone composer without a tap', async ({ page }) => {
+    await boot(page, '/chat/alpha-chat-1', COMPOSER)
+    await page.waitForFunction(() => window.__ciaobotQuickActionsReady === true)
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent('ciaobot-quick-action', { detail: { action: 'chat' } }))
+    })
+    await expect(page.locator(COMPOSER)).toBeFocused()
+    await page.keyboard.type('2')
+    await expect(page.locator(COMPOSER)).toHaveValue('2')
+  })
+})
 
 /**
  * The chat composer bar at phone widths in the native apps, where voice adds

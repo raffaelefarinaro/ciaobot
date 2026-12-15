@@ -471,7 +471,7 @@
                 class="message-action-btn"
                 :class="{ 'voice-playing': voice.playing === voiceKey(item) }"
                 :aria-label="voice.playing === voiceKey(item) ? 'Stop reading' : 'Listen to message'"
-                @click.stop="voice.read(voiceKey(item), item.msg.content)"
+                @click.stop="readAnswer($event, item)"
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect v-if="voice.playing === voiceKey(item)" x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/>
@@ -1234,104 +1234,83 @@
             <!-- The model picker's trigger lives in the composer, where the next
                  message is written, as on Home. The selector itself (thinking
                  levels, Option+M) is unchanged; it opens upward from here. -->
-            <div class="model-picker-wrap composer-model" ref="modelPickerRef">
-              <button
-                type="button"
-                ref="composerModelTrigger"
-                class="model-picker-summary composer-chip"
-                :class="{ 'composer-chip--named': !!chipModelLabel }"
-                :aria-label="chipTitle"
-                :title="chipTitle"
-                aria-haspopup="listbox"
-                :aria-expanded="showModelPicker"
-                @click.stop="toggleModelPicker"
-              >
-                <span class="composer-model-dot" aria-hidden="true"></span>
-                <span class="composer-chip-provider">{{ chipProviderLabel }}</span>
-                <template v-if="chipModelLabel || chipThinkingLabel">
-                  <span class="composer-chip-sep"> · </span>
-                  <span class="composer-chip-label">{{ chipModelLabel }}<template v-if="chipThinkingLabel">{{ chipModelLabel ? ' · ' : '' }}{{ chipThinkingLabel }}</template></span>
-                </template>
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 9 5 5 5-5" /></svg>
-              </button>
-              <ModelSelector
-                v-if="showModelPicker"
-                triggerless
-                mobile-sheet
-                :model-value="canonicalTier(activeModelId)"
-                :active-models="activeModelHighlights"
-                :sections="pickerModelSections"
-                :filter-section="capabilityPickerSection"
-                placeholder="Model"
-                placement="top-start"
-                :labelled-by="isRecoveryPicker ? domId('model-picker-recovery-title') : ''"
-                :described-by="isRecoveryPicker ? domId('model-picker-recovery-note') : ''"
-                refreshable
-                :refreshing="modelsRefreshing"
-                @select="selectModel"
-                @close="handleModelPickerClose"
-                @refresh="refreshModels"
-              >
-                <template v-if="isRecoveryPicker" #header>
-                  <div class="model-picker-recovery">
-                    <p :id="domId('model-picker-recovery-title')" class="model-picker-recovery__title">Continue with the current model</p>
-                    <p :id="domId('model-picker-recovery-note')" class="model-picker-recovery__note">
-                      Choose the current model to send “continue”; this may incur usage charges. Model and Thinking changes are unavailable during recovery.
-                    </p>
-                  </div>
-                </template>
-                <template v-if="showThinkingLevels || !isRecoveryPicker" #footer>
-                  <div class="picker-footer-groups">
-                    <div v-if="showThinkingLevels" class="thinking-levels">
-                      <span :id="domId('thinking-levels-label')" class="thinking-levels__label">Thinking</span>
-                      <div class="thinking-levels__chips" role="group" :aria-labelledby="domId('thinking-levels-label')">
-                        <button
-                          v-for="level in ['', ...filteredThinkingLevels]"
-                          :key="level"
-                          type="button"
-                          class="thinking-chip"
-                          :class="{ 'thinking-chip--active': thinkingChipLevel === level }"
-                          :aria-pressed="thinkingChipLevel === level"
-                          :disabled="isRecoveryPicker || modeWritePending"
-                          @click="selectThinking(level)"
-                        >
-                          {{ level ? level.charAt(0).toUpperCase() + level.slice(1) : 'Auto' }}
-                        </button>
-                      </div>
-                      <!-- A narrow footer swaps the segments for a menu button, so
-                           six levels never scroll sideways on a phone. -->
-                      <MenuSelect
-                        trigger-class="thinking-levels__menu"
-                        :model-value="thinkingChipLevel"
-                        :options="thinkingMenuOptions"
+            <ComposerModelPicker
+              v-model:open="showModelPicker"
+              :provider="activeBucket"
+              :provider-label="chipProviderLabel"
+              :model-label="chipModelLabel"
+              :thinking-label="chipThinkingLabel"
+              :model-value="canonicalTier(activeModelId)"
+              :active-models="activeModelHighlights"
+              :sections="pickerModelSections"
+              :filter-section="capabilityPickerSection"
+              :labelled-by="isRecoveryPicker ? domId('model-picker-recovery-title') : ''"
+              :described-by="isRecoveryPicker ? domId('model-picker-recovery-note') : ''"
+              :refreshing="modelsRefreshing"
+              :return-focus="!isRecoveryPicker"
+              eager
+              @select="selectModel"
+              @refresh="refreshModels"
+            >
+              <template v-if="isRecoveryPicker" #header>
+                <div class="model-picker-recovery">
+                  <p :id="domId('model-picker-recovery-title')" class="model-picker-recovery__title">Continue with the current model</p>
+                  <p :id="domId('model-picker-recovery-note')" class="model-picker-recovery__note">
+                    Choose the current model to send “continue”; this may incur usage charges. Model and Thinking changes are unavailable during recovery.
+                  </p>
+                </div>
+              </template>
+              <template v-if="showThinkingLevels || !isRecoveryPicker" #footer>
+                <div class="picker-footer-groups">
+                  <div v-if="showThinkingLevels" class="thinking-levels">
+                    <span :id="domId('thinking-levels-label')" class="thinking-levels__label">Thinking</span>
+                    <div class="thinking-levels__chips" role="group" :aria-labelledby="domId('thinking-levels-label')">
+                      <button
+                        v-for="level in ['', ...filteredThinkingLevels]"
+                        :key="level"
+                        type="button"
+                        class="thinking-chip"
+                        :class="{ 'thinking-chip--active': thinkingChipLevel === level }"
+                        :aria-pressed="thinkingChipLevel === level"
                         :disabled="isRecoveryPicker || modeWritePending"
-                        :labelled-by="domId('thinking-levels-label')"
-                        @select="selectThinking"
-                      />
+                        @click="selectThinking(level)"
+                      >
+                        {{ level ? level.charAt(0).toUpperCase() + level.slice(1) : 'Auto' }}
+                      </button>
                     </div>
-                    <div v-if="!isRecoveryPicker" class="permission-modes">
-                      <span :id="domId('permission-mode-label')" class="thinking-levels__label">Permission mode</span>
-                      <PermissionModeMenu
-                        :model-value="chat.mode"
-                        :modes="permissionModes"
-                        :disabled="modeWritePending"
-                        :labelled-by="domId('permission-mode-label')"
-                        :described-by="domId('permission-mode-note')"
-                        @select="selectPermissionMode"
-                      />
-                      <p v-if="!isBridgeMode(chat.mode)" class="permission-modes__unknown">Current mode is unknown.</p>
-                      <!-- One calm line; the full rule is the control's description
-                           and the line's tooltip. -->
-                      <p class="permission-modes__note" :title="MODE_CHANGE_NOTE">
-                        <span aria-hidden="true">Applies to your next message, not a reply already running.</span>
-                        <span :id="domId('permission-mode-note')" class="sr-only">{{ MODE_CHANGE_NOTE }}</span>
-                      </p>
-                      <p v-if="modeWritePending" class="permission-modes__status" role="status">Saving permission mode… Sending from this composer is paused.</p>
-                    </div>
+                    <!-- A narrow footer swaps the segments for a menu button, so
+                         six levels never scroll sideways on a phone. -->
+                    <MenuSelect
+                      trigger-class="thinking-levels__menu"
+                      :model-value="thinkingChipLevel"
+                      :options="thinkingMenuOptions"
+                      :disabled="isRecoveryPicker || modeWritePending"
+                      :labelled-by="domId('thinking-levels-label')"
+                      @select="selectThinking"
+                    />
                   </div>
-                </template>
-              </ModelSelector>
-            </div>
+                  <div v-if="!isRecoveryPicker" class="permission-modes">
+                    <span :id="domId('permission-mode-label')" class="thinking-levels__label">Permission mode</span>
+                    <PermissionModeMenu
+                      :model-value="chat.mode"
+                      :modes="permissionModes"
+                      :disabled="modeWritePending"
+                      :labelled-by="domId('permission-mode-label')"
+                      :described-by="domId('permission-mode-note')"
+                      @select="selectPermissionMode"
+                    />
+                    <p v-if="!isBridgeMode(chat.mode)" class="permission-modes__unknown">Current mode is unknown.</p>
+                    <!-- One calm line; the full rule is the control's description
+                         and the line's tooltip. -->
+                    <p class="permission-modes__note" :title="MODE_CHANGE_NOTE">
+                      <span aria-hidden="true">Applies to your next message, not a reply already running.</span>
+                      <span :id="domId('permission-mode-note')" class="sr-only">{{ MODE_CHANGE_NOTE }}</span>
+                    </p>
+                    <p v-if="modeWritePending" class="permission-modes__status" role="status">Saving permission mode… Sending from this composer is paused.</p>
+                  </div>
+                </div>
+              </template>
+            </ComposerModelPicker>
             <!-- A chat's own loops, beside its model: the loop's end and runs left,
                  and a menu to open it in Automations or stop it. Renders nothing
                  when the chat has no loop. -->
@@ -1547,6 +1526,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { useQuickActions } from '../composables/useQuickActions'
 import { useResizeObserver } from '@vueuse/core'
 import { plainText } from '../lib/searchText'
 import { useProjectStore } from '../stores/projects'
@@ -1607,6 +1587,7 @@ import BrowserTerminalButton from './BrowserTerminalButton.vue'
 import NeedsYouStack from './NeedsYouStack.vue'
 import { actionCopy } from '../lib/chatActions'
 import ModelSelector from './ModelSelector.vue'
+import ComposerModelPicker from './ComposerModelPicker.vue'
 import PermissionModeMenu from './PermissionModeMenu.vue'
 import MenuSelect from './MenuSelect.vue'
 import { ARCHIVE_ACTION_LABEL } from '../lib/archiveCopy'
@@ -2570,8 +2551,6 @@ const isNearBottom = ref(true)
 let messagesResizeObserver: ResizeObserver | null = null
 const showScrollBtn = computed(() => Boolean(messagesEl.value && view.activeMessages.length > 0 && !isNearBottom.value))
 const showModelPicker = ref(false)
-const modelPickerRef = ref<HTMLElement>()
-const composerModelTrigger = ref<HTMLButtonElement | null>(null)
 const permissionModes: BridgeMode[] = ['normal', 'auto', 'bypass', 'plan']
 // The whole rule behind the picker's one-line note: a change is a chat update,
 // so a running reply keeps its settings, and a turn queued (or sent from
@@ -3465,7 +3444,6 @@ const chipThinkingLabel = computed(() => {
 // which model its default is) the chip shows the provider alone.
 const chipProviderLabel = computed(() => providerShortLabel(modelsResponse.value, activeBucket.value))
 const chipModelLabel = computed(() => modelName(modelsResponse.value, activeBucket.value, activeModelId.value || ''))
-const chipTitle = computed(() => [chipProviderLabel.value, chipModelLabel.value, chipThinkingLabel.value].filter(Boolean).join(' · '))
 
 const inputPlaceholder = computed(() => {
   const comments = view.pendingChatComments.length + view.pendingComments.length
@@ -4799,6 +4777,10 @@ const transcriptEmpty = computed(() => renderItems.value.length === 0)
 // Server history can replace the optimistic timestamp. Keep the turn and
 // reply fingerprint stable across navigation without retaining conversation text.
 const voiceKeys = new WeakMap<ChatMessage, { text: string; hash: number }>()
+function readAnswer(event: MouseEvent, item: RenderItem & { kind: 'assistant' }) {
+  const row = (event.currentTarget as HTMLElement).closest('.message-row')
+  voice.read(voiceKey(item), item.msg.content, row?.querySelector('.message-content'))
+}
 function voiceKey(item: RenderItem & { kind: 'assistant' }) {
   const text = item.msg.content
   const cached = voiceKeys.get(item.msg)
@@ -4852,6 +4834,18 @@ const voice = composerDictation.connect({
 })
 watch(() => props.chatId, composerDictation.clearCorrections, { flush: 'sync' })
 const showVoiceButtons = computed(() => voice.available && !voiceState.blocked)
+
+useQuickActions({
+  chatId: props.chatId,
+  ready: () => voiceState.active && store.activeChatId === props.chatId && showVoiceButtons.value
+    && !voiceState.loading && store.hasConfirmedEmptyHistory(props.chatId)
+    && !voiceState.streaming && !voiceState.queued && !voice.open
+    && !chat.value.user_turn_count && transcriptEmpty.value && !voiceState.hasDraft
+    && !inputText.value && !!inputEl.value,
+  chat: focusComposer,
+  dictate: startDictation,
+  voice: () => voice.start(),
+})
 
 // One consistent full-screen state for "this chat isn't ready to show yet" —
 // previously this forked three ways depending on whether stale cached
@@ -5552,32 +5546,6 @@ function toggleModelPicker() {
   showModelPicker.value = true
 }
 
-function handleModelPickerClose(reason: 'escape' | 'other' | 'close') {
-  const chatId = chat.value?.chat_id
-  const mode = pickerMode.value
-  const generation = pickerGeneration
-  const focusedAtClose = document.activeElement
-  const closingPicker = modelPickerRef.value
-  const closingPopover = closingPicker?.querySelector('.model-selector__popover')
-  const focusWasInClosingPicker = !!focusedAtClose
-    && (!!closingPicker?.contains(focusedAtClose) || !!closingPopover?.contains(focusedAtClose))
-  showModelPicker.value = false
-  if ((reason !== 'escape' && reason !== 'close') || mode !== 'normal') return
-  void nextTick(() => {
-    const active = document.activeElement
-    const focusStillBelongsToPicker = (focusWasInClosingPicker && active === focusedAtClose)
-      || (!!active && !!closingPicker?.contains(active))
-      || (!!active && !!closingPopover?.contains(active))
-    const focusWasLost = !active || active === document.body
-    if (chat.value?.chat_id === chatId
-      && pickerMode.value === 'normal'
-      && pickerGeneration === generation + 1
-      && (focusStillBelongsToPicker || focusWasLost)
-      && composerModelTrigger.value?.isConnected
-      && !composerModelTrigger.value.disabled) composerModelTrigger.value.focus()
-  })
-}
-
 async function selectPermissionMode(mode: BridgeMode) {
   const chatId = chat.value?.chat_id
   if (!chatId || !isBridgeMode(mode) || chat.value.mode === mode || modeWritePending.value) return
@@ -6017,6 +5985,11 @@ onMounted(() => {
 </script>
 
 <style scoped>
+:global(::highlight(ciao-listen)) {
+  background-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: var(--fg);
+}
+
 .background-activity {
   color: var(--fg2);
   font-size: var(--text-sm);

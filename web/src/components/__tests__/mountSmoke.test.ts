@@ -1335,7 +1335,7 @@ describe('component mount smoke', () => {
     const home = mount(homeModule.default as never)
     try {
       await flushPromises()
-      await home.get('.home-intake-model-trigger').trigger('click')
+      await home.get('.model-picker-summary').trigger('click')
       await flushPromises()
       const verify = settings.findAll('.provider-connections .credential-row')[1]!.findAll('button').find(button => button.text() === 'Verify')!
       await verify.trigger('click')
@@ -1361,7 +1361,7 @@ describe('component mount smoke', () => {
       await flushPromises()
       expect(tasks.modelLoading).toBe(false)
       expect(tasks.models?.models).toEqual(['new-model'])
-      await home.get('.home-intake-model-trigger').trigger('click')
+      await home.get('.model-picker-summary').trigger('click')
       await flushPromises()
       expect(home.find('[role="option"][data-model="new-model"]').exists()).toBe(true)
     } finally {

@@ -448,8 +448,9 @@ describe('HomeIntake', () => {
     const create = vi.spyOn(store, 'newChatInProject').mockResolvedValue({ chat_id: 'x' } as ChatInfo)
     vi.spyOn(store, 'sendMessage').mockReturnValue(true)
     const wrapper = mount(HomeIntake, { attachTo: document.body })
-    const trigger = wrapper.get('.home-intake-model-trigger')
-    expect(trigger.text()).toBe('Claude Code · Opus 4.5')
+    const trigger = wrapper.get('.model-picker-summary')
+    expect(trigger.text()).toBe('Opus 4.5')
+    expect(trigger.attributes('title')).toBe('Claude Code · Opus 4.5')
 
     const options = () => Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
     await trigger.trigger('click')
@@ -472,14 +473,16 @@ describe('HomeIntake', () => {
     await flushPromises()
     options().find(option => option.dataset.model === 'sonnet')!.click()
     await flushPromises()
-    expect(trigger.text()).toBe('Claude Code · Sonnet')
+    expect(trigger.text()).toBe('Sonnet')
+    expect(trigger.attributes('title')).toBe('Claude Code · Sonnet')
     await trigger.trigger('click')
     await flushPromises()
     const back = options().find(option => option.textContent?.includes('Use workspace default'))!
     expect(back.textContent).toContain('Use workspace default (Claude Code · Opus 4.5)')
     back.click()
     await flushPromises()
-    expect(trigger.text()).toBe('Claude Code · Opus 4.5')
+    expect(trigger.text()).toBe('Opus 4.5')
+    expect(trigger.attributes('title')).toBe('Claude Code · Opus 4.5')
     wrapper.unmount()
   })
 
@@ -512,9 +515,10 @@ describe('HomeIntake', () => {
     vi.spyOn(store, 'sendMessage').mockReturnValue(true)
 
     const wrapper = mount(HomeIntake, { attachTo: document.body })
-    const trigger = wrapper.get('.home-intake-model-trigger')
+    const trigger = wrapper.get('.model-picker-summary')
     // The workspace default, named concretely: never "default".
-    expect(trigger.text()).toBe('OpenCode · GPT-5.2')
+    expect(trigger.text()).toBe('GPT-5.2')
+    expect(trigger.attributes('title')).toBe('OpenCode · GPT-5.2')
     expect(wrapper.get('button[type="submit"]').attributes('aria-label')).toBe('New chat')
 
     await trigger.trigger('click')
@@ -525,7 +529,8 @@ describe('HomeIntake', () => {
     expect(sonnet).toBeTruthy()
     sonnet!.click()
     await flushPromises()
-    expect(trigger.text()).toBe('Claude Code · Sonnet')
+    expect(trigger.text()).toBe('Sonnet')
+    expect(trigger.attributes('title')).toBe('Claude Code · Sonnet')
 
     await wrapper.get<HTMLTextAreaElement>('#home-intake-prompt').setValue('Plan the week')
     await wrapper.get('form').trigger('submit')
@@ -536,7 +541,7 @@ describe('HomeIntake', () => {
     // own default.
     store.activeWorkspace = 'work'
     await nextTick()
-    expect(wrapper.get('.home-intake-model-trigger').text()).not.toContain('sonnet')
+    expect(wrapper.get('.model-picker-summary').text()).not.toContain('sonnet')
     wrapper.unmount()
   })
 

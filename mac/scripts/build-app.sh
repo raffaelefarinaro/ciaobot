@@ -269,15 +269,34 @@ xcrun swiftc -emit-module -emit-module-path "$staging_root/CiaobotChatWidget.swi
     -I "$binary_dir" -I "$binary_dir/Modules" \
     -Xfrontend -const-gather-protocols-file -Xfrontend "$staging_root/widget.protocols" \
     -Xfrontend -emit-const-values-path -Xfrontend "$intent_values" "$intent_source"
+# The foreground intent is statically linked from the shared SwiftPM module.
+# Both bundles need its descriptor, but only the widget gets Edit Widget.
+quick_source="$PWD/Sources/CiaobotWidgetData/QuickActionIntent.swift"
+quick_values="$staging_root/quick.swiftconstvalues"
+xcrun swiftc -emit-module -emit-module-path "$staging_root/CiaobotWidgetData.swiftmodule" \
+    -parse-as-library -module-name CiaobotWidgetData -target "$triple" -sdk "$sdk" \
+    -Xfrontend -const-gather-protocols-file -Xfrontend "$staging_root/widget.protocols" \
+    -Xfrontend -emit-const-values-path -Xfrontend "$quick_values" "$quick_source"
+printf '%s\n' "$quick_source" > "$staging_root/widget.sources"
+printf '%s\n' "$quick_values" > "$staging_root/widget.constants"
+extract_intents() {
+    output=$1
+    module=$2
+    shift 2
+    xcrun appintentsmetadataprocessor --output "$output" \
+        --toolchain-dir "$(dirname "$(dirname "$(dirname "$(xcrun -f swiftc)")")")" \
+        --module-name "$module" --sdk-root "$sdk" \
+        --xcode-version "$(xcodebuild -version | awk '/Build version/{print $3}')" \
+        --platform-family macOS --deployment-target "$minimum_system_version" \
+        --target-triple "$triple" \
+        --source-file-list "$staging_root/widget.sources" --swift-const-vals-list "$staging_root/widget.constants" "$@"
+    plutil -extract actions.QuickActionIntent xml1 -o /dev/null "$output/Metadata.appintents/extract.actionsdata"
+}
+extract_intents "$resources" CiaobotWidgetData
+printf '%s\n' "$resources/Metadata.appintents/extract.actionsdata" > "$staging_root/widget.static"
 printf '%s\n' "$intent_source" > "$staging_root/widget.sources"
 printf '%s\n' "$intent_values" > "$staging_root/widget.constants"
-xcrun appintentsmetadataprocessor --output "$widget/Resources" \
-    --toolchain-dir "$(dirname "$(dirname "$(dirname "$(xcrun -f swiftc)")")")" \
-    --module-name CiaobotChatWidget --sdk-root "$sdk" \
-    --xcode-version "$(xcodebuild -version | awk '/Build version/{print $3}')" \
-    --platform-family macOS --deployment-target "$minimum_system_version" \
-    --target-triple "$triple" \
-    --source-file-list "$staging_root/widget.sources" --swift-const-vals-list "$staging_root/widget.constants"
+extract_intents "$widget/Resources" CiaobotChatWidget --static-metadata-file-list "$staging_root/widget.static"
 plutil -extract actions.WidgetServerIntent xml1 -o /dev/null "$widget/Resources/Metadata.appintents/extract.actionsdata"
 cat > "$widget/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

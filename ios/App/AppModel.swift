@@ -43,7 +43,6 @@ final class AppModel: ObservableObject {
 
     init() {
         reload()
-        NewChatIntent.handler = { [weak self] in self?.handle(DeepLink.newChat(server: nil).url) }
         #if DEBUG
         // Simulator checks: `-CiaobotDebugServer http://localhost:18600` saves a
         // server, `-CiaobotDebugLabel name` names it, and
@@ -144,6 +143,7 @@ final class AppModel: ObservableObject {
         let server = store.add(origin)
         reload()
         select(server.id)
+        WidgetReloads.request(QuickAction.widgetKind)
         Haptic.success.play()
         return server
     }
@@ -152,12 +152,14 @@ final class AppModel: ObservableObject {
         guard selectedID != id else { return }
         selectedID = id
         store.selectedID = id
+        WidgetReloads.request(QuickAction.widgetKind)
         visibleChatID = nil
         Haptic.selection.play()
     }
 
     func rename(_ id: UUID, to label: String) {
         store.rename(id, to: label)
+        WidgetReloads.request(QuickAction.widgetKind)
         reload()
     }
 
@@ -170,7 +172,7 @@ final class AppModel: ObservableObject {
         sidebarServers.remove(id)
         pageState[id] = nil
         reload()
-        WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind)
+        WidgetReloads.request(WidgetSnapshot.kind, TaskGlance.kind, QuickAction.widgetKind)
     }
 
     func move(from source: IndexSet, to destination: Int) {
@@ -182,13 +184,12 @@ final class AppModel: ObservableObject {
 
     func handle(_ url: URL) {
         guard let link = DeepLink(url: url) else { return }
+        webViews.cancelQuickAction()
         switch link {
         case .open: break
         case .addServer: addServer(.scan)
         case .newChat(let server):
-            guard let target = store.linkTarget(server) else { return }
-            select(target.id)
-            Task { await openNewChat(on: target) }
+            QuickActionDispatcher.shared.submit(.chat, server: server)
         case .task(let server, let workspace, let id):
             guard servers.contains(where: { $0.id == server }), let path = TaskGlance.path(workspace: workspace, task: id) else { return }
             select(server)
@@ -200,19 +201,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Creates an empty chat in the default project and opens it, like the
-    /// PWA's own New chat. Falls back to the home page when that fails
-    /// (signed out, offline), where sign-in or the intake take over.
-    private func openNewChat(on server: Server) async {
-        do {
-            let client = CiaoClient(server: server)
-            guard let project = try await client.defaultProject() else { throw CiaoClientError.invalidResponse }
-            let chatID = try await client.createChat(projectID: project.id, title: "New Chat")
-            webViews.navigate(server.id, path: "/chat/\(chatID)")
-        } catch {
-            ciaoLog.error("New chat failed: \(error.localizedDescription, privacy: .public)")
-            webViews.navigate(server.id, path: "/")
-        }
+    func start(_ action: QuickAction, server: UUID?, deadline: ContinuousClock.Instant) {
+        webViews.stopVoice()
+        guard let target = store.linkTarget(server) else { return }
+        showingAddServer = false
+        showingServers = false
+        select(target.id)
+        webViews.start(action, on: target, deadline: deadline)
     }
 
     // MARK: - Sign-in
@@ -227,6 +222,7 @@ final class AppModel: ObservableObject {
                 Notifications.requestAuthorizationIfNeeded()
             }
         } else if SessionVault.session(serverID: serverID) != nil {
+            if selected?.id == serverID { webViews.stopVoice() }
             SessionVault.remove(serverID: serverID)
             streams[serverID]?.stop()
             streams[serverID] = nil
@@ -247,6 +243,7 @@ final class AppModel: ObservableObject {
     }
 
     func scenePhaseChanged(_ phase: ScenePhase) {
+        if sceneIsActive && phase != .active { webViews.interruptQuickAction() }
         sceneIsActive = phase == .active
         switch phase {
         case .active:
