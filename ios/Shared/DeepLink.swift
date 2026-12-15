@@ -1,7 +1,7 @@
 import Foundation
 
-/// `ciaobot://` links used by widgets, notifications, Live Activities and
-/// the Control Center button. A link only ever names a saved server by its
+/// `ciaobot://` links used by widgets, notifications and Live Activities.
+/// A link only ever names a saved server by its
 /// local id and a chat by its validated id; it can never carry a URL.
 enum DeepLink: Equatable {
     case open

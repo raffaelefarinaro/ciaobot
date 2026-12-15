@@ -1118,7 +1118,10 @@ final class SparklePackagingTests: XCTestCase {
             exit 0
         elif [ "$1" = appintentsmetadataprocessor ]; then
             mkdir -p "$3/Metadata.appintents"
-            echo '{"actions":{"WidgetServerIntent":{}}}' > "$3/Metadata.appintents/extract.actionsdata"
+            case "$*" in
+                *--static-metadata-file-list*) echo '{"actions":{"WidgetServerIntent":{},"QuickActionIntent":{}}}' ;;
+                *) echo '{"actions":{"QuickActionIntent":{}}}' ;;
+            esac > "$3/Metadata.appintents/extract.actionsdata"
         else
             exec /usr/bin/xcrun "$@"
         fi

@@ -9,6 +9,7 @@ import WebKit
 @MainActor
 final class QuickPanelVoiceTests: XCTestCase {
     private final class Recording: VoiceRecording {
+        var mayStart: (() -> Bool)?
         var cancelled = false
         func rearm(after end: Double?) {}
         func finish() {}
@@ -101,6 +102,7 @@ final class QuickPanelVoiceTests: XCTestCase {
     // MARK: - Two bridges
 
     private final class FakeRecording: VoiceRecording {
+        var mayStart: (() -> Bool)?
         var cancelled = false
         func rearm(after end: Double?) {}
         func finish() {}
@@ -159,7 +161,7 @@ final class QuickPanelVoiceTests: XCTestCase {
 
         func listen(_ id: String, extra: [String: Any] = [:]) {
             bridge.activate()
-            send(["op": "listen", "id": id, "language": "auto", "continuous": true].merging(extra) { $1 })
+            send(["op": "listen", "id": id, "language": "auto"].merging(extra) { $1 })
         }
 
         func speak(_ id: String) {
@@ -192,6 +194,62 @@ final class QuickPanelVoiceTests: XCTestCase {
         XCTAssertEqual(panel.events.last?["reason"], "activation")
         XCTAssertFalse(main.recordings[0].cancelled)
         XCTAssertTrue(ownership.current === main.bridge)
+    }
+
+    func testWidgetAuthorizesOneCurrentListenAndResetRevokesIt() {
+        let (_, main, _) = sides()
+        func listen(_ id: String) { main.send(["op": "listen", "id": id, "language": "auto"]) }
+        main.bridge.activateQuickAction(.voice) { false }
+        listen("stale")
+        XCTAssertTrue(main.recordings.isEmpty)
+        main.bridge.activateQuickAction(.voice) { true }
+        main.bridge.reset()
+        listen("afterReset")
+        XCTAssertTrue(main.recordings.isEmpty)
+        main.bridge.activateQuickAction(.chat) { true }
+        listen("chat")
+        main.bridge.activateQuickAction(.dictate) { true }
+        listen("wrongMode")
+        XCTAssertTrue(main.recordings.isEmpty)
+        main.bridge.activateQuickAction(.dictate) { true }
+        main.send(["op": "listen", "id": "draft", "language": "auto", "continuous": true])
+        XCTAssertEqual(main.recordings.count, 1)
+        main.bridge.reset()
+        main.bridge.activateQuickAction(.voice) { true }
+        listen("widget")
+        XCTAssertEqual(main.recordings.count, 2)
+        main.send(["op": "cancel", "id": "widget"])
+        listen("replay")
+        XCTAssertEqual(main.recordings.count, 2)
+        XCTAssertEqual(main.events.last?["reason"], "activation")
+    }
+
+    func testDelayedWidgetCaptureRechecksAuthorizationAfterPermission() throws {
+        let (_, main, _) = sides()
+        var current = true
+        main.bridge.activateQuickAction(.voice) { current }
+        main.send(["op": "listen", "id": "waiting", "language": "auto"])
+        let mayStart = try XCTUnwrap(main.recordings.first?.mayStart)
+        XCTAssertTrue(mayStart())
+        current = false
+        XCTAssertFalse(mayStart(), "Leaving the foreground while TCC or the analyzer is preparing revokes the start")
+    }
+
+    func testOnlyConversationFinalAllowsFollowUp() throws {
+        for dictating in [true, false] {
+            let (ownership, main, _) = sides()
+            main.bridge.activateQuickAction(dictating ? .dictate : .voice) { true }
+            main.send(["op": "listen", "id": "first", "language": "auto", "continuous": dictating])
+            // An unadmitted listen must not change how the first capture ends.
+            main.send(["op": "listen", "id": "spoof", "language": "auto", "continuous": !dictating])
+            main.send(["op": "finish", "id": "first"])
+            try XCTUnwrap(main.callbacks.first)(.final("book a table"))
+            XCTAssertEqual(main.events.last?["type"], "final")
+            XCTAssertEqual(ownership.current === main.bridge, !dictating)
+            main.send(["op": "listen", "id": "next", "language": "auto"])
+            XCTAssertEqual(main.recordings.count, dictating ? 1 : 2)
+            if dictating { XCTAssertEqual(main.events.last?["reason"], "activation") }
+        }
     }
 
     func testAMalformedClickedListenDoesNotStopTheOtherView() {

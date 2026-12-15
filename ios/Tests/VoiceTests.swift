@@ -142,6 +142,23 @@ final class VoiceTests: XCTestCase {
         XCTAssertTrue(bridge.isRequestActive)
     }
 
+    func testInterruptedPlaybackNeedsANewTranscriptBeforeConversationalFollowUp() {
+        for monitored in [false, true] {
+            var gate = VoiceActivation()
+            let chat = URL(string: "https://studio.local/chat/abc")!
+            gate.record(.voice, at: chat)
+            XCTAssertTrue(gate.consume(at: chat, conversational: true))
+            gate.captureStarted()
+            gate.completed("final", text: "First question")
+            gate.beginPlayback(conversational: monitored)
+            gate.completed("interrupt", text: "Wait")
+            XCTAssertFalse(gate.canMonitor())
+            gate.completed("final", text: "Wait, what about tomorrow?")
+            XCTAssertEqual(gate.consume(at: chat, conversational: true), monitored)
+            XCTAssertFalse(gate.consume(at: chat, conversational: true))
+        }
+    }
+
     func testVoiceActivationNeedsOneGestureAndARealTranscript() {
         var gate = VoiceActivation()
         let now = Date()
@@ -154,9 +171,11 @@ final class VoiceTests: XCTestCase {
         XCTAssertFalse(gate.consume(now: now.addingTimeInterval(2)))
         gate.completed("final", text: "", now: now)
         XCTAssertFalse(gate.canMonitor(now: now))
+        gate.record(now: now)
+        XCTAssertTrue(gate.consume(conversational: true, now: now))
         gate.completed("final", text: "hello", now: now)
         XCTAssertTrue(gate.canMonitor(now: now))
-        XCTAssertTrue(gate.consume(now: now))
+        XCTAssertTrue(gate.consume(conversational: true, now: now))
         XCTAssertFalse(gate.consume(now: now))
         gate.completed("final", text: "hello", now: now)
         XCTAssertFalse(gate.canMonitor(now: now.addingTimeInterval(301)))

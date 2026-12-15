@@ -1,4 +1,5 @@
 import SwiftUI
+import CiaobotWidgetData
 import Combine
 import WebKit
 import AppKit
@@ -915,6 +916,26 @@ struct WebWindow: NSViewRepresentable {
         /// them differ until WebKit commits.
         private var documentGeneration = 0
         private var committedDocumentGeneration = 0
+        // A provisional load obscures, but does not replace, the document.
+        // Cancellation restores its token under a *new* generation, so an
+        // activation from before the attempted navigation stays invalid.
+        private var lastCommittedNavigation: AnyObject?
+        var committedNavigation: AnyObject? {
+            currentGeneration == nil ? nil : lastCommittedNavigation
+        }
+        func committedNavigation(for generation: Int) -> AnyObject? {
+            currentGeneration == generation ? lastCommittedNavigation : nil
+        }
+        var currentGeneration: Int? {
+            guard !isReleased, navigationProfile == .main, hasNativeVoice,
+                  committedDocumentGeneration == documentGeneration else { return nil }
+            return documentGeneration
+        }
+
+        @MainActor
+        func activateQuickAction(_ action: QuickAction, whileCurrent: @escaping () -> Bool) {
+            voiceBridge?.activateQuickAction(action, whileCurrent: whileCurrent)
+        }
         /// The provisional navigation currently in flight, as the identity
         /// WebKit handed us at `didStartProvisionalNavigation`. Commit and
         /// failure callbacks act only when they belong to this navigation and
@@ -1090,6 +1111,7 @@ struct WebWindow: NSViewRepresentable {
         /// remove its store.
         func prepareForRelease() {
             isReleased = true
+            lastCommittedNavigation = nil
             resetVoice()
             voiceBridge = nil
             if let modelPickerKeyMonitor {
@@ -1111,6 +1133,7 @@ struct WebWindow: NSViewRepresentable {
 
         func attach(_ webView: WKWebView) {
             if self.webView !== webView {
+                lastCommittedNavigation = nil
                 resetVoice()
                 documentGeneration = 0
                 committedDocumentGeneration = 0
@@ -1758,6 +1781,7 @@ struct WebWindow: NSViewRepresentable {
         func handleCommit(from view: WKWebView, navigation: AnyObject?) {
             guard isCurrentProvisionalNavigation(from: view, navigation: navigation) else { return }
             committedDocumentGeneration = provisionalNavigationGeneration
+            lastCommittedNavigation = navigation
             clearProvisionalNavigation()
         }
 

@@ -1525,6 +1525,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { useQuickActions } from '../composables/useQuickActions'
 import { useResizeObserver } from '@vueuse/core'
 import { plainText } from '../lib/searchText'
 import { useProjectStore } from '../stores/projects'
@@ -4828,6 +4829,18 @@ const voice = composerDictation.connect({
 })
 watch(() => props.chatId, composerDictation.clearCorrections, { flush: 'sync' })
 const showVoiceButtons = computed(() => voice.available && !voiceState.blocked)
+
+useQuickActions({
+  chatId: props.chatId,
+  ready: () => voiceState.active && store.activeChatId === props.chatId && showVoiceButtons.value
+    && !voiceState.loading && store.hasConfirmedEmptyHistory(props.chatId)
+    && !voiceState.streaming && !voiceState.queued && !voice.open
+    && !chat.value.user_turn_count && transcriptEmpty.value && !voiceState.hasDraft
+    && !inputText.value && !!inputEl.value,
+  chat: focusComposer,
+  dictate: startDictation,
+  voice: () => voice.start(),
+})
 
 // One consistent full-screen state for "this chat isn't ready to show yet" —
 // previously this forked three ways depending on whether stale cached

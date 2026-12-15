@@ -323,6 +323,12 @@ export const useProjectStore = defineStore('projects', () => {
   // separate from `messages` so cached text can render immediately while the
   // authoritative session history is still on the way.
   const loadingMessages = ref<Record<string, boolean>>({})
+  // Only this open's successful history read can confirm an empty composer.
+  // A failed request also dismisses the skeleton, revealing the local cache.
+  const confirmedEmptyHistory = ref(new Set<string>())
+  function hasConfirmedEmptyHistory(chatId: string): boolean {
+    return confirmedEmptyHistory.value.has(chatId)
+  }
   const messageLoadGenerations = new Map<string, symbol>()
   // The chat activity stamp (`last_activity_at`, else `created_at`) each
   // cached transcript reflects: the value the chat list held when the newest
@@ -3910,6 +3916,7 @@ export const useProjectStore = defineStore('projects', () => {
     const generation = opts?.background ? messageLoadGenerations.get(chatId) : Symbol()
     if (!opts?.background && generation) {
       messageLoadGenerations.set(chatId, generation)
+      confirmedEmptyHistory.value.delete(chatId)
       loadingMessages.value[chatId] = true
     }
     let reveal = !opts?.background
@@ -3920,6 +3927,10 @@ export const useProjectStore = defineStore('projects', () => {
         return
       }
       if (applied === false) return
+      if (applied === true && messageLoadGenerations.get(chatId) === generation
+        && !messages.value[chatId]?.length && !historyMeta.value[chatId]?.total) {
+        confirmedEmptyHistory.value.add(chatId)
+      }
       if (opts?.waitForSettledReply) {
         // A direct chat link starts history and metadata in parallel. Wait for
         // the small catalog/detail response before deciding whether a missing
@@ -4069,7 +4080,7 @@ export const useProjectStore = defineStore('projects', () => {
       else historySyncedActivity.set(chatId, activityAtRequest)
       if (Array.isArray(serverMsgs) && !serverMsgs.length) {
         reconcileQueuedWithMessages(chatId)
-        return
+        return true
       }
 
       // ── Envelope mode: merge the newest window into the cached timeline ──
@@ -7970,7 +7981,7 @@ export const useProjectStore = defineStore('projects', () => {
     chatReadStart,
     startChatAction, dismissChatAction, continueChatAction, answerChatAction,
     removeQueued, removeQueuedById, requestQueuedEdit, ackQueuedEdit, pendingQueueTakes, queueTakeFailures, canReorderQueued, reorderQueued, clearQueued,
-    loadMessages,
+    loadMessages, hasConfirmedEmptyHistory,
     loadOlderMessages, expandMessagePart,
     connectWs, disconnectWs, connectEventsWs, reconnectNow,
     engineSeenAliveWithin,

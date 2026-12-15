@@ -939,7 +939,7 @@ struct ConnectionView: View {
     func launchOnAppear() {
         // A fresh connection screen is disconnected. Do not clear a live
         // connection when SwiftUI merely re-shows the existing window.
-        if origin == nil { session?.reportDisconnected() }
+        if origin == nil, engineMode != .local || session?.isConnected == true { session?.reportDisconnected() }
         // Local mode connects from the supervisor's running origin, never from
         // the saved server: `autoConnectTarget` is nil there by construction.
         guard let target = autoConnectTarget, !didAutoConnect else { return }
@@ -1434,7 +1434,11 @@ struct ConnectionView: View {
               identity.origin == candidate else { return }
         if activeLocalTLSIdentity != identity {
             localModel.reset()
-            dropSession()
+            // The first verified identity establishes the cold-launch session;
+            // only a replacement should invalidate its pending widget tap.
+            if activeLocalTLSIdentity != nil || origin != nil || session?.isConnected == true {
+                dropSession()
+            }
             activeLocalTLSIdentity = identity
         }
         apply(localModel.engineRunning(candidate), verifiedTLSIdentity: identity)
