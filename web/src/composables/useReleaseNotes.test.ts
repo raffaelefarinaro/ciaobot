@@ -20,6 +20,7 @@ function start() {
 async function check(current_version: string, mode = 'installer') {
   status.value = { current_version, mode, latest_version: '4.0.0' }
   await flushPromises()
+  await vi.dynamicImportSettled()
 }
 afterEach(() => {
   pendingConfirm.value?.resolve(false)
@@ -83,6 +84,7 @@ describe('installed release notes', () => {
     visibility.mockReturnValue('visible')
     document.dispatchEvent(new Event('visibilitychange'))
     await flushPromises()
+    await vi.dynamicImportSettled()
     expect(pendingConfirm.value?.title).toContain('2.2.0')
     pendingConfirm.value!.resolve(false)
     const other = document.createElement('dialog')

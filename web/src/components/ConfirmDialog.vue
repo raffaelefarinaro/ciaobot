@@ -69,10 +69,12 @@ import {
   DialogRoot,
   DialogTitle,
 } from 'reka-ui'
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { pendingConfirm } from '../lib/confirm'
 import { nativeHaptic } from '../lib/pwaPlatform'
-import DecisionReason from './DecisionReason.vue'
+
+// Ordinary confirmations and release announcements never need the task chips.
+const DecisionReason = defineAsyncComponent(() => import('./DecisionReason.vue'))
 
 const request = pendingConfirm
 const cancelButton = ref<HTMLButtonElement | null>(null)

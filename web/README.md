@@ -16,6 +16,9 @@ Vue 3 + Vite + Pinia + TypeScript. Built output goes to `ciao/web/static/`, serv
 `ChatLayout` starts the selected pane's import alongside the workspace catalog.
 Keep Home-only dependencies in `HomeSurface.vue` so a direct chat skips them.
 `chat-file-open.spec.ts` measures the compressed assets requested by each route.
+The upgrade prompt loads its release checks only for a changed or unknown
+installed version. The shared confirmation dialog loads the optional task
+reason field only for requests that ask for it.
 The collapsed update and expanded trace in `ChatPanel` share a 100 ms window
 for growing Markdown. Replacements and completed steps appear immediately;
 only settled text belongs in the transcript cache.

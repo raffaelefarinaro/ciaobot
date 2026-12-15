@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, shallowRef, computed, nextTick, onScopeDispose, watch, toRaw } from 'vue'
 import { api } from '../lib/api'
-import { UPDATE_TOAST_SEEN_KEY } from '../lib/releaseNotes'
+import { UPDATE_TOAST_SEEN_KEY } from '../lib/releaseKeys'
 import {
   composeAttachmentBlock,
   parseImageUploadResults,

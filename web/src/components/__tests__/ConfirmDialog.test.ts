@@ -19,6 +19,7 @@ function find<T extends Element>(selector: string): T {
 
 async function settle() {
   await nextTick()
+  if (pendingConfirm.value?.withReason) await vi.dynamicImportSettled()
   await nextTick()
   await new Promise<void>(resolve => setTimeout(resolve, 0))
 }

@@ -1,15 +1,15 @@
-import type { PackageStatus } from './types'
-
-export const UPDATE_TOAST_SEEN_KEY = 'ciao-update-toast-seen-version'
-export const INSTALLED_RELEASE_KEY = 'ciao-installed-release'
+import { INSTALLED_RELEASE_KEY, UPDATE_TOAST_SEEN_KEY } from './releaseKeys'
+import { api } from './api'
+import { askConfirm, pendingConfirm } from './confirm'
+import { pendingNewChat } from './newChat'
+import type { OnboardingReceipt } from './onboarding'
+import { pendingPrompt } from './prompt'
 
 const release = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 
 /** Keep the highest installed release, including through a rollback. */
-export function upgradedRelease(status: PackageStatus): string | null {
-  const version = status.current_version
-  if (!version || !release.test(version)
-    || !['installer', 'bundled_app', 'uv_tool'].includes(status.mode ?? '')) return null
+function upgradedRelease(version: string): string | null {
+  if (!release.test(version)) return null
 
   const previous = localStorage.getItem(INSTALLED_RELEASE_KEY)
   if (!previous || !release.test(previous)) {
@@ -23,4 +23,25 @@ export function upgradedRelease(status: PackageStatus): string | null {
   const now = version.split('.').map(Number)
   const changed = now.findIndex((part, index) => part !== before[index])
   return changed >= 0 && now[changed] > before[changed] ? version : null
+}
+
+export async function offerRelease(version: string, cancelled: () => boolean) {
+  if (!upgradedRelease(version)) return
+  const receipt = await api.get<OnboardingReceipt>('/api/onboarding')
+  if (cancelled() || !upgradedRelease(version)) return
+  if (receipt.installation.status === 'in_progress') {
+    localStorage.setItem(INSTALLED_RELEASE_KEY, version)
+    return
+  }
+  if (!['completed', 'legacy_exempt'].includes(receipt.installation.status)) return
+  if (pendingConfirm.value || pendingPrompt.value || pendingNewChat.value
+    || document.querySelector('[data-dismissable-layer], [aria-modal="true"], dialog[open]')) return
+
+  localStorage.setItem(INSTALLED_RELEASE_KEY, version)
+  void askConfirm('Watch short demos of what’s new in this release.', {
+    title: `Ciaobot ${version} is installed`,
+    cancelLabel: 'Dismiss',
+    confirmLabel: 'See what’s possible now',
+    confirmHref: `https://www.raffaelefarinaro.com/ciaobot/releases.html#v${version.replaceAll('.', '-')}`,
+  })
 }
