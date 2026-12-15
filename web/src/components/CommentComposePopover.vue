@@ -47,7 +47,6 @@
         <CommentVoice
           v-if="nativeVoice"
           ref="mic"
-          variant="comment"
           :input="inputEl"
           :draft="modelValue"
           :has-draft="!!modelValue"
@@ -162,7 +161,7 @@ watch(() => props.anchor, (a) => { if (a) measure() })
 watch(images, () => { if (props.anchor) measure() })
 
 const nativeVoice = hasNativeVoice()
-const CommentVoice = defineAsyncComponent(() => import('./HomeIntakeVoice.vue'))
+const CommentVoice = defineAsyncComponent(() => import('./CommentVoice.vue'))
 const mic = ref<InstanceType<typeof CommentVoice> | null>(null)
 watch(mic, controls => { if (controls) measure() })
 const text = computed({

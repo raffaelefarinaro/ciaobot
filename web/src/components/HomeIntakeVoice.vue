@@ -1,6 +1,5 @@
 <template>
   <ChatVoiceButtons
-    :dictation-only="comment"
     :has-draft="hasDraft"
     :dictating="voice.inline"
     :available="!blocked && !voice.micBusy"
@@ -11,7 +10,7 @@
 </template>
 
 <script setup lang="ts">
-// Home and /quick offer voice mode; comment bubbles only dictate. Load this
+// Home's and /quick's Dictate and Start voice mode. `HomeIntake` loads this
 // chunk only when the native voice bridge (Ciaobot for Mac and iPhone) is
 // present, so Home in a browser never downloads the dictation code.
 import { computed, onBeforeUnmount, toRef, watch } from 'vue'
@@ -24,7 +23,7 @@ const props = defineProps<{
   /** The intake textarea dictation types into. */
   input?: HTMLTextAreaElement
   draft: string
-  /** Sessions are keyed per composer: `home`, `quick` or `comment`. */
+  /** Sessions are keyed per composer: `home` or `quick`. */
   variant: string
   blocked: boolean
   hasDraft: boolean
@@ -37,7 +36,6 @@ const emit = defineEmits<{
   start: []
 }>()
 
-const comment = props.variant === 'comment'
 const draft = computed({
   get: () => props.draft,
   set: text => emit('update:draft', text),
@@ -49,14 +47,13 @@ const dictation = useComposerDictation(input, draft)
 const voice = dictation.connect({
   key: `composer:${props.variant}`,
   state: {
-    dictationOnly: comment,
     active: true,
     get blocked() { return props.blocked },
     get hasDraft() { return props.hasDraft },
     loading: false,
     streaming: false,
   },
-  resize: () => { if (!comment) resizeComposerInput(props.input) },
+  resize: () => resizeComposerInput(props.input),
   focus: () => props.input?.focus(),
   send: () => false,
   submit: () => emit('submit'),
@@ -65,7 +62,7 @@ const voice = dictation.connect({
 const { startDictation } = dictation
 // The chat composer's live ink, on Home's textarea: words typed during
 // capture read apart from speech. Repainted after every text change.
-const inkRanges = computed(() => !comment && voice.inline && dictation.composition.value === undefined ? voice.typedRanges : undefined)
+const inkRanges = computed(() => voice.inline && dictation.composition.value === undefined ? voice.typedRanges : undefined)
 watch([() => props.input, inkRanges, dictation.inputText], ([el, ranges], [previous]) => {
   if (previous && previous !== el) removeLiveInk(previous)
   if (el) renderLiveInk(el, ranges)
@@ -80,7 +77,6 @@ defineExpose({
   startComposition: dictation.startComposition,
   finishComposition: dictation.finishComposition,
   sendDictation: () => voice.sendDictation(),
-  discard: () => { if (voice.inline) voice.end() },
   corrections: dictation.corrections,
   clearCorrections: dictation.clearCorrections,
 })
