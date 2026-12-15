@@ -878,8 +878,8 @@ final class QuickPanelControllerTests: XCTestCase {
 
 final class QuickPanelLayoutTests: XCTestCase {
     func testCornerIsConcentricWithTheComposer() {
-        XCTAssertEqual(QuickPanelLayout.cornerRadius(height: 150), 40)
-        XCTAssertEqual(QuickPanelLayout.cornerRadius(height: QuickPanelLayout.maxHeight), 40)
+        XCTAssertEqual(QuickPanelLayout.cornerRadius(height: 150), 39)
+        XCTAssertEqual(QuickPanelLayout.cornerRadius(height: QuickPanelLayout.maxHeight), 39)
     }
 
     func testShortRowCornerIsCappedAtHalfItsHeight() {
@@ -895,10 +895,10 @@ final class QuickPanelLayoutTests: XCTestCase {
         let css = try String(contentsOf: web.appendingPathComponent("styles/app.css"), encoding: .utf8)
         XCTAssertTrue(css.contains("--radius-composer: \(Int(QuickPanelLayout.composerRadius))px;"),
                       "--radius-composer in web/src/styles/app.css drifted; update QuickPanelLayout.composerRadius")
-        XCTAssertTrue(css.contains("--space-3: \(Int(QuickPanelLayout.pageInset))px;"),
-                      "--space-3 in web/src/styles/app.css drifted; update QuickPanelLayout.pageInset")
+        XCTAssertTrue(css.contains("--space-5: \(Int(QuickPanelLayout.pageInset))px;"),
+                      "--space-5 in web/src/styles/app.css drifted; update QuickPanelLayout.pageInset")
         let view = try String(contentsOf: web.appendingPathComponent("components/QuickEntryView.vue"), encoding: .utf8)
-        XCTAssertNotNil(view.range(of: #"\.quick-entry\s*\{[^}]*padding:\s*var\(--space-3\)"#, options: .regularExpression),
-                        ".quick-entry padding in QuickEntryView.vue is no longer var(--space-3); update QuickPanelLayout.pageInset")
+        XCTAssertNotNil(view.range(of: #"\.quick-entry\s*\{[^}]*padding:\s*var\(--space-5\)"#, options: .regularExpression),
+                        ".quick-entry padding in QuickEntryView.vue is no longer var(--space-5); update QuickPanelLayout.pageInset")
     }
 }

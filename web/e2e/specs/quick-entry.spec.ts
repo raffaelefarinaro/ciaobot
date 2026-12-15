@@ -97,8 +97,10 @@ for (const theme of ['light', 'dark'] as const) {
       expect(await header.locator('a, button, [tabindex]').count()).toBe(0)
       const logoBox = (await logo.boundingBox())!
       const composerBox = (await page.locator('.composer-surface').boundingBox())!
+      const entryBox = (await page.locator('.quick-entry').boundingBox())!
       expect(logoBox.height).toBeLessThanOrEqual(16)
       expect(logoBox.y + logoBox.height).toBeLessThanOrEqual(composerBox.y)
+      expect(Math.abs((logoBox.x + logoBox.width / 2) - (entryBox.x + entryBox.width / 2))).toBeLessThanOrEqual(1)
       expect(await spillingComposerChips(page)).toEqual([])
       expect((await prompt(page).boundingBox())!.width).toBeGreaterThan(width / 2)
       await expect(send(page)).toBeInViewport({ ratio: 1 })
