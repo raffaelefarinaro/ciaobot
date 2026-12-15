@@ -524,7 +524,6 @@ struct ConnectionView: View {
     let autoConnectTarget: Origin?
     private let lastServer: LastServerStoring
     @State private var showingOverview = false
-    @State private var overviewHosts: [HostRecord] = []
     private let refreshOverview: () -> Void
     private let overviewFeed: () -> ChatListProviding?
     private let hostStore: HostListStoring
@@ -748,7 +747,6 @@ struct ConnectionView: View {
             // trailing slot is `.automatic`.
             ToolbarItem(placement: .automatic) {
                 Button {
-                    overviewHosts = isTestLaunch ? [] : hostStore.hosts
                     showingOverview = true
                 } label: {
                     Label(serverButtonTitle, systemImage: "server.rack")
@@ -757,10 +755,9 @@ struct ConnectionView: View {
             }
         }
         .sheet(isPresented: $showingOverview) {
-            ServerOverview(rows: overviewRows, connected: origin?.canonicalKey, feed: overviewFeed(), refresh: refreshOverview, select: switchServer,
+            ServerOverview(loadRows: { overviewRows }, connected: origin?.canonicalKey, feed: overviewFeed(), refresh: refreshOverview, select: switchServer,
                            rename: { target, name in
                                hostStore.rename(target, label: name)
-                               overviewHosts = hostStore.hosts
                            }, forget: forgetOverviewHost,
                            thisMacEngine: thisMac.map { engine in
                                ServerOverview.ThisMacEngineControls(
@@ -976,10 +973,16 @@ struct ConnectionView: View {
     }
 
     private var overviewRows: [ServerSwitchChoices.Row] {
-        ServerSwitchChoices.rows(hosts: overviewHosts, connected: origin,
-                                 localMode: engineMode == .local && origin != nil,
-                                 localAvailable: engineMode == .local || offersThisMac,
-                                 ownPorts: supervisor?.ownPorts ?? [])
+        var hosts = isTestLaunch ? [] : hostStore.hosts
+        // The server this window is connected to always has a row, even if an
+        // older build connected before saving it to the host list.
+        if let origin, !hosts.contains(where: { $0.origin == origin.canonicalKey }) {
+            hosts.append(HostRecord(origin: origin.canonicalKey, label: HostRecord.defaultLabel(for: origin.canonicalKey)))
+        }
+        return ServerSwitchChoices.rows(hosts: hosts, connected: origin,
+                                        localMode: engineMode == .local && origin != nil,
+                                        localAvailable: engineMode == .local || offersThisMac,
+                                        ownPorts: supervisor?.ownPorts ?? [])
     }
 
     private var serverButtonTitle: String {
@@ -1000,7 +1003,6 @@ struct ConnectionView: View {
                 switch result {
                 case .success:
                     self.hostStore.remove(target)
-                    self.overviewHosts = self.hostStore.hosts
                     self.forgetMessage = "Server forgotten on this Mac."
                 case .failure:
                     self.forgetMessage = "Could not remove the saved sign-in. Close any windows for this server and try again."

@@ -26,7 +26,7 @@ extension ServerSwitchChoices.Row: Identifiable {
 
 /// The window owns navigation; this sheet owns only presentation and input.
 struct ServerOverview: View {
-    let rows: [ServerSwitchChoices.Row]
+    let loadRows: () -> [ServerSwitchChoices.Row]
     let connected: String?
     let feed: ChatListProviding?
     let refresh: () -> Void
@@ -37,6 +37,7 @@ struct ServerOverview: View {
     /// when the app has no supervisor (tests, a build without the engine).
     var thisMacEngine: ThisMacEngineControls? = nil
     @Environment(\.dismiss) private var dismiss
+    @State private var rows: [ServerSwitchChoices.Row] = []
     @State private var shelf = WidgetServerShelf()
     @State private var adding = false
     @State private var address = ""
@@ -90,12 +91,13 @@ struct ServerOverview: View {
         .frame(minWidth: 400, idealWidth: 470, minHeight: 320, idealHeight: 440)
         .onReceive(feed?.statePublisher ?? Just(ChatListState.disconnected).eraseToAnyPublisher()) { feedState = $0 }
         .onReceive(thisMacEngine?.states ?? Empty<EngineState, Never>().eraseToAnyPublisher()) { engineState = $0 }
-        .onAppear { engineState = thisMacEngine?.state; shelf = WidgetServerShelf.read(); feed?.refreshIfNeeded(); refresh() }
+        .onAppear { rows = loadRows(); engineState = thisMacEngine?.state; shelf = WidgetServerShelf.read(); feed?.refreshIfNeeded(); refresh() }
         .onReceive(NotificationCenter.default.publisher(for: WidgetFeed.overviewUpdated)) { _ in shelf = WidgetServerShelf.read() }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaultsHostListStore.changed)) { _ in rows = loadRows() }
         .alert("Rename Server", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } }), presenting: renameTarget) { target in
             TextField("Name", text: $name)
             Button("Cancel", role: .cancel) {}
-            Button("Save") { rename(target, name) }
+            Button("Save") { rename(target, name); rows = loadRows() }
         }
         .alert("Forget server?", isPresented: Binding(get: { forgetTarget != nil }, set: { if !$0 { forgetTarget = nil } }), presenting: forgetTarget) { target in
             Button("Cancel", role: .cancel) {}
