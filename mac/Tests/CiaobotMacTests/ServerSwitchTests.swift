@@ -40,6 +40,21 @@ final class ServerSwitchChoicesTests: XCTestCase {
         ])
     }
 
+    func testARemoteHostOnTheDefaultHTTPSPortStaysAListedRowWhenConnected() throws {
+        let origin = try XCTUnwrap(Origin("https://mac.tailnet.ts.net:443"))
+        let rows = ServerSwitchChoices.rows(
+            hosts: [HostRecord(origin: origin.canonicalKey, label: "MacMini Home")],
+            connected: origin,
+            localMode: false,
+            localAvailable: true,
+            ownPorts: ports
+        )
+        XCTAssertEqual(rows, [
+            .thisMac(checked: false),
+            .host(origin: origin, label: "MacMini Home", checked: true),
+        ])
+    }
+
     func testALocalCapableMacAddsThisMacFirstAndChecksItInLocalMode() throws {
         let rows = ServerSwitchChoices.rows(
             hosts: [record(remote)],
