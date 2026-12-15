@@ -16,6 +16,7 @@ import {
   type UploadProgressHandler,
 } from './chatAttachments'
 import { QUICK_SIGN_IN_REQUIRED_EVENT } from './quickPanelBridge'
+import { renumberImageRefs } from '../composables/useComposerInputs'
 import type { NewChatRuntime, useProjectStore } from '../stores/projects'
 
 /** Uploads belong to a single chat and are keyed by stable draft item id. */
@@ -33,6 +34,7 @@ export interface QuickItem {
   image: boolean
   file?: File
   grantId?: string
+  preview?: string
 }
 
 type TrackUpload = <T>(label: string, total: number, run: (onProgress: UploadProgressHandler) => Promise<T>) => Promise<T>
@@ -79,7 +81,7 @@ function chatGone(error: unknown): boolean {
 /** Upload the staged items into the quick chat, one item per request, without
  *  staging anything in the store. Items already uploaded into this chat are
  *  reused. Never throws. */
-export async function uploadDraftItems(ctx: Pick<QuickSendContext, 'store' | 'trackUpload' | 'projectId' | 'items'>, retry: QuickRetry): Promise<QuickUpload> {
+async function uploadDraftItems(ctx: Pick<QuickSendContext, 'store' | 'trackUpload' | 'projectId' | 'items'>, retry: QuickRetry): Promise<QuickUpload> {
   const { store, trackUpload, projectId, items } = ctx
   const result: QuickUpload = { ok: true, error: '', notices: [], imageRefs: [], files: [], chatGone: false, signInRequired: false }
   // XHR uploads and desktop drops bypass api.ts's 401 handler: watch their status.
@@ -136,6 +138,41 @@ export async function uploadDraftItems(ctx: Pick<QuickSendContext, 'store' | 'tr
     if (!uploaded) continue
     result.imageRefs.push(...uploaded.imageRefs)
     result.files.push(...uploaded.files)
+  }
+  return result
+}
+
+/** Reconcile the tray with the actual types returned by the upload endpoints. */
+export async function prepareDraftItems(
+  ctx: Pick<QuickSendContext, 'store' | 'trackUpload' | 'projectId'>,
+  draft: QuickSendContext['draft'] & { attachmentSequence: number },
+  retry: QuickRetry,
+): Promise<QuickUpload> {
+  const items = draft.staged.slice()
+  const result = await uploadDraftItems({ ...ctx, items }, retry)
+  if (draft.quickRetry !== retry) return result
+  for (const item of items) {
+    const uploaded = retry.uploaded[item.id]
+    if (!uploaded || !draft.staged.includes(item)) continue
+    if (item.grantId) {
+      // A Finder grant is single-use. Replace it with independently removable chips.
+      draft.staged.splice(draft.staged.indexOf(item), 1)
+      delete retry.uploaded[item.id]
+      for (const ref of uploaded.imageRefs) {
+        const id = ++draft.attachmentSequence
+        draft.staged.push({ id, name: ref, image: true, preview: `/api/images/${ref}` })
+        retry.uploaded[id] = { imageRefs: [ref], files: [] }
+      }
+      for (const file of uploaded.files) {
+        const id = ++draft.attachmentSequence
+        draft.staged.push({ id, name: file.name, image: false })
+        retry.uploaded[id] = { imageRefs: [], files: [file] }
+      }
+    } else if (item.image && uploaded.files.length) {
+      const index = draft.staged.filter(other => other.image).indexOf(item)
+      draft.prompt = renumberImageRefs(draft.prompt, index + 1)
+      item.image = false
+    }
   }
   return result
 }

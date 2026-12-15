@@ -118,6 +118,14 @@ export function useComposerFileInputs(options: ComposerInputOptions) {
   }
 }
 
+/** Remove `[Image removed]` (with one adjoining space) and shift every higher
+ *  `[Image N]` down by one. */
+export function renumberImageRefs(text: string, removed: number): string {
+  return text
+    .replace(new RegExp(`( ?)\\[Image ${removed}\\]( ?)`, 'g'), (_m, a: string, b: string) => (a && b ? ' ' : ''))
+    .replace(/\[Image (\d+)\]/g, (m, n: string) => (Number(n) > removed ? `[Image ${Number(n) - 1}]` : m))
+}
+
 export function composerInsertion(text: string, token: string, start = text.length, end = start) {
   const before = text.slice(0, start)
   const prefix = before && !/\s$/.test(before) ? ' ' : ''

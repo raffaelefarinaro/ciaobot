@@ -79,7 +79,7 @@
         <button
           type="button"
           class="composer-chip home-intake-project"
-          :disabled="!hasProjects || starting"
+          :disabled="!hasProjects"
           :aria-label="`Choose a project for the new chat — default ${defaultProjectLabel}${defaultProjectCode}`"
           :title="defaultProjectLabel"
           aria-haspopup="dialog"
@@ -223,10 +223,9 @@ import ComposerModelPicker from './ComposerModelPicker.vue'
 import { providerForModelSection, type ModelSection } from '../lib/modelSections'
 import { chosenRuntimeFor, newChatModelView } from '../lib/newChatModel'
 import { isImageUpload, readDesktopPaths } from '../lib/chatAttachments'
-import { renumberImageRefs } from '../composables/useChatComposer'
 import { writeChatDraft } from '../lib/chatDrafts'
 import { dragHasFiles, type NativeDropGrant } from '../lib/nativeDrop'
-import { composerInsertion, resizeComposerInput, useComposerFileInputs, useComposerUploads } from '../composables/useComposerInputs'
+import { composerInsertion, renumberImageRefs, resizeComposerInput, useComposerFileInputs, useComposerUploads } from '../composables/useComposerInputs'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { useSlashCommands } from '../composables/useSlashCommands'
 import { readSharedContent, removeSharedContent, sharedPrompt, type SharedContent } from '../lib/sharedContent'
@@ -615,36 +614,10 @@ function prepareAttachments(projectId = defaultProject.value?.project_id): void 
       target.quickRetry = { chatId: chat.chat_id, projectId, runtimeKey, uploaded: {} }
       retry = target.quickRetry
     }
-    const { uploadDraftItems } = await import('../lib/quickSend')
-    const items = target.staged.slice()
-    const result = await uploadDraftItems({ store, projectId, items, trackUpload }, retry)
+    const { prepareDraftItems } = await import('../lib/quickSend')
     if (target.quickRetry !== retry) return
-    for (const item of items) {
-      if (!target.staged.includes(item)) continue
-      const uploaded = retry.uploaded[item.id]
-      if (item.grantId && uploaded) {
-        // A Finder grant is single-use. Replace it with independently
-        // removable chips in completion order, just like the chat tray.
-        target.staged.splice(target.staged.indexOf(item), 1)
-        delete retry.uploaded[item.id]
-        for (const ref of uploaded.imageRefs) {
-          const id = ++target.attachmentSequence
-          target.staged.push({ id, name: ref, image: true, preview: `/api/images/${ref}` })
-          retry.uploaded[id] = { imageRefs: [ref], files: [] }
-        }
-        for (const file of uploaded.files) {
-          const id = ++target.attachmentSequence
-          target.staged.push({ id, name: file.name, image: false })
-          retry.uploaded[id] = { imageRefs: [], files: [file] }
-        }
-      }
-      if (item.image && retry.uploaded[item.id]?.files.length) {
-        const index = target.staged.filter(other => other.image).indexOf(item)
-        target.prompt = renumberImageRefs(target.prompt, index + 1)
-        item.image = false
-      }
-    }
-    if (target !== draft.value) return
+    const result = await prepareDraftItems({ store, projectId, trackUpload }, target, retry)
+    if (target !== draft.value || target.quickRetry !== retry) return
     if (quick.value) {
       if (result.notices.length) quickNotice.value = result.notices.join(' ')
       if (!result.ok) quickError.value = result.error

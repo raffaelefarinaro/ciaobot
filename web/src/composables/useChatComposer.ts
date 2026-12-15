@@ -13,7 +13,7 @@ import {
 } from '../lib/chatAttachments'
 import { readChatDraft, readSentPromptHistory, writeChatDraft } from '../lib/chatDrafts'
 import type { dropHost, DropHost, DropZone, NativeDropGrant } from '../lib/nativeDrop'
-import { composerInsertion, resizeComposerInput, useComposerFileInputs, useComposerUploads, type ComposerUpload } from './useComposerInputs'
+import { composerInsertion, renumberImageRefs, resizeComposerInput, useComposerFileInputs, useComposerUploads, type ComposerUpload } from './useComposerInputs'
 
 /**
  * Composer, draft and attachment behaviour for one chat.
@@ -354,12 +354,4 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
     clearDraft,
     persistDraft,
   }
-}
-
-/** Remove `[Image removed]` (with one adjoining space) and shift every higher
- *  `[Image N]` down by one. */
-export function renumberImageRefs(text: string, removed: number): string {
-  return text
-    .replace(new RegExp(`( ?)\\[Image ${removed}\\]( ?)`, 'g'), (_m, a: string, b: string) => (a && b ? ' ' : ''))
-    .replace(/\[Image (\d+)\]/g, (m, n: string) => (Number(n) > removed ? `[Image ${Number(n) - 1}]` : m))
 }
