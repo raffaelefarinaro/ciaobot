@@ -2865,7 +2865,7 @@ function checkScroll() {
       openTraces.value = { ...openTraces.value, [collapseIdx]: false }
       pendingCollapseIdx.value = null
       pendingCollapseArmed.value = false
-      nextTick(landOnReply)
+      nextTick(stickToBottomIfNeeded)
     }
   }
   onChatScrollReanchor()
@@ -2896,54 +2896,6 @@ function expandLazyStep(step: { i?: number }): void {
   const chatId = props.chatId
   if (!chatId || typeof step.i !== 'number') return
   void store.expandMessagePart(chatId, step.i)
-}
-
-// Land the viewport on the start of the reply when it is taller than the
-// viewport, otherwise at the bottom. Direct scrollTop assignments only.
-// The reply of the turn that just ended: only a reply that follows the last
-// user message belongs to it.
-function turnReplyEl(el: HTMLElement): HTMLElement | null {
-  const users = el.querySelectorAll<HTMLElement>('[data-msg-role="user"]')
-  const lastUserEl = users.length ? users[users.length - 1] : null
-  const replies = Array.from(el.querySelectorAll<HTMLElement>('[data-msg-role="assistant"]'))
-    .filter(r => !lastUserEl || Boolean(lastUserEl.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING))
-  return replies.length ? replies[replies.length - 1] : null
-}
-
-// The reply was already on screen as the streaming update. A reply that fits
-// the viewport lands at the bottom, so its actions show and nothing covers its
-// last line. A taller one starts where that text started, so the handover
-// neither jumps nor re-lands; following the tail resumes only if that leaves
-// the reader at the bottom.
-function landOnReplyAt(top: number) {
-  const el = messagesEl.value
-  if (!el) return
-  const reply = turnReplyEl(el)
-  if (!reply || reply.offsetHeight <= el.clientHeight - 32) {
-    landOnReply()
-    return
-  }
-  const text = reply.querySelector<HTMLElement>('.message-content') || reply
-  el.scrollTop = el.scrollTop + (text.getBoundingClientRect().top - el.getBoundingClientRect().top) - top
-  lastScrollTop = el.scrollTop
-  isNearBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight <= 4
-}
-
-function landOnReply() {
-  const el = messagesEl.value
-  if (!el) return
-  const reply = turnReplyEl(el)
-  if (!reply) {
-    scrollToBottom()
-  } else if (reply.offsetHeight > el.clientHeight - 32) {
-    const delta = reply.getBoundingClientRect().top - el.getBoundingClientRect().top
-    el.scrollTop = el.scrollTop + delta - 16
-    lastScrollTop = el.scrollTop
-    isNearBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight <= 4
-  } else {
-    scrollToBottom()
-  }
-  checkScroll()
 }
 
 function scrollToBottom() {
@@ -4625,15 +4577,6 @@ watch(() => [props.chatId, liveCommittedIndex.value] as const, ([chatId, index],
 })
 watch([liveUpdateBodyEl, () => showLiveUpdate.value ? liveUpdateSource.value : ''], measureLiveUpdate, { flush: 'post' })
 
-// Where the streaming update's text starts in the transcript viewport, read
-// before the turn's end re-renders, so the reply can start at the same place.
-function liveUpdateHandoverTop(): number | null {
-  const el = messagesEl.value
-  const body = liveUpdateBodyEl.value
-  if (!el || !body || !el.contains(body) || !body.classList.contains('trace-streaming')) return null
-  return body.getBoundingClientRect().top - el.getBoundingClientRect().top
-}
-
 function toggleLiveUpdate(): void {
   const expanding = !liveUpdateExpanded.value
   liveUpdateExpanded.value = expanding
@@ -5004,22 +4947,12 @@ watch(
   ([id, streaming], [previousId, wasStreaming]) => {
     // The switch watcher owns that landing, even when streaming also flips.
     if (id !== previousId) return
-    if (wasStreaming && !streaming) {
-      // Read before this render removes the live block.
-      const handoverTop = liveUpdateHandoverTop()
-      if (liveTraceReading.value && (!isNearBottom.value || (liveTraceOpen.value && !liveBodyAtBottom.value))) {
-        // The reader scrolled away from the bottom (of the transcript, or of
-        // the live body while it is still open): hold the finished trace
-        // open until they come back. A reader at the bottom, or one who only
-        // expanded the live trace, gets the collapsed turn and the landing on
-        // the reply.
-        nextTick(holdTraceOpen)
-        return
-      }
-      if (isNearBottom.value) {
-        nextTick(() => handoverTop === null ? landOnReply() : landOnReplyAt(handoverTop))
-        return
-      }
+    if (wasStreaming && !streaming && liveTraceReading.value &&
+        (!isNearBottom.value || (liveTraceOpen.value && !liveBodyAtBottom.value))) {
+      // Keep the finished trace open for someone reading earlier steps.
+      // Otherwise follow the final reply just like any other transcript growth.
+      nextTick(holdTraceOpen)
+      return
     }
     nextTick(() => {
       stickToBottomIfNeeded()

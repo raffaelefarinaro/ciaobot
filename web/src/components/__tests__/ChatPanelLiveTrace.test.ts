@@ -714,10 +714,9 @@ describe('ChatPanel live trace', () => {
       expect(messages.scrollTop).toBe(10000)
     })
 
-    it('holds a streamed final reply taller than the viewport where its text started, once', async () => {
+    it('follows a clipped update to the end of a reply taller than the viewport', async () => {
       const messages = await handOver({ replyHeight: 900 })
-      // 400px of new content above it in the viewport moves the transcript by exactly that.
-      expect(messages.scrollTop).toBe(8400 + 700 - 300)
+      expect(messages.scrollTop).toBe(messages.scrollHeight)
     })
 
     it('leaves a reader who scrolled up where they are at the handover', async () => {
@@ -865,7 +864,7 @@ describe('ChatPanel live trace', () => {
 
   // Resolve the turn-end history reload the way the real one lands: loading
   // flips on, then off, after the turn has already ended.
-  async function reloadHistory(store: ReturnType<typeof useProjectStore>, background = false) {
+  async function reloadHistory(store: ReturnType<typeof useProjectStore>, background = false, rows: object[] = []) {
     let release: (v: unknown) => void = () => {}
     ;(api.get as unknown as ReturnType<typeof vi.fn>).mockImplementation((path: string) => {
       if (path.includes('/messages')) return new Promise(r => { release = r })
@@ -875,7 +874,7 @@ describe('ChatPanel live trace', () => {
     })
     const p = store.loadMessages('chat-1', background ? { background: true } : undefined)
     await flushPromises()
-    release([])
+    release(rows)
     await p
     await flushPromises()
     await new Promise(r => setTimeout(r, 60))
@@ -894,43 +893,30 @@ describe('ChatPanel live trace', () => {
     })
   }
 
-  it('lands on the start of a tall reply when the turn-end background reload settles after', async () => {
-    const { wrapper, store, messagesEl } = await streamingPanel()
+  it.each([
+    { background: true, readerScrolls: true },
+    { background: true, readerScrolls: false },
+    { background: false, readerScrolls: true },
+  ])('follows a tall reply and later history growth (%o)', async ({ background, readerScrolls }) => {
+    const { wrapper, store, messagesEl } = await streamingPanel(readerScrolls)
     stubReplyGeometry(messagesEl)
-    stubMetrics(messagesEl, { scrollHeight: 5000, clientHeight: 500, scrollTop: 4500 })
-    messagesEl.dispatchEvent(new Event('scroll'))
-    await flushPromises()
+    let top = 4500
+    Object.defineProperties(messagesEl, {
+      clientHeight: { configurable: true, value: 500 },
+      scrollHeight: { configurable: true, get: () => messagesEl.textContent?.includes('Later output') ? 7000
+        : messagesEl.querySelector('.trace-block.live') ? 5000 : 6300 },
+      scrollTop: { configurable: true, get: () => top, set: (value: number) => {
+        top = Math.min(value, messagesEl.scrollHeight - messagesEl.clientHeight)
+      } },
+    })
+    if (readerScrolls) await wrapper.get('.messages').trigger('scroll')
 
     await finishTurn(store)
-    await reloadHistory(store, true)
-
-    expect((messagesEl as HTMLElement).scrollTop).toBe(4500 + 800 - 16)
+    expect(messagesEl.scrollTop).toBe(5800)
+    await reloadHistory(store, background, [...turnMessages(), { role: 'assistant', content: 'Later output' }])
+    expect(messagesEl.scrollHeight).toBe(7000)
+    expect(messagesEl.scrollHeight - messagesEl.clientHeight - messagesEl.scrollTop).toBe(0)
     expect(wrapper.get('.trace-block').classes()).not.toContain('open')
-  })
-
-  it('lands on a tall reply when the reader never scrolled', async () => {
-    const { store, messagesEl } = await streamingPanel(false)
-    stubReplyGeometry(messagesEl)
-    stubMetrics(messagesEl, { scrollHeight: 5000, clientHeight: 500, scrollTop: 4500 })
-
-    await finishTurn(store)
-    await reloadHistory(store, true)
-
-    expect((messagesEl as HTMLElement).scrollTop).not.toBe(5000)
-  })
-
-  it('pins to the bottom when a foreground history load settles after a finished turn', async () => {
-    const { store, messagesEl } = await streamingPanel()
-    stubReplyGeometry(messagesEl)
-    stubMetrics(messagesEl, { scrollHeight: 5000, clientHeight: 500, scrollTop: 4500 })
-    messagesEl.dispatchEvent(new Event('scroll'))
-    await flushPromises()
-
-    await finishTurn(store)
-    expect((messagesEl as HTMLElement).scrollTop).toBe(4500 + 800 - 16)
-    await reloadHistory(store)
-
-    expect((messagesEl as HTMLElement).scrollTop).toBe(5000)
   })
 
   it('pins to the bottom of an idle chat when switching away from a streaming one', async () => {

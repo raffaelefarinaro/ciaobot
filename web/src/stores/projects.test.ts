@@ -3254,6 +3254,109 @@ describe('trace-only history tails', () => {
     })
   }
 
+  test('an empty result keeps the live update until history can replace it', async () => {
+    vi.useFakeTimers()
+    try {
+      const store = useProjectStore()
+      const chatId = 'c-empty-result'
+      store.activeChatId = chatId
+      store.messages[chatId] = [{ role: 'user', content: USER.content, timestamp: USER.sent_at, turn_index: 0 }]
+      store.connectWs(chatId)
+      const send = (event: object) => fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
+      historyEndpoint([[USER, COMMENTARY], [USER, COMMENTARY, FINAL]])
+      send({ type: 'text_delta', phase: 'commentary', text: COMMENTARY.content })
+      send({ type: 'result', text: '', is_error: false })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.isStreaming).toBe(true)
+      expect(store.timelineFor(chatId)).toContainEqual({ kind: 'text', phase: 'commentary', content: COMMENTARY.content })
+      await vi.advanceTimersByTimeAsync(300)
+      expect(store.isStreaming).toBe(false)
+      expect(store.messagesFor(chatId).at(-1)?.content).toBe(FINAL.content)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  for (const shape of ['flat', 'envelope']) {
+    test(`live text survives result before done and a lagging history read (${shape})`, async () => {
+      vi.useFakeTimers()
+      try {
+        const store = useProjectStore()
+        const chatId = 'c-live-result'
+        store.activeChatId = chatId
+        store.projectStreaming[chatId] = true
+        store.messages[chatId] = [{ role: 'user', content: USER.content, timestamp: USER.sent_at, turn_index: 0 }]
+        store.connectWs(chatId)
+        const send = (event: object) => fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
+        const page = (rows: object[]) => shape === 'flat' ? rows : {
+          items: rows.map((row, i) => ({ ...row, i })), total: rows.length, limit: 50, hasMore: false,
+        }
+        historyEndpoint([page([USER]), page([USER, COMMENTARY, FINAL])])
+        send({ type: 'text_delta', phase: 'final_answer', text: FINAL.content })
+        send({ type: 'result', text: FINAL.content, is_error: false })
+        expect(store.currentStreamingText).toBe(FINAL.content)
+        streamingDone(store, chatId)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(store.isStreaming).toBe(false)
+        expect(store.currentStreamingText).toBe('')
+        expect(store.messagesFor(chatId).at(-1)?.content).toBe(FINAL.content)
+        await vi.advanceTimersByTimeAsync(300)
+        expect(store.messagesFor(chatId).map(m => m.content)).toEqual([USER.content, COMMENTARY.content, FINAL.content])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+  }
+
+  test('an unstamped history reply cannot blank the preview before broker done', async () => {
+    vi.useFakeTimers()
+    try {
+      const store = useProjectStore()
+      const chatId = 'c-early-history'
+      store.activeChatId = chatId
+      store.projectStreaming[chatId] = true
+      store.messages[chatId] = [{ role: 'user', content: USER.content, timestamp: USER.sent_at, turn_index: 0 }]
+      store.connectWs(chatId)
+      historyEndpoint([[USER, { ...FINAL, sent_at: '' }]])
+      fakeSockets[0].onmessage?.({ data: JSON.stringify({ type: 'text_delta', text: FINAL.content }) })
+      fakeSockets[0].onmessage?.({ data: JSON.stringify({ type: 'result', text: FINAL.content }) })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.currentStreamingText).toBe(FINAL.content)
+      streamingDone(store, chatId)
+      expect(store.messagesFor(chatId).at(-1)?.content).toBe(FINAL.content)
+      expect(store.isStreaming).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('a new queued turn does not inherit the previous result’s retained trace', () => {
+    const store = useProjectStore()
+    const chatId = 'c-next-echo'
+    store.activeChatId = chatId
+    store.connectWs(chatId)
+    const send = (event: object) => fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
+    historyEndpoint([[USER]])
+    send({ type: 'user_echo', text: USER.content, turn_index: 0 })
+    send({ type: 'text_delta', phase: 'commentary', text: COMMENTARY.content })
+    send({ type: 'result', text: '' })
+    send({ type: 'user_echo', text: 'And the next one?', turn_index: 1 })
+    expect(store.timelineFor(chatId)).toEqual([])
+    expect(store.isStreaming).toBe(true)
+  })
+
+  test.each([{ stopped: true }, { is_error: true }])('an empty terminal result %o ends Working immediately', flags => {
+    const store = useProjectStore()
+    const chatId = 'c-terminal'
+    store.activeChatId = chatId
+    store.messages[chatId] = [{ role: 'user', content: USER.content, timestamp: USER.sent_at, turn_index: 0 }]
+    store.connectWs(chatId)
+    historyEndpoint([[USER]])
+    fakeSockets[0].onmessage?.({ data: JSON.stringify({ type: 'thinking', text: 'checking' }) })
+    fakeSockets[0].onmessage?.({ data: JSON.stringify({ type: 'result', text: '', ...flags }) })
+    expect(store.isStreaming).toBe(false)
+  })
+
   test('retries commentary-only history until the final answer arrives', async () => {
     // The reported symptom: the turn finished, but the first history response
     // held the turn's commentary only. Any non-error assistant row used to
