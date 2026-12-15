@@ -85,7 +85,7 @@ describe('Settings provider states', () => {
     expect(wrapper.text()).not.toContain('Install it with')
   })
 
-  it('Codex not installed links its own install guide, and opencode says Installed, not ready when failed', () => {
+  it('Codex not installed links its own install guide, and opencode says Installed, can\'t connect when failed', () => {
     const codex = mountRow('codex', row('not_installed', {
       name: 'codex',
       label: 'Codex',
@@ -97,6 +97,6 @@ describe('Settings provider states', () => {
     expect(codex.get('.provider-state').text()).toBe('Not installed')
 
     const opencode = mountRow('opencode', row('failed', { name: 'opencode', label: 'OpenCode', auth: 'unknown', terminal_action: undefined }))
-    expect(opencode.get('.provider-state').text()).toBe('Installed, not ready')
+    expect(opencode.get('.provider-state').text()).toBe('Installed, can\'t connect')
   })
 })

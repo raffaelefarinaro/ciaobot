@@ -31,15 +31,15 @@ describe('OnboardingFinishStage', () => {
     const text = wrapper.text()
     expect(text).toContain('A backup remote is set; not checked yet')
     expect(text).toContain('attention')
-    // A chosen model is not proof that it can reply.
-    expect(text).toContain('Ciaobot checks this on your first chat')
+    // A chosen model is listed as set, not flagged for attention.
+    expect(text).not.toContain('Ciaobot checks this on your first chat')
   })
 
   it('leaves out the first task on a short journey', async () => {
     payloads()
     const wrapper = mount(OnboardingFinishStage, { props: { context: { ...context, journey: 'short' as const }, busy: false } })
     await flushPromises()
-    expect(wrapper.text()).toContain('Model')
+    expect(wrapper.text()).toContain('Git and backup')
     expect(wrapper.find('#first-task').exists()).toBe(false)
   })
 
@@ -88,7 +88,7 @@ describe('OnboardingFinishStage focus on what needs attention', () => {
     const wrapper = mount(OnboardingFinishStage, { props: { context, busy: false } })
     await flushPromises()
     const rows = wrapper.findAll('.summary-row')
-    expect(rows.map(row => row.find('.summary-label').text()).sort()).toEqual(['Git and backup', 'Model'])
+    expect(rows.map(row => row.find('.summary-label').text()).sort()).toEqual(['Git and backup'])
     expect(rows.every(row => row.findAll('a').length === 1)).toBe(true)
     expect(wrapper.text()).not.toContain('File access')
     expect(wrapper.text()).not.toContain('Care timing')
