@@ -146,13 +146,15 @@ describe('HomeReviewSummary', () => {
     loading.unmount()
   })
 
-  it('reads engine error status and the three workspace-scoped sources it shows', async () => {
+  it('reads engine error status and the workspace-scoped sources it shows', async () => {
     const wrapper = mountSummary()
     await flushPromises()
     expect(get.mock.calls.map(call => call[0])).toEqual([
       '/api/care-report?workspace=personal',
       '/api/memory/unsure?workspace=personal',
       '/api/memory/changes?workspace=personal',
+      '/api/memory/proposals?workspace=personal',
+      '/api/memory/managed-queue?workspace=personal',
       '/api/runtime-issues',
     ])
     wrapper.unmount()
@@ -162,7 +164,8 @@ describe('HomeReviewSummary', () => {
   describe('workspace care', () => {
     function serveCare(report: CareReport) {
       get.mockImplementation((path: string) => Promise.resolve(
-        path.startsWith('/api/care-report') ? { ...report, workspace: 'personal' } : {},
+        path.startsWith('/api/care-report') ? { ...report, workspace: 'personal' }
+          : path.startsWith('/api/memory/unsure') ? { workspace: 'personal', counts: { waiting: 1, ticked: 0 }, items: [] } : {},
       ) as never)
     }
 
@@ -245,13 +248,13 @@ describe('HomeReviewSummary', () => {
       wrapper.unmount()
     })
 
-    it('keeps a single Care row alongside the Memory links', async () => {
+    it('keeps a single Care row alongside a populated Queue', async () => {
       serveCare(careReports.blocked)
       useTaskStore().schedules = []
       const wrapper = mountSummary()
       await flushPromises()
       expect(wrapper.findAll('.home-review-item--care')).toHaveLength(1)
-      expect(wrapper.find('[data-glance="queue"]').exists()).toBe(true)
+      expect(wrapper.get('[data-glance="queue"]').text()).toContain('1 waiting in Unsure.')
       wrapper.unmount()
     })
 
@@ -345,6 +348,30 @@ describe('HomeReviewSummary', () => {
       expect(wrapper.get('.home-review-detail').text().startsWith('Summarise the inbox · ')).toBe(true)
       wrapper.unmount()
     })
+  })
+
+  it('counts each archive once through extraction, scoped to the current workspace', async () => {
+    const store = useProjectStore()
+    const pass = (id: string, state: string) => ({
+      chat_id: `pass-${id}`, project_id: 'personal-general', archived: false,
+      helper: { kind: 'memory_pass', source_chat_id: id, state, source_title: id },
+    })
+    store.chats = [
+      { chat_id: 'one', project_id: 'personal-general', archived: true },
+      { chat_id: 'other', project_id: 'work-general', archived: true },
+      pass('one', 'running'), pass('two', 'queued'), pass('three', 'done'), pass('four', 'attention'),
+    ].map(chat => ({ ...chat, created_at: '2026-09-21T10:00:00Z' })) as unknown as typeof store.chats
+    store.archivingChats = { one: true, other: true }
+    const wrapper = mountSummary()
+    expect(wrapper.get('.home-archiving').text()).toBe('Archiving 2 chats')
+    expect(wrapper.html().indexOf('home-archiving')).toBeGreaterThan(wrapper.html().indexOf('home-today'))
+    store.activeWorkspace = 'work'
+    await nextTick()
+    expect(wrapper.get('.home-archiving').text()).toBe('Archiving 1 chat')
+    store.archivingChats = {}
+    await nextTick()
+    expect(wrapper.find('.home-archiving').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('never links a memory pass from this rail', async () => {

@@ -87,7 +87,7 @@ defineExpose({
   width: 100%;
   max-width: var(--page-max);
   margin: 0 auto;
-  padding: 48px var(--page-gutter) 18px;
+  padding: var(--space-5) var(--page-gutter) 18px;
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--page-rail);
   align-items: start;
@@ -153,7 +153,7 @@ defineExpose({
   .home-workbench {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--space-5);
-    padding: var(--space-5) var(--page-gutter) var(--space-4);
+    padding-bottom: var(--space-4);
   }
 
   .home-rail > :deep(.home-review-summary) {

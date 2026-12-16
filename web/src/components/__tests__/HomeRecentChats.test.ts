@@ -7,7 +7,6 @@ import { nextTick } from 'vue'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { useProjectStore } from '../../stores/projects'
-import { useFileViewerStore } from '../../stores/fileViewer'
 import { useTaskSignalsStore } from '../../stores/taskSignals'
 import type { Task } from '../../lib/types'
 
@@ -289,10 +288,7 @@ describe('HomeRecentChats lanes and tiers', () => {
     expect(labels.some(l => l === l.toUpperCase() && /[A-Z]/.test(l))).toBe(false)
   })
 
-  // The whole point of the memory-insight section: one archived conversation
-  // gets ONE entry, the pass is not a chat row in the tiers, and clicking the
-  // entry opens the pass — the chat with the live turn in it.
-  it('shows one memory-insight row per archived conversation and opens the pass', async () => {
+  it('leaves running extractions to At a glance', async () => {
     const store = seedChats()
     store.activeWorkspace = 'work'
     store.chats = [
@@ -314,34 +310,18 @@ describe('HomeRecentChats lanes and tiers', () => {
       },
     ] as unknown as typeof store.chats
 
-    const switchSpy = vi.spyOn(store, 'switchChat').mockResolvedValue(undefined)
-    const viewer = useFileViewerStore()
-    const openSpy = vi.spyOn(viewer, 'open').mockResolvedValue(true)
     const { default: HomeRecentChats } = await import('../HomeRecentChats.vue')
     const wrapper = mount(HomeRecentChats, { attachTo: document.body })
     await nextTick()
 
     const workLane = wrapper.find('[data-lane-key="work"]')
-    const rows = workLane.findAll('.home-insight-row')
-    expect(rows).toHaveLength(1)
-    expect(workLane.find('.home-insights .home-tier-label').text()).toBe('memory insights')
-    // The row is named for the conversation, not for the pass's internal title.
-    expect(rows[0].find('.home-chat-title').text()).toBe('Archived work chat')
-    expect(rows[0].find('.home-chat-tidy-note').text()).toBe('extracting…')
-
-    // The pass is a chat, so it used to be a Working row of its own. It is not
-    // in the tiers any more, and the same conversation is not listed twice.
-    const tierTitles = workLane.findAll('.home-tier .home-chat-title').map(n => n.text())
-    expect(tierTitles).not.toContain('Memory pass · Archived work chat')
-    expect(workLane.findAll('.home-insight-row')).toHaveLength(1)
-
-    await rows[0].find('.home-chat-item').trigger('click')
-    expect(switchSpy).toHaveBeenCalledWith('pass-1')
-    expect(openSpy).not.toHaveBeenCalled()
+    expect(workLane.find('.home-insights').exists()).toBe(false)
+    expect(workLane.text()).not.toContain('Archived work chat')
+    expect(workLane.text()).not.toContain('updating memory')
     wrapper.unmount()
   })
 
-  it('falls back to the archived transcript while no pass exists yet', async () => {
+  it('hides in-flight archives with or without a transcript', async () => {
     const store = seedChats()
     store.activeWorkspace = 'work'
     store.chats = [
@@ -358,39 +338,14 @@ describe('HomeRecentChats lanes and tiers', () => {
       },
     ] as unknown as typeof store.chats
     store.archivingChats = { tidy: true, 'tidy-no-file': true }
-    const switchSpy = vi.spyOn(store, 'switchChat').mockResolvedValue(undefined)
-    const viewer = useFileViewerStore()
-    const openSpy = vi.spyOn(viewer, 'open').mockResolvedValue(true)
     const { default: HomeRecentChats } = await import('../HomeRecentChats.vue')
     const wrapper = mount(HomeRecentChats, { attachTo: document.body })
     await nextTick()
 
     const workLane = wrapper.find('[data-lane-key="work"]')
-    const rows = workLane.findAll('.home-insight-row')
-    expect(rows).toHaveLength(2)
-    expect(workLane.find('.home-lane-status-text').text()).toContain('2 updating memory')
-    expect(rows.map(row => row.find('.home-chat-tidy-note').text())).toEqual(['extracting…', 'extracting…'])
-
-    // The other workspace's chats stay hidden until it is switched to.
-    expect(wrapper.text()).not.toContain('Needs an answer')
-
-    // Archived chats stay out of the priority tiers; this row lives only in the
-    // insight section.
-    const priorityTitles = wrapper.findAll(
-      '.home-tier--needsYou .home-chat-title, .home-tier--working .home-chat-title, .home-tier--unread .home-chat-title, .home-tier--quiet .home-chat-title',
-    ).map(n => n.text())
-    expect(priorityTitles).not.toContain('Archived work chat')
-    expect(priorityTitles).not.toContain('Archived without file')
-
-    const tidyRow = rows.find(row => row.find('.home-chat-title').text() === 'Archived work chat')!
-    await tidyRow.find('.home-chat-item').trigger('click')
-    expect(openSpy).toHaveBeenCalledWith('archive/tidy.md')
-    expect(switchSpy).not.toHaveBeenCalled()
-
-    // An archive with no file and no pass is a dead entry, so the row is
-    // disabled rather than a button that opens nothing.
-    const noFileRow = rows.find(row => row.find('.home-chat-title').text() === 'Archived without file')!
-    expect((noFileRow.find('.home-chat-item').element as HTMLButtonElement).disabled).toBe(true)
+    expect(workLane.find('.home-insights').exists()).toBe(false)
+    expect(workLane.text()).not.toContain('Archived work chat')
+    expect(workLane.text()).not.toContain('Archived without file')
     wrapper.unmount()
   })
 
@@ -499,7 +454,7 @@ describe('HomeRecentChats lanes and tiers', () => {
     wrapper.unmount()
   })
 
-  it('keeps the insight section visible when no active chats remain', async () => {
+  it('does not create a chat list just for an archive', async () => {
     const store = seedChats(false)
     store.activeWorkspace = 'work'
     store.chats = [{
@@ -512,12 +467,7 @@ describe('HomeRecentChats lanes and tiers', () => {
     const wrapper = mount(HomeRecentChats, { attachTo: document.body })
     await nextTick()
 
-    expect(wrapper.find('.home-recent').exists()).toBe(true)
-    const workLane = wrapper.find('[data-lane-key="work"]')
-    expect(workLane.find('.home-insights').exists()).toBe(true)
-    expect(workLane.find('.home-insights .home-chat-title').text()).toBe('Archiving chat')
-    expect(workLane.find('.home-lane-status-text').text())
-      .toBe('nothing needs your attention. no agents working. 1 updating memory.')
+    expect(wrapper.find('.home-recent').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -740,7 +690,7 @@ describe('the lane header line', () => {
     wrapper.unmount()
   })
 
-  it('counts memory work in flight in the status phrase', async () => {
+  it('omits memory work in flight from the status phrase', async () => {
     const store = seedChats()
     store.chats = [
       ...store.chats,
@@ -757,7 +707,7 @@ describe('the lane header line', () => {
 
     const lane = wrapper.find('[data-lane-key="personal"]')
     expect(lane.find('.home-lane-status-text').text())
-      .toBe('1 chat needs your attention. no agents working. 1 updating memory.')
+      .toBe('1 chat needs your attention. no agents working.')
     wrapper.unmount()
   })
 })

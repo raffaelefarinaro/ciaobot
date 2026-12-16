@@ -38,8 +38,12 @@ function mountGlance() {
   return mount(HomeMemoryGlance, { global: { stubs: { RouterLink: RouterLinkStub } } })
 }
 
-function serve(waiting: number | 'held' | 'failed', feed: ChangesFeed | 'held' | 'failed' = 'held', workspace = 'personal') {
+function serve(waiting: number | 'held' | 'failed', feed: ChangesFeed | 'held' | 'failed' = 'held', workspace = 'personal', proposals = 0, captures = 0) {
   get.mockImplementation((path: string) => {
+    if (path.startsWith('/api/memory/proposals')) return Promise.resolve({ workspace, found: true, counts: { waiting: proposals } }) as never
+    if (path.startsWith('/api/memory/managed-queue')) return Promise.resolve({
+      workspace, captures: Array(captures).fill({}), proposals: [{ status: 'reviewed' }], questions: [],
+    }) as never
     if (path.startsWith('/api/memory/unsure')) {
       if (waiting === 'held') return new Promise<never>(() => {})
       if (waiting === 'failed') return Promise.reject(new Error('Synthetic read failed.')) as never
@@ -83,6 +87,8 @@ describe('HomeMemoryGlance', () => {
     expect(get.mock.calls.map(call => call[0])).toEqual([
       '/api/memory/unsure?workspace=personal',
       '/api/memory/changes?workspace=personal',
+      '/api/memory/proposals?workspace=personal',
+      '/api/memory/managed-queue?workspace=personal',
     ])
 
     serve(3, {
@@ -94,33 +100,84 @@ describe('HomeMemoryGlance', () => {
     await nextTick()
     await flushPromises()
 
-    expect(get.mock.calls.slice(2).map(call => call[0])).toEqual([
+    expect(get.mock.calls.slice(4).map(call => call[0])).toEqual([
       '/api/memory/unsure?workspace=work',
       '/api/memory/changes?workspace=work',
+      '/api/memory/proposals?workspace=work',
+      '/api/memory/managed-queue?workspace=work',
     ])
     expect(wrapper.text()).toContain('3 waiting in Unsure.')
     expect(wrapper.text()).toContain('Nov 28 · 4 lines changed · 1 chat read for memory.')
     wrapper.unmount()
   })
 
-  it('says it is checking before either first read settles, never a zero', async () => {
+  it('does not flash placeholder rows during the first read', async () => {
     const wrapper = mountGlance()
     await flushPromises()
-    expect(wrapper.text()).toContain('Memory Queue')
-    expect(wrapper.text()).toContain('Checking Unsure.')
-    expect(wrapper.text()).toContain('Changes')
-    expect(wrapper.text()).toContain('Checking recent changes.')
+    expect(wrapper.findAll('a')).toHaveLength(0)
+    expect(wrapper.text()).toBe('')
     expect(wrapper.text()).not.toContain('Open Unsure, Proposals, or Captured activity.')
     expect(wrapper.text()).not.toContain('No changes found in the records read.')
     wrapper.unmount()
   })
 
-  it('keeps the Queue discoverable without claiming all sections are empty', async () => {
+  it('leaves no rows for a clear queue and a quiet day', async () => {
     serve(0, { ...emptyChangesFeed, workspace: 'personal' })
     const wrapper = mountGlance()
     await flushPromises()
-    expect(wrapper.text()).toContain('Open Unsure, Proposals, or Captured activity.')
-    expect(wrapper.text()).toContain('Nov 27 · No changes found in the records read.')
+    expect(wrapper.findAllComponents(RouterLinkStub)).toHaveLength(0)
+    expect(wrapper.text()).toBe('')
+    wrapper.unmount()
+  })
+
+  it('opens the first populated section and skips zero counts', async () => {
+    serve(0, emptyChangesFeed, 'personal', 3, 2)
+    const wrapper = mountGlance()
+    await flushPromises()
+    const links = wrapper.findAllComponents(RouterLinkStub)
+    expect(links).toHaveLength(1)
+    expect(links[0].props('to')).toBe('/memory/queue?section=skills')
+    expect(links[0].text()).toContain('3 proposals · 2 captured')
+    expect(links[0].text()).not.toContain('Unsure')
+    wrapper.unmount()
+  })
+
+  it('links directly to captured activity when it is the only queue work', async () => {
+    serve(0, emptyChangesFeed, 'personal', 0, 1)
+    const wrapper = mountGlance()
+    await flushPromises()
+    expect(wrapper.getComponent(RouterLinkStub).props('to')).toBe('/memory/queue?section=managed')
+    wrapper.unmount()
+  })
+
+  it('excludes answered and bound questions and retained outcomes from the counts', async () => {
+    get.mockImplementation(async path => {
+      if (path.startsWith('/api/memory/unsure')) return unsureList(1)
+      if (path.startsWith('/api/memory/changes')) return { ...emptyChangesFeed, workspace: 'personal' }
+      if (path.startsWith('/api/memory/proposals')) return { workspace: 'personal', found: true, counts: { waiting: 0 } }
+      return {
+        workspace: 'personal', captures: [], next_after: 'more',
+        proposals: [{ status: 'pending' }, { status: 'archived' }, { status: 'reviewed' }],
+        questions: [{ status: 'open' }, { status: 'answered' }, { status: 'open', item_id: 'bound' }],
+      }
+    })
+    const wrapper = mountGlance()
+    await flushPromises()
+    expect(wrapper.get('[data-glance="queue"]').text()).toContain('1 waiting in Unsure · 1 open question · 1+ captured.')
+    wrapper.unmount()
+  })
+
+  it('finds work past a page of retained outcomes and answered questions', async () => {
+    get.mockImplementation(async path => {
+      if (!path.startsWith('/api/memory/managed-queue')) return new Promise<never>(() => {})
+      const page = { workspace: 'personal', captures: [], proposals: [], questions: [] }
+      if (path.endsWith('&after=c1')) return { ...page, captures: [{}] }
+      if (path.endsWith('&questions_after=q1')) return { ...page, questions: [{ status: 'open' }] }
+      return { ...page, proposals: [{ status: 'reviewed' }], questions: [{ status: 'answered' }], next_after: 'c1', next_questions_after: 'q1' }
+    })
+    const wrapper = mountGlance()
+    await flushPromises()
+    expect(wrapper.get('[data-glance="queue"]').text()).toContain('1 open question · 1 captured.')
     wrapper.unmount()
   })
 
@@ -154,6 +211,8 @@ describe('HomeMemoryGlance', () => {
     expect(get.mock.calls.map(call => call[0])).toEqual([
       '/api/memory/unsure?workspace=personal',
       '/api/memory/changes?workspace=personal',
+      '/api/memory/proposals?workspace=personal',
+      '/api/memory/managed-queue?workspace=personal',
     ])
     wrapper.unmount()
   })
@@ -184,7 +243,7 @@ describe('HomeMemoryGlance', () => {
     serve(0, { ...emptyChangesFeed, workspace: 'personal', undo_log: 'tail' })
     const tail = mountGlance()
     await flushPromises()
-    expect(tail.text()).toContain('Nov 27 · No changes in the newest log entries.')
+    expect(tail.find('[data-glance="changes"]').exists()).toBe(false)
     expect(tail.text()).not.toContain('No changes found in the records read.')
     tail.unmount()
   })
@@ -193,7 +252,7 @@ describe('HomeMemoryGlance', () => {
     const unsure = deferred<UnsureList>()
     const changes = deferred<ChangesFeed>()
     get.mockImplementation((path: string) => (
-      path.startsWith('/api/memory/unsure') ? unsure.promise : changes.promise
+      path.startsWith('/api/memory/unsure') ? unsure.promise : path.startsWith('/api/memory/changes') ? changes.promise : new Promise(() => {})
     ) as never)
 
     const wrapper = mountGlance()
@@ -205,14 +264,14 @@ describe('HomeMemoryGlance', () => {
       expect(status.attributes('aria-live')).toBe('polite')
       expect(status.attributes('aria-atomic')).toBe('true')
     }
-    expect(queueStatus.text()).toBe('Checking Unsure.')
-    expect(changeStatus.text()).toBe('Checking recent changes.')
+    expect(queueStatus.text()).toBe('')
+    expect(changeStatus.text()).toBe('')
 
     unsure.resolve(unsureList(2))
     await flushPromises()
     expect(queueStatus.text()).toBe('2 waiting in Unsure.')
     // The sibling's own status is still the held state, not a settled claim.
-    expect(changeStatus.text()).toBe('Checking recent changes.')
+    expect(changeStatus.text()).toBe('')
 
     changes.resolve(feedFor())
     await flushPromises()
@@ -241,17 +300,17 @@ describe('HomeMemoryGlance', () => {
     const unsure = deferred<UnsureList>()
     const changes = deferred<ChangesFeed>()
     get.mockImplementation((path: string) => (
-      path.startsWith('/api/memory/unsure') ? unsure.promise : changes.promise
+      path.startsWith('/api/memory/unsure') ? unsure.promise : path.startsWith('/api/memory/changes') ? changes.promise : new Promise(() => {})
     ) as never)
 
     const first = mountGlance()
     await flushPromises()
-    expect(get).toHaveBeenCalledTimes(2)
+    expect(get).toHaveBeenCalledTimes(4)
     first.unmount()
 
     const second = mountGlance()
     await flushPromises()
-    expect(get).toHaveBeenCalledTimes(2)
+    expect(get).toHaveBeenCalledTimes(4)
 
     unsure.resolve(unsureList(2))
     changes.resolve(feedFor())
@@ -269,6 +328,7 @@ describe('HomeMemoryGlance', () => {
     get.mockImplementation((path: string) => {
       const work = path.includes('workspace=work')
       if (path.startsWith('/api/memory/unsure')) return (work ? workUnsure : personalUnsure).promise as never
+      if (!path.startsWith('/api/memory/changes')) return new Promise<never>(() => {})
       return (work ? workChanges : personalChanges).promise as never
     })
 

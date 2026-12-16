@@ -332,7 +332,7 @@ describe('ChatLayout', () => {
     })
   })
 
-  it('reports post-archive memory work in the home attention summary', async () => {
+  it('reports the last chat being archived only in At a glance', async () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [{ path: '/', component: EmptyStub }],
@@ -346,9 +346,6 @@ describe('ChatLayout', () => {
       name: 'General',
       workspace: 'personal',
     }] as unknown as typeof store.projects
-    // The status line renders next to the compact face even when the archived
-    // chat is the only thing left. It counts neither as attention nor as a
-    // working agent — only in the in-flight memory fragment.
     store.chats = [{
       chat_id: 'tidy-chat',
       project_id: 'project-1',
@@ -367,8 +364,6 @@ describe('ChatLayout', () => {
     vi.spyOn(taskStore, 'fetchSchedules').mockResolvedValue()
 
     const { default: ChatLayout } = await import('../ChatLayout.vue')
-    // HomeRecentChats is NOT stubbed: the glanceable status now lives inside
-    // its lane header, under the workspace line, not in ChatLayout.
     const wrapper = mount(ChatLayout, {
       global: {
         plugins: [router],
@@ -386,7 +381,8 @@ describe('ChatLayout', () => {
     })
     await vi.dynamicImportSettled()
 
-    expect(wrapper.find('.home-lane-status-text').text()).toBe('nothing needs your attention. no agents working. 1 updating memory.')
+    expect(wrapper.get('.home-review-summary .home-archiving').text()).toBe('Archiving 1 chat')
+    expect(wrapper.find('.home-recent').exists()).toBe(false)
     wrapper.unmount()
   })
 

@@ -39,6 +39,11 @@
     </div>
     <HomeMemoryGlance />
     <HomeTodayStats />
+    <div role="status" aria-atomic="true">
+      <div v-if="archiveStatus" class="home-archiving">
+        <ActivityGlyph kind="working" />{{ archiveStatus }}
+      </div>
+    </div>
   </DockedWindow>
 </template>
 
@@ -54,6 +59,8 @@ import HomeTodayStats from './HomeTodayStats.vue'
 import HomeMemoryGlance from './HomeMemoryGlance.vue'
 import { api } from '../lib/api'
 import CareGlyph from './CareGlyph.vue'
+import ActivityGlyph from './ActivityGlyph.vue'
+import { activeInsightSummary } from '../lib/memoryInsights'
 import DockedWindow from './DockedWindow.vue'
 import { careGlyph, careRailDetail, careRailLabel, careRailTitle, careRailTone, careState } from '../lib/careReport'
 import { useCareReportStore } from '../stores/careReport'
@@ -205,10 +212,10 @@ const visibleItems = computed(() => items.value.filter(
   item => item.state !== 'ready' || item.count > 0,
 ))
 
-// The pass itself is no longer linked from here: it is a chat, and Home lists
-// every open pass as one row under *memory insights* (HomeRecentChats), which
-// is the entry that opens it. A single "open the newest pass" shortcut on top
-// of that was a second way into one row out of many.
+// Home's insight rows already join an in-flight archive and its memory pass.
+const archiveStatus = computed(() => activeInsightSummary(projects.memoryInsightRows.filter(row =>
+  row.active && projects.projectFor(row.passChatId || row.sourceChatId)?.workspace === projects.activeWorkspace,
+).length))
 
 function openItem(key: ReviewItem['key']) {
   if (key === 'tasks') {
@@ -224,6 +231,16 @@ function openItem(key: ReviewItem['key']) {
 
 <style scoped>
 /* The window and its rows are DockedWindow's; only Home's own registers here. */
+.home-archiving {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+  font-weight: 650;
+}
+
 .home-review-item--stale .home-review-detail {
   color: var(--fg);
 }
