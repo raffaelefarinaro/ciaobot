@@ -842,9 +842,9 @@ describe('MemoryMapView list sorting', () => {
     expect(order.indexOf('apple notes')).toBeLessThan(order.indexOf('Zebra notes'))
   })
 
-  it('opens the Checked column oldest-first, for triage', async () => {
+  it('opens the Age column oldest-first, for triage', async () => {
     const { wrapper } = await mountSortableList()
-    await sortButton(wrapper, 'Checked').trigger('click')
+    await sortButton(wrapper, 'Age').trigger('click')
     await nextTick()
 
     // The three-year-old note is the stalest, so it leads on the first click.
@@ -865,7 +865,7 @@ describe('MemoryMapView list sorting', () => {
 
   it('ranks an undated note by the age its cell displays', async () => {
     const { wrapper } = await mountSortableList()
-    const checked = sortButton(wrapper, 'Checked')
+    const checked = sortButton(wrapper, 'Age')
     await checked.trigger('click')
     await nextTick()
     await checked.trigger('click') // newest-first
@@ -1142,8 +1142,8 @@ describe('MemoryMapView stale notes', () => {
     const wrapper = await selectNote('untouched')
 
     const callout = wrapper.get('.mm-tile .mm-tile-stale')
-    expect(callout.text()).toContain('Unchecked for')
-    expect(callout.text()).toContain('due every 30 days')
+    expect(callout.text()).toContain('Due for review. Note age:')
+    expect(callout.text()).toContain('waits 30 days between reviews')
     expect(callout.find('a').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -1166,13 +1166,13 @@ describe('MemoryMapView stale notes', () => {
     expect(button.text()).toContain('2')
     expect(button.attributes('aria-pressed')).toBe('false')
     // The accessible name starts with the visible words (label in name).
-    expect(button.attributes('aria-label')).toBe('2 unchecked: show only these notes')
-    expect(button.attributes('title')).toBe('Notes not checked for a long time: show only these')
+    expect(button.attributes('aria-label')).toBe('2 due for review: show only these notes')
+    expect(button.attributes('title')).toContain('Recently reviewed notes are excluded')
 
     await button.trigger('click')
     expect(mm.staleFilter).toBe(true)
     expect(button.attributes('aria-pressed')).toBe('true')
-    expect(button.attributes('aria-label')).toBe('2 unchecked: show all notes')
+    expect(button.attributes('aria-label')).toBe('2 due for review: show all notes')
     // Two notes of the vault's three are on screen: the notes figure follows
     // the filter, the unchecked figure keeps saying how many there are.
     expect(wrapper.get('.mm-toolbar-stats').text()).toContain('2 notes')

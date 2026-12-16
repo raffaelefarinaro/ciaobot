@@ -106,7 +106,7 @@ async function assertSettled(canvas: Parameters<NonNullable<Story['play']>>[0]['
 type PlayCanvas = Parameters<NonNullable<Story['play']>>[0]['canvas']
 
 async function assertToolbarGeometry(canvas: PlayCanvas, wrapped = false) {
-  const checked = await canvas.findByRole('button', { name: /unchecked/ })
+  const checked = await canvas.findByRole('button', { name: /due for review/ })
   await document.fonts.ready
   const track = canvas.getByRole('group', { name: 'View' })
   const filter = canvas.getByRole('combobox', { name: 'Which notes to show' })
@@ -346,8 +346,8 @@ export const DetailStale: Story = {
   parameters: { fixture: { routes: mapRoutes({ graph: 'loaded', notes: [mapNoteIds.project] }) } },
   render: () => renderState('detail-stale'),
   play: async ({ canvas }) => {
-    await waitFor(() => expect(canvas.getByText(/Unchecked for/)).toBeTruthy())
-    expect(canvas.getByText(/Notes like this are due every 30 days\./)).toBeTruthy()
+    await waitFor(() => expect(canvas.getByText(/Due for review. Note age:/)).toBeTruthy())
+    expect(canvas.getByText(/waits 30 days between reviews/)).toBeTruthy()
     expect(canvas.queryByRole('link', { name: 'Review in To decide' })).toBeNull()
     await assertSettled(canvas)
   },
@@ -359,7 +359,7 @@ export const DetailFacts: Story = {
   render: () => renderState('detail-facts'),
   play: async ({ canvas }) => {
     await waitFor(() => expect(canvas.getByText(/Facts inside this note/)).toBeTruthy())
-    expect(canvas.getByText('Never checked')).toBeTruthy()
+    expect(canvas.getByText('No verification date')).toBeTruthy()
     expect(canvas.getByText('Storybook fact recorded in the vault.')).toBeTruthy()
     expect(canvas.getByRole('button', { name: /Confirm: Storybook fact/ })).toBeTruthy()
     await assertSettled(canvas)

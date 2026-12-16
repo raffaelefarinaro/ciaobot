@@ -167,7 +167,7 @@ describe('HomeReviewSummary', () => {
     }
 
     it.each([
-      ['complete', 'done', 'Workspace care', /^Done .* · 5 of 5 steps$/],
+      ['complete', 'done', 'Workspace care', /^Done .* · 5 of 5 steps · 4 notes reviewed$/],
       ['needsYou', 'blocked', 'Care needs you', /^4 things need you$/],
       ['blocked', 'blocked', 'Care did not finish', /^4 of 6 steps · 2 blocked$/],
       ['interrupted', 'blocked', /^Care was cut off/, /^Interrupted · 2 of 6 steps$/],
@@ -230,7 +230,7 @@ describe('HomeReviewSummary', () => {
     it.each([
       ['needsYou', /^Care needs you\. 4 things need you\. Open the care report\.$/],
       ['blocked', /^Care did not finish\. 4 of 6 steps · 2 blocked\. Open the care report\.$/],
-      ['complete', /^Workspace care\. Done .* · 5 of 5 steps\. Open the care report\.$/],
+      ['complete', /^Workspace care\. Done .* · 5 of 5 steps · 4 notes reviewed\. Open the care report\.$/],
     ] as const)('names the %s state once, in the visible words, on a keyboard-reachable row', async (state, label) => {
       serveCare(careReports[state])
       const wrapper = mountSummary({ attachTo: document.body })

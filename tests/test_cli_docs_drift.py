@@ -108,7 +108,8 @@ def test_care_preflight_checks_every_command_the_care_run_uses() -> None:
     assert 'chk(){ ciao "$@" --help' in snippet and 'has(){ f=$1; shift; ciao "$@" --help' in snippet
     assert 'grep -q -- $f || echo "missing: $f"' in snippet
     for flag, command in (
-        ("--with-vault", "memory-audit"), ("--write", "vault-index"), ("--json", "decisions-digest"),
+        ("--with-vault", "memory-audit"), ("--vault-root", "memory-audit"),
+        ("--write", "vault-index"), ("--json", "decisions-digest"),
     ):
         assert f"has {flag} {command}" in snippet, flag
     text = "\n".join([_care_prompt(), *(s for s in _active_steps() if s.startswith("# Step "))])
@@ -143,7 +144,7 @@ def test_care_preflight_runs_the_same_in_bash_and_zsh(shell: str, tmp_path: Path
     fake.write_text(
         '#!/bin/sh\n'
         'if [ "$1" = "unsure-check" ] && [ -n "$CIAO_FAKE_MISSING" ]; then exit 2; fi\n'
-        'echo "usage: ciao $* --with-vault --write --json --completed-since"\n',
+        'echo "usage: ciao $* --with-vault --vault-root --write --json --completed-since"\n',
         encoding="utf-8",
     )
     fake.chmod(0o755)

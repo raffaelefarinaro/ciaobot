@@ -60,10 +60,8 @@ function listRows(canvas: Parameters<NonNullable<Story['play']>>[0]['canvas']): 
   return Array.from((canvas.getByRole('region', { name: 'Vault notes list' }).querySelectorAll('tbody tr')))
 }
 
-// The list renders the sortable table; the checked-age header opens oldest
-// first (a descending aria-sort on the first click) and the undated note
-// carries the dash placeholder and the stale row its review flag. The notes
-// filter then narrows the sorted list to the unlinked note.
+// The first click on Age sorts oldest first, with the undated note last.
+// The notes filter then narrows the sorted list to the unlinked note.
 export const List: Story = {
   parameters: { fixture: { routes: mapRoutes({ graph: 'loaded' }) } },
   render: () => renderState('list'),
@@ -73,10 +71,10 @@ export const List: Story = {
     expect(listButton.getAttribute('aria-pressed')).toBe('true')
     expect(listRows(canvas).length).toBe(11)
     expect(canvas.getByText('Needs review')).toBeTruthy()
-    const checkedHeader = canvas.getByRole('button', { name: /Checked/ })
-    await userEvent.click(checkedHeader)
-    expect(checkedHeader.closest('th')?.getAttribute('aria-sort')).toBe('descending')
-    const nameHeader = canvas.getByRole('button', { name: /Name/ })
+    const ageHeader = canvas.getByRole('button', { name: 'Age' })
+    await userEvent.click(ageHeader)
+    expect(ageHeader.closest('th')?.getAttribute('aria-sort')).toBe('descending')
+    const nameHeader = canvas.getByRole('button', { name: 'Name' })
     expect(nameHeader.closest('th')?.getAttribute('aria-sort')).toBe('none')
     expect(listRows(canvas)[10].textContent).toContain('Storybook meeting notes')
     const filter = canvas.getByRole('combobox', { name: 'Which notes to show' })

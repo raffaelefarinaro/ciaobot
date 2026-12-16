@@ -54,7 +54,9 @@ the local vault usable while they load or fail. Registration changes discard
 older scans. The toolbar counts notes shown after filters; links (including
 citations) and unlinked notes describe the loaded map before filters. Notes
 with a citation are linked, including when their counterpart is hidden by a
-filter. The unchecked counts concern the local vault. Filters hide notes
+filter. **Due for review** counts eligible local notes in active categories
+before the daily limit. **With flagged facts** counts notes with at least one
+overdue or unverified list item, independently of Care's cooldown. Filters hide notes
 without moving clusters or refitting the camera. Opening a local file in the
 Memory Map returns from List to Graph and focuses its node.
 

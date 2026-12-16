@@ -112,21 +112,16 @@
               class="mm-toolbar-stale mm-stat-btn"
               :class="{ active: mm.staleFilter }"
               :aria-pressed="mm.staleFilter"
-              :aria-label="`${mm.staleNotes.length.toLocaleString()} unchecked: ${mm.staleFilter ? 'show all notes' : 'show only these notes'}`"
-              :title="mm.staleFilter ? 'Notes not checked for a long time: show all notes' : 'Notes not checked for a long time: show only these'"
+              :aria-label="`${mm.staleNotes.length.toLocaleString()} due for review: ${mm.staleFilter ? 'show all notes' : 'show only these notes'}`"
+              :title="mm.staleFilter ? 'Show all notes' : 'Show only notes due for Workspace care. Recently reviewed notes are excluded.'"
               @click="mm.toggleStaleFilter()"
-            ><strong>{{ mm.staleNotes.length.toLocaleString() }}</strong> unchecked</button>
-            <!-- A second, separate figure, and it is not a subset of the first.
-                 "Unchecked" counts notes whose own date is old; this counts notes
-                 holding at least one fact nobody has re-checked, which is how a
-                 note re-stamped last week still appears here. Merging them into
-                 one number would hide exactly the case this whole level exists
-                 to surface. -->
+            ><strong>{{ mm.staleNotes.length.toLocaleString() }}</strong> due for review</button>
+            <!-- A recently reviewed note can still have overdue or undated facts. -->
             <span
               v-if="mm.entryStaleNotes.length"
               class="mm-toolbar-entries"
-              :title="`${mm.entryStaleNotes.length} notes hold at least one fact that has not been re-checked. Open one to see which.`"
-            ><strong>{{ mm.entryStaleNotes.length.toLocaleString() }}</strong> with facts unchecked</span>
+              title="Notes with overdue or unverified facts, even if Care recently reviewed the note. Open a note to see which facts."
+            ><strong>{{ mm.entryStaleNotes.length.toLocaleString() }}</strong> with flagged facts</span>
           </p>
         </div>
         <div v-if="!mm.loading && !mm.loadError && (sharedLoading || sharedError || partialMap)" class="mm-brain-notice">
@@ -164,7 +159,7 @@
           >{{ qualifiedTitle(hoveredNode) }}</div>
           <!-- How to work the drawing, over its bottom edge. -->
           <p class="mm-canvas-note">
-            <span class="mm-legend-stale" aria-hidden="true"></span>Unchecked too long ·
+            <span class="mm-legend-stale" aria-hidden="true"></span>Due for review ·
             <template v-if="visibleCitations.length"><span class="mm-legend-citation" aria-hidden="true"></span>Note citation · </template>
             <template v-if="zoomedOut">Hover or tap a note to name it, zoom in for titles, or use List to work by keyboard.</template>
             <template v-else>Click a note to open it and light up its neighbours. Drag to pan.</template>
@@ -219,8 +214,8 @@
                   </button>
                 </th>
                 <th :aria-sort="ariaSort('age')">
-                  <button type="button" class="mm-sort" title="Days since the note's facts were last verified" @click="setSort('age')">
-                    Checked<span class="mm-sort-caret" aria-hidden="true">{{ sortCaret('age') }}</span>
+                  <button type="button" class="mm-sort" title="Age since the note’s updated date or last file change" @click="setSort('age')">
+                    Age<span class="mm-sort-caret" aria-hidden="true">{{ sortCaret('age') }}</span>
                   </button>
                 </th>
               </tr>
@@ -287,7 +282,7 @@
           <template #lead>
             <div v-if="mm.selectedNode.stale" class="mm-tile-stale" role="note">
               <p>
-                <strong>Unchecked for {{ staleAgeWords(mm.selectedNode) }}.</strong>
+                <strong>Due for review. Note age: {{ staleAgeWords(mm.selectedNode) }}.</strong>
                 {{ staleRuleWords(mm.selectedNode) }}
               </p>
             </div>
@@ -1671,7 +1666,7 @@ function staleAgeWords(n: MemoryGraphNode): string {
  * the type through the vault's alias table; the map keeps no copy of it. */
 function staleRuleWords(n: MemoryGraphNode): string {
   if (typeof n.thresholdDays !== 'number') return ''
-  return `Notes like this are due every ${n.thresholdDays} days.`
+  return `Care reviews notes aged ${n.thresholdDays} days or more and waits ${n.thresholdDays} days between reviews.`
 }
 
 /** One note's facts, counted in words.
@@ -1718,7 +1713,7 @@ function entryCoverageWords(cov: MemoryGraphEntryCoverage): string {
  * from the one this is making.
  */
 function entryReasonWords(entry: MemoryGraphEntryFinding): string {
-  if (entry.reason === 'no-stamp') return 'Never checked'
+  if (entry.reason === 'no-stamp') return 'No verification date'
   if (entry.reason === 'unusable-stamp') return 'Check on record is not a usable date'
   if (entry.reason === 'aged' && entry.own_date) {
     return entry.last_verified
@@ -2361,7 +2356,7 @@ onBeforeUnmount(() => {
   color: var(--fg3); font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
 }
-/* Each figure is one unit: wrapping between "with" and "facts unchecked"
+/* Each figure is one unit: wrapping between "with" and "flagged facts"
    would split a label across two lines while the toolbar stacks. */
 .mm-toolbar-stats > span {
   display: inline-flex; align-items: baseline; gap: var(--space-1);
@@ -2391,7 +2386,7 @@ onBeforeUnmount(() => {
 .mm-stat-btn.active { color: var(--fg); background: var(--bg3); border-color: var(--accent); }
 .mm-stat-btn.active strong { color: inherit; }
 
-/* Facts unchecked inside notes, in the toolbar. Quieter than the note-level
+/* Flagged facts inside notes, in the toolbar. Quieter than the note-level
    figure on purpose: it is the more speculative of the two (a bullet with no
    stamp of its own is a weaker signal than a file nobody has touched), and a
    toolbar where both shout is a toolbar where neither is read. */

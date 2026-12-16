@@ -385,6 +385,16 @@ def test_care_prompt_names_every_step_id_with_its_own_file() -> None:
         assert (_memory_operations_dir() / "references" / name).is_file(), name
 
 
+def test_daily_stale_batch_keeps_its_per_note_budget() -> None:
+    prompt = _curation_prompt()
+    assert "stale: every daily run" in prompt
+    step = _reference("curation-pass-3-stale-notes.md")
+    scoped_audit = 'ciao memory-audit --with-vault --json --vault-root "<absolute path to V>"'
+    assert scoped_audit in prompt and scoped_audit in step
+    assert "at most 10 notes, oldest first" in step
+    assert "about 80 tool calls" in step
+
+
 def test_retired_step_files_are_short_stubs_the_prompt_never_names() -> None:
     """Old reports link these files, so they ship; each only says it is retired."""
     from ciao.care_report import LEGACY_STEP_FILES, STEP_FILES

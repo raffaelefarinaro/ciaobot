@@ -224,7 +224,7 @@ describe('MemoryMapView entry coverage', () => {
     }
     await nextTick()
     const why = wrapper.get('.mm-tile-entry-why').text()
-    expect(why).toContain('Never checked')
+    expect(why).toContain('No verification date')
     // "Last checked <today>" with no qualifier would be a claim about the fact
     // that was never made, so the map says whose date that is instead.
     expect(why).not.toContain('Last checked 2026-09-29')
@@ -280,7 +280,7 @@ describe('MemoryMapView entry coverage', () => {
     expect(wrapper.find('.mm-toolbar-stale').exists()).toBe(false)
     const chip = wrapper.get('.mm-toolbar-entries')
     expect(chip.text()).toContain('1')
-    expect(chip.text()).toContain('with facts unchecked')
+    expect(chip.text()).toContain('with flagged facts')
     const mm = useMemoryMapStore()
     expect(mm.entryStaleNotes.map(n => n.id)).toEqual(['mixed'])
     wrapper.unmount()
