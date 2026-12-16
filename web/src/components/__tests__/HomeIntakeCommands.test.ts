@@ -62,7 +62,7 @@ describe('HomeIntake slash commands', () => {
     const input = wrapper.get<HTMLTextAreaElement>('#home-intake-prompt')
 
     await input.setValue('/lin')
-    await nextTick()
+    await vi.dynamicImportSettled()
     const rows = wrapper.findAll('.commands-picker-row')
     expect(rows).toHaveLength(1)
     expect(rows[0].text()).toContain('/linkedin-writing')
