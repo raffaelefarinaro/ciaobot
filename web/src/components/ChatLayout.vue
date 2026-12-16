@@ -273,12 +273,14 @@ import PaneHeader from './PaneHeader.vue'
 import { formatDocumentTitle, settingsTabTitle } from '../lib/appTitle'
 import { pendingConfirm } from '../lib/confirm'
 import { pendingPrompt } from '../lib/prompt'
+import { useReleaseNotes } from '../composables/useReleaseNotes'
 import { FONT_SCALE_STEP, useFontScale } from '../composables/useFontScale'
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { useAppearanceSettings } from '../composables/useAppearanceSettings'
 import { currentShortcutProfile, matchesConfiguredShortcut, type ShortcutId } from '../lib/keyboardShortcuts'
 
 const store = useProjectStore()
+useReleaseNotes(() => store.serverRestarting ? null : store.packageStatus)
 const fileViewer = useFileViewerStore()
 const fileViewerMounted = ref(fileViewer.isOpen)
 const fileViewerOpener = ref<HTMLElement | null>(null)

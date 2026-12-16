@@ -16,6 +16,9 @@ Vue 3 + Vite + Pinia + TypeScript. Built output goes to `ciao/web/static/`, serv
 `ChatLayout` starts the selected pane's import alongside the workspace catalog.
 Keep Home-only dependencies in `HomeSurface.vue` so a direct chat skips them.
 `chat-file-open.spec.ts` measures the compressed assets requested by each route.
+The upgrade prompt loads its release checks only for a changed or unknown
+installed version. The shared confirmation dialog loads the optional task
+reason field only for requests that ask for it.
 The collapsed update and expanded trace in `ChatPanel` share a 100 ms window
 for growing Markdown. Replacements and completed steps appear immediately;
 only settled text belongs in the transcript cache.
@@ -177,6 +180,12 @@ restart expires the receipt. The lock coordinates engine decisions, not arbitrar
 external editors, so the final check-to-rename window is not an atomic CAS.
 
 ## Dev workflow
+
+`useReleaseNotes` observes the authenticated shell’s package check. It records
+the highest installed stable version per browser, silently on first use unless
+the existing update toast previously advertised that exact release. Only an
+upgrade checks the onboarding receipt before offering version-specific demos.
+If a dialog owns focus, the next package check can try again.
 
 The Repository section in Chat details shows **View changes** only when the checkout may have changes (a worktree, or a linked checkout reported dirty). The button opens `RepoChangesDialog`, a window in the file viewer's frame, which reads `/api/chats/{chat_id}/worktree-changes` on every open; **Refresh** is explicit and closing returns to Chat details. It shows staged and unstaged patches as a line-by-line diff (file rows with +/− counts, hunk headers, signed added and removed lines), untracked filenames, a clean state, unavailable and retry states, and a truncation notice. A response is discarded when its chat changes or the window closes. The view is read-only and uses Vue text interpolation for paths and patches.
 

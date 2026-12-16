@@ -17,8 +17,28 @@ linked at the bottom for anyone who wants it.
 `/ciao-release` calls this skill after its plan-only pass, writes the result to
 a file, and cuts with `--notes-file <file>`. `scripts/release.py` adds the
 `## vX.Y.Z - date` heading and puts the notes in `CHANGELOG.md`;
-`release-on-main.yml` copies that section into the GitHub release, which is
-what the website's "What's new" link and the in-app update tile point at.
+`release-on-main.yml` copies that section into the GitHub release and appends
+the version-specific visual notes link automatically. Do not duplicate it.
+The website's
+What’s new page (`site/releases.html`) shows selected workflows and links back
+to the full notes.
+
+## Pick the demonstrations
+
+For a new cut, compare the range with `site/features.html` and `site/releases.html`.
+Name the new capability first. For example, lead with dictating a message,
+then mention spelling corrections as a supporting detail.
+Which new actions would someone miss without seeing where to click or which
+keys to press? Pick one to three of those, grouping related changes. For each,
+give `/ciao-release` the platform, entry point, action, visible result and a
+stable page anchor. Reuse a matching preview rather than duplicating it. For a
+fix-only release, a short text highlight is enough. Keep older discoveries
+under their actual version. A historical rewrite does not change the site.
+
+Add a link beside each demonstrated item in the notes, e.g.
+`[Watch the shortcut](https://www.raffaelefarinaro.com/ciaobot/releases.html#shortcut)`.
+Only link to an existing demo or one confirmed for this release PR. Keep the
+instructions useful without opening the link.
 
 ## The format
 
