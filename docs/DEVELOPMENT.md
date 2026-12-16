@@ -1143,6 +1143,15 @@ advertise ACP HTTP MCP support. Managed session setup has a
 within ten seconds. Failure stops the turn without a CLI fallback. Do not point
 provider verification at a live workspace.
 
+For a failed managed turn, find `managed MCP turn failed` in the engine service
+log. Match `utc`, `phase` and `elapsed_ms` to the turn. `rpc_code` is an ACP
+JSON-RPC code, **not** an HTTP status or a shell exit code. The chat and log
+use fixed explanations for known adapter errors. When a prompt fails without
+a recognized kind, the engine checks for specific API status, timeout and
+Claude Code exit prefixes. Otherwise it reports an unclassified adapter error.
+Raw messages can include conversation text and are deliberately omitted.
+`connection_alive` describes the adapter, not the upstream API or its CLI child.
+
 #### Managed-MCP provider evidence helper (#3822)
 
 For a separate **provider-free readiness probe** of the normal packaged entry,

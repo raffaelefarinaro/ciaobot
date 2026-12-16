@@ -14,6 +14,7 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
@@ -232,6 +233,12 @@ def _error_kind(exc: BaseException) -> str:
 # tells the person, as a fixed sentence: the error message itself can carry
 # private text and never reaches the chat. A kind not listed adds nothing.
 _FAILURE_REASONS = {
+    "server_error": "The provider reported a server error.",
+    "overloaded": "The provider is overloaded.",
+    "invalid_request": "The provider rejected the request.",
+    "model_not_found": "The provider could not find the requested model.",
+    "billing_error": "The provider reported a billing error.",
+    "max_output_tokens": "The response was truncated at the maximum output length.",
     "transport_lost": "The agent process stopped during the turn.",
     "worker_shutdown": "The agent process was shut down during the turn.",
     "no_result": "The agent ended the turn without a reply.",
@@ -241,6 +248,32 @@ _FAILURE_REASONS = {
 _AUTH_REQUIRED_REASON = (
     "Provider authentication failed. Try again. If the error persists, reconnect the provider."
 )
+
+
+def _rpc_code(exc: BaseException) -> int | None:
+    if isinstance(exc, RequestError) and type(exc.code) is int and -(2**31) <= exc.code < 2**31:
+        return exc.code
+    return None
+
+
+def _prompt_error_reason(exc: RequestError) -> str:
+    """Some adapters send only a message. Recognize prefixes, never echo free text."""
+    if exc.code == -32603 and exc.args and isinstance(exc.args[0], str):
+        message = exc.args[0][:256]
+        if match := re.match(r"API Error: (429|5[0-9]{2})\b", message):
+            status = match[1]
+            if status == "429":
+                return "The provider rate-limited the request (HTTP 429)."
+            if status == "529":
+                return "The provider is overloaded (HTTP 529)."
+            return f"The provider reported a server error (HTTP {status})."
+        if message.startswith("API Error: Request timed out."):
+            return "The provider request timed out."
+        if match := re.match(r"Claude Code process exited with code (-?[0-9]{1,3})\b", message):
+            return f"Claude Code exited with code {match[1]}."
+    code = _rpc_code(exc)
+    suffix = f" (ACP {code})" if code is not None else ""
+    return f"The adapter reported an unclassified error{suffix}."
 
 
 def _failure_reason(exc: BaseException) -> str | None:
@@ -762,17 +795,23 @@ class AcpProvider(BaseProvider):
                 handle.session = None
         except Exception as exc:
             # Any failure the adapter did not classify (open, config, image read, prompt)
-            # is logged (managed turns: kind only; others: with traceback); the PWA
-            # gets a fixed sentence, never exception text.
+            # gets a safe diagnosis, never raw adapter text on managed turns.
             connection_alive = self._connection is not None and self._connection.alive
+            reason = _MANAGED_MCP_DISCOVERY_ERROR if discovery_outcome is not None else _failure_reason(exc)
             if attachment is not None:
+                if not reason and phase == "prompt" and isinstance(exc, RequestError):
+                    reason = _prompt_error_reason(exc)
                 logger.warning(
-                    "%s managed MCP turn failed phase=%s outcome=%s error=%s elapsed_ms=%d connection_alive=%s.",
+                    "%s managed MCP turn failed phase=%s outcome=%s error=%s elapsed_ms=%d connection_alive=%s "
+                    "utc=%s rpc_code=%s reason=%s",
                     self.spec.id, phase,
                     discovery_outcome or ("timeout" if isinstance(exc, TimeoutError) else "error"),
                     _error_kind(exc),
                     int((time.monotonic() - started_at) * 1000),
                     str(connection_alive).lower(),
+                    time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    _rpc_code(exc),
+                    reason or "-",
                 )
                 if preserve_on_discovery_timeout:
                     # The live session can still finish or drain its earlier work.
@@ -796,7 +835,7 @@ class AcpProvider(BaseProvider):
                     f"{self.spec.id} could not reach its provider: the network is unavailable. The turn did not run."
                     if network else " ".join(filter(None, (
                         f"{self.spec.id} could not complete the turn.",
-                        _MANAGED_MCP_DISCOVERY_ERROR if discovery_outcome is not None else _failure_reason(exc),
+                        reason,
                     )))
                 ),
                 prompt_not_sent=unsent,

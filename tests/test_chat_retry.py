@@ -2353,6 +2353,15 @@ async def test_rate_limit_error_with_progress_arms_retry(tmp_path: Path) -> None
     pcm.stop_chat_retry(chat.chat_id)
 
 
+def test_output_truncation_does_not_arm_hourly_quota_retry() -> None:
+    from acp.exceptions import RequestError
+    from ciao.providers.acp.provider import _failure_reason
+    from ciao.web.chat_service import _is_retryable_quota_error
+
+    reason = _failure_reason(RequestError.internal_error({"errorKind": "max_output_tokens"}))
+    assert reason and not _is_retryable_quota_error(reason)
+
+
 def test_a_plainly_stated_usage_limit_arms_the_hourly_retry() -> None:
     """opencode/OpenAI states the limit without a 429 or a vendor phrasing.
 
