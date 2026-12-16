@@ -148,7 +148,7 @@
 
     <!-- Messages + comment sidebar -->
     <div class="chat-with-sidebar">
-    <div class="messages" :class="{ 'messages--empty': !blockingHistoryLoad && transcriptEmpty && !inputText.trim() }" ref="messagesEl" :aria-busy="view.messageHistoryLoading" :style="{ overflowAnchor: isNearBottom ? 'none' : 'auto' }" @scroll.passive="checkScroll" @wheel.passive="noteReaderScroll" @touchmove.passive="noteReaderScroll" @keydown="noteReaderScroll" @pointerdown="holdReaderPointer" @click="handleHighlightClick" @mouseover="onChatHighlightHover" @mouseout="onChatHighlightHoverOut">
+    <div class="messages" :class="{ 'messages--empty': !blockingHistoryLoad && transcriptEmpty && !inputText.trim() }" ref="messagesEl" :aria-busy="view.messageHistoryLoading" :style="{ overflowAnchor: isNearBottom ? 'none' : 'auto' }" @scroll.passive="checkScroll" @wheel.passive="onReaderWheel" @touchmove.passive="noteReaderScroll" @keydown="noteReaderScroll" @pointerdown="holdReaderPointer" @click="handleHighlightClick" @mouseover="onChatHighlightHover" @mouseout="onChatHighlightHoverOut">
       <!-- Selecting a message (click or Enter) outlines it and shows its
          actions, leaving the rest of the transcript readable; clicking the
          message again or pressing Esc puts it back. -->
@@ -237,14 +237,14 @@
           :outputs="item.outputs"
           :outputs-open="Boolean(openOutputs[i])"
           :outputs-id="domId(`outputs-${i}`)"
-          :open="Boolean(openTraces[i])"
+          :open="Boolean(openTraces[traceKeys[i]])"
           :thinking-expanded="thinkingExpanded"
           :render-markdown="renderMarkdown"
           :render-activity-line="renderActivityLine"
           :duration-ms="turnDurationAfter(i)"
-          @toggle="toggleTrace(i)"
+          @toggle="toggleTrace(traceKeys[i])"
           @toggle-thinking="toggleThinking"
-          @body-click="onTraceBodyClick(i, $event)"
+          @body-click="onTraceBodyClick(traceKeys[i], $event)"
           @toggle-outputs="toggleOutputs(i)"
           @open-file="openFileCard"
           @expand-step="expandLazyStep"
@@ -2529,21 +2529,18 @@ const modelsResponse = ref<ModelsResponse | null>(null)
 
 const thinkingLevels = ref<Record<string, string[]>>({})
 
-const openTraces = ref<Record<number, boolean>>({})
+const openTraces = ref<Record<string, boolean>>({})
 // Outputs disclosure per render item. Collapsed by default: the file list is
 // a reference, not part of the reply, and a turn that touched many files used
 // to push the answer off screen behind a wall of pills.
 const openOutputs = ref<Record<number, boolean>>({})
-// The live trace starts compact.
-// `Reading` means they scrolled away from the tail (transcript or trace body),
-// so the finished trace must not move under them.
+// Only the live disclosure itself can opt into keeping Activity open.
 const liveTraceOpen = ref(false)
-const liveTraceReading = ref(false)
 const liveBodyAtBottom = ref(true)
 const liveTraceBodyEl = ref<HTMLElement>()
-// Render index of a finished trace held open for a reader; it collapses when
+// Key of a finished trace held open for a reader; it collapses when
 // they return to the bottom.
-const pendingCollapseIdx = ref<number | null>(null)
+const pendingCollapseKey = ref<string | null>(null)
 // Armed once the reader has actually moved away from the bottom while the
 // finished trace is held open; only then does returning to the bottom collapse it.
 const pendingCollapseArmed = ref(false)
@@ -2739,8 +2736,9 @@ const BUCKET_DEFS = computed<{ key: BucketKey; label: string }[]>(() =>
 )
 
 
-function toggleTrace(i: number) {
-  openTraces.value = { ...openTraces.value, [i]: !openTraces.value[i] }
+function toggleTrace(key: string) {
+  openTraces.value = { ...openTraces.value, [key]: !openTraces.value[key] }
+  if (pendingCollapseKey.value === key) pendingCollapseKey.value = null
 }
 
 function toggleOutputs(i: number) {
@@ -2758,9 +2756,8 @@ function toggleLiveTrace() {
 
 function resetLiveTraceState() {
   liveTraceOpen.value = false
-  liveTraceReading.value = false
   liveBodyAtBottom.value = true
-  pendingCollapseIdx.value = null
+  pendingCollapseKey.value = null
   pendingCollapseArmed.value = false
   lastBodyScrollTop = 0
 }
@@ -2774,7 +2771,6 @@ function onLiveBodyScroll() {
     liveBodyAtBottom.value = true
   } else if (el.scrollTop < lastBodyScrollTop - 1) {
     liveBodyAtBottom.value = false
-    liveTraceReading.value = true
   }
   lastBodyScrollTop = el.scrollTop
 }
@@ -2793,12 +2789,11 @@ function isInteractiveTraceChild(target: EventTarget | null): boolean {
   return false
 }
 
-function onTraceBodyClick(i: number, e: MouseEvent): void {
+function onTraceBodyClick(key: string, e: MouseEvent): void {
   if (e.defaultPrevented) return
   if (isInteractiveTraceChild(e.target)) return
   if (window.getSelection()?.toString()) return
-  if (!openTraces.value[i]) return
-  openTraces.value = { ...openTraces.value, [i]: false }
+  if (openTraces.value[key]) toggleTrace(key)
 }
 
 function onLiveTraceBodyClick(e: MouseEvent): void {
@@ -2818,6 +2813,11 @@ let readerScrollUntil = 0
 let readerPointerHeld = false
 function noteReaderScroll() {
   readerScrollUntil = performance.now() + READER_SCROLL_MS
+}
+function onReaderWheel(event: WheelEvent) {
+  // A downward gesture at the end cannot explain a later drop in scrollTop.
+  if (event.deltaY < 0) noteReaderScroll()
+  else if (event.deltaY > 0) readerScrollUntil = 0
 }
 // A scrollbar drag scrolls with the pointer held and no wheel or touch event.
 function holdReaderPointer() {
@@ -2841,14 +2841,13 @@ function checkScroll() {
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= threshold
   isNearBottom.value = atBottom || (isNearBottom.value && !movedUp)
   lastScrollTop = el.scrollTop
-  if (view.isStreaming && movedUp && !isNearBottom.value) liveTraceReading.value = true
-  const collapseIdx = pendingCollapseIdx.value
-  if (collapseIdx !== null && !view.isStreaming) {
+  const collapseKey = pendingCollapseKey.value
+  if (collapseKey !== null && !view.isStreaming) {
     if (!isNearBottom.value) {
       pendingCollapseArmed.value = true
     } else if (pendingCollapseArmed.value) {
-      openTraces.value = { ...openTraces.value, [collapseIdx]: false }
-      pendingCollapseIdx.value = null
+      openTraces.value = { ...openTraces.value, [collapseKey]: false }
+      pendingCollapseKey.value = null
       pendingCollapseArmed.value = false
       nextTick(stickToBottomIfNeeded)
     }
@@ -4541,10 +4540,11 @@ function measureLiveUpdate(): void {
 }
 useResizeObserver(liveUpdateBodyEl, measureLiveUpdate)
 
-// A new text step replaces the old one collapsed.
+// Keep Show more until the replacement is measured. Removing it even for
+// the layout read in measureLiveUpdate clamps scrollTop, then restoring it
+// leaves both observed boxes the same size, with no resize to follow.
 watch([() => props.chatId, liveUpdateKey], () => {
   liveUpdateExpanded.value = false
-  liveUpdateOverflows.value = false
 })
 // Announced once per text step, when it is finished rather than per token.
 // Opening another chat is not a new step: its latest one is on screen,
@@ -4559,7 +4559,7 @@ watch(() => [props.chatId, liveCommittedIndex.value] as const, ([chatId, index],
   const clipped = words.length > LIVE_UPDATE_ANNOUNCE_CHARS ? `${words.slice(0, LIVE_UPDATE_ANNOUNCE_CHARS).trimEnd()}…` : words
   liveUpdateAnnouncement.value = clipped ? `Update: ${clipped}` : ''
 })
-watch([liveUpdateBodyEl, () => showLiveUpdate.value ? liveUpdateSource.value : ''], measureLiveUpdate, { flush: 'post' })
+watch([liveUpdateBodyEl, liveUpdateKey, () => showLiveUpdate.value ? liveUpdateSource.value : ''], measureLiveUpdate, { flush: 'post' })
 
 function toggleLiveUpdate(): void {
   const expanding = !liveUpdateExpanded.value
@@ -4575,9 +4575,6 @@ function toggleLiveUpdate(): void {
     lastScrollTop = top
     if (el.scrollHeight - el.scrollTop - el.clientHeight > 4) {
       isNearBottom.value = false
-      // Hold the finished trace open at the turn's end, so the text being
-      // read does not fold away under the reader.
-      liveTraceReading.value = true
     }
   })
 }
@@ -4772,6 +4769,21 @@ const renderItems = computed<RenderItem[]>(() => {
   return dedupeRenderItemKeys(items)
 })
 
+// Prepending history shifts render indices, and a reload can replace the
+// optimistic step text/timestamps. Track each disclosure by its turn and
+// position within that turn (a turn can contain several replies).
+const traceKeys = computed(() => {
+  let turn: string | number | undefined
+  let ordinal = 0
+  return renderItems.value.map(item => {
+    if (item.kind === 'user') {
+      turn = item.msg.turn_index ?? item.key
+      ordinal = 0
+    }
+    return item.kind === 'trace' && turn !== undefined ? `${turn}:${ordinal++}` : item.key
+  })
+})
+
 // Completed final reply bubbles are the only discovery input; the trace,
 // system rows and an errored reply are never scanned for mentions.
 const assistantBubbleMessages = computed(() => renderItems.value
@@ -4914,8 +4926,9 @@ function holdTraceOpen() {
   })
   if (traceIdx < 0) return
   checkScroll()
-  openTraces.value = { ...openTraces.value, [traceIdx]: true }
-  pendingCollapseIdx.value = traceIdx
+  const key = traceKeys.value[traceIdx]
+  openTraces.value = { ...openTraces.value, [key]: true }
+  pendingCollapseKey.value = key
   if (!isNearBottom.value) pendingCollapseArmed.value = true
 }
 
@@ -4935,6 +4948,18 @@ watch(
   { flush: 'post' },
 )
 
+// WebKit clamps scrollTop when the old tail unmounts, even if its replacement
+// fits the old offset in the same patch. Both the live-to-final swap and the
+// subsequent history refresh can do this, including a same-length refresh.
+watch(renderItems, () => {
+  const el = messagesEl.value
+  if (!el || isNearBottom.value) return
+  const top = el.scrollTop
+  nextTick(() => {
+    if (messagesEl.value === el && !isNearBottom.value && el.scrollTop < top) el.scrollTop = top
+  })
+})
+
 // Auto-scroll only when the user is already near the bottom.
 // Use direct scrollTop assignment instead of scrollIntoView — the latter
 // can stop short of the absolute bottom with smooth scrolling, especially
@@ -4947,10 +4972,8 @@ watch(
   ([id, streaming], [previousId, wasStreaming]) => {
     // The switch watcher owns that landing, even when streaming also flips.
     if (id !== previousId) return
-    if (wasStreaming && !streaming && liveTraceReading.value &&
-        (!isNearBottom.value || (liveTraceOpen.value && !liveBodyAtBottom.value))) {
-      // Keep the finished trace open for someone reading earlier steps.
-      // Otherwise follow the final reply just like any other transcript growth.
+    if (wasStreaming && !streaming && liveTraceOpen.value &&
+        (!isNearBottom.value || !liveBodyAtBottom.value)) {
       nextTick(holdTraceOpen)
       return
     }
