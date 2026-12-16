@@ -298,8 +298,10 @@ a {
 /* Anchors styled as buttons keep their button text colour on hover. A bare
    a:hover (0,1,1) outranks .btn-primary (0,1,0), so it used to repaint the
    label accent-strong — the same colour .btn-primary:hover paints the
-   background — and the text vanished. */
-a:not(.btn-small, .btn-primary, .btn-chip, .btn-icon):hover {
+   background — and the text vanished. .confirm-action is the same case for
+   the shared confirmation dialog's link-confirm button (for example the
+   release notes' "See what's possible now"). */
+a:not(.btn-small, .btn-primary, .btn-chip, .btn-icon, .confirm-action):hover {
   color: var(--accent-strong);
 }
 

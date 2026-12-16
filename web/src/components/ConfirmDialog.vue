@@ -196,6 +196,7 @@ onBeforeUnmount(() => {
 .confirm-action--primary:hover {
   border-color: var(--accent-strong);
   background: var(--accent-strong);
+  color: var(--on-accent);
 }
 .confirm-action--danger {
   border-color: var(--error);
@@ -205,5 +206,6 @@ onBeforeUnmount(() => {
 .confirm-action--danger:hover {
   border-color: color-mix(in srgb, var(--error) 82%, black);
   background: color-mix(in srgb, var(--error) 82%, black);
+  color: white;
 }
 </style>
