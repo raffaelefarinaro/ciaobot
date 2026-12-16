@@ -1368,9 +1368,80 @@ async def test_unexpected_turn_exception_yields_fixed_error_and_logs(
 
 
 @pytest.mark.asyncio
+async def test_failed_shell_with_four_running_agents_does_not_fail_prompt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    steps = [{"update": {
+        "sessionUpdate": "tool_call", "toolCallId": f"agent-{i}", "title": "Agent",
+        "status": "in_progress", "_meta": {"claudeCode": {"toolName": "Agent"}},
+    }} for i in range(4)]
+    steps.extend([
+        {"update": {"sessionUpdate": "tool_call", "toolCallId": "shell", "title": "Bash",
+                    "kind": "execute", "status": "in_progress"}},
+        {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "shell",
+                    "status": "failed", "rawOutput": "Exit code 1"}},
+        {"update": _TEXT},
+    ])
+    config, _ = _install(monkeypatch, tmp_path, sessions=["a"], prompts=[{"steps": steps}])
+    service = ProviderService(config)  # type: ignore[arg-type]
+    try:
+        events = await _turn(service, _request())
+        result = events[-1]
+        assert isinstance(result, ResultEvent) and not result.is_error and result.result == "hi"
+        assert sum(event.type == "tool_use" for event in events) == 5
+        assert any(event.type == "tool_result" and event.is_error for event in events)
+    finally:
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("message", "reason"), [
+    ("API Error: 529 private", "The provider is overloaded (HTTP 529)."),
+    ("API Error: 503 private", "The provider reported a server error (HTTP 503)."),
+    ("API Error: 429 private", "The provider rate-limited the request (HTTP 429)."),
+    ("Claude Code process exited with code 1\nprivate", "Claude Code exited with code 1."),
+    ("API Error: Request timed out. private", "The provider request timed out."),
+    ("private tool result: exit code 1", "The adapter reported an unclassified error (ACP -32603)."),
+])
+async def test_managed_prompt_error_without_kind(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+    message: str, reason: str,
+) -> None:
+    config, _ = _install(
+        monkeypatch, tmp_path, initialize={"mcpCapabilities": {"http": True}}, sessions=["sess-1"],
+        prompts=[{"steps": [{"prompt_error": {"code": -32603, "message": message}}]}],
+    )
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work", provider="fake")
+    original = AcpSession.open.__func__
+
+    async def discovered(cls, *args, **kwargs):
+        opened = await original(cls, *args, **kwargs)
+        assert registry.mark_discovered(kwargs["managed_mcp"].bearer)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
+    service = ProviderService(config)  # type: ignore[arg-type]
+    try:
+        events = await _turn(service, _request(managed_mcp=ManagedMcpAttachment(
+            "http://127.0.0.1:123/mcp", principal.token_id, token, registry)))
+        failure = events[-1]
+        assert isinstance(failure, ResultEvent) and failure.is_error and not failure.prompt_not_sent
+        assert failure.result == f"fake could not complete the turn. {reason}"
+        assert "rpc_code=-32603" in caplog.text and reason in caplog.text
+        assert "private" not in caplog.text and token not in caplog.text
+    finally:
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
+        (RequestError.internal_error({"errorKind": "server_error"}),
+         "fake could not complete the turn. The provider reported a server error."),
+        (RequestError.internal_error({"errorKind": "overloaded"}),
+         "fake could not complete the turn. The provider is overloaded."),
         (
             RequestError.internal_error({"errorKind": "transport_lost"}),
             "fake could not complete the turn. The agent process stopped during the turn.",
