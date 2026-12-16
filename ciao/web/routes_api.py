@@ -28,7 +28,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from stat import S_ISDIR, S_ISREG
-from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Iterable, Iterator
+from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Iterable, Iterator, cast
 
 # Imported lazily inside the handlers (see `_housekeeping_context`); only
 # the annotations need the name at module scope.
@@ -2763,7 +2763,7 @@ async def _chat_recovery_request(
                 cancelled = True
         if cancelled:
             raise asyncio.CancelledError
-        return result
+        return cast(tuple[dict[str, Any], bool], result)
 
     with contextlib.ExitStack() as lifetime:
         try:
