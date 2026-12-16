@@ -59,7 +59,8 @@ carried by the session.
   fixed credential for its lifetime; the registry resolves it to the grant of the
   turn that process runs now (`AgentSessionRegistry.link`), and to nothing once
   that grant is revoked at turn end or the process is gone. A still-linked process
-  without a live grant receives 403 without an OAuth challenge; an unknown or
+  between normal turns receives 409, and other linked grants refused by the
+  registry receive 403, both without an OAuth challenge; an unknown or
   unlinked bearer receives 401. Either is refused before reading the body.
   Duplicate authority, authorization or length headers
   are refused. Loopback alone is not authority: a proxy can connect from loopback,
@@ -67,16 +68,21 @@ carried by the session.
   confers no MCP access. Declared and streamed bodies
   are capped at 1,048,576 bytes; malformed or excessively nested JSON is refused
   before SDK dispatch. Discovery and calls recheck the live grant.
-  `memory` region edits, `vault {action:'create_note'}`, and `chat {action:'archive'}` require the exact grant attached to the current,
+  `memory` region edits, `vault {action:'create_note'}`, `chat {action:'follow_up'}` and `chat {action:'archive'}` require the exact grant attached to the current,
   unstopped stream and the same persisted workspace lifetime captured when
   that attachment was issued. Workspace registry ownership is held through
-  the synchronous admission. Managed `chat {action:'archive'}` only queues the caller's
-  own chat outside plan mode, regardless of turn origin. The deferred request
+  the synchronous admission. Archiving another chat requires an idle target
+  in the same workspace at or below the caller's mode. At the metadata commit
+  the caller must still have the original live grant and the target must still
+  be idle and unchanged. Self-archive queues the caller's own chat outside
+  plan mode, regardless of turn origin. The deferred request
   must still match the workspace lifetime and the same successfully completed
   turn with no Stop, newer send, queued messages, or outstanding background
   work. The engine checks again under registry ownership at the metadata
   commit, before disconnecting the provider or consuming the live transcript.
-  `after_background:true` instead requests one conditional review turn while
+  `chat {action:'follow_up'}` requests one managed continuation for previously
+  authorized work; `after_background:true` on self-archive requests an archive
+  review using the same mechanism. Both must be requested while
   a person’s turn has tracked background work. A native drain may finish
   during that wait; it receives no grant. The engine rechecks the original
   execution, session, workspace lifetime and absence of newer user activity

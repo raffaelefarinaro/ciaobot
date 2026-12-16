@@ -146,7 +146,7 @@ def test_chat_operations_are_registered(tmp_path: Path) -> None:
     chat_group = {
         "chats_list", "chat_get", "chat_create", "chat_update", "chat_send",
         "chat_continue", "chat_retry", "chat_handover", "chat_reload", "chat_archive",
-        "chat_delete", "chat_stop",
+        "chat_delete", "chat_stop", "chat_follow_up",
     }
     service, _ = _service(tmp_path)
     assert chat_group <= set(service.operation_table)

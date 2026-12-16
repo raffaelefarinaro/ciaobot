@@ -1,4 +1,4 @@
-"""A native OpenCode continuation has no grant; the archive review must get its own."""
+"""A native OpenCode continuation has no grant; a managed follow-up must get its own."""
 
 import asyncio
 from unittest.mock import AsyncMock
@@ -16,8 +16,9 @@ from tests.test_acp_provider import _text_turn, _until
 from tests.test_chat_teardown_refusal import _chat, _make_manager
 
 
+@pytest.mark.parametrize("action", ["archive", "follow_up"])
 @pytest.mark.parametrize("path", ["reuse", "late_call", "host"])
-async def test_fresh_archive_review_after_completion(tmp_path, monkeypatch, path):
+async def test_fresh_managed_turn_after_completion(tmp_path, monkeypatch, path, action):
     pcm = _make_manager(tmp_path)
     pcm._config.persist_workspace_registry()
     _, chat = _chat(pcm)
@@ -70,24 +71,35 @@ async def test_fresh_archive_review_after_completion(tmp_path, monkeypatch, path
     monkeypatch.setattr(AcpSession, "open", classmethod(discover))
     monkeypatch.setattr(AcpSession, "prompt", gated_prompt)
 
-    async def archive(**args):
-        response = await rpc("tools/call", {"name": "chat", "arguments": {"action": "archive", **args}})
+    async def call(verb, **args):
+        response = await rpc("tools/call", {"name": "chat", "arguments": {"action": verb, **args}})
         response.raise_for_status()
         return response.json()["result"]["structuredContent"]
 
     async with app.router.lifespan_context(app), httpx.AsyncClient(transport=transport) as http:
-        first = pcm.start_stream(cid, "Check CI and archive this chat if green")
+        task = "archive this chat" if action == "archive" else "create seven chats"
+        first = pcm.start_stream(cid, f"Check CI and {task} if green")
         provider = pcm._get_provider(cid)
         try:
             await _until(lambda: sessions or first.done)
             assert sessions, chat.last_response
             assert provider.current_session_id == chat.session_id == "ses_root"
             native = sessions[0]
+            assert (await call("follow_up"))["error"]["code"] == "chat_busy"
             native.on_ext(_CHILD, _child_status("ses_child", "created"), provider.provider.ext_update)
             assert provider.background_work_outstanding
-            request = await archive(after_background=True)
+            invalid = await rpc("tools/call", {"name": "chat", "arguments": {
+                "action": "follow_up", "prompt": "Replace the user's request",
+            }})
+            assert invalid.json()["error"]["code"] == -32602
+            options = {"after_background": True} if action == "archive" else {}
+            request = await call(action, **options)
             assert request["ok"], request
             check = plane._deferred_actions[request["data"]["action_id"]]
+            assert check["action"] == ("chat_archive_check" if action == "archive" else "chat_follow_up")
+            assert (await call("follow_up"))["error"]["code"] == "chat_busy"
+            assert (await call("archive", after_background=True))["error"]["code"] == "chat_busy"
+            assert (await call("archive"))["error"]["code"] == "chat_busy"
             gates[0].set()
             await _until(lambda: first.done and pcm._broker.get(cid) is None)
             assert await service.registry.verify_token(first.managed_mcp.bearer) is None
@@ -100,7 +112,8 @@ async def test_fresh_archive_review_after_completion(tmp_path, monkeypatch, path
                 await _until(lambda: pcm._broker.get(cid) is not None)
                 assert pcm._broker.get(cid).background
             if path == "late_call":
-                late = await rpc("tools/call", {"name": "chat", "arguments": {"action": "archive"}})
+                verb = "archive" if action == "archive" else "create"
+                late = await rpc("tools/call", {"name": "chat", "arguments": {"action": verb}})
                 assert late.status_code == 409
                 assert "www-authenticate" not in late.headers
             await _until(lambda: check["completed_at"])
@@ -109,15 +122,39 @@ async def test_fresh_archive_review_after_completion(tmp_path, monkeypatch, path
             wake = pcm._broker.get(cid)
             assert wake is not None, chat.last_response
             assert wake.foreground_origin == "background_run" and not wake.background
-            assert wake.prompt_text.count("archive conditions") == 1
+            if action == "archive":
+                assert wake.prompt_text.count("archive conditions") == 1
+            else:
+                assert "archive" not in wake.prompt_text
+                assert wake.prompt_text.count("original user request") == 1
+                assert "no new approval" in wake.prompt_text
             if path == "host":
                 assert "background run finished" in wake.prompt_text
             assert len(credentials) == 1
             assert provider.current_session_id == chat.session_id == "ses_root"
             assert wake.managed_mcp.generation != first.managed_mcp.generation
             assert chat.user_turn_count == 2 and chat.user_turn_origin["1"] == "background_run"
-            assert (await archive(after_background=True))["error"]["code"] == "chat_busy"
-            receipt = await archive()
+            if action == "follow_up":
+                # A new tracked child must not let the wake schedule another wake.
+                native.on_ext(_CHILD, _child_status("ses_next", "created"), provider.provider.ext_update)
+                assert provider.background_work_outstanding
+            assert (await call("archive", after_background=True))["error"]["code"] == "chat_busy"
+            assert (await call("follow_up"))["error"]["code"] == "chat_busy"
+            if action == "follow_up":
+                created = set()
+                for i in range(7):
+                    result = await call("create", title=f"Review {i}")
+                    assert result["ok"], result
+                    child = pcm.get_chat(result["data"]["chat_id"])
+                    assert child.project_id == chat.project_id and child.title == f"Review {i}"
+                    created.add(child.chat_id)
+                assert len(created) == 7
+                gates[1].set()
+                await _until(lambda: wake.done and pcm._broker.get(cid) is None)
+                assert not chat.archived and len(sessions) == 2
+                assert await service.registry.verify_token(wake.managed_mcp.bearer) is None
+                return
+            receipt = await call("archive")
             assert receipt["ok"], receipt
             action = plane._deferred_actions[receipt["data"]["action_id"]]
             gates[1].set()

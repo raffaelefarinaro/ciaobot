@@ -1096,7 +1096,7 @@ async def test_stop_parks_the_followup_instead_of_running_it(
         prompt = request.prompt
 
         async def gen():
-            if "follow-up" in prompt:
+            if prompt.rstrip().endswith("follow-up"):
                 yield ResultEvent(
                     type="result",
                     result="follow-up answer",
@@ -1167,7 +1167,7 @@ async def test_stopped_followup_does_not_reannounce_previous_answer(
         prompt = request.prompt
 
         async def gen():
-            if "follow-up" in prompt:
+            if prompt.rstrip().endswith("follow-up"):
                 yield AssistantTextDelta(type="text", text="partial answer")
                 await release.wait()
                 yield ResultEvent(

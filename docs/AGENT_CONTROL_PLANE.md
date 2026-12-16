@@ -62,9 +62,17 @@ flowchart LR
 - An operation cannot stop its own active turn. Operations that would disconnect
   the caller — current-chat session reset/handover/archive, restart, or
   package update — are queued until that chat is idle.
-- `chat {action:'archive'}` queues only the calling chat, including in an automated turn. A
+- `chat {action:'archive', chat_id:'…'}` archives another idle chat in this
+  workspace and returns after the archive commits. The target cannot have
+  higher permissions than the caller. The engine rechecks both chats after
+  rendering the transcript.
+- `chat {action:'archive'}` queues the calling chat, including in an automated turn. A
   queued receipt is provisional: the turn must finish successfully, with no
   Stop, newer send, or queued or background work.
+  For other actions that depend on background results, request
+  `chat {action:'follow_up'}` before yielding. For example, the follow-up
+  can start the requested chats with `chat {action:'create', prompt:'…'}`
+  once research finishes. It must check what already ran before acting.
   For a conditional request such as “merge after CI passes, then archive”,
   call `chat {action:'archive', after_background:true}` in the original
   managed turn before yielding to a background worker. This requests one
@@ -141,7 +149,7 @@ and `file_surface` take their own arguments without an action.
 
 | Tool | Actions |
 | --- | --- |
-| `chat` | list, get, create, update, send, archive, continue, stop, handover, reload, retry, delete |
+| `chat` | list, get, create, update, send, follow_up, archive, continue, stop, handover, reload, retry, delete |
 | `task` | list, get, create, update, delete, delegate, report, add_update, link, complete, stop, resume, retry, detach |
 | `project` | list, get, repo_candidates, create, update, complete, delete |
 | `schedule` | list, draft, preview, create, update, pause, resume, run, delete |

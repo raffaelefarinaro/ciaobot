@@ -176,6 +176,68 @@ async def test_managed_archive_check_after_background(tmp_path, monkeypatch, cas
             assert not starts
 
 
+@pytest.mark.parametrize("case", ["success", "queued", "active", "review", "revoked", "foreign", "higher_mode"])
+async def test_sdk_archive_another_chat(tmp_path, monkeypatch, case):
+    from unittest.mock import AsyncMock
+    from ciao.models import AgentRequest, ChatContext
+    from ciao.web.chat_broker import ChatStream
+    from tests.test_managed_chat_tools import _world, _session, _call
+
+    world = _world(tmp_path, monkeypatch)
+    pcm, caller, target = world.pcm, world.caller, world.target
+    service = pcm._mcp_service
+    caller.mode = target.mode = "auto"
+    caller.user_turn_count = 1
+    caller.user_turn_ids["0"] = "request"
+    stream = ChatStream()
+    stream.start_execution(caller.turn_reference(0))
+    pcm._broker.register(caller.chat_id, stream)
+    attachment = service.attachment_for_chat(caller, world.caller_project)
+    stream.managed_mcp = attachment
+    monkeypatch.setattr(service, "attachment_for_chat", lambda *_: attachment)
+    postprocess = AsyncMock()
+    monkeypatch.setattr(pcm, "run_archive_postprocess", postprocess)
+    pcm._transcripts.record_turn(
+        AgentRequest(prompt="Brief", model="sonnet", mode="auto", resume_session=None, images=[]),
+        ctx=ChatContext.for_web(target.chat_id), response_text="Finished", effective_model="sonnet",
+        session_id="session", usage={}, quota={}, input_kind="text", provider=target.provider,
+    )
+    read = pcm._read_archive_inputs
+
+    def render(*args, **kwargs):
+        result = read(*args, **kwargs)
+        if case == "revoked":
+            service.registry.stop_execution(attachment.bearer)
+        return result
+
+    monkeypatch.setattr(pcm, "_read_archive_inputs", render)
+    if case == "queued":
+        target.pending_queue.append({"id": "queued", "prompt": "New work"})
+    if case == "active":
+        pcm._broker.register(target.chat_id, ChatStream())
+    if case == "review":
+        # Native work drained but the managed follow-up hasn't been delivered yet.
+        target.archive_review = lambda *_: True
+    if case == "higher_mode":
+        target.mode = "bypass"
+    async with _session(world, execution="unattended") as session:
+        result = await _call(session, "chat", {
+            "action": "archive", "chat_id": world.foreign_chat.chat_id if case == "foreign" else target.chat_id,
+        })
+    assert not caller.archived and not world.foreign_chat.archived
+    if case == "success":
+        assert result["ok"] and result["data"]["chat_id"] == target.chat_id
+        assert target.archived and "Finished" in (tmp_path / target.archive_path).read_text()
+        postprocess.assert_awaited_once()
+    else:
+        assert result["error"]["code"] == {
+            "queued": "chat_busy", "active": "chat_busy", "review": "chat_busy", "revoked": "execution_unverified",
+            "foreign": "chat_not_found", "higher_mode": "mode_ceiling_refused",
+        }[case]
+        assert not target.archived
+        postprocess.assert_not_awaited()
+
+
 @pytest.mark.parametrize("case", ["success", "error", "stopped", "stop_during_render",
                                   "send_during_render", "queue_then_remove", "schedule", "webhook", "loop",
                                   "request_during_turn", "approved_watcher",
@@ -335,7 +397,7 @@ async def test_sdk_self_archive_is_bound_to_the_successful_turn(tmp_path, monkey
                             chat.mode = "plan"
                             assert await archive_error() == "plan_mode_read_only"
                             chat.mode = "auto"
-                            assert await archive_error({"chat_id": "foreign-chat"}) == "managed_write_forbidden"
+                            assert await archive_error({"chat_id": "foreign-chat"}) == "chat_not_found"
                             first.managed_mcp = None
                             assert await archive_error() == "execution_unverified"
                             first.managed_mcp = attachment
@@ -1918,7 +1980,7 @@ async def test_sdk_attended_task_create_uses_real_workspace_store(tmp_path, monk
 
 
 @pytest.mark.asyncio
-async def test_sdk_chat_create_with_prompt_requires_attended_execution(tmp_path, monkeypatch) -> None:
+async def test_sdk_chat_create_with_prompt_requires_active_execution(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
     monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
     service, plane = _service(tmp_path)

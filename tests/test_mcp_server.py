@@ -1547,19 +1547,6 @@ def test_unknown_frequency_is_refused(tmp_path: Path) -> None:
     assert excinfo.value.code == "invalid_frequency"
 
 
-def test_chat_archive_target_defaults_to_caller_chat() -> None:
-    principal = McpPrincipal(
-        token_id="t1",
-        chat_id="chat-active-123",
-        project_id="p1",
-        workspace="personal",
-        provider="claude",
-    )
-    for target in ("", "  ", "this chat", "This", "current", "self"):
-        assert CiaoControlPlane._archive_target(principal, target) == "chat-active-123"
-    assert CiaoControlPlane._archive_target(principal, "chat_other_999") == "chat_other_999"
-
-
 def test_project_and_chat_resolution_defaults() -> None:
     from ciao.config import CiaoConfig
 
@@ -1592,7 +1579,11 @@ def test_project_and_chat_resolution_defaults() -> None:
     assert p_res2["ok"] is True
     assert p_res2["data"]["project_id"] == "proj-active-123"
 
-    # chat_get defaults to active chat when empty or 'this chat'
+    # Archive and chat_get use the same resolver for self references and explicit IDs.
+    for target in ("", "  ", "this chat", "This", "current", "self"):
+        assert control_plane._chat_id(principal, target) == "chat-active-123"
+    assert control_plane._chat_id(principal, "chat_other_999") == "chat_other_999"
+
     c_res1 = asyncio.run(control_plane.chat_get(principal, ""))
     assert c_res1["ok"] is True
     assert c_res1["data"]["chat_id"] == "chat-active-123"

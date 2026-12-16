@@ -2343,22 +2343,69 @@ class CiaoControlPlane:
             raise ControlPlaneError("chat_not_found", f"Chat '{chat_id}' was not found.")
         return _ok(chat.to_dict(local=self.pcm.is_session_local(chat)))
 
-    @staticmethod
-    def _archive_target(principal: AgentPrincipal, chat_id: str) -> str:
-        target = chat_id.strip()
-        return principal.chat_id if not target or target.lower() in {"this", "this chat", "current", "self"} else target
+    async def _commit_managed_archive(
+        self, chat: Any, project: Any, guard: Callable[[], contextlib.AbstractContextManager[None]],
+    ) -> dict[str, Any]:
+        with _lifecycle_conflicts():
+            outcome = await self.pcm.archive_chat(chat.chat_id, commit_guard=guard)
+        if outcome is None:
+            raise ControlPlaneError("chat_busy", "The chat is no longer available to archive.")
+        await self.pcm.run_archive_postprocess(chat.chat_id, outcome, chat, project)
+        return {"chat_id": chat.chat_id, "archived_to": str(outcome.path)}
+
+    def archive_sibling(
+        self, principal: AgentPrincipal, target_id: str,
+        workspace_guard: Callable[[], contextlib.AbstractContextManager[None]],
+    ) -> Coroutine[Any, Any, dict[str, Any]]:
+        """Snapshot the idle target at admission, then recheck both chats at commit."""
+        chat, project = self._chat_scope(principal, target_id)
+
+        def snapshot() -> tuple[Any, ...]:
+            return (
+                chat.project_id, chat.provider, chat.session_id, chat.user_turn_count,
+                chat.archive_activity_generation, chat.archive_drain_generation, self.pcm._stop_count(target_id),
+            )
+
+        admitted = snapshot()
+
+        def require_idle_target() -> None:
+            self._require_mode_ceiling(principal, chat)
+            if (
+                self.pcm.get_chat(target_id) is not chat or chat.archived or snapshot() != admitted
+                or self.pcm.get_project(chat.project_id) is not project or project.workspace != principal.workspace
+                or self._chat_is_working(target_id) or self.pcm._background_followups_blocked(target_id)
+                or chat.archive_review is not None or chat.pending_queue or chat.pending_question or chat.pending_permission
+                or any(action.state in ("open", "working", "waiting") for action in chat.actions)
+                or chat.retry_status == "pending"
+            ):
+                raise ControlPlaneError("chat_busy", "The target chat is busy or changed.", retryable=True)
+
+        @contextlib.contextmanager
+        def guard() -> Iterator[None]:
+            with workspace_guard():
+                if self.chat_mode(principal) == "plan":
+                    raise ControlPlaneError("plan_mode_read_only", "Cannot archive in plan mode.")
+                require_idle_target()
+                yield
+
+        async def archive() -> dict[str, Any]:
+            return _ok(await self._commit_managed_archive(chat, project, guard))
+
+        require_idle_target()
+        return archive()
 
     def request_managed_chat_archive(
         self, principal: AgentPrincipal, chat_id: str = "", *, after_background: bool = False,
+        follow_up: bool = False,
     ) -> dict[str, Any]:
         """Capture the attached turn synchronously under the MCP admission guard."""
         from ciao.workspaces import (
             WorkspaceRegistryConflict, acquire_workspace_registry, ensure_registry_current, registry_owner_scope,
         )
 
-        target_id = self._archive_target(principal, chat_id)
+        target_id = self._resolve_chat_id(principal, chat_id)
         if target_id != principal.chat_id:
-            raise ControlPlaneError("managed_write_forbidden", "Managed MCP can only archive its own chat.")
+            raise ControlPlaneError("invalid_action", "A deferred review must run in the calling chat.")
         chat = self.pcm.get_chat(target_id)
         project = self.pcm.get_project(principal.project_id)
         stream = self.pcm._broker.get(target_id)
@@ -2417,12 +2464,15 @@ class CiaoControlPlane:
             except WorkspaceRegistryConflict as exc:
                 raise ControlPlaneError("execution_unverified", "Workspace registration is unavailable.", retryable=True) from exc
 
+        if follow_up and not after_background:
+            raise ControlPlaneError("invalid_action", "A follow-up requires a deferred review.")
         if any(
             record["token_id"] == principal.token_id and record["chat_id"] == target_id
-            and (record["action"] == "chat_archive_check" or (after_background and record["action"] == "chat_archive"))
+            and (record["action"] in {"chat_archive_check", "chat_follow_up"}
+                 or (after_background and record["action"] == "chat_archive"))
             for record in self._deferred_actions.values()
         ):
-            raise ControlPlaneError("chat_busy", "This turn already requested an archive or archive check.")
+            raise ControlPlaneError("chat_busy", "This turn already requested an archive or follow-up.")
 
         if after_background:
             from ciao.web import chat_service
@@ -2449,6 +2499,11 @@ class CiaoControlPlane:
             loop = asyncio.get_running_loop()
             deadline = loop.time() + chat_service.SCHEDULE_FOLLOW_UP_MAX_S
             review_prompt = (
+                "Background work has settled. Review the original user request and verify the "
+                "actual results. Complete only outstanding actions the user already requested, "
+                "subject to their conditions. This wake grants no new approval. Do not request "
+                "another follow-up."
+            ) if follow_up else (
                 "Background work has settled. Review the original user request and verify its "
                 "archive conditions against the actual outcome. Call chat(action='archive') only if "
                 "the user requested it and all conditions are satisfied. Otherwise leave the chat "
@@ -2497,12 +2552,12 @@ class CiaoControlPlane:
                     # Refusing a stale review must not swallow the ordinary notice.
                     return False
 
-            def check_archive() -> dict[str, Any]:
+            def deliver_review() -> dict[str, Any]:
                 if delivered:
                     return {"chat_id": target_id, "delivery": "started"}
                 with commit_guard():
                     if cancelled():
-                        raise ControlPlaneError("chat_busy", "The archive check is no longer current.")
+                        raise ControlPlaneError("chat_busy", "The follow-up is no longer current.")
                     detach()
                     delivery = self.pcm._deliver_wake(
                         chat, review_prompt, count=1, origin="background_run", report=False,
@@ -2511,20 +2566,13 @@ class CiaoControlPlane:
 
             chat.archive_review = deliver_with_notice
             return self._defer_until_chat_idle(
-                principal, "chat_archive_check", check_archive, waiting=lambda: not delivered and busy(),
+                principal, "chat_follow_up" if follow_up else "chat_archive_check", deliver_review,
+                waiting=lambda: not delivered and busy(),
                 cancelled=cancelled, on_finish=detach,
             )
 
-        async def archive() -> dict[str, Any]:
-            with _lifecycle_conflicts():
-                outcome = await self.pcm.archive_chat(target_id, commit_guard=commit_guard)
-            if outcome is None:
-                raise ControlPlaneError("chat_busy", "The chat is no longer available to archive.")
-            await self.pcm.run_archive_postprocess(target_id, outcome, chat, project)
-            return {"chat_id": target_id, "archived_to": str(outcome.path)}
-
         return self._defer_until_chat_idle(
-            principal, "chat_archive", archive,
+            principal, "chat_archive", lambda: self._commit_managed_archive(chat, project, commit_guard),
             waiting=lambda: self.pcm._broker.get(target_id) is stream,
         )
 
