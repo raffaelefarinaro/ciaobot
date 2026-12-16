@@ -32,4 +32,10 @@ describe('shared button styles', () => {
     expect(css).toMatch(/\n\.btn-primary\.btn-small:active:not\(:disabled\) \{\s*background:\s*var\(--accent-strong\);\s*\}/)
     expect(css).toContain('\n.btn-primary:hover:not(:disabled) {')
   })
+
+  it('the confirm link action keeps its label colour on hover', () => {
+    expect(css).toMatch(/\na:not\([^)]*\.confirm-action[^)]*\):hover \{/)
+    const dialog = readFileSync(resolve(__dirname, '../components/ConfirmDialog.vue'), 'utf8')
+    expect(dialog).toMatch(/\.confirm-action--primary:hover \{[^}]*color:\s*var\(--on-accent\);/)
+  })
 })

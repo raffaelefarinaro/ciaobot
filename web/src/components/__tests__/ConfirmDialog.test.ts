@@ -86,6 +86,22 @@ describe('ConfirmDialog', () => {
     await expect(answer).resolves.toBe(true)
   })
 
+  it('renders a confirm link as the primary action', async () => {
+    const answer = openDialog('Watch the release demos?', {
+      confirmLabel: 'See what’s possible now',
+      confirmHref: 'https://example.com/releases#v2-2-0',
+    })
+    await settle()
+
+    const confirm = find<HTMLAnchorElement>('.confirm-action--primary')
+    expect(confirm.tagName).toBe('A')
+    expect(confirm.getAttribute('href')).toBe('https://example.com/releases#v2-2-0')
+    expect(confirm.textContent).toBe('See what’s possible now')
+    confirm.addEventListener('click', event => event.preventDefault())
+    confirm.click()
+    await expect(answer).resolves.toBe(true)
+  })
+
   it('focuses the confirmation when explicitly requested for archiving', async () => {
     const answer = openDialog('Archive this chat?', {
       title: 'Archive chat',
