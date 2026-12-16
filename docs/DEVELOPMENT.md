@@ -1316,6 +1316,14 @@ Stop prevents an unstarted effect, not one already started.
 An unattended loop wake can also use `loop {action:'stop'}` for its own scheduler
 dispatch, and cannot stop another loop.
 
+`chat {action:'follow_up'}` arranges one fresh managed turn after tracked
+background work. Like an archive review, it uses a fixed engine prompt,
+cannot schedule itself again, and keeps the original run's budget. Test both
+native late results and host notifications in `tests/test_archive_after_background.py`.
+`chat {action:'archive'}` defers self-archive until successful completion.
+With another chat's ID it archives an idle target directly, revalidating
+the caller's execution and the target's state before publishing the transcript.
+
 Chat, project and task control tools take an active
 execution grant regardless of origin, still refused
 in plan mode and limited to the grant's workspace: `task {action:'create'}`, `project`

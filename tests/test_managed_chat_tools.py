@@ -1590,6 +1590,32 @@ async def test_an_engine_continuation_does_not_refill_the_turn_budget(tmp_path, 
     assert await _next_start(world, chat, project) == "turn_start_limit"
 
 
+async def test_background_run_launches_seven_prompted_chats_requested_earlier(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path, monkeypatch)
+    chat = world.caller
+    world.pcm.start_stream(chat.chat_id, "Launch seven reviews when the research finishes.")
+    await _settle()
+    world.pcm._deliver_wake(chat, "Research finished.", count=1, origin="background_run")
+    await _settle()
+    assert _turn(world, chat.chat_id) == ("background_run", False, 0)
+    world.started.clear()
+    expected = {}
+    async with _session(world, new_turn=False) as session:
+        for i in range(7):
+            prompt = f"Review component {i}"
+            created = await _call(session, "chat", {
+                "action": "create", "title": f"Review {i}", "prompt": prompt,
+            })
+            assert created["ok"] is True, created
+            assert created["data"]["send_status"] == "started"
+            expected[created["data"]["chat_id"]] = prompt
+        await _settle()
+    assert len(expected) == 7
+    assert sorted(world.started) == sorted(expected.items())
+    for chat_id in expected:
+        assert _turn(world, chat_id) == ("agent_send", False, 1)
+
+
 async def test_a_turn_the_person_types_starts_the_budget_over(tmp_path, monkeypatch) -> None:
     world = _world(tmp_path, monkeypatch)
     chat, project = world.caller, world.caller_project

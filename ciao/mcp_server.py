@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pydantic import StrictBool, StrictInt
 
+import contextlib
 import functools
 import inspect
 import json
@@ -19,7 +20,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Awaitable, Callable, Literal
+from typing import Annotated, Any, Awaitable, Callable, Iterator, Literal
 
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
@@ -959,21 +960,40 @@ async def _op_chat_reload(service: CiaoMcpService, chat_id: str = "") -> dict[st
     )
 
 
+async def _op_chat_follow_up(service: CiaoMcpService) -> dict[str, Any]:
+    """Request one fresh managed turn in this chat after tracked background work settles.
+
+    Call before yielding a user's turn if an already requested action needs MCP
+    afterward. Takes no prompt, grants no new approval and cannot recur.
+    """
+    return await service._invoke(
+        "chat_follow_up", lambda cp, p: cp.request_managed_chat_archive(p, after_background=True, follow_up=True),
+        mutating=True, managed_write=True,
+    )
+
+
 async def _op_chat_archive(
     service: CiaoMcpService, chat_id: str = "", after_background: bool = False,
 ) -> dict[str, Any]:
-    """Archive the calling chat to the vault, with normal post-archive processing.
+    """Archive a chat in this workspace to the vault when requested by the user.
 
-    Managed MCP archives only the calling chat (omit chat_id). Use when the
-    user has requested it, including through an automation. The archive takes
+    Pass chat_id for another idle chat. Omit it for this chat; self-archive takes
     effect only if the turn completes without a Stop, newer send, or queued work.
     While delegating on a user's turn, after_background=true requests one fresh
     managed turn to check the user's archive conditions after background work
     settles. It never archives by itself. In that turn use ordinary archive only
     if the conditions are met.
     """
+    def archive(cp: CiaoControlPlane, p: AgentPrincipal) -> Any:
+        target_id = cp._chat_id(p, chat_id)
+        if target_id == p.chat_id or after_background:
+            return cp.request_managed_chat_archive(p, target_id, after_background=after_background)
+        access = get_access_token()
+        assert access is not None
+        return cp.archive_sibling(p, target_id, lambda: service._workspace_guard(p, access.token, verify_turn=True))
+
     return await service._invoke(
-        "chat_archive", lambda cp, p: cp.request_managed_chat_archive(p, chat_id, after_background=after_background),
+        "chat_archive", archive,
         mutating=True, managed_write=True,
     )
 
@@ -1659,6 +1679,7 @@ OPERATIONS: tuple[Operation, ...] = (
     Operation("chat_retry", _WRITE, _op_chat_retry.__doc__ or "", _op_chat_retry),
     Operation("chat_handover", _WRITE, _op_chat_handover.__doc__ or "", _op_chat_handover),
     Operation("chat_reload", _WRITE, _op_chat_reload.__doc__ or "", _op_chat_reload),
+    Operation("chat_follow_up", _WRITE, _op_chat_follow_up.__doc__ or "", _op_chat_follow_up),
     Operation("chat_archive", _WRITE, _op_chat_archive.__doc__ or "", _op_chat_archive),
     Operation("chat_delete", _DESTRUCTIVE, _op_chat_delete.__doc__ or "", _op_chat_delete),
     Operation("chat_stop", _DESTRUCTIVE, _op_chat_stop.__doc__ or "", _op_chat_stop),
@@ -1802,11 +1823,10 @@ class CiaoMcpService:
             return None
         return stream.loop_dispatch
 
-    def _invoke_workspace_operation(
-        self, principal: AgentPrincipal, token: str,
-        operation: Callable[[CiaoControlPlane, AgentPrincipal], dict[str, Any]],
-        *, verify_turn: bool = False,
-    ) -> dict[str, Any]:
+    @contextlib.contextmanager
+    def _workspace_guard(
+        self, principal: AgentPrincipal, token: str, *, verify_turn: bool = False,
+    ) -> Iterator[None]:
         """Admit a scoped operation under the live attachment's workspace registration."""
         from ciao.workspaces import (
             WorkspaceRegistryConflict, acquire_workspace_registry, ensure_registry_current, registry_owner_scope,
@@ -1841,7 +1861,7 @@ class CiaoMcpService:
                     if (cp.config is not self.config or stream.background or turn is None
                             or stream.execution is None or stream.execution.turn != turn):
                         raise ControlPlaneError("execution_unverified", "Managed MCP turn is no longer current.")
-                return operation(cp, principal)
+                yield
         except WorkspaceRegistryConflict as exc:
             raise ControlPlaneError("execution_unverified", "Workspace registration is unavailable.", retryable=True) from exc
 
@@ -1935,11 +1955,10 @@ class CiaoMcpService:
             if starts_turn and (access is None or not self.control_plane.claim_turn_start(principal)):
                 raise ControlPlaneError("turn_start_limit", "This turn started too many turns already.")
             queue_question = name in {"memory_queue_question_ask", "memory_queue_question_get"}
-            if queue_question or name in {"memory_update", "note_create", "chat_archive"}:
+            if queue_question or name in {"memory_update", "note_create", "chat_archive", "chat_follow_up"}:
                 assert access is not None
-                value = self._invoke_workspace_operation(
-                    principal, access.token, operation, verify_turn=queue_question,
-                )
+                with self._workspace_guard(principal, access.token, verify_turn=queue_question):
+                    value = operation(self.control_plane, principal)
             else:
                 value = operation(self.control_plane, principal)
             if inspect.isawaitable(value):

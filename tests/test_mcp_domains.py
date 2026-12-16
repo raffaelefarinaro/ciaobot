@@ -33,6 +33,7 @@ def test_catalog_covers_every_operation_and_advertises_conservative_hints(servic
             op, _ = resolve_call(service, name, {"action": action})
             covered.add(op)
     assert covered == set(service.operation_table)
+    assert "follow_up():" in tools["chat"].description
     assert tools["context"].annotations.readOnlyHint
     assert not tools["task"].annotations.readOnlyHint
     assert tools["task"].annotations.destructiveHint
