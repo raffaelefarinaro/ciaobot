@@ -682,7 +682,7 @@ describe('ChatPanel live trace', () => {
       Object.defineProperty(messages, 'scrollHeight', { configurable: true, get: () => messages.querySelector('.live-update') ? 9000 : 10000 })
       await wrapper.get('.messages').trigger('scroll')
       if (opts.scrolledUp) {
-        messages.dispatchEvent(new Event('wheel'))
+        messages.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
         messages.scrollTop = 3000
         await wrapper.get('.messages').trigger('scroll')
       }
@@ -818,29 +818,17 @@ describe('ChatPanel live trace', () => {
     expect(wrapper.get('.trace-block').classes()).not.toContain('open')
   })
 
-  it('keeps the finished trace open when the user was reading, and collapses it on return to bottom', async () => {
-    const { wrapper, store } = await mountPanel()
-    store.messages['chat-1'] = turnMessages().slice(0, 1)
-    store.streaming['chat-1'] = true
-    await flushPromises()
-
-    const messagesEl = wrapper.get('.messages').element
-    // The reader's wheel: only their own input takes the view off the bottom.
-    messagesEl.dispatchEvent(new Event('wheel'))
+  it.each(['never opened', 'closed again'])('keeps activity collapsed when scrolling up in the transcript (%s)', async state => {
+    const { wrapper, store, messagesEl } = await streamingPanel(true, state === 'closed again')
     stubMetrics(messagesEl, { scrollHeight: 2000, clientHeight: 500, scrollTop: 1500 })
     messagesEl.dispatchEvent(new Event('scroll'))
     stubMetrics(messagesEl, { scrollHeight: 2000, clientHeight: 500, scrollTop: 600 })
     messagesEl.dispatchEvent(new Event('scroll'))
     await flushPromises()
+    if (state === 'closed again') await wrapper.get('.trace-block.live .trace-summary').trigger('click')
 
-    store.messages['chat-1'] = turnMessages()
-    store.streaming['chat-1'] = false
-    await flushPromises()
-    expect(wrapper.get('.trace-block').classes()).toContain('open')
-
-    stubMetrics(messagesEl, { scrollHeight: 2000, clientHeight: 500, scrollTop: 1500 })
-    messagesEl.dispatchEvent(new Event('scroll'))
-    await flushPromises()
+    await finishTurn(store)
+    expect(messagesEl.scrollTop).toBe(600)
     expect(wrapper.get('.trace-block').classes()).not.toContain('open')
   })
 
@@ -852,7 +840,7 @@ describe('ChatPanel live trace', () => {
     if (expandLive) await ctx.wrapper.get('.trace-block.live .trace-summary').trigger('click')
     const messagesEl = ctx.wrapper.get('.messages').element
     // The reader's wheel: only their own input takes the view off the bottom.
-    if (readerScrolls) messagesEl.dispatchEvent(new Event('wheel'))
+    if (readerScrolls) messagesEl.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
     return { ...ctx, messagesEl }
   }
 
@@ -1059,8 +1047,8 @@ describe('ChatPanel live trace', () => {
     wrapper.unmount()
   })
 
-  it('keeps a reading hold in place through the turn-end background reload', async () => {
-    const { wrapper, store, messagesEl } = await streamingPanel()
+  it('keeps an explicitly opened trace in place through the turn-end background reload', async () => {
+    const { wrapper, store, messagesEl } = await streamingPanel(true, true)
     stubMetrics(messagesEl, { scrollHeight: 5000, clientHeight: 500, scrollTop: 4500 })
     messagesEl.dispatchEvent(new Event('scroll'))
     stubMetrics(messagesEl, { scrollHeight: 5000, clientHeight: 500, scrollTop: 1000 })
@@ -1120,6 +1108,24 @@ describe('ChatPanel live trace', () => {
 
     await finishTurn(store)
     expect(wrapper.get('.trace-block').classes()).not.toContain('open')
+  })
+
+  it.each([true, false])('keeps an open disclosure with its turn when prepending history (indexed: %s)', async indexed => {
+    const { wrapper, store } = await mountPanel()
+    const current = turnMessages()
+    const older = turnMessages()
+    older[0].content = 'earlier request'
+    if (indexed) current[0].turn_index = 1
+    else {
+      delete current[0].turn_index
+      delete older[0].turn_index
+    }
+    store.messages['chat-1'] = current
+    await flushPromises()
+    await wrapper.get('.trace-summary').trigger('click')
+    store.messages['chat-1'] = [...older, ...current]
+    await flushPromises()
+    expect(wrapper.findAll('.trace-summary').map(row => row.attributes('aria-expanded'))).toEqual(['false', 'true'])
   })
 
   it('does not carry an expanded trace into another chat', async () => {

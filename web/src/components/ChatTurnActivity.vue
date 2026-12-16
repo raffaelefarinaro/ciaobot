@@ -135,7 +135,7 @@
  *
  * Purely presentational: every piece of state it reads is a prop and every
  * action it can start is an emit. It owns no state of its own, not even the
- * open/closed flag — `ChatPanel` keeps that keyed by render index, because
+ * open/closed flag — `ChatPanel` keeps that keyed by disclosure, because
  * the same map is reset when the chat changes and is read back by the
  * scroll-anchoring code. Markdown rendering stays in `ChatPanel` too: the
  * renderer is memoised against the chat's known file paths, and a per-row

@@ -1,6 +1,93 @@
 import { devices, expect, test } from '@playwright/test'
 import { boot, COMPOSER, isolate } from '../support/app'
 
+for (const input of ['hands off', 'wheel down']) test(`follows thinking, tools and reply over a long history (${input})`, async ({ page }, info) => {
+  await isolate(page, `thinking-${info.testId}`)
+  const chat_id = 'alpha-chat-1'
+  const rows = Array.from({ length: 40 }, (_, i) => ({
+    role: i % 2 ? 'assistant' : 'user', content: `Earlier message ${i}`, turn_index: Math.floor(i / 2),
+  }))
+  await page.route(`**/api/chats/${chat_id}/messages*`, route => route.fulfill({ json: rows }))
+  await boot(page, `/chat/${chat_id}`, COMPOSER)
+  const transcript = page.locator('.chat-panel .messages')
+  await expect(transcript.getByText('Earlier message 39')).toBeInViewport()
+  await expect(transcript.locator('.history-skeleton-stack')).toHaveCount(0)
+  const send = (...frames: object[]) => page.request.post('/__fixture__/chat-frame', { data: { chat_id, frames } })
+  await page.request.post('/__fixture__/streams', { data: { chat_ids: [chat_id] } })
+  await send({ type: 'user_echo', text: 'Check this', turn_index: 20 }, { type: 'thinking', text: 'Checking the code.' })
+  await expect(transcript.locator('.trace-block.live')).toBeInViewport()
+  await send(
+    { type: 'tool_use', tool_use_id: 'r', tool_name: 'Read', tool_input: '/fixture/example.md' },
+    { type: 'tool_result', tool_use_id: 'r', tool_name: 'Read' },
+    { type: 'text_delta', phase: 'commentary', text: 'Checking results. '.repeat(60) },
+  )
+  const more = transcript.locator('.live-update-more')
+  await expect(more).toBeInViewport()
+  await send({ type: 'thinking', text: 'Planning the reply.' })
+  // Scrolling down at the end is not leaving it. Both previews are clipped:
+  // replacing one with the other must not drop the height of Show more.
+  if (input === 'wheel down') {
+    await more.focus()
+    await transcript.hover()
+    await page.mouse.wheel(0, 200)
+  }
+  const text = Array.from({ length: 35 }, (_, i) => `Result ${i}.`).join('\n\n')
+  await send({ type: 'text_delta', phase: 'final_answer', text })
+  await expect(transcript.locator('.live-update-body')).toContainText('Result 34.')
+  const gap = () => transcript.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)
+  await expect.poll(gap).toBeLessThanOrEqual(4)
+  if (input === 'wheel down') await expect(more).toBeFocused()
+  rows.push({ role: 'user', content: 'Check this', turn_index: 20 }, { role: 'assistant', content: text, turn_index: 20 })
+  await send({ type: 'result', text, session_id: 's1' })
+  await page.request.post('/__fixture__/streams', { data: { chat_ids: [] } })
+  await expect(transcript.locator('.trace-block.live')).toHaveCount(0)
+  await expect(transcript.getByText('Result 34.', { exact: true })).toBeInViewport()
+  await expect.poll(gap).toBeLessThanOrEqual(4)
+  await page.screenshot({ path: info.outputPath('thinking-reply.png') })
+})
+
+for (const action of ['scroll up', 'Show more']) test(`${action} keeps the reader's place without opening Activity`, async ({ page }, info) => {
+  await isolate(page, `activity-${info.testId}`)
+  const chat_id = 'alpha-chat-1'
+  const rows: object[] = [
+    ...Array.from({ length: 16 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `Earlier message ${i}` })),
+    { role: 'user', content: 'Check all the files.', turn_index: 8 },
+  ]
+  await page.route(`**/api/chats/${chat_id}/messages*`, route => route.fulfill({ json: rows }))
+  await page.request.post('/__fixture__/streams', { data: { chat_ids: [chat_id] } })
+  await boot(page, `/chat/${chat_id}`, COMPOSER)
+  const transcript = page.locator('.chat-panel .messages')
+  const prompt = transcript.getByText('Check all the files.', { exact: true })
+  await expect(transcript.locator('.trace-block.live')).toBeVisible()
+  await expect(transcript.locator('.history-skeleton-stack')).toHaveCount(0)
+  const text = Array.from({ length: 35 }, (_, i) => `File ${i + 1} passed.`).join('\n\n')
+  await page.request.post('/__fixture__/chat-frame', { data: { chat_id, frames: [
+    { type: 'tool_use', tool_use_id: 'r', tool_name: 'Read', tool_input: '/fixture/check.md' },
+    { type: 'tool_result', tool_use_id: 'r', tool_name: 'Read' },
+    { type: 'text_delta', phase: 'final_answer', text },
+  ] } })
+  const more = transcript.locator('.live-update-more')
+  await expect(more).toBeInViewport()
+  if (action === 'Show more') await more.click()
+  else {
+    await transcript.hover()
+    await page.mouse.wheel(0, -100)
+  }
+  await expect(page.getByRole('button', { name: 'Scroll to bottom' })).toBeVisible()
+  await expect(transcript.locator('.trace-summary')).toHaveAttribute('aria-expanded', 'false')
+  const position = () => prompt.evaluate(el => el.getBoundingClientRect().top)
+  const before = await position()
+  rows.push({ role: 'system', tool_name: '_activity', content: 'Read check.md' },
+    { role: 'assistant', content: text, phase: 'final_answer', turn_index: 8 })
+  await page.request.post('/__fixture__/chat-frame', { data: { chat_id, frames: [{ type: 'result', text, session_id: 's1' }] } })
+  await page.request.post('/__fixture__/streams', { data: { chat_ids: [] } })
+  await expect(transcript.locator('.trace-block.live')).toHaveCount(0)
+  await expect(transcript.locator('.message.assistant').last()).toContainText('File 35 passed.')
+  await expect(transcript.locator('.trace-summary')).toHaveAttribute('aria-expanded', 'false')
+  await expect.poll(async () => Math.abs(await position() - before)).toBeLessThanOrEqual(2)
+  await page.screenshot({ path: info.outputPath('collapsed-activity.png') })
+})
+
 for (const first of ['result', 'done']) test(`a clipped live update gives way to the last line of a long reply (${first} first)`, async ({ page }, info) => {
   await isolate(page, `long-reply-${info.project.name}-${info.workerIndex}`)
   const chat_id = 'alpha-chat-1'
