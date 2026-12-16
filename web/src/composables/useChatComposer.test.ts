@@ -7,7 +7,8 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, ref } from 'vue'
-import { renumberImageRefs, useChatComposer, type ComposerAttachmentStore } from './useChatComposer'
+import { useChatComposer, type ComposerAttachmentStore } from './useChatComposer'
+import { renumberImageRefs } from './useComposerInputs'
 import { recordSentPrompt, readChatDraft, writeChatDraft } from '../lib/chatDrafts'
 import type { FormPoster, UploadProgressHandler } from '../lib/chatAttachments'
 

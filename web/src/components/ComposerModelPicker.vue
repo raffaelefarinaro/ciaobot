@@ -12,6 +12,7 @@ import type { ModelSection } from '../lib/modelSections'
  * control.
  */
 interface Props {
+  disabled?: boolean
   sections: ModelSection[]
   modelValue: string
   activeModels: string[]
@@ -162,6 +163,7 @@ onBeforeUnmount(() => {
   <div ref="rootRef" class="model-picker-wrap composer-model">
     <button
       ref="triggerRef"
+      :disabled="disabled"
       type="button"
       class="model-picker-summary composer-chip"
       :class="{ 'composer-chip--named': !!modelLabel }"
