@@ -26,12 +26,22 @@ function respondChanges(state: GlanceState, workspace: string): Response | Promi
 }
 
 /**
- * Exact declared reads: the Unsure list and Changes feed for each
+ * Exact declared reads: the Queue sections and Changes feed for each
  * synthetic workspace. The second workspace is empty, so the switcher shows a
  * real zero state without inventing a response.
  */
 export function glanceRoutes(state: GlanceState): FixtureRoute[] {
   return glanceWorkspaces.flatMap(workspace => [
+    {
+      method: 'GET' as const,
+      path: `/api/memory/proposals?workspace=${workspace}`,
+      respond: () => json({ workspace, found: true, counts: { waiting: state === 'waiting' && workspace === glanceWorkspaces[0] ? 1 : 0 } }),
+    },
+    {
+      method: 'GET' as const,
+      path: `/api/memory/managed-queue?workspace=${workspace}`,
+      respond: () => json({ workspace, captures: [], proposals: [], questions: [] }),
+    },
     {
       method: 'GET' as const,
       path: `/api/memory/unsure?workspace=${workspace}`,

@@ -548,12 +548,10 @@ test.describe('narrow viewport', () => {
     await boot(page, undefined, '.home-insights')
 
     const rows = page.locator('.home-insight-row')
-    await expect(rows).toHaveCount(2)
-    // Newest conversation first, and named for the conversation — never for the
-    // pass's own internal title.
-    await expect(rows.nth(0).locator('.home-chat-title'))
-      .toHaveText('alpha conversation with a running memory pass')
-    await expect(rows.nth(1).locator('.home-chat-title'))
+    await expect(rows).toHaveCount(1)
+    await expect(page.locator('.home-archiving')).toHaveText('Archiving 1 chat')
+    await expect(page.getByText('alpha conversation with a running memory pass', { exact: true })).toHaveCount(0)
+    await expect(rows.locator('.home-chat-title'))
       .toHaveText('alpha conversation waiting on the pass')
     await expect(page.locator('.home-tier--working, .home-tier--unread')).toHaveCount(0)
     await expect(page.getByText('Memory pass · conversation with a running memory pass')).toHaveCount(0)
@@ -568,9 +566,9 @@ test.describe('narrow viewport', () => {
     expect(overflow).toBeLessThanOrEqual(0)
 
     const open = rows.nth(0).locator('.home-chat-item')
-    await expect(open).toHaveAttribute('title', 'Open the memory insight for alpha conversation with a running memory pass')
+    await expect(open).toHaveAttribute('title', 'Open the memory insight for alpha conversation waiting on the pass')
     await open.click()
-    await expect(page).toHaveURL(/\/chat\/alpha-chat-5$/)
+    await expect(page).toHaveURL(/\/chat\/alpha-chat-7$/)
   })
 
   test('a selected memory note opens an actionable sheet on a phone', async ({ page }) => {

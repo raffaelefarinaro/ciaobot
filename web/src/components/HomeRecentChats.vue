@@ -156,12 +156,7 @@
 
           </template>
 
-          <!-- The memory work each archived conversation handed off: the memory
-               pass it queued, as ONE entry. The pass is
-               a real chat, and it used to be listed twice — once in the tiers
-               above under its own internal title, once here. The row now opens
-               the pass (where the live turn, the question and the reply are),
-               falling back to the archived transcript before one exists. -->
+          <!-- Only passes that need the owner have an individual row. -->
           <div v-if="lane.insights.length" class="home-insights">
             <div class="home-tier-label"><span>memory insights</span></div>
             <div
@@ -173,13 +168,8 @@
               <ListRow
                 class="home-chat-item home-chat-item--insight"
                 :class="`home-chat-item--insight-${insight.phase}`"
-                :disabled="!insight.passChatId && !insight.archivePath"
-                :title="insight.passChatId
-                  ? `Open the memory insight for ${insight.title}`
-                  : insight.archivePath
-                    ? 'Open the archived transcript'
-                    : insight.title"
-                @click="openInsight(insight)"
+                :title="`Open the memory insight for ${insight.title}`"
+                @click="store.switchChat(insight.passChatId)"
               >
                 <template #heading><span class="list-row-title home-chat-title">{{ insight.title }}</span></template>
                 <!-- The one question the pass is blocked on, when it is blocked
@@ -193,11 +183,6 @@
                 <template #end>
                   <span class="home-chat-insight-end">
                     <span class="home-chat-tidy-note">
-                      <span
-                        v-if="insight.active"
-                        class="home-chat-tidy-dot"
-                        aria-hidden="true"
-                      />
                       {{ insight.label }}
                     </span>
                     <span class="list-row-when home-chat-time">{{ formatRelative(insight.timestamp) }}</span>
@@ -218,13 +203,12 @@ import { useProjectStore } from '../stores/projects'
 import type { ChatInfo, ProjectInfo } from '../lib/types'
 import { isCareChat } from '../lib/automationWorkspace'
 import { ageBucket, chatActivityTimestamp, groupHomeTiers, hasAutomaticRetry, type HomeTierKey, type HomeTiers } from '../lib/homeLanes'
-import { activeInsightSummary, type MemoryInsight } from '../lib/memoryInsights'
+import type { MemoryInsight } from '../lib/memoryInsights'
 import { formatRelative } from '../lib/relativeTime'
 import { runningShellsLabel } from '../lib/runningShellsLabel'
 import { formatTime } from '../lib/time'
 import { classifyError, hasRetryError } from '../lib/errorAttribution'
 import { DEFAULT_WORKSPACE_COLOR, colorForWorkspace, type WorkspaceColorId } from '../lib/workspaceColors'
-import { useFileViewerStore } from '../stores/fileViewer'
 import { useTaskSignalsStore } from '../stores/taskSignals'
 import { inCodeMode, projectCodeTitle } from '../lib/repo'
 import CodeMark from './CodeMark.vue'
@@ -241,7 +225,6 @@ const emit = defineEmits<{
 }>()
 
 const store = useProjectStore()
-const fileViewer = useFileViewerStore()
 const taskSignals = useTaskSignalsStore()
 // The Workspace care run's chat has its own entry (Memory > Workspace care and
 // Home's care signal), so it is not a Home chat. The one exception is a run
@@ -250,25 +233,12 @@ const taskSignals = useTaskSignalsStore()
 const homeChats = computed<ChatInfo[]>(() => store.activeChatsAll.filter(
   chat => !isCareChat(chat) || store.chatNeedsYou(chat.chat_id),
 ))
-// A pass is no longer a chat row, so the memory-insight rail is the only thing
-// left that says memory work is happening. Without it a workspace whose only
-// activity is a running pass would read as empty.
+const blockingInsights = computed(() => store.memoryInsightRows.filter(row => row.blocking))
 const hasHomeActivity = computed(() => (
-  homeChats.value.length > 0 || store.memoryInsightRows.length > 0
+  homeChats.value.length > 0 || blockingInsights.value.length > 0
 ))
 const lanesEl = ref<HTMLElement | null>(null)
 const laneElements = ref<Record<string, HTMLElement>>({})
-
-// The pass is the chat a person opens: it is where the live turn, the question
-// and the reply are. The transcript is the fallback for the window before a
-// pass exists, and the only target when there never will be one.
-function openInsight(insight: MemoryInsight): void {
-  if (insight.passChatId) {
-    void store.switchChat(insight.passChatId)
-    return
-  }
-  if (insight.archivePath) void fileViewer.open(insight.archivePath)
-}
 
 interface HomeLane {
   key: string
@@ -305,7 +275,7 @@ function groupInsightsByWorkspace(rows: MemoryInsight[]): Map<string, MemoryInsi
   return map
 }
 
-const insightsByWorkspace = computed(() => groupInsightsByWorkspace(store.memoryInsightRows))
+const insightsByWorkspace = computed(() => groupInsightsByWorkspace(blockingInsights.value))
 
 // Home is scoped to the selected workspace: switching workspaces swaps this
 // lane's content instead of revealing another column. Chats belonging to other
@@ -440,20 +410,6 @@ function laneUnreadCount(lane: HomeLane): number {
   return lane.tiers.unread.length
 }
 
-/**
- * Memory-insight rows still in flight, plus the ones waiting on the owner. Both
- * are reported here because a pass blocked on a question is a live turn in a
- * chat the owner is expected to open — folding it into the in-flight fragment
- * would understate it, and dropping it would report "nothing needs your
- * attention" with a row on screen saying the opposite.
- */
-function laneInsightCounts(lane: HomeLane): { active: number; blocking: number } {
-  return {
-    active: lane.insights.filter(row => row.active).length,
-    blocking: lane.insights.filter(row => row.blocking).length,
-  }
-}
-
 // The glanceable sentence on the workspace line, in plain status grammar.
 // Counts come from the same tiers and rows as the content below, so it can
 // never disagree with what is rendered.
@@ -463,8 +419,7 @@ function laneStatusText(lane: HomeLane): string {
   // agent on a direct answer, and counting only `needsYou` told a reader with
   // unread replies waiting that "nothing needs your attention". The tiers are
   // mutually exclusive, so adding them cannot double-count a chat.
-  const insights = laneInsightCounts(lane)
-  const needs = laneNeedsCount(lane) + laneUnreadCount(lane) + insights.blocking
+  const needs = laneNeedsCount(lane) + laneUnreadCount(lane) + lane.insights.length
   const sentences: string[] = []
   sentences.push(needs
     ? `${needs} chat${needs === 1 ? '' : 's'} need${needs === 1 ? 's' : ''} your attention`
@@ -473,10 +428,6 @@ function laneStatusText(lane: HomeLane): string {
   sentences.push(working
     ? `${working} agent${working === 1 ? '' : 's'} still working`
     : 'no agents working')
-  // A pass already waiting on the owner is not "still updating": it is counted
-  // in `needs` above instead.
-  const active = activeInsightSummary(insights.active)
-  if (active) sentences.push(active)
   return sentences.join('. ') + '.'
 }
 
@@ -803,15 +754,6 @@ defineExpose({ onArrow })
   to { transform: rotate(360deg); }
 }
 
-@keyframes home-lane-tidy-breathe {
-  0%, 100% { opacity: 0.35; }
-  50%      { opacity: 0.9; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .home-chat-tidy-dot { animation: none; opacity: 0.75; }
-}
-
 .home-lane-new {
   display: inline-flex;
   align-items: center;
@@ -1040,8 +982,6 @@ defineExpose({ onArrow })
   white-space: nowrap;
 }
 
-/* Live step of a memory insight ("extracting…"). Muted like the lane
-   header's in-flight fragment: this is background work, never a demand. */
 .home-chat-tidy-note {
   min-width: 0;
   overflow: hidden;
@@ -1049,17 +989,6 @@ defineExpose({ onArrow })
   font-size: var(--text-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.home-chat-tidy-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: 4px;
-  border-radius: 50%;
-  background: var(--fg3);
-  vertical-align: middle;
-  animation: home-lane-tidy-breathe 2.6s ease-in-out infinite;
 }
 
 /* A pass blocked on the owner and a pass that stopped with work left both take

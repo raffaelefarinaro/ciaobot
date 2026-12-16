@@ -229,13 +229,12 @@ import { composerInsertion, renumberImageRefs, resizeComposerInput, useComposerF
 import { useKeyboardSettings } from '../composables/useKeyboardSettings'
 import { useSlashCommands } from '../composables/useSlashCommands'
 import { readSharedContent, removeSharedContent, sharedPrompt, type SharedContent } from '../lib/sharedContent'
-import SlashCommandPicker from './SlashCommandPicker.vue'
 import ComposerAttachButton from './ComposerAttachButton.vue'
 import ComposerSurface from './ComposerSurface.vue'
 import { armVoiceMode, hasNativeVoice } from '../lib/voiceHandoff'
 
-// Home opens with an empty composer. Fetch the attachment tray and drag UI
-// the first time the user needs them, as chat's lazy panel does.
+// An empty composer needs neither the slash picker nor the attachment UI.
+const SlashCommandPicker = defineAsyncComponent(() => import('./SlashCommandPicker.vue'))
 const ComposerAttachmentChip = defineAsyncComponent(() => import('./ComposerAttachmentChip.vue'))
 const ComposerDropOverlay = defineAsyncComponent(() => import('./ComposerDropOverlay.vue'))
 const ComposerImageChip = defineAsyncComponent(() => import('./ComposerImageChip.vue'))
