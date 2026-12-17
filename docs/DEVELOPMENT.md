@@ -1151,7 +1151,7 @@ a recognized kind, the engine checks for specific API status, timeout and
 Claude Code exit prefixes. Otherwise it reports an unclassified adapter error.
 For a managed failure with no kind, the same log adds only private-text-free
 markers from the Claude session tail (`result_subtype`, `terminal_reason`,
-`stop_reason`), whether the prompt stream ended (`stream=ended`) or the CLI
+`stop_reason`), whether the prompt stream ended (`stream=ended`), was interrupted (`stream=interrupted`), or had not started (`stream=not_started`), whether the CLI
 exited (`cli=exited` with `cli_exit_code` when known), and the redacted adapter
 `stderr` tail. Raw messages can include conversation text and are deliberately
 omitted. `connection_alive` describes the adapter, not the upstream API or its

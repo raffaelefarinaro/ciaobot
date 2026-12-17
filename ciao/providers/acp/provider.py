@@ -353,6 +353,7 @@ async def _unclassified_failure_details(
     session_id: str,
     workspace_root: Path,
     phase: str,
+    stream_ended: bool = False,
     connection_alive: bool,
 ) -> str:
     """Private-text-free diagnostics for a managed failure with no adapter kind."""
@@ -387,7 +388,14 @@ async def _unclassified_failure_details(
         parts.append(f"terminal_reason={terminal}")
     if stop:
         parts.append(f"stop_reason={stop}")
-    parts.append(f"stream={'ended' if phase == 'prompt' else 'not_started'}")
+    stream_state = (
+        "not_started"
+        if phase != "prompt"
+        else "ended"
+        if stream_ended
+        else "interrupted"
+    )
+    parts.append(f"stream={stream_state}")
     parts.append(f"cli={'exited' if cli_exited else 'running'}")
     if exit_code is not None:
         parts.append(f"cli_exit_code={exit_code}")
@@ -749,6 +757,7 @@ class AcpProvider(BaseProvider):
         notified = False
         phase = "grant"
         discovery_outcome: str | None = None
+        stream_ended = False
         preserve_on_discovery_timeout = False
         started_at = time.monotonic()
         turn_session: AcpSession | None = None
@@ -943,6 +952,8 @@ class AcpProvider(BaseProvider):
                     dispatch=dispatch_prompt if attachment is not None else None,
                 )) as stream:
                     async for event in stream:
+                        if isinstance(event, ResultEvent):
+                            stream_ended = True
                         if isinstance(event, ResultEvent) and attachment is not None and registry is not None:
                             completed = not event.is_error and not event.stopped
                             if attachment.on_turn_end is not None:
@@ -955,6 +966,7 @@ class AcpProvider(BaseProvider):
                             managed_started = False
                             managed_completed = True
                         yield self._seen(event)
+                    stream_ended = True
             finally:
                 handle.session = None
         except Exception as exc:
@@ -974,6 +986,7 @@ class AcpProvider(BaseProvider):
                         session_id=turn_session.session_id if turn_session is not None else "",
                         workspace_root=self.workspace_root,
                         phase=phase,
+                        stream_ended=stream_ended,
                         connection_alive=connection_alive,
                     )
                 logger.warning(
