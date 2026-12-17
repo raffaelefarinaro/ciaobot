@@ -133,8 +133,11 @@ startup display delay avoids showing the curtain on a warm load.
 During a live chat turn, Activity stays compact by default: one `Working` row
 shows the latest safe activity description and elapsed time. Activate the row
 with click, Enter, or Space to inspect the complete scrolling timeline; the
-expanded choice is preserved at turn completion. New activity slides within
-the preview, except when reduced motion is requested.
+trace folds at turn completion if the reader is at the bottom of both the
+chat and the trace. Otherwise it stays open until the reader returns to the
+bottom. New activity slides within the preview, except when reduced motion
+is requested. Claude Workflow appears as a single tool line without its
+script; each reported child has its own subagent card.
 
 Failure recovery sends a server-guarded “continue”, not the request or its
 attachments. Controls wait for matching fresh chat metadata and indexed history;

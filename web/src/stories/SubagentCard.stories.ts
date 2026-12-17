@@ -49,6 +49,27 @@ export const Running: Story = {
   },
 }
 
+export const NarrowWorkflow: Story = {
+  render: () => ({
+    components: { SubagentCard },
+    setup: () => ({
+      cards: [
+        sample({ tool_use_id: 'a', agent_type: 'workflow', description: 'Review a' }),
+        sample({ tool_use_id: 'b', agent_type: 'workflow', description: 'Review aVeryLongUnbrokenWorkflowIdentifierForTheMobileLayout', state: 'failed' }),
+      ],
+    }),
+    template: '<div style="max-width: 330px"><SubagentCard v-for="card in cards" :key="card.tool_use_id" :card="card" /></div>',
+  }),
+  play: async ({ canvasElement }) => {
+    const labels = canvasElement.querySelectorAll('.subagent-card-toggle, .subagent-card-title')
+    expect(labels).toHaveLength(4)
+    for (const label of labels) {
+      expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth)
+    }
+    expect(canvasElement.querySelector('.subagent-card-toggle')).toHaveAccessibleName(/Subagent: Review a workflow Running 2 steps/)
+  },
+}
+
 // A live card whose launch settled (a Claude background Agent) and whose
 // subagent is active again: running, open, the newest steps with the earlier ones counted.
 export const LiveActiveLongRun: Story = {

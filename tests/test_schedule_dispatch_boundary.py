@@ -1890,11 +1890,21 @@ def fast_poll(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("fast_poll")
+@pytest.mark.parametrize("launch", [
+    _LAUNCH_TURN,
+    [
+        # The wrapper succeeded before the first journal poll found a child.
+        {"type": "tool_use", "tool_name": "Workflow", "tool_use_id": "w1"},
+        {"type": "tool_result", "tool_use_id": "w1"},
+        {"type": "result", "text": "Workflow launched."},
+    ],
+], ids=["agent", "workflow-before-first-poll"])
 async def test_a_background_subagent_run_is_graded_and_archived_on_its_follow_up_turn(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    launch: list[dict[str, object]],
 ) -> None:
-    host = _archiving_host(tmp_path, _LAUNCH_TURN)
+    host = _archiving_host(tmp_path, launch)
     host.follow_up_pending = True
     rows = _capture_run_records(monkeypatch)
     archived_during_follow_up: list[list[str]] = []
@@ -2143,6 +2153,12 @@ def test_the_cut_off_message_names_the_cap() -> None:
              "shell_id": "b1"},
             {"type": "result", "text": "done", "is_error": False},
         ],
+        [
+            {"type": "tool_use", "tool_name": "Workflow", "tool_use_id": "w1"},
+            {"type": "tool_result", "tool_use_id": "w1", "is_error": True},
+            {"type": "tool_result", "tool_use_id": "other"},
+            {"type": "result", "text": "done", "is_error": False},
+        ],
     ],
 )
 async def test_a_run_with_no_background_subagent_never_waits(
@@ -2308,6 +2324,62 @@ async def test_a_held_shell_notice_keeps_the_run_waiting_with_the_real_predicate
     assert archived_at_wake == [[]]
     assert host.classified_text == ["All 7 steps done."]
     assert result["status"] == "ok" and rows[0].status == "ok"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["reply", "no-reply", "stale", "wake", "second-reply", "multiple", "no-child"])
+async def test_care_workflow_activity_precedes_native_reply(tmp_path: Path, case: str) -> None:
+    from ciao.web import chat_service
+    from ciao.web.schedule_dispatch import _CareChildRounds, _consume_run_stream
+
+    children = [] if case == "no-child" else ["workflow:call:a"]
+    if case == "multiple":
+        children.append("workflow:call:b")
+    host = _ScheduleHost(tmp_path, [
+        {"type": "tool_use", "tool_name": "Workflow", "tool_use_id": "call"},
+        {"type": "tool_result", "tool_use_id": "call"},
+        {"type": "result", "text": "Launched."},
+    ])
+    chat = host._chats["chat-1"]
+    first = host.start_stream(chat.chat_id, "Care", _care_dispatch_token=object())
+    rounds = _CareChildRounds()
+    outcome = chat_service.ScheduleRunOutcome()
+    assert await _consume_run_stream(first, outcome, execution=first.execution, child_rounds=rounds)
+    watch = host._broker.watch_dispatch(chat.chat_id)
+    assert watch is not None
+    for child in children:
+        batch = ChatStream(background=True)
+        batch.admitted_turn = first.admitted_turn
+        execution = batch.start_execution(batch.admitted_turn)
+        batch.publish({"type": "child_round", "round_id": child, "status": "started"}, execution=execution)
+        batch.publish({
+            "type": "child_round", "round_id": "workflow:other:a" if case == "stale" else child,
+            "status": "completed",
+        }, execution=execution)
+        host._broker.publish_activity(chat.chat_id, batch)
+    assert host._broker.get(chat.chat_id) is None
+
+    if case == "wake":
+        chat.user_turn_ids[str(chat.user_turn_count)] = "other-wake"
+        chat.user_turn_count += 1
+    for index in range(0 if case == "no-reply" else 2 if case == "second-reply" else 1):
+        reply = ChatStream(background=case != "wake")
+        if case == "wake":
+            reply.foreground_origin = "background_run"
+        reply.admitted_turn = chat.turn_reference(chat.user_turn_count - 1)
+        reply.publish({"type": "result", "text": f"Reply {index}"},
+                      execution=reply.start_execution(reply.admitted_turn))
+        host._broker.register(chat.chat_id, reply)
+        reply.finish()
+    dispatcher = ScheduleDispatcher(cast(ScheduleDispatchHost, host))
+    terminal = await dispatcher._await_follow_up_turns(
+        chat.chat_id, outcome, first=first, stops=host.stops, watch=watch, child_rounds=rounds,
+    )
+    if case in {"reply", "multiple"}:
+        assert terminal is reply
+        assert outcome.final_text == "Reply 0"
+    else:
+        assert terminal is None
 
 
 def _acp_child_feed(tmp_path: Path):

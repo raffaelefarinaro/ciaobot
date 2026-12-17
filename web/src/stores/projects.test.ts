@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, test, vi, type Mock } from 'vitest'
 import { createPinia as newPinia, getActivePinia, setActivePinia } from 'pinia'
 import type { ProjectInfo, ChatInfo, ChatAction, ChatMessage } from '../lib/types'
-import type { ServerRow } from '../lib/chatHistory'
+import { toChatMessage, type ServerRow } from '../lib/chatHistory'
 import {
   shouldReconnectActiveChatOnStreamingStarted,
   chatWsReconnectDelayMs,
@@ -1876,6 +1876,78 @@ describe('per-chat WS auto-reconnect', () => {
     expect(row?.content).toBe('Subagent: Sleep 5 then reply done')
     expect(row?.subagent).toMatchObject({ tool_use_id: 'sa1', state: 'done', step_count: 1 })
     expect(row?.subagent?.steps).toHaveLength(1)
+  })
+
+  test('Workflow shows its four agents once, without exposing script input or counting the wrapper', () => {
+    const store = useProjectStore()
+    const chatId = 'c-workflow'
+    store.activeChatId = chatId
+    store.connectWs(chatId)
+    const send = (event: Record<string, unknown>) => fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
+    send({ type: 'tool_use', tool_name: 'Workflow', tool_use_id: 'wf', tool_input: 'parallel(privateScript)' })
+    expect(store.currentTimeline).toMatchObject([{ kind: 'tool', content: '⚙️ Workflow' }])
+    send({ type: 'tool_result', tool_use_id: 'wf', background: true })
+    for (const id of ['a', 'b', 'c', 'd', 'b']) {
+      send({ type: 'tool_use', tool_name: 'Agent', tool_use_id: id, workflow_tool_use_id: 'wf', tool_input: `[workflow] Review ${id}` })
+    }
+    expect(composerRunningWork(store, chatId).agents.map(row => row.label))
+      .toEqual(['Review a', 'Review b', 'Review c', 'Review d'])
+    send({ type: 'tool_result', tool_use_id: 'c', subagent_status: 'failed' })
+    send({ type: 'result', text: 'Started the reviews.' })
+    for (const id of ['d', 'a', 'b']) {
+      send({ type: 'tool_result', tool_use_id: id, subagent_status: 'completed' })
+    }
+    const rows = store.messagesFor(chatId)
+    expect(rows.flatMap(row => row.subagent ? [row.subagent.state] : [])).toEqual(['done', 'done', 'failed', 'done'])
+    expect(JSON.stringify(rows)).not.toContain('privateScript')
+  })
+
+  test('late Workflow launches stay with the original turn and never restart its spinner', () => {
+    const store = useProjectStore()
+    const chatId = 'c-late-workflow'
+    store.activeChatId = chatId
+    store.connectWs(chatId)
+    const send = (event: Record<string, unknown>) => fakeSockets[0].onmessage?.({ data: JSON.stringify(event) })
+    send({ type: 'tool_use', tool_name: 'Workflow', tool_use_id: 'wf' })
+    send({ type: 'tool_use', tool_name: 'Agent', tool_use_id: 'early', workflow_tool_use_id: 'wf' })
+    send({ type: 'result', text: 'Started.' })
+    const launch = (id: string) => send({
+      type: 'tool_use', tool_name: 'Agent', tool_use_id: id, workflow_tool_use_id: 'wf', tool_input: `[workflow] ${id}`,
+    })
+    launch('first')
+    expect(store.isChatStreaming(chatId)).toBe(false)
+    send({ type: 'text_delta', text: 'Next answer' })
+    send({ type: 'tool_use', tool_name: 'Agent', tool_use_id: 'unrelated', workflow_tool_use_id: 'older' })
+    launch('second')
+    launch('first')
+    send({ type: 'tool_result', tool_use_id: 'first', workflow_tool_use_id: 'wf', subagent_status: 'completed' })
+    expect(store.streamingTextFor(chatId)).toBe('Next answer')
+    expect(store.currentTimeline).toHaveLength(0)
+    expect(store.messagesFor(chatId).map(m => m.subagent?.tool_use_id || m.content))
+      .toEqual(['⚙️ Workflow', 'early', 'first', 'second', 'Started.'])
+    expect(store.messagesFor(chatId)[2].subagent?.state).toBe('done')
+  })
+
+  test('a new Workflow batch joins hydrated history after reconnect', () => {
+    const store = useProjectStore()
+    const chatId = 'c-hydrated-workflow'
+    store.activeChatId = chatId
+    store.connectWs(chatId)
+    store.messages[chatId] = [
+      toChatMessage({ role: 'system', tool_name: '_activity', content: '⚙️ Workflow', workflow_tool_use_id: 'w1' }),
+      toChatMessage({
+        role: 'system', tool_name: '_subagent', content: 'Subagent: First', workflow_tool_use_id: 'w1',
+        subagent: { tool_use_id: 'workflow:w1:a1', description: 'First', state: 'done' },
+      }),
+      toChatMessage({ role: 'assistant', content: 'Started.' }),
+    ]
+    fakeSockets[0].onmessage?.({ data: JSON.stringify({
+      type: 'tool_use', tool_name: 'Agent', tool_use_id: 'workflow:w1:a2', workflow_tool_use_id: 'w1',
+      tool_input: '[Workflow] Second',
+    }) })
+    expect(store.messagesFor(chatId).map(m => m.content))
+      .toEqual(['⚙️ Workflow', 'Subagent: First', 'Subagent: Second', 'Started.'])
+    expect(store.isChatStreaming(chatId)).toBe(false)
   })
 
   test('a background subagent that outlives its turn settles its card in the earlier row', () => {
@@ -6857,6 +6929,16 @@ describe('parked pending_queue chips', () => {
     ])
   })
 
+  test('a reload distinguishes automatic holds from manual ones and clears the hold after Stop', () => {
+    const store = useProjectStore()
+    const held = { id: 'held', text: 'next' }
+    const manual = { id: 'manual', text: 'later' }
+    store.reconcileChatList([chat({ chat_id: 'idle', pending_queue: [{ ...held, settling: true }, manual] })])
+    expect(store.queuedFor('idle').map(q => !!q.settling)).toEqual([true, false])
+    store.reconcileChatList([chat({ chat_id: 'idle', pending_queue: [held, manual] })])
+    expect(store.queuedFor('idle').map(q => !!q.settling)).toEqual([false, false])
+  })
+
   test('a parked chat payload while streaming adds missing waiting chips ahead of the live ones', () => {
     const store = useProjectStore()
     store.streaming.live = true
@@ -10606,16 +10688,55 @@ describe('queue entries and settings events', () => {
     expect(store.queuedMessages[chatId].map(q => q.id)).toEqual(['a', 'b', 'c'])
   })
 
-  it('reports a disconnected queue send and keeps the entries available to retry', async () => {
+  it.each(['user_echo', 'queue_state'])('retires only the resolved queue failure on %s', async (confirmation) => {
+    const { store, socket } = await setup()
+    const a = { id: 'a', text: 'one', waiting: true }
+    const b = { id: 'b', text: 'two', waiting: true }
+    const failure = { type: 'queue_send_error', entry_ids: ['a'], message: 'Retry A' }
+    emit(socket, { type: 'queue_state', queue: [a, b] })
+    store.sendQueuedNow(chatId, ['a'])
+    emit(socket, failure)
+    emit(socket, { type: 'queue_state', queue: [b, a] })
+    expect(store.toasts.map(t => t.body)).toEqual(['Retry A'])
+    store.sendQueuedNow(chatId, ['a'])
+    emit(socket, confirmation === 'user_echo'
+      ? { type: 'user_echo', entry_id: 'a', text: 'one', turn_index: 1 }
+      : { type: 'queue_state', queue: [b] })
+    expect(store.queuedFor(chatId).map(q => q.id)).toEqual(['b'])
+    expect(store.toasts).toHaveLength(0)
+    emit(socket, { ...failure, entry_ids: ['b'], message: 'Retry B' })
+    emit(socket, failure)
+    expect(store.toasts.map(t => t.body)).toEqual(['Retry B'])
+  })
+
+  it('ignores late rejections after a double click emptied the queue', async () => {
     const { store, socket } = await setup()
     emit(socket, { type: 'queue_state', queue: [{ id: 'a', text: 'one', waiting: true }] })
+    store.sendQueuedNow(chatId, ['a'])
+    store.sendQueuedNow(chatId, ['a'])
+    emit(socket, { type: 'queue_state', queue: [] })
+    emit(socket, { type: 'queue_send_error', entry_ids: ['a'], message: 'Already gone' })
+    emit(socket, { type: 'queue_send_error', message: 'Already gone' })
+    expect(store.toasts).toHaveLength(0)
+  })
+
+  it('reports a disconnected queue send and keeps the entries available to retry', async () => {
+    const { store, socket } = await setup()
+    const other = { id: 'b', text: 'two', waiting: true }
+    emit(socket, { type: 'queue_state', queue: [{ id: 'a', text: 'one', waiting: true }, other] })
     socket.readyState = WebSocket.CONNECTING
 
     store.sendQueuedNow(chatId, ['a'])
+    store.sendQueuedNow(chatId, ['a'])
 
     expect(frames(socket, 'queue_send_now')).toEqual([])
+    expect(store.toasts).toHaveLength(1)
     expect(store.toasts.at(-1)).toMatchObject({ title: 'Queued messages not sent' })
-    expect(store.queuedMessages[chatId]).toHaveLength(1)
+    expect(store.queuedMessages[chatId]).toHaveLength(2)
+    socket.readyState = WebSocket.OPEN
+    store.sendQueuedNow(chatId, ['a'])
+    emit(socket, { type: 'queue_state', queue: [other] })
+    expect(store.toasts).toHaveLength(0)
   })
 
   it('reports a declined queue send without ending the current reply', async () => {
@@ -10623,13 +10744,20 @@ describe('queue entries and settings events', () => {
     emit(socket, { type: 'queue_state', queue: [{ id: 'a', text: 'one', waiting: true }] })
     store.sendQueuedNow(chatId, ['a'])
     emit(socket, { type: 'queue_send_error', message: 'The chat is still finishing a reply.' })
+    emit(socket, { type: 'queue_send_error', message: 'The chat is still finishing a reply.' })
 
+    expect(store.toasts).toHaveLength(1)
     expect(store.toasts.at(-1)).toMatchObject({
+      chat_id: chatId,
       title: 'Queued messages not sent',
       body: 'The chat is still finishing a reply.',
     })
     expect(store.streaming[chatId]).toBe(true)
     expect(store.queuedMessages[chatId]).toHaveLength(1)
+    emit(socket, { type: 'queue_send_error', message: 'Reattach the image.' })
+    expect(store.toasts.map(t => t.body)).toEqual(['Reattach the image.'])
+    emit(socket, { type: 'queue_state', queue: [] })
+    expect(store.toasts).toHaveLength(0)
   })
 
   it('reads the waiting flag from queue_state, and the server flag wins over the chat record', async () => {

@@ -877,10 +877,11 @@ class _ActivityRun:
 class _SubagentCard:
     """One subagent call while the journal renders: its wire fields and nested steps."""
 
-    __slots__ = ("tool_use_id", "agent_type", "description", "state", "steps", "_step_at")
+    __slots__ = ("tool_use_id", "agent_type", "description", "state", "steps", "_step_at", "workflow")
 
     def __init__(self, tool_use_id: str, agent_type: str, description: str) -> None:
         self.tool_use_id = tool_use_id
+        self.workflow = ""
         self.agent_type = agent_type
         self.description = description
         # No terminal record yet: running. A launch acknowledgement or a later result settles it.
@@ -922,8 +923,10 @@ class _SubagentCard:
             "content": _subagent_title(self.description),
             "tool_name": "_subagent",
             "tool_use_id": self.tool_use_id,
+            **({"workflow_tool_use_id": self.workflow} if self.workflow else {}),
             "subagent": {
                 "tool_use_id": self.tool_use_id,
+                **({"workflow_tool_use_id": self.workflow} if self.workflow else {}),
                 "agent_type": self.agent_type,
                 "description": self.description,
                 "state": self.state,
@@ -1026,6 +1029,7 @@ def _render_acp_journal(
     cards: dict[str, _SubagentCard] = {}
     shells: dict[str, _ShellCard] = {}
     filed: set[str] = set()
+    workflows: set[str] = set()
     # Where the current turn's rows start, and whether a ``result`` closed the last turn with no
     # prompt since: a reply after that is the provider's own continuation (a wake).
     turn_start = 0
@@ -1147,6 +1151,17 @@ def _render_acp_journal(
             tool = str(record.get("tool_name") or "tool")
             call_id = str(record.get("tool_use_id") or "")
             summary = str(record.get("tool_input") or "")
+            if tool == "Workflow" and not parent and call_id:
+                if call_id not in workflows:
+                    workflows.add(call_id)
+                    begin_continuation()
+                    flush_text()
+                    flush_tools()
+                    result.append({
+                        "role": "system", "content": f"{_tool_icon(tool)} Workflow",
+                        "tool_name": "_activity", "tool_use_id": call_id, "workflow_tool_use_id": call_id,
+                    })
+                continue
             if not parent:
                 begin_continuation()
             if parent and parent in cards:
@@ -1170,6 +1185,7 @@ def _render_acp_journal(
                 flush_text()
                 flush_tools()
                 card = _SubagentCard(call_id, agent_type, description)
+                card.workflow = str(record.get("workflow_tool_use_id") or "")
                 cards[call_id] = card
                 result.append(card)
                 continue

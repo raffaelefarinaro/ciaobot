@@ -195,6 +195,16 @@ class ChatTurnClosingError(RuntimeError):
     """The foreground still owns the broker but can no longer accept a send."""
 
 
+@dataclass(frozen=True)
+class NativeQueueHold:
+    """Send now was refused, but the ordered reader still owns delivery."""
+
+    queue: list[dict]
+
+    def __bool__(self) -> Literal[False]:
+        return False
+
+
 class AgentSurfaceUnavailableError(RuntimeError):
     """Raised when a turn cannot be built because the control plane is down.
 
@@ -372,6 +382,7 @@ from ciao.web.chat_broker import (
     TurnReference,
     edit_pending_list,
     excludes_queue_evidence,
+    public_queue,
     queued_prompt_parts,
     transcript_input_origin,
     remove_pending_list,
@@ -1385,6 +1396,7 @@ class ChatInfo:
                     "id": str(entry.get("id", "")),
                     "text": str(entry.get("text", "")),
                     "images": [str(ref) for ref in (entry.get("images") or [])],
+                    **({"settling": True} if entry.get("background_batch") else {}),
                 }
                 for entry in self.pending_queue
             ],
@@ -7966,6 +7978,7 @@ class ProjectChatManager:
                     stream.publish_pending()
         return {
             "type": "queued", "id": entry["id"], "text": text, "images": entry["images"],
+            **({"settling": True} if not live else {}),
             "waiting": not live, **({"send_id": send_id} if send_id else {}),
         }
 
@@ -7986,6 +7999,17 @@ class ProjectChatManager:
         stream.adopt_waiting([entry for entry in entries if not self._ordinary_queue_entry(entry)])
         stream.publish_pending()
 
+    def _ensure_followup_reader(self, chat: ChatInfo) -> None:
+        # A late event may have arrived after a drain ended. Only the ordered
+        # reader can certify idle; never infer it from an absent broker stream.
+        service = self._providers.get(chat.chat_id)
+        if (
+            getattr(service, "can_drain", False)
+            and not self._streaming.teardown_unsettled(chat.chat_id)
+            and not self._shutting_down
+        ):
+            self._start_between_turns_drain(chat.chat_id, chat.project_id)
+
     def _resume_background_followups(self, chat_id: str) -> None:
         chat = self._chats.get(chat_id)
         if chat is None or self._restart_draining or self._shutting_down:
@@ -7997,8 +8021,11 @@ class ProjectChatManager:
             self._drop_followup_owner(chat_id)
             return
         stream = self._broker.get(chat_id)
+        if self._native_followups_unsettled(chat_id):
+            self._ensure_followup_reader(chat)
+            return
         if (
-            (stream is not None and not stream.background) or self._person_followups_held(chat_id)
+            (stream is not None and not stream.background) or self._wake_holds_foreground(chat_id)
             or chat.pending_question or chat.pending_permission
             or (chat.retry_status == "pending" and (chat.memory_draft is None or chat.retry_recovery != ""))
         ):
@@ -8133,7 +8160,7 @@ class ProjectChatManager:
         if stream is None:
             if self._streaming.pending_stop_handoff(chat_id) is not None:
                 return False
-            return await self.send_queued_now(chat_id, [entry_id])
+            return bool(await self.send_queued_now(chat_id, [entry_id]))
         if stream.user_stopped:
             return False
 
@@ -8159,9 +8186,9 @@ class ProjectChatManager:
             or self._stop_count(chat_id) != stop_count + 1
         ):
             return False
-        return await self.send_queued_now(chat_id, [entry_id])
+        return bool(await self.send_queued_now(chat_id, [entry_id]))
 
-    async def send_queued_now(self, chat_id: str, entry_ids: list[str]) -> bool:
+    async def send_queued_now(self, chat_id: str, entry_ids: list[str]) -> bool | NativeQueueHold:
         """Send waiting entries now, or move them into the live queue.
 
         With a live foreground turn, the named waiting entries move into that
@@ -8169,26 +8196,30 @@ class ProjectChatManager:
         With no live turn, they start a turn: texts joined with a blank line,
         images in list order. The turn keeps an origin only when every entry
         shares it. Overflow past the send-id cap stays waiting. Returns True
-        when any named waiting entry was adopted or sent.
+        when any named waiting entry was adopted or sent. A native hold
+        carries the still-owned queue; other refusals return False.
         """
         stream = self._broker.get(chat_id)
         chat = self._chats.get(chat_id)
         if chat is None or chat.archived:
             return False
         wanted = set(entry_ids)
+        selected = [e for e in chat.pending_queue if e.get("id") in wanted]
+        if not selected:
+            return False
         # Automatic batch ownership orders automatic follow-ups. It doesn't
         # prevent the person from explicitly sending a different entry.
         if (
             self._background_followup_scope(chat) is not None
             and self._native_followups_unsettled(chat_id)
-            and any(
-                entry.get("id") in wanted and entry.get("origin", "") in {"", "retry"}
-                for entry in chat.pending_queue
-            )
+            and any(entry.get("origin", "") in {"", "retry"} for entry in selected)
         ):
-            return False
-        selected = [e for e in chat.pending_queue if e.get("id") in wanted]
-        if not selected:
+            self._ensure_followup_reader(chat)
+            batch = self._background_followup_owner(chat)
+            if batch and len(selected) == len(wanted) and all(
+                entry.get("background_batch") == batch for entry in selected
+            ):
+                return NativeQueueHold(public_queue(stream.pending if stream else [], chat.pending_queue))
             return False
         live = stream if stream is not None and not stream.background else None
         overflow: list[dict] = []

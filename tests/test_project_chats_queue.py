@@ -410,6 +410,95 @@ async def test_managed_admitted_followup_can_roll_back_before_provider_entry(
         assert chat.retry_status == ""
 
 
+@pytest.mark.parametrize("case", ["foreground_stop", "background_stop_config", "missing_reader"])
+async def test_idle_reader_releases_only_its_own_followup_once(tmp_path, monkeypatch, case):
+    pcm = _make_manager(tmp_path)
+    pcm._mcp_service = CiaoMcpService(pcm._config)
+    project = pcm.create_project("late-queue", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="late queue")
+    other = pcm.create_chat(project.project_id, title="other chat")
+    other.session_id = "another-session"
+    other_service = SimpleNamespace(native_followups_unsettled=True, can_drain=False)
+    pcm._providers[other.chat_id] = other_service
+    assert pcm.queue_background_followup(other.chat_id, "other", send_id="other-send")
+    chat.session_id = "native-session"
+    service = pcm._get_provider(chat.chat_id)
+    provider = service.provider
+
+    async def cancel(session_id):
+        assert session_id == chat.session_id
+
+    connection = SimpleNamespace(alive=True, conn=SimpleNamespace(cancel=cancel))
+    provider._connection = connection
+    session = AcpSession(
+        connection, provider.spec, session_id=chat.session_id, config_options=[],
+        journal=SessionJournal(tmp_path / "late.jsonl"), broker=PermissionBroker(lambda event: None),
+        managed=True,
+    )
+
+    async def open_session(*args, **kwargs):
+        return session, False
+
+    monkeypatch.setattr(AcpSession, "open", open_session)
+    request = pcm.build_agent_request(chat, prompt="initial", resume_session=chat.session_id)
+    await provider._session_for(connection, request)
+    if case == "foreground_stop":
+        session._prompt_active = True
+        await session.cancel()
+        session._prompt_active = False
+    elif case == "background_stop_config":
+        session._shells.track_unpolled("shell", command="sleep 60")
+        await session.cancel()
+        assert session._background_stopped
+    delivered = []
+
+    async def fake_stream_chat(chat_id, prompt, images=None, **kwargs):
+        if case == "background_stop_config":
+            assert chat.last_response == "native reply continued"
+        delivered.append((chat_id, prompt))
+        yield ResultEvent(type="result", result="ok", session_id=chat.session_id)
+
+    monkeypatch.setattr(pcm, "stream_chat", fake_stream_chat)
+    if case != "missing_reader":
+        pcm._start_between_turns_drain(chat.chat_id, project.project_id)
+    try:
+        update = {
+            "sessionId": chat.session_id, "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "native reply"},
+        }
+        if case == "background_stop_config":
+            async def configure(config_id, session_id, value):
+                session.on_update(update)
+
+            connection.conn.set_config_option = configure
+            await session._set_option("mode", "auto")
+            assert provider._managed_entry_refusal(request) is not None
+            session.on_update({**update, "content": {"type": "text", "text": " continued"}})
+        else:
+            session.on_update(update)
+        queued = pcm.queue_background_followup(chat.chat_id, "mine", send_id="my-send")
+        assert queued and queued["waiting"]
+        if case == "foreground_stop":
+            for _ in range(2):
+                assert not await pcm.send_queued_now(chat.chat_id, [queued["id"]])
+        await asyncio.sleep(0)
+        assert not delivered and service.native_followups_unsettled
+        assert pcm._streaming.has_live_drain(chat.chat_id)
+        session._close_late()
+        assert service.native_followups_unsettled  # terminal still unread
+        await _wait_for(lambda: bool(delivered))
+        assert provider._managed_entry_refusal(request) is None
+        pcm._native_followups_settled(chat.chat_id, service)
+        assert not await pcm.send_queued_now(chat.chat_id, [queued["id"]])
+        assert delivered == [(chat.chat_id, "mine")]
+        assert pcm.find_turn_by_send_id(chat.chat_id, "my-send")["turn_index"] == 0
+        assert pcm.has_pending_send(other.chat_id, "other-send")
+    finally:
+        if task := pcm._streaming.drive_task(chat.chat_id):
+            await asyncio.wait_for(task, 2)
+        await pcm._streaming.await_between_turns_drain(chat.chat_id)
+
+
 async def test_managed_http_followup_waits_for_late_drain_not_the_host_wake(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3084,6 +3173,7 @@ async def test_a_stopped_held_followup_loses_its_background_mark(tmp_path: Path)
     pcm._stop_counts[chat.chat_id] = 1  # Stop changes the scope
     assert pcm._background_followup_owner(chat) is None
     assert "background_batch" not in chat.pending_queue[0]
+    assert "settling" not in chat.to_dict()["pending_queue"][0]
     assert pcm.release_held_followups() == 0
 
 
