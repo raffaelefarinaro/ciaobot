@@ -338,6 +338,9 @@ class AcpSession:
         # Set by the host: called with the shell ends this session has emitted and not yet offered,
         # when a late turn starts speaking. Returns the notice the reply answers, or None.
         self.continuation_hook: Callable[[list[ShellFinishedEvent]], str | None] | None = None
+        # Set by the provider: arm and close the managed grant for a native late turn.
+        self.late_turn_hook: Callable[[], None] | None = None
+        self.late_turn_close_hook: Callable[[], None] | None = None
         # Set by the host: called with no arguments whenever the number of running background shells
         # changes, so the chat rows can show it. The count itself is read from ``running_shells``.
         self.shells_hook: Callable[[], None] | None = None
@@ -850,6 +853,12 @@ class AcpSession:
             self._late_own = False
             self._late_text = TurnText()
             self._late_substantive = False
+            hook = self.late_turn_hook
+            if hook is not None:
+                try:
+                    hook()
+                except Exception:
+                    logger.exception("Late-turn managed grant could not be armed")
         if substantive:
             self._late_substantive = True
             if any(
@@ -975,6 +984,12 @@ class AcpSession:
         self._quiet_task = None
         if task is not None and task is not asyncio.current_task():
             task.cancel()
+        hook = self.late_turn_close_hook
+        if hook is not None:
+            try:
+                hook()
+            except Exception:
+                logger.exception("Late-turn managed grant could not be closed")
         event: ResultEvent | None = None
         if self._late_substantive:
             event = result_event(

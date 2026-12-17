@@ -13,6 +13,7 @@ from typing import Any
 
 from ciao.models import (
     AgentRequest,
+    ManagedMcpAttachment,
     ResultEvent,
     StreamEvent,
 )
@@ -141,6 +142,8 @@ class BaseProvider(ABC):
     # (``running_shells``) changes. Providers that track no shells never call it.
     shells_hook: Callable[[], None] | None = None
     idle_checkpoint_hook: Callable[[], None] | None = None
+    # Set by the host: a fresh grant for a provider-native late turn.
+    late_turn_hook: Callable[[], ManagedMcpAttachment | None] | None = None
 
     def __init__(self, workspace_root: Path, *, config: object | None = None) -> None:
         self.workspace_root = workspace_root
@@ -314,6 +317,11 @@ class BaseProvider(ABC):
     def background_work_outstanding(self) -> bool:
         """True while background work this provider's process owns is running."""
         return False
+
+    @property
+    def late_managed_attachment(self) -> ManagedMcpAttachment | None:
+        """The current late turn's managed grant, when it has one."""
+        return None
 
     @property
     def native_followups_unsettled(self) -> bool:

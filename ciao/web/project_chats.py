@@ -6183,6 +6183,15 @@ class ProjectChatManager:
 
     # ── Provider management ──────────────────────────────────────────────
 
+    def _late_managed_mcp(self, chat_id: str) -> Any:
+        """Mint a scoped grant for a provider-native late turn, if the chat may use one."""
+        chat = self._chats.get(chat_id)
+        project = self._projects.get(chat.project_id) if chat is not None else None
+        service = self._mcp_service
+        if chat is None or chat.archived or project is None or service is None:
+            return None
+        return service.attachment_for_chat(chat, project)
+
     def _get_provider(self, chat_id: str) -> ProviderService:
         if chat_id not in self._providers:
             chat = self._chats.get(chat_id)
@@ -6199,6 +6208,7 @@ class ProjectChatManager:
             self._providers[chat_id].set_shells_hook(partial(self._publish_running_shells, chat_id))
             service = self._providers[chat_id]
             service.set_idle_checkpoint_hook(partial(self._native_followups_settled, chat_id, service))
+            service.set_late_turn_hook(partial(self._late_managed_mcp, chat_id))
             # Only on creation: the kind must describe the provider object that
             # is actually in the map, not whatever the chat row says later.
             self._provider_kind[chat_id] = provider_name

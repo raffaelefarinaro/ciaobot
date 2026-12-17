@@ -257,6 +257,30 @@ class AgentSessionRegistry:
                 self._links[credential] = ""
             self.revoke(token)
 
+    def begin_late_execution(self, credential: str, token: str, *, unattended: bool) -> bool:
+        """Link a late turn's fresh grant to the live process and open its execution."""
+        with self._lock:
+            item = self._by_token.get(token)
+            if (
+                item is None or item.expires_at <= int(time.time())
+                or item.execution_started or self._links.get(credential) is None
+                or credential not in self._discovered_links
+            ):
+                return False
+            self._links[credential] = token
+            self._rejected_links.discard(credential)
+            item.discovered = True
+            item.execution_started = item.execution_active = True
+            item.unattended = unattended
+            return True
+
+    def finish_late_execution(self, credential: str, token: str) -> None:
+        """Close a late turn's grant without unlinking the live process."""
+        with self._lock:
+            if self._links.get(credential) == token:
+                self._links[credential] = ""
+            self.revoke(token)
+
     def note_rejected(self, credential: str) -> bool:
         """Record a refused request on a linked credential; False for an unknown bearer."""
         with self._lock:
@@ -1858,7 +1882,7 @@ class CiaoMcpService:
                 if verify_turn:
                     assert stream is not None
                     turn = chat.turn_reference(chat.user_turn_count - 1)
-                    if (cp.config is not self.config or stream.background or turn is None
+                    if (cp.config is not self.config or turn is None
                             or stream.execution is None or stream.execution.turn != turn):
                         raise ControlPlaneError("execution_unverified", "Managed MCP turn is no longer current.")
                 yield
