@@ -217,9 +217,11 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   // 293,000. Comment dictation keeps its voice component lazy, but the new
   // chunk shifted the shared build: a local build measured 292,985 on
   // 2026-12-15, so the budget moves to 294,000. Raise only with a measurement,
-  // not to silence a regression.
+  // not to silence a regression. Workflow child routing and queue error
+  // recovery share the project store: with Node 22 base develop measured
+  // 293,945 and this change measured 294,447, so the budget moves to 295,000.
   console.log(`bundle budget: Home ${compressedHomeBytes} compressed bytes`)
-  expect(compressedHomeBytes).toBeLessThan(294_000)
+  expect(compressedHomeBytes).toBeLessThan(295_000)
   await page.screenshot({ path: testInfo.outputPath('home.png'), fullPage: true })
 
   await page.getByRole('button', { name: /Model for the new chat/ }).click()
