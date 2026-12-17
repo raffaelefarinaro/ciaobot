@@ -1091,8 +1091,10 @@ async def _run_server_locked(
             return False
         if chat.retry_status == "pending":
             return True
+        if entry.last_status == "retrying":
+            return pcm.chat_stream_active(chat.chat_id)
         info = chat.to_dict()
-        return bool(info["resend_eligible"] or info["recovery_eligible"])
+        return bool(info["resend_eligible"] or info["replay_eligible"] or info["recovery_eligible"])
 
     from ciao.setup_marker import catch_up_grace_active
 

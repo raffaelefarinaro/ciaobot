@@ -529,6 +529,14 @@ describe('schedule revision precondition (#3068)', () => {
     vi.clearAllMocks()
   })
 
+  it('binds a rerun to the failed dispatch including its occurrence separator', async () => {
+    const store = useTaskStore()
+    store.schedules = [{ schedule_id: 's', revision: '3-abc', last_status: 'error', last_dispatch_id: 'slot#1' } as Schedule]
+    vi.mocked(api.post).mockResolvedValueOnce({ schedule_id: 's' })
+    await store.runScheduleNow('s')
+    expect(api.post).toHaveBeenCalledWith('/api/schedule-run/s?failed_dispatch=slot%231&revision=3-abc')
+  })
+
   it('sends the cached revision on update and delete', async () => {
     const store = useTaskStore()
     store.schedules = [{ schedule_id: 's', model: 'old', revision: '3-abc' } as Schedule]

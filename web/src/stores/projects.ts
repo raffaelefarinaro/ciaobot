@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, shallowRef, computed, nextTick, onScopeDispose, watch, toRaw } from 'vue'
+import { ref, shallowRef, computed, nextTick, onScopeDispose, watch, toRaw, reactive } from 'vue'
 import { api } from '../lib/api'
 import { UPDATE_TOAST_SEEN_KEY } from '../lib/releaseKeys'
 import {
@@ -450,14 +450,14 @@ export const useProjectStore = defineStore('projects', () => {
     // `tool_use_ids` / `failed` carry one slot per activity line, kept aligned
     // with `content`'s lines by `_pushToolLine`; a `tool_result` frame for an
     // id sets its slot's `failed` (#1416).
-    | { kind: 'tool'; content: string; tool_use_ids?: Array<string | undefined>; failed?: boolean[] }
+    | { kind: 'tool'; content: string; tool_use_ids?: Array<string | undefined>; failed?: boolean[]; workflow_tool_use_id?: string }
     | { kind: 'thinking'; content: string }
     | { kind: 'text'; content: string; phase?: ChatMessage['phase'] }
     | { kind: 'filecard'; content: string; file_path: string; action: string; tool: string; tool_use_id?: string }
     | { kind: 'status'; content: string }
     // One subagent call; its children are in `card.steps`, not in the trace lines.
     // `started_at` is when the live card was created (epoch ms): the running-work elapsed time.
-    | { kind: 'subagent'; card: SubagentCard; started_at?: number }
+    | { kind: 'subagent'; card: SubagentCard; started_at?: number; workflow_tool_use_id?: string }
     // One shell call; its output tail and state are on the card, not in the trace lines.
     | { kind: 'shell'; card: ShellCard; started_at?: number }
     // A schedule the call saved; the card reads its live state from the schedules list.
@@ -498,7 +498,7 @@ export const useProjectStore = defineStore('projects', () => {
   // signal on the per-chat socket when a send is rejected mid-drain).
   const serverRestarting = ref(false)
   const serverRestartMessage = ref('')
-  type QueuedMessage = { id: string; text: string; images?: string[]; waiting?: boolean }
+  type QueuedMessage = { id: string; text: string; images?: string[]; waiting?: boolean; settling?: boolean }
   function makeQueuedId(): string {
     if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
       return crypto.randomUUID()
@@ -509,6 +509,22 @@ export const useProjectStore = defineStore('projects', () => {
   // streaming). Cleared when the server echoes them back as a user_echo at
   // flush time, or on result when the queue ends up empty.
   const queuedMessages = ref<Record<string, QueuedMessage[]>>({})
+  const QUEUE_HOLD_MS = 30_000
+
+  function queueChip(entry: Omit<QueuedMessage, 'id'> & { id?: string }): QueuedMessage {
+    const chip: QueuedMessage = {
+      id: entry.id || makeQueuedId(),
+      text: (entry.text || '').trim(),
+      images: entry.images?.length ? [...entry.images] : undefined,
+      waiting: Boolean(entry.waiting),
+    }
+    if (!chip.waiting || !entry.settling) return chip
+    // A lost release frame must not strand manual retry. Expire only this
+    // snapshot, never a newer hold for the same id, and never auto-send.
+    const held = reactive({ ...chip, settling: true })
+    scheduleTimer(() => { held.settling = false }, QUEUE_HOLD_MS)
+    return held
+  }
   type SendFrame = {
     type: 'message'
     text: string
@@ -1743,8 +1759,7 @@ export const useProjectStore = defineStore('projects', () => {
     if (!list?.length) return
     const chatMessages = messages.value[chatId] || []
     const remaining = list.filter(q => !queuedTextAlreadyRendered(chatMessages, q.text))
-    if (remaining.length) queuedMessages.value[chatId] = remaining
-    else delete queuedMessages.value[chatId]
+    replaceQueue(chatId, remaining)
   }
 
   // ── Persistence ─────────────────────────────────────────────────────
@@ -2234,9 +2249,8 @@ export const useProjectStore = defineStore('projects', () => {
   }
 
   /**
-   * Parked (waiting) follow-ups live on the chat record once the stream that
-   * queued them has torn down, and only an explicit action takes them off it
-   * (Send now, edit, remove, reorder). On an idle chat a non-empty
+   * Waiting entries include manual holds and automatic settling holds.
+   * On an idle chat a non-empty
    * `pending_queue` replaces that chat's chips and an empty one drops them (a
    * remove on another client). While the chat is streaming `queue_state` is
    * authoritative and lists the waiting entries first, so the parked ones are
@@ -2252,12 +2266,7 @@ export const useProjectStore = defineStore('projects', () => {
       if (!Array.isArray(parked)) continue
       if (parked.length) {
         for (const entry of parked) settleFrame(chat.chat_id, undefined, entry.id)
-        const waiting: QueuedMessage[] = parked.map(entry => ({
-          id: entry.id || makeQueuedId(),
-          text: (entry.text || '').trim(),
-          images: entry.images?.length ? [...entry.images] : undefined,
-          waiting: true,
-        }))
+        const waiting = parked.map(entry => queueChip({ ...entry, waiting: true }))
         if (isChatStreaming(chat.chat_id)) {
           const live = queuedMessages.value[chat.chat_id] || []
           const known = new Set(live.map(q => q.id))
@@ -2265,12 +2274,12 @@ export const useProjectStore = defineStore('projects', () => {
           for (const q of live) if (parkedIds.has(q.id)) q.waiting = true
           queuedMessages.value[chat.chat_id] = [...waiting.filter(q => !known.has(q.id)), ...live]
         } else {
-          queuedMessages.value[chat.chat_id] = waiting
+          replaceQueue(chat.chat_id, waiting)
         }
         continue
       }
       if (isChatStreaming(chat.chat_id)) continue
-      delete queuedMessages.value[chat.chat_id]
+      clearQueued(chat.chat_id)
     }
   }
 
@@ -3665,13 +3674,12 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
-  // Re-send a failed turn that never reached the agent. The server checks the
-  // failure is still the current one and starts the turn as a Retry.
-  async function resendFailedTurn(chatId: string, failureId: string) {
+  // The server holds the request and checks both failure identity and replay mode.
+  async function resendFailedTurn(chatId: string, failureId: string, confirmReplay = false) {
     const readStart = chatReadStart()
     try {
       const c = await api.post<ChatInfo>(`/api/chats/${encodeURIComponent(chatId)}/retry`, {
-        action: 'resend_failed', failure_id: failureId,
+        action: confirmReplay ? 'confirm_replay' : 'resend_failed', failure_id: failureId,
       })
       replaceChat(c, readStart)
       reattachActiveChatSocket(chatId)
@@ -5530,7 +5538,7 @@ export const useProjectStore = defineStore('projects', () => {
       case 'chat_streaming_started':
         {
           const startedChat = chats.value.find(c => c.chat_id === msg.chat_id)
-          if (startedChat) { startedChat.failure_id = ''; startedChat.recovery_eligible = false; startedChat.resend_eligible = false }
+          if (startedChat) { startedChat.failure_id = ''; startedChat.recovery_eligible = false; startedChat.resend_eligible = false; startedChat.replay_eligible = false }
         }
         // A new stream (a wake, a provider's own continuation) starts a new reply: the
         // previous turn's text must not run on into it in the same bubble.
@@ -5555,6 +5563,7 @@ export const useProjectStore = defineStore('projects', () => {
           doneChat.failure_id = msg.failure_id || ''
           doneChat.recovery_eligible = false
           doneChat.resend_eligible = false
+          doneChat.replay_eligible = false
         }
         if (doneChat && msg.repo_location) doneChat.repo_location = msg.repo_location
         // The per-chat WS may have missed the `result` event for this
@@ -5783,7 +5792,7 @@ export const useProjectStore = defineStore('projects', () => {
         delete pendingFinal.value[msg.chat_id]
         delete pendingTrace.value[msg.chat_id]
         delete streamingTextPhase.value[msg.chat_id]
-        if (queuedMessages.value[msg.chat_id]) delete queuedMessages.value[msg.chat_id]
+        clearQueued(msg.chat_id)
         if (unread.value[msg.chat_id]) {
           delete unread.value[msg.chat_id]
           persistUnread()
@@ -6201,7 +6210,7 @@ export const useProjectStore = defineStore('projects', () => {
     if (!entry) return
     settleFrame(chatId, undefined, entry.id)
     list.splice(index, 1)
-    if (!list.length) delete queuedMessages.value[chatId]
+    replaceQueue(chatId, list)
     const ws = sockets.value[chatId]
     if (ws?.readyState === WebSocket.OPEN && entry?.id) {
       ws.send(JSON.stringify({ type: 'queue_remove', entry_id: entry.id }))
@@ -6229,7 +6238,7 @@ export const useProjectStore = defineStore('projects', () => {
     const idx = list.findIndex(q => q.id === entryId)
     if (idx === -1) return
     list.splice(idx, 1)
-    if (!list.length) delete queuedMessages.value[chatId]
+    replaceQueue(chatId, list)
   }
 
   function removeEchoedQueued(chatId: string, entryId: string | undefined, text: string) {
@@ -6243,7 +6252,7 @@ export const useProjectStore = defineStore('projects', () => {
       : list.findIndex(q => q.text.trim() === text.trim())
     if (idx === -1) return
     list.splice(idx, 1)
-    if (!list.length) delete queuedMessages.value[chatId]
+    replaceQueue(chatId, list)
   }
 
   function canReorderQueued(chatId: string, fromIndex: number, toIndex: number): boolean {
@@ -6277,14 +6286,15 @@ export const useProjectStore = defineStore('projects', () => {
   function sendQueuedNow(chatId: string, entryIds: string[], interrupt = false): void {
     const wanted = new Set(entryIds)
     const chosen = (queuedMessages.value[chatId] || []).filter(q => wanted.has(q.id))
-    if (!chosen.length || (interrupt && chosen.length !== 1)) return
+    if (!chosen.length || (interrupt && chosen.length !== 1) || chosen.some(q => q.settling)) return
+    const ids = chosen.map(q => q.id)
     connectWs(chatId)
     const ws = sockets.value[chatId]
     if (ws?.readyState === WebSocket.OPEN) {
       try {
         ws.send(JSON.stringify({
           type: 'queue_send_now',
-          entry_ids: chosen.map(q => q.id),
+          entry_ids: ids,
           ...(interrupt ? { interrupt: true } : {}),
         }))
         return
@@ -6292,11 +6302,39 @@ export const useProjectStore = defineStore('projects', () => {
         // The socket closed between the state check and the write.
       }
     }
-    pushErrorToast('Queued messages not sent', 'The chat is reconnecting. Retry once connected.', { noFix: true })
+    reportQueueError(chatId, 'The chat is reconnecting. Retry once connected.', ids)
+  }
+
+  function queueErrorFor(chatId: string) {
+    return toasts.value.find(t => t.chat_id === chatId && t.queueEntryIds)
+  }
+
+  function reportQueueError(chatId: string, message: string, entryIds?: string[]) {
+    // A second click can be refused after the first has already succeeded.
+    // Generic failures (e.g. an oversized batch) apply to the current queue.
+    const queueEntryIds = queuedFor(chatId).map(q => q.id).filter(id => !entryIds || entryIds.includes(id))
+    if (!queueEntryIds.length) return
+    const existing = queueErrorFor(chatId)
+    if (existing) {
+      existing.queueEntryIds = queueEntryIds
+      existing.body = existing.errorText = message
+      return
+    }
+    pushToast({
+      chat_id: chatId, queueEntryIds, title: 'Queued messages not sent', body: message,
+      variant: 'error', errorText: message, noFix: true,
+    })
+  }
+
+  function replaceQueue(chatId: string, entries: QueuedMessage[]) {
+    if (entries.length) queuedMessages.value[chatId] = entries
+    else delete queuedMessages.value[chatId]
+    const error = queueErrorFor(chatId)
+    if (error && !entries.some(q => error.queueEntryIds?.includes(q.id))) dismissToast(error.id)
   }
 
   function clearQueued(chatId: string) {
-    delete queuedMessages.value[chatId]
+    replaceQueue(chatId, [])
   }
 
   function stopChat(chatId: string) {
@@ -6788,7 +6826,7 @@ export const useProjectStore = defineStore('projects', () => {
     return undefined
   }
 
-  function _pushToolLine(chatId: string, line: string, toolUseId?: string) {
+  function _pushToolLine(chatId: string, line: string, toolUseId?: string, workflowId?: string) {
     if (!streamingTimeline.value[chatId]) streamingTimeline.value[chatId] = []
     const arr = streamingTimeline.value[chatId]
     const last = arr[arr.length - 1]
@@ -6797,7 +6835,7 @@ export const useProjectStore = defineStore('projects', () => {
     // split('\n') desyncs the moment a tool input carries a newline (#1416).
     const added = activityLines(line)
     if (!added.length) return
-    if (last && last.kind === 'tool' && last.tool_use_ids && last.failed) {
+    if (last && last.kind === 'tool' && last.workflow_tool_use_id === workflowId && last.tool_use_ids && last.failed) {
       const owned = activityLines(last.content)
       const ids = last.tool_use_ids
       const flags = last.failed
@@ -6840,6 +6878,7 @@ export const useProjectStore = defineStore('projects', () => {
     arr.push({
       kind: 'tool',
       content: added.join('\n'),
+      ...(workflowId && { workflow_tool_use_id: workflowId }),
       tool_use_ids: added.map(() => toolUseId),
       failed: added.map(() => false),
     })
@@ -6890,8 +6929,49 @@ export const useProjectStore = defineStore('projects', () => {
     return entries
   }
 
+  function lastWorkflowRow(rows: (StreamEntry | ChatMessage)[], workflowId: string): number {
+    for (let index = rows.length - 1; index >= 0; index--) {
+      const row = rows[index]
+      if ('workflow_tool_use_id' in row && row.workflow_tool_use_id === workflowId) return index
+    }
+    return -1
+  }
+
   function handleEvent(chatId: string, event: WsEvent) {
     const msgs = messages.value[chatId] || []
+
+    // A Workflow can launch its next batch after the answer, even while a
+    // different turn streams. Attach it to its owner before touching the
+    // foreground spinner, partial answer or timeline.
+    if (event.type === 'tool_result' && event.workflow_tool_use_id && event.tool_use_id) {
+      const card = _findSubagentCard(chatId, event.tool_use_id)
+      if (card) settleSubagentCard(card, event)
+      return
+    }
+    if (event.type === 'tool_use' && event.workflow_tool_use_id && event.tool_use_id && isSubagentCallName(event.tool_name)) {
+      const known = _findSubagentCard(chatId, event.tool_use_id)
+      if (known) {
+        rememberSubagentCall(known, event.tool_input || '')
+        return
+      }
+      const workflowId = event.workflow_tool_use_id
+      const card = newSubagentCard(event.tool_use_id, event.tool_input || '')
+      const live = streamingTimeline.value[chatId] || []
+      const last = lastWorkflowRow(live, workflowId)
+      if (last >= 0) {
+        live.splice(last + 1, 0, { kind: 'subagent', card, started_at: Date.now(), workflow_tool_use_id: workflowId })
+        return
+      }
+      const owner = lastWorkflowRow(msgs, workflowId)
+      if (owner >= 0) {
+        msgs.splice(owner + 1, 0, {
+          role: 'system', tool_name: '_subagent', subagent: card, content: subagentTitle(card),
+          timestamp: msgs[owner].timestamp, workflow_tool_use_id: workflowId,
+        })
+      }
+      // A replay can arrive before the owning page of history is loaded.
+      return
+    }
 
     // Any event that implies an in-flight stream flips the flag, so a resumed
     // stream (WS reconnect with buffered-event replay from the server broker)
@@ -7100,27 +7180,15 @@ export const useProjectStore = defineStore('projects', () => {
         // another client queued it), add it so chips stay consistent. Older
         // servers may omit id, so fall back to content matching.
         const trimmed = (event.text || '').trim()
-        if (!trimmed) break
+        if (!trimmed && !event.images?.length) break
         if (!confirmed && queuedTextAlreadyRendered(messages.value[chatId] || [], trimmed)) break
-        const list = queuedMessages.value[chatId] || []
+        const list = (queuedMessages.value[chatId] ||= [])
         const entryId = event.id || null
-        if (entryId && list.some(q => q.id === entryId)) {
-          // Already known; make sure text/images are in sync (defensive).
-          const existing = list.find(q => q.id === entryId)
-          if (existing) {
-            existing.text = trimmed
-            existing.images = event.images?.length ? event.images : undefined
-          }
-          break
-        }
         if (!entryId && list.some(q => q.text === trimmed)) break
-        list.push({
-          id: entryId || makeQueuedId(),
-          text: trimmed,
-          images: event.images?.length ? event.images : undefined,
-          waiting: Boolean(event.waiting),
-        })
-        queuedMessages.value[chatId] = list
+        const entry = queueChip(event)
+        const index = list.findIndex(q => q.id === entry.id)
+        if (index === -1) list.push(entry)
+        else list[index] = entry
         break
       }
 
@@ -7138,7 +7206,7 @@ export const useProjectStore = defineStore('projects', () => {
       }
 
       case 'queue_send_error': {
-        pushErrorToast('Queued messages not sent', event.message, { noFix: true })
+        reportQueueError(chatId, event.message, event.entry_ids)
         break
       }
 
@@ -7147,16 +7215,7 @@ export const useProjectStore = defineStore('projects', () => {
         // from another client, or on reconnect). Rebuild local chips to match.
         const incoming = event.queue || []
         for (const entry of incoming) settleFrame(chatId, undefined, entry.id)
-        if (!incoming.length) {
-          delete queuedMessages.value[chatId]
-          break
-        }
-        queuedMessages.value[chatId] = incoming.map(q => ({
-          id: q.id || makeQueuedId(),
-          text: (q.text || '').trim(),
-          images: q.images?.length ? q.images : undefined,
-          waiting: Boolean(q.waiting),
-        }))
+        replaceQueue(chatId, incoming.map(queueChip))
         break
       }
 
@@ -7288,6 +7347,11 @@ export const useProjectStore = defineStore('projects', () => {
           }
           break
         }
+        // Workflow input is executable script. Its child Agent calls carry
+        // the display labels; the wrapper gets only its name in the trace.
+        const workflow = event.tool_name.toLowerCase() === 'workflow'
+        const detail = workflow ? '' : event.tool_input
+        const line = `${toolIcon(event.tool_name)} ${event.tool_name}${detail ? ` ${detail}` : ''}`
         const parentCard = event.parent_tool_use_id
           ? _findSubagentCard(chatId, event.parent_tool_use_id)
           : undefined
@@ -7309,9 +7373,7 @@ export const useProjectStore = defineStore('projects', () => {
           } else {
             addSubagentStep(parentCard, {
               kind: 'activity',
-              line: event.tool_input
-                ? `${toolIcon(event.tool_name)} ${event.tool_name} ${event.tool_input}`
-                : `${toolIcon(event.tool_name)} ${event.tool_name}`,
+              line,
               tool_use_id: event.tool_use_id,
             })
           }
@@ -7358,14 +7420,11 @@ export const useProjectStore = defineStore('projects', () => {
         // The shell card carries a shell call, so it gets no activity line.
         if (event.shell && event.tool_use_id && !event.parent_tool_use_id) break
 
-        const line = event.tool_input
-          ? `${toolIcon(event.tool_name)} ${event.tool_name} ${event.tool_input}`
-          : `${toolIcon(event.tool_name)} ${event.tool_name}`
-
         // Tool calls that fire from inside a subagent arrive with
         // parent_tool_use_id set. They nest under the parent's dispatch row as
         // an indented turnstile line (`isSubagentLine` styles it).
-        _pushToolLine(chatId, event.parent_tool_use_id ? `↳ ${line}` : line, event.tool_use_id)
+        _pushToolLine(chatId, event.parent_tool_use_id ? `↳ ${line}` : line, event.tool_use_id,
+          workflow ? event.tool_use_id : undefined)
         break
       }
 
@@ -7621,6 +7680,7 @@ export const useProjectStore = defineStore('projects', () => {
               content: entry.content,
               timestamp: now,
               tool_name: '_activity',
+              ...(entry.workflow_tool_use_id && { workflow_tool_use_id: entry.workflow_tool_use_id }),
             })
           } else if (entry.kind === 'filecard') {
             msgs.push({
@@ -7646,6 +7706,7 @@ export const useProjectStore = defineStore('projects', () => {
               content: subagentTitle(entry.card),
               timestamp: now,
               tool_name: '_subagent',
+              ...(entry.workflow_tool_use_id && { workflow_tool_use_id: entry.workflow_tool_use_id }),
               subagent: { ...entry.card, steps: entry.card.steps.slice(0, SUBAGENT_STEP_LIMIT) },
             })
           } else if (entry.kind === 'shell') {

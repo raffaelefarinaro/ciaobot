@@ -314,8 +314,12 @@ export const useTaskStore = defineStore('tasks', () => {
   async function runScheduleNow(
     scheduleId: string,
   ): Promise<{ schedule_id: string; chat_id?: string; status?: string }> {
+    const row = schedules.value.find(s => s.schedule_id === scheduleId)
+    const guard = row?.last_status === 'error' && row.revision
+      ? `?${new URLSearchParams({ failed_dispatch: row.last_dispatch_id ?? '', revision: row.revision })}`
+      : ''
     return await api.post<{ schedule_id: string; chat_id?: string; status?: string }>(
-      `/api/schedule-run/${scheduleId}`,
+      `/api/schedule-run/${scheduleId}${guard}`,
     )
   }
 

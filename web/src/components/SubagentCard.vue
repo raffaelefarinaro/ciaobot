@@ -59,7 +59,7 @@
  * folds once it finishes; the reader can open it again. Everything from the
  * subagent is rendered as text, never as HTML.
  */
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import ActivityGlyph from './ActivityGlyph.vue'
 import { SUBAGENT_STEP_LIMIT, subagentTitle, type SubagentCard } from '../lib/subagentCard'
 
@@ -73,8 +73,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ 'open-file': [path: string] }>()
 
-let panelSeq = 0
-const panelId = `subagent-card-body-${++panelSeq}`
+const panelId = `subagent-card-body-${useId()}`
 
 const shownState = computed(() => (props.active ? 'running' : props.card.state))
 // Open while the subagent works, folded once it settles. Becoming active opens
@@ -109,6 +108,7 @@ const moreCount = computed(() => (props.live ? 0 : hiddenCount.value))
 
 <style scoped>
 .subagent-card {
+  container-type: inline-size;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg2);
@@ -122,11 +122,12 @@ const moreCount = computed(() => (props.live ? 0 : hiddenCount.value))
 
 .subagent-card-toggle {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1) var(--space-2);
   width: 100%;
   min-height: var(--touch);
-  padding: 0 var(--space-3);
+  padding: var(--space-1) var(--space-3);
   background: none;
   border: 0;
   border-radius: var(--radius-sm);
@@ -159,16 +160,23 @@ const moreCount = computed(() => (props.live ? 0 : hiddenCount.value))
 }
 
 .subagent-card-title {
-  flex: 1 1 auto;
+  flex: 1 1 12em;
   min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
   font-weight: 600;
+}
+
+/* Reserve the first line for the chevron and title in a narrow trace. */
+@container (max-width: 32em) {
+  .subagent-card-title {
+    flex-basis: calc(100% - 14px - var(--space-2));
+  }
 }
 
 .subagent-card-type {
   flex: 0 0 auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 0 var(--space-1);
   border: 1px solid var(--border);
   border-radius: var(--radius-xs);

@@ -1172,10 +1172,10 @@ class AcpProvider(BaseProvider):
         session = self._session
         if session is not None and resume and session.session_id == resume:
             # A changed ``_meta`` takes effect by reloading the same session, but
-            # never under an open late turn: that waits for the next turn.
+            # never under an open late turn or a workflow reader: wait for a later prompt.
             if session.meta_key == json.dumps(meta, sort_keys=True):
                 return session, False
-            if session.late_turn_open:
+            if session.late_turn_open or session.workflow_open:
                 return session, False
             if request.managed_mcp is not None:
                 logger.info("Reloading %s managed MCP session: options changed", self.spec.id)

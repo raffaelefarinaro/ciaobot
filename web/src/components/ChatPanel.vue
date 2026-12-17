@@ -991,7 +991,7 @@
 
     <!-- Queued messages (sent while a response was already streaming). -->
     <div v-if="view.currentQueued.length && (!dockPrimary || dockExpanded)" class="queued-messages">
-      <div v-if="!view.isStreaming && waitingIds.length >= 2" class="queued-head">
+      <div v-if="!view.isStreaming && waitingIds.length >= 2 && !view.currentQueued.some(q => q.settling)" class="queued-head">
         <span class="queued-count">{{ view.currentQueued.length }} queued</span>
         <button
           type="button"
@@ -1012,18 +1012,19 @@
             <img v-for="img in q.images" :key="img" :src="`/api/images/${img}`" :alt="img" class="queued-image-thumb" />
           </div>
           <span class="queued-text">{{ queuedDisplayText(q.text) }}</span>
-          <span class="queued-state">{{ view.isStreaming && !q.waiting ? 'Sends after this reply' : 'Waiting' }}</span>
+          <span v-if="q.settling" class="queued-state" role="status">Waiting for the agent to finish replying</span>
+          <span v-else class="queued-state">{{ view.isStreaming && !q.waiting ? 'Sends after this reply' : 'Waiting' }}</span>
         </div>
         <div class="queued-actions">
           <button
-            v-if="q.waiting || !view.isStreaming"
+            v-if="!q.settling && (q.waiting || !view.isStreaming)"
             type="button"
             class="queued-send-now"
             :title="view.isStreaming ? 'Run after this reply' : 'Request to send this message now'"
             @click="sendNow($event, [q.id])"
           >{{ view.isStreaming ? 'Send next' : 'Send now' }}</button>
           <QueuedMessageMenu
-            :streaming="view.isStreaming"
+            :streaming="view.isStreaming && !q.settling"
             :can-move-up="store.canReorderQueued(chat.chat_id, i, i - 1)"
             :can-move-down="store.canReorderQueued(chat.chat_id, i, i + 1)"
             @edit="startEditQueue(q)"
@@ -1242,7 +1243,7 @@
                 <div class="model-picker-recovery">
                   <p :id="domId('model-picker-recovery-title')" class="model-picker-recovery__title">Continue with the current model</p>
                   <p :id="domId('model-picker-recovery-note')" class="model-picker-recovery__note">
-                    Choose the current model to send “continue”; this may incur usage charges. Model and Thinking changes are unavailable during recovery.
+                    Choose the current model to {{ recoveryContext?.mode === 'continue' ? 'send “continue”' : 'retry the original request' }}; this may incur usage charges. Model and Thinking changes are unavailable during recovery.
                   </p>
                 </div>
               </template>
@@ -2593,8 +2594,6 @@ interface RecoveryContext {
   chatId: string
   failureId: string
   errorIdx: number | null
-  // 'resend' when the failed turn never reached the agent: the original
-  // request is sent again. 'continue' resumes the session with "continue".
   mode: RecoveryMode
 }
 
@@ -5223,7 +5222,8 @@ const retryCoveredFixable = computed(() => {
 // How a verified failure is retried: 'resend' re-sends the original request
 // (the failed turn never reached the agent, so there is nothing to continue),
 // 'continue' resumes the provider session with "continue".
-type RecoveryMode = 'resend' | 'continue'
+// 'replay' requires confirmation because the original may have run.
+type RecoveryMode = 'resend' | 'continue' | 'replay'
 const readyRecovery = ref<{ chatId: string; failureId: string; rowIndex: number; mode: RecoveryMode } | null>(null)
 // True while the failure shown is being verified, so a disabled Retry says why.
 const recoveryChecking = ref(false)
@@ -5270,19 +5270,20 @@ watch(
       const after = await api.get<ChatInfo>(path)
       if (generation === recoveryReadGeneration && after.failure_id && before.failure_id === after.failure_id
           && chat.value?.failure_id === after.failure_id && !after.session_id
-          && !after.resend_eligible && !after.recovery_eligible && after.retry?.status !== 'pending') {
+          && !after.resend_eligible && !after.replay_eligible && !after.recovery_eligible && after.retry?.status !== 'pending') {
         recoverySentWithoutSession.value = true
       }
       const last = [...rows].reverse().find(row => !row.tool_name && ['user', 'assistant', 'system'].includes(row.role))
       const lastUser = [...rows].reverse().find(row => row.role === 'user')
       if (generation !== recoveryReadGeneration || chat.value?.chat_id !== chatId || view.isStreaming
           || !before.failure_id || before.failure_id !== after.failure_id || chat.value.failure_id !== after.failure_id
-          || !(after.resend_eligible || after.recovery_eligible)
+          || !(after.resend_eligible || after.replay_eligible || after.recovery_eligible)
           || before.user_turn_count !== after.user_turn_count || typeof after.user_turn_count !== 'number'
           || lastUser?.turn_index !== after.user_turn_count - 1
           || !last || last.i !== displayed.i || last.content.trim() !== displayed.content.trim()
           || !(last.is_error || (last.role === 'system' && isErrorMsg(last.content)))) return
-      readyRecovery.value = { chatId, failureId: after.failure_id, rowIndex, mode: after.resend_eligible ? 'resend' : 'continue' }
+      const mode = after.replay_eligible ? 'replay' : after.resend_eligible ? 'resend' : 'continue'
+      readyRecovery.value = { chatId, failureId: after.failure_id, rowIndex, mode }
     } catch {
       // A failed or lagging read cannot establish which failure is displayed.
     } finally {
@@ -5420,14 +5421,22 @@ function retryBlockedReason(errorIdx: number): string {
 function retryNote(errorIdx: number): string {
   const ready = recoveryForError(errorIdx)
   if (!ready) return retryBlockedReason(errorIdx)
+  if (ready.mode === 'replay') return 'The session ended. Retrying the original request may repeat work.'
   return ready.mode === 'resend'
     ? 'The request never reached the agent. Retry sends the original request again.'
     : 'Retry sends “continue”, not the original request. The provider may no longer have the session.'
 }
-// Run a verified retry: re-send the request that never reached the agent, or continue the session.
 async function sendRecovery(ready: { chatId: string; failureId: string; mode: RecoveryMode }) {
-  if (ready.mode === 'resend') await store.resendFailedTurn(ready.chatId, ready.failureId)
-  else await store.continueRecovery(ready.chatId, ready.failureId, true)
+  if (ready.mode === 'continue') return store.continueRecovery(ready.chatId, ready.failureId, true)
+  if (ready.mode === 'replay') {
+    if (!await askConfirm('The original request will run in a new session. Any actions already taken could happen twice.', {
+      title: 'Retry the original request?', confirmLabel: 'Retry request',
+    })) return
+    if (chat.value?.chat_id !== ready.chatId || chat.value.failure_id !== ready.failureId
+        || chat.value.archived || view.isStreaming || hasPendingRetry.value
+        || readyRecovery.value?.failureId !== ready.failureId || readyRecovery.value.mode !== 'replay') return
+  }
+  await store.resendFailedTurn(ready.chatId, ready.failureId, ready.mode === 'replay')
 }
 async function retryFromError(errorIdx: number) {
   const ready = recoveryForError(errorIdx)
@@ -5435,7 +5444,7 @@ async function retryFromError(errorIdx: number) {
   try {
     await sendRecovery(ready)
   } catch (e) {
-    store.pushErrorToast(ready.mode === 'resend' ? 'Could not retry' : 'Could not continue', store.unknownRecoveryOutcomes[ready.chatId]
+    store.pushErrorToast(ready.mode === 'continue' ? 'Could not continue' : 'Could not retry', store.unknownRecoveryOutcomes[ready.chatId]
       ? 'The outcome is unknown. Check recovery status and reconcile the chat; do not retry yet.'
       : `The failure may have changed or another retry is pending. Inspect the saved schedule. ${errorMessage(e)}`)
   }
@@ -5459,14 +5468,15 @@ function errorBubbleAction(errorIdx: number, content: string): 'retry-hourly' | 
   if (action === 'sign-in') return null
   // Hourly recovery sends "continue"; a request that never reached the agent
   // has nothing to continue, so its Retry is the only resend.
-  if (recoveryForError(errorIdx)?.mode === 'resend') return null
+  const recovery = recoveryForError(errorIdx)
+  if (recovery && recovery.mode !== 'continue') return null
   return 'retry-hourly'
 }
 
 // Arm the chat's hourly deferred retry with the turn that hit the limit.
 async function retryHourlyFromError(errorIdx: number) {
   const ready = recoveryForError(errorIdx)
-  if (!ready || chat.value.archived || hasPendingRetry.value) return
+  if (ready?.mode !== 'continue' || chat.value.archived || hasPendingRetry.value) return
   try {
     await store.continueRecovery(ready.chatId, ready.failureId, false)
   } catch (e) {

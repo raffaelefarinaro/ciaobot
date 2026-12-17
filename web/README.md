@@ -105,12 +105,16 @@ requires a fresh edit against the updated row. A direct visit or modified
 click opens the regular Automations route. Viewing a link does not run or write
 the automation. One-off timing can be edited in the same When card.
 
-For a failed automation that created its own result chat, **Open run chat**
-returns to that conversation to review or retry the turn. For a failed
-automation with a fixed chat, **Run now** reuses that chat. While an automatic
-retry is pending, both kinds offer **Open run chat** to manage it. When that
-action is shown, **Start new run** in the ⋯ menu dispatches separately and
-bulk starts on the Schedules page exclude the run.
+For failed automations, **Needs attention** offers **Run again** with a
+duplicate-work warning. **Open run chat** links to an available conversation;
+otherwise **View routine** opens the schedule. A project run creates a new
+chat; a fixed target reuses its chat. Pending retries block a new run.
+Bulk starts include only missed slots that did not run.
+
+In the failed chat, **Retry** resumes a session or resends an unsent request.
+If no session survived and the request may have run, Retry asks before
+replaying the saved request. A successful replay clears the failed slot;
+an unrelated reply does not count as recovery.
 
 The chat panel and pinned-file panel load when their views need them; a direct
 chat link starts the chat download alongside bootstrap data. The
@@ -133,8 +137,11 @@ startup display delay avoids showing the curtain on a warm load.
 During a live chat turn, Activity stays compact by default: one `Working` row
 shows the latest safe activity description and elapsed time. Activate the row
 with click, Enter, or Space to inspect the complete scrolling timeline; the
-expanded choice is preserved at turn completion. New activity slides within
-the preview, except when reduced motion is requested.
+trace folds at turn completion if the reader is at the bottom of both the
+chat and the trace. Otherwise it stays open until the reader returns to the
+bottom. New activity slides within the preview, except when reduced motion
+is requested. Claude Workflow appears as a single tool line without its
+script; each reported child has its own subagent card.
 
 Failure recovery sends a server-guarded “continue”, not the request or its
 attachments. Controls wait for matching fresh chat metadata and indexed history;

@@ -275,6 +275,8 @@ def _claude_tool(update: Mapping[str, Any]) -> str:
 
 def _display_name(call: _Call) -> str:
     """The canonical tool name a call is shown under: ``Agent`` and ``Skill`` for the subagent and skill tools."""
+    if call.claude_tool == "Workflow":
+        return "Workflow"
     if call.name == "subagent" or (call.kind == "think" and call.claude_tool in _AGENT_TOOLS):
         return "Agent"
     if call.name == "skill" or call.claude_tool == "Skill":
@@ -384,6 +386,10 @@ class UpdateNormalizer:
 
     def resume_children(self) -> None:
         self._children_stopped = False
+
+    @property
+    def children_stopped(self) -> bool:
+        return self._children_stopped
 
     def _closed_child(self, child_id: str) -> _ChildRound | None:
         return next((child for child in reversed(self._closed_children.values()) if child.child_id == child_id), None)
@@ -998,6 +1004,9 @@ def _summary(call: _Call, raw: Any, name: str) -> str:
     """
     if name == "Agent":
         return _agent_summary(raw)
+    if name == "Workflow":
+        # The raw input is an executable script, not a user-facing description.
+        return ""
     if name == "Skill":
         if isinstance(raw, Mapping):
             for key in ("name", "skill", "id", "skill_name"):

@@ -183,6 +183,10 @@ def test_managed_socket_queues_during_native_settlement(admission_case, monkeypa
         ws.send_json(frame)
         accepted = _bounded_frame(ws)
         assert accepted["type"] == "queued" and accepted["waiting"] is True
+        assert accepted["settling"] is True
+        assert chat.to_dict()["pending_queue"] == [{
+            "id": accepted["id"], "text": frame["text"], "images": [], "settling": True,
+        }]
         assert accepted["send_id"] == "queued-send"
         assert not probe.calls and chat.user_turn_count == 0
         assert chat.memory_draft == expected_draft
@@ -190,6 +194,15 @@ def test_managed_socket_queues_during_native_settlement(admission_case, monkeypa
         ws.send_json(frame)
         assert _bounded_frame(ws)["duplicate"] is True
         assert [entry["id"] for entry in chat.pending_queue] == [accepted["id"]]
+        ws.send_json({"type": "queue_send_now", "entry_ids": [accepted["id"]]})
+        assert _bounded_frame(ws) == {
+            "type": "queue_state",
+            "queue": [{**chat.to_dict()["pending_queue"][0], "waiting": True}],
+        }
+        for ids, interrupt in [([accepted["id"], "missing"], False), ([accepted["id"]], True)]:
+            ws.send_json({"type": "queue_send_now", "entry_ids": ids, "interrupt": interrupt})
+            refusal = _bounded_frame(ws)
+            assert refusal["type"] == "queue_send_error" and refusal["entry_ids"] == ids
 
         async def settle():
             service.native_followups_unsettled = False
@@ -538,7 +551,7 @@ def _steer_app(calls: list, stream: ChatStream | None) -> Starlette:
         return True
 
     manager = SimpleNamespace(
-        get_chat=lambda _cid: SimpleNamespace(archived=False),
+        get_chat=lambda _cid: SimpleNamespace(archived=False, pending_queue=[]),
         get_active_stream=lambda _cid: stream,
         resolve_image_ref=lambda ref: None,
         find_turn_by_send_id=lambda _cid, _sid: None,
@@ -629,17 +642,41 @@ def test_queue_send_now_during_restart_drain_answers_server_restarting() -> None
         assert ws.receive_json()["type"] == "server_restarting"
 
 
-def test_queue_send_now_refusal_answers_the_requesting_socket() -> None:
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_queue_send_now_refusal_answers_the_requesting_socket(interrupt) -> None:
     app = _steer_app([], None)
+    manager = app.state.project_chat_manager
+    manager.get_chat = lambda _cid: SimpleNamespace(
+        archived=False, pending_queue=[{"id": "e1", "background_batch": "old-batch"}],
+    )
 
     async def declined(chat_id, entry_ids):
         return False
 
-    app.state.project_chat_manager.send_queued_now = declined
+    manager.send_queued_now = declined
+    manager.stop_and_send_queued = declined
+    ids = ["e1"] if interrupt else ["e1", "e2"]
     client = signed_in(TestClient(app))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
-        ws.send_json({"type": "queue_send_now", "entry_ids": ["e1", "e2"]})
-        assert ws.receive_json()["type"] == "queue_send_error"
+        ws.send_json({"type": "queue_send_now", "entry_ids": ids, "interrupt": interrupt})
+        error = ws.receive_json()
+        assert error["type"] == "queue_send_error"
+        assert error["entry_ids"] == ids
+
+
+def test_queue_send_now_duplicate_refusal_identifies_the_missing_entry() -> None:
+    app = _steer_app([], None)
+
+    async def already_sent(chat_id, entry_ids):
+        return False
+
+    app.state.project_chat_manager.send_queued_now = already_sent
+    client = signed_in(TestClient(app))
+    with client.websocket_connect("/ws/chat/chat-1") as ws:
+        ws.send_json({"type": "queue_send_now", "entry_ids": ["gone"]})
+        error = ws.receive_json()
+        assert error["type"] == "queue_send_error"
+        assert error["entry_ids"] == ["gone"]
 
 
 def test_queue_send_now_reports_too_many_entries_without_dispatching() -> None:
@@ -647,7 +684,9 @@ def test_queue_send_now_reports_too_many_entries_without_dispatching() -> None:
     client = signed_in(TestClient(_steer_app(calls, None)))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
         ws.send_json({"type": "queue_send_now", "entry_ids": [f"e{i}" for i in range(101)]})
-        assert ws.receive_json()["type"] == "queue_send_error"
+        error = ws.receive_json()
+        assert error["type"] == "queue_send_error"
+        assert "entry_ids" not in error
     assert calls == []
 
 
@@ -662,7 +701,9 @@ def test_queue_send_now_failure_is_an_error_frame_not_a_crash() -> None:
     client = signed_in(TestClient(app))
     with client.websocket_connect("/ws/chat/chat-1") as ws:
         ws.send_text('{"type":"queue_send_now","entry_ids":["e1"]}')
-        assert ws.receive_json() == {"type": "queue_send_error", "message": "This chat has been archived."}
+        assert ws.receive_json() == {
+            "type": "queue_send_error", "message": "This chat has been archived.", "entry_ids": ["e1"],
+        }
 
 
 # ── Idempotent sends: one logical send, one turn ─────────────────────────

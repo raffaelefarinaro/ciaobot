@@ -1331,18 +1331,22 @@ def settle_runs_for_archived_chat(store: "ScheduleStore", chat_id: str) -> bool:
     for entry in store.list_entries():
         if entry.last_run_chat_id != chat_id:
             continue
-        base = dataclasses.replace(entry)
         if entry.last_status in CHAT_ATTENTION_RUN_STATUSES:
-            entry.last_status = "ok"
+            status = "ok"
         elif entry.last_status == RUN_STATUS_RETRYING:
-            entry.last_status = "error"
+            status = "error"
         else:
             continue
-        try:
-            store.replace(entry, base=base)
-        except ScheduleNotFound:
-            continue
-        changed = True
+        # A retry can finish or a new run can take over between scan and write.
+        def still_current(row: ScheduleEntry, expected: ScheduleEntry = entry) -> bool:
+            return (
+                row.last_dispatch_id == expected.last_dispatch_id
+                and row.last_run_chat_id == chat_id
+                and row.last_status == expected.last_status
+            )
+
+        if store.update_fields(entry.schedule_id, {"last_status": status}, only_if=still_current):
+            changed = True
     return changed
 
 
@@ -2213,13 +2217,20 @@ class ScheduleStore:
         with self._txn():
             return [(e, _revision_token(self._stored_rev(e), e)) for e in self.list_entries()]
 
-    def get_with_revision(self, schedule_id: str) -> tuple[ScheduleEntry, str] | None:
+    def get_with_revision(
+        self, schedule_id: str, *, expected_failure: tuple[str, str] | None = None,
+    ) -> tuple[ScheduleEntry, str] | None:
         """One row and its revision from the same committed state."""
         with self._txn():
             entry = self.get(schedule_id)
             if entry is None:
                 return None
-            return entry, _revision_token(self._stored_rev(entry), entry)
+            revision = _revision_token(self._stored_rev(entry), entry)
+            if expected_failure is not None and (
+                entry.last_status != "error" or (entry.last_dispatch_id, revision) != expected_failure
+            ):
+                raise ScheduleConflict(schedule_id)
+            return entry, revision
 
     def _check_revision(
         self, current: ScheduleEntry, expected: str | None, *, item: dict | None = None
@@ -3902,7 +3913,8 @@ class ScheduleManager:
         return {**result, "status": "started", "chat_id": chat_id or ""}
 
     async def dispatch_now(
-        self, schedule_id: str, *, now: datetime | None = None, agent_hops: int = 0
+        self, schedule_id: str, *, now: datetime | None = None, agent_hops: int = 0,
+        expected_failure: tuple[str, str] | None = None,
     ) -> dict:
         """Trigger a schedule immediately through the chat pipeline.
 
@@ -3918,8 +3930,15 @@ class ScheduleManager:
 
         ``agent_hops`` is the depth of the agent turn that asked for this run;
         this run alone starts at least that deep, and the row keeps its own.
+
+        A confirmed rerun uses the snapshot checked against the failed dispatch
+        id and revision under the store lock, for both interval and regular runs.
         """
-        entry = self._store.get(schedule_id)
+        if expected_failure is None:
+            entry = self._store.get(schedule_id)
+        else:
+            snapshot = self._store.get_with_revision(schedule_id, expected_failure=expected_failure)
+            entry = snapshot[0] if snapshot else None
         if entry is None:
             raise ValueError(f"Schedule '{schedule_id}' not found.")
         if self._agent_run_capped(entry, dataclasses.replace(entry)):
@@ -4172,6 +4191,24 @@ class ScheduleManager:
         for entry in self._store.list_entries():
             base = dataclasses.replace(entry)
             if entry.schedule_id in self._dispatched_ids:
+                continue
+            if entry.last_status == RUN_STATUS_RETRYING:
+                # A confirmed one-shot has no durable timer. If neither a live
+                # turn nor a pending retry owns it, return it to the person.
+                if (entry.web_chat_id or not entry.last_run_chat_id or not self._recoverable_chat
+                        or self._recoverable_chat(entry)):
+                    continue
+                changes = {"last_status": "error"}
+                if slot := dispatch_slot(entry.last_dispatch_id):
+                    changes["last_recovered_on"] = slot
+
+                def orphaned(row: ScheduleEntry, old: ScheduleEntry = entry) -> bool:
+                    return (row.last_status == RUN_STATUS_RETRYING
+                            and row.last_dispatch_id == old.last_dispatch_id
+                            and row.last_run_chat_id == old.last_run_chat_id)
+
+                if self._store.update_fields(entry.schedule_id, changes, only_if=orphaned):
+                    repaired.append(entry.schedule_id)
                 continue
             if (entry.last_status == "ok" and entry.last_dispatch_id
                     and entry.classifying_dispatch_id == entry.last_dispatch_id):

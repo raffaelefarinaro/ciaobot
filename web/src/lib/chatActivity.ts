@@ -334,6 +334,7 @@ export interface MetaPart {
 }
 
 export function traceSummaryMetaParts(steps: ChatMessage[]): MetaPart[] {
+  let agentCount = 0
   let toolCount = 0
   let textCount = 0
   let thinkingCount = 0
@@ -341,6 +342,8 @@ export function traceSummaryMetaParts(steps: ChatMessage[]): MetaPart[] {
   for (const s of steps) {
     if (s.tool_name === '_activity') {
       toolCount += s.content.split('\n').filter(Boolean).length
+    } else if (s.tool_name === '_subagent' && s.subagent) {
+      agentCount += 1
     } else if (s.tool_name === '_thinking') {
       thinkingCount += 1
     } else if (s.tool_name === '_filecard') {
@@ -350,6 +353,13 @@ export function traceSummaryMetaParts(steps: ChatMessage[]): MetaPart[] {
     }
   }
   const parts: MetaPart[] = []
+  if (agentCount) {
+    parts.push({
+      key: 'agents',
+      text: `${agentCount} subagent${agentCount === 1 ? '' : 's'}`,
+      isImportant: true,
+    })
+  }
   if (thinkingCount) {
     parts.push({
       key: 'thoughts',

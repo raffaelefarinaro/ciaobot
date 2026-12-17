@@ -298,6 +298,7 @@ export interface ChatInfo {
   // The failed turn never reached the agent: Retry re-sends the original
   // request (`resend_failed`) instead of recovering with "continue".
   resend_eligible?: boolean
+  replay_eligible?: boolean
   user_turn_count?: number
   local?: boolean
   // Transient UI flag: 'pending' while the server is auto-titling a brand
@@ -317,12 +318,9 @@ export interface ChatInfo {
   // chat receiving the live WS stream. Cleared by the server on answer or
   // turn end.
   pending_permission?: string
-  // Follow-ups parked when a turn ended without flushing them (Stop, error,
-  // question pause, native question, retry, task-board stop). Each entry is
-  // {id, text, images}. Parked entries are never re-seeded by a later send:
-  // they leave only through Send now, edit, remove or reorder, so the list
-  // is the chat's waiting chips.
-  pending_queue?: Array<{ id: string; text: string; images?: string[] }>
+  // Manual holds (Stop, error, question or retry) and automatic holds
+  // while the agent's own reply finishes. Only the latter carry settling.
+  pending_queue?: Array<{ id: string; text: string; images?: string[]; settling?: boolean }>
   pending_takes?: Array<{ entry_id: string; text: string; images?: string[] }>
   retry?: ChatRetryInfo | null
   forked_from_chat_id?: string
@@ -465,6 +463,7 @@ export interface ChatMessage {
   content: string
   timestamp: string
   tool_name?: string
+  workflow_tool_use_id?: string
   is_error?: boolean
   effective_model?: string
   // Populated when tool_name === '_subagent': one subagent call's card, rendered in the
@@ -537,6 +536,7 @@ export type WsEvent =
   | {
       type: 'tool_use';
       tool_name: string;
+      workflow_tool_use_id?: string;
       tool_input?: string;
       tool_use_id?: string;
       parent_tool_use_id?: string;
@@ -559,6 +559,7 @@ export type WsEvent =
   | {
       type: 'tool_result';
       tool_name?: string;
+      workflow_tool_use_id?: string;
       tool_use_id?: string;
       is_error?: boolean;
       detail?: string;
@@ -653,10 +654,10 @@ export type WsEvent =
       already_resolved?: boolean;
     }
   | { type: 'question_resolved'; request_id: string; session_id?: string }
-  | { type: 'queued'; id?: string; text: string; images?: string[]; waiting?: boolean; send_id?: string }
-  | { type: 'queue_state'; queue: Array<{ id: string; text: string; images?: string[]; waiting?: boolean }> }
+  | { type: 'queued'; id?: string; text: string; images?: string[]; waiting?: boolean; settling?: boolean; send_id?: string }
+  | { type: 'queue_state'; queue: Array<{ id: string; text: string; images?: string[]; waiting?: boolean; settling?: boolean }> }
   | { type: 'queue_take_result'; request_id: string; entry_id: string; ok: boolean; text: string; images: string[] }
-  | { type: 'queue_send_error'; message: string }
+  | { type: 'queue_send_error'; message: string; entry_ids?: string[] }
   // Stop cancelled a prompt before the provider picked it up: its user turn
   // never happened. The prompt comes back as a waiting queue entry.
   | { type: 'prompt_cancelled'; turn_index: number }
@@ -714,6 +715,7 @@ export type EventsWsMessage =
   | { type: 'auth_required'; message?: string }
 
 export interface InAppToast {
+  queueEntryIds?: string[]
   notificationEventId?: string
   notificationKind?: 'result' | 'approval' | 'question'
   id: number

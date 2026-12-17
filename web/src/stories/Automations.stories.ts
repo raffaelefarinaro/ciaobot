@@ -108,7 +108,12 @@ const seedFullWorkspace = (pinia: Pinia) => {
     { ...schedule, schedule_id: 'loop', title: 'Check the nightly build', frequency: 'interval', interval_minutes: 5, web_chat_id: 'chat-loop', owner_chat_id: 'chat-loop', expires_at: at(90), max_runs: 12, run_count: 3, next_run: at(2), context_label: 'Fix flaky export test' },
   ] as Schedule[]
   store.schedulesLoaded = true
-  useProjectStore(pinia).chats = [{ chat_id: 'chat-loop', title: 'Fix flaky export test' }] as never
+  useProjectStore(pinia).chats = [
+    { chat_id: 'chat-loop', title: 'Fix flaky export test' },
+    { chat_id: 'chat-brief', title: 'Morning briefing result' },
+    { chat_id: 'chat-care', title: 'Workspace care' },
+    { chat_id: 'chat-run', title: 'Plugin submission' },
+  ] as never
 }
 const seedSchedules = (pinia: Pinia) => {
   const store = useTaskStore(pinia)
@@ -172,7 +177,9 @@ function detailStory(row: Schedule, width?: number): Pick<Story, 'parameters' | 
       const tasks = useTaskStore(pinia)
       tasks.schedules = [row]
       tasks.schedulesLoaded = true
-      useProjectStore(pinia).chats = [{ chat_id: 'chat-brief', title: 'Morning briefing result' }] as never
+      useProjectStore(pinia).chats = row.last_run_chat_id
+        ? [{ chat_id: row.last_run_chat_id, title: `${row.title} result` }] as never
+        : []
     }, `/schedules/${row.schedule_id}`, width),
   }
 }
@@ -442,7 +449,7 @@ export const SchedulesPageFailedSlot: Story = {
   play: async ({ canvas }) => {
     const notice = within(await canvas.findByRole('region', { name: 'Needs attention' }))
     expect(notice.getByRole('link', { name: /Open run chat/ })).toHaveAttribute('href', '/chat/chat-care-failed')
-    expect(notice.queryByRole('button')).toBeNull()
+    expect(notice.getByRole('button', { name: /Run again/ })).toBeEnabled()
     expect(canvas.getByRole('region', { name: 'System routines' })).toHaveTextContent('failed')
   },
 }

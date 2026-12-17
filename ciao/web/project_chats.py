@@ -195,6 +195,16 @@ class ChatTurnClosingError(RuntimeError):
     """The foreground still owns the broker but can no longer accept a send."""
 
 
+@dataclass(frozen=True)
+class NativeQueueHold:
+    """Send now was refused, but the ordered reader still owns delivery."""
+
+    queue: list[dict]
+
+    def __bool__(self) -> Literal[False]:
+        return False
+
+
 class AgentSurfaceUnavailableError(RuntimeError):
     """Raised when a turn cannot be built because the control plane is down.
 
@@ -372,6 +382,7 @@ from ciao.web.chat_broker import (
     TurnReference,
     edit_pending_list,
     excludes_queue_evidence,
+    public_queue,
     queued_prompt_parts,
     transcript_input_origin,
     remove_pending_list,
@@ -590,16 +601,19 @@ def _stored_retry_prompt_parts(row: dict[str, Any]) -> PromptParts:
 
 
 def _stored_failure_resend(value: object) -> dict:
-    """A saved unsent-failure request, or {} when the record is not one."""
+    """Keep ambiguous requests distinct even when opened by an older engine."""
     if not isinstance(value, dict):
         return {}
-    prompt = value.get("prompt")
+    if ("prompt" in value) == ("replay_prompt" in value):
+        return {}
+    key = "prompt" if "prompt" in value else "replay_prompt"
+    prompt = value[key]
     images = value.get("images")
     if not isinstance(prompt, str) or not prompt.strip():
         return {}
     if not isinstance(images, list) or not all(isinstance(ref, str) for ref in images):
         return {}
-    return {"prompt": prompt, "images": list(images), "unattended": value.get("unattended") is True}
+    return {key: prompt, "images": list(images), "unattended": value.get("unattended") is True}
 
 
 def _recovery_state(marker: object) -> str:
@@ -1100,10 +1114,8 @@ class ChatInfo:
     # last turn did not fail; cleared when a new turn starts.
     last_error: str = ""
     failure_id: str = ""
-    # The failed turn's request when its prompt never reached the agent
-    # (``{"prompt", "images", "unattended"}``), else empty. Set with
-    # ``failure_id``; a Retry then re-sends it instead of "continue"
-    # (``resend_unsent_failure``).
+    # Saved with failure_id: prompt (unsent) OR replay_prompt (may have run,
+    # explicit confirmation required), plus images and unattended provenance.
     failure_resend: dict = field(default_factory=dict)
     # restart_resume.PROCESS_TOKEN of the process running this chat's turn, set
     # when a turn starts and cleared when it ends; a foreign token at boot is a
@@ -1346,6 +1358,15 @@ class ChatInfo:
         turn_id = self.user_turn_ids.get(str(index))
         return (index, turn_id) if 0 <= index < self.user_turn_count and turn_id else None
 
+    def can_resend_failure(self, *, confirm_replay: bool) -> bool:
+        key = "replay_prompt" if confirm_replay else "prompt"
+        return bool(
+            not self.archived and self.memory_draft is None
+            and self.failure_resend.get(key) and self.last_error
+            and self.failure_id and self.last_response_status == "error"
+            and self.retry_status != "pending" and not (confirm_replay and self.session_id)
+        )
+
     def to_dict(self, *, local: bool | None = None) -> dict:
         self.taken_edits = [entry for entry in self.taken_edits
                             if time.monotonic() - entry["taken_at"] < _TAKEN_EDIT_TTL_S][-_MAX_TAKEN_EDITS:]
@@ -1370,12 +1391,8 @@ class ChatInfo:
                                       and not self.failure_resend
                                       and (self.retry_status != "pending" or
                                            isinstance(self.retry_recovery, dict) and self.retry_recovery.get("mode") == "continue" and self.retry_recovery.get("state") == "active")),
-            # The failed turn never reached the agent: a Retry re-sends the original
-            # request (``resend_unsent_failure``) rather than recovering with "continue".
-            "resend_eligible": bool(not self.archived and self.memory_draft is None
-                                    and self.failure_resend and self.last_error
-                                    and self.failure_id and self.last_response_status == "error"
-                                    and self.retry_status != "pending"),
+            "resend_eligible": self.can_resend_failure(confirm_replay=False),
+            "replay_eligible": self.can_resend_failure(confirm_replay=True),
             "title_status": self.title_status,
             "actions": [action_payload(a) for a in self.actions],
             "pending_question": self.pending_question,
@@ -1385,6 +1402,7 @@ class ChatInfo:
                     "id": str(entry.get("id", "")),
                     "text": str(entry.get("text", "")),
                     "images": [str(ref) for ref in (entry.get("images") or [])],
+                    **({"settling": True} if entry.get("background_batch") else {}),
                 }
                 for entry in self.pending_queue
             ],
@@ -7966,6 +7984,7 @@ class ProjectChatManager:
                     stream.publish_pending()
         return {
             "type": "queued", "id": entry["id"], "text": text, "images": entry["images"],
+            **({"settling": True} if not live else {}),
             "waiting": not live, **({"send_id": send_id} if send_id else {}),
         }
 
@@ -7986,6 +8005,17 @@ class ProjectChatManager:
         stream.adopt_waiting([entry for entry in entries if not self._ordinary_queue_entry(entry)])
         stream.publish_pending()
 
+    def _ensure_followup_reader(self, chat: ChatInfo) -> None:
+        # A late event may have arrived after a drain ended. Only the ordered
+        # reader can certify idle; never infer it from an absent broker stream.
+        service = self._providers.get(chat.chat_id)
+        if (
+            getattr(service, "can_drain", False)
+            and not self._streaming.teardown_unsettled(chat.chat_id)
+            and not self._shutting_down
+        ):
+            self._start_between_turns_drain(chat.chat_id, chat.project_id)
+
     def _resume_background_followups(self, chat_id: str) -> None:
         chat = self._chats.get(chat_id)
         if chat is None or self._restart_draining or self._shutting_down:
@@ -7997,8 +8027,11 @@ class ProjectChatManager:
             self._drop_followup_owner(chat_id)
             return
         stream = self._broker.get(chat_id)
+        if self._native_followups_unsettled(chat_id):
+            self._ensure_followup_reader(chat)
+            return
         if (
-            (stream is not None and not stream.background) or self._person_followups_held(chat_id)
+            (stream is not None and not stream.background) or self._wake_holds_foreground(chat_id)
             or chat.pending_question or chat.pending_permission
             or (chat.retry_status == "pending" and (chat.memory_draft is None or chat.retry_recovery != ""))
         ):
@@ -8133,7 +8166,7 @@ class ProjectChatManager:
         if stream is None:
             if self._streaming.pending_stop_handoff(chat_id) is not None:
                 return False
-            return await self.send_queued_now(chat_id, [entry_id])
+            return bool(await self.send_queued_now(chat_id, [entry_id]))
         if stream.user_stopped:
             return False
 
@@ -8159,9 +8192,9 @@ class ProjectChatManager:
             or self._stop_count(chat_id) != stop_count + 1
         ):
             return False
-        return await self.send_queued_now(chat_id, [entry_id])
+        return bool(await self.send_queued_now(chat_id, [entry_id]))
 
-    async def send_queued_now(self, chat_id: str, entry_ids: list[str]) -> bool:
+    async def send_queued_now(self, chat_id: str, entry_ids: list[str]) -> bool | NativeQueueHold:
         """Send waiting entries now, or move them into the live queue.
 
         With a live foreground turn, the named waiting entries move into that
@@ -8169,26 +8202,30 @@ class ProjectChatManager:
         With no live turn, they start a turn: texts joined with a blank line,
         images in list order. The turn keeps an origin only when every entry
         shares it. Overflow past the send-id cap stays waiting. Returns True
-        when any named waiting entry was adopted or sent.
+        when any named waiting entry was adopted or sent. A native hold
+        carries the still-owned queue; other refusals return False.
         """
         stream = self._broker.get(chat_id)
         chat = self._chats.get(chat_id)
         if chat is None or chat.archived:
             return False
         wanted = set(entry_ids)
+        selected = [e for e in chat.pending_queue if e.get("id") in wanted]
+        if not selected:
+            return False
         # Automatic batch ownership orders automatic follow-ups. It doesn't
         # prevent the person from explicitly sending a different entry.
         if (
             self._background_followup_scope(chat) is not None
             and self._native_followups_unsettled(chat_id)
-            and any(
-                entry.get("id") in wanted and entry.get("origin", "") in {"", "retry"}
-                for entry in chat.pending_queue
-            )
+            and any(entry.get("origin", "") in {"", "retry"} for entry in selected)
         ):
-            return False
-        selected = [e for e in chat.pending_queue if e.get("id") in wanted]
-        if not selected:
+            self._ensure_followup_reader(chat)
+            batch = self._background_followup_owner(chat)
+            if batch and len(selected) == len(wanted) and all(
+                entry.get("background_batch") == batch for entry in selected
+            ):
+                return NativeQueueHold(public_queue(stream.pending if stream else [], chat.pending_queue))
             return False
         live = stream if stream is not None and not stream.background else None
         overflow: list[dict] = []
@@ -9229,49 +9266,44 @@ class ProjectChatManager:
             live.network_retry_armed = True
         return "armed"
 
-    def resend_unsent_failure(self, chat_id: str, failure_id: str) -> ChatStream | None:
-        """Re-send the request of a failed turn whose prompt never reached the agent.
-
-        The person's Retry on such a failure: nothing ran, so the original
-        request is sent again as it was (a "continue" would answer a turn the
-        agent never saw). Goes through the literal retry slot, so it fires as
-        a Retry turn with the failed turn's author and unattended flag. Returns
-        the started stream, or None when the failure changed, a retry is
-        already pending, or the chat is busy.
-        """
+    def resend_failed_turn(
+        self, chat_id: str, failure_id: str, *, confirm_replay: bool = False,
+    ) -> ChatStream | None:
+        """Replay the exact failed request with its original provenance on a person's Retry."""
         chat = self._chats.get(chat_id)
-        if chat is None or chat.archived or chat.memory_draft is not None:
+        if chat is None or not chat.can_resend_failure(confirm_replay=confirm_replay):
             return None
         resend = chat.failure_resend
-        if (
-            not resend or not failure_id or chat.failure_id != failure_id
-            or chat.last_response_status != "error" or chat.retry_status == "pending"
-            or self._broker.get(chat_id) is not None
-        ):
+        if (chat.failure_id != failure_id or self._broker.get(chat_id) is not None
+                or self._native_followups_unsettled(chat_id) or self._retired_memory_session(chat)):
             return None
-        prompt = str(resend.get("prompt") or "")
+        prompt = resend["replay_prompt" if confirm_replay else "prompt"]
         unattended = resend.get("unattended") is True
         provenance = self._failed_turn_provenance(chat)
         origin = str(provenance.get("origin") or "")
-        armed = self.set_chat_retry(
-            chat_id,
-            prompt,
-            image_refs=list(resend.get("images") or []),
-            reason=chat.last_error or "retry",
-            unattended=unattended,
-            _prompt_parts=() if unattended else ((origin, prompt.strip()),),
-            _provenance=provenance,
-            require_empty=True,
-        )
-        if armed is None:
+        images = []
+        for ref in resend["images"]:
+            attachment = self.resolve_image_ref(ref)
+            if attachment is None:
+                return None
+            images.append(attachment)
+        # Commit the new turn and consume its failure together. Never leave an
+        # hourly retry behind a one-shot click, even if the engine exits.
+        try:
+            stream = self.start_stream(
+                chat_id, prompt, images=images or None, is_retry=True, unattended=unattended,
+                origin=origin or "retry", hops=int(provenance.get("hops", 0) or 0),
+                _archive_prompt_parts=() if unattended else ((origin, prompt.strip()),),
+                _failed_turn_expected={
+                    "failure_id": failure_id, "failure_resend": resend, "archived": False,
+                    "last_response_status": "error", "session_id": chat.session_id,
+                    "user_turn_count": chat.user_turn_count, "retry_status": chat.retry_status,
+                },
+            )
+        except RecoveryLifecycleConflict:
             return None
-        stream = self.try_chat_retry_now(chat_id, schedule_id=armed.retry_schedule_id, _resend_failure=True)
-        if stream is None:
-            # Never leave an hourly retry behind a click that did not start.
-            try:
-                self.stop_chat_retry(chat_id, allow_recovery=False, schedule_id=armed.retry_schedule_id)
-            except ValueError:
-                logger.info("chat %s: the unstarted resend's retry already changed", chat_id)
+        if chat.schedule_id and origin == "schedule" and self._broker.get(chat_id) is stream:
+            self._reopen_failed_run(chat)
         return stream
 
     def _exhaust_network_retry(self, chat: ChatInfo) -> None:
@@ -9343,7 +9375,6 @@ class ProjectChatManager:
 
     def try_chat_retry_now(
         self, chat_id: str, *, schedule_id: str | None = None, _confirmed_draft: bool = False,
-        _resend_failure: bool = False,
     ) -> ChatStream | None:
         """Start the saved retry prompt immediately if the chat is idle.
 
@@ -9453,7 +9484,7 @@ class ProjectChatManager:
         # and records the new author. A later conversation in this chat is
         # not a replay of the scheduled work.
         schedule_replay = False
-        if chat.schedule_id and chat.failure_id and (firing_expected is not None or _resend_failure):
+        if chat.schedule_id and chat.failure_id and firing_expected is not None:
             index = chat.user_turn_count - 1
             while index > 0 and chat.user_turn_origin.get(str(index)) == "retry":
                 index -= 1
@@ -9883,6 +9914,7 @@ class ProjectChatManager:
         _queued_followup: dict | None = None,
         _send_now_entries: list[dict] | None = None,
         _reload_continuation: bool = False,
+        _failed_turn_expected: dict[str, Any] | None = None,
     ) -> ChatStream:
         """Start (or return the in-flight) ChatStream for this chat.
 
@@ -10074,7 +10106,10 @@ class ProjectChatManager:
                             chat_meta.record_send_ids(turn_index, [
                                 sid for entry in queue_entries for sid in _entry_send_ids(entry)
                             ])
-                if not is_retry and not (compact or _reload_continuation):
+                if _failed_turn_expected is not None:
+                    if not self._save_checked(reason="registry_mutation", _firing_expected=(chat_id, _failed_turn_expected)):
+                        raise RecoveryLifecycleConflict("The failed turn changed before replay.")
+                elif not is_retry and not (compact or _reload_continuation):
                     if not self._save_checked(reason="registry_mutation", _unrelated_turn=chat_id):
                         raise ValueError("recovery is in flight")
                 else:
