@@ -1247,3 +1247,51 @@ async def test_archive_stops_reclaiming_after_a_timeout_for_the_same_chat(
     assert [c["method"] for c in read_calls(calls)].count("initialize") == 1
     assert not journals[0].exists()
     assert journals[1].exists() and journals[2].exists()
+
+
+async def test_archive_keeps_native_logs_after_a_failed_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4108: a failed turn's native session log stays on disk when its chat is archived."""
+    from ciao import claude_sessions
+    from ciao.providers.acp.session import journal_file
+
+    session = "77777777-7777-7777-7777-777777777777"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
+    pcm = _make_manager(tmp_path)
+    project = pcm.create_project("failed-archive", workspace="work")
+    chat = pcm.create_chat(project.project_id, title="failed")
+    chat.provider = "claude"
+    chat.session_id = session
+    chat.last_response_status = "error"
+    chat.last_error = "claude could not complete the turn."
+    pcm._transcripts.record_turn(
+        AgentRequest(prompt="hello", model="sonnet", mode="auto", provider="claude"),
+        ctx=ChatContext.for_web(chat.chat_id),
+        response_text="claude could not complete the turn.",
+        effective_model="sonnet",
+        session_id=session,
+        usage={},
+        quota={},
+        input_kind="text",
+        provider="claude",
+        is_error=True,
+    )
+    journal = journal_file(pcm._config.state_path.parent, "claude", session)
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_text("{}\n", encoding="utf-8")
+    root = pcm._agent_root_for_chat(chat.chat_id)
+    key = claude_sessions.project_key_for_directory(str(root))
+    native = tmp_path / "claude-config" / "projects" / key / f"{session}.jsonl"
+    native.parent.mkdir(parents=True, exist_ok=True)
+    native.write_text("{}\n", encoding="utf-8")
+
+    async def unexpected_delete(*_args: object, **_kwargs: object) -> bool:
+        raise AssertionError("an archived failed chat must keep its native session logs")
+
+    monkeypatch.setattr("ciao.providers.acp.agents.ClaudeAcpProvider.delete_session", unexpected_delete)
+    await asyncio.wait_for(pcm.archive_chat(chat.chat_id), 10)
+
+    assert chat.archived is True
+    assert journal.exists()
+    assert native.exists()

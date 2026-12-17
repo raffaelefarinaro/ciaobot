@@ -7732,6 +7732,13 @@ export const useProjectStore = defineStore('projects', () => {
             persistUnread()
           }
         }
+        if (event.warning) {
+          msgs.push({
+            role: 'system',
+            content: event.warning,
+            timestamp: finishedAt,
+          })
+        }
         messages.value[chatId] = normalizeMessages([...msgs])
         const last = messages.value[chatId].at(-1)
         const successful = !event.is_error && !event.stopped && !event.background_progress

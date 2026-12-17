@@ -1435,6 +1435,118 @@ async def test_managed_prompt_error_without_kind(
 
 
 @pytest.mark.asyncio
+async def test_managed_failure_after_streamed_answer_keeps_it_with_warning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """#4108: an error after the final answer streamed keeps the answer and warns."""
+    private = "SECRET_AFTER_ANSWER_4110"
+    config, _ = _install(
+        monkeypatch, tmp_path,
+        initialize={"mcpCapabilities": {"http": True}}, sessions=["sess-1"],
+        prompts=[{"steps": [
+            {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "The complete answer."}}},
+            {"prompt_error": {"code": -32603, "message": f"API Error: 500 {private}"}},
+        ]}],
+    )
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work", provider="fake")
+    original = AcpSession.open.__func__
+
+    async def discovered(cls, *args, **kwargs):
+        opened = await original(cls, *args, **kwargs)
+        assert registry.mark_discovered(kwargs["managed_mcp"].bearer)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
+    service = ProviderService(config)  # type: ignore[arg-type]
+    try:
+        events = await _turn(service, _request(managed_mcp=ManagedMcpAttachment(
+            "http://127.0.0.1:123/mcp", principal.token_id, token, registry)))
+        kept = events[-1]
+        assert isinstance(kept, ResultEvent)
+        assert kept.is_error is False and kept.result == "The complete answer."
+        assert kept.warning.startswith("Warning:") and "The answer is kept." in kept.warning
+        assert private not in repr(events) and private not in kept.warning
+        assert private not in caplog.text and token not in caplog.text
+        rows = SessionJournal.read(journal_file(config.state_path.parent, "fake", "sess-1"))
+        assert any(row.get("type") == "result" and row.get("warning") == kept.warning for row in rows)
+    finally:
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_unclassified_managed_failure_logs_safe_diagnostics(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """No-kind failures log the stream/CLI state and redacted stderr, never message text."""
+    private = "SECRET_UNCLASSIFIED_4111"
+    config, _ = _install(
+        monkeypatch, tmp_path,
+        initialize={"mcpCapabilities": {"http": True}}, sessions=["sess-1"],
+        stderr=["adapter failed access_token=abc123secret"],
+        prompts=[{"steps": [{"prompt_error": {"code": -32603, "message": f"private {private}"}}]}],
+    )
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work", provider="fake")
+    original = AcpSession.open.__func__
+
+    async def discovered(cls, *args, **kwargs):
+        opened = await original(cls, *args, **kwargs)
+        assert registry.mark_discovered(kwargs["managed_mcp"].bearer)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
+    service = ProviderService(config)  # type: ignore[arg-type]
+    try:
+        events = await _turn(service, _request(managed_mcp=ManagedMcpAttachment(
+            "http://127.0.0.1:123/mcp", principal.token_id, token, registry)))
+        failure = events[-1]
+        assert isinstance(failure, ResultEvent) and failure.is_error
+        assert "stream=ended" in caplog.text
+        assert "cli=running" in caplog.text
+        assert "stderr=adapter failed access_token=[redacted]" in caplog.text
+        assert "private" not in caplog.text and private not in caplog.text
+        assert "abc123secret" not in caplog.text and token not in caplog.text
+    finally:
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_managed_failure_after_commentary_only_stays_an_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """Text before a tool call is not a final answer: a failure after it stays an error."""
+    config, _ = _install(
+        monkeypatch, tmp_path,
+        initialize={"mcpCapabilities": {"http": True}}, sessions=["sess-1"],
+        prompts=[{"steps": [
+            {"update": _TEXT},
+            {"update": {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read", "status": "in_progress"}},
+            {"prompt_error": {"code": -32603, "message": "failed"}},
+        ]}],
+    )
+    registry = AgentSessionRegistry()
+    token, principal = registry.issue(chat_id="chat", project_id="project", workspace="work", provider="fake")
+    original = AcpSession.open.__func__
+
+    async def discovered(cls, *args, **kwargs):
+        opened = await original(cls, *args, **kwargs)
+        assert registry.mark_discovered(kwargs["managed_mcp"].bearer)
+        return opened
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discovered))
+    service = ProviderService(config)  # type: ignore[arg-type]
+    try:
+        events = await _turn(service, _request(managed_mcp=ManagedMcpAttachment(
+            "http://127.0.0.1:123/mcp", principal.token_id, token, registry)))
+        failure = events[-1]
+        assert isinstance(failure, ResultEvent) and failure.is_error
+        assert failure.result.startswith("fake could not complete the turn.")
+    finally:
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("error", "expected"),
     [

@@ -395,6 +395,7 @@ class StreamOutcome:
     # cancellation, so transcript, announcement and retry decisions must all
     # treat it as non-error and partial.
     stopped: bool = False
+    warning: str = ""
     effective_model: str = ""
     usage: dict[str, str] = field(default_factory=dict)
     quota: dict[str, str] = field(default_factory=dict)
@@ -1798,6 +1799,7 @@ class ChatStreaming:
                 outcome.response_text = event.result
                 outcome.had_error = bool(event.is_error)
                 outcome.stopped = bool(event.stopped)
+                outcome.warning = event.warning
                 outcome.effective_model = event.effective_model or chat.model
                 # An ACP agent picks its own model when the chat has none; the chat keeps what it resolved.
                 descriptor = provider_registry.get(chat.provider)
@@ -1976,6 +1978,7 @@ class ChatStreaming:
                 is_error=bool(terminal.is_error),
                 is_partial=bool(terminal.stopped),
                 foreground_origin=origin,
+                warning=terminal.warning,
             )
             journal.mark_committed()
         except Exception:
@@ -2277,6 +2280,7 @@ class ChatStreaming:
             response_text = outcome.response_text
             had_error = outcome.had_error
             stopped = outcome.stopped
+            result_warning = outcome.warning
             effective_model = outcome.effective_model
             usage = outcome.usage
             quota = outcome.quota
@@ -2312,6 +2316,7 @@ class ChatStreaming:
                     # short rather than as a finished answer.
                     is_partial=stopped,
                     foreground_origin=origin,
+                    warning=result_warning,
                 )
                 if (draft is not None and chat.memory_draft == draft and not (had_error or stopped)
                         and any(isinstance(event, ResultEvent) for event in outcome.events)):
@@ -2469,6 +2474,7 @@ class ChatStreaming:
                 is_error=bool(event.is_error),
                 is_partial=bool(event.stopped),
                 origin="background_run",
+                warning=event.warning,
             )
         except Exception:
             logger.exception("Failed to record the wake turn for chat %s", chat_id)

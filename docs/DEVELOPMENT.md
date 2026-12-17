@@ -1149,8 +1149,18 @@ JSON-RPC code, **not** an HTTP status or a shell exit code. The chat and log
 use fixed explanations for known adapter errors. When a prompt fails without
 a recognized kind, the engine checks for specific API status, timeout and
 Claude Code exit prefixes. Otherwise it reports an unclassified adapter error.
-Raw messages can include conversation text and are deliberately omitted.
-`connection_alive` describes the adapter, not the upstream API or its CLI child.
+For a managed failure with no kind, the same log adds only private-text-free
+markers from the Claude session tail (`result_subtype`, `terminal_reason`,
+`stop_reason`), whether the prompt stream ended (`stream=ended`) or the CLI
+exited (`cli=exited` with `cli_exit_code` when known), and the redacted adapter
+`stderr` tail. Raw messages can include conversation text and are deliberately
+omitted. `connection_alive` describes the adapter, not the upstream API or its
+CLI child. When the answer had already fully streamed (a complete Claude
+session marker for this prompt) and the adapter fails after it, the provider
+keeps the streamed answer as a successful result with a fixed `warning` notice
+instead of replacing it with the failure sentence. A failed turn's native
+session log (Claude's JSONL, the ACP journal, or the provider's store) is kept
+when its chat is archived so the failure stays diagnosable.
 
 #### Managed-MCP provider evidence helper (#3822)
 

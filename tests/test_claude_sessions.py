@@ -217,3 +217,33 @@ def test_delete_session_file_unlinks_a_symlinked_session_file_without_touching_i
 
     assert not jsonl.is_symlink() and not jsonl.exists()
     assert target.exists()
+
+
+def test_session_turn_tail_reads_only_protocol_markers(claude_home: Path) -> None:
+    from ciao.claude_sessions import SessionTurnTail, session_turn_tail
+
+    target = claude_home / "projects" / SLUG / f"{SESSIONS['tool_use']}.jsonl"
+    target.write_text(
+        "\n".join(json.dumps(row) for row in [
+            {"type": "assistant", "message": {"role": "assistant", "content": "private words", "stop_reason": "tool_use"}, "timestamp": "2026-01-01T10:00:00.000Z"},
+            {"type": "result", "subtype": "success", "terminal_reason": "completed", "stop_reason": "end_turn", "result": "private final answer"},
+            {"type": "system", "subtype": "stop_hook_summary", "preventedContinuation": False, "hookErrors": [], "failedHookErrorIndexes": []},
+            {"type": "assistant", "message": {"role": "assistant", "content": "answer", "stop_reason": "end_turn"}, "timestamp": "2026-01-01T10:00:02.000Z"},
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    tail = session_turn_tail(SESSIONS["tool_use"], CWD)
+    assert tail == SessionTurnTail(
+        result_subtype="success",
+        terminal_reason="completed",
+        stop_reason="end_turn",
+        assistant_timestamp="2026-01-01T10:00:02.000Z",
+        found=True,
+    )
+
+
+def test_session_turn_tail_is_empty_for_an_absent_or_invalid_session(claude_home: Path) -> None:
+    from ciao.claude_sessions import SessionTurnTail, session_turn_tail
+
+    assert session_turn_tail("not-a-uuid", CWD) == SessionTurnTail()
+    assert session_turn_tail(SESSIONS["tool_use"], CWD) == SessionTurnTail()
