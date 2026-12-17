@@ -1,4 +1,4 @@
-"""A native OpenCode continuation has no grant; a managed follow-up must get its own."""
+"""A native continuation gets its own scoped grant; managed follow-ups get a fresh one."""
 
 import asyncio
 from unittest.mock import AsyncMock
@@ -14,6 +14,117 @@ from tests.acp_helpers import write_scenario
 from tests.test_acp_agents import _CHILD, _child_status
 from tests.test_acp_provider import _text_turn, _until
 from tests.test_chat_teardown_refusal import _chat, _make_manager
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["self", "other"])
+async def test_native_late_reply_can_archive_with_its_grant(tmp_path, monkeypatch, target) -> None:
+    pcm = _make_manager(tmp_path)
+    pcm._config.persist_workspace_registry()
+    project = pcm.create_project("late-archive", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="Archive late", provider="opencode")
+    chat.model = ""
+    cid = chat.chat_id
+    other = pcm.create_chat(project.project_id, title="Other chat", provider="claude") if target == "other" else None
+    if other is not None:
+        from ciao.models import AgentRequest, ChatContext
+
+        pcm._transcripts.record_turn(
+            AgentRequest(prompt="Brief", model="sonnet", mode="auto", resume_session=None, images=[]),
+            ctx=ChatContext.for_web(other.chat_id), response_text="Finished",
+            effective_model="sonnet", session_id="session", usage={}, quota={},
+            input_kind="text", provider=other.provider,
+        )
+    plane = CiaoControlPlane(pcm._config, project_chat_manager=pcm, schedule_manager=None)
+    service = pcm._mcp_service
+    service.bind(plane)
+
+    spec, _ = write_scenario(
+        tmp_path, provider_id="opencode", sessions=["ses_root"],
+        initialize={"mcpCapabilities": {"http": True}, "loadSession": True},
+        spec_extension_notifications=OPENCODE.extension_notifications,
+        spec_continues_after_shell=True, spec_quiet_period_s=0.2,
+        prompts=[_text_turn("Checking CI")],
+    )
+    monkeypatch.setattr(OpencodeAcpProvider, "spec", spec)
+    monkeypatch.setattr(OpencodeAcpProvider, "delete_session", AsyncMock(return_value=True))
+    monkeypatch.setattr(pcm, "run_archive_postprocess", AsyncMock())
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    app = create_app(pcm._config, mcp_service=service)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    credentials: list[str] = []
+    sessions: list[AcpSession] = []
+    gate = asyncio.Event()
+    original_open = AcpSession.open.__func__
+    original_prompt = AcpSession.prompt
+
+    async def rpc(method, params):
+        return await http.post(service.mcp_url, headers={
+            "Authorization": f"Bearer {credentials[-1]}", "Accept": "application/json, text/event-stream",
+        }, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+
+    async def discover(cls, *args, **kwargs):
+        session = await original_open(cls, *args, **kwargs)
+        credentials.append(kwargs["managed_mcp"].bearer)
+        (await rpc("tools/list", {})).raise_for_status()
+        return session
+
+    async def gated_prompt(session, *args, **kwargs):
+        async for event in original_prompt(session, *args, **kwargs):
+            yield event
+            if not gate.is_set():
+                sessions.append(session)
+                await gate.wait()
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discover))
+    monkeypatch.setattr(AcpSession, "prompt", gated_prompt)
+
+    async def call(verb, **args):
+        response = await rpc("tools/call", {"name": "chat", "arguments": {"action": verb, **args}})
+        response.raise_for_status()
+        return response.json()["result"]["structuredContent"]
+
+    async with app.router.lifespan_context(app), httpx.AsyncClient(transport=transport) as http:
+        first = pcm.start_stream(cid, "Check CI and archive this chat if green")
+        provider = pcm._get_provider(cid)
+        try:
+            await _until(lambda: sessions or first.done)
+            assert sessions, chat.last_response
+            native = sessions[0]
+            native.on_ext(_CHILD, _child_status("ses_child", "created"), provider.provider.ext_update)
+            gate.set()
+            await _until(lambda: first.done and pcm._broker.get(cid) is None)
+            native.on_ext(_CHILD, _child_status("ses_child", "completed"), provider.provider.ext_update)
+            native.on_update({"sessionId": "ses_root", **_text_turn("CI passed")["steps"][0]})
+            await _until(lambda: pcm._broker.get(cid) is not None and pcm._broker.get(cid).background)
+            late = pcm._broker.get(cid)
+            assert late.managed_mcp is not None
+            if other is not None:
+                receipt = await call("archive", chat_id=other.chat_id)
+                assert receipt["ok"], receipt
+                assert not receipt["data"].get("deferred", False)
+                assert other.archived and not chat.archived
+            else:
+                receipt = await call("archive")
+                assert receipt["ok"], receipt
+                assert receipt["data"]["deferred"] is True
+            if native.late_turn_open:
+                native._close_late()
+            if other is not None:
+                await _until(lambda: pcm._broker.get(cid) is None)
+                closed = await rpc("tools/call", {"name": "chat", "arguments": {"action": "update", "title": "Closed"}})
+                assert closed.status_code == 409
+                assert pcm.get_chat(cid).title != "Closed"
+            else:
+                await _until(lambda: chat.archived)
+                transcript = (tmp_path / chat.archive_path).read_text()
+                assert "CI passed" in transcript
+            assert not late.managed_mcp.registry.execution_active(late.managed_mcp.bearer)
+        finally:
+            gate.set()
+            await provider.disconnect()
+            await pcm.stop_provider_reaper()
 
 
 @pytest.mark.parametrize("action", ["archive", "follow_up"])
@@ -112,10 +223,8 @@ async def test_fresh_managed_turn_after_completion(tmp_path, monkeypatch, path, 
                 await _until(lambda: pcm._broker.get(cid) is not None)
                 assert pcm._broker.get(cid).background
             if path == "late_call":
-                verb = "archive" if action == "archive" else "create"
-                late = await rpc("tools/call", {"name": "chat", "arguments": {"action": verb}})
-                assert late.status_code == 409
-                assert "www-authenticate" not in late.headers
+                updated = await call("update", title="Late reply")
+                assert updated["ok"], updated
             await _until(lambda: check["completed_at"])
             assert check["status"] == "completed", check
             await _until(lambda: len(sessions) == 2 or pcm._broker.get(cid) is None)

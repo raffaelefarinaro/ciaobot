@@ -1318,8 +1318,10 @@ dispatch, and cannot stop another loop.
 
 `chat {action:'follow_up'}` arranges one fresh managed turn after tracked
 background work. Like an archive review, it uses a fixed engine prompt,
-cannot schedule itself again, and keeps the original run's budget. Test both
-native late results and host notifications in `tests/test_archive_after_background.py`.
+cannot schedule itself again, and keeps the original run's budget. Provider-native
+late turns receive their own scoped grant while open and close it when the late
+turn ends. Test late turns that call managed actions themselves and both native
+late results and host notifications in `tests/test_archive_after_background.py`.
 `chat {action:'archive'}` defers self-archive until successful completion.
 With another chat's ID it archives an idle target directly, revalidating
 the caller's execution and the target's state before publishing the transcript.

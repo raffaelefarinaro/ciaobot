@@ -530,6 +530,8 @@ class AcpProvider(BaseProvider):
         self._broker: PermissionBroker | None = None
         self._key: tuple[bool, str, str] | None = None
         self._managed_attachment: ManagedMcpAttachment | None = None
+        self._late_managed_attachment: ManagedMcpAttachment | None = None
+        self._managed_unattended = True
         # The managed MCP credential this process was started with, and the
         # registry it is linked in. Each turn links its own grant to it, so a
         # turn reuses the process instead of respawning it.
@@ -620,6 +622,7 @@ class AcpProvider(BaseProvider):
                 await self.disconnect()
             if attachment is not None:
                 self._managed_attachment = attachment
+                self._managed_unattended = bool(request.unattended)
             if self._connection is None:
                 phase = "connection_start"
                 if self.spec.binary in adapter_install.ADAPTERS and await asyncio.to_thread(
@@ -976,6 +979,8 @@ class AcpProvider(BaseProvider):
             self._client.broker = None
             raise
         opened.continuation_hook = self._continuation_notice
+        opened.late_turn_hook = self._arm_late_managed_turn
+        opened.late_turn_close_hook = self._close_late_managed_turn
         opened.shells_hook = self._shells_changed
         self._session = opened
         self._broker = broker
@@ -1067,6 +1072,39 @@ class AcpProvider(BaseProvider):
         if hook is not None:
             hook()
 
+    def _arm_late_managed_turn(self) -> None:
+        hook = self.late_turn_hook
+        link = self._mcp_link
+        if hook is None or link is None:
+            return
+        attachment = hook()
+        if attachment is None:
+            return
+        registry, credential = link
+        attachment_registry = attachment.registry
+        if attachment_registry is None or attachment_registry is not registry:
+            return
+        if not attachment_registry.begin_late_execution(
+            credential, attachment.bearer, unattended=self._managed_unattended,
+        ):
+            attachment_registry.revoke(attachment.bearer)
+            return
+        self._late_managed_attachment = attachment
+
+    def _close_late_managed_turn(self) -> None:
+        attachment = self._late_managed_attachment
+        link = self._mcp_link
+        if attachment is None or link is None:
+            return
+        link_registry, credential = link
+        attachment_registry = attachment.registry
+        if attachment_registry is not None and attachment_registry is link_registry:
+            attachment_registry.finish_late_execution(credential, attachment.bearer)
+
+    @property
+    def late_managed_attachment(self) -> ManagedMcpAttachment | None:
+        return self._late_managed_attachment
+
     @property
     def running_shells(self) -> int:
         # A dead agent process runs no shells we can still see end: count none rather than a stale set.
@@ -1147,6 +1185,9 @@ class AcpProvider(BaseProvider):
         if attachment is not None and attachment.registry is not None:
             attachment.registry.end_execution(attachment.bearer)
             attachment.registry.revoke(attachment.bearer)
+        late, self._late_managed_attachment = self._late_managed_attachment, None
+        if late is not None and late.registry is not None:
+            late.registry.revoke(late.bearer)
         link, self._mcp_link = self._mcp_link, None
         if link is not None:
             link[0].unlink(link[1])

@@ -83,11 +83,16 @@ carried by the session.
   `chat {action:'follow_up'}` requests one managed continuation for previously
   authorized work; `after_background:true` on self-archive requests an archive
   review using the same mechanism. Both must be requested while
-  a person’s turn has tracked background work. A native drain may finish
-  during that wait; it receives no grant. The engine rechecks the original
-  execution, session, workspace lifetime and absence of newer user activity
-  before starting the review with its own grant. Only a separate ordinary
-  archive request can commit an archive.
+  a person’s turn has tracked background work. A provider-native late turn
+  receives its own fresh grant linked to the live process only while that
+  late turn is open. The grant uses the chat’s stored unattended flag, starts
+  no turn budget over, and is revoked when the late turn closes or on Stop,
+  archive, chat scope change or provider disconnect. It can use the same
+  workspace and mode checks but cannot request `after_background` follow-ups.
+  A native drain may finish during the wait for a managed review; that review
+  gets its own grant after the engine rechecks the original execution,
+  session, workspace lifetime and absence of newer user activity. Only a
+  separate ordinary archive request can commit an archive.
   Schedule, loop, and webhook writes, and the chat, project and task control
   tools (`chat {action:'create'}`, `chat {action:'update'}`, `chat {action:'send'}`, `chat {action:'continue'}`,
   `chat {action:'retry'}`, `chat {action:'handover'}`, `chat {action:'stop'}`, `file_surface`,

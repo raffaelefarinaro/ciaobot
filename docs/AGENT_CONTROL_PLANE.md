@@ -76,10 +76,11 @@ flowchart LR
   For a conditional request such as “merge after CI passes, then archive”,
   call `chat {action:'archive', after_background:true}` in the original
   managed turn before yielding to a background worker. This requests one
-  follow-up, **not** a pending archive. A native late reply has no managed
-  grant. The follow-up runs with its own grant and checks the original
-  instruction and outcome before requesting ordinary self-archive. A failed
-  merge, missing evidence or unresolved blocker must leave the chat open.
+  follow-up, **not** a pending archive. A provider-native late reply receives
+  its own scoped managed grant while it runs, so it can complete already
+  requested actions. The follow-up runs with its own grant and checks the
+  original instruction and outcome before requesting ordinary self-archive.
+  A failed merge, missing evidence or unresolved blocker must leave the chat open.
   Arm the check only from a person’s live turn with tracked work outstanding.
   It expires after 30 minutes, does not survive restart and is cancelled by
   Stop, a newer send or a change of session or workspace.

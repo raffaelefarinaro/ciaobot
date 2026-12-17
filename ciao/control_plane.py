@@ -2412,7 +2412,7 @@ class CiaoControlPlane:
         execution = stream.execution if stream is not None else None
         turn = execution.turn if execution is not None else None
         if (
-            chat is None or project is None or stream is None or stream.background
+            chat is None or project is None or stream is None
             or stream.managed_mcp is None or turn is None
             or turn != chat.turn_reference(chat.user_turn_count - 1)
         ):
@@ -2490,7 +2490,7 @@ class CiaoControlPlane:
                 )
 
             if (
-                stream.foreground_origin
+                stream.background or stream.foreground_origin
                 or not self._person_typed_turn(principal) or self._unattended_turn(principal)
                 or scope is None or scope.memory_draft is not None or scope.workspace_lifetime != lifetime
                 or scope_changed() or not self.pcm._follow_up_pending(target_id)
