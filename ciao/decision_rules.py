@@ -56,8 +56,8 @@ LINE_CAP = 300
 HEADINGS = ("## Keep", "## Drop", "## Themes")
 _KIND_BY_NAME = {MEMORY_RULES_NAME: "memory", TASK_RULES_NAME: "task"}
 
-# Kept equal to web/src/lib/memoryDecisionReasons.ts and decisionReasons.ts;
-# a test compares them.
+# Quick reasons earlier UI builds offered; kept to group historical decisions by
+# chip label. The current UI takes free text only.
 MEMORY_REASON_CHIPS = (
     "already known",
     "tool quirk — belongs in a skill",

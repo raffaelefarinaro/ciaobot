@@ -217,18 +217,6 @@ describe('ConfirmDialog', () => {
       await answer
     })
 
-    it('does not confirm on Enter on a chip', async () => {
-      const answer = openReason()
-      await settle()
-      const chip = find<HTMLButtonElement>('.decision-reason .task-chip')
-      chip.focus()
-      press(chip, 'Enter')
-      await settle()
-      expect(pendingConfirm.value).not.toBeNull()
-      pendingConfirm.value?.resolve(false)
-      await answer
-    })
-
     it('copies the typed reason when the confirm action is activated', async () => {
       const answer = openReason()
       await settle()

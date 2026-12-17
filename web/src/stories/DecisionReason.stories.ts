@@ -20,9 +20,9 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 export const Empty: Story = {}
-export const QuickReason: Story = { args: { modelValue: 'already done' } }
+export const ShortReason: Story = { args: { modelValue: 'already done' } }
 export const Custom: Story = { args: { modelValue: 'The owner confirmed this belongs in the next workshop.' } }
-export const Disabled: Story = { args: { modelValue: 'wrong person', disabled: true } }
+export const Disabled: Story = { args: { modelValue: 'duplicate of another task', disabled: true } }
 export const LongContent: Story = {
   args: { modelValue: 'The team reviewed the proposal and agreed to keep the current approach. '.repeat(20).slice(0, 1000) },
 }

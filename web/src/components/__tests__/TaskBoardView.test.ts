@@ -2193,7 +2193,7 @@ describe('TaskBoardView', () => {
       await card(wrapper, 'Wire the store').get('.task-check').trigger('click')
       await flushPromises()
       const sheet = wrapper.get('.task-resolution-sheet')
-      await sheet.findAll('.decision-reason .task-chip').find((b) => b.text() === 'good as is')!.trigger('click')
+      await sheet.get('#task-approve-reason').setValue('good as is')
       await sheet.get('form').trigger('submit')
       await flushPromises()
       expect(apiPost).toHaveBeenCalledWith('/api/tasks/doing/complete', {
