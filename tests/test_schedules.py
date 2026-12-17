@@ -1332,6 +1332,32 @@ def test_retry_settlement_cannot_overwrite_a_new_dispatch(store: ScheduleStore, 
     assert store.get(entry.schedule_id).last_status == "running"
 
 
+@pytest.mark.parametrize(("before", "after"), [("retrying", "ok"), ("skipped", "error")])
+def test_archiving_cannot_reverse_a_recovery_or_hide_a_new_failure(store, monkeypatch, before, after):
+    from ciao.schedules import settle_runs_for_archived_chat
+
+    entry = store.create(daily_time_utc="08:00", prompt="brief", model="sonnet", chat_id=0)
+    entry.last_run_chat_id = "original"
+    entry.last_status = before
+    store.replace(entry)
+    snapshot = store.list_entries()
+    # The retry finished or a new run failed between the archive scan and its write.
+    entry.last_status = after
+    if after == "error":
+        entry.last_run_chat_id = "new"
+        entry.last_dispatch_id = "2026-06-16#next"
+    store.replace(entry)
+    list_entries = store.list_entries
+
+    def stale_scan():
+        monkeypatch.setattr(store, "list_entries", list_entries)
+        return snapshot
+
+    monkeypatch.setattr(store, "list_entries", stale_scan)
+    assert not settle_runs_for_archived_chat(store, "original")
+    assert store.get(entry.schedule_id).last_status == after
+
+
 def test_archiving_the_run_chat_fails_a_retrying_run(store: ScheduleStore):
     from ciao.schedules import settle_runs_for_archived_chat
 
@@ -1381,6 +1407,28 @@ async def test_catch_up_never_refires_a_completed_run(store: ScheduleStore):
         assert fired == [], status
         assert dispatched == [], status
         store_dir.delete(entry.schedule_id)
+
+
+async def test_interrupted_one_shot_replay_needs_manual_recovery(store: ScheduleStore):
+    entry = store.create(daily_time_utc="08:00", prompt="brief", model="sonnet", chat_id=0,
+                         frequency="daily", timezone_name="UTC", web_project_id="project")
+    _set_created_at(store, entry)
+    entry.last_triggered_on = "2026-06-15"
+    entry.last_dispatched_at = "2026-06-15T08:00:00+00:00"
+    entry.last_dispatch_id = "2026-06-15#first"
+    entry.last_status = "retrying"
+    entry.last_run_chat_id = "original"
+    store.replace(entry)
+    mgr, dispatched = await _make_manager(store)
+    mgr._recoverable_chat = lambda row: True
+    assert mgr.reconcile_interrupted_runs() == []
+    assert store.get(entry.schedule_id).last_status == "retrying"
+    mgr._recoverable_chat = lambda row: False
+    assert await mgr.catch_up(now=_AFTER_THE_SLOT) == []
+    assert store.get(entry.schedule_id).last_status == "error"
+    assert await mgr.catch_up(now=_AFTER_THE_SLOT) == []
+    assert not dispatched
+    assert await mgr.catch_up(now=_AFTER_THE_SLOT + timedelta(days=1)) == [entry.schedule_id]
 
 
 async def test_catch_up_keeps_a_recoverable_failure_in_its_result_chat(store: ScheduleStore):

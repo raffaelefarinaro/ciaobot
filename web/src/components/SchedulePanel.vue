@@ -62,7 +62,7 @@
           <button
             class="btn-small btn-run header-run fold-wide"
             :class="{ 'btn-running': showRunning }"
-            :disabled="isStarting && !runningChatId"
+            :disabled="runButtonDisabled"
             @click="onRunButtonClick"
           >{{ runButtonLabel }}</button>
           <button v-if="!narrowPane" class="btn-small desktop-only" :disabled="scheduleUpdating" @click="onToggleEnabled">
@@ -74,12 +74,12 @@
               <button
                 type="button"
                 class="menu-run-item fold-phone"
-                :disabled="isStarting && !runningChatId"
+                :disabled="runButtonDisabled"
                 @click="onRunButtonClick"
               >{{ runButtonLabel }}</button>
             </DropdownMenuItem>
-            <DropdownMenuItem v-if="recoveryChat" as-child>
-              <button type="button" @click="runNow">Start new run</button>
+            <DropdownMenuItem v-if="recoveryChat && schedule.last_status !== 'retrying'" as-child>
+              <button type="button" :disabled="runBlocked(schedule)" @click="runNow(schedule)">Start new run</button>
             </DropdownMenuItem>
             <DropdownMenuItem v-if="narrowPane" as-child>
               <button type="button" class="menu-toggle-item" :disabled="scheduleUpdating" @click="onToggleEnabled">
@@ -304,9 +304,9 @@
                   title="Running now"
                 />
                 <router-link
-                  v-if="schedule.last_run_chat_id"
+                  v-if="lastRunChat"
                   class="text-link"
-                  :to="`/chat/${schedule.last_run_chat_id}`"
+                  :to="`/chat/${lastRunChat.chat_id}`"
                 > · open result</router-link>
               </dd>
             </div>
@@ -641,7 +641,7 @@
            totals to show - only what the schedule itself records. -->
       <aside class="page-rail schedule-status-rail" aria-label="Automation status">
         <DockedWindow id="schedule-status-title" title="Status">
-          <dl class="docked-facts" :class="{ 'docked-facts--end': !schedule.last_run_chat_id && !schedule.missed && scheduleHasRun(schedule) }">
+          <dl class="docked-facts" :class="{ 'docked-facts--end': !lastRunChat && !schedule.missed && scheduleHasRun(schedule) }">
             <div class="docked-fact">
               <dt>State</dt>
               <dd :class="{ 'docked-attention': scheduleNeedsAttention(schedule) }">{{ scheduleStateLabel(schedule) }}</dd>
@@ -653,10 +653,10 @@
               <dt>Last run</dt><dd>{{ scheduleRailLastRunLabel(schedule) }}</dd>
             </div>
           </dl>
-          <div v-if="schedule.last_run_chat_id" class="docked-list docked-list--end">
-            <router-link class="docked-row" :to="`/chat/${schedule.last_run_chat_id}`">
+          <div v-if="lastRunChat" class="docked-list docked-list--end">
+            <router-link class="docked-row" :to="`/chat/${lastRunChat.chat_id}`">
               <span class="docked-row-title">Open last result</span>
-              <span class="docked-row-detail">{{ lastRunChatTitle(schedule) }}</span>
+              <span class="docked-row-detail">{{ lastRunChat.title || 'Open the chat it ran in' }}</span>
             </router-link>
           </div>
           <p v-if="schedule.last_status === 'retrying'" class="docked-window-note">
@@ -691,6 +691,8 @@
       <AutomationSchedulesPage
         v-else
         :running-all-missed="runningAllMissed"
+        :run-blocked="runBlocked"
+        @run-again="runNow"
         @run-all-missed="runAllMissed"
         @new="emit('new')"
       />
@@ -717,7 +719,8 @@ import ItemHeaderMenu from './ItemHeaderMenu.vue'
 import { listAnchor, roamFocus } from '../lib/listRoaming'
 import { railLeanStyle, railMotionClass } from '../lib/titleRail'
 import { takeScheduleRailArrival, useScheduleRail } from '../composables/useScheduleRail'
-import { recoveryChatId, relativeWhen, scheduleTitle, slotNeverRan } from '../lib/scheduleList'
+import { availableRunChat, bulkStartEligible, recoveryChatId, relativeWhen, scheduleTitle, slotNeverRan } from '../lib/scheduleList'
+import { hasAutomaticRetry } from '../lib/homeLanes'
 import { isOwnedLoop, loopEndsWhen, loopRunsLeft } from '../lib/loops'
 import ModelSelector from './ModelSelector.vue'
 import WebhookTriggers from './WebhookTriggers.vue'
@@ -1039,9 +1042,11 @@ const isStarting = computed(() =>
   scheduleId.value ? startingBySchedule.value.has(scheduleId.value) : false,
 )
 
-const runningChatId = computed(() =>
-  scheduleId.value ? runningBySchedule.value[scheduleId.value] : undefined,
-)
+const runningChatId = computed(() => {
+  const id = scheduleId.value && runningBySchedule.value[scheduleId.value]
+  const chat = id && projectStore.chatById(id)
+  return chat && !chat.archived && chat.local !== false ? chat.chat_id : undefined
+})
 
 const showRunning = computed(() => {
   if (isStarting.value) return true
@@ -1049,7 +1054,10 @@ const showRunning = computed(() => {
   return chatId ? projectStore.isChatStreaming(chatId) : false
 })
 
-const recoveryChat = computed(() => schedule.value && !showRunning.value ? recoveryChatId(schedule.value) : null)
+const lastRunChat = computed(() => schedule.value && availableRunChat(schedule.value, projectStore.chats))
+const recoveryChat = computed(() => schedule.value && lastRunChat.value && !showRunning.value ? recoveryChatId(schedule.value) : null)
+const runButtonDisabled = computed(() => showRunning.value ? !runningChatId.value
+  : !recoveryChat.value && !!schedule.value && runBlocked(schedule.value))
 const runButtonLabel = computed(() => showRunning.value ? 'Running...' : recoveryChat.value ? 'Open run chat' : 'Run now')
 
 function purgeFinishedRuns() {
@@ -1086,7 +1094,7 @@ watch(
 // The Automations pages: which one the route shows, and the missed routines
 // Run all starts (the Schedules page's notice).
 const workspaceSchedules = useWorkspaceSchedules()
-const missedSchedules = computed(() => workspaceSchedules.value.filter(s => s.missed && !isOwnedLoop(s) && !recoveryChatId(s)))
+const missedSchedules = computed(() => workspaceSchedules.value.filter(bulkStartEligible))
 const overviewPage = computed(() => automationsPageFor(route.path, schedule.value))
 
 // Moving between the three pages moves focus to the new page's heading, the
@@ -1146,11 +1154,6 @@ function scheduleStateLabel(s: Schedule): string {
   return 'Scheduled'
 }
 
-
-function lastRunChatTitle(s: Schedule): string {
-  const chat = projectStore.chats.find(c => c.chat_id === s.last_run_chat_id)
-  return chat?.title || 'Open the chat it ran in'
-}
 
 const scheduleModelSections = computed(() => sectionsFromModelsResponse(store.models))
 const editModelProvider = ref<RuntimeProvider | ''>('')
@@ -1727,7 +1730,7 @@ async function onRunButtonClick() {
     else if (props.peekTarget || await canClose()) await router.push(`/chat/${chatId}`)
     return
   }
-  if (!showRunning.value) void runNow()
+  if (!showRunning.value && schedule.value) void runNow(schedule.value)
 }
 
 function stopStarting(scheduleKey: string) {
@@ -1737,12 +1740,54 @@ function stopStarting(scheduleKey: string) {
   startingBySchedule.value = next
 }
 
-async function runNow() {
-  if (!schedule.value) return
-  const scheduleKey = schedule.value.schedule_id
-  if (startingBySchedule.value.has(scheduleKey)) return
+function runBusy(s: Schedule) {
+  if (isOwnedLoop(s) || s.last_status === 'running' || s.last_status === 'retrying' || s.context_available === false) return true
+  return [s.web_chat_id, s.last_run_chat_id].some(id => {
+    if (!id) return false
+    const chat = projectStore.chatById(id)
+    if (projectStore.chatIsRunning(id)) return true
+    // The engine can re-home an archived or deleted fixed chat in its project.
+    if (!chat || chat.archived) return id === s.web_chat_id && s.context_available !== true
+    return hasAutomaticRetry(chat) || (id === s.web_chat_id && chat.local === false)
+  })
+}
+
+function runBlocked(s: Schedule) {
+  return startingBySchedule.value.has(s.schedule_id) || runBusy(s) || !!store.scheduleLoadError
+}
+
+async function runNow(s: Schedule) {
+  if (runBlocked(s)) return
+  const scheduleKey = s.schedule_id
+  let restoreFocus: HTMLElement | null = null
   startingBySchedule.value = new Set([...startingBySchedule.value, scheduleKey])
   try {
+    if (s.last_status === 'error' || s.missed_reason === 'failed') {
+      const snapshot = { ...s }
+      const trigger = document.activeElement
+      if (!await askConfirm('This starts a new run with the saved prompt. It may duplicate work the previous run already completed.', {
+        title: `Run “${scheduleTitle(s)}” again?`, confirmLabel: 'Run again',
+      })) {
+        // The initiating button is disabled until cleanup; menu items unmount.
+        restoreFocus = trigger instanceof HTMLElement && trigger.isConnected
+          ? trigger : panelEl.value?.querySelector<HTMLElement>('.item-menu-trigger') ?? null
+        return
+      }
+      // Another client may have recovered the failure while the dialog was open.
+      try {
+        await store.fetchSchedules()
+      } catch {
+        return // The schedule load error is shown with Retry.
+      }
+      const current = workspaceSchedules.value.find(row => row.schedule_id === scheduleKey)
+      if (!current || runBusy(current) || current.revision !== snapshot.revision
+        || current.last_dispatch_id !== snapshot.last_dispatch_id || current.last_dispatched_at !== snapshot.last_dispatched_at
+        || current.last_run_chat_id !== snapshot.last_run_chat_id || current.last_status !== snapshot.last_status
+        || current.missed_reason !== snapshot.missed_reason) {
+        projectStore.pushErrorToast('Run not started', 'The routine changed or is busy. Review its latest status.')
+        return
+      }
+    }
     let result
     try {
       result = await store.runScheduleNow(scheduleKey)
@@ -1750,7 +1795,7 @@ async function runNow() {
       // An interval run into a chat that is already streaming is refused
       // rather than queued behind the live turn. Say so instead of failing
       // silently, which read as "the button does nothing".
-      await store.fetchSchedules()
+      refreshSchedules()
       projectStore.pushErrorToast(
         'Run not started',
         e instanceof Error && e.message
@@ -1759,7 +1804,7 @@ async function runNow() {
       )
       return
     }
-    await store.fetchSchedules()
+    await store.fetchSchedules().catch(() => {}) // A refresh failure does not undo a start.
     if (result.chat_id) {
       runningBySchedule.value = { ...runningBySchedule.value, [scheduleKey]: result.chat_id }
       // Refresh chats so the new chat is available for navigation
@@ -1767,7 +1812,7 @@ async function runNow() {
       projectStore.pushToast({
         chat_id: result.chat_id,
         title: 'Schedule started',
-        body: schedule.value.title || promptTitle(schedule.value.prompt),
+        body: s.title || promptTitle(s.prompt),
       })
       // Keep "Running..." through the API→stream handoff.
       for (let i = 0; i < 50 && !projectStore.isChatStreaming(result.chat_id); i++) {
@@ -1776,6 +1821,10 @@ async function runNow() {
     }
   } finally {
     stopStarting(scheduleKey)
+    if (restoreFocus) {
+      await nextTick()
+      if (!pendingConfirm.value && document.activeElement === document.body) restoreFocus.focus()
+    }
   }
 }
 
@@ -1790,6 +1839,11 @@ async function runAllMissed() {
     // Sequential, same as server catch-up — avoid flooding providers.
     for (const s of targets) {
       const scheduleKey = s.schedule_id
+      const current = missedSchedules.value.find(row => row.schedule_id === scheduleKey)
+      if (!current || runBlocked(current)) {
+        failed += 1
+        continue
+      }
       startingBySchedule.value = new Set([...startingBySchedule.value, scheduleKey])
       try {
         const result = await store.runScheduleNow(scheduleKey)

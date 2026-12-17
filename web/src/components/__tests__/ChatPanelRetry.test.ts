@@ -268,11 +268,11 @@ describe('ChatPanel retry from error bubble', () => {
     wrapper.unmount()
   })
 
-  it('re-sends the original request when the failed turn never reached the agent', async () => {
+  it.each([false, true])('re-sends the verified request, requiring confirmation if ambiguous: %s', async (ambiguous) => {
     // A schedule run whose session never opened (the network was down on wake):
     // no session, so nothing to continue. Retry must re-send the request.
     const failed = makeChat('chat-1', {
-      failure_id: 'failure-1', recovery_eligible: false, resend_eligible: true, user_turn_count: 1, session_id: '',
+      failure_id: 'failure-1', recovery_eligible: false, resend_eligible: !ambiguous, replay_eligible: ambiguous, user_turn_count: 1, session_id: '',
     })
     const { wrapper, store, sendMessage } = await mountPanel({ chat: failed })
     const rows = [
@@ -290,13 +290,19 @@ describe('ChatPanel retry from error bubble', () => {
     await flushPromises()
     const retry = wrapper.findAll('button').find(button => button.text() === 'Retry')!
     expect(retry.attributes('disabled')).toBeUndefined()
-    expect(wrapper.text()).toContain('Retry sends the original request again')
+    expect(wrapper.text()).toContain(ambiguous ? 'may repeat work' : 'Retry sends the original request again')
     expect(wrapper.text()).not.toContain('continue')
     // Hourly recovery would send "continue": not offered for an unsent request.
     expect(wrapper.findAll('button').some(button => button.text() === 'Retry every hour')).toBe(false)
+    if (ambiguous) {
+      askConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+      await retry.trigger('click')
+      await flushPromises()
+      expect(resend).not.toHaveBeenCalled()
+    }
     await retry.trigger('click')
     await flushPromises()
-    expect(resend).toHaveBeenCalledWith('chat-1', 'failure-1')
+    expect(resend).toHaveBeenCalledWith('chat-1', 'failure-1', ambiguous)
     expect(recover).not.toHaveBeenCalled()
     expect(sendMessage).not.toHaveBeenCalled()
     wrapper.unmount()

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import Mock
 
+import pytest
 from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
@@ -20,6 +22,9 @@ class _Config:
 
 
 class _ProjectChats:
+    def schedule_target_refusal(self, entry):
+        return None
+
     def __init__(self, workspaces: tuple[str, ...] = ("personal", "work")) -> None:
         self._config = _Config(workspaces)
 
@@ -72,7 +77,56 @@ def _make_run_now_client(tmp_path: Path) -> tuple[TestClient, str]:
         ]
     )
     app.state.schedule_manager = manager
+    app.state.project_chat_manager = _ProjectChats()
     return TestClient(app), entry.schedule_id
+
+
+def test_confirmed_rerun_is_bound_to_one_failed_dispatch(tmp_path: Path) -> None:
+    client, sid = _make_run_now_client(tmp_path)
+    manager = client.app.state.schedule_manager
+    manager._store.update_fields(sid, {"last_dispatch_id": "slot#1", "last_status": "error"})
+    params = {"failed_dispatch": "slot#1", "revision": manager.get_with_revision(sid)[1]}
+    url = f"/api/schedule-run/{sid}"
+    for change in ({"revision": "old"}, {"failed_dispatch": "slot#0"}):
+        assert client.post(url, params=params | change).status_code == 409
+    assert client.post(url, params=params).status_code == 201
+    assert client.post(url, params=params).status_code == 409
+
+
+@pytest.mark.parametrize("frequency", ["daily", "interval"])
+@pytest.mark.parametrize("change", ["prompt", "dispatch", "recovered"])
+def test_confirmed_rerun_rechecks_failure_after_target_preflight(tmp_path: Path, frequency: str, change: str) -> None:
+    client, _ = _make_run_now_client(tmp_path)
+    manager = client.app.state.schedule_manager
+    entry = manager.create(
+        daily_time_utc="08:00" if frequency == "daily" else "",
+        interval_minutes=15 if frequency == "interval" else 0,
+        frequency=frequency, prompt="original", model="sonnet", chat_id=0, web_project_id="project",
+    )
+    sid = entry.schedule_id
+    manager._store.update_fields(sid, {"last_dispatch_id": "slot#1", "last_status": "error"})
+    params = {"failed_dispatch": "slot#1", "revision": manager.get_with_revision(sid)[1]}
+    writer = ScheduleStore(tmp_path / ".runtime")
+
+    def concurrent_edit(_entry):
+        row = writer.get(sid)
+        if change == "prompt":
+            row.prompt = "replacement"
+        elif change == "dispatch":
+            row.last_dispatch_id = "slot#2"
+        else:
+            row.last_status = "ok"
+        writer.replace(row)
+
+    client.app.state.project_chat_manager.schedule_target_refusal = concurrent_edit
+    manager._prepare_chat = Mock(return_value="new-chat")
+    response = client.post(f"/api/schedule-run/{sid}", params=params)
+    manager._prepare_chat.assert_not_called()
+    assert response.status_code == 409
+    saved = writer.get(sid)
+    assert saved.last_status == ("ok" if change == "recovered" else "error")
+    assert saved.last_dispatch_id == ("slot#2" if change == "dispatch" else "slot#1")
+    assert saved.prompt == ("replacement" if change == "prompt" else "original")
 
 
 def test_run_schedule_now_missing_schedule_returns_404(tmp_path: Path) -> None:

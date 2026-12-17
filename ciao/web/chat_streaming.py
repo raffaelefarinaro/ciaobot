@@ -731,9 +731,8 @@ class ChatStreaming:
         zero_pass = hidden and stream.reload_continue
         ran_pass = False
         retry_armed = False
-        # The failed turn's request when its prompt never reached the agent
-        # (``ResultEvent.prompt_not_sent``): a Retry re-sends it as it was.
-        unsent_failure: dict[str, Any] | None = None
+        # Only a proven unsent prompt can qualify for automatic setup recovery.
+        failed_request: dict[str, Any] | None = None
         not_started: PromptNotStartedEvent | None = None
         completed_execution: ExecutionIdentity | None = None
 
@@ -822,7 +821,8 @@ class ChatStreaming:
                     nonlocal question_paused, had_error, last_error_text, permission_denied
                     nonlocal had_provider_progress, turn_result_published
                     nonlocal last_assistant_text, last_answer_text
-                    nonlocal not_started, unsent_failure
+                    nonlocal not_started, failed_request
+                    failed_request = None
                     # Set once Stop cancelled this turn's prompt: the turn's
                     # bookkeeping was rolled back, so its result must not
                     # recreate any of it.
@@ -1004,13 +1004,13 @@ class ChatStreaming:
                                 had_error = True
                                 result_text = event.result or ""
                                 last_error_text = result_text
-                                unsent_failure = (
+                                failed_request = (
                                     {
-                                        "prompt": run_prompt,
+                                        ("prompt" if event.prompt_not_sent else "replay_prompt"): run_prompt,
                                         "images": self._host._image_refs(run_images) or [],
                                         "unattended": run_unattended,
                                     }
-                                    if event.prompt_not_sent and not (run_compact or hidden_turn) and run_prompt.strip()
+                                    if not (run_compact or hidden_turn) and run_prompt.strip()
                                     else None
                                 )
                                 if event.network_unavailable and event.prompt_not_sent:
@@ -1046,7 +1046,7 @@ class ChatStreaming:
                                         unattended=run_unattended,
                                     )
                                 elif chat_service._is_retryable_auth_error(result_text) or (
-                                    event.retryable_setup_auth and unsent_failure
+                                    event.retryable_setup_auth and event.prompt_not_sent and failed_request
                                     and run_unattended and run_origin == "schedule"
                                 ):
                                     _arm_retry(
@@ -1574,7 +1574,10 @@ class ChatStreaming:
                     else ""
                 )
                 chat_meta.failure_id = uuid.uuid4().hex if had_error else ""
-                chat_meta.failure_resend = dict(unsent_failure) if had_error and unsent_failure else {}
+                chat_meta.failure_resend = (
+                    failed_request if had_error and failed_request
+                    and ("prompt" in failed_request or not chat_meta.session_id) else {}
+                )
                 if not had_error and last_answer_text.strip():
                     # The sidebar snippet rides this save rather than a second
                     # full registry write after the repo refresh below.
