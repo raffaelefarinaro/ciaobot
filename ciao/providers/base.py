@@ -324,6 +324,11 @@ class BaseProvider(ABC):
         return None
 
     @property
+    def late_turn_open(self) -> bool:
+        """True while a provider-native late turn is open."""
+        return False
+
+    @property
     def native_followups_unsettled(self) -> bool:
         """Whether a managed session has native work or unread late events."""
         return False

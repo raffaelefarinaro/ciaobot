@@ -116,6 +116,8 @@ async def test_native_late_reply_can_archive_with_its_grant(tmp_path, monkeypatc
                 closed = await rpc("tools/call", {"name": "chat", "arguments": {"action": "update", "title": "Closed"}})
                 assert closed.status_code == 409
                 assert pcm.get_chat(cid).title != "Closed"
+                assert provider.late_managed_attachment is None
+                assert service.registry.resolve(credentials[-1]) == ""
             else:
                 await _until(lambda: chat.archived)
                 transcript = (tmp_path / chat.archive_path).read_text()
@@ -123,6 +125,71 @@ async def test_native_late_reply_can_archive_with_its_grant(tmp_path, monkeypatc
             assert not late.managed_mcp.registry.execution_active(late.managed_mcp.bearer)
         finally:
             gate.set()
+            await provider.disconnect()
+            await pcm.stop_provider_reaper()
+
+
+@pytest.mark.asyncio
+async def test_stop_before_drain_stream_revokes_late_grant(tmp_path, monkeypatch) -> None:
+    pcm = _make_manager(tmp_path)
+    pcm._config.persist_workspace_registry()
+    project = pcm.create_project("late-stop", workspace="personal")
+    chat = pcm.create_chat(project.project_id, title="Stop late", provider="opencode")
+    chat.model = ""
+    cid = chat.chat_id
+    plane = CiaoControlPlane(pcm._config, project_chat_manager=pcm, schedule_manager=None)
+    service = pcm._mcp_service
+    service.bind(plane)
+
+    spec, _ = write_scenario(
+        tmp_path, provider_id="opencode", sessions=["ses_root"],
+        initialize={"mcpCapabilities": {"http": True}, "loadSession": True},
+        spec_extension_notifications=OPENCODE.extension_notifications,
+        spec_continues_after_shell=True, spec_quiet_period_s=30,
+        prompts=[_text_turn("Checking CI")],
+    )
+    monkeypatch.setattr(OpencodeAcpProvider, "spec", spec)
+    monkeypatch.setattr(OpencodeAcpProvider, "delete_session", AsyncMock(return_value=True))
+    monkeypatch.setattr(pcm, "run_archive_postprocess", AsyncMock())
+    monkeypatch.setattr("ciao.setup_status.warm_claude_discovery_cache", lambda: None)
+    monkeypatch.setattr("ciao.tool_path.login_shell_path", lambda: "")
+    monkeypatch.setattr(pcm, "_start_between_turns_drain", lambda *_: None)
+    app = create_app(pcm._config, mcp_service=service)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1234))
+    credentials: list[str] = []
+    original_open = AcpSession.open.__func__
+
+    async def rpc(method, params):
+        return await http.post(service.mcp_url, headers={
+            "Authorization": f"Bearer {credentials[-1]}", "Accept": "application/json, text/event-stream",
+        }, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+
+    async def discover(cls, *args, **kwargs):
+        session = await original_open(cls, *args, **kwargs)
+        credentials.append(kwargs["managed_mcp"].bearer)
+        (await rpc("tools/list", {})).raise_for_status()
+        return session
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(discover))
+
+    async with app.router.lifespan_context(app), httpx.AsyncClient(transport=transport) as http:
+        first = pcm.start_stream(cid, "Check CI")
+        provider = pcm._get_provider(cid)
+        try:
+            await _until(lambda: first.done and pcm._broker.get(cid) is None)
+            native = provider.provider._session
+            native.on_update({"sessionId": "ses_root", **_text_turn("CI passed")["steps"][0]})
+            await _until(lambda: provider.late_managed_attachment is not None)
+            late_attachment = provider.late_managed_attachment
+            assert late_attachment is not None and provider.late_turn_open
+            assert pcm._broker.get(cid) is None
+            assert service.registry.execution_active(late_attachment.bearer)
+            assert await asyncio.wait_for(pcm.stop_chat(cid), timeout=5) is True
+            await _until(lambda: not provider.late_turn_open)
+            assert not service.registry.execution_active(late_attachment.bearer)
+            assert provider.late_managed_attachment is None
+            assert service.registry.resolve(credentials[-1]) == ""
+        finally:
             await provider.disconnect()
             await pcm.stop_provider_reaper()
 

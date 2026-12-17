@@ -1073,6 +1073,8 @@ class AcpProvider(BaseProvider):
             hook()
 
     def _arm_late_managed_turn(self) -> None:
+        if self._late_managed_attachment is not None:
+            self._close_late_managed_turn()
         hook = self.late_turn_hook
         link = self._mcp_link
         if hook is None or link is None:
@@ -1083,6 +1085,8 @@ class AcpProvider(BaseProvider):
         registry, credential = link
         attachment_registry = attachment.registry
         if attachment_registry is None or attachment_registry is not registry:
+            if attachment_registry is not None:
+                attachment_registry.revoke(attachment.bearer)
             return
         if not attachment_registry.begin_late_execution(
             credential, attachment.bearer, unattended=self._managed_unattended,
@@ -1092,18 +1096,27 @@ class AcpProvider(BaseProvider):
         self._late_managed_attachment = attachment
 
     def _close_late_managed_turn(self) -> None:
-        attachment = self._late_managed_attachment
+        attachment, self._late_managed_attachment = self._late_managed_attachment, None
         link = self._mcp_link
         if attachment is None or link is None:
+            if attachment is not None and attachment.registry is not None:
+                attachment.registry.revoke(attachment.bearer)
             return
         link_registry, credential = link
         attachment_registry = attachment.registry
         if attachment_registry is not None and attachment_registry is link_registry:
             attachment_registry.finish_late_execution(credential, attachment.bearer)
+        elif attachment_registry is not None:
+            attachment_registry.revoke(attachment.bearer)
 
     @property
     def late_managed_attachment(self) -> ManagedMcpAttachment | None:
         return self._late_managed_attachment
+
+    @property
+    def late_turn_open(self) -> bool:
+        session = self._session
+        return session is not None and session.late_turn_open
 
     @property
     def running_shells(self) -> int:

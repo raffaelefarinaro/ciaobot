@@ -188,6 +188,10 @@ class ProviderService:
         return self._provider.late_managed_attachment if self._provider is not None else None
 
     @property
+    def late_turn_open(self) -> bool:
+        return self._provider is not None and self._provider.late_turn_open
+
+    @property
     def native_followups_unsettled(self) -> bool:
         return self._provider is not None and self._provider.native_followups_unsettled
 

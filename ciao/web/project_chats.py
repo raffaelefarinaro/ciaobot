@@ -11942,6 +11942,9 @@ class ProjectChatManager:
             attachment = stream.managed_mcp
             if attachment.registry is not None:
                 attachment.registry.stop_execution(attachment.bearer)
+        late_attachment = getattr(provider, "late_managed_attachment", None)
+        if late_attachment is not None and late_attachment.registry is not None:
+            late_attachment.registry.stop_execution(late_attachment.bearer)
         if stream is not None:
             stream.stop_publish_turn()
             if stream.background:
@@ -11961,6 +11964,13 @@ class ProjectChatManager:
             # No owner: a background Stop's teardown may still be running, and
             # a second Stop joins it instead of probing the provider.
             if self._streaming.pending_stop_handoff(chat_id) is not None:
+                await self._streaming.join_stop_handoff(chat_id)
+                return True
+            if provider is not None and getattr(provider, "late_turn_open", False):
+                # The late turn opened before the drain registered its wake stream.
+                self._streaming.begin_background_stop(
+                    chat_id, lambda: self._finish_background_stop(chat_id)
+                )
                 await self._streaming.join_stop_handoff(chat_id)
                 return True
             # Between turns no drain holds a late turn, so the chat's held notices

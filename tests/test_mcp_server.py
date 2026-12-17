@@ -151,6 +151,43 @@ def test_registry_issues_scoped_reusable_and_revocable_tokens() -> None:
     assert registry._by_token == {}
 
 
+def test_late_execution_requires_a_clean_discovered_link() -> None:
+    registry = AgentSessionRegistry(ttl_seconds=60)
+    first, _ = registry.issue(chat_id="chat-1", project_id="p", workspace="personal", provider="claude")
+    credential = "process-credential"
+    registry.link(credential, first)
+    assert registry.mark_discovered(credential, expected_token=first)
+    assert registry.begin_execution(first, unattended=False)
+    registry.complete_linked_turn(credential, first)
+    assert registry.resolve(credential) == ""
+
+    late, _ = registry.issue(
+        chat_id="chat-1", project_id="p", workspace="personal", provider="claude", fresh=True,
+    )
+    assert registry.begin_late_execution(credential, late, unattended=False) is True
+    assert registry.execution_active(late)
+    registry.finish_late_execution(credential, late)
+    assert registry.resolve(credential) == "" and not registry.execution_active(late)
+
+    registry.note_rejected(credential)
+    stale, _ = registry.issue(
+        chat_id="chat-1", project_id="p", workspace="personal", provider="claude", fresh=True,
+    )
+    assert registry.begin_late_execution(credential, stale, unattended=False) is False
+    assert not registry.execution_active(stale)
+
+    other = AgentSessionRegistry(ttl_seconds=60)
+    old, _ = other.issue(chat_id="chat-2", project_id="p", workspace="personal", provider="claude")
+    other.link(credential, old)
+    assert other.mark_discovered(credential, expected_token=old)
+    other.revoke(old)
+    next_token, _ = other.issue(
+        chat_id="chat-2", project_id="p", workspace="personal", provider="claude", fresh=True,
+    )
+    assert other.begin_late_execution(credential, next_token, unattended=False) is False
+    assert not other.execution_active(next_token)
+
+
 def test_registry_reissues_when_workspace_or_project_changes() -> None:
     registry = AgentSessionRegistry(ttl_seconds=60)
     token, principal = registry.issue(
