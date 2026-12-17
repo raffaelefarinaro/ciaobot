@@ -327,6 +327,49 @@ describe('ChatPanel queued messages', () => {
     wrapper.unmount()
   })
 
+  it('explains a held follow-up, keeps manual actions separate and recovers on release', async () => {
+    const manual = { id: 'a', text: 'manual', waiting: true }
+    const held = { id: 'b', text: 'follow-up', waiting: true }
+    const { wrapper, store } = await mountPanel(s => queue(s, [manual, { ...held, waiting: false }]))
+    openSocket(store)
+    socket.onmessage!({ data: JSON.stringify({ type: 'queued', ...held, settling: true }) })
+    await nextTick()
+    const rows = wrapper.findAll('.queued-chip')
+    expect(rows[1].get('.queued-state').text()).toBe('Waiting for the agent to finish replying')
+    expect(rows[1].find('.queued-send-now').exists()).toBe(false)
+    expect(rows[1].findComponent(QueuedMessageMenu).exists()).toBe(true)
+    expect(rows[0].get('.queued-send-now').text()).toBe('Send now')
+    expect(wrapper.find('.queued-send-all').exists()).toBe(false)
+    store.sendQueuedNow('chat-1', ['a', 'b'])
+    expect(send).not.toHaveBeenCalled()
+
+    socket.onmessage!({ data: JSON.stringify({ type: 'queue_state', queue: [manual, held] }) })
+    await nextTick()
+    await wrapper.get('.queued-send-all').trigger('click')
+    expect(JSON.parse(send.mock.calls[0][0])).toEqual({ type: 'queue_send_now', entry_ids: ['a', 'b'] })
+    wrapper.unmount()
+  })
+
+  it('restores a manual retry if a settling update never arrives', async () => {
+    const { wrapper, store } = await mountPanel()
+    openSocket(store)
+    vi.useFakeTimers()
+    try {
+      socket.onmessage!({ data: JSON.stringify({
+        type: 'queue_state', queue: [{ id: 'b', text: 'follow-up', waiting: true, settling: true }],
+      }) })
+      await nextTick()
+      expect(wrapper.find('.queued-send-now').exists()).toBe(false)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(send).not.toHaveBeenCalled()
+      await wrapper.get('.queued-send-now').trigger('click')
+      expect(JSON.parse(send.mock.calls[0][0])).toEqual({ type: 'queue_send_now', entry_ids: ['b'] })
+    } finally {
+      vi.useRealTimers()
+      wrapper.unmount()
+    }
+  })
+
   it('idle waiting chips offer Send now and Send all now', async () => {
     const { wrapper, store } = await mountPanel((s) => {
       queue(s, [{ id: 'a', text: 'one', waiting: true }, { id: 'b', text: 'two', waiting: true }])

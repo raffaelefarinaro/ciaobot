@@ -333,7 +333,7 @@ export function mergeMetadata(server: ChatMessage[], local: ChatMessage[]): Chat
   return mergedMessages
 }
 
-export type ServerRow = { role: string; content: string; tool_name?: string; images?: string[]; turn_index?: number; sent_at?: string; duration_ms?: number; is_error?: boolean; file_path?: string; action?: string; tool?: string; phase?: 'commentary' | 'final_answer'; i?: number; lazy?: boolean; full_length?: number; unattended?: boolean; origin?: TurnOrigin; sent_context?: string; usage?: Record<string, string>; quota?: Record<string, unknown>; effective_model?: string; subagent?: unknown; shell?: unknown; schedule?: unknown }
+export type ServerRow = { role: string; content: string; tool_name?: string; workflow_tool_use_id?: string; images?: string[]; turn_index?: number; sent_at?: string; duration_ms?: number; is_error?: boolean; file_path?: string; action?: string; tool?: string; phase?: 'commentary' | 'final_answer'; i?: number; lazy?: boolean; full_length?: number; unattended?: boolean; origin?: TurnOrigin; sent_context?: string; usage?: Record<string, string>; quota?: Record<string, unknown>; effective_model?: string; subagent?: unknown; shell?: unknown; schedule?: unknown }
 
 export const toChatMessage = (m: ServerRow) => ({
   role: m.role as 'user' | 'assistant' | 'system',
@@ -343,6 +343,7 @@ export const toChatMessage = (m: ServerRow) => ({
   // pre-feature chats — the renderer treats it as "no time".
   timestamp: m.sent_at || '',
   tool_name: m.tool_name,
+  workflow_tool_use_id: m.workflow_tool_use_id,
   images: m.images,
   // Preserve server-assigned turn_index so user_echo replays (from WS
   // reconnect mid-turn or right after) can dedup against hydrated

@@ -41,8 +41,10 @@ from ciao.models import (
     PromptNotStartedEvent,
     LATE_WAKE_NOTICE,
     WakeNoticeEvent,
+    WorkflowSettledEvent,
     ResultEvent,
     SessionTitleEvent,
+    ChildRoundEvent,
     ShellFinishedEvent,
     StreamEvent,
     SystemStatusEvent,
@@ -2485,6 +2487,7 @@ class ChatStreaming:
         if provider_service is None:
             return
         stream: ChatStream | None = None
+        activity: ChatStream | None = None
         drain_chat = self._host._chats.get(chat_id)
         drain_turn = drain_chat.turn_reference(drain_chat.user_turn_count - 1) if drain_chat is not None else None
         cancelled = False
@@ -2548,6 +2551,12 @@ class ChatStreaming:
                     if pending_echo is not None:
                         self._host._keep_unsent_echo(chat_id, pending_echo)
                     break
+                if isinstance(event, WorkflowSettledEvent):
+                    # A final reply may have arrived during journal reconciliation.
+                    # Check again here: another run or native turn may have begun.
+                    if stream is None and not self._host._background_work_outstanding(chat_id):
+                        self._host._flush_result_announce(chat_id)
+                    continue
                 if isinstance(event, ContextCompactedEvent):
                     self._clear_stable_context(chat_id)
                 drain_segment.feed(event)
@@ -2573,6 +2582,21 @@ class ChatStreaming:
                     continue
                 payload = event_to_json(event)
                 if payload is None:
+                    continue
+                if stream is None and (
+                    (isinstance(event, ChildRoundEvent) and event.round_id.startswith("workflow:"))
+                    or (isinstance(event, ToolUseEvent) and event.workflow_tool_use_id)
+                ):
+                    # Journal-only progress must not claim a wake, overwrite
+                    # retry state, or become an active turn in the broker.
+                    if activity is None:
+                        activity = ChatStream(background=True)
+                        activity.admitted_turn = drain_turn
+                        activity.start_execution(drain_turn)
+                    activity.publish(payload, execution=activity.execution)
+                    if isinstance(event, ToolUseEvent) and event.workflow_batch_end:
+                        self._host._broker.publish_activity(chat_id, activity)
+                        activity = None
                     continue
                 apply_file_touches_to_payload(
                     payload,

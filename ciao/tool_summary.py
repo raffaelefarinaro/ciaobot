@@ -6,7 +6,7 @@ from typing import cast
 
 def summarize_claude_tool_input(name: str, tool_input: dict) -> str:
     """Extract the most relevant piece from Claude tool input for display."""
-    if not tool_input:
+    if not tool_input or name == "Workflow":
         return ""
     if name in ("Read", "read"):
         path: str = tool_input.get("file_path", "")

@@ -47,11 +47,13 @@ from ciao.models import (
     ManagedMcpAttachment,
     ShellFinishedEvent,
     WakeNoticeEvent,
+    WorkflowSettledEvent,
     StreamEvent,
     SystemStatusEvent,
     ToolUseEvent,
 )
 from ciao.os_support.processes import process_table
+from ciao.providers.acp import workflows
 from ciao.providers.acp.connection import SUBAGENT_SESSION_UPDATE, SUBAGENT_UPDATE_KINDS, AcpConnection, PromptWrite
 from ciao.providers.acp.normalize import TurnText, UpdateNormalizer, canonical, chunk_text, result_event
 from ciao.providers.acp.permissions import PermissionBroker, mode_choices, pick_value
@@ -346,6 +348,10 @@ class AcpSession:
         self.shells_hook: Callable[[], None] | None = None
         self._shells_reported = 0
         self._agents_reported = 0
+        self._cwd: Path | None = None
+        self._workflows: dict[str, asyncio.Task[None]] = {}
+        self._seen_workflows: dict[str, bool] = {}  # wrapper id -> terminal ACP update received
+        self._workflow_children: dict[str, ToolUseEvent] = {}
         # The shell ends this session emitted and has not offered to a continuation, by call id.
         self._ended_shells: dict[str, ShellFinishedEvent] = {}
         self._late_speaking = False
@@ -418,6 +424,7 @@ class AcpSession:
         finally:
             setattr(connection, "_pending_session", None)
         session.session_id = session_id
+        session._cwd = cwd
         session._normalizer.session_id = session_id
         session.config_options = options
         session._seed_values()
@@ -567,12 +574,36 @@ class AcpSession:
             return
         body = _update_body(update)
         canon = canonical(body)
+        kind = canon.get("sessionUpdate")
+        call_id = canon.get("toolCallId")
+        if isinstance(call_id, str) and call_id in self._seen_workflows:
+            # Even an empty _note_update can arm a native turn. Drop replays before normalization.
+            if kind == "tool_call" or (kind == "tool_call_update" and self._seen_workflows[call_id]):
+                return
+            if kind == "tool_call_update" and canon.get("status") in ("completed", "failed"):
+                self._seen_workflows[call_id] = True
+                if canon.get("status") == "failed" and call_id in self._workflows:
+                    self._workflows[call_id].cancel()
+                    # Cancellation before a task's first tick never enters its finally block.
+                    self._workflows.pop(call_id)
+                    self._workflow_progress(self._interrupt_workflow(call_id))
         events = self._normalizer.feed(body)
         if self._normalizer.compacted:
             self._normalizer.compacted = False
             events.append(ContextCompactedEvent(type="context_compacted"))
-        kind = canon.get("sessionUpdate")
         self._note_update(events, kind=kind if isinstance(kind, str) else "")
+        if self.spec.id == "claude" and self._cwd is not None:
+            for event in events:
+                if (isinstance(event, ToolUseEvent) and event.tool_name == "Workflow"
+                        and not event.parent_tool_use_id and event.tool_use_id
+                        and event.tool_use_id not in self._workflows and event.tool_use_id not in self._seen_workflows
+                        and len(self._workflows) < workflows.MAX_RUNS):
+                    call = event.tool_use_id
+                    self._seen_workflows[call] = False
+                    if len(self._seen_workflows) > workflows.RECENT_CALLS:
+                        oldest = next(key for key in self._seen_workflows if key not in self._workflows)
+                        del self._seen_workflows[oldest]
+                    self._workflows[call] = asyncio.create_task(self._watch_workflow(self._cwd, call))
         if (
             self.spec.marks_own_turn_end
             and kind == "usage_update"
@@ -583,6 +614,63 @@ class AcpSession:
             # The agent's own turn ended at a marker it sent itself: what it says next is a new
             # reply, not more of this one. While a prompt runs, that turn's own end closes it.
             self._close_late()
+
+    async def _watch_workflow(self, cwd: Path, call: str) -> None:
+        """Follow only this wrapper. The CLI itself delivers the single parent notification."""
+        log = workflows.WorkflowLog(cwd, self.session_id)
+        remaining = workflows.TERMINAL_POLLS
+        try:
+            for attempt in range(workflows.MAX_POLLS):
+                changes = await asyncio.to_thread(log.poll, {call})
+                self._workflow_progress(changes)
+                run = log.runs.get(call)
+                if run and run.ended:
+                    # Claude can notify the parent before the child journal's final flush.
+                    if not remaining:
+                        return
+                    remaining -= 1
+                elif not run and attempt >= workflows.LAUNCH_POLLS:
+                    return
+                await asyncio.sleep(workflows.POLL_SECONDS)
+        finally:
+            if self._workflows.get(call) is asyncio.current_task():
+                del self._workflows[call]
+                self._workflow_progress(self._interrupt_workflow(call))
+                if not self.workflow_open and not self._prompt_active:
+                    # The last poll can be empty. Order settlement after any queued
+                    # native reply and final child cards without opening a turn.
+                    self._late_queue.put_nowait(WorkflowSettledEvent(type="workflow_settled"))
+
+    def _workflow_progress(self, changes: list[ToolUseEvent]) -> None:
+        """A disk observation is never a native turn: don't arm a grant or synthesize a reply."""
+        if not changes:
+            return
+        if not self._prompt_active:
+            changes[-1].workflow_batch_end = True
+        for event in changes:
+            child = event.tool_use_id or ""
+            if event.type == "tool_use":
+                self._workflow_children[child] = event
+            else:
+                self._workflow_children.pop(child, None)
+            lifecycle = ChildRoundEvent("child_round", child, event.subagent_status or "started")
+            self._journal_event(event)
+            if self._prompt_active:
+                self._queue.put_nowait(lifecycle)
+                self._queue.put_nowait(event)
+            else:
+                self._late_queue.put_nowait(lifecycle)
+                self._late_queue.put_nowait(event)
+        self._report_shells()
+        self._queue_idle_checkpoint()
+
+    def _interrupt_workflow(self, call: str) -> list[ToolUseEvent]:
+        results = []
+        for child, event in list(self._workflow_children.items()):
+            if event.workflow_tool_use_id == call:
+                del self._workflow_children[child]
+                results.append(workflows.child_event(call, child.rsplit(":", 1)[-1], status="interrupted"))
+        return results
 
     def on_ext(
         self,
@@ -601,6 +689,10 @@ class AcpSession:
         if self._replaying:
             if method == SUBAGENT_SESSION_UPDATE:
                 self._replay.append(dict(payload))  # the replayed children's announcements and ends
+            return
+        # The child tracker owns this fence: a cancelled child can report
+        # its end after Stop, but resume_children admits the next round.
+        if self._normalizer.children_stopped and not self._in_setup_rpc:
             return
         self._note_child_events(hook(self._normalizer, method, payload), kind="ext")
 
@@ -840,6 +932,15 @@ class AcpSession:
                 self._end_shell(call_id, shell, None)
 
     def _touch_late(self, events: list[StreamEvent], *, substantive: bool) -> None:
+        # Managed setup can admit native work before the next prompt starts.
+        # Keep accepting the rest of that reply after the RPC returns.
+        if self._in_setup_rpc and not self._idle_checkpoint_closed:
+            self._background_stopped = False
+        # Foreground Stop fences the old generation, but does not stop its
+        # shells or the adapter. New late output must be able to settle via
+        # the reader before the next prompt (which itself waits for idle).
+        if not self._idle_checkpoint_closed and not self._background_stopped:
+            self._idle_checkpoint_enabled = True
         self._late_followups_pending = True
         if not self._late_speaking and any(
             isinstance(event, AssistantTextDelta) and event.parent_tool_use_id is None for event in events
@@ -1008,7 +1109,7 @@ class AcpSession:
             # is done (`settled` in the drain), so the reply that is announced is the one shown.
             event.background_progress = (
                 not stopped
-                and self.background_shells_running
+                and self._background_progress_pending
                 and not asks_the_person(event.result)
             )
             self._journal_event(event)
@@ -1433,7 +1534,7 @@ class AcpSession:
             # below, since cancelling the root session interrupts only its own turn.
             children = self._normalizer.working_child_sessions
             # Their cards settle in the journal before the stopped turn's partial result.
-            self._stop_children()
+            self._stop_children(stopped=True)
             partial = self._end_late(stopped=True)
             self._drop_background_shells()
             self._discard_late_queue()
@@ -1508,7 +1609,7 @@ class AcpSession:
 
     @property
     def running_agents(self) -> int:
-        return self._normalizer.running_agents
+        return self._normalizer.running_agents + len(self._workflow_children)
 
     def owns_child_session(self, session_id: str) -> bool:
         """Whether ``session_id`` is a subagents-RFD child session of this session."""
@@ -1520,8 +1621,16 @@ class AcpSession:
         self._stop_children()
         self._agents_reported = 0
 
-    def _stop_children(self) -> None:
+    def _stop_children(self, *, stopped: bool = False) -> None:
         """Stop tracking running children; journal the results that settle their cards."""
+        for call, task in self._workflows.items():
+            task.cancel()
+            if stopped:
+                # A stop between waves also fences children not yet visible on disk.
+                self._journal.event({"type": "workflow_stopped", "tool_use_id": call})
+            for result in self._interrupt_workflow(call):
+                self._journal_event(result)
+        self._workflows.clear()
         for event in self._normalizer.stop_children():
             self._journal_event(event)
 
@@ -1542,9 +1651,19 @@ class AcpSession:
             logger.exception("Running-shell count notification failed")
 
     @property
+    def _background_progress_pending(self) -> bool:
+        """A wrapper's reconciliation window alone cannot turn a final answer into progress."""
+        return bool(self.running_agents or self._shells.tracking or self._deferred_ends or self._end_tasks)
+
+    @property
+    def workflow_open(self) -> bool:
+        """Own the provider through discovery and between waves, without holding the next prompt."""
+        return bool(self._workflows)
+
+    @property
     def background_shells_running(self) -> bool:
         """True while background work runs, or its end notice is still on its way."""
-        return bool(self.running_agents or self._shells.tracking or self._deferred_ends or self._end_tasks)
+        return self.workflow_open or self._background_progress_pending
 
     @property
     def late_followups_pending(self) -> bool:

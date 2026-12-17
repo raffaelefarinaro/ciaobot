@@ -156,6 +156,7 @@ class _CareChildRounds:
     required: bool = False
     invalid: bool = False
     terminal_eligible: bool = False
+    activity_settlement: ExecutionIdentity | None = None
 
     def observe(self, round_id: object, status: object) -> bool:
         """True only for the first successful settlement of an owned round."""
@@ -186,7 +187,9 @@ async def _consume_run_stream(
     a launch: the subagent goes on after the turn's result. A top-level
     ``Subagent`` node marked ``background`` is OpenCode's equivalent when no
     call claims the live child. Its ID identifies the round, not its state.
-    A background shell's acknowledgement does not count. A later result replaces the final text, so
+    A successful ``Workflow`` wrapper acknowledges a launch before its first
+    journal poll, without a ``background`` flag. A background shell's
+    acknowledgement does not count. A later result replaces the final text, so
     the last turn grades the run. With *stop_on_attention* a permission request or a question ends
     the read at once: that stream waits for the owner, not for the run.
     *still_ours* guards a foreground wake stream, which also runs any message
@@ -197,8 +200,15 @@ async def _consume_run_stream(
     launched = False
     matched_round = False
     if child_rounds is not None:
+        # Journal batches precede the native reply on the same admitted turn.
+        # Consume their evidence once, never on a new foreground wake.
+        matched_round = (
+            stream.background and execution is not None and child_rounds.activity_settlement == execution
+        )
+        child_rounds.activity_settlement = None
         child_rounds.terminal_eligible = False
     agent_calls: set[str] = set()
+    workflow_calls: set[str] = set()
     outcome.completed = False  # a follow-up must supply its own terminal
     async for raw_payload in stream.subscribe():
         if not isinstance(raw_payload, dict):
@@ -207,6 +217,7 @@ async def _consume_run_stream(
             continue
         payload = cast(dict[str, object], raw_payload)
         event_type = payload.get("type")
+        call_id = payload.get("tool_use_id")
         if event_type == "child_round" and child_rounds is not None:
             status = payload.get("status")
             matched_round = child_rounds.observe(payload.get("round_id"), status) or matched_round
@@ -221,6 +232,17 @@ async def _consume_run_stream(
             outcome.question_requested = True
         elif event_type == "tool_use" and payload.get("tool_name") == "Agent":
             agent_calls.add(str(payload.get("tool_use_id") or ""))
+        elif (
+            event_type == "tool_use" and payload.get("tool_name") == "Workflow"
+            and not payload.get("parent_tool_use_id") and isinstance(call_id, str) and call_id
+        ):
+            workflow_calls.add(call_id)
+        elif event_type == "tool_result" and isinstance(call_id, str) and call_id in workflow_calls:
+            workflow_calls.remove(call_id)
+            if not payload.get("is_error"):
+                launched = True
+                if child_rounds is not None:
+                    child_rounds.required = True
         elif (
             event_type == "tool_use"
             and payload.get("tool_name") == "Subagent"
@@ -432,6 +454,18 @@ class ScheduleDispatcher:
                             return None
                         still_ours = functools.partial(self._has_turn, chat_id, owner, turn)
                         execution = ExecutionIdentity(FIRST_EXECUTION, turn)
+                        if stream.activity_only:
+                            # Published batches are already closed. Fold only lifecycle
+                            # frames; they cannot replace a turn or supply a terminal.
+                            if not stream.background or stream.execution != execution or child_rounds is None:
+                                outcome.follow_up_unfinished = chat_service.FOLLOW_UP_SUPERSEDED
+                                return None
+                            for frame in stream.buffered_events():
+                                if frame_execution(frame) == execution and frame.get("type") == "child_round":
+                                    terminal_stream = None
+                                    if child_rounds.observe(frame.get("round_id"), frame.get("status")):
+                                        child_rounds.activity_settlement = execution
+                            continue
                     elif not stream.background:
                         wake_turns = self._wake_turn_count(chat_id)
                         if wake_turns is None:

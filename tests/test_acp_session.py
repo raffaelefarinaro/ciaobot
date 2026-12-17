@@ -977,6 +977,8 @@ async def test_cancel_ends_an_open_late_turn_and_its_shells_without_a_wake(tmp_p
         # An adapter can finish reporting its killed background task after
         # session/cancel. The old drain is gone; do not wedge the next send.
         session.on_update({"sessionId": session.session_id, **_text("stopped")})
+        hook, _ = _recording_hook([_text_event("stopped child")])
+        session.on_ext("opencode/session/child_update", {"rootSessionId": session.session_id}, hook)
         assert not session.late_followups_pending
         # The fake agent logs from its own process: wait until the cancel is on disk.
         for _ in range(1000):

@@ -15,6 +15,8 @@ import shlex
 import threading
 import uuid
 from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Coroutine, NamedTuple
 
@@ -218,6 +220,7 @@ def public_queue(entries: list[dict], waiting: list[dict] | None = None) -> list
             "text": entry.get("text", ""),
             "images": list(entry.get("images") or []),
             "waiting": is_waiting,
+            **({"settling": True} if is_waiting and entry.get("background_batch") else {}),
         }
         for is_waiting, group in ((True, waiting or []), (False, entries))
         for entry in group
@@ -651,7 +654,9 @@ def event_to_json(event: StreamEvent) -> dict | None:
                 payload["schedule"] = dict(event.schedule)
             if event.tool_input:
                 payload["detail"] = event.tool_input
-            if event.parent_tool_use_id:
+            if event.workflow_tool_use_id:
+                payload["workflow_tool_use_id"] = event.workflow_tool_use_id
+            elif event.parent_tool_use_id:
                 payload["parent_tool_use_id"] = event.parent_tool_use_id
             if event.session_id:
                 payload["session_id"] = event.session_id
@@ -667,7 +672,9 @@ def event_to_json(event: StreamEvent) -> dict | None:
             payload["shell"] = True
             if event.shell_background:
                 payload["shell_background"] = True
-        if event.parent_tool_use_id:
+        if event.workflow_tool_use_id:
+            payload["workflow_tool_use_id"] = event.workflow_tool_use_id
+        elif event.parent_tool_use_id:
             payload["parent_tool_use_id"] = event.parent_tool_use_id
         if event.request_id:
             payload["request_id"] = event.request_id
@@ -836,6 +843,7 @@ class ChatStream:
         "care_dispatch_token",
         "loop_dispatch",
         "admitted_turn",
+        "activity_only",
         "execution",
         "completed_execution",
         "_managed_mcp",
@@ -913,6 +921,7 @@ class ChatStream:
         # for another Workspace Care dispatch.
         self.care_dispatch_token: object | None = None
         self.admitted_turn: TurnReference | None = None
+        self.activity_only = False
         self.execution: ExecutionIdentity | None = None
         self.completed_execution: ExecutionIdentity | None = None
         self.turn_task: asyncio.Task | None = None
@@ -1340,6 +1349,7 @@ class ChatStream:
 
 
 _MAX_RETAINED_DISPATCH_STREAMS = 8
+_MAX_ACTIVITY_BATCHES = 32
 
 
 class DispatchStreamWatch:
@@ -1385,6 +1395,31 @@ class ChatStreamBroker:
     def __init__(self) -> None:
         self._streams: dict[str, ChatStream] = {}
         self._dispatch_watches: dict[str, DispatchStreamWatch] = {}
+        self._activity: dict[str, set[asyncio.Queue[ChatStream]]] = {}
+
+    @contextmanager
+    def watch_activity(self, chat_id: str) -> Iterator[asyncio.Queue[ChatStream]]:
+        """Keep short, already finished activity batches for this socket between attachments."""
+        queue: asyncio.Queue[ChatStream] = asyncio.Queue(maxsize=_MAX_ACTIVITY_BATCHES)
+        listeners = self._activity.setdefault(chat_id, set())
+        listeners.add(queue)
+        try:
+            yield queue
+        finally:
+            listeners.remove(queue)
+            if not listeners:
+                del self._activity[chat_id]
+
+    def publish_activity(self, chat_id: str, batch: ChatStream) -> None:
+        """Activity has no active turn. Only this chat's sockets and dispatch watch see it."""
+        batch.activity_only = True
+        batch.finish()
+        if watch := self._dispatch_watches.get(chat_id):
+            watch.add(batch)
+        for queue in self._activity.get(chat_id, ()):
+            if queue.full():
+                queue.get_nowait()  # Prefer recent settlements; history holds every card.
+            queue.put_nowait(batch)
 
     def watch_dispatch(self, chat_id: str) -> DispatchStreamWatch | None:
         """Watch future registrations, with at most one owner per chat."""

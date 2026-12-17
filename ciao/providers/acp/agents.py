@@ -24,6 +24,7 @@ from acp.exceptions import RequestError
 from ciao import claude_sessions
 from ciao.claude_trim import claude_settings_layer
 from ciao.models import AgentRequest, StreamEvent
+from ciao.providers.acp import workflows
 from ciao.providers.acp.connection import AcpConnection, AgentStartError, AgentVersionError
 from ciao.providers.acp.normalize import UpdateNormalizer
 from ciao.providers.acp.provider import AcpProvider, AgentClient
@@ -142,6 +143,15 @@ class ClaudeAcpProvider(AcpProvider):
         env = super().process_env(request)
         env.pop(_CONNECTORS_ENV_KEY, None)
         return env
+
+    @classmethod
+    async def read_thread(
+        cls, workspace_root: Path, session_id: str, *, runtime_root: Path
+    ) -> dict[str, Any]:
+        thread = await super().read_thread(workspace_root, session_id, runtime_root=runtime_root)
+        if rows := thread.get("acp_journal"):
+            thread["acp_journal"] = await asyncio.to_thread(workflows.history_rows, workspace_root, session_id, rows)
+        return thread
 
     @classmethod
     async def delete_session(

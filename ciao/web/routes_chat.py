@@ -29,9 +29,9 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from ciao.jsonio import loads_untrusted
 from ciao.voice_vocabulary import record_voice_edits
 from ciao.web.auth import authorize_websocket
-from ciao.web.chat_broker import STREAM_KEEPALIVE_SECONDS, ChatStream
+from ciao.web.chat_broker import STREAM_KEEPALIVE_SECONDS, ChatStream, ChatStreamBroker
 from ciao.models import ImageAttachment
-from ciao.web.project_chats import ChatInfo, ChatTurnClosingError, ProjectChatManager, RestartDrainingError
+from ciao.web.project_chats import ChatInfo, ChatTurnClosingError, NativeQueueHold, ProjectChatManager, RestartDrainingError
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +182,15 @@ def _admit_message(pcm: ProjectChatManager, chat_id: str, msg: dict, send_id: st
 
 
 async def _attach_streams(websocket: WebSocket, pcm, chat_id: str) -> None:
+    broker = getattr(pcm, "_broker", None)
+    if isinstance(broker, ChatStreamBroker):
+        with broker.watch_activity(chat_id) as activity:
+            await _forward_chat(websocket, pcm, chat_id, activity)
+    else:
+        await _forward_chat(websocket, pcm, chat_id, asyncio.Queue())
+
+
+async def _forward_chat(websocket: WebSocket, pcm, chat_id: str, activity: asyncio.Queue[ChatStream]) -> None:
     """Forward every broker stream for this chat until the socket dies.
 
     While idle it sends a keepalive every STREAM_KEEPALIVE_SECONDS so the PWA
@@ -208,7 +217,13 @@ async def _attach_streams(websocket: WebSocket, pcm, chat_id: str) -> None:
             except (WebSocketDisconnect, RuntimeError):
                 return
             last_sent = loop.time()
-        await asyncio.sleep(_ATTACH_POLL_SECONDS)
+        try:
+            batch = await asyncio.wait_for(activity.get(), timeout=_ATTACH_POLL_SECONDS)
+        except asyncio.TimeoutError:
+            continue
+        if not await _forward_stream(websocket, batch):
+            return
+        last_sent = loop.time()
 
 
 async def ws_chat(websocket: WebSocket) -> None:
@@ -486,6 +501,7 @@ async def ws_chat(websocket: WebSocket) -> None:
                     and (not interrupt or len(raw_ids) == 1)
                 ):
                     try:
+                        accepted: bool | NativeQueueHold
                         if interrupt:
                             accepted = await pcm.stop_and_send_queued(chat_id, raw_ids[0])
                         else:
@@ -502,16 +518,26 @@ async def ws_chat(websocket: WebSocket) -> None:
                     except Exception as exc:
                         logger.exception("queue_send_now failed for %s", chat_id)
                         try:
-                            await websocket.send_json({"type": "queue_send_error", "message": str(exc)})
+                            await websocket.send_json({
+                                "type": "queue_send_error", "message": str(exc), "entry_ids": raw_ids,
+                            })
                         except (WebSocketDisconnect, RuntimeError):
                             break
                     else:
                         if accepted:
                             continue
                         try:
+                            # A retry racing native settlement is still queued,
+                            # not a failed send. Refresh only this socket.
+                            if isinstance(accepted, NativeQueueHold):
+                                await websocket.send_json({
+                                    "type": "queue_state", "queue": accepted.queue,
+                                })
+                                continue
                             await websocket.send_json({
                                 "type": "queue_send_error",
                                 "message": "Check the queue and try again once the chat is ready.",
+                                "entry_ids": raw_ids,
                             })
                         except (WebSocketDisconnect, RuntimeError):
                             break

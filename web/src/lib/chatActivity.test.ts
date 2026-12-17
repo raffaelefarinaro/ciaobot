@@ -18,7 +18,9 @@ import {
   permissionActivityLine,
   normalizeOutputPath,
   outputActionTag,
+  traceSummaryMetaParts,
 } from './chatActivity'
+import { newSubagentCard } from './subagentCard'
 import type { ChatMessage } from './types'
 
 // Minimal ChatMessage factory for the grouping tests.
@@ -34,6 +36,15 @@ const activity = (content: string) => msg({ role: 'system', tool_name: '_activit
 const thinking = (content: string) => msg({ role: 'system', tool_name: '_thinking', content })
 const filecard = (file_path: string) =>
   msg({ role: 'system', tool_name: '_filecard', file_path, content: file_path })
+
+it('shows the agent count before tool calls even when Workflow activity is collapsed', () => {
+  const children = ['a', 'b', 'c', 'd'].map(id => msg({
+    role: 'system', tool_name: '_subagent', subagent: newSubagentCard(id, `[workflow] Review ${id}`),
+  }))
+  expect(traceSummaryMetaParts([activity('⚙️ Workflow'), ...children]).map(part => part.text))
+    .toEqual(['4 subagents', '1 tool call'])
+  expect(traceSummaryMetaParts(children.slice(0, 1))[0].text).toBe('1 subagent')
+})
 
 describe('collectTraceOutputs', () => {
   it('returns each file path once in first-seen order', () => {

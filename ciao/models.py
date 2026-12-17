@@ -310,6 +310,10 @@ class ToolUseEvent(StreamEvent):
     # On a ``tool_result`` for a managed ``schedule`` create or update that saved a schedule:
     # ``{"id", "action", "title"}`` read from the result. None for every other call.
     schedule: dict[str, str] | None = None
+    # A Workflow child is background activity internally, but has its own card on the wire.
+    workflow_tool_use_id: str | None = None
+    # Private drain boundary: a journal-only batch has no native turn result.
+    workflow_batch_end: bool = False
 
 
 _SHELL_TOOL_NAMES = frozenset({"Bash", "bash", "shell"})
@@ -450,6 +454,11 @@ class ContextCompactedEvent(StreamEvent):
 
 # The wake notice a provider's own continuation carries when nothing else names the turn.
 LATE_WAKE_NOTICE = "The agent continued after background work finished."
+
+
+@dataclass(slots=True)
+class WorkflowSettledEvent(StreamEvent):
+    """Drain-only checkpoint after the last workflow reader releases the provider."""
 
 
 @dataclass(slots=True)

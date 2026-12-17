@@ -991,7 +991,7 @@
 
     <!-- Queued messages (sent while a response was already streaming). -->
     <div v-if="view.currentQueued.length && (!dockPrimary || dockExpanded)" class="queued-messages">
-      <div v-if="!view.isStreaming && waitingIds.length >= 2" class="queued-head">
+      <div v-if="!view.isStreaming && waitingIds.length >= 2 && !view.currentQueued.some(q => q.settling)" class="queued-head">
         <span class="queued-count">{{ view.currentQueued.length }} queued</span>
         <button
           type="button"
@@ -1012,18 +1012,19 @@
             <img v-for="img in q.images" :key="img" :src="`/api/images/${img}`" :alt="img" class="queued-image-thumb" />
           </div>
           <span class="queued-text">{{ queuedDisplayText(q.text) }}</span>
-          <span class="queued-state">{{ view.isStreaming && !q.waiting ? 'Sends after this reply' : 'Waiting' }}</span>
+          <span v-if="q.settling" class="queued-state" role="status">Waiting for the agent to finish replying</span>
+          <span v-else class="queued-state">{{ view.isStreaming && !q.waiting ? 'Sends after this reply' : 'Waiting' }}</span>
         </div>
         <div class="queued-actions">
           <button
-            v-if="q.waiting || !view.isStreaming"
+            v-if="!q.settling && (q.waiting || !view.isStreaming)"
             type="button"
             class="queued-send-now"
             :title="view.isStreaming ? 'Run after this reply' : 'Request to send this message now'"
             @click="sendNow($event, [q.id])"
           >{{ view.isStreaming ? 'Send next' : 'Send now' }}</button>
           <QueuedMessageMenu
-            :streaming="view.isStreaming"
+            :streaming="view.isStreaming && !q.settling"
             :can-move-up="store.canReorderQueued(chat.chat_id, i, i - 1)"
             :can-move-down="store.canReorderQueued(chat.chat_id, i, i + 1)"
             @edit="startEditQueue(q)"
