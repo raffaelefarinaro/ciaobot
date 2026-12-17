@@ -263,12 +263,12 @@ class AgentSessionRegistry:
             item = self._by_token.get(token)
             if (
                 item is None or item.expires_at <= int(time.time())
-                or item.execution_started or self._links.get(credential) is None
+                or item.execution_started or self._links.get(credential) != ""
                 or credential not in self._discovered_links
+                or credential in self._rejected_links
             ):
                 return False
             self._links[credential] = token
-            self._rejected_links.discard(credential)
             item.discovered = True
             item.execution_started = item.execution_active = True
             item.unattended = unattended

@@ -2589,8 +2589,11 @@ class ChatStreaming:
                     )
                 provider_service = self._host._providers.get(chat_id)
                 late_attachment = getattr(provider_service, "late_managed_attachment", None)
-                if late_attachment is not None and stream.managed_mcp is not late_attachment:
-                    stream.managed_mcp = late_attachment
+                if late_attachment is not None:
+                    if stream.managed_mcp is not late_attachment:
+                        stream.managed_mcp = late_attachment
+                elif not isinstance(event, ResultEvent) and stream.managed_mcp is not None:
+                    stream.managed_mcp = None
                 if pending_echo is not None:
                     # The notice, then the reply it produced. Not a user_echo: the turn is
                     # recorded with the notice as a system row and no user turn index, and
@@ -2634,7 +2637,10 @@ class ChatStreaming:
                         if is_error
                         else ""
                     )
-                    if not is_error and not event.stopped and execution is not None:
+                    if (
+                        not is_error and not event.stopped and execution is not None
+                        and stream.background and stream.managed_mcp is not None
+                    ):
                         stream.completed_execution = execution
                     close_stream(is_error, last_error)
                     if (

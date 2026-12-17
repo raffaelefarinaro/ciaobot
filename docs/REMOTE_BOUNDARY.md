@@ -89,6 +89,8 @@ carried by the session.
   no turn budget over, and is revoked when the late turn closes or on Stop,
   archive, chat scope change or provider disconnect. It can use the same
   workspace and mode checks but cannot request `after_background` follow-ups.
+  It is armed only for a clean between-turns link with intact discovery; a
+  credential rejected or left linked to a failed turn is not rearmed.
   A native drain may finish during the wait for a managed review; that review
   gets its own grant after the engine rechecks the original execution,
   session, workspace lifetime and absence of newer user activity. Only a
