@@ -327,12 +327,7 @@
           </div>
         </div>
 
-        <!-- Memory backup. The unattended, one-way copy of the user's memory,
-             right below the program's own repository controls so the two are
-             read together and never confused. The panel owns its data and its
-             actions; the only thing it cannot do alone is navigate to a chat,
-             so it emits the setup chat's id for this view to open. -->
-
+        <SettingsVoiceModels />
 
         <!-- Ciaobot folder. Its id is the stable public anchor the TOC and the
              onboarding Location link use. -->
@@ -1340,6 +1335,7 @@ import {
 } from '../composables/useProviderChoices'
 import SettingsDevices from './settings/SettingsDevices.vue'
 import SettingsServer from './settings/SettingsServer.vue'
+import SettingsVoiceModels from './settings/SettingsVoiceModels.vue'
 import SettingsAppInstall from './settings/SettingsAppInstall.vue'
 import SettingsNotifications from './settings/SettingsNotifications.vue'
 import SettingsMacUpdates from './settings/SettingsMacUpdates.vue'
@@ -1895,7 +1891,7 @@ watch(chatProvidersCard, scrollToChatProvidersIfLinked, { flush: 'post' })
 const TAB_ANCHORS: Record<string, string[]> = {
   home: ['#install-app', '#updates', '#appearance', '#settings-keyboard-shortcuts'],
   devices: ['#other-devices', '#password'],
-  advanced: ['#restart-host', '#settings-source-checkout'],
+  advanced: ['#restart-host', '#voice-models', '#settings-source-checkout'],
   workspace: ['#workspace-health', '#settings-memory-backup'],
   extensions: EXTENSION_SECTIONS.map(section => `#${section.id}`),
 }

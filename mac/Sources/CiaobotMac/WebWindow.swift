@@ -915,7 +915,8 @@ struct WebWindow: NSViewRepresentable {
         /// still accepts the current document; the first real navigation makes
         /// them differ until WebKit commits.
         private var documentGeneration = 0
-        private var committedDocumentGeneration = 0
+        private(set) var committedDocumentGeneration = 0
+        private var voiceModels: VoiceModelBridge?
         // A provisional load obscures, but does not replace, the document.
         // Cancellation restores its token under a *new* generation, so an
         // activation from before the attempted navigation stays invalid.
@@ -1047,6 +1048,11 @@ struct WebWindow: NSViewRepresentable {
             controller.add(coordinator, name: trustedClickMessageName)
             if coordinator.appSettings != nil {
                 controller.addScriptMessageHandler(coordinator, contentWorld: .page, name: appSettingsMessageName)
+                #if canImport(CiaoPhonon)
+                if coordinator.navigationProfile == .main {
+                    coordinator.voiceModels = VoiceModelBridge(controller: controller, coordinator: coordinator)
+                }
+                #endif
             }
             if coordinator.hasNativeVoice {
                 coordinator.voiceBridge = VoiceBridge(controller: controller, coordinator: coordinator)
@@ -1114,6 +1120,7 @@ struct WebWindow: NSViewRepresentable {
             lastCommittedNavigation = nil
             resetVoice()
             voiceBridge = nil
+            voiceModels = nil
             if let modelPickerKeyMonitor {
                 NSEvent.removeMonitor(modelPickerKeyMonitor)
                 self.modelPickerKeyMonitor = nil
@@ -1183,6 +1190,7 @@ struct WebWindow: NSViewRepresentable {
         }
 
         private func resetVoice() {
+            if let voiceModels { MainActor.assumeIsolated { voiceModels.reset() } }
             guard let voiceBridge else { return }
             MainActor.assumeIsolated { voiceBridge.reset() }
         }

@@ -17,4 +17,23 @@
     color: color-mix(in srgb, var(--accent) 28%, var(--fg));
   }
   .live-ink > span { color: var(--fg); }
+  /* Static inline position, out of flow so the waveform can't change wrapping. */
+  .live-ink .speech-caret {
+    position: absolute;
+    margin: calc(1lh - 7px) 0 0 -1px;
+    width: 2px;
+    height: 7px;
+    background: var(--accent);
+    border-radius: 1px;
+  }
+  .live-ink .speech-caret::before {
+    content: '';
+    position: absolute;
+    inset: 2px 0;
+    border-radius: inherit;
+    box-shadow: -3px 0 var(--accent), 3px 0 var(--accent);
+  }
+  .live-ink-active:placeholder-shown + .live-ink .speech-caret {
+    margin: calc(.5lh - 4px) 0 0 -7px;
+  }
 }

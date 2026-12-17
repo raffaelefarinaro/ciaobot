@@ -106,7 +106,7 @@ export function useChatVoice(
     },
     available: !!bridge, canRead: !!bridge,
     editing: false, reviewing: false, followUp: false, edit, updateTranscript, resumeDictation, dictateFollowUp,
-    inline: false, selectionEnd: 0, typedRanges: [] as LiveDictation['typedRanges'],
+    inline: false, selectionEnd: 0, speechCaret: 0, typedRanges: [] as LiveDictation['typedRanges'],
     levels: { mic: [] as number[], output: [] as number[] },
     open: false, phase: 'paused' as Phase, caption: '', muted: false, playing: '', error: '',
     progress: '', countdown: 0,
@@ -137,6 +137,7 @@ export function useChatVoice(
   function showDraft(text: string) {
     if (!inline) return
     voice.selectionEnd = inline.selectionEnd
+    voice.speechCaret = inline.speechCaret
     voice.typedRanges = inline.typedRanges
     voice.caption = text
   }

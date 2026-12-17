@@ -8,21 +8,34 @@ use std::{
     ptr,
 };
 
-fn load(dir: &Path) -> Result<Synth, Box<dyn std::error::Error>> {
+fn load(dir: &Path, language: &str, bundled: bool) -> Result<Synth, Box<dyn std::error::Error>> {
     xn::set_num_threads(4);
     let config = ptts::checkpoint::read_config(&dir.join("config.json"))?;
-    let synth = SynthBuilder::new(
+    if !config.languages.iter().any(|code| code == language) {
+        return Err("Unsupported checkpoint language".into());
+    }
+    let built_in = !config.voices.is_empty();
+    let mut builder = SynthBuilder::new(
         config,
         dir.join("model.q8.gguf"),
-        "en".parse::<ptts::preprocess::Normalize>()?,
+        language.parse::<ptts::preprocess::Normalize>()?,
     )
     .tokenizer_file(dir.join("tokenizer.json"))
     .device(DeviceKind::Cpu)
     .quant(Quant::Q80)
-    .add_voice("Toby", dir.join("voices/Toby.safetensors"))
-    .voice("Toby")
-    .seed(42)
-    .build()?;
+    .seed(42);
+    if bundled {
+        builder = builder
+            .add_voice("Toby", dir.join("voices/Toby.safetensors"))
+            .voice("Toby");
+    } else if !built_in {
+        let voice = dir.join("default-voice.safetensors");
+        if voice.is_file() {
+            builder = builder.add_voice("default", voice).voice("default");
+        }
+    }
+    // The 4.5M checkpoint registers its own nine voices and selects its first by default.
+    let synth = builder.build()?;
     if synth.sample_rate() != 24000 {
         return Err("Unexpected sample rate".into());
     }
@@ -37,10 +50,18 @@ fn handle<T>(create: impl FnOnce() -> Option<T>) -> *mut T {
 }
 
 /// # Safety
-/// `path` must be a valid NUL-terminated path to the verified model.
+/// `path` and `language` must be NUL-terminated UTF-8 for a verified model.
 #[no_mangle]
-pub unsafe extern "C" fn toby_load(path: *const c_char) -> *mut Synth {
-    handle(|| load(Path::new(CStr::from_ptr(path).to_str().ok()?)).ok())
+pub unsafe extern "C" fn toby_load(
+    path: *const c_char,
+    language: *const c_char,
+    bundled: u8,
+) -> *mut Synth {
+    handle(|| {
+        let dir = Path::new(CStr::from_ptr(path).to_str().ok()?);
+        let language = CStr::from_ptr(language).to_str().ok()?;
+        load(dir, language, bundled != 0).ok()
+    })
 }
 
 pub struct Stream {

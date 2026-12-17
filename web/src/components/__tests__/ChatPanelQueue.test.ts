@@ -264,6 +264,48 @@ describe('ChatPanel queued messages', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    { streaming: true, keys: {} },
+    { streaming: true, keys: { metaKey: true } },
+    { streaming: false, keys: { ctrlKey: true } },
+    { streaming: false, keys: {} },
+  ])('empty Enter sends only the first row (streaming=$streaming, keys=$keys)', async ({ streaming, keys }) => {
+    const { wrapper, store } = await mountPanel(s => {
+      s.streaming['chat-1'] = streaming
+      queue(s, [{ id: 'b', text: 'first', waiting: !streaming }, { id: 'a', text: 'second', waiting: true }])
+    })
+    openSocket(store)
+    const event = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true, ...keys })
+    wrapper.get('.chat-input').element.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(send).toHaveBeenCalledOnce()
+    expect(JSON.parse(send.mock.calls[0][0])).toEqual({
+      type: 'queue_send_now', entry_ids: ['b'], ...(streaming ? { interrupt: true } : {}),
+    })
+    expect(store.queuedFor('chat-1').map(q => q.id)).toEqual(['b', 'a'])
+    wrapper.unmount()
+  })
+
+  it('keeps composing, modified and repeated Enter from interrupting a reply', async () => {
+    const { wrapper, store } = await mountPanel(s => {
+      s.streaming['chat-1'] = true
+      queue(s, [{ id: 'first', text: 'queued' }])
+    })
+    openSocket(store)
+    const input = wrapper.get('.chat-input')
+    for (const keys of [{ isComposing: true }, { shiftKey: true }, { altKey: true }, { repeat: true }]) {
+      await input.trigger('keydown', { key: 'Enter', ...keys })
+    }
+    await input.setValue('draft')
+    await input.trigger('keydown', { key: 'Enter' })
+    await input.setValue('')
+    store.pendingImages = ['draft.png']
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(send).not.toHaveBeenCalled()
+    expect(store.pendingImages).toEqual(['draft.png'])
+    wrapper.unmount()
+  })
+
   it('a running turn shows Send next only on waiting chips', async () => {
     const { wrapper, store } = await mountPanel((s) => {
       s.streaming['chat-1'] = true

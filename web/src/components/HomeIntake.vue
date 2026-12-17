@@ -385,12 +385,12 @@ function selectModel(value: string | string[], sectionKey: string): void {
   prepareAttachments()
 }
 
-// Same send chord as the chat composer: bare Enter is a newline everywhere.
+// Same send chord as the chat composer: Dictate always keeps Enter for newlines.
 const keyboard = useKeyboardSettings()
 const touchKeyboard = () => typeof window !== 'undefined'
   && typeof window.matchMedia === 'function'
   && window.matchMedia('(pointer: coarse)').matches
-const enterSends = () => keyboard.settings.value.keyboard_send_mode === 'enter' && !touchKeyboard()
+const enterSends = () => !voiceControls.value?.inline && keyboard.settings.value.keyboard_send_mode === 'enter' && !touchKeyboard()
 const sendChord = computed(() => enterSends() ? '↩' : (isApplePlatform() ? '⌘↩' : 'Ctrl+↩'))
 const sendKeyshortcuts = computed(() => enterSends() ? 'Enter' : (isApplePlatform() ? 'Meta+Enter' : 'Control+Enter'))
 
@@ -665,6 +665,7 @@ function onSubmit(): void {
 
 function onPromptKeydown(event: KeyboardEvent): void {
   if (event.isComposing || event.keyCode === 229) return
+  if (voiceControls.value?.inline && event.key === 'Enter' && !event.metaKey && !event.ctrlKey) return
   if (showModelPicker.value) return
   if (slash.visible.value) {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {

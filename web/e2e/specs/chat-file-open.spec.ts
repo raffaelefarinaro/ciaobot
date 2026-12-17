@@ -161,11 +161,14 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   // picker lifecycle and focus handling into ComposerModelPicker.vue for Home
   // and chat: a local build measured 438,223 on 2026-12-15 (CI measured
   // 440,541 on the first version before trimming), so the budget moves to
-  // 441,000.
+  // 441,000. Sharing the composer with voice mode keeps attachments and
+  // model controls mounted during capture. On 2026-12-17, Node 22 measured
+  // 440,975 bytes on 2a23fcd0b and 443,834 on 3d04324e1 (+2,859), so the
+  // direct-chat budget moves to 444,000.
   const chatBytes = compressedBytes(assets)
   // Printed so a CI log records the measurement a budget change cites.
   console.log(`bundle budget: direct chat ${chatBytes} compressed bytes`)
-  expect(chatBytes).toBeLessThan(441_000)
+  expect(chatBytes).toBeLessThan(444_000)
 })
 
 test('Home loads chat and file code only when the user needs it', async ({ page }, testInfo) => {

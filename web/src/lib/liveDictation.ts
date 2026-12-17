@@ -221,6 +221,10 @@ export class LiveDictation {
     return this.draft?.end ?? this.caret
   }
 
+  get speechCaret(): number {
+    return this.pending && this.draft ? this.draft.start : this.selectionEnd
+  }
+
   get typedRanges(): { start: number; end: number }[] {
     if (!this.draft) return this.ranges
     const { text, start, end } = this.draft

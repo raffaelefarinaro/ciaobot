@@ -378,7 +378,7 @@ final class NativeVoice {
             guard let self, self.generation == generation, self.playback != nil, let id = self.id else { return }
             switch event {
             case .loading:
-                self.emit(["id": id, "type": "loading", "text": "Preparing Phonon · Toby…"])
+                self.emit(["id": id, "type": "loading", "text": "Preparing Phonon…"])
             case .fallback:
                 self.emit(["id": id, "type": "fallback", "text": "Phonon unavailable. Using Apple speech."])
             case .ready:

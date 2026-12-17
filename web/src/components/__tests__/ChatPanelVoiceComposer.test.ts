@@ -1,0 +1,388 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import { applyKeyboardSettings } from '../../composables/useKeyboardSettings'
+import { useProjectStore } from '../../stores/projects'
+import type { ChatInfo } from '../../lib/types'
+
+const apiGet = vi.hoisted(() => vi.fn(() => Promise.reject(new Error('no server'))))
+const apiPost = vi.hoisted(() => vi.fn(() => Promise.resolve({})))
+const apiPatch = vi.hoisted(() => vi.fn(() => Promise.resolve({})))
+const apiDel = vi.hoisted(() => vi.fn(() => Promise.resolve({})))
+const postMessage = vi.hoisted(() => vi.fn())
+
+vi.mock('../../lib/api', () => ({
+  api: { get: apiGet, post: apiPost, patch: apiPatch, del: apiDel, postForm: vi.fn() },
+}))
+
+vi.mock('../../router', () => ({
+  router: { push: vi.fn(), currentRoute: { value: { params: {} } } },
+}))
+
+const NoopStub = vi.hoisted(() => ({ name: 'NoopStub', render: () => null }))
+const CommentPopoverStub = vi.hoisted(() => ({
+  name: 'CommentPopoverStub',
+  render: () => null,
+  methods: {
+    close: () => {},
+    clearPendingClose: () => {},
+    onTargetOver: () => {},
+    onTargetOut: () => {},
+    pinFromEvent: () => null,
+    show: () => {},
+  },
+}))
+vi.mock('../PaneHeader.vue', () => ({ default: { template: '<header><slot name="title" /><slot name="actions" /></header>' } }))
+vi.mock('../ChatCommentPopover.vue', () => ({ default: CommentPopoverStub }))
+vi.mock('../CommentComposePopover.vue', () => ({ default: NoopStub }))
+vi.mock('../ModelSelector.vue', () => ({ default: NoopStub }))
+
+import ChatPanel from '../ChatPanel.vue'
+
+const CHAT_ID = 'chat-voice-composer'
+const send = vi.fn()
+
+class FakeSocket {
+  static CONNECTING = 0
+  static OPEN = 1
+  static CLOSING = 2
+  static CLOSED = 3
+  readyState = 1
+  onopen: (() => void) | null = null
+  onmessage: ((event: { data: string }) => void) | null = null
+  onclose: unknown = null
+  onerror: unknown = null
+  send = send
+  close() {}
+}
+
+async function mountPanel() {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const store = useProjectStore()
+  store.projects = [{ project_id: 'proj-1', name: 'Test', workspace: 'personal', vault_folder: '/vault' }] as never
+  store.chats = [{
+    chat_id: CHAT_ID,
+    project_id: 'proj-1',
+    title: 'voice composer',
+    model: 'sonnet',
+    provider: 'claude',
+    mode: 'normal',
+    session_id: '',
+    created_at: '2026-08-01T00:00:00Z',
+    archived: false,
+  } satisfies ChatInfo] as ChatInfo[]
+  store.activeChatId = CHAT_ID
+  store.messages = { [CHAT_ID]: [] }
+  store.bootstrapped = true
+  const wrapper = mount(ChatPanel, {
+    props: { chatId: CHAT_ID },
+    attachTo: document.body,
+    global: { plugins: [pinia], stubs: { RouterLink: RouterLinkStub } },
+  })
+  await flushPromises()
+  return { wrapper, store }
+}
+
+function openSocket(store: ReturnType<typeof useProjectStore>) {
+  send.mockClear()
+  vi.stubGlobal('WebSocket', FakeSocket)
+  store.connectWs(CHAT_ID)
+}
+
+const listenId = () => postMessage.mock.calls.map(([message]) => message).filter(message => message.op === 'listen').at(-1)!.id
+
+class PendingXHR {
+  upload: { onprogress?: (event: ProgressEvent) => void } = {}
+  status = 0
+  responseText = ''
+  onload: (() => void) | null = null
+  onerror: (() => void) | null = null
+  onabort: (() => void) | null = null
+  open = vi.fn()
+  send = vi.fn()
+  async respond(body: unknown) {
+    this.status = 200
+    this.responseText = JSON.stringify(body)
+    this.onload!()
+    await flushPromises()
+  }
+}
+
+async function dropWhileListening() {
+  const xhr = new PendingXHR()
+  vi.stubGlobal('XMLHttpRequest', function () { return xhr })
+  const { wrapper, store } = await mountPanel()
+  openSocket(store)
+  await wrapper.get('[aria-label="Start voice mode"]').trigger('click')
+  await flushPromises()
+  const id = listenId()
+  const speech = async (type: 'partial' | 'final', text: string) => {
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type, text } }))
+    await flushPromises()
+  }
+  await speech('partial', 'Look at')
+  const file = new File(['png'], 'shot.png', { type: 'image/png' })
+  const target = wrapper.get('.voice-dock .transcript')
+  await target.trigger('dragover', { dataTransfer: { types: ['Files'] } })
+  await target.trigger('drop', { dataTransfer: {
+    types: ['Files'], files: [file],
+    items: [{ kind: 'file', type: file.type, getAsFile: () => file, webkitGetAsEntry: () => ({ isDirectory: false }) }],
+  } })
+  expect(xhr.open).toHaveBeenCalledWith('POST', `/api/chats/${CHAT_ID}/images`)
+  expect(xhr.send.mock.calls[0][0].get('shot.png')).toBe(file)
+  expect(wrapper.get('.composer-uploads').text()).toContain('shot.png')
+  await speech('partial', 'Look at this')
+  const stillListening = () => {
+    expect(wrapper.get('.voice-dock .transcript').text()).toContain('Look at this')
+    const ops = postMessage.mock.calls.map(([m]) => m.op)
+    expect(ops).not.toContain('cancel')
+    expect(ops).not.toContain('stop')
+    expect(listenId()).toBe(id)
+    expect(send).not.toHaveBeenCalled()
+  }
+  stillListening()
+  return { wrapper, store, xhr, speech, stillListening }
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.stubGlobal('webkit', { messageHandlers: { ciaoVoice: { postMessage } } })
+  localStorage.clear()
+})
+
+afterEach(() => {
+  applyKeyboardSettings({ keyboard_send_mode: 'modifier' })
+  vi.unstubAllGlobals()
+  document.body.innerHTML = ''
+})
+
+describe('ChatPanel voice composer', () => {
+  it('leaves Enter and Space to the textarea during Dictate, but accepts Cmd+Enter', async () => {
+    applyKeyboardSettings({ keyboard_send_mode: 'enter' })
+    const { wrapper } = await mountPanel()
+    const input = wrapper.get('textarea.chat-input')
+    await input.setValue('draft')
+    await wrapper.get('[aria-label="Dictate"]').trigger('click')
+    const id = listenId()
+    const press = (key: string, metaKey = false) => input.element.dispatchEvent(
+      new KeyboardEvent('keydown', { key, metaKey, bubbles: true, cancelable: true }),
+    )
+    expect(press(' ')).toBe(true)
+    expect(press('Enter')).toBe(true)
+    expect(postMessage).not.toHaveBeenCalledWith({ op: 'finish', id })
+    expect(press('Enter', true)).toBe(false)
+    expect(postMessage).toHaveBeenLastCalledWith({ op: 'finish', id })
+    wrapper.unmount()
+  })
+
+  it('marks the pending selection then the speech end independently of the keyboard cursor', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
+    const { wrapper } = await mountPanel()
+    const input = wrapper.get<HTMLTextAreaElement>('textarea.chat-input')
+    await input.setValue('call Sam tomorrow')
+    input.element.focus()
+    input.element.setSelectionRange(5, 8)
+    await wrapper.get('[aria-label="Dictate"]').trigger('click')
+    const beforeCaret = () => {
+      const range = document.createRange()
+      range.selectNodeContents(wrapper.get('.live-ink').element)
+      range.setEndBefore(wrapper.get('.speech-caret').element)
+      return range.toString()
+    }
+    expect(beforeCaret()).toBe('call ')
+    input.element.setSelectionRange(0, 0)
+    window.dispatchEvent(new CustomEvent('ciao-voice', {
+      detail: { id: listenId(), type: 'partial', text: 'Jane' },
+    }))
+    await flushPromises()
+    expect(beforeCaret()).toBe('call Jane')
+    expect(input.element.selectionStart).toBe(0)
+    expect(wrapper.get('.live-ink').element.textContent).toBe('call Jane tomorrow')
+    input.element.scrollTop = 24
+    await input.trigger('scroll')
+    expect(wrapper.get('.live-ink').element.scrollTop).toBe(24)
+    wrapper.unmount()
+  })
+
+  it('keeps the same model and attach controls through dictation and voice mode', async () => {
+    const { wrapper } = await mountPanel()
+    const bar = wrapper.get('.composer-bar')
+    const model = bar.get('.composer-model button')
+    const attach = bar.get('button.composer-attach-btn')
+
+    await wrapper.get('[aria-label="Dictate"]').trigger('click')
+    await nextTick()
+    expect(postMessage.mock.calls.at(-1)?.[0]).toMatchObject({ op: 'listen', continuous: true })
+    expect(wrapper.get('.composer-bar .composer-model button').element).toBe(model.element)
+    expect(wrapper.get('.composer-bar button.composer-attach-btn').element).toBe(attach.element)
+    expect(wrapper.find('.voice-dock').exists()).toBe(false)
+    await wrapper.get('button[aria-label="Cancel"]').trigger('click')
+    await nextTick()
+
+    await wrapper.get('[aria-label="Start voice mode"]').trigger('click')
+    await nextTick()
+    await flushPromises()
+    const dock = wrapper.get('.voice-dock')
+    expect(dock.classes()).toContain('composer-surface')
+    expect(dock.get('.composer-bar .composer-model button').element).toBe(model.element)
+    expect(dock.get('.composer-bar button.composer-attach-btn').element).toBe(attach.element)
+    expect(dock.get('.transcript .status').classes()).toContain('listening')
+    expect(dock.get('.transcript .status').text()).toContain('Listening')
+    expect(dock.find('[aria-label="End voice mode"]').exists()).toBe(true)
+    expect(wrapper.find('textarea.chat-input').exists()).toBe(false)
+
+    await dock.get('[aria-label="End voice mode"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('.voice-dock').exists()).toBe(false)
+    expect(wrapper.get('.composer-bar .composer-model button').element).toBe(model.element)
+    expect(wrapper.get('.composer-bar button.composer-attach-btn').element).toBe(attach.element)
+    expect(wrapper.find('textarea.chat-input').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps staged attachments across voice and sends them with the spoken text', async () => {
+    const { wrapper, store } = await mountPanel()
+    store.addPendingFiles(CHAT_ID, [{ ref: `drop_${'a'.repeat(32)}`, name: 'brief.pdf' }])
+    store.addPendingImageRefs(CHAT_ID, ['shot.png'])
+    await nextTick()
+    await wrapper.get('[aria-label="Start voice mode"]').trigger('click')
+    await nextTick()
+    await flushPromises()
+    const id = listenId()
+
+    expect(wrapper.find('.voice-dock').exists()).toBe(true)
+    expect(wrapper.get('.voice-dock .pending-attachments').text()).toContain('brief.pdf')
+    expect(wrapper.find('.voice-dock .composer-model').exists()).toBe(true)
+    expect(wrapper.find('.voice-dock button.composer-attach-btn').exists()).toBe(true)
+
+    openSocket(store)
+    window.dispatchEvent(new CustomEvent('ciao-voice', {
+      detail: { id, type: 'final', text: 'Summarize the attached brief' },
+    }))
+    await flushPromises()
+    await nextTick()
+    expect(send).toHaveBeenCalledOnce()
+    const frame = JSON.parse(send.mock.calls[0][0]) as { type: string; text: string; images?: string[] }
+    expect(frame.type).toBe('message')
+    expect(frame.text).toContain('Summarize the attached brief')
+    expect(frame.text).toContain('brief.pdf')
+    expect(frame.images).toEqual(['shot.png'])
+    expect(store.pendingFilesFor(CHAT_ID)).toEqual([])
+    expect(store.pendingImagesFor(CHAT_ID)).toEqual([])
+    expect(wrapper.find('.pending-attachments').exists()).toBe(false)
+    expect(wrapper.find('.voice-dock').exists()).toBe(true)
+    await wrapper.get('.voice-dock [aria-label="End voice mode"]').trigger('click')
+    wrapper.unmount()
+  })
+
+  it('stages a finished image upload during voice without writing an image token into the draft', async () => {
+    const { wrapper, store } = await mountPanel()
+    vi.spyOn(store, 'uploadImages').mockImplementation(async (chatId, _files) => {
+      store.addPendingImageRefs(chatId, ['shot.png'])
+      return { refs: ['shot.png'], files: [], failures: [], notices: [] }
+    })
+    await wrapper.get('[aria-label="Start voice mode"]').trigger('click')
+    await nextTick()
+    await flushPromises()
+    const input = wrapper.get<HTMLInputElement>('input.composer-attach-input').element
+    Object.defineProperty(input, 'files', {
+      configurable: true,
+      value: [new File([new Uint8Array([1])], 'shot.png', { type: 'image/png' })],
+    })
+    input.dispatchEvent(new Event('change'))
+    await flushPromises()
+    await nextTick()
+    expect(wrapper.find('.voice-dock').exists()).toBe(true)
+    expect(store.pendingImagesFor(CHAT_ID)).toEqual(['shot.png'])
+    expect(wrapper.find('.voice-dock .pending-attachments img').exists()).toBe(true)
+    expect(wrapper.find('textarea.chat-input').exists()).toBe(false)
+    await wrapper.get('.voice-dock [aria-label="End voice mode"]').trigger('click')
+    await nextTick()
+    expect(wrapper.get<HTMLTextAreaElement>('textarea.chat-input').element.value).toBe('')
+    wrapper.unmount()
+  })
+
+  it('sends the dropped image once with the final words from the same recording', async () => {
+    const { wrapper, store, xhr, speech, stillListening } = await dropWhileListening()
+    await xhr.respond([{ ref: 'uploaded.png' }])
+    stillListening()
+    expect(store.pendingImagesFor(CHAT_ID)).toEqual(['uploaded.png'])
+    expect(wrapper.find('.voice-dock .pending-attachments img').exists()).toBe(true)
+    await speech('final', 'Look at this screenshot')
+    await speech('final', 'Look at this screenshot')
+    expect(send).toHaveBeenCalledOnce()
+    expect(JSON.parse(send.mock.calls[0][0])).toMatchObject({
+      type: 'message', text: 'Look at this screenshot', images: ['uploaded.png'],
+    })
+    expect(store.pendingImagesFor(CHAT_ID)).toEqual([])
+    await wrapper.get('[aria-label="End voice mode"]').trigger('click')
+    wrapper.unmount()
+  })
+
+  it('keeps the final words editable if the drop finishes later, without inserting a token or sending', async () => {
+    const { wrapper, store, xhr, speech } = await dropWhileListening()
+    await speech('final', 'Look at this screenshot')
+    expect(send).not.toHaveBeenCalled()
+    const input = wrapper.get<HTMLTextAreaElement>('textarea.chat-input')
+    expect(input.element.value).toBe('Look at this screenshot')
+    await xhr.respond([{ ref: 'uploaded.png' }])
+    expect(store.pendingImagesFor(CHAT_ID)).toEqual(['uploaded.png'])
+    expect(input.element.value).toBe('Look at this screenshot')
+    expect(send).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it.each(['refusal', 'network error'])('recovers speech instead of sending without the image after a %s', async failure => {
+    const { wrapper, store, xhr, speech, stillListening } = await dropWhileListening()
+    if (failure === 'refusal') await xhr.respond([{ filename: 'shot.png', error: 'Too large' }])
+    else {
+      xhr.onerror!()
+      await flushPromises()
+    }
+    stillListening()
+    expect(store.pendingImagesFor(CHAT_ID)).toEqual([])
+    await speech('final', 'Look at this screenshot')
+    expect(send).not.toHaveBeenCalled()
+    expect(wrapper.get<HTMLTextAreaElement>('textarea.chat-input').element.value).toBe('Look at this screenshot')
+    wrapper.unmount()
+  })
+
+  it('keeps voice open while a paperclip upload runs, then falls back to the draft instead of sending', async () => {
+    vi.stubGlobal('XMLHttpRequest', PendingXHR)
+    const { wrapper, store } = await mountPanel()
+    const sendMessage = vi.spyOn(store, 'sendMessage')
+    await wrapper.get('[aria-label="Start voice mode"]').trigger('click')
+    await nextTick()
+    await flushPromises()
+    const id = listenId()
+    store.addPendingFiles(CHAT_ID, [{ ref: `drop_${'b'.repeat(32)}`, name: 'kept.pdf' }])
+    await nextTick()
+
+    const input = wrapper.get<HTMLInputElement>('input.composer-attach-input').element
+    Object.defineProperty(input, 'files', {
+      configurable: true,
+      value: [new File(['hello'], 'note.txt', { type: 'text/plain' })],
+    })
+    input.dispatchEvent(new Event('change'))
+    await nextTick()
+    await Promise.resolve()
+    expect(wrapper.find('.composer-uploads').exists()).toBe(true)
+    expect(wrapper.find('.voice-dock').exists()).toBe(true)
+    expect(wrapper.get('.voice-dock .pending-attachments').text()).toContain('kept.pdf')
+
+    window.dispatchEvent(new CustomEvent('ciao-voice', {
+      detail: { id, type: 'final', text: 'Hold this until the upload finishes' },
+    }))
+    await flushPromises()
+    await nextTick()
+    expect(sendMessage).not.toHaveBeenCalled()
+    expect(wrapper.find('.voice-dock').exists()).toBe(false)
+    expect(wrapper.get<HTMLTextAreaElement>('textarea.chat-input').element.value).toBe('Hold this until the upload finishes')
+    expect(wrapper.get('.pending-attachments').text()).toContain('kept.pdf')
+    expect(wrapper.find('.composer-uploads').exists()).toBe(true)
+    wrapper.unmount()
+  })
+})

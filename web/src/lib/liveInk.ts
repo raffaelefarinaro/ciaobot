@@ -2,6 +2,8 @@ import type { ObjectDirective } from 'vue'
 import type { LiveDictation } from './liveDictation'
 import './liveInk.css'
 
+type LiveInk = Pick<LiveDictation, 'typedRanges' | 'speechCaret'>
+
 // A textarea can't color individual words. Paint a non-interactive copy only
 // during capture; the original owns focus, input, selection and accessibility.
 function attach(el: HTMLTextAreaElement) {
@@ -9,7 +11,10 @@ function attach(el: HTMLTextAreaElement) {
   ink.className = 'chat-input live-ink'
   ink.setAttribute('aria-hidden', 'true')
   el.after(ink)
-  const scroll = () => { ink.scrollTop = el.scrollTop }
+  const scroll = () => {
+    ink.scrollTop = el.scrollTop
+    ink.scrollLeft = el.scrollLeft
+  }
   function fit() {
     Object.assign(ink.style, {
       left: `${el.offsetLeft}px`, top: `${el.offsetTop}px`,
@@ -23,26 +28,40 @@ function attach(el: HTMLTextAreaElement) {
   el.addEventListener('scroll', scroll)
   el.addEventListener('compositionstart', suspend)
   let lastText: string | undefined
-  let lastRanges: LiveDictation['typedRanges'] | undefined
+  let lastInk: LiveInk | undefined
   return {
-    render(ranges: LiveDictation['typedRanges']) {
+    render(state: LiveInk) {
       if ('composing' in el && el.composing) return
       const text = el.value
-      if (lastText !== text || lastRanges !== ranges) {
+      if (lastText !== text || lastInk !== state) {
         lastText = text
-        lastRanges = ranges
+        lastInk = state
+        const { typedRanges, speechCaret } = state
         const fragment = document.createDocumentFragment()
+        const marker = document.createElement('span')
+        marker.className = 'speech-caret'
         let pos = 0
-        for (const { start, end } of ranges) {
-          const typed = document.createElement('span')
-          typed.textContent = text.slice(start, end)
-          fragment.append(text.slice(pos, start), typed)
+        // The pending selection can start inside a typed run. Split only
+        // the mirror's text node, never the textarea or its selection.
+        function appendTo(parent: ParentNode, end: number) {
+          if (!marker.parentNode && speechCaret <= end) {
+            parent.append(text.slice(pos, speechCaret), marker)
+            pos = speechCaret
+          }
+          parent.append(text.slice(pos, end))
           pos = end
         }
-        fragment.append(text.slice(pos), text.endsWith('\n') ? '\u200b' : '')
+        for (const { start, end } of typedRanges) {
+          appendTo(fragment, start)
+          const typed = document.createElement('span')
+          appendTo(typed, end)
+          fragment.append(typed)
+        }
+        appendTo(fragment, text.length)
+        if (text.endsWith('\n')) fragment.append('\u200b')
         ink.replaceChildren(fragment)
       }
-      el.classList.toggle('live-ink-active', !!text)
+      el.classList.add('live-ink-active')
       fit()
     },
     dispose() {
@@ -60,18 +79,18 @@ function remove(el: HTMLTextAreaElement) {
   layers.get(el)?.dispose()
   layers.delete(el)
 }
-/** Paint `ranges` (typed during capture) over the textarea; none removes the layer. */
-export function renderLiveInk(el: HTMLTextAreaElement, ranges: LiveDictation['typedRanges'] | undefined) {
-  if (!ranges || typeof ResizeObserver === 'undefined') return remove(el)
+/** Paint typed ranges and the speech insertion point; none removes the layer. */
+export function renderLiveInk(el: HTMLTextAreaElement, state: LiveInk | undefined) {
+  if (!state || typeof ResizeObserver === 'undefined') return remove(el)
   let layer = layers.get(el)
   if (!layer) {
     layer = attach(el)
     layers.set(el, layer)
   }
-  layer.render(ranges)
+  layer.render(state)
 }
 export { remove as removeLiveInk }
-export const vLiveInk: ObjectDirective<HTMLTextAreaElement, LiveDictation['typedRanges'] | undefined> = {
+export const vLiveInk: ObjectDirective<HTMLTextAreaElement, LiveInk | undefined> = {
   updated(el, { value }) { renderLiveInk(el, value) },
   beforeUnmount: remove,
 }

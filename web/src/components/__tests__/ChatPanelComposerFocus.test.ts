@@ -149,7 +149,7 @@ async function mountLayout(
         FileViewerModal: EmptyStub,
         PinnedFilePanel: EmptyStub,
         HomeRecentChats: EmptyStub,
-        Teleport: true,
+        Teleport: false,
       },
     },
   })
@@ -370,7 +370,10 @@ describe('native composer dictation', () => {
     }))
     result('partial')
     await nextTick()
-    await wrapper.get('[aria-label="Edit transcript"]').trigger('click')
+    await wrapper.get('[aria-label="Voice settings"]').trigger('click')
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('[aria-label="Edit transcript"]')!.click()
+    await flushPromises()
     await wrapper.get('textarea[aria-label="Transcript"]').setValue('revised')
     window.dispatchEvent(new Event('pagehide'))
     result('final')
@@ -459,9 +462,10 @@ describe('native composer dictation', () => {
     expect(wrapper.find('[aria-label="Start voice mode"]').exists()).toBe(true)
     store.addPendingFiles(CHAT_ID, [{ ref: `drop_${'a'.repeat(32)}`, name: 'brief.pdf' }])
     await nextTick()
-    expect(wrapper.find('[aria-label="Start voice mode"]').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="Start voice mode"]').exists()).toBe(true)
     const input = wrapper.get<HTMLTextAreaElement>('textarea.chat-input')
     await input.setValue(draft)
+    expect(wrapper.find('[aria-label="Start voice mode"]').exists()).toBe(false)
     input.element.setSelectionRange(start ?? 0, end ?? 0)
     if (start === null) input.element.blur()
     expect(wrapper.get('.composer-bar .send-btn').attributes('disabled')).toBeUndefined()
@@ -475,6 +479,36 @@ describe('native composer dictation', () => {
     expect(document.activeElement).toBe(restored)
     expect([restored.selectionStart, restored.selectionEnd]).toEqual([7, 7])
     expect(wrapper.get('.file-chip').text()).toContain('brief.pdf')
+    expect(send).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  test('dropping an image keeps recording and merges the image with final speech', async () => {
+    writeChatDraft(CHAT_ID, 'Compare')
+    const { wrapper, store, editor, id } = await dictating()
+    const send = vi.spyOn(store, 'sendMessage')
+    let finish!: () => void
+    vi.spyOn(store, 'uploadImages').mockImplementationOnce(async chatId => {
+      await new Promise<void>(resolve => { finish = resolve })
+      store.addPendingImageRefs(chatId, ['shot.png'])
+      return { refs: ['shot.png'], files: [], notices: [], failures: [] }
+    })
+    const shot = new File(['shot'], 'shot.png', { type: 'image/png' })
+    await wrapper.get('.chat-panel').trigger('drop', { dataTransfer: { items: [], files: [shot] } })
+    await flushPromises()
+    expect(finish).toBeDefined()
+    expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ op: 'cancel', id }))
+    expect(editor.element.value).toBe('Compare first')
+    expect(wrapper.get('.composer-bar .send-btn').attributes('disabled')).toBeDefined()
+    finish()
+    await flushPromises()
+    await wrapper.get('[aria-label="Stop dictation"]').trigger('click')
+    window.dispatchEvent(new CustomEvent('ciao-voice', { detail: { id, type: 'final', text: 'first please' } }))
+    await flushPromises()
+    expect(editor.element.value).toContain('Compare first')
+    expect(editor.element.value).toContain('please')
+    expect(editor.element.value.match(/\[Image 1\]/g)).toHaveLength(1)
+    expect(readChatDraft(CHAT_ID)).toBe(editor.element.value)
     expect(send).not.toHaveBeenCalled()
     wrapper.unmount()
   })

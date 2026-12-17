@@ -1,5 +1,6 @@
 import Accelerate
 import AVFoundation
+import NaturalLanguage
 import Speech
 #if canImport(CiaoPhonon)
 import CiaoPhonon
@@ -114,6 +115,29 @@ struct SpeechQueue {
     }
 }
 
+struct SpeechRoute {
+    let tag: String
+    let code: String
+    let model: String
+
+    init(text: String, language: String, output: String, selection: (String) -> String) {
+        let detected = language == "auto" ? NLLanguageRecognizer.dominantLanguage(for: text) : nil
+        tag = language != "auto" ? language :
+            (detected?.rawValue ?? AVSpeechSynthesisVoice.currentLanguageCode())
+        let base = String(tag.lowercased().prefix { $0 != "-" && $0 != "_" })
+        code = base == "nb" ? "no" : base
+        model = output == "apple" ? "apple" : selection(code)
+    }
+
+    func directory() async throws -> URL? {
+        if model == VoiceModel.bundled { return nil }
+        guard let directory = VoiceModelLibrary.directory(for: model) else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        return directory
+    }
+}
+
 enum PlaybackEvent {
     case loading, fallback, ready, phrase(Int), level(Float), end, error(String)
 }
@@ -125,10 +149,69 @@ protocol VoicePlayback {
     func stop()
 }
 
+/// Settings can request a catalog voice, never dictate what the preview says.
+@MainActor
+final class VoiceModelPreview {
+    static let shared = VoiceModelPreview()
+    private static let samples = [
+        "ar": "مرحبًا، هكذا يبدو صوتي.", "de": "Hallo, so klingt meine Stimme.",
+        "en": "Hello, this is how my voice sounds.", "es": "Hola, así suena mi voz.",
+        "fi": "Hei, tältä ääneni kuulostaa.", "fr": "Bonjour, voici un exemple de ma voix.",
+        "hi": "नमस्ते, मेरी आवाज़ ऐसी है।", "it": "Ciao, questa è la mia voce.",
+        "ja": "こんにちは。これが私の声です。", "ko": "안녕하세요. 이것이 제 목소리입니다.",
+        "nl": "Hallo, zo klinkt mijn stem.", "no": "Hei, slik høres stemmen min ut.",
+        "pl": "Cześć, tak brzmi mój głos.", "pt": "Olá, esta é a minha voz.",
+        "sv": "Hej, så här låter min röst.",
+    ]
+    private let makePlayer: @MainActor (String) -> VoicePlayback
+    private var current: (id: UUID, player: VoicePlayback, completion: CheckedContinuation<Void, Error>)?
+
+    init(makePlayer: @escaping @MainActor (String) -> VoicePlayback = { ApplePlayback(previewModel: $0) }) {
+        self.makePlayer = makePlayer
+    }
+
+    func play(model: String, language: String) async throws {
+        guard VoiceModel.catalog.contains(where: { $0.id == model && $0.languages.contains(language) }),
+              let sample = Self.samples[language], let speech = SpeechPlan(text: sample, phrases: nil)
+        else { throw CocoaError(.featureUnsupported) }
+        try Task.checkCancellation()
+        stop()
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { completion in
+                let player = makePlayer(model)
+                current = (id, player, completion)
+                player.start(speech, language: language, rate: 1, output: "phonon") { [weak self] event in
+                    guard let self, self.current?.id == id else { return }
+                    switch event {
+                    case .end: self.finish(.success(()))
+                    case .error, .fallback: self.finish(.failure(CocoaError(.featureUnsupported)))
+                    default: break
+                    }
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in
+                if self.current?.id == id { self.stop() }
+            }
+        }
+    }
+
+    func stop() { finish(.failure(CancellationError())) }
+
+    private func finish(_ result: Result<Void, Error>) {
+        guard let current else { return }
+        self.current = nil
+        current.player.stop()
+        current.completion.resume(with: result)
+    }
+}
+
 /// Render through the same voice-processing I/O unit that feeds recognition.
 /// The mixer tap measures playback, not the synthesizer writing ahead.
 @MainActor
 final class ApplePlayback: VoicePlayback {
+    private let previewModel: String?
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let synthesizer = AVSpeechSynthesizer()
@@ -139,6 +222,10 @@ final class ApplePlayback: VoicePlayback {
     private var written = false
     private var generation: Task<Void, Never>?
     private var tempo: Float = 1
+
+    init(previewModel: String? = nil) {
+        self.previewModel = previewModel
+    }
 
     static func configureDuplex(_ engine: AVAudioEngine) throws {
         try engine.inputNode.setVoiceProcessingEnabled(true)
@@ -195,37 +282,46 @@ final class ApplePlayback: VoicePlayback {
 
     func start(_ speech: SpeechPlan, language: String, rate: Float, output: String, event: @escaping @MainActor (PlaybackEvent) -> Void) {
         self.event = event
-        #if canImport(CiaoPhonon)
-        if output == "phonon", PhononSpeech.supports(language: language) {
-            event(.loading)
-            tempo = min(2, max(0.5, rate))
-            generation = Task { [weak self] in
-                do {
-                    for (index, text) in speech.parts.enumerated() {
-                        try Task.checkCancellation()
-                        try await PhononSpeech.render(text) { [weak self] buffer in
-                            self?.enqueue(buffer, phrase: speech.indexed ? index : nil)
-                        }
-                    }
-                    self?.finishWriting()
-                } catch {
-                    guard !Task.isCancelled, let self, let event = self.event else { return }
-                    guard self.format == nil else { event(.error("Phonon playback stopped.")); return }
-                    self.tempo = 1
-                    event(.fallback)
-                    self.startApple(speech, language: language, rate: rate)
-                }
-            }
+        let route = SpeechRoute(text: speech.parts.joined(separator: " "), language: language, output: output) {
+            previewModel ?? VoiceModelLibrary.selectedID(language: $0)
+        }
+        guard route.model != "apple" else {
+            startApple(speech, language: route.tag, rate: rate)
             return
         }
+        #if canImport(CiaoPhonon)
+        event(.loading)
+        tempo = min(2, max(0.5, rate))
+        generation = Task { [weak self] in
+            do {
+                let directory = try await route.directory()
+                for (index, text) in speech.parts.enumerated() {
+                    try Task.checkCancellation()
+                    try await PhononSpeech.render(text, directory: directory, language: route.code) { [weak self] buffer in
+                        self?.enqueue(buffer, phrase: speech.indexed ? index : nil)
+                    }
+                }
+                self?.finishWriting()
+            } catch {
+                guard !Task.isCancelled, let self, let event = self.event else { return }
+                guard self.format == nil, self.previewModel == nil else {
+                    event(.error("Phonon playback stopped."))
+                    return
+                }
+                self.tempo = 1
+                event(.fallback)
+                self.startApple(speech, language: route.tag, rate: rate)
+            }
+        }
+        #else
+        guard previewModel == nil else { event(.error("Phonon unavailable.")); return }
+        startApple(speech, language: route.tag, rate: rate)
         #endif
-        startApple(speech, language: language, rate: rate)
     }
 
     private func startApple(_ speech: SpeechPlan, language: String, rate: Float) {
         guard let event else { return }
-        let tag = language == "auto" ? AVSpeechSynthesisVoice.currentLanguageCode() : language
-        guard let voice = AVSpeechSynthesisVoice(language: tag), voice.identifier.hasPrefix("com.apple.") else {
+        guard let voice = AVSpeechSynthesisVoice(language: language), voice.identifier.hasPrefix("com.apple.") else {
             event(.error("No Apple voice is available for this language."))
             return
         }
