@@ -298,6 +298,7 @@ export interface ChatInfo {
   // The failed turn never reached the agent: Retry re-sends the original
   // request (`resend_failed`) instead of recovering with "continue".
   resend_eligible?: boolean
+  replay_eligible?: boolean
   user_turn_count?: number
   local?: boolean
   // Transient UI flag: 'pending' while the server is auto-titling a brand

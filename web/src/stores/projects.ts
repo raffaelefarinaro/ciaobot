@@ -3674,13 +3674,12 @@ export const useProjectStore = defineStore('projects', () => {
     }
   }
 
-  // Re-send a failed turn that never reached the agent. The server checks the
-  // failure is still the current one and starts the turn as a Retry.
-  async function resendFailedTurn(chatId: string, failureId: string) {
+  // The server holds the request and checks both failure identity and replay mode.
+  async function resendFailedTurn(chatId: string, failureId: string, confirmReplay = false) {
     const readStart = chatReadStart()
     try {
       const c = await api.post<ChatInfo>(`/api/chats/${encodeURIComponent(chatId)}/retry`, {
-        action: 'resend_failed', failure_id: failureId,
+        action: confirmReplay ? 'confirm_replay' : 'resend_failed', failure_id: failureId,
       })
       replaceChat(c, readStart)
       reattachActiveChatSocket(chatId)
@@ -5539,7 +5538,7 @@ export const useProjectStore = defineStore('projects', () => {
       case 'chat_streaming_started':
         {
           const startedChat = chats.value.find(c => c.chat_id === msg.chat_id)
-          if (startedChat) { startedChat.failure_id = ''; startedChat.recovery_eligible = false; startedChat.resend_eligible = false }
+          if (startedChat) { startedChat.failure_id = ''; startedChat.recovery_eligible = false; startedChat.resend_eligible = false; startedChat.replay_eligible = false }
         }
         // A new stream (a wake, a provider's own continuation) starts a new reply: the
         // previous turn's text must not run on into it in the same bubble.
@@ -5564,6 +5563,7 @@ export const useProjectStore = defineStore('projects', () => {
           doneChat.failure_id = msg.failure_id || ''
           doneChat.recovery_eligible = false
           doneChat.resend_eligible = false
+          doneChat.replay_eligible = false
         }
         if (doneChat && msg.repo_location) doneChat.repo_location = msg.repo_location
         // The per-chat WS may have missed the `result` event for this

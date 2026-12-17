@@ -3,27 +3,32 @@
     <div class="page-main">
       <h2 class="sr-only" tabindex="-1" data-page-heading>Schedules</h2>
 
-      <!-- Bulk starts are only for slots without a run chat to recover. -->
-      <section v-if="missed.length" class="ov-section automations-missed" aria-labelledby="ov-missed-title">
+      <!-- Only slots that never ran are safe to start in bulk. -->
+      <section v-if="recoverable.length || restartable.length" class="ov-section automations-missed" aria-labelledby="ov-missed-title">
         <div class="ov-head">
           <h2 id="ov-missed-title"><ActivityGlyph kind="alert" />{{ recoverable.length ? 'Needs attention' : 'Needs a rerun' }}</h2>
           <button
             v-if="restartable.length"
             type="button"
             class="btn-small ov-run-all"
-            :disabled="runningAllMissed"
+            :disabled="runningAllMissed || restartable.every(runBlocked)"
             :aria-busy="runningAllMissed"
             @click.stop="emit('run-all-missed')"
           >{{ runningAllMissed ? 'Starting…' : recoverable.length ? 'Run missed' : 'Run all' }}</button>
         </div>
         <p v-if="restartable.length" class="ov-intro automations-missed-text">{{ missedSentence }}</p>
-        <ListRow
-          v-for="s in recoverable" :key="s.schedule_id" :to="`/chat/${s.last_run_chat_id}`"
-          class="ov-item" :text="scheduleTitle(s)"
-        >
-          <template #sub>{{ s.last_status === 'retrying' ? 'Retrying automatically' : 'Last run failed' }}</template>
-          <template #end>Open run chat</template>
-        </ListRow>
+        <div v-for="{ s, chat } in recoverable" :key="s.schedule_id" class="recovery-row">
+          <ListRow :to="chat ? `/chat/${chat.chat_id}` : `/schedules/${s.schedule_id}`" :text="scheduleTitle(s)">
+            <template #sub>{{ s.last_status === 'retrying' ? 'Retrying automatically' : 'Last run failed' }}</template>
+            <template #end>{{ chat ? 'Open run chat' : 'View routine' }}</template>
+          </ListRow>
+          <button
+            v-if="s.last_status !== 'retrying'"
+            type="button" class="btn-small" :disabled="runBlocked(s)"
+            :aria-label="`Run again: ${scheduleTitle(s)}`"
+            @click="emit('run-again', s)"
+          >Run again</button>
+        </div>
       </section>
 
       <section v-if="groups.system.length" class="ov-section" aria-labelledby="ov-system-title">
@@ -67,7 +72,7 @@
             <span class="docked-row-detail automations-run-when">{{ relativeWhen(r.lastRunAt) }}<template v-if="projects.isChatStreaming(r.chatId)"> · running</template></span>
           </RouterLink>
         </div>
-        <p v-else class="automations-rail-empty">No runs yet. Each run's chat shows here once it starts.</p>
+        <p v-else class="automations-rail-empty">No recent run chats available.</p>
       </DockedWindow>
     </aside>
   </div>
@@ -81,38 +86,32 @@ import AutomationListRow from './AutomationListRow.vue'
 import DockedWindow from './DockedWindow.vue'
 import ListRow from './ListRow.vue'
 import { useWorkspaceSchedules } from '../composables/useWorkspaceSchedules'
-import { groupAutomations, recoveryChatId, relativeWhen, scheduleTitle, slotNeverRan } from '../lib/scheduleList'
+import { availableRunChat, bulkStartEligible, groupAutomations, relativeWhen, scheduleTitle } from '../lib/scheduleList'
 import { isOwnedLoop } from '../lib/loops'
 import { useProjectStore } from '../stores/projects'
 import type { Schedule } from '../lib/types'
 
-defineProps<{ runningAllMissed: boolean }>()
-const emit = defineEmits<{ (e: 'run-all-missed'): void; (e: 'new'): void }>()
+defineProps<{ runningAllMissed: boolean; runBlocked: (s: Schedule) => boolean }>()
+const emit = defineEmits<{ (e: 'run-all-missed'): void; (e: 'run-again', s: Schedule): void; (e: 'new'): void }>()
 
 const projects = useProjectStore()
 const schedules = useWorkspaceSchedules()
 const groups = computed(() => groupAutomations(schedules.value))
 
-// Missed is a wall-clock slot that passed with no run (the server's `missed`);
-// a loop never has one.
-const missed = computed(() => schedules.value.filter(s => s.missed && !isOwnedLoop(s)))
-const recoverable = computed(() => missed.value.filter(recoveryChatId))
-const restartable = computed(() => missed.value.filter(s => !recoveryChatId(s)))
-function missedClause(list: Schedule[], one: string, many: string): string {
-  const names = list.map(scheduleTitle)
-  if (!names.length) return ''
-  if (names.length === 1) return `${names[0]} ${one}.`
-  if (names.length === 2) return `${names[0]} and ${names[1]} ${many}.`
-  return `${names.length} routines ${many}.`
-}
-const missedSentence = computed(() => [
-  missedClause(restartable.value.filter(slotNeverRan), 'did not run when it was due', 'did not run when they were due'),
-  missedClause(restartable.value.filter(s => !slotNeverRan(s)), 'ran but failed', 'ran but failed'),
-].filter(Boolean).join(' '))
+const recoverable = computed(() => schedules.value
+  .filter(s => s.enabled && !isOwnedLoop(s) && s.last_status !== 'running' && !bulkStartEligible(s)
+    && (s.last_status === 'error' || (s.missed && (s.missed_reason === 'failed' || s.last_status === 'retrying'))))
+  .map(s => ({ s, chat: availableRunChat(s, projects.chats) })))
+const restartable = computed(() => schedules.value.filter(bulkStartEligible))
+const missedSentence = computed(() => {
+  const names = restartable.value.map(scheduleTitle)
+  if (names.length === 1) return `${names[0]} did not run when it was due.`
+  return `${names.length === 2 ? names.join(' and ') : `${names.length} routines`} did not run when they were due.`
+})
 
 const recentRuns = computed(() =>
   schedules.value
-    .filter(s => s.last_dispatched_at && s.last_run_chat_id)
+    .filter(s => s.last_dispatched_at && availableRunChat(s, projects.chats))
     .map(s => ({
       id: s.schedule_id,
       title: scheduleTitle(s),
@@ -145,6 +144,22 @@ const recentRuns = computed(() =>
 .automations-missed-text {
   margin: 0;
   color: var(--fg2);
+}
+
+.recovery-row {
+  display: flex;
+  align-items: center;
+  column-gap: var(--space-3);
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border);
+}
+.recovery-row .list-row {
+  flex: 1 1 16rem;
+  border-bottom: 0;
+}
+.recovery-row button { margin-block: var(--space-2); }
+@media (pointer: coarse) {
+  .recovery-row button { min-height: var(--touch); }
 }
 
 .automations-new {
