@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from ciao.config import CiaoConfig, WorkspaceConfig
 from ciao.schedules import ScheduleEntry, ScheduleStore
 from ciao.sessions import StateStore
@@ -493,6 +495,89 @@ def test_deleting_the_run_chat_fails_a_retrying_run(tmp_path: Path) -> None:
     entry = asyncio.run(_go())
 
     assert store.get(entry.schedule_id).last_status == "error"
+
+
+@pytest.mark.parametrize("replay", [True, False])
+async def test_archived_run_credits_only_a_successful_retry_not_a_follow_up(tmp_path: Path, replay: bool) -> None:
+    from ciao.models import ResultEvent
+
+    pcm, store = _dispatch_manager(tmp_path)
+    project = pcm.create_project("Holder", workspace="personal")
+    entry = store.create(
+        daily_time_utc="08:00", prompt="brief", model="opus", chat_id=0,
+        frequency="daily", web_project_id=project.project_id, workspace="personal",
+    )
+    cid = pcm.prepare_schedule_chat(entry, entry.prompt, "opus", "auto", "claude")
+    assert cid
+    entry.last_run_chat_id = cid
+    entry.last_dispatch_id = "2026-06-15#first"
+    entry.last_status = "running"
+    store.replace(entry)
+
+    async def fail(chat_id, prompt, **kwargs):
+        yield ResultEvent(type="result", result="Provider authentication failed.", is_error=True)
+
+    async def succeed(chat_id, prompt, **kwargs):
+        yield ResultEvent(type="result", result="done", is_error=False)
+
+    pcm.stream_chat = fail
+    await pcm.dispatch_schedule(entry, entry.prompt, "opus", "auto", "claude", target_chat_id=cid)
+    assert store.get(entry.schedule_id).last_status == "error"
+    pcm.stream_chat = succeed
+    chat = pcm.get_chat(cid)
+    if replay:
+        stream = pcm.resend_failed_turn(cid, chat.failure_id, confirm_replay=True)
+    else:
+        stream = pcm.start_stream(cid, "What time is it?")
+    assert stream is not None
+    async for _ in stream.subscribe():
+        pass
+    assert chat.last_response_status == "success"
+    assert store.get(entry.schedule_id).last_status == ("ok" if replay else "error")
+    await pcm.archive_chat(cid)
+    assert chat.archived
+    saved = store.get(entry.schedule_id)
+    assert saved.last_status == ("ok" if replay else "error")
+    assert saved.last_completed_on == ("2026-06-15" if replay else "")
+
+
+async def test_run_now_after_deleting_failed_project_chat_preserves_daily_slot(tmp_path: Path) -> None:
+    import asyncio
+    from datetime import UTC, datetime
+
+    from ciao.schedules import ScheduleManager, compute_next_run
+
+    pcm, store = _dispatch_manager(tmp_path)
+    project = pcm.create_project("Holder", workspace="personal")
+    entry = store.create(
+        daily_time_utc="08:00", timezone_name="UTC", prompt="brief", model="opus", chat_id=0,
+        frequency="daily", web_project_id=project.project_id, workspace="personal",
+    )
+    cid = pcm.prepare_schedule_chat(entry, entry.prompt, "opus", "auto", "claude")
+    assert cid
+    entry.last_run_chat_id = cid
+    entry.last_triggered_on = "2026-06-15"
+    entry.last_dispatch_id = "2026-06-15#first"
+    entry.last_status = "error"
+    store.replace(entry)
+    assert pcm.delete_chat(cid)
+
+    async def dispatch(row, model, mode, provider, *, target_chat_id):
+        return await pcm.dispatch_schedule(row, row.prompt, model, mode, provider, target_chat_id=target_chat_id)
+
+    pcm.start_stream = _stream_stub([{"type": "result", "text": "done", "is_error": False}])
+    mgr = ScheduleManager(store=store, prepare_chat=pcm.prepare_schedule_chat, dispatch_to_web=dispatch)
+    now = datetime(2026, 6, 16, 7, tzinfo=UTC)
+    result = await mgr.dispatch_now(entry.schedule_id, now=now)
+    await asyncio.gather(*mgr._run_tasks)
+    assert result["chat_id"] != cid
+    assert pcm.get_chat(result["chat_id"]).project_id == project.project_id
+    saved = store.get(entry.schedule_id)
+    assert saved.last_status == "ok"
+    assert saved.last_run_chat_id == result["chat_id"]
+    assert saved.web_project_id == project.project_id and not saved.web_chat_id
+    assert saved.last_triggered_on == "2026-06-15"
+    assert compute_next_run(saved, now) == datetime(2026, 6, 16, 8, tzinfo=UTC)
 
 
 def test_health_stamp_publishes_schedules_changed(tmp_path: Path) -> None:

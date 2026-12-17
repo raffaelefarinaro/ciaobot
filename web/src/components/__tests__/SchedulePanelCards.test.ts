@@ -569,6 +569,7 @@ describe('SchedulePanel property cards', () => {
   })
 
   it.each(['error', 'retrying'] as const)('opens the existing %s run without dispatching, including from the phone menu', async last_status => {
+    useProjectStore().chats = [{ chat_id: 'result' }] as never
     const wrapper = await mountPanel(makeSchedule({
       last_status, last_run_chat_id: 'result', scope: 'system',
     }))
@@ -588,12 +589,17 @@ describe('SchedulePanel property cards', () => {
     expect(push).toHaveBeenCalledTimes(2)
     expect(run).not.toHaveBeenCalled()
     const fresh = (await menu()).find(b => b.textContent === 'Start new run')!
+    if (last_status === 'retrying') {
+      expect(fresh).toBeUndefined()
+      return
+    }
     fresh.click()
     await flushPromises()
     expect(run).toHaveBeenCalledExactlyOnceWith('sched-1')
   })
 
   it.each(['interval', 'weekly'] as const)('uses Run now for a failed fixed %s target but opens its pending retry', async frequency => {
+    useProjectStore().chats = [{ chat_id: 'fixed' }] as never
     const wrapper = await mountPanel(makeSchedule({
       frequency, web_chat_id: 'fixed', web_project_id: null, last_run_chat_id: 'fixed',
       last_status: 'error', missed: frequency === 'weekly', missed_reason: frequency === 'weekly' ? 'failed' : null,
@@ -613,6 +619,23 @@ describe('SchedulePanel property cards', () => {
     await flushPromises()
     expect(wrapper.vm.$route.path).toBe('/chat/fixed')
     expect(run).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops result links on archive and offers a confirmed fresh run from detail', async () => {
+    const projects = useProjectStore()
+    projects.chats = [{ chat_id: 'result', archived: false }] as never
+    const wrapper = await mountPanel(makeSchedule({ last_status: 'error', last_run_chat_id: 'result' }))
+    expect(wrapper.get('.header-run').text()).toBe('Open run chat')
+    projects.chats[0].archived = true
+    await flushPromises()
+    expect(wrapper.find('a[href="/chat/result"]').exists()).toBe(false)
+    expect(wrapper.get('.header-run').text()).toBe('Run now')
+    const run = vi.spyOn(useTaskStore(), 'runScheduleNow')
+    confirmMock.mockResolvedValueOnce(false)
+    await wrapper.get('.header-run').trigger('click')
+    await flushPromises()
+    expect(confirmMock).toHaveBeenCalledWith(expect.stringMatching(/may duplicate/i))
+    expect(run).not.toHaveBeenCalled()
   })
 
   it('shows a status row for a wall-clock entry whose last dispatch failed', async () => {
@@ -905,6 +928,7 @@ describe('SchedulePanel property cards', () => {
   })
 
   it('shows the automation\'s own state in a docked status window, and flags a failed run', async () => {
+    useProjectStore().chats = [{ chat_id: 'chat-9' }] as never
     const wrapper = await mountPanel(makeSchedule({
       last_status: 'error',
       last_dispatched_at: '2026-08-14T00:30:00Z',
@@ -922,6 +946,7 @@ describe('SchedulePanel property cards', () => {
   })
 
   it('says a missed slot whose run failed ran and failed, not that it never ran', async () => {
+    useProjectStore().chats = [{ chat_id: 'chat-9' }] as never
     const failed = await mountPanel(makeSchedule({
       missed: true,
       missed_reason: 'failed',
@@ -1065,6 +1090,7 @@ describe('SchedulePanel Automations pages', () => {
   })
 
   it('keeps failed runs with a chat out of bulk dispatch', async () => {
+    useProjectStore().chats = [{ chat_id: 'result' }] as never
     const { wrapper } = await mountPage([
       makeSchedule({ schedule_id: 'failed', missed: true, missed_reason: 'failed', last_status: 'error', last_run_chat_id: 'result' }),
       makeSchedule({ schedule_id: 'missed', missed: true, missed_reason: 'not_run' }),
@@ -1079,11 +1105,11 @@ describe('SchedulePanel Automations pages', () => {
     expect(run).toHaveBeenCalledExactlyOnceWith('missed')
     store.schedules = [store.schedules[0]]
     await flushPromises()
-    expect(notice.find('button').exists()).toBe(false)
+    expect(notice.get('button').text()).toBe('Run again')
     expect(notice.get('a').attributes('href')).toBe('/chat/result')
   })
 
-  it('keeps a failed slot without a chat in Run all, but words it as a failed run', async () => {
+  it('keeps failed slots without a chat out of bulk starts too', async () => {
     const { wrapper } = await mountPage([
       makeSchedule({
         schedule_id: 'care', title: 'Workspace care (Personal)', missed: true, missed_reason: 'failed',
@@ -1092,10 +1118,99 @@ describe('SchedulePanel Automations pages', () => {
       makeSchedule({ schedule_id: 'm', title: 'Morning brief', missed: true, missed_reason: 'not_run', last_expected_run: '2026-08-14T07:00:00Z' }),
     ])
     const notice = wrapper.get('[aria-labelledby="ov-missed-title"]')
-    expect(notice.text()).toContain('Morning brief did not run when it was due. Workspace care (Personal) ran but failed.')
-    expect(notice.get('button').text()).toBe('Run all')
+    expect(notice.text()).toContain('Morning brief did not run when it was due.')
+    expect(notice.text()).toContain('Last run failed')
+    expect(notice.findAll('button').map(b => b.text())).toEqual(['Run missed', 'Run again'])
     const row = wrapper.findAll('.automation-row').find(r => r.text().includes('Workspace care'))!
     expect(row.get('.automation-state-word').text()).toBe('failed')
+  })
+
+  it.each(['archived', 'deleted'])('confirms one fresh run with a %s result and clears attention on refresh', async state => {
+    const projects = useProjectStore()
+    if (state === 'archived') projects.chats = [{ chat_id: 'gone', archived: true }] as never
+    const { wrapper } = await mountPage([makeSchedule({
+      missed: true, missed_reason: 'failed', last_status: 'error', last_run_chat_id: 'gone',
+      last_dispatched_at: '2026-08-14T07:00:00Z',
+    })])
+    const store = useTaskStore()
+    const run = vi.spyOn(store, 'runScheduleNow').mockResolvedValue({ schedule_id: 'sched-1' })
+    store.fetchSchedules = vi.fn(async () => {
+      if (run.mock.calls.length) store.schedules = [makeSchedule({ last_status: 'ok' })]
+    })
+    expect(wrapper.find('a[href="/chat/gone"]').exists()).toBe(false)
+    const button = wrapper.get('.automations-missed button')
+    expect(button.text()).toBe('Run again')
+    confirmMock.mockResolvedValueOnce(false)
+    await button.trigger('click')
+    await flushPromises()
+    expect(confirmMock).toHaveBeenCalledWith(expect.stringMatching(/may duplicate/i))
+    expect(run).not.toHaveBeenCalled()
+    confirmMock.mockResolvedValueOnce(true)
+    await Promise.all([button.trigger('click'), button.trigger('click')])
+    await flushPromises()
+    expect(run).toHaveBeenCalledExactlyOnceWith('sched-1')
+    expect(wrapper.find('.automations-missed').exists()).toBe(false)
+  })
+
+  it.each(['archived', 'deleted'])('allows re-homing when the fixed chat is %s and context is available', async state => {
+    if (state === 'archived') useProjectStore().chats = [{ chat_id: 'gone', archived: true }] as never
+    const { wrapper } = await mountPage([
+      makeSchedule({
+        web_project_id: null, web_chat_id: 'gone', last_run_chat_id: 'gone',
+        last_status: 'error', context_available: true,
+      }),
+      loopSchedule({ schedule_id: 'loop', last_status: 'error', context_available: true }),
+    ])
+    const store = useTaskStore()
+    const run = vi.spyOn(store, 'runScheduleNow').mockResolvedValue({ schedule_id: 'sched-1' })
+    const buttons = wrapper.findAll('.automations-missed button')
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0].attributes('disabled')).toBeUndefined()
+    confirmMock.mockResolvedValueOnce(true)
+    await buttons[0].trigger('click')
+    await flushPromises()
+    expect(run).toHaveBeenCalledExactlyOnceWith('sched-1')
+    store.schedules[0].context_available = false
+    await flushPromises()
+    expect(buttons[0].attributes('disabled')).toBeDefined()
+  })
+
+  it('blocks busy runs and rechecks the failed dispatch after confirmation', async () => {
+    const { wrapper } = await mountPage([makeSchedule({
+      last_status: 'error', last_run_chat_id: 'result', last_dispatch_id: 'first',
+    })])
+    const store = useTaskStore()
+    const run = vi.spyOn(store, 'runScheduleNow')
+    const button = wrapper.get('.automations-missed button')
+    const projects = useProjectStore()
+    projects.streaming.result = true
+    await flushPromises()
+    expect(button.attributes('disabled')).toBeDefined()
+    projects.streaming.result = false
+    await flushPromises()
+    expect(button.attributes('disabled')).toBeUndefined()
+    confirmMock.mockImplementationOnce(async () => {
+      store.schedules[0].last_dispatch_id = 'second'
+      return true
+    })
+    await button.trigger('click')
+    await flushPromises()
+    expect(run).not.toHaveBeenCalled()
+    store.schedules[0].last_status = 'running'
+    await flushPromises()
+    expect(wrapper.find('.automations-missed button:not(:disabled)').exists()).toBe(false)
+  })
+
+  it('keeps the failed row actionable if the engine refuses the rerun', async () => {
+    const { wrapper } = await mountPage([makeSchedule({ last_status: 'error', last_run_chat_id: 'result' })])
+    const store = useTaskStore()
+    const toast = vi.spyOn(useProjectStore(), 'pushErrorToast')
+    vi.spyOn(store, 'runScheduleNow').mockRejectedValue(new Error('Already running'))
+    confirmMock.mockResolvedValueOnce(true)
+    await wrapper.get('.automations-missed button').trigger('click')
+    await flushPromises()
+    expect(toast).toHaveBeenCalledWith('Run not started', 'Already running')
+    expect(wrapper.get('.automations-missed button').attributes('disabled')).toBeUndefined()
   })
 
   it('distinguishes a pending retry from a successful or failed run', async () => {
@@ -1148,6 +1263,7 @@ describe('SchedulePanel Automations pages', () => {
       last_dispatched_at: `2026-08-1${i}T08:00:00Z`,
       last_run_chat_id: `chat-${i}`,
     }))
+    useProjectStore().chats = runs.map(r => ({ chat_id: r.last_run_chat_id })) as never
     const { wrapper } = await mountPage(runs)
     const rail = wrapper.get('.page-rail .docked-window')
     expect(rail.get('.docked-window-head h2').text()).toBe('Recent runs')

@@ -441,7 +441,7 @@ async def test_unsent_failure_remains_retryable_after_native_result(
             "error", failed_response, failed_error,
         )
 
-    replay = pcm.resend_unsent_failure(chat.chat_id, failure_id)
+    replay = pcm.resend_failed_turn(chat.chat_id, failure_id)
     assert replay is not None
     await asyncio.wait_for(_consume(replay), timeout=10)
     assert sent == [prompt, prompt]
@@ -476,7 +476,8 @@ def _retry_client(pcm) -> TestClient:
     return TestClient(app, raise_server_exceptions=False)
 
 
-def test_resend_failed_route_replays_the_original_request(tmp_path: Path) -> None:
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_resend_failed_route_replays_the_original_request(tmp_path: Path, ambiguous: bool) -> None:
     sent: list[tuple[str, dict]] = []
 
     async def scenario() -> None:
@@ -485,12 +486,23 @@ def test_resend_failed_route_replays_the_original_request(tmp_path: Path) -> Non
         chat = pcm.create_chat(project.project_id, title="net")
 
         async def failing(chat_id, prompt, images=None, **_kwargs):
+            if ambiguous:
+                yield ResultEvent(type="result", result="Provider authentication failed.", is_error=True)
+                return
             yield _unsent_failure(chat.model)
 
         pcm.stream_chat = failing  # type: ignore[assignment]
         await asyncio.wait_for(_consume(pcm.start_stream(chat.chat_id, "daily digest")), timeout=10)
         failure_id = chat.failure_id
-        assert failure_id and chat.to_dict()["resend_eligible"] is True
+        assert failure_id and chat.to_dict()["resend_eligible"] is not ambiguous
+        assert chat.to_dict()["replay_eligible"] is ambiguous
+        assert chat.retry_status != "pending"
+        if ambiguous:
+            assert _make_manager(tmp_path).get_chat(chat.chat_id).to_dict()["replay_eligible"]
+            assert pcm.resend_failed_turn(chat.chat_id, failure_id) is None
+            chat.session_id = "changed"
+            assert pcm.resend_failed_turn(chat.chat_id, failure_id, confirm_replay=True) is None
+            chat.session_id = ""
 
         async def succeeding(chat_id, prompt, images=None, **kwargs):
             sent.append((prompt, kwargs))
@@ -500,17 +512,16 @@ def test_resend_failed_route_replays_the_original_request(tmp_path: Path) -> Non
             )
 
         pcm.stream_chat = succeeding  # type: ignore[assignment]
-        stale = await asyncio.to_thread(
-            _retry_client(pcm).post, f"/chats/{chat.chat_id}/retry",
-            json={"action": "resend_failed", "failure_id": "other"},
-        )
-        assert stale.status_code == 409
-        bad = await asyncio.to_thread(
-            _retry_client(pcm).post, f"/chats/{chat.chat_id}/retry",
-            json={"action": "resend_failed", "failure_id": failure_id, "prompt": "x"},
-        )
-        assert bad.status_code == 400
-        assert pcm.resend_unsent_failure(chat.chat_id, failure_id) is not None
+        stale_manager = _make_manager(tmp_path)
+        transport = httpx.ASGITransport(app=_retry_client(pcm).app)
+        url = f"/chats/{chat.chat_id}/retry"
+        body = {"action": "confirm_replay" if ambiguous else "resend_failed", "failure_id": failure_id}
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            assert (await client.post(url, json=body | {"failure_id": "other"})).status_code == 409
+            assert (await client.post(url, json=body | {"prompt": "x"})).status_code == 400
+            assert (await client.post(url, json=body)).status_code == 200
+        assert chat.retry_status != "pending"  # A crash must not leave an hourly duplicate.
+        assert stale_manager.resend_failed_turn(chat.chat_id, failure_id, confirm_replay=ambiguous) is None
         stream = pcm._broker.get(chat.chat_id)
         assert stream is not None
         events = await asyncio.wait_for(_consume(stream), timeout=10)
@@ -582,7 +593,7 @@ async def test_retrying_a_failed_schedule_settles_only_its_own_run(
     pcm.stream_chat = succeeding
     chat = pcm._chats[cid]
     if unsent:
-        stream = pcm.resend_unsent_failure(cid, chat.failure_id)
+        stream = pcm.resend_failed_turn(cid, chat.failure_id)
     else:
         chat.session_id = "session"
         pcm._save()

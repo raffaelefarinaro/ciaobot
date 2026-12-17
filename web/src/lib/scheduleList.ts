@@ -7,7 +7,7 @@
  * user's routines (one-offs included) by next run with paused ones last; the
  * Loops page lists the chat-owned loops by next run. Pure helpers, no Vue.
  */
-import type { Schedule } from './types'
+import type { ChatInfo, Schedule } from './types'
 import { scheduleClock, oneOffWhen } from './scheduleClock'
 import { isOwnedLoop } from './loops'
 import { scheduleNeedsAttention } from './automationWorkspace'
@@ -147,6 +147,16 @@ export type LastRunState = 'missed' | 'failed' | 'retrying' | 'working' | 'done'
 /** A missed slot that was never dispatched, as opposed to one whose run failed. */
 export function slotNeverRan(s: Schedule): boolean {
   return s.missed && s.missed_reason !== 'failed'
+}
+
+export function bulkStartEligible(s: Schedule): boolean {
+  return s.enabled && !isOwnedLoop(s) && slotNeverRan(s) && s.last_status !== 'retrying' && s.last_status !== 'running'
+}
+
+export function availableRunChat(s: Schedule, chats: ChatInfo[]): ChatInfo | undefined {
+  return s.last_run_chat_id
+    ? chats.find(c => c.chat_id === s.last_run_chat_id && !c.archived && c.local !== false)
+    : undefined
 }
 
 /** A fixed chat can host multiple runs. Only a pending retry is unambiguous there. */

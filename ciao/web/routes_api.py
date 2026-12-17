@@ -2873,16 +2873,14 @@ async def _chat_retry_action(request: Request, body: dict[str, Any]) -> JSONResp
                 return JSONResponse({"error": "failure or session changed, chat is busy, or a retry is pending"}, status_code=409)
         if action == "continue_recovery_now" and pcm.try_chat_retry_now(chat_id) is None:
             return JSONResponse({"error": "recovery not started"}, status_code=409)
-    elif action == "resend_failed":
-        # A failed turn whose prompt never reached the agent: send the original
-        # request again (there is nothing to "continue").
+    elif action in {"resend_failed", "confirm_replay"}:
         failure_id = body.get("failure_id")
         if set(body) != {"action", "failure_id"} or not isinstance(failure_id, str) or not failure_id:
             return JSONResponse({"error": "only action and failure_id are accepted"}, status_code=400)
         chat = pcm.get_chat(chat_id)
         if chat is None:
             return JSONResponse({"error": "not found"}, status_code=404)
-        if pcm.resend_unsent_failure(chat_id, failure_id) is None:
+        if pcm.resend_failed_turn(chat_id, failure_id, confirm_replay=action == "confirm_replay") is None:
             return JSONResponse(
                 {"error": "failure changed, chat is busy, or a retry is pending"}, status_code=409,
             )
@@ -6426,17 +6424,30 @@ async def run_schedule_now(request: Request) -> JSONResponse:
     # A routine whose target the app will not run in is refused here, with the
     # reason, rather than silently doing nothing: the run would otherwise be
     # skipped by the dispatch and the click would look like it worked.
-    entry = sm._store.get(schedule_id)
-    if entry is not None:
-        refusal = request.app.state.project_chat_manager.schedule_target_refusal(entry)
-        if refusal:
-            return JSONResponse({"error": refusal}, status_code=400)
-        # Workspace care rebuilds and ticks one report file; a second run on top
-        # of a live one would rewrite the checklist under it.
-        if is_care_schedule_id(entry.schedule_id) and entry.last_status == "running":
-            return JSONResponse({"error": "already running"}, status_code=409)
     try:
-        result = await sm.dispatch_now(schedule_id)
+        expected = None
+        if "failed_dispatch" in request.query_params:
+            expected = (request.query_params["failed_dispatch"], request.query_params.get("revision", ""))
+            current = sm._store.get_with_revision(schedule_id, expected_failure=expected)
+            if current is None:
+                return JSONResponse({"error": "not found"}, status_code=404)
+            entry = current[0]
+        else:
+            entry = sm._store.get(schedule_id)
+        if entry is not None:
+            refusal = request.app.state.project_chat_manager.schedule_target_refusal(entry)
+            if refusal:
+                return JSONResponse({"error": refusal}, status_code=400)
+            # Workspace care rebuilds and ticks one report file; a second run on top
+            # of a live one would rewrite the checklist under it.
+            if is_care_schedule_id(entry.schedule_id) and entry.last_status == "running":
+                return JSONResponse({"error": "already running"}, status_code=409)
+        if expected is not None:
+            result = await sm.dispatch_now(schedule_id, expected_failure=expected)
+        else:
+            result = await sm.dispatch_now(schedule_id)
+    except ScheduleConflict:
+        return JSONResponse({"error": "The routine or failed run changed. Review its latest status."}, status_code=409)
     except MemoryProjectRefused as exc:
         # The target resolved to the app's own memory machinery, which the
         # app will not run a routine in. The schedule exists: say why.
