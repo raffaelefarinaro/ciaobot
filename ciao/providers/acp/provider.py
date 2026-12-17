@@ -37,7 +37,7 @@ from ciao.models import (
     SystemStatusEvent,
     linked_repo_of,
 )
-from ciao import adapter_install
+from ciao import adapter_install, claude_sessions
 from ciao.adapter_install import AdapterNotReady
 from ciao.providers import reachability
 from ciao.providers.connect_errors import classify_connection_error
@@ -248,6 +248,163 @@ _FAILURE_REASONS = {
 _AUTH_REQUIRED_REASON = (
     "Provider authentication failed. Try again. If the error persists, reconnect the provider."
 )
+
+# Safe result/terminal markers from the Claude native session tail, used only
+# when an adapter error carries no recognized kind. They are protocol tokens,
+# never message text.
+_RESULT_SUBTYPES = frozenset({
+    "success",
+    "error_during_execution",
+    "error_max_turns",
+    "error_max_budget_usd",
+    "error_max_structured_output_retries",
+})
+_TERMINAL_REASONS = frozenset({
+    "blocking_limit",
+    "rapid_refill_breaker",
+    "prompt_too_long",
+    "image_error",
+    "model_error",
+    "api_error",
+    "malformed_tool_use_exhausted",
+    "aborted_streaming",
+    "aborted_tools",
+    "stop_hook_prevented",
+    "hook_stopped",
+    "tool_deferred",
+    "max_turns",
+    "background_requested",
+    "completed",
+    "budget_exhausted",
+    "structured_output_retry_exhausted",
+    "tool_deferred_unavailable",
+    "turn_setup_failed",
+})
+_LOG_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+
+
+def _safe_log_token(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    token = value.strip()
+    return token if _LOG_TOKEN_RE.fullmatch(token) else ""
+
+
+def _has_error_kind(exc: BaseException) -> bool:
+    """True when the adapter classified the error with a known kind or auth code."""
+    data = getattr(exc, "data", None) if isinstance(exc, RequestError) else None
+    if isinstance(data, Mapping):
+        for key in _ERROR_KIND_KEYS:
+            if _safe_log_token(data.get(key)):
+                return True
+    return isinstance(exc, RequestError) and exc.code == _ACP_AUTH_REQUIRED
+
+
+def _error_marker_fields(exc: BaseException) -> tuple[str, str, str]:
+    """Safe result subtype / terminal reason / stop reason carried by an error, if any."""
+    subtype = terminal = stop = ""
+    data = getattr(exc, "data", None) if isinstance(exc, RequestError) else None
+    if isinstance(data, Mapping):
+        fields = (
+            ("subtype", "subtype"),
+            ("resultSubtype", "subtype"),
+            ("result_subtype", "subtype"),
+            ("terminalReason", "terminal"),
+            ("terminal_reason", "terminal"),
+            ("stopReason", "stop"),
+            ("stop_reason", "stop"),
+        )
+        for key, slot in fields:
+            token = _safe_log_token(data.get(key))
+            if not token:
+                continue
+            if slot == "subtype" and not subtype:
+                subtype = token
+            elif slot == "terminal" and not terminal:
+                terminal = token
+            elif slot == "stop" and not stop:
+                stop = token
+    if isinstance(exc, RequestError) and exc.args and isinstance(exc.args[0], str):
+        # A failed result with no errors is sent as its subtype token alone.
+        first = exc.args[0].strip().splitlines()[0].strip() if exc.args[0].strip() else ""
+        if first in _RESULT_SUBTYPES and not subtype:
+            subtype = first
+        elif first in _TERMINAL_REASONS and not terminal:
+            terminal = first
+    return subtype, terminal, stop
+
+
+def _adapter_cli_exit(exc: BaseException) -> tuple[bool, int | None]:
+    """Whether a known adapter message says its CLI exited, and its code if named."""
+    if isinstance(exc, RequestError) and exc.args and isinstance(exc.args[0], str):
+        message = exc.args[0][:256]
+        match = re.match(r"Claude Code process exited with code (-?[0-9]{1,3})\b", message)
+        if match:
+            return True, int(match.group(1))
+        if "process exited unexpectedly" in message or "The Claude Code process exited" in message:
+            return True, None
+    return False, None
+
+
+async def _unclassified_failure_details(
+    exc: BaseException,
+    *,
+    connection: AcpConnection | None,
+    session_id: str,
+    workspace_root: Path,
+    phase: str,
+    connection_alive: bool,
+) -> str:
+    """Private-text-free diagnostics for a managed failure with no adapter kind."""
+    data_subtype, data_terminal, data_stop = _error_marker_fields(exc)
+    tail = claude_sessions.SessionTurnTail()
+    if session_id:
+        tail = await asyncio.to_thread(
+            claude_sessions.session_turn_tail, session_id, str(workspace_root)
+        )
+    subtype = tail.result_subtype or data_subtype
+    terminal = tail.terminal_reason or data_terminal
+    stop = tail.stop_reason or data_stop
+    exit_code = connection.exit_code if connection is not None else None
+    adapter_exit, adapter_code = _adapter_cli_exit(exc)
+    cli_exited = (
+        connection is None
+        or not connection_alive
+        or exit_code is not None
+        or adapter_exit
+    )
+    if exit_code is None:
+        exit_code = adapter_code
+    stderr = "-"
+    if connection is not None:
+        tail_text = redact_text(connection.stderr_tail(5))
+        tail_text = tail_text.replace("\r", "").replace("\n", " | ").strip()[:2000]
+        stderr = tail_text or "-"
+    parts: list[str] = []
+    if subtype:
+        parts.append(f"result_subtype={subtype}")
+    if terminal:
+        parts.append(f"terminal_reason={terminal}")
+    if stop:
+        parts.append(f"stop_reason={stop}")
+    parts.append(f"stream={'ended' if phase == 'prompt' else 'not_started'}")
+    parts.append(f"cli={'exited' if cli_exited else 'running'}")
+    if exit_code is not None:
+        parts.append(f"cli_exit_code={exit_code}")
+    if tail.hook_prevented:
+        parts.append("hooks=prevented")
+    if tail.hook_failed:
+        parts.append("hooks=failed")
+    parts.append(f"stderr={stderr}")
+    return " ".join(parts)
+
+
+def _after_answer_warning(spec_id: str, reason: str | None) -> str:
+    notice = (
+        f"Warning: {spec_id} reported an error after the answer had finished "
+        "streaming. The answer is kept."
+    )
+    return f"{notice} {reason}" if reason else notice
 
 
 def _rpc_code(exc: BaseException) -> int | None:
@@ -594,6 +751,8 @@ class AcpProvider(BaseProvider):
         discovery_outcome: str | None = None
         preserve_on_discovery_timeout = False
         started_at = time.monotonic()
+        turn_session: AcpSession | None = None
+        prompt_started_wall = 0.0
 
         def set_phase(value: str) -> None:
             nonlocal phase
@@ -672,6 +831,7 @@ class AcpProvider(BaseProvider):
                 timeout = self.spec.managed_session_timeout_s or _MANAGED_MCP_SESSION_TIMEOUT_S
                 async with asyncio.timeout(timeout):
                     session, replaced = await self._session_for(connection, request, phase_changed=set_phase)
+            turn_session = session
             if attachment is not None:
                 phase = "discovery"
                 assert registry is not None and self._mcp_link is not None
@@ -776,6 +936,7 @@ class AcpProvider(BaseProvider):
                 register_handle(handle)
             try:
                 phase = "prompt"
+                prompt_started_wall = time.time()
                 async with aclosing(session.prompt(
                     blocks,
                     display=request.visible_prompt,
@@ -799,14 +960,25 @@ class AcpProvider(BaseProvider):
         except Exception as exc:
             # Any failure the adapter did not classify (open, config, image read, prompt)
             # gets a safe diagnosis, never raw adapter text on managed turns.
-            connection_alive = self._connection is not None and self._connection.alive
+            connection = self._connection
+            connection_alive = connection is not None and connection.alive
             reason = _MANAGED_MCP_DISCOVERY_ERROR if discovery_outcome is not None else _failure_reason(exc)
             if attachment is not None:
                 if not reason and phase == "prompt" and isinstance(exc, RequestError):
                     reason = _prompt_error_reason(exc)
+                diagnostics = ""
+                if not _has_error_kind(exc):
+                    diagnostics = " " + await _unclassified_failure_details(
+                        exc,
+                        connection=connection,
+                        session_id=turn_session.session_id if turn_session is not None else "",
+                        workspace_root=self.workspace_root,
+                        phase=phase,
+                        connection_alive=connection_alive,
+                    )
                 logger.warning(
                     "%s managed MCP turn failed phase=%s outcome=%s error=%s elapsed_ms=%d connection_alive=%s "
-                    "utc=%s rpc_code=%s reason=%s",
+                    "utc=%s rpc_code=%s reason=%s%s",
                     self.spec.id, phase,
                     discovery_outcome or ("timeout" if isinstance(exc, TimeoutError) else "error"),
                     _error_kind(exc),
@@ -815,6 +987,7 @@ class AcpProvider(BaseProvider):
                     time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                     _rpc_code(exc),
                     reason or "-",
+                    diagnostics,
                 )
                 if preserve_on_discovery_timeout:
                     # The live session can still finish or drain its earlier work.
@@ -826,6 +999,59 @@ class AcpProvider(BaseProvider):
             else:
                 logger.exception("%s turn failed", self.spec.id)
             unsent = phase not in _PROMPT_PHASES
+            # A failure after the final answer had streamed is a warning, not a
+            # discarded turn. Only a complete native answer (Claude's end_turn
+            # or a successful result marker written for this prompt) qualifies;
+            # a partial stream stays the ordinary error path.
+            streamed_answer = (
+                turn_session.streamed_answer
+                if phase == "prompt" and turn_session is not None and not unsent
+                else ""
+            )
+            if streamed_answer.strip():
+                tail = await asyncio.to_thread(
+                    claude_sessions.session_turn_tail,
+                    turn_session.session_id if turn_session is not None else "",
+                    str(self.workspace_root),
+                )
+                complete = True
+                if tail.found and not (
+                    tail.result_subtype or tail.terminal_reason or tail.stop_reason
+                ):
+                    complete = False
+                if prompt_started_wall and tail.assistant_timestamp:
+                    started_iso = time.strftime(
+                        "%Y-%m-%dT%H:%M:%S", time.gmtime(prompt_started_wall)
+                    )
+                    if tail.assistant_timestamp[:19] < started_iso:
+                        complete = False
+                if tail.result_subtype and tail.result_subtype != "success":
+                    complete = False
+                if tail.terminal_reason and tail.terminal_reason != "completed":
+                    complete = False
+                if tail.stop_reason and tail.stop_reason != "end_turn":
+                    complete = False
+                if tail.hook_prevented:
+                    complete = False
+                if complete and turn_session is not None:
+                    warning = _after_answer_warning(
+                        self.spec.id,
+                        reason or (
+                            _prompt_error_reason(exc)
+                            if phase == "prompt" and isinstance(exc, RequestError)
+                            else None
+                        ),
+                    )
+                    kept = ResultEvent(
+                        type="result",
+                        result=streamed_answer,
+                        session_id=turn_session.session_id,
+                        final_text=streamed_answer,
+                        warning=warning,
+                    )
+                    turn_session.journal_result(kept)
+                    yield kept
+                    return
             network = unsent and await self._network_unavailable(exc, request, connection_alive=connection_alive)
             if network:
                 logger.warning(
