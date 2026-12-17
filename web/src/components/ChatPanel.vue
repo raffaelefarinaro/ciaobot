@@ -1118,38 +1118,19 @@
           </div>
         </div>
       </template>
-      <ChatVoiceDock
-        v-else-if="voice.open && !voice.inline"
-        v-model:follow="voice.follow"
-        v-model:language="voice.language"
-        v-model:output="voice.output"
-        :editing="voice.editing"
-        :reviewing="voice.reviewing"
-        :follow-up="voice.followUp"
-        @follow-up="voice.dictateFollowUp"
-        v-model:rate="voice.rate"
-        :phase="voice.phase"
-        :levels="voice.levels"
-        :caption="voice.caption"
-        :countdown="voice.countdown"
-        :muted="voice.muted"
-        :sound="voice.sound"
-        @edit="voice.edit"
-        @update:caption="voice.updateTranscript"
-        @resume="voice.resumeDictation"
-        @mute="voice.mute"
-        @sound="voice.toggleSound"
-        @end="voice.requestEnd"
-        @send="voice.sendDictation"
-        @submit="voice.submit"
-        @extend="voice.extend"
-        @interrupt="voice.interrupt"
-      />
       <template v-else>
         <!-- The command surface: staged attachments, the prompt, then one bar
              with the model, attach and the forward action. Same
              shape as Home's composer so the two read as one control. -->
-        <ComposerSurface :class="{ 'composer-surface--question': questionCardVisible }">
+        <ComposerSurface
+          :class="{
+            'composer-surface--question': questionCardVisible,
+            'composer-surface--voice': voiceDockOpen,
+            'voice-dock': voiceDockOpen,
+          }"
+          :role="voiceDockOpen ? 'group' : undefined"
+          :aria-label="voiceDockOpen ? (voice.phase === 'dictating' ? 'Dictation' : 'Voice mode') : undefined"
+        >
           <!-- Staged attachments. Images, chat comments and file comments share one
                lifecycle (staged here, sent with the next message, cleared on send),
                so they share one row above the input. A chip is a summary; clicking a
@@ -1211,10 +1192,12 @@
               <button class="comment-chip-remove" @click="store.removePendingComment(c.id)" title="Remove">&times;</button>
             </span>
           </div>
+          <div ref="voiceTextTarget" class="voice-text-target"></div>
           <textarea
+            v-if="!voiceDockOpen"
             ref="inputEl"
             v-model="inputText"
-            v-live-ink="voice.inline && composition === undefined ? voice.typedRanges : undefined"
+            v-live-ink="liveInk"
             class="chat-input"
             :placeholder="voice.inline ? 'Dictating…' : inputPlaceholder"
             rows="1"
@@ -1228,6 +1211,7 @@
           ></textarea>
           <div
             class="input-actions composer-bar"
+            :class="{ 'composer-bar--voice': voiceDockOpen }"
             ref="composerBarEl"
             tabindex="-1"
             role="group"
@@ -1334,30 +1318,63 @@
               :now="nowTs"
             />
             <span v-if="inputText.trim()" class="composer-kbd" aria-hidden="true"><kbd>{{ sendChordLabel }}</kbd> send</span>
-            <!-- While streaming: empty composer → stop; any draft → queue. -->
-            <ChatVoiceButtons
-              v-if="showVoiceButtons"
-              :has-draft="hasComposerContent || view.isStreaming"
-              :dictating="voice.inline"
-              :available="!voiceState.loading && !voice.micBusy"
-              @dictate="voice.inline ? voice.submit() : startDictation()"
-              @cancel="voice.requestEnd"
-              @start="voice.start()"
-            />
-            <button
-              v-if="!showVoiceButtons || voice.inline || hasComposerContent || view.isStreaming"
-              class="send-btn"
-              :class="{ 'is-stop': showStopAction }"
-              :disabled="!showStopAction && !canSend"
-              :title="primaryActionTitle"
-              :aria-label="primaryActionLabel"
-              @click="primaryAction"
-            >
-              <svg v-if="showStopAction" class="stop-icon" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" /></svg>
-              <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 14-7-4 14-3-6z" /><path d="M12 13 19 5" /></svg>
-            </button>
+            <template v-if="!voiceDockOpen">
+              <!-- While streaming: empty composer → stop; any draft → queue. -->
+              <ChatVoiceButtons
+                v-if="showVoiceButtons"
+                :has-draft="hasComposerContent || view.isStreaming"
+                :dictating="voice.inline"
+                :available="!voiceState.loading && !voice.micBusy"
+                @dictate="voice.inline ? voice.submit() : startDictation()"
+                @cancel="voice.requestEnd"
+                @start="voice.start()"
+              />
+              <button
+                v-if="!showVoiceButtons || voice.inline || hasComposerContent || view.isStreaming"
+                class="send-btn"
+                :class="{ 'is-stop': showStopAction }"
+                :disabled="!showStopAction && !canSend"
+                :title="primaryActionTitle"
+                :aria-label="primaryActionLabel"
+                @click="primaryAction"
+              >
+                <svg v-if="showStopAction" class="stop-icon" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" /></svg>
+                <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 14-7-4 14-3-6z" /><path d="M12 13 19 5" /></svg>
+              </button>
+            </template>
+            <span ref="voiceActionsTarget" class="voice-actions-target"></span>
           </div>
         </ComposerSurface>
+        <ChatVoiceDock
+          v-if="voiceDockOpen"
+          v-model:follow="voice.follow"
+          v-model:language="voice.language"
+          v-model:output="voice.output"
+          :editing="voice.editing"
+          :reviewing="voice.reviewing"
+          :follow-up="voice.followUp"
+          @follow-up="voice.dictateFollowUp"
+          v-model:rate="voice.rate"
+          :phase="voice.phase"
+          :levels="voice.levels"
+          :caption="voice.caption"
+          :countdown="voice.countdown"
+          :muted="voice.muted"
+          :sound="voice.sound"
+          embedded
+          :text-target="voiceTextTarget"
+          :actions-target="voiceActionsTarget"
+          @edit="voice.edit"
+          @update:caption="voice.updateTranscript"
+          @resume="voice.resumeDictation"
+          @mute="voice.mute"
+          @sound="voice.toggleSound"
+          @end="voice.requestEnd"
+          @send="voice.sendDictation"
+          @submit="voice.submit"
+          @extend="voice.extend"
+          @interrupt="voice.interrupt"
+        />
       </template>
     </div>
     </div>
@@ -1782,6 +1799,8 @@ const draftChatId = props.chatId
 // scroll behaviour, and hands the composable the ids it needs as getters.
 const composer = useChatComposer({
   draftChatId,
+  liveEditor: () => voice.inline ? inputText : undefined,
+  onAttachmentFailure: () => { if (voiceDockOpen.value) voiceAttachmentFailed = true },
   chatId: () => chat.value?.chat_id || '',
   projectId: () => chat.value?.project_id,
   workspace: () => store.activeWorkspace,
@@ -1792,7 +1811,7 @@ const composer = useChatComposer({
 // composer.draft, whose changes are saved synchronously. Its voice session
 // connects below, once the state it watches exists.
 const composerDictation = useComposerDictation(composer.input, composer.draft)
-const { inputText, composition, startDictation, startComposition, finishComposition, confirmDictationExit } = composerDictation
+const { inputText, liveInk, startDictation, startComposition, finishComposition, confirmDictationExit } = composerDictation
 const inputEl = composer.input
 const dragOver = composer.dragOver
 const uploads = composer.uploads
@@ -1870,6 +1889,8 @@ const canSend = computed(() => !modeWritePending.value && hasComposerContent.val
 // button queues/sends the draft.
 const showStopAction = computed(() => view.isStreaming && !hasComposerContent.value)
 const composerBarEl = ref<HTMLElement | null>(null)
+const voiceTextTarget = ref<HTMLElement | null>(null)
+const voiceActionsTarget = ref<HTMLElement | null>(null)
 // The one hidden picker both the Attach menu's copy choice and the browser's
 // direct Attach button open.
 const attachInput = ref<HTMLInputElement | null>(null)
@@ -3460,7 +3481,7 @@ const keyboard = useKeyboardSettings()
 const touchKeyboard = () => typeof window !== 'undefined'
   && typeof window.matchMedia === 'function'
   && window.matchMedia('(pointer: coarse)').matches
-const enterSends = () => keyboard.settings.value.keyboard_send_mode === 'enter' && !touchKeyboard()
+const enterSends = () => !voice.inline && keyboard.settings.value.keyboard_send_mode === 'enter' && !touchKeyboard()
 const sendChordLabel = computed(() => enterSends() ? '↩' : (isApplePlatform() ? '⌘↩' : 'Ctrl+↩'))
 
 
@@ -4818,13 +4839,18 @@ const lastVoiceReply = computed(() => {
   }
   return undefined
 })
+const voiceModeBlocked = computed(() =>
+  !!chat.value?.archived || modeWritePending.value
+  || store.chatNeedsInput(props.chatId) || !!activeCapabilityQuestions.value.length || !!needsYouActions.value.length,
+)
+const composerActionBlocked = computed(() => voiceModeBlocked.value || uploadsInFlight.value)
+let voiceAttachmentFailed = false
 const voiceState = {
   get active() { return !props.inactive && !!chat.value },
-  get hasDraft() { return hasComposerContent.value },
-  get blocked() {
-    return !!chat.value?.archived || uploadsInFlight.value || modeWritePending.value
-      || store.chatNeedsInput(props.chatId) || !!activeCapabilityQuestions.value.length || !!needsYouActions.value.length
-  },
+  // Staged attachments ride on the spoken message; only typed text is an
+  // unsent draft that keeps voice mode from opening or sending over it.
+  get hasDraft() { return !!inputText.value.trim() },
+  get blocked() { return voiceModeBlocked.value },
   get loading() { return view.messageHistoryLoading },
   get streaming() { return view.isStreaming },
   get queued() { return store.queuedFor(props.chatId).some(entry => !entry.waiting) },
@@ -4842,7 +4868,7 @@ const voice = composerDictation.connect({
   resize: () => autoResize(),
   focus: () => focusComposer(),
   send: text => {
-    if (voiceState.blocked || voiceState.hasDraft) return false
+    if (composerActionBlocked.value || voiceAttachmentFailed || inputText.value.trim()) return false
     inputText.value = text
     return !!send()
   },
@@ -4852,13 +4878,15 @@ const voice = composerDictation.connect({
 })
 watch(() => props.chatId, composerDictation.clearCorrections, { flush: 'sync' })
 const showVoiceButtons = computed(() => voice.available && !voiceState.blocked)
+const voiceDockOpen = computed(() => voice.open && !voice.inline)
+watch(voiceDockOpen, open => { if (!open) voiceAttachmentFailed = false }, { flush: 'sync' })
 
 useQuickActions({
   chatId: props.chatId,
   ready: () => voiceState.active && store.activeChatId === props.chatId && showVoiceButtons.value
     && !voiceState.loading && store.hasConfirmedEmptyHistory(props.chatId)
     && !voiceState.streaming && !voiceState.queued && !voice.open
-    && !chat.value.user_turn_count && transcriptEmpty.value && !voiceState.hasDraft
+    && !chat.value.user_turn_count && transcriptEmpty.value && !hasComposerContent.value && !uploadsInFlight.value
     && !inputText.value && !!inputEl.value,
   chat: focusComposer,
   dictate: startDictation,
@@ -4993,6 +5021,8 @@ function handleKeydown(e: KeyboardEvent) {
   // IME uses Enter to accept a candidate. Let the browser and composition
   // system finish that interaction before any picker or send logic runs.
   if (e.isComposing || e.keyCode === 229) return
+  // During Dictate even an open picker must leave Enter to the textarea.
+  if (voice.inline && e.key === 'Enter' && !e.metaKey && !e.ctrlKey) return
   // Mention navigation uses the same keyboard-first picker contract as slash
   // commands, but only consumes keys while an @ token is active.
   if (mentionPicker.handleKeydown(e)) return
@@ -5049,6 +5079,17 @@ function handleKeydown(e: KeyboardEvent) {
   // prompt is being edited. Once recall starts, the arrows walk that session's
   // bounded history and Down restores the draft that was present beforehand.
   if (!voice.inline && handlePromptHistoryKey(e)) return
+
+  // Empty Enter acts on the first queue row independently of Enter-to-send.
+  // Holding the key must not interrupt the turn that the first press started.
+  const first = view.currentQueued[0]
+  if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !(e.ctrlKey && e.metaKey)
+    && first && !inputText.value && !hasComposerContent.value
+    && !voice.open && !voice.inline && !composerActionBlocked.value) {
+    e.preventDefault()
+    if (!e.repeat) store.sendQueuedNow(chat.value.chat_id, [first.id], view.isStreaming)
+    return
+  }
 
   if (e.key === 'Enter' && enterSends() && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
     e.preventDefault()
@@ -7387,6 +7428,26 @@ onMounted(() => {
      reserve ~34px for the home indicator, which iOS already reserves. */
   padding: 4px 0 16px;
 }
+/* Conversational voice shares the text composer shell, model chip and attach
+   control. Its waveform is positioned against the same surface, and the voice
+   controls join the composer bar as a wrapping flex item on narrow screens. */
+.composer-surface--voice {
+  margin-block-start: 20px;
+  position: relative;
+  container: voice / inline-size;
+}
+.voice-text-target,
+.voice-actions-target { display: contents; }
+.composer-surface--voice .voice-text-target {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+}
+.composer-bar--voice {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.composer-bar--voice .composer-kbd { display: none; }
 
 .archived-notice {
   flex: 1;

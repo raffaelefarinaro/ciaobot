@@ -6,6 +6,46 @@ import XCTest
 
 @MainActor
 final class NativeVoiceTests: XCTestCase {
+    func testOutputLanguageAndModelRouting() {
+        let text = "Questo è un messaggio in italiano per verificare la lingua della risposta."
+        let route = SpeechRoute(text: text, language: "auto", output: "phonon") { "phonon-40m-\($0)" }
+        XCTAssertEqual(route.code, "it")
+        XCTAssertEqual(route.model, "phonon-40m-it")
+        let apple = SpeechRoute(text: text, language: "en-GB", output: "apple") { _ in
+            XCTFail("Explicit Apple must bypass model selection")
+            return "phonon-31m-en"
+        }
+        XCTAssertEqual(apple.tag, "en-GB")
+        XCTAssertEqual(apple.model, "apple")
+        let norwegian = SpeechRoute(text: text, language: "nb-NO", output: "phonon") { $0 }
+        XCTAssertEqual(norwegian.model, "no")
+    }
+
+    func testPreviewOnlyUsesFixedSamplesAndCancelsPlayback() async throws {
+        let player = Playback()
+        let started = expectation(description: "Preview started")
+        let preview = VoiceModelPreview(makePlayer: { model in
+            XCTAssertEqual(model, "phonon-40m-it")
+            started.fulfill()
+            return player
+        })
+        do {
+            try await preview.play(model: "phonon-40m-it", language: "read this text")
+            XCTFail("Unexpected sample")
+        } catch {}
+        XCTAssertNil(player.output)
+        let task = Task { try await preview.play(model: "phonon-40m-it", language: "it") }
+        await fulfillment(of: [started], timeout: 2)
+        XCTAssertEqual(player.chosen, "phonon")
+        XCTAssertEqual(player.speech?.parts, ["Ciao, questa è la mia voce."])
+        preview.stop()
+        XCTAssertTrue(player.stopped)
+        do {
+            try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+    }
+
     func testDuplexPlaybackStartsOnCurrentAudioRoute() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["TEST_DUPLEX_AUDIO"] == "1",
                           "Requires a Mac with an input and output device")

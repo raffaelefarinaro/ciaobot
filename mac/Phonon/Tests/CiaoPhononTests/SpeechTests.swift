@@ -3,6 +3,41 @@ import XCTest
 
 final class SpeechTests: XCTestCase {
     @MainActor
+    func testOptionalCheckpointsAndLanguageSwitching() async throws {
+        guard let root = ProcessInfo.processInfo.environment["PHONON_TEST_MODELS"] else {
+            throw XCTSkip("Set PHONON_TEST_MODELS to a directory of local Q8 fixtures")
+        }
+        for (name, language, text) in [
+            ("Phonon-13.3M", "en", "Your coffee is ready."),
+            ("Phonon-40M-English", "en", "Your coffee is ready."),
+            ("Phonon-40M-Multilingual", "fr", "Votre café est prêt."),
+            ("Phonon-40M-Multilingual", "es", "Tu café está listo."),
+        ] {
+            var frames = 0
+            var peak: Float = 0
+            let directory = URL(fileURLWithPath: root).appendingPathComponent(name)
+            try await PhononSpeech.render(text, directory: directory, language: language) { buffer in
+                XCTAssertEqual(buffer.format.sampleRate, 24000)
+                frames += Int(buffer.frameLength)
+                for sample in UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)) {
+                    peak = max(peak, abs(sample))
+                }
+            }
+            XCTAssertGreaterThan(frames, 12000, name)
+            XCTAssertGreaterThan(peak, 0.001, name)
+        }
+        let multilingual = URL(fileURLWithPath: root).appendingPathComponent("Phonon-40M-Multilingual")
+        do {
+            try await PhononSpeech.render("Buongiorno.", directory: multilingual, language: "it") { _ in
+                XCTFail("Reused the Spanish decoder for an unsupported language")
+            }
+            XCTFail("Expected the checkpoint to reject Italian")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileReadCorruptFile)
+        }
+    }
+
+    @MainActor
     func testRealQ8CancellationAndReuse() async throws {
         var received = 0
         let interrupted = Task { @MainActor in

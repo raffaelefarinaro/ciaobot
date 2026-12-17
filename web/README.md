@@ -563,11 +563,13 @@ tight; the model button retains its full accessible name and tooltip.
 
 Apple Speech transcribes on device. Each recording sends `{ op: 'listen', id, language }` to the native bridge, adding `continuous: true` for standalone dictation. **Voice settings → Language** defaults to **Auto (device language)** and remembers the selection in `ciao.voice.language`.
 
-Standalone dictation writes directly into the normal message textarea at the caret or in place of a selection. Type anywhere without stopping capture. Recognition may revise dictated words but edits and deletions take precedence. Tap the microphone again to stop. Only sending the matching message can forward up to eight single-word spelling pairs to Workspace Care. They stay out of chat text, local history and retry storage. An abandoned or recovered draft carries no corrections.
+Standalone dictation writes directly into the normal message textarea at the caret or in place of a selection. A waveform marks where speech goes, even when you move the keyboard cursor. Type anywhere without stopping capture. Space types and Enter always inserts a newline during Dictate; Command/Ctrl+Enter sends. Recognition may revise dictated words but edits and deletions take precedence. Tap the microphone again to stop. Only sending the matching message can forward up to eight single-word spelling pairs to Workspace Care. They stay out of chat text, local history and retry storage. An abandoned or recovered draft carries no corrections.
 
-In timed voice mode, **Edit** requests `finish` and opens the transcript in place. The matching final can replace the preview until the first keystroke. **Continue dictating** appends another take; a pause returns to review. Only **Send** submits from review; **Use text** closes the dock with an editable draft. Navigation recovers the transcript without replacing the original draft selection.
+In voice mode, settings and the close X sit beside the status. Settings includes microphone mute and, once live words exist, **Edit transcript**. Editing requests `finish` and opens the transcript in place. The matching final can replace the preview until the first keystroke. **Continue dictating** appends another take; a pause returns to review. Only **Send** submits from review; **Use text** closes the dock with an editable draft. Navigation recovers the transcript without replacing the original draft selection.
 
-The Mac and iPhone apps expose `window.webkit.messageHandlers.ciaoVoice`. Regular browsers show no voice controls, even when browser speech synthesis is available. **Dictate** keeps the composer mounted and preserves keyboard focus. **Listen** beside **Fork** plays one answer without enabling the microphone. **Start voice mode** (Control–Option–V) uses the separate conversation dock and pauses for questions and approvals.
+Conversational voice shares the chat composer surface instead of replacing it. Upload progress and staged attachments stay above the live caption or transcript editor, and the model picker and Attach button stay the same mounted DOM controls across text, dictation and voice mode; only the bottom-right voice/dictate/send controls swap to the voice controls. `.voice-dock` is on that shared composer only while conversational voice is active, with `.controls` and `.transcript .status` inside the same ancestor. Staged attachments survive voice mode and send with the spoken message through the normal attachment lifecycle. Only typed text (`inputText.trim()`) blocks voice mode as an unsent draft; Quick Actions still require `hasComposerContent` false. A paperclip upload in flight does not end voice mode; **Send** during it returns the spoken words to the editable draft instead of sending. On narrow phone widths the composer bar wraps the voice controls onto a new row so every control keeps its 44px target without horizontal overflow.
+
+The Mac and iPhone apps expose `window.webkit.messageHandlers.ciaoVoice`. Regular browsers show no voice controls, even when browser speech synthesis is available. **Dictate** keeps the composer mounted and preserves keyboard focus. **Listen** beside **Fork** plays one answer without enabling the microphone. **Start voice mode** (Control–Option–V) uses the conversation dock on the shared composer and pauses for questions and approvals.
 
 For widget actions the shell creates a chat. On a warm main window it awaits
 `window.__ciaobotOpenQuickChat(chatId)` to open `/chat/<id>` in place, keeping
@@ -579,7 +581,7 @@ navigation and dispatches a single
 or `dictate`. The composer withdraws readiness before focusing or starting
 capture. The native bridge owns microphone authorization; a URL cannot request it.
 
-**Voice settings → Output** saves the choice on this device. Each `speak` request, including **Listen**, carries `output: 'phonon'` (Toby, English, default) or `'apple'`. Phonon Q8 uses about 65 MB of local voice assets. Apple handles microphone transcription and non-English speech. Native `loading` updates appear in the dock or beside **Stop**. `ready` restores the current chunk’s caption; `fallback` explains the switch to Apple in a toast.
+**Voice settings → Output** saves the choice on this device. Each `speak` request, including **Listen**, carries `output: 'phonon'` or `'apple'`. English defaults to Toby (about 65 MB); other languages default to Apple. On Macs with the `ciaobotVoiceModels` bridge, **Settings → Advanced** lists the included model and optional downloads, with CLI setup, account sign-in, model access, preview and per-language choices. Only the native app accesses Hugging Face credentials and model files. Explicit Apple output overrides the library. Native `loading` updates appear in the dock or beside **Stop**. `ready` restores the current chunk’s caption; `fallback` explains the switch to Apple in a toast.
 
 The normal composer keeps **Dictate** beside Stop while the agent works. **Send** sends or queues the combined message. Leaving dictation saves recognized words as a draft unless explicitly discarded. In voice mode, **Thinking · Mic paused** means speech is not recorded. If the agent has not started speaking after four seconds, the app speaks a short committed update or one acknowledgement. Further progress cues are spaced at least twenty seconds apart. **Voice settings → Spoken replies** controls both updates and answers. Skip silences narration. End closes voice mode; use Stop in the normal composer to cancel the running turn.
 
@@ -622,8 +624,10 @@ layer the shortcut dispatcher reaches past (`data-recent-chats`), and only for
 that chord. Browsers keep Command/Ctrl+R as reload.
 
 In chat, Cmd/Ctrl+Enter sends, and bare Enter inserts a newline unless
-Enter-to-send is enabled and the keyboard is not a touch keyboard. Shift+Enter
-inserts a newline. Give the mention and slash pickers their navigation and
+Enter-to-send is enabled and the keyboard is not a touch keyboard. One exception:
+in an empty chat textarea with no attachments or blocking cards, Enter or
+Cmd/Ctrl+Enter sends the first queued row now, stopping any foreground reply.
+Shift+Enter inserts a newline. Give the mention and slash pickers their navigation and
 selection keys before applying the send rule. Do not let a pane-wide send
 chord take over another editor or a focused dialog control. Home uses
 Cmd/Ctrl+Enter to start the chat; bare Enter remains a newline outside the

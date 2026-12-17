@@ -28,7 +28,7 @@ import { composerInsertion, renumberImageRefs, resizeComposerInput, useComposerF
 /** The slice of the project store the composer needs. The Pinia store
  *  satisfies this structurally; a test can pass a plain object of spies. */
 export interface ComposerAttachmentStore {
-  uploadImages(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<Pick<ImageUploadResult, 'refs'>>
+  uploadImages(chatId: string, files: File[], onProgress?: UploadProgressHandler): Promise<Pick<ImageUploadResult, 'refs'> & Partial<Pick<ImageUploadResult, 'files'>>>
   addPendingImageRefs(chatId: string, refs: string[]): void
   removePendingImage(chatId: string, index: number): void
   pendingImagesFor(chatId: string): string[]
@@ -40,6 +40,10 @@ export interface ComposerAttachmentStore {
 }
 
 export interface ChatComposerOptions {
+  /** While dictating, the caret belongs to the live transcript, not the saved draft. */
+  liveEditor?: () => Ref<string> | undefined
+  /** Prevent hands-free submission of a message missing a requested attachment. */
+  onAttachmentFailure?: () => void
   /** Draft key. `ChatLayout` keys the panel by chat id, so one panel
    *  instance owns exactly one draft and this never changes for its life. */
   draftChatId: string | null | undefined
@@ -126,7 +130,7 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
         else pendingByChat.delete(draftChatId)
       },
     }) : undefined,
-    error: (title, detail) => { store.pushErrorToast(title, detail) },
+    error: attachmentError,
     hostWindow: options.hostWindow,
   })
 
@@ -229,10 +233,11 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
 
   function applyInsertion(token: string, start?: number, end?: number, focus = false): void {
     const el = input.value
-    const insertion = composerInsertion(draft.value, token, start, end)
-    draft.value = insertion.text
+    const editor = options.liveEditor?.() ?? draft
+    const insertion = composerInsertion(editor.value, token, start, end)
+    editor.value = insertion.text
     nextTick(() => {
-      if (!el || input.value !== el || draft.value !== insertion.text) return
+      if (!el || input.value !== el || editor.value !== insertion.text) return
       el.setSelectionRange(insertion.caret, insertion.caret)
       if (focus) el.focus()
     })
@@ -270,6 +275,11 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
     return error instanceof Error ? error.message : String(error)
   }
 
+  function attachmentError(...args: Parameters<ComposerAttachmentStore['pushErrorToast']>) {
+    options.onAttachmentFailure?.()
+    store.pushErrorToast(...args)
+  }
+
   function uploadLabel(names: string[]): string {
     return names.length === 1 ? (names[0] || 'file') : `${names.length} files`
   }
@@ -277,18 +287,25 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
   const totalBytes = (files: File[]) => files.reduce((sum, f) => sum + (f.size || 0), 0)
 
   async function attachImages(id: string, images: File[]): Promise<void> {
+    // A native final can restore the textarea mid-upload. Only insert tokens
+    // into the editor that received the drop, never into the recovered speech.
+    const editor = input.value
     try {
-      const { refs } = await trackUpload(uploadLabel(images.map(f => f.name)), totalBytes(images),
+      const { refs, files } = await trackUpload(uploadLabel(images.map(f => f.name)), totalBytes(images),
         onProgress => store.uploadImages(id, images, onProgress))
+      // A HEIC fallback staged as a file also counts as a successful attachment.
+      if (refs.length + (files?.length ?? 0) < images.length) options.onAttachmentFailure?.()
       // Each new image's reference lands in the prompt at the cursor, so the
-      // message says which image it means without a second step.
+      // message says which image it means without a second step. In voice
+      // mode the textarea is showing the voice transcript instead, so the
+      // uploaded image stays staged without writing a token into the draft.
       const staged = store.pendingImagesFor(id)
       const tokens = refs.map(r => staged.indexOf(r) + 1).filter(n => n > 0).map(n => `[Image ${n}]`)
-      if (tokens.length && id === chatId()) {
+      if (tokens.length && id === chatId() && editor && editor === input.value) {
         insertTextAtCursor(tokens.join(' '), document.activeElement === input.value)
       }
     } catch (error) {
-      store.pushErrorToast('Could not attach images', errorText(error))
+      attachmentError('Could not attach images', errorText(error))
     }
   }
 
@@ -297,10 +314,10 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
       if (!toValue(options.vaultFolder)) throw new Error('This project has no folder for uploaded files.')
       const result = await trackUpload(uploadLabel(documents.map(f => f.name)), totalBytes(documents),
         onProgress => uploadChatAttachments(id, documents, onProgress, postForm))
-      for (const failure of result.failures) store.pushErrorToast(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
+      for (const failure of result.failures) attachmentError(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
       store.addPendingFiles(id, result.files)
     } catch (error) {
-      store.pushErrorToast('Could not attach file', errorText(error))
+      attachmentError('Could not attach file', errorText(error))
     }
   }
 
@@ -332,13 +349,13 @@ export function useChatComposer(options: ChatComposerOptions): ChatComposer {
       const result = await trackUpload(uploadLabel(grant.names.length ? grant.names : ['files']), 0,
         () => importDesktopDrop(grant.grantId, { chatId: id, projectId: toValue(options.projectId) || '' }, doFetch))
       for (const failure of result.failures) {
-        store.pushErrorToast(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
+        attachmentError(`Could not attach ${failure.filename}`, failure.error, { noFix: true })
       }
       for (const notice of result.notices) store.pushUploadNotice(notice)
       store.addPendingFiles(id, result.files)
       store.addPendingImageRefs(id, result.imageRefs)
     } catch (error) {
-      store.pushErrorToast('Could not attach file', errorText(error))
+      attachmentError('Could not attach file', errorText(error))
     }
   }
   return {

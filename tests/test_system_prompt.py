@@ -127,6 +127,13 @@ def test_canonical_document_updates_require_authorized_work() -> None:
     )
 
 
+def test_user_facing_mcp_updates_are_written_for_read_aloud() -> None:
+    text = managed_mcp_core()
+    assert "user-facing answers and progress updates, including those posted through MCP tools" in text
+    assert "read aloud as written" in text
+    assert "result, blocker or next step" in text
+
+
 def test_response_quality_calls_for_brief_progress_and_prompt_blocker_disclosure() -> None:
     """Progress stays brief and a blocking tool error is surfaced at once."""
     text = managed_mcp_core()

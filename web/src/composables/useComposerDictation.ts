@@ -206,7 +206,9 @@ export function useComposerDictation(
     /** Valid after connect(). */
     get voice() { return voice },
     inputText,
-    composition,
+    liveInk: computed(() => voice.inline && composition.value === undefined
+      ? { typedRanges: voice.typedRanges, speechCaret: voice.speechCaret }
+      : undefined),
     dictating,
     startDictation,
     startComposition,

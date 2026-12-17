@@ -62,10 +62,9 @@ const voice = dictation.connect({
 const { startDictation } = dictation
 // The chat composer's live ink, on Home's textarea: words typed during
 // capture read apart from speech. Repainted after every text change.
-const inkRanges = computed(() => voice.inline && dictation.composition.value === undefined ? voice.typedRanges : undefined)
-watch([() => props.input, inkRanges, dictation.inputText], ([el, ranges], [previous]) => {
+watch([() => props.input, dictation.liveInk, dictation.inputText], ([el, ink], [previous]) => {
   if (previous && previous !== el) removeLiveInk(previous)
-  if (el) renderLiveInk(el, ranges)
+  if (el) renderLiveInk(el, ink)
 }, { flush: 'post' })
 onBeforeUnmount(() => { if (props.input) removeLiveInk(props.input) })
 

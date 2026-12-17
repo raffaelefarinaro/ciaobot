@@ -74,6 +74,37 @@ describe('HomeIntake voice controls', () => {
     wrapper.unmount()
   })
 
+  it('keeps Space and Enter editable during Dictate and sends with Ctrl+Enter', async () => {
+    native()
+    applyKeyboardSettings({ keyboard_send_mode: 'enter' })
+    const { wrapper, prompt, bar } = await setup()
+    await prompt().setValue('draft')
+    await bar().get('[aria-label="Dictate"]').trigger('click')
+    const id = listenId()
+    for (const key of [' ', 'Enter']) {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      expect(prompt().element.dispatchEvent(event)).toBe(true)
+    }
+    expect(postMessage).not.toHaveBeenCalledWith({ op: 'finish', id })
+    await prompt().trigger('keydown', { key: 'Enter', ctrlKey: true })
+    expect(postMessage).toHaveBeenLastCalledWith({ op: 'finish', id })
+    wrapper.unmount()
+  })
+
+  it('shows the speech caret on an empty draft and removes it on finish', async () => {
+    native()
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
+    const { wrapper, prompt, bar } = await setup()
+    await bar().get('[aria-label="Dictate"]').trigger('click')
+    expect(prompt().classes()).toContain('live-ink-active')
+    expect(wrapper.find('.live-ink .speech-caret').exists()).toBe(true)
+    expect(prompt().element.value).toBe('')
+    voiceEvent({ id: listenId(), type: 'final', text: 'hello' })
+    await flushPromises()
+    expect(wrapper.find('.live-ink').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('Dictate inserts speech at the caret and only the final result becomes the draft', async () => {
     native()
     const { wrapper, prompt, bar } = await setup()

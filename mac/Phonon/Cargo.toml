@@ -8,5 +8,5 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
-ptts = { git = "https://github.com/gradium-ai/xn-ptts.git", rev = "8ca8cb0bb553eea63c2fa5c14646beffa6b67086", features = ["hf", "accelerate"] }
-xn = "=0.2.15"
+ptts = { git = "https://github.com/gradium-ai/xn-ptts.git", rev = "0fbffa0444ec0b55190dc26397d476887fa16227", features = ["hf", "accelerate"] }
+xn = "=0.2.16"

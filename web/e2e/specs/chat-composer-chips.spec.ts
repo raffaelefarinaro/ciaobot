@@ -87,6 +87,40 @@ for (const width of [320, 360]) {
         }
         await expect.poll(async () => (await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
       }
+
+      // The toolbar's existing controls survive both recording modes. At
+      // these widths, the voice actions also need room to wrap without clipping.
+      await page.locator(COMPOSER).fill('')
+      const model = bar.locator('.composer-model button').first()
+      const attach = bar.getByRole('button', { name: /^Attach( files)?$/ })
+      const originalModel = await model.elementHandle()
+      const originalAttach = await attach.elementHandle()
+      await dictate.click()
+      await expect(bar.getByRole('button', { name: 'Stop dictation' })).toBeVisible()
+      await expect(model).toBeVisible()
+      await expect(attach).toBeVisible()
+      await bar.getByRole('button', { name: 'Cancel', exact: true }).click()
+
+      await bar.getByRole('button', { name: 'Start voice mode' }).click()
+      await expect(page.getByText('Listening…', { exact: true })).toBeVisible()
+      const header = page.locator('.voice-text-target')
+      const dock = page.locator('.voice-dock')
+      expect((await dock.locator('.waves').boundingBox())!.y + (await dock.locator('.waves').boundingBox())!.height)
+        .toBeLessThanOrEqual((await dock.boundingBox())!.y + 1)
+      await expect(header.getByLabel('Voice settings')).toBeVisible()
+      await expect(header.getByLabel('End voice mode')).toBeVisible()
+      await expect(bar.getByLabel('Edit transcript')).toHaveCount(0)
+      await expect(bar.getByLabel('Mute', { exact: true })).toHaveCount(0)
+      await expect(bar.getByLabel('Send', { exact: true })).toBeVisible()
+      await expect(model).toBeVisible()
+      await expect(attach).toBeVisible()
+      expect(await model.evaluate((element, original) => element === original, originalModel)).toBe(true)
+      expect(await attach.evaluate((element, original) => element === original, originalAttach)).toBe(true)
+      for (const control of await bar.locator('button:visible').all()) {
+        await expect(control).toBeInViewport({ ratio: 1 })
+        expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+      }
+      await expect.poll(async () => (await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
     })
   })
 }

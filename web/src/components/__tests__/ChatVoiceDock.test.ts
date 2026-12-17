@@ -186,6 +186,22 @@ it('keeps a visible exit and explanation when paused or blocked', async () => {
   expect(dock.emitted('submit')).toHaveLength(2)
 })
 
+it('explains per-language playback on Macs with a model library', async () => {
+  vi.stubGlobal('webkit', { messageHandlers: { ciaobotVoiceModels: { postMessage: vi.fn() } } })
+  const dock = mount(ChatVoiceDock, { props, attachTo: document.body })
+  try {
+    await dock.get('[aria-label="Voice settings"]').trigger('click')
+    await flushPromises()
+    const dialog = document.querySelector('[role="dialog"]')!
+    expect(dialog.textContent).toContain('Settings → Advanced')
+    expect(dialog.querySelector('option[value="phonon"]')?.textContent).toBe('Phonon · by language')
+    expect(dialog.querySelector('option[value="ja-JP"]')).not.toBeNull()
+  } finally {
+    dock.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
 it('opens on-device preferences, emits typed updates and closes without ending voice', async () => {
   const dock = mount(ChatVoiceDock, { props, attachTo: document.body })
   try {

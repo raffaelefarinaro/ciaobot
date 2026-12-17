@@ -9,7 +9,11 @@ import CToby
 public actor PhononSpeech {
     private static let shared = PhononSpeech()
     private var previous: Task<Void, Error>?
-    private var model: OpaquePointer?
+    private struct Checkpoint: Equatable {
+        let directory: URL?
+        let language: String
+    }
+    private var model: (checkpoint: Checkpoint, decoder: OpaquePointer)?
 
     public static func supports(language: String) -> Bool {
         #if arch(arm64) && !targetEnvironment(simulator)
@@ -20,39 +24,47 @@ public actor PhononSpeech {
         #endif
     }
 
-    public static func render(_ text: String,
+    /// Pass a verified optional checkpoint, or omit it for bundled English Toby.
+    public static func render(_ text: String, directory: URL? = nil, language: String = "en",
                               onBuffer: @escaping @MainActor (AVAudioPCMBuffer) -> Void) async throws {
-        try await shared.enqueue(text, onBuffer: onBuffer)
+        let checkpoint = Checkpoint(directory: directory, language: language)
+        try await shared.enqueue(text, checkpoint: checkpoint, onBuffer: onBuffer)
     }
 
     // Serialize whole utterances, even across actor suspension during delivery.
-    private func enqueue(_ text: String,
+    private func enqueue(_ text: String, checkpoint: Checkpoint,
                          onBuffer: @escaping @MainActor (AVAudioPCMBuffer) -> Void) async throws {
         let job = Task { [previous] in
             _ = await previous?.result
             try Task.checkCancellation()
-            try await self.generate(text, onBuffer: onBuffer)
+            try await self.generate(text, checkpoint: checkpoint, onBuffer: onBuffer)
         }
         previous = job
         try await withTaskCancellationHandler(operation: { try await job.value }, onCancel: { job.cancel() })
     }
 
-    private func generate(_ text: String,
+    private func generate(_ text: String, checkpoint: Checkpoint,
                           onBuffer: @escaping @MainActor (AVAudioPCMBuffer) -> Void) async throws {
         #if targetEnvironment(simulator)
         throw CocoaError(.featureUnsupported)
         #else
-        if model == nil {
-            let directory = try await Assets.directory()
+        if model?.checkpoint != checkpoint {
+            if let model { toby_free(model.decoder) }
+            model = nil
+            let directory: URL
+            if let installed = checkpoint.directory { directory = installed }
+            else { directory = try await Assets.directory() }
             try Task.checkCancellation()
-            model = toby_load(directory.path)
+            guard let decoder = toby_load(directory.path, checkpoint.language, checkpoint.directory == nil ? 1 : 0)
+            else { throw CocoaError(.fileReadCorruptFile) }
+            model = (checkpoint, decoder)
         }
-        guard let decoder = model,
+        guard let decoder = model?.decoder,
               let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)
         else { throw CocoaError(.fileReadCorruptFile) }
         do {
             var delivered = false
-            for prompt in Self.prompts(text) {
+            for prompt in Self.prompts(text, language: checkpoint.language) {
                 try Task.checkCancellation()
                 guard let stream = toby_start(decoder, prompt) else { throw CocoaError(.fileReadCorruptFile) }
                 defer { toby_stop(stream) }
@@ -82,11 +94,11 @@ public actor PhononSpeech {
         #endif
     }
 
-    static func prompts(_ text: String) -> [String] {
+    static func prompts(_ text: String, language: String = "en") -> [String] {
         // The C ABI uses NUL-terminated UTF-8. Don't truncate a pasted reply.
         let text = text.replacingOccurrences(of: "\0", with: " ")
         let tokenizer = NLTokenizer(unit: .sentence)
-        tokenizer.setLanguage(.english)
+        tokenizer.setLanguage(NLLanguage(rawValue: language))
         tokenizer.string = text
         var end = text.endIndex
         tokenizer.enumerateTokens(in: text.startIndex..<text.endIndex) { range, _ in
