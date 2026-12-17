@@ -1966,6 +1966,29 @@ describe('per-chat WS auto-reconnect', () => {
     expect(rows.at(-1)).toMatchObject({ role: 'assistant', content: 'All six replays finished.', phase: 'final_answer' })
   })
 
+  test('a result warning keeps its answer and draws a system notice after it', () => {
+    const store = useProjectStore()
+    const chatId = 'c-result-warning'
+    store.activeChatId = chatId
+    store.connectWs(chatId)
+    const socket = fakeSockets[0]
+    const send = (event: Record<string, unknown>) => socket.onmessage?.({ data: JSON.stringify(event) })
+
+    send({ type: 'text_delta', text: 'The complete answer.' })
+    send({
+      type: 'result',
+      text: 'The complete answer.',
+      warning: 'Warning: the agent reported an error after the answer had finished streaming. The answer is kept.',
+    })
+    const rows = store.messagesFor(chatId)
+    expect(rows.at(-2)).toMatchObject({ role: 'assistant', content: 'The complete answer.', phase: 'final_answer' })
+    expect(rows.at(-2)?.is_error).toBeUndefined()
+    expect(rows.at(-1)).toMatchObject({
+      role: 'system',
+      content: 'Warning: the agent reported an error after the answer had finished streaming. The answer is kept.',
+    })
+  })
+
   test('a saved schedule becomes one card after its call; an error or a subagent result does not', () => {
     const store = useProjectStore()
     const chatId = 'c-schedule-card'

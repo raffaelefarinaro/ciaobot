@@ -5991,7 +5991,22 @@ class ProjectChatManager:
         self._cancel_between_turns_drain(chat_id)
         provider = self._pop_provider(chat_id)
         await self._disconnect_provider(chat_id, provider)
-        await self._reclaim_provider_sessions_async(chat)
+        keeps_session_log = (
+            chat.last_response_status == "error"
+            or bool(chat.last_error)
+            or self._transcripts.has_failed_turn(ctx, chat.provider)
+        )
+        if keeps_session_log:
+            # A failed turn's native session log (Claude's JSONL, the ACP journal,
+            # or the provider's own store) is the raw record a diagnosis needs;
+            # keep it when its chat is archived instead of reclaiming it.
+            logger.info(
+                "Keeping %s session logs for archived chat %s after a failed turn.",
+                chat.provider,
+                chat_id,
+            )
+        else:
+            await self._reclaim_provider_sessions_async(chat)
         self._unlink_chat_images(chat)
         if commit_guard is None:
             scope, finding_key = chat.unsure_scope, chat.unsure_finding_key

@@ -1028,6 +1028,28 @@ class AcpSession:
         if isinstance(payload, dict):
             self._journal.event(payload)
 
+    def journal_result(self, event: ResultEvent) -> None:
+        """Record a terminal result the provider synthesized after the prompt stream failed.
+
+        The normal prompt path journals its own result. When ``_turn_result`` raises,
+        the provider turns the failure into a kept answer with a warning; journaling
+        that terminal keeps a reload's history identical to the live turn.
+        """
+        self._journal_event(event)
+
+    @property
+    def streamed_answer(self) -> str:
+        """The top-level answer text that finished streaming in the current prompt turn.
+
+        ``TurnText.final_text`` is the segment after the last top-level tool call;
+        when no tool ran it is None and the whole reply is the answer. An empty
+        string means only commentary or tool progress arrived, never a final answer.
+        """
+        final = self._text.final_text
+        if final is not None:
+            return final
+        return self._text.result
+
     def _rebuild(self, updates: Sequence[Mapping[str, Any]]) -> None:
         """Journal a load replay as the live path would have: each turn's prompt, then its events.
 

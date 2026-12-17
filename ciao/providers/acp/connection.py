@@ -594,6 +594,11 @@ class AcpConnection:
         return self._process.returncode is None and not self._closing
 
     @property
+    def exit_code(self) -> int | None:
+        """The agent process's exit code once reaped, else None."""
+        return self._process.returncode
+
+    @property
     def agent_capabilities(self) -> Mapping[str, Any]:
         return self._capabilities
 

@@ -1230,6 +1230,9 @@ def _render_acp_journal(
             # A turn ends here. Its reply text must not run on into the next turn's
             # (a provider's own continuation has no user row between them).
             flush_text()
+            warning = str(record.get("warning") or "").strip()
+            if warning:
+                result.append({"role": "system", "content": warning})
             if record.get("background_progress"):
                 # A wake while background work still ran: its reply is progress (Activity).
                 _fold_background_progress(result, turn_start)

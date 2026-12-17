@@ -721,6 +721,8 @@ def event_to_json(event: StreamEvent) -> dict | None:
             payload["recovered_with_pending"] = True
         if event.background_progress:
             payload["background_progress"] = True
+        if event.warning:
+            payload["warning"] = event.warning
         if event.quota:
             payload["quota"] = event.quota
         return payload

@@ -537,6 +537,10 @@ class ResultEvent(StreamEvent):
     # OpenCode only: the "background runs finished" notice for the shells that
     # woke this execution. Recorded with the wake turn; never serialised.
     wake_notice: str = ""
+    # A fixed notice attached to a successful result when something failed
+    # after the answer had already finished streaming. Published to the PWA
+    # and kept in the durable transcript; never raw adapter text.
+    warning: str = ""
     # A turn the agent ran on its own (``origin`` "task-notification") while
     # background work it started was still running, and whose reply asks the
     # person nothing: progress, not a result. The PWA draws its text in the
