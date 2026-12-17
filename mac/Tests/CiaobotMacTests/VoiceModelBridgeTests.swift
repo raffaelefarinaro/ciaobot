@@ -2,6 +2,14 @@ import XCTest
 @testable import CiaobotMac
 
 final class VoiceModelBridgeTests: XCTestCase {
+    func testOnlyStopCanFollowNavigationAwayFromSettings() {
+        XCTAssertTrue(VoiceModelRequest.allowed(action: "stop", path: "/chat"))
+        for action in ["list", "preview", "select", "download", "remove", "terminal"] {
+            XCTAssertFalse(VoiceModelRequest.allowed(action: action, path: "/chat"))
+            XCTAssertTrue(VoiceModelRequest.allowed(action: action, path: "/settings/advanced"))
+        }
+    }
+
     func testModelRequestsRejectShellArgumentsPathsAndUnsupportedOperations() {
         let valid = ["action": "download", "model": "phonon-13.3m-en"]
         XCTAssertTrue(VoiceModelRequest.valid(valid))

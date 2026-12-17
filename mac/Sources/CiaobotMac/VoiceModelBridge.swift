@@ -2,6 +2,11 @@ import AppKit
 import WebKit
 
 enum VoiceModelRequest {
+    // Vue can unmount Advanced after the same document's URL has changed.
+    static func allowed(action: String?, path: String?) -> Bool {
+        action == "stop" || path == "/settings/advanced"
+    }
+
     static func valid(_ request: [String: String]) -> Bool {
         guard let action = request["action"] else { return false }
         switch action {
@@ -54,7 +59,7 @@ final class VoiceModelBridge: NSObject, WKScriptMessageHandler, WKScriptMessageH
               coordinator.appSettings != nil, let view = message.webView,
               coordinator.acceptsVoice(view: view, main: frame.isMainFrame, scheme: origin.protocol,
                                        host: origin.host, port: origin.port) else { return false }
-        return view.url?.path == "/settings/advanced"
+        return VoiceModelRequest.allowed(action: (message.body as? [String: String])?["action"], path: view.url?.path)
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {

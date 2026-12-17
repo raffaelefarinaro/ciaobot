@@ -1323,7 +1323,7 @@
               <!-- While streaming: empty composer → stop; any draft → queue. -->
               <ChatVoiceButtons
                 v-if="showVoiceButtons"
-                :has-draft="hasComposerContent || view.isStreaming"
+                :has-draft="!!inputText.trim() || view.isStreaming"
                 :dictating="voice.inline"
                 :available="!voiceState.loading && !voice.micBusy"
                 @dictate="voice.inline ? voice.submit() : startDictation()"

@@ -245,14 +245,14 @@ describe('ChatPanel voice composer', () => {
 
   it('keeps staged attachments across voice and sends them with the spoken text', async () => {
     const { wrapper, store } = await mountPanel()
+    store.addPendingFiles(CHAT_ID, [{ ref: `drop_${'a'.repeat(32)}`, name: 'brief.pdf' }])
+    store.addPendingImageRefs(CHAT_ID, ['shot.png'])
+    await nextTick()
     await wrapper.get('[aria-label="Start voice mode"]').trigger('click')
     await nextTick()
     await flushPromises()
     const id = listenId()
 
-    store.addPendingFiles(CHAT_ID, [{ ref: `drop_${'a'.repeat(32)}`, name: 'brief.pdf' }])
-    store.addPendingImageRefs(CHAT_ID, ['shot.png'])
-    await nextTick()
     expect(wrapper.find('.voice-dock').exists()).toBe(true)
     expect(wrapper.get('.voice-dock .pending-attachments').text()).toContain('brief.pdf')
     expect(wrapper.find('.voice-dock .composer-model').exists()).toBe(true)
