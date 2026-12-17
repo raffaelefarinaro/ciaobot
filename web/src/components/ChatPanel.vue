@@ -3452,8 +3452,8 @@ const chipModelLabel = computed(() => modelName(modelsResponse.value, activeBuck
 const inputPlaceholder = computed(() => {
   const comments = view.pendingChatComments.length + view.pendingComments.length
   if (comments) return `Reply — ${comments} comment${comments === 1 ? '' : 's'} will be sent with it`
-  if (view.isStreaming) return 'Reply — it is queued until Ciao finishes'
-  return 'Reply to Ciao'
+  if (view.isStreaming) return 'Reply — it is queued until Ciaobot finishes'
+  return 'Reply to Ciaobot'
 })
 const keyboard = useKeyboardSettings()
 const touchKeyboard = () => typeof window !== 'undefined'
