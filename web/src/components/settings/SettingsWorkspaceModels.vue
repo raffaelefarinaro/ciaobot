@@ -185,9 +185,11 @@ const permissionDocs = computed(() => permissionDocsFor(provider.value))
 const providerGeneration = ref(0)
 watch(provider, () => { providerGeneration.value++ }, { flush: 'sync' })
 const saving = computed(() => !!form.value && workspacesSaving.value === form.value.name)
-const reportedModels = computed(() => provider.value === 'opencode'
-  ? models.value?.opencode_models?.length ? models.value.opencode_models : models.value?.provider_models?.opencode || []
-  : models.value?.provider_models?.claude || models.value?.models || [])
+const reportedModels = computed(() => {
+  const catalog = models.value
+  if (provider.value === 'opencode' && catalog?.opencode_models?.length) return catalog.opencode_models
+  return catalog?.provider_models?.[provider.value] ?? (provider.value === 'claude' ? catalog?.models : undefined) ?? []
+})
 const providerAvailable = computed(() => reportedModels.value.length > 0)
 
 function override(field: ProviderOverrideField): string {

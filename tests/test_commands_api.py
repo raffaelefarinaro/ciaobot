@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ciao.config import CiaoConfig, WorkspaceConfig
+from ciao.sync_skills import sync_workspace_skills
 from ciao.web import commands as commands_module
 from ciao.web.commands import (
     _parse_frontmatter,
@@ -145,10 +146,22 @@ def test_list_skill_entries_uses_current_provider_install_targets(tmp_path: Path
     )
 
     assert [skill.name for skill in list_skill_entries(tmp_path, "claude")] == ["claude-only"]
+    assert [skill.name for skill in list_skill_entries(tmp_path, "agy")] == ["both"]
     # opencode can discover both the shared catalog and Claude's projection.
     assert [skill.name for skill in list_skill_entries(tmp_path, "opencode")] == [
         "both", "claude-only"
     ]
+
+
+def test_agy_picker_uses_synced_stock_and_custom_skills(tmp_path: Path) -> None:
+    _write_cmd(tmp_path / "skills/demo", "SKILL", "---\nname: demo\ndescription: Demo\n---\n")
+    sync_workspace_skills(tmp_path, refresh_upstream=False)
+    _, skills = list_picker_entries(tmp_path, "agy")
+    descriptions = {skill.name: skill.description for skill in skills}
+    assert descriptions["demo"] == "Demo"
+    assert descriptions["ciao-capabilities"]
+    (tmp_path / ".agents/skills.json").unlink()
+    assert list_skill_entries(tmp_path, "agy") == []
 
 
 def test_picker_merges_provider_page_skills_and_deduplicates_workspace_skills(

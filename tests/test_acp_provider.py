@@ -117,6 +117,97 @@ def _text_turn(text: str) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
+async def test_agy_auth_required_gives_safe_login_command(monkeypatch, tmp_path, caplog):
+    from ciao.providers.acp import agents
+
+    fake, _ = write_scenario(tmp_path, sessions=["agy-session"], agent_info={"name": "agy", "version": "1.6.0"})
+    monkeypatch.setattr(agents.AgyAcpProvider, "spec", replace(agents.AGY, binary=fake.binary, args=fake.args))
+
+    async def broken_open(cls, *args, **kwargs):
+        raise RequestError(-32000, "private login detail", {})
+
+    monkeypatch.setattr(AcpSession, "open", classmethod(broken_open))
+    service = ProviderService(SimpleNamespace(workspace_root=tmp_path, state_path=tmp_path / "state.json"))
+    try:
+        events = await _turn(service, AgentRequest(prompt="test", model="", mode="normal", provider="agy"))
+        failure = events[-1]
+        assert isinstance(failure, ResultEvent) and failure.is_error
+        assert "Run `agy acp --login` to sign in" in failure.result
+        assert "private login detail" not in failure.result
+        assert "private login detail" not in caplog.text
+    finally:
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_agy_bypass_isolated_across_mode_changes(monkeypatch, tmp_path):
+    from ciao.providers.acp import agents
+    from ciao.providers.acp.oneshot import run_acp_oneshot
+
+    fake, calls = write_scenario(
+        tmp_path, sessions=["agy-session"], agent_info={"name": "agy", "version": "1.6.0"},
+        config_options=[{"id": "mode", "name": "mode", "type": "select", "currentValue": "default",
+                         "options": [{"name": v, "value": v} for v in ("default", "auto", "plan")]}],
+        prompts=[_text_turn("done")] * 5,
+    )
+    spec = replace(agents.AGY, binary=fake.binary, args=fake.args)
+    monkeypatch.setattr(agents.AgyAcpProvider, "spec", spec)
+    service = ProviderService(SimpleNamespace(workspace_root=tmp_path, state_path=tmp_path / "state.json"))
+    previous = None
+    try:
+        for mode in ("normal", "bypass", "bypass", "auto", "plan", "bypass", "normal"):
+            events = await _turn(service, AgentRequest(
+                prompt="test", model="", mode=mode, provider="agy",
+                resume_session="agy-session" if previous else None,
+            ))
+            assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+            assert events[-1].session_id == "agy-session"
+            current = service.provider._connection
+            assert _methods(calls, "initialize")[-1].get("skipPermissions", False) == (mode == "bypass")
+            if previous and previous is not current:
+                assert not previous.alive
+            previous = current
+        assert len(_methods(calls, "initialize")) == 5
+        await run_acp_oneshot(agents.AgyAcpProvider.spec, "test", system_prompt="", model="", env={})
+        assert "skipPermissions" not in _methods(calls, "initialize")[-1]
+    finally:
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_agy_native_options(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from ciao.providers.acp import agents
+
+    spec = agents.AGY
+    assert spec.binary == "agy"
+    assert spec.args == ("acp", "--process-per-session", "--disable-telemetry")
+    options = [
+        {"id": key, "name": key, "type": "select", "currentValue": values[0],
+         "options": [{"name": v, "value": v} for v in values]}
+        for key, values in (
+            ("model", ["gemini-helium", "gemini-4-hydrogen"]),
+            ("mode", ["default", "accept-edits", "auto", "plan"]),
+            ("thought_level", ["high", "low", "medium", "xhigh"]),
+        )
+    ]
+    fake, calls = write_scenario(tmp_path, config_options=options, sessions=["agy-session"],
+                                 agent_info={"name": "agy", "version": "1.6.0"},
+                                 prompts=[_text_turn("done")])
+    monkeypatch.setattr(agents.AgyAcpProvider, "spec", replace(spec, binary=fake.binary, args=fake.args))
+    service = ProviderService(SimpleNamespace(workspace_root=tmp_path, state_path=tmp_path / "state.json"))
+    try:
+        events = await _turn(service, AgentRequest(prompt="test", model="gemini-4-hydrogen",
+                             mode="plan", provider="agy", thinking_level="xhigh"))
+        assert isinstance(events[-1], ResultEvent) and not events[-1].is_error
+        assert events[-1].session_id == "agy-session"
+        assert [c["value"] for c in _methods(calls, "session/set_config_option")] == [
+            "plan", "gemini-4-hydrogen", "xhigh",
+        ]
+    finally:
+        await service.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_managed_candidate_discovery_gates_prompt_and_revokes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1918,8 +2009,8 @@ def test_descriptor_acp_spec_resolves_module_attr(monkeypatch: pytest.MonkeyPatc
 
 
 def test_shipped_providers_that_run_over_acp() -> None:
-    # Claude (#3138), Codex (#3139) and OpenCode (#3140) all run over ACP.
     assert {item.id for item in provider_registry.descriptors() if item.acp_spec() is not None} == {
+        "agy",
         "claude",
         "codex",
         "opencode",

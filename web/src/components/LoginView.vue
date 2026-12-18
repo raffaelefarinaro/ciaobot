@@ -53,7 +53,7 @@
           <ul class="tour-list">
             <li>
               <strong>Bring your own backend.</strong>
-              <span>Use Claude Code, Codex or opencode — opencode also reaches everything else, including local models.</span>
+              <span>Use Claude Code, Codex, Antigravity or OpenCode. OpenCode also connects to local models.</span>
             </li>
             <li>
               <strong>Split your life into workspaces.</strong>

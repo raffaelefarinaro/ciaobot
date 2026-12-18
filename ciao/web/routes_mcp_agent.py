@@ -152,9 +152,10 @@ class ManagedMcpEndpoint:
             if isinstance(frame, types.JSONRPCRequest):
                 types.ClientRequest.model_validate(frame.model_dump(by_alias=True, mode="json", exclude_none=True))
             elif isinstance(frame, types.JSONRPCNotification):
-                # The SDK logs parsed notifications at DEBUG. This stateless
-                # endpoint needs only initialized, with no caller metadata.
-                if (raw.get("method") != "notifications/initialized"
+                # AGY disconnects its tools if the roots notification is refused.
+                # Both notifications carry no data: never accept caller metadata
+                # or workspace paths here (the SDK logs notifications at DEBUG).
+                if (raw.get("method") not in ("notifications/initialized", "notifications/roots/list_changed")
                         or set(raw) - {"jsonrpc", "method", "params"}
                         or raw.get("params") not in (None, {})):
                     raise ValueError("Unsupported notification")

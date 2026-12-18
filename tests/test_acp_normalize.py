@@ -27,6 +27,42 @@ def _normalizer() -> UpdateNormalizer:
     return UpdateNormalizer(SimpleNamespace(model_config_id="model"), "s1")
 
 
+def test_agy_shell_and_mcp_activity_are_distinct() -> None:
+    from ciao.providers.acp.agents import AGY
+
+    normalizer = UpdateNormalizer(AGY, "s1")
+    (shell,) = normalizer.feed({
+        "sessionUpdate": "tool_call", "toolCallId": "1", "kind": "execute",
+        "name": "run_command", "rawInput": {"CommandLine": "printf YES"},
+    })
+    assert shell.shell and shell.tool_input == "printf YES"
+    (mcp,) = normalizer.feed({
+        "sessionUpdate": "tool_call", "toolCallId": "2", "kind": "execute",
+        "name": "call_mcp_tool", "rawInput": {
+            "ServerName": "ciaobot", "ToolName": "context", "Arguments": {"action": "get"},
+        },
+    })
+    assert not mcp.shell and mcp.tool_name == "ciaobot/context"
+
+
+def test_agy_child_tools_are_nested_and_launch_prompt_stays_private() -> None:
+    from ciao.providers.acp.agents import AGY
+
+    n = UpdateNormalizer(AGY, "s1")
+    (launch,) = n.feed({
+        "sessionUpdate": "tool_call", "toolCallId": "call_launch", "kind": "other",
+        "name": "invoke_subagent", "rawInput": {"Role": "Check", "TypeName": "self", "Prompt": "private"},
+    })
+    assert (launch.tool_name, launch.tool_input) == ("Agent", "[self] Check")
+    tool = {"toolCallId": "child-id:call_shell", "kind": "execute", "name": "run_command",
+            "rawInput": {"CommandLine": "printf HELLO"}}
+    (use,) = n.feed({**tool, "sessionUpdate": "tool_call", "status": "pending"})
+    (result,) = n.feed({**tool, "sessionUpdate": "tool_call_update", "status": "completed",
+                        "rawOutput": {"exit_code": 0, "output": "HELLO"}})
+    assert use.parent_tool_use_id == result.parent_tool_use_id == "child:child-id"
+    assert result.exit_code == 0
+
+
 def _text(text: str, **extra: Any) -> dict[str, Any]:
     return {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}, **extra}
 
@@ -418,7 +454,7 @@ def test_result_event_carries_final_text_and_copies_usage() -> None:
     assert event.usage == {"k": "v"}
 
 
-@pytest.mark.parametrize("agent", ["claude", "codex", "opencode"])
+@pytest.mark.parametrize("agent", ["claude", "codex", "opencode", "agy"])
 def test_fixture_replay(agent: str) -> None:
     n = _normalizer()
     got: list[list[Any]] = []

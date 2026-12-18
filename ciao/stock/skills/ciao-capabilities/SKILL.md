@@ -18,16 +18,15 @@ You are running inside Ciaobot. The app's feature surface is not otherwise visib
 
 ## The one-paragraph pitch
 
-Ciaobot is a local-first personal assistant and second brain: a persistent personal workspace for Claude Code, Codex and OpenCode. Your agents do the work; Ciaobot keeps project context, chats, files, schedules, and reviewable memory together. Notes and remembered knowledge stay in plain Markdown you own and can use without Ciaobot. Technically, it is a meta-harness around existing agent execution loops, not a replacement for them. Changing models or harnesses keeps the workspace, but does not make provider sessions, tools, or permissions interchangeable.
+Ciaobot is a local-first personal assistant and second brain: a persistent personal workspace for Claude Code, Codex, Antigravity CLI and OpenCode. Your agents do the work; Ciaobot keeps project context, chats, files, schedules, and reviewable memory together. Notes and remembered knowledge stay in plain Markdown you own and can use without Ciaobot. Technically, it is a meta-harness around existing agent execution loops, not a replacement for them. Changing models or harnesses keeps the workspace, but does not make provider sessions, tools, or permissions interchangeable.
 
 ## Connecting providers
 
-Ciaobot uses the provider CLI the user already has, rather than creating a
-second model account or storing a second provider credential. For Anthropic,
-the user installs and signs into [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview),
-then chooses Claude Code in Ciaobot; Ciaobot adds workspace/project context and
-keeps the chat in the selected workspace. For Codex, the user installs the Codex CLI and signs in with `codex login`
-(install and sign-in are in Settings → Providers), then chooses Codex in Ciaobot.
+Ciaobot uses each CLI's account and credentials. In Settings → Providers,
+install and sign into [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview)
+for Anthropic or Codex (`codex login`) for OpenAI.
+For Gemini, install [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) 1.6.0 or newer,
+sign in with `agy acp --login` for a personal Google Account, then select Antigravity (`agy`).
 For OpenRouter, Ollama, or another cloud/local backend, the user
 installs [OpenCode 2.3.2+](https://opencode.ai/v2/docs/), configures and
 authenticates the provider there, then chooses OpenCode in Ciaobot. Its connected models appear

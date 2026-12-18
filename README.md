@@ -4,15 +4,15 @@
   <img src="site/assets/img/hero.png" alt="Ciaobot" width="100%">
 </p>
 
-Ciaobot is your **second brain and personal assistant**: a persistent personal workspace for the agents you already use, [Claude Code](https://github.com/anthropics/claude-code), [Codex](https://github.com/openai/codex) and [OpenCode](https://opencode.ai).
+Ciaobot is your **second brain and personal assistant**: a persistent personal workspace for the agents you already use, [Claude Code](https://github.com/anthropics/claude-code), [Codex](https://github.com/openai/codex), [Antigravity CLI](https://antigravity.google/product/antigravity-cli/) and [OpenCode](https://opencode.ai).
 
-**Your agents do the work. Ciaobot remembers.** Claude Code, Codex and OpenCode handle models and tools; Ciaobot adds projects, durable memory, files, and recurring tasks so each conversation can build on what came before.
+**Your agents do the work. Ciaobot remembers.** The agents handle models and tools; Ciaobot adds projects, durable memory, files, and recurring tasks so each conversation can build on what came before.
 
-**Change your AI, not your second brain.** Use Claude, Codex or OpenCode with a cloud or local model. Your notes, project context, and remembered preferences stay in a folder you own. Durable Markdown knowledge remains useful outside Ciaobot; provider sessions, tools, and permissions are not interchangeable.
+**Change your AI, not your second brain.** Use Claude, Codex, Gemini through Antigravity or a cloud or local model through OpenCode. Your notes, project context, and remembered preferences stay in a folder you own. Durable Markdown knowledge remains useful outside Ciaobot; provider sessions, tools, and permissions are not interchangeable.
 
 ## Install
 
-**macOS 14+ on Apple Silicon (M1 or newer):** download the [Ciaobot app](https://github.com/raffaelefarinaro/ciaobot/releases/latest) (DMG). The app includes the engine: open it and follow its first-use steps, and on a machine updating from an older install Home shows where to get it. Your workspace defaults to `~/Ciaobot`. After setup, a short guided setup opens to choose the assistant (Claude Code, Codex or opencode) and its model.
+**macOS 14+ on Apple Silicon (M1 or newer):** download the [Ciaobot app](https://github.com/raffaelefarinaro/ciaobot/releases/latest) (DMG). The app includes the engine: open it and follow its first-use steps, and on a machine updating from an older install Home shows where to get it. Your workspace defaults to `~/Ciaobot`. Guided setup lets you choose the assistant and its model.
 
 **Linux (Ubuntu 24.04 or similar):** run this as the account that will own Ciaobot. It installs the engine in your account with uv and asks once for `sudo` to install and start the systemd service, then prints the one-time login link for opening Ciaobot in a browser.
 
@@ -32,7 +32,7 @@ Your notes stay yours, in plain Markdown, usable with any other tool. Keep the n
 
 The first time you open Ciaobot, Home shows your workspace folder and lets you reveal the password on the computer running it (the password is also `PWA_AUTH_TOKEN` in the folder's `.env`). Change the active workspace's default AI tool and manage workspaces in **Settings → Workspace**, and change the password in **Settings → Devices → Password**.
 
-Ciaobot does not run a model of its own. It drives the Claude Code, OpenCode or Codex CLI already installed on the computer running Ciaobot, signed in with your own account, so your login and the models you can pick come from that CLI. MCP servers, plugins and skills you set up in Claude Code or OpenCode are picked up by their Ciaobot chats, with project-level ones read from the workspace folder; Ciaobot can still hide some of Claude Code's built-in tools per workspace. Codex chats use your installed, signed-in `codex` CLI.
+Ciaobot drives the [agent CLI](INTEGRATIONS.md#agent-clis) installed on the computer running Ciaobot. Your login and model choices come from that CLI. For Gemini, [install Antigravity CLI and sign in](INTEGRATIONS.md#antigravity-cli). MCP servers, plugins and skills you set up in Claude Code or OpenCode are picked up by their Ciaobot chats, with project-level ones read from the workspace folder; Ciaobot can still hide some of Claude Code's built-in tools per workspace. Codex chats use your installed, signed-in `codex` CLI.
 
 **iPhone and iPad:** the [Ciaobot app](https://www.raffaelefarinaro.com/ciaobot/ios.html) connects to your Mac or Linux engine. On Android, use the browser or install the web app.
 

@@ -1,6 +1,6 @@
 """Pins the behaviour of every Claude-only provider-id branch in the web hosts (#3407).
 
-Each test records what a site does for claude, codex and opencode. The branches
+Each test records what a site does for each runtime provider. The branches
 move to ``ProviderDescriptor`` fields, and these assertions must hold before and
 after that move. Codex falls on the non-claude side of every branch.
 """
@@ -20,7 +20,7 @@ from ciao.web import chat_service, transcript_service
 from ciao.web.project_chats import ChatInfo, ProjectChatManager
 from tests.conftest import attach_stub_mcp
 
-PROVIDERS = ("claude", "codex", "opencode")
+PROVIDERS = ("claude", "codex", "opencode", "agy")
 ENV_VAR = "ENABLE_CLAUDEAI_MCP_SERVERS"
 
 
@@ -168,6 +168,8 @@ def _recovery_manager(tmp_path: Path, provider: str, *, audit: str, blob: bool):
         ("codex", "present", False, True),
         ("opencode", "absent", False, False),
         ("opencode", "present", False, True),
+        ("agy", "absent", False, False),
+        ("agy", "present", False, True),
     ],
 )
 def test_orphan_recovery_evidence_by_provider(
@@ -212,6 +214,7 @@ def _half_archived_manager(tmp_path: Path, provider: str, *, blob: bool):
         ("codex", True, True),
         ("codex", False, True),
         ("opencode", True, True),
+        ("agy", True, True),
     ],
 )
 def test_half_archived_heal_depends_on_session_blob_for_claude_only(

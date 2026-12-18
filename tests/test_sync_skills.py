@@ -93,6 +93,63 @@ def test_sync_adopts_a_pre_migration_guide_without_copying_it(tmp_path: Path) ->
     )
 
 
+def test_agy_manifest_exposes_stock_and_custom_skills(tmp_path: Path) -> None:
+    _write(tmp_path / "skills/demo/SKILL.md", "---\nname: demo\ndescription: Demo\n---\n")
+    sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+
+    manifest = tmp_path / ".agents/skills.json"
+    catalog = tmp_path / json.loads(manifest.read_text())["entries"][0]["path"]
+    assert (catalog / "ciao-capabilities/SKILL.md").is_file()
+    assert (catalog / "demo/SKILL.md").samefile(tmp_path / "skills/demo/SKILL.md")
+    assert not (tmp_path / ".agents/skills").exists()
+    assert not (tmp_path / ".agents/mcp_config.json").exists()
+
+
+def test_agy_preserves_existing_manifest(tmp_path: Path) -> None:
+    manifest = tmp_path / ".agents/skills.json"
+    original = '{"entries":[{"path":"mine"}],"exclude":["demo"]}'
+    _write(manifest, original)
+    sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+    assert manifest.read_text() == original
+
+
+def test_agy_preserves_dangling_manifest_link(tmp_path: Path) -> None:
+    manifest = tmp_path / ".agents/skills.json"
+    manifest.parent.mkdir()
+    outside = tmp_path / "outside.json"
+    _user_file_symlink(manifest, outside)
+    sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+    assert manifest.is_symlink()
+    assert not outside.exists()
+
+
+def test_agy_read_only_directory_does_not_block_sync(tmp_path: Path, monkeypatch) -> None:
+    manifest = tmp_path / ".agents/skills.json"
+    manifest.parent.mkdir()
+    _write(tmp_path / "commands/demo.md", "Demo\n")
+    original = Path.open
+
+    def read_only(path, *args, **kwargs):
+        if path == manifest:
+            raise PermissionError("read-only directory")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", read_only)
+    sync_skills.sync_workspace_skills(tmp_path, refresh_upstream=False)
+    assert not manifest.exists()
+    assert (tmp_path / ".opencode/commands/demo.md").is_file()
+
+
+def test_agy_does_not_seed_through_linked_agents_dir(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    link_dir(outside, workspace / ".agents", relative_to=workspace)
+    sync_skills.sync_workspace_skills(workspace, refresh_upstream=False)
+    assert not (outside / "skills.json").exists()
+
+
 def test_sync_workspace_skills_mirrors_custom_skills(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     _write(workspace / "skills" / "demo" / "SKILL.md", "# Demo\n")

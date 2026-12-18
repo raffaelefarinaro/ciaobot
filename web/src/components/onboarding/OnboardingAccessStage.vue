@@ -100,7 +100,7 @@ function chooseApproval(value: string): void {
         <p v-if="!provider" class="hint">Choose an AI first; approvals depend on it.</p>
         <p v-else-if="provider === 'claude'" class="hint">Recommended: Claude Auto. A classifier decides what is routine and what needs an approval card. This is not a safety guarantee.</p>
         <p v-else-if="provider === 'opencode'" class="hint">OpenCode manual approvals use configurable rules. Bypass relies on instructions to the model; those instructions are not enforced safeguards.</p>
-        <p v-else class="hint">No extra guidance for this AI tool.</p>
+        <p v-else-if="provider !== 'agy'" class="hint">No extra guidance for this AI tool.</p>
       </template>
     </OnboardingChoiceGroup>
     <p class="hint" data-testid="bypass-note">

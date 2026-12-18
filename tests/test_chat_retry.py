@@ -2376,6 +2376,8 @@ def test_a_plainly_stated_usage_limit_arms_the_hourly_retry() -> None:
     assert _is_retryable_quota_error("Usage limit reached") is True
     assert _is_retryable_quota_error("You have exceeded your quota") is True
     assert _is_retryable_quota_error("Token limit exhausted for this key") is True
+    assert _is_retryable_quota_error("Antigravity quota exhausted") is True
+    assert _is_retryable_quota_error("AGY quota reached") is True
 
 
 def test_a_tool_quota_error_does_not_arm_the_provider_retry() -> None:

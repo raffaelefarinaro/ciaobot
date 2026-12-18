@@ -522,13 +522,11 @@ def opencode_status_probe(
     return opencode_login_status(startup=startup)
 
 
-# What the Codex CLI child may see: what it needs to run and find its own login state, and
-# nothing else. Provider keys and tokens in the engine environment are not passed on.
-_CODEX_PROBE_ENV_KEYS = (
+# Only pass what the CLI needs to run and find its own login state.
+_PROBE_ENV_KEYS = (
     "PATH",
     "HOME",
     "USERPROFILE",
-    "CODEX_HOME",
     "LANG",
     "LC_ALL",
     "LC_CTYPE",
@@ -542,8 +540,8 @@ _CODEX_PROBE_ENV_KEYS = (
 )
 
 
-def _codex_probe_env(source: Mapping[str, str]) -> dict[str, str]:
-    env = {key: source[key] for key in _CODEX_PROBE_ENV_KEYS if source.get(key)}
+def _probe_env(source: Mapping[str, str], *extra_keys: str) -> dict[str, str]:
+    env = {key: source[key] for key in (*_PROBE_ENV_KEYS, *extra_keys) if source.get(key)}
     if not env.get("PATH"):
         from ciao.tool_path import terminal_path
 
@@ -551,6 +549,81 @@ def _codex_probe_env(source: Mapping[str, str]) -> dict[str, str]:
         if path:
             env["PATH"] = path
     return env
+
+
+AGY_INSTALL_URL = "https://antigravity.google/cli"
+AGY_INSTALL_COMMAND = f"curl -fsSL {AGY_INSTALL_URL}/install.sh | bash"
+
+
+def agy_status_probe(
+    env: Mapping[str, str],
+    *,
+    timeout: float = 10.0,
+    **_unused: Any,
+) -> dict[str, Any]:
+    """Check model access without starting interactive login or exposing CLI output."""
+    from ciao.os_support.processes import bounded_output
+    from ciao.providers.acp.agents import AGY, AGY_REQUIRED, agy_auth_command, agy_supported
+    from ciao.tool_path import terminal_launch_command
+
+    try:
+        binary = agy_auth_command()[0]
+    except FileNotFoundError:
+        return _provider(
+            name="agy", ok=False, auth="not_installed", state=PROVIDER_STATE_NOT_INSTALLED,
+            command=AGY_INSTALL_COMMAND, install_url=AGY_INSTALL_URL, terminal_action="agy-install",
+            detail="Install the Antigravity CLI to use Antigravity.", version="not installed",
+        )
+    mcp_command = terminal_launch_command("agy", binary)
+    probe_env = _probe_env(env)
+    deadline = time.monotonic() + timeout
+
+    def probe(*args: str, limit: int = 65536) -> tuple[int, bytes] | None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        output = bounded_output([binary, *args], timeout=remaining, max_stdout=limit, env=probe_env)
+        return (output[0], output[1]) if output is not None else None
+
+    version = ""
+    found = probe("--version", limit=32)
+    if found and found[0] == 0 and re.fullmatch(rb"[0-9]{1,5}(?:\.[0-9]{1,5}){2}\r?\n?", found[1]):
+        version = found[1].decode("ascii").strip()
+
+    if not version:
+        return _provider(
+            name="agy", ok=False, auth="unknown", command="", mcp_command=mcp_command,
+            detail="Could not verify the Antigravity CLI version. Check `agy --version`.",
+        )
+    if not agy_supported(version):
+        return _provider(
+            name="agy", ok=False, auth="unsupported_version", command="agy update",
+            version=version, mcp_command=mcp_command, detail=AGY_REQUIRED,
+        )
+    # AGY writes help to stderr, but rejects unknown flags before handling --help.
+    support = probe(*AGY.args, "--help")
+    if support is None or support[0] != 0:
+        unsupported = support is not None and support[0] == 1
+        return _provider(
+            name="agy", ok=False, auth="unsupported_version" if unsupported else "unknown",
+            command="agy update" if unsupported else "", version=version, mcp_command=mcp_command,
+            detail=("Update Antigravity to use ACP with --process-per-session."
+                    if unsupported else "Could not verify Antigravity ACP support."),
+        )
+
+    result = probe("models")
+    # agy prints one tab-separated model id and display name per line.
+    ready = result is not None and result[0] == 0 and any(
+        re.fullmatch(rb"\S+\t\S.*", line) for line in result[1].splitlines()
+    )
+    # A network error can produce the same exit code as missing credentials.
+    return _provider(
+        name="agy", ok=ready, auth="signed_in" if ready else "unknown",
+        detail=("Signed in to Antigravity." if ready else
+                "Could not verify Antigravity model access. Check your connection and sign-in."),
+        command=provider_registry.require(AGY.id).login_hint, version=version, mcp_command=mcp_command,
+        terminal_action="" if ready else "agy-login",
+    )
 
 
 # The Codex CLI's own install guide (the page the repo's CREDITS already cites).
@@ -576,7 +649,7 @@ def codex_status_probe(
     from ciao.providers.acp.agents import codex_binary
 
     codex = codex_binary()
-    probe_env = _codex_probe_env(env)
+    probe_env = _probe_env(env, "CODEX_HOME")
     if codex is None:
         return _provider(
             name="codex",

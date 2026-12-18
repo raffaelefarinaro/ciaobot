@@ -714,10 +714,26 @@ def _canonical_agent_sources(workspace: Path) -> list[Path]:
     return result
 
 
+def _seed_agy_skill_manifest(workspace: Path) -> None:
+    """Point Antigravity at the existing catalog without owning a second mirror."""
+    agents = workspace / ".agents"
+    try:
+        if is_link(agents):
+            return
+        agents.mkdir(exist_ok=True)
+        # Exclusive creation preserves user exclusions and never follows a file link.
+        with (agents / "skills.json").open("x", encoding="utf-8", newline="") as manifest:
+            manifest.write('{"entries":[{"path":".claude/skills"}]}\n')
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        logger.warning("Could not seed Antigravity skill manifest in %s: %s", agents, exc)
+
+
 def _ensure_workspace_guide(workspace: Path) -> None:
     """Seed the workspace guide when the workspace has none.
 
-    ``AGENTS.md`` is the guide and both providers discover it natively. It used
+    ``AGENTS.md`` is the guide and providers discover it natively. It used
     to be a symlink at a canonical ``CLAUDE.md``, because Claude Code read only
     that name; 2.1.277 reads ``AGENTS.md`` whenever no ``CLAUDE.md`` is present
     (ciao/workspace_guide.py), so there is one file and no link.
@@ -801,6 +817,7 @@ def sync_workspace_skills(
     legacy_codex_pruned = _cleanup_legacy_codex_projections(root)
     stock_installed, stock_pruned = _install_stock_skills(root)
     custom_installed, custom_pruned = _rebuild_custom_skill_links(root)
+    _seed_agy_skill_manifest(root)
     stock_agents_installed, stock_agents_pruned = _install_stock_agents(root)
     print(
         f"Skills: {stock_installed} stock skills installed ({stock_pruned} stale pruned), "

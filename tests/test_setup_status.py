@@ -1668,8 +1668,31 @@ async def test_logout_start_during_verify_probe_prevents_stale_status_response(m
     assert json.loads(logout_response.body) == {"ok": True}
 
 
-async def test_provider_logout_action_runs_auth_logout(monkeypatch, tmp_path) -> None:
-    """Logout must derive `auth logout` from the login command, not `claude logout`.
+async def test_agy_logout_rejected_before_cli_or_catalog_work(monkeypatch):
+    from ciao.web import routes_api
+    from ciao.providers.acp.agents import AgyAcpProvider
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("unsupported logout touched the CLI or model catalog")
+
+    monkeypatch.setattr(routes_api, "_auth_command_for_provider", unexpected)
+    monkeypatch.setattr(AgyAcpProvider, "invalidate_model_catalog", unexpected)
+    request = SimpleNamespace(
+        path_params={"provider": "agy", "action": "logout"},
+        app=SimpleNamespace(state=SimpleNamespace(config=SimpleNamespace())),
+    )
+    response = await provider_connection_action(request)
+    assert response.status_code == 404
+    assert json.loads(response.body) == {"error": "unsupported action"}
+
+
+@pytest.mark.parametrize(("provider", "args"), [
+    ("claude", ["auth", "logout"]),
+    ("opencode", ["auth", "logout"]),
+    ("codex", ["logout"]),
+])
+async def test_provider_logout_action_runs_auth_logout(monkeypatch, tmp_path, provider, args) -> None:
+    """Claude requires `auth logout`.
 
     The top-level `claude logout` subcommand no longer exists: the CLI prints a
     "did you mean" hint and exits 0, so `[:1] + ["logout"]` returned ok without
@@ -1688,19 +1711,19 @@ async def test_provider_logout_action_runs_auth_logout(monkeypatch, tmp_path) ->
 
     monkeypatch.setattr(routes_api.subprocess, "run", fake_run)
     monkeypatch.setattr(routes_api.asyncio, "to_thread", fake_to_thread)
-    # The derivation is under test, not where this machine keeps `claude`.
-    monkeypatch.setattr("ciao.setup_status.claude_cli_path", lambda: str(tmp_path / "claude"))
+    binary = str(tmp_path / provider)
+    monkeypatch.setattr(routes_api, "_auth_command_for_provider", lambda _: [binary, "login"])
 
     config = _config(tmp_path)
     request = SimpleNamespace(
-        path_params={"provider": "claude", "action": "logout"},
+        path_params={"provider": provider, "action": "logout"},
         app=SimpleNamespace(state=SimpleNamespace(config=config)),
     )
 
     response = await provider_connection_action(request)
 
     assert json.loads(response.body) == {"ok": True}
-    assert captured["cmd"][1:] == ["auth", "logout"]
+    assert captured["cmd"] == [binary, *args]
 
 
 @pytest.mark.asyncio
@@ -3083,6 +3106,111 @@ def test_codex_status_probe_child_env_drops_secrets_and_keeps_path(
         assert "CIAO_PROBE_TEST_API_KEY" not in env
         assert "sk-probe-secret-123" not in env.values()
         assert env.get("PATH") == os.environ.get("PATH")
+
+
+def test_agy_status_missing():
+    from ciao import host_terminal, setup_status
+
+    row = setup_status.agy_status_probe({})
+    assert row["state"] == "not_installed"
+    assert row["terminal_action"] == "agy-install"
+    assert row["command"] == host_terminal.action_command("agy-install")
+    assert "mcp_command" not in row and "mcp_slash" not in row
+
+
+@pytest.mark.parametrize(("result", "auth"), [
+    ((0, b"model-id\tPrivate model\n"), "signed_in"),
+    ((1, b"model-id\tPrivate model\n"), "unknown"),
+    ((0, b""), "unknown"),
+    ((0, b"Private error"), "unknown"),
+    (None, "unknown"),
+])
+def test_agy_models_probe(monkeypatch, caplog, result, auth):
+    from ciao import setup_status
+
+    monkeypatch.setattr("ciao.providers.acp.agents.resolve_tool", lambda name: f"/a b/{name}")
+    monkeypatch.setattr("ciao.tool_path.resolve_on_terminal_path", lambda name: None)
+
+    def probe(argv, *, timeout, max_stdout, env):
+        assert 0 < timeout <= 3 and 0 < max_stdout <= 65536
+        assert env == {"HOME": "/home/user", "PATH": "/bin"}
+        if argv == ["/a b/agy", "--version"]:
+            return 0, b"1.6.0\n"
+        if argv == ["/a b/agy", "acp", "--process-per-session", "--disable-telemetry", "--help"]:
+            return 0, b""
+        assert argv == ["/a b/agy", "models"]
+        return result
+
+    monkeypatch.setattr("ciao.os_support.processes.bounded_output", probe)
+    caplog.set_level(logging.DEBUG)
+    row = setup_status.agy_status_probe({
+        "HOME": "/home/user", "PATH": "/bin", "CODEX_HOME": "Private",
+        "GOOGLE_API_KEY": "Private", "CIAO_PWA_AUTH_TOKEN": "Private",
+    }, timeout=3, startup=True)
+    assert row["name"] == "agy"
+    assert row["version"] == "1.6.0"
+    assert row["mcp_command"] == "'/a b/agy'"
+    assert row["mcp_slash"] == "/mcp"
+    assert row["auth"] == auth
+    assert row["ok"] is (auth == "signed_in")
+    assert row["command"] == "agy acp --login"
+    assert row.get("terminal_action") == (None if row["ok"] else "agy-login")
+    assert "Private" not in json.dumps(row) + caplog.text
+
+
+@pytest.mark.parametrize("version", [b"1.5.9", b"1.5.30"])
+def test_agy_rejects_old_acp_before_model_discovery(monkeypatch, version):
+    from ciao import setup_status
+
+    monkeypatch.setattr("ciao.providers.acp.agents.resolve_tool", lambda name: "/bin/agy")
+    monkeypatch.setattr("ciao.tool_path.resolve_on_terminal_path", lambda name: "/bin/agy")
+
+    def probe(argv, **kwargs):
+        assert argv == ["/bin/agy", "--version"]
+        return 0, version
+
+    monkeypatch.setattr("ciao.os_support.processes.bounded_output", probe)
+    row = setup_status.agy_status_probe({"PATH": "/bin"})
+    assert row["auth"] == "unsupported_version" and "1.6.0" in row["detail"]
+
+
+@pytest.mark.parametrize("version_result", [None, (1, b"1.6.0"), (0, b"1.6.0\nPrivate token")])
+def test_agy_unverified_version_stops_before_discovery(monkeypatch, caplog, version_result):
+    from ciao import setup_status
+
+    monkeypatch.setattr("ciao.providers.acp.agents.resolve_tool", lambda name: "/bin/agy")
+    monkeypatch.setattr("ciao.tool_path.resolve_on_terminal_path", lambda name: "/bin/agy")
+
+    def probe(argv, **kwargs):
+        assert argv == ["/bin/agy", "--version"]
+        return version_result
+
+    monkeypatch.setattr("ciao.os_support.processes.bounded_output", probe)
+    row = setup_status.agy_status_probe({"PATH": "/bin"})
+    assert not row["ok"] and row["auth"] == "unknown"
+    assert "version" not in row and "Private" not in json.dumps(row) + caplog.text
+
+
+@pytest.mark.parametrize("help_result", [(1, b"Private"), None])
+def test_agy_requires_acp_worker_support(monkeypatch, caplog, help_result):
+    from ciao import setup_status
+
+    monkeypatch.setattr("ciao.providers.acp.agents.resolve_tool", lambda name: f"/bin/{name}")
+    monkeypatch.setattr("ciao.tool_path.resolve_on_terminal_path", lambda name: f"/bin/{name}")
+
+    def probe(argv, **kwargs):
+        if argv == ["/bin/agy", "--version"]:
+            return 0, b"1.6.0\n"
+        assert argv == ["/bin/agy", "acp", "--process-per-session", "--disable-telemetry", "--help"]
+        return help_result
+
+    monkeypatch.setattr("ciao.os_support.processes.bounded_output", probe)
+    row = setup_status.agy_status_probe({"PATH": "/bin"})
+    assert not row["ok"]
+    assert row["auth"] == ("unsupported_version" if help_result else "unknown")
+    assert row["version"] == "1.6.0"
+    assert row["mcp_command"] == "agy" and row["mcp_slash"] == "/mcp"
+    assert "Private" not in json.dumps(row) + caplog.text
 
 
 def test_setup_finish_has_no_native_branch() -> None:

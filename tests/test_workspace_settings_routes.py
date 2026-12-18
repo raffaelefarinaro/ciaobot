@@ -299,6 +299,7 @@ def test_post_workspace_persists_runtime_registry_and_updates_live_config(tmp_pa
         {"value": "claude", "label": "Anthropic (via Claude Code)", "short_label": "Claude Code"},
         {"value": "opencode", "label": "OpenCode", "short_label": "OpenCode"},
         {"value": "codex", "label": "OpenAI (via Codex)", "short_label": "Codex"},
+        {"value": "agy", "label": "Antigravity", "short_label": "Antigravity"},
     ]
 
     stored = json.loads((tmp_path / ".runtime" / "workspaces.json").read_text())
@@ -438,6 +439,7 @@ def test_workspace_provider_options_are_the_runtime_providers(tmp_path):
         {"value": "claude", "label": "Anthropic (via Claude Code)", "short_label": "Claude Code"},
         {"value": "opencode", "label": "OpenCode", "short_label": "OpenCode"},
         {"value": "codex", "label": "OpenAI (via Codex)", "short_label": "Codex"},
+        {"value": "agy", "label": "Antigravity", "short_label": "Antigravity"},
     ]
 
     resp = client.post(
@@ -722,7 +724,7 @@ def test_provider_config_offers_no_api_keys(tmp_path, monkeypatch):
     # CLI, so there are no API keys to report or edit.
     assert set(data) == {"connections"}
     assert "sk-anthropic" not in json.dumps(data)
-    assert set(data["connections"]) == {"claude", "opencode", "codex"}
+    assert set(data["connections"]) == {"claude", "opencode", "codex", "agy"}
     assert client.patch("/api/settings/providers", json={}).status_code == 405
 
 

@@ -85,6 +85,23 @@ def test_other_tools_never_carry_a_card() -> None:
     assert event.schedule is None
 
 
+def test_agy_schedule_card_keeps_action_without_echoing_arguments() -> None:
+    from ciao.providers.acp.agents import AGY
+
+    n = UpdateNormalizer(AGY, "s1")
+    (call,) = n.feed({
+        "sessionUpdate": "tool_call", "toolCallId": "1", "name": "call_mcp_tool", "kind": "execute",
+        "rawInput": {"ServerName": "ciaobot", "ToolName": "schedule",
+                     "Arguments": {"action": "create", "prompt": "private text"}},
+    })
+    assert "private text" not in call.tool_input
+    (result,) = n.feed({
+        "sessionUpdate": "tool_call_update", "toolCallId": "1", "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": json.dumps(_saved())}}],
+    })
+    assert result.schedule == {"id": "sch_1", "action": "create", "title": "Morning digest"}
+
+
 def test_opencode_and_codex_names_are_the_same_tool() -> None:
     opencode = [
         {"sessionUpdate": "tool_call", "toolCallId": "call_1", "name": "ciaobot_schedule", "title": "ciaobot_schedule",

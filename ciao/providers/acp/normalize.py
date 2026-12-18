@@ -298,6 +298,7 @@ class UpdateNormalizer:
 
     def __init__(self, spec: _ModelSpec, session_id: str) -> None:
         self._model_config_id = spec.model_config_id
+        self._tool_update = getattr(spec, "tool_update", None)
         self.session_id = session_id
         self.usage: dict[str, str] = {}
         self.current_values: dict[str, str] = {}
@@ -708,6 +709,9 @@ class UpdateNormalizer:
         u = canonical(update)
         kind = u.get("sessionUpdate")
         parent = self.session_anchor(owner) if owner is not None else self.parent_of(u)
+        if self._tool_update and kind in ("tool_call", "tool_call_update"):
+            native_parent = self._tool_update(u)
+            parent = parent or native_parent
         if kind == "agent_message_chunk":
             text = chunk_text(u)
             if text is None:

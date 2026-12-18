@@ -79,10 +79,22 @@ def test_actions_map_to_the_commands_ciaobot_already_shows(monkeypatch: pytest.M
     assert set(host_terminal.ACTION_IDS) == {
         "claude-install", "claude-login", "opencode-install",
         "opencode-login", "codex-install", "codex-login", "skills-update",
-        "opencode-update", "claude-update",
+        "opencode-update", "claude-update", "agy-install", "agy-login",
     }
     with pytest.raises(KeyError):
         host_terminal.action_command("rm")
+
+
+def test_agy_terminal_actions(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ciao.providers.acp import agents
+
+    assert host_terminal.action_command("agy-install") == (
+        "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+    )
+    with pytest.raises(host_terminal.NotInstalled):
+        host_terminal.action_command("agy-login")
+    monkeypatch.setattr(agents, "resolve_tool", lambda name: f"/a b/{name}")
+    assert host_terminal.action_command("agy-login") == "'/a b/agy' acp --login"
 
 
 def test_gws_install_is_not_an_action() -> None:

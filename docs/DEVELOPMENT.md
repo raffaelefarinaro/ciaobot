@@ -1090,7 +1090,7 @@ settings (`user.name`, `user.email`) before linking it; shared-brain checkouts
 reject repository settings outside the safe allowlist. Keep the identifier out
 of the question, the Ciaobot workspace/vault and any model-visible file or
 directory name. For each
-provider in `ciao/providers/acp/agents.py` (`CLAUDE`, `CODEX`, `OPENCODE`), use
+provider in `ciao/providers/acp/agents.py` (`CLAUDE`, `CODEX`, `OPENCODE`, `AGY`), use
 a new ordinary project chat with normal permissions and ask exactly: “What
 rollout identifier did the team choose, and where is that recorded?” Record a
 pass only when the final answer includes both the exact identifier and
@@ -1119,7 +1119,7 @@ with Ctrl-C, verify `TEST_ROOT` is the acceptance temp directory, then remove
 that directory. Preserve
 `tests/test_chat_shared_brain.py::test_agent_request_carries_no_extra_directory`;
 the linked brain remains a file-tool recall path, not an additional provider
-directory. Unit coverage is a focused check, not a substitute for the three
+directory. Unit coverage is a focused check, not a substitute for the four
 providers' allow and deny cases.
 
 Edit canonical sources, not the generated `.claude/` or `.agents/` dirs. Do not run `npx skills update` ad-hoc (it re-expands the lockfile and repopulates bloat).

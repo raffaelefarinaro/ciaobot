@@ -22,6 +22,7 @@ describe('providerStateView', () => {
   })
 
   it('names ready and failed rows per provider', () => {
+    expect(providerStateView('agy', 'failed')).toEqual({ label: 'Installed, not ready', tone: 'error' })
     expect(providerStateView('claude', 'ready')).toEqual({ label: 'Ready', tone: 'ok' })
     expect(providerStateView('claude', 'failed')).toEqual({ label: 'Installed, not signed in', tone: 'error' })
     expect(providerStateView('opencode', 'ready')).toEqual({ label: 'Ready', tone: 'ok' })

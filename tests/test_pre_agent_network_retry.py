@@ -89,6 +89,7 @@ def test_a_dead_adapter_is_never_a_network_failure() -> None:
 def test_provider_endpoints() -> None:
     assert reachability.provider_endpoint("claude") == "https://api.anthropic.com/"
     assert reachability.provider_endpoint("codex") == "https://api.openai.com/"
+    assert reachability.provider_endpoint("agy") == "https://daily-cloudcode-pa.googleapis.com/"
     assert reachability.provider_endpoint("opencode", "anthropic/claude-sonnet-4-5") == "https://api.anthropic.com/"
     assert reachability.provider_endpoint("opencode", "ollama-cloud/kimi") is None
     assert reachability.provider_endpoint("opencode", "") is None

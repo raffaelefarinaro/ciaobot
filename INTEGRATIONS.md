@@ -6,7 +6,7 @@ are in the [README](README.md); Linux hosting is in [docs/LINUX.md](docs/LINUX.m
 
 ## Agent CLIs
 
-Ciaobot has no model account of its own. It runs the Claude Code, Codex or
+Ciaobot has no model account of its own. It runs the Claude Code, Codex, Antigravity or
 OpenCode CLI already installed on the machine, over the Agent Client Protocol
 (ACP). Each CLI owns its sign-in, its credentials and its MCP servers; Ciaobot
 stores none of them and has no API-key fields. Settings → Providers runs each
@@ -58,6 +58,40 @@ codex login
 ```
 
 Settings reads only the exit code of `codex login status`.
+
+### Antigravity CLI
+
+Install [Google Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli)
+1.6.0 or newer on the engine host. Run `agy update` for an existing installation.
+For a personal Google Account:
+
+```sh
+curl -fsSL https://antigravity.google/cli/install.sh | bash
+agy acp --help                     # check for --process-per-session
+ciao auth agy                      # runs agy acp --login
+```
+
+For other sign-in methods, start `agy` interactively. Select Antigravity in
+Settings → Providers. Ciaobot starts `agy acp --process-per-session --disable-telemetry`
+directly. The [ACP server](https://antigravity.google/docs/ide/extensions/acp/)
+lists the models available to your account, such as `gemini-helium` and
+`gemini-4-hydrogen`. Reasoning effort (`thought_level`) can be `low`, `medium`,
+`high` or `xhigh`. Plan uses `plan`, Normal uses `default`, and Auto uses `auto`.
+Bypass starts Antigravity with `--dangerously-skip-permissions`, which approves
+tool requests without asking. When you switch into or out of Bypass, Ciaobot
+reopens the session in a fresh process on the next turn.
+
+Use Ciaobot's `request_input` tool for question cards. Antigravity's native
+question prompts have no direct PWA integration. Background results arrive in the same turn;
+the CLI does not expose a separate live count of running subagents. Use
+`/logout` inside `agy` to sign out and `agy usage` to check account limits.
+
+Antigravity reads `AGENTS.md` and `.agents/skills/` in the workspace.
+`ciao sync-skills` seeds `.agents/skills.json` so it also finds Ciaobot's
+stock and custom skills. If you already maintain a [discovery manifest](https://antigravity.google/docs/customization-discovery/),
+add `{"path":".claude/skills"}` to its `entries` to include them. Manage
+external servers with `/mcp` in `agy` or `.agents/mcp_config.json` for the
+workspace. Ciaobot passes its own MCP connection through ACP for each chat.
 
 ### OpenCode
 

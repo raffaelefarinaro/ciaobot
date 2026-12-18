@@ -18,6 +18,7 @@ export function hasRetryError(text: string): boolean {
 export function isProviderAuthError(errorText: string): boolean {
   const text = (errorText || '').toLowerCase()
   if (text.includes('run `opencode auth login`')) return true
+  if (text.includes('run `agy acp --login`')) return true
   if (text.includes('oauth session expired')) return true
   if (text.includes('could not be refreshed') && (text.includes('failed to authenticate') || text.includes('session expired'))) return true
   return text.includes('not logged in') && text.includes('/login')
@@ -47,7 +48,7 @@ export function isUsageLimitError(errorText: string): boolean {
   return /\b(usage limit|session limit|weekly limit|monthly limit|upgrade for higher limits|usage credits|out of (?:extra )?usage)\b/.test(text)
     || /\b(?:reached|hit) your\b[^.]*\blimit\b/.test(text)
     || /\brate limit (?:exceeded|reached|hit|exhausted)\b/.test(text)
-    || /\b(?:anthropic|claude|codex|opencode|openai|ollama) quota (?:exceeded|reached|exhausted)\b/.test(text)
+    || /\b(?:anthropic|claude|codex|opencode|agy|antigravity|openai|ollama) quota (?:exceeded|reached|exhausted)\b/.test(text)
     || /\b(?:exceeded|reached|exhausted) your (?:current )?quota\b/.test(text)
     // A 429 only counts with a limit noun, as in `_is_retryable_quota_error`.
     || ((/\b429\b/.test(text) || text.includes('too many requests'))
@@ -83,7 +84,7 @@ export function classifyError(errorText: string): ErrorAttribution {
   if (/\b(?:http|status|status code)\s*[45]\d{2}\b|\b[45]\d{2}\s+(?:error|bad gateway|gateway timeout)\b/.test(text)) {
     return { kind: 'remote-http', label: 'Remote service error', copy: 'A remote service returned an HTTP error.' }
   }
-  if (/\b(provider|anthropic|claude|codex|opencode|model|rate limit|token)\b/.test(text)) {
+  if (/\b(provider|anthropic|claude|codex|opencode|agy|antigravity|model|rate limit|token)\b/.test(text)) {
     return { kind: 'provider', label: 'Provider error', copy: 'The selected AI provider could not complete the request.' }
   }
   return { kind: 'unknown', label: 'Unknown error', copy: 'The operation did not complete.' }

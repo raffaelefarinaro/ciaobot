@@ -441,7 +441,7 @@ def _prompt_error_reason(exc: RequestError) -> str:
     return f"The adapter reported an unclassified error{suffix}."
 
 
-def _failure_reason(exc: BaseException) -> str | None:
+def _failure_reason(exc: BaseException, *, provider: str = "") -> str | None:
     """A fixed sentence naming why a turn failed, when the adapter said, else None."""
     if isinstance(exc, TimeoutError):
         return "The turn timed out."
@@ -451,6 +451,11 @@ def _failure_reason(exc: BaseException) -> str | None:
         if isinstance(kind, str) and kind in _FAILURE_REASONS:
             return _FAILURE_REASONS[kind]
     if isinstance(exc, RequestError) and exc.code == _ACP_AUTH_REQUIRED:
+        from ciao import provider_registry
+
+        descriptor = provider_registry.get(provider)
+        if descriptor and descriptor.login_hint:
+            return f"Provider authentication failed. Run `{descriptor.login_hint}` to sign in."
         return _AUTH_REQUIRED_REASON
     return None
 
@@ -693,7 +698,7 @@ class AcpProvider(BaseProvider):
         self._connection: AcpConnection | None = None
         self._session: AcpSession | None = None
         self._broker: PermissionBroker | None = None
-        self._key: tuple[bool, str, str] | None = None
+        self._key: tuple[bool, str, str, tuple[str, ...]] | None = None
         self._managed_attachment: ManagedMcpAttachment | None = None
         self._late_managed_attachment: ManagedMcpAttachment | None = None
         self._managed_unattended = True
@@ -750,7 +755,8 @@ class AcpProvider(BaseProvider):
         # The managed grant is not part of the key: a new turn's grant is linked
         # to the live process's credential, so the process (and the background
         # shells and subagents it owns) outlives the turn that started them.
-        key = (attachment is not None, linked_repo_of(request), str(self.workspace_root))
+        extra_args = self.spec.bypass_args if request.mode == "bypass" else ()
+        key = (attachment is not None, linked_repo_of(request), str(self.workspace_root), extra_args)
         registry = attachment.registry if attachment is not None else None
         managed_started = False
         managed_completed = False
@@ -974,7 +980,10 @@ class AcpProvider(BaseProvider):
             # gets a safe diagnosis, never raw adapter text on managed turns.
             connection = self._connection
             connection_alive = connection is not None and connection.alive
-            reason = _MANAGED_MCP_DISCOVERY_ERROR if discovery_outcome is not None else _failure_reason(exc)
+            reason = (
+                _MANAGED_MCP_DISCOVERY_ERROR if discovery_outcome is not None
+                else _failure_reason(exc, provider=self.spec.id)
+            )
             if attachment is not None:
                 if not reason and phase == "prompt" and isinstance(exc, RequestError):
                     reason = _prompt_error_reason(exc)
@@ -1009,6 +1018,8 @@ class AcpProvider(BaseProvider):
                     self._managed_attachment = None
                 else:
                     await self.disconnect()
+            elif isinstance(exc, RequestError) and exc.code == _ACP_AUTH_REQUIRED:
+                logger.warning("%s turn failed: authentication required", self.spec.id)
             else:
                 logger.exception("%s turn failed", self.spec.id)
             unsent = phase not in _PROMPT_PHASES
@@ -1152,10 +1163,11 @@ class AcpProvider(BaseProvider):
         self._last_activity = time.monotonic()
         return event
 
-    async def _start(self, request: AgentRequest, key: tuple[bool, str, str]) -> None:
+    async def _start(self, request: AgentRequest, key: tuple[bool, str, str, tuple[str, ...]]) -> None:
         self._client.connection = None
+        extra_args = key[-1]
         self._connection = await AcpConnection.open(
-            self.spec,
+            replace(self.spec, args=self.spec.args + extra_args) if extra_args else self.spec,
             cwd=self.workspace_root,
             env=type(self).process_env(request),
             client=self._client,
@@ -1195,7 +1207,7 @@ class AcpProvider(BaseProvider):
             else:
                 logger.info("Reloading %s session %s: options changed", self.spec.id, resume)
         await self._close_session()
-        broker = PermissionBroker(lambda _event: None)
+        broker = PermissionBroker(lambda _event: None, adapter=self.spec.permission_adapter)
         self._client.broker = broker
         linked = linked_repo_of(request)
         try:

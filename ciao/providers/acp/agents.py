@@ -13,7 +13,9 @@ runs, and Ciaobot never reads or stores the credentials it writes.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
@@ -26,7 +28,8 @@ from ciao.claude_trim import claude_settings_layer
 from ciao.models import AgentRequest, StreamEvent
 from ciao.providers.acp import workflows
 from ciao.providers.acp.connection import AcpConnection, AgentStartError, AgentVersionError
-from ciao.providers.acp.normalize import UpdateNormalizer
+from ciao.providers.acp.normalize import UpdateNormalizer, child_tool_id
+from ciao.providers.acp.permissions import PermissionDetails, permission_details
 from ciao.providers.acp.provider import AcpProvider, AgentClient
 from ciao.providers.acp.spec import AgentSpec, ModeChoice, VersionGate
 from ciao.providers.base import CleanupTimedOut
@@ -181,6 +184,106 @@ def claude_auth_command(*, device_auth: bool = False) -> list[str]:
     if not binary:
         raise FileNotFoundError("Claude CLI not found")
     return [binary, "auth", "login"]
+
+
+_AGY_MCP_ARGUMENT_CHARS = 4096
+AGY_REQUIRED = "Update Antigravity CLI to 1.6.0 or newer with `agy update`."
+
+
+def agy_supported(version: str) -> bool:
+    # Earlier builds could lose background replies or ignore saved permission rules.
+    return bool(re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,5}){2}", version)) and (
+        tuple(map(int, version.split("."))) >= (1, 6, 0)
+    )
+
+
+def _agy_permission(call: Mapping[str, Any]) -> PermissionDetails | None:
+    """AGY reports both shell commands and MCP calls as ACP execute operations."""
+    name = call.get("name")
+    raw = call.get("rawInput")
+    if name not in ("run_command", "call_mcp_tool"):
+        return permission_details(call)
+    if not isinstance(raw, Mapping) or "command" in raw or "cwd" in raw:
+        return None
+    if name == "run_command":
+        normalized = {"command": raw.get("CommandLine")}
+        if "Cwd" in raw:
+            normalized["cwd"] = raw["Cwd"]
+        return permission_details({**call, "kind": "execute", "rawInput": normalized})
+
+    server, tool, args = raw.get("ServerName"), raw.get("ToolName"), raw.get("Arguments")
+    if not all(isinstance(s, str) and re.fullmatch(r"[\w.-]{1,128}", s) for s in (server, tool)):
+        return None
+    if not isinstance(args, dict) or "CommandLine" in raw:
+        return None
+    summary = json.dumps(args, separators=(",", ":"))
+    if len(summary) > _AGY_MCP_ARGUMENT_CHARS:
+        return None
+    return PermissionDetails(f"{server}/{tool}", summary)
+
+
+def _agy_tool_update(update: dict[str, Any]) -> str | None:
+    """AGY multiplexes child tools on the parent session as <child-id>:call_<id>."""
+    name = update.get("name")
+    raw = update.get("rawInput")
+    if name == "invoke_subagent":
+        update["name"] = "Agent"
+        if isinstance(raw, Mapping):
+            update["rawInput"] = {"description": raw.get("Role"), "subagent_type": raw.get("TypeName")}
+    elif name == "run_command":
+        details = _agy_permission(update)
+        if details:
+            update["rawInput"] = {"command": details.tool_input, "cwd": details.shell_cwd}
+        output = update.get("rawOutput")
+        if isinstance(output, Mapping) and "exit_code" in output:
+            update["rawOutput"] = {**output, "metadata": {"exit": output["exit_code"]}}
+    elif name == "call_mcp_tool":
+        details = _agy_permission(update)
+        update["kind"] = "other"
+        if details:
+            update["name"] = details.title
+        # Only the action is needed for a saved schedule. Keep private arguments off the trace.
+        args = raw.get("Arguments") if isinstance(raw, Mapping) else None
+        action = args.get("action") if isinstance(args, Mapping) else None
+        update["rawInput"] = {"action": action} if action in ("create", "update") else {}
+    call_id = update.get("toolCallId")
+    if isinstance(call_id, str) and ":call_" in call_id:
+        return child_tool_id(call_id.partition(":call_")[0])
+    return None
+
+
+AGY = AgentSpec(
+    id="agy",
+    binary="agy",
+    # AGY requires separate workers for client-supplied HTTP MCP servers.
+    args=("acp", "--process-per-session", "--disable-telemetry"),
+    bypass_args=("--dangerously-skip-permissions",),
+    permission_adapter=_agy_permission,
+    tool_update=_agy_tool_update,
+    # Require the running ACP server itself to identify its version.
+    version_gate=VersionGate(supported=agy_supported, refusal=AGY_REQUIRED, probe=lambda _: ""),
+    modes={
+        "plan": (ModeChoice("mode", ("plan",)),),
+        "normal": (ModeChoice("mode", ("default",)),),
+        "auto": (ModeChoice("mode", ("auto",)),),
+        # The process flag supplies approval; clear any plan mode saved on the session.
+        "bypass": (ModeChoice("mode", ("default",)),),
+    },
+    model_config_id="model",
+    thought_config_id="thought_level",
+)
+
+
+class AgyAcpProvider(AcpProvider):
+    spec = AGY
+
+
+def agy_auth_command(*, device_auth: bool = False) -> list[str]:
+    """Antigravity handles its Google login in the terminal."""
+    binary = resolve_tool("agy")
+    if not binary:
+        raise FileNotFoundError("Antigravity CLI not found")
+    return [binary, "acp", "--login"]
 
 
 CODEX = AgentSpec(
