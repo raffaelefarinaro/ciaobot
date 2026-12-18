@@ -18,6 +18,14 @@ beforeEach(() => {
   setActivePinia(createPinia())
 })
 
+it('passes the care identity to General chat creation without drafting', async () => {
+  const store = useProjectStore()
+  post.mockResolvedValueOnce({ chat_id: 'new', project_id: 'p' })
+  await store.createChat('p', 'Care', undefined, undefined, { careKey: 'k', deferOpen: true, manualApproval: true })
+  expect(post).toHaveBeenCalledWith('/api/projects/p/chats', { title: 'Care', care_key: 'k', mode: 'normal' })
+  expect(readChatDraft('new')).toBeFalsy()
+})
+
 it('saves a separate draft without navigating when the request is overtaken', async () => {
   const store = useProjectStore()
   store.activeWorkspace = 'work'

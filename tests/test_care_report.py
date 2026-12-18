@@ -680,6 +680,49 @@ def setup(tmp_path: Path):
     return SimpleNamespace(client=client, vault=tmp_path / "memory-vault" / "personal", schedules=schedules, root=tmp_path)
 
 
+def test_linked_care_chat_rechecks_only_after_close(setup) -> None:
+    from ciao.sessions import StateStore
+    from ciao.transcripts import TranscriptStore
+    from ciao.web.project_chats import ProjectChatManager
+
+    state = setup.client.app.state
+    cfg = state.config
+    pcm = ProjectChatManager(cfg, state_store=StateStore(cfg.state_path, setup.root, cfg.media_root),
+                             transcript_store=TranscriptStore(setup.root, setup.root / "transcripts"),
+                             path=setup.root / "web_projects.json")
+    state.project_chat_manager = pcm
+    checks = []
+    pcm.on_care_closed = checks.append
+    general = next(p for p in pcm.list_projects("personal") if p.name == "General")
+    endpoint = f"/api/projects/{general.project_id}/chats"
+    _write_report(setup.vault, BLOCKED)
+    _write_report(setup.root / "memory-vault/work", BLOCKED)
+
+    def report(ws="personal"):
+        return setup.client.get(f"/api/care-report?workspace={ws}").json()
+
+    key = report()["needs_you"][0]["care_key"]
+    assert key != report("work")["needs_you"][0]["care_key"]
+    assert setup.client.post(endpoint, json={"care_key": "bogus"}).status_code == 409
+    body = {"title": "Care discussion", "care_key": key}
+    chat = setup.client.post(endpoint, json=body).json()["chat_id"]
+    pcm._load()
+    assert setup.client.post(endpoint, json=body).status_code == 409
+    assert report()["needs_you"][0]["chat_id"] == chat
+    assert not report("work")["needs_you"][0].get("chat_id")
+    unrelated = setup.client.post(endpoint, json={"title": body["title"]}).json()["chat_id"]
+    assert setup.client.post(f"/api/chats/{unrelated}/archive").is_success
+    assert not checks
+    assert setup.client.post(f"/api/chats/{chat}/archive").is_success
+    assert checks == ["personal"]
+    assert not report()["needs_you"][0].get("chat_id")
+    step = report()["steps"][1]["care_key"]
+    chat = setup.client.post(endpoint, json={"care_key": step}).json()["chat_id"]
+    assert report()["steps"][1]["chat_id"] == chat
+    assert pcm.delete_chat(chat)
+    assert checks == ["personal", "personal"]
+
+
 def test_route_reads_the_active_workspace_report(setup) -> None:
     _write_report(setup.vault, BLOCKED)
     _write_report(setup.root / "memory-vault" / "work", COMPLETE)

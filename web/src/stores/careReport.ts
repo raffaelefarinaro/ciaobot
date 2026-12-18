@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { api } from '../lib/api'
 import { needAction, type CareReport } from '../lib/careReport'
 import { useTaskStore } from './tasks'
+import { useProjectStore } from './projects'
 import { useUnsureStore } from './unsure'
 
 /** While a run is in progress the report is re-read this often, so the step moves. */
@@ -21,6 +22,7 @@ export const CARE_RUNNING_POLL_MS = 15_000
 export const useCareReportStore = defineStore('careReport', () => {
   const tasks = useTaskStore()
   const unsure = useUnsureStore()
+  const projects = useProjectStore()
   const report = ref<CareReport | null>(null)
   const workspace = ref('')
   const error = ref('')
@@ -77,29 +79,57 @@ export const useCareReportStore = defineStore('careReport', () => {
     if (workspace.value) await load(workspace.value)
   }
 
+  // Archiving is optimistic. Read again on confirmation too, since the first
+  // read may still see the link. List changes cover deletion and moves.
+  watch(() => projects.lastArchivedChatId, id => {
+    if (!id || !report.value || !users) return
+    void refresh()
+    void unsure.refresh()
+  })
+  watch(() => {
+    const general = projects.generalProject(workspace.value)
+    if (!general) return ''
+    return projects.chats
+      .filter(chat => !chat.archived && chat.project_id === general.project_id)
+      .map(chat => chat.chat_id).sort().join('|')
+  }, () => { if (users && report.value) void refresh() })
+
   /** Something that shows the report is on screen; returns its release. */
   function attach(): () => void {
     users += 1
+    if (users === 1) {
+      document.addEventListener('visibilitychange', onVisibility)
+      if (report.value || error.value) void refresh()
+    }
     schedulePoll()
     let released = false
     return () => {
       if (released) return
       released = true
       users -= 1
+      if (!users) document.removeEventListener('visibilitychange', onVisibility)
       schedulePoll()
     }
   }
 
-  // The care schedule's own row moving (dispatched, finished, failed) is the
-  // engine telling us the report may have changed.
+  function onVisibility(): void {
+    if (document.visibilityState === 'visible') void refresh()
+  }
+
+  // A recheck broadcasts schedules_changed without advancing the daily row.
+  // Also keep observing in-place status updates for the scheduled run.
   watch(
-    () => {
+    [() => tasks.schedules, () => {
       const id = report.value?.schedule?.id
       if (!id) return ''
       const row = tasks.schedules.find(s => s.schedule_id === id)
       return row ? `${row.last_status ?? ''}|${row.last_dispatched_at ?? ''}` : ''
+    }],
+    ([rows], [previousRows, previousStatus]) => {
+      if (!users || !report.value || (rows === previousRows && !previousStatus)) return
+      void refresh()
+      if (unsure.workspace === workspace.value) void unsure.refresh()
     },
-    (next, previous) => { if (previous && next !== previous) void refresh() },
   )
 
   /**

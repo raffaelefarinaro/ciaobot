@@ -768,7 +768,8 @@ class ScheduleDispatcher:
                 provider=provider or None,
             )
             _stamp(chat, fresh=True)
-            self._supersede_earlier_runs(chat)
+            if not schedule_support.is_care_recheck(entry):
+                self._supersede_earlier_runs(chat)
             self._host._save()
             return chat.chat_id
         if web_chat_id:
@@ -840,7 +841,8 @@ class ScheduleDispatcher:
                 provider=provider or None,
             )
             _stamp(chat, fresh=True)
-            self._supersede_earlier_runs(chat)
+            if not schedule_support.is_care_recheck(entry):
+                self._supersede_earlier_runs(chat)
             self._host._save()
             return chat.chat_id
         logger.warning("Schedule has no web target, skipping")
@@ -1112,12 +1114,14 @@ class ScheduleDispatcher:
         # answered question, a step still running after a cut-off, is announced
         # as an ordinary result.
         care_run = schedule_support.is_care_schedule_id(_sched_schedule_id)
+        # A report-only verification must not launch daily Queue maintenance.
+        rechecking = care_run and schedule_support.is_care_recheck(entry)
         queue_workspace = None
         queue_extra: dict[str, object] = {}
         completed_care_turn: TurnReference | None = None
         completed_care_execution: ChatStream | None = None
         if (
-            care_run and system_scope and _sched_dispatch_id and _sched_exec_workspace
+            care_run and not rechecking and system_scope and _sched_dispatch_id and _sched_exec_workspace
             and entry.workspace == _sched_exec_workspace
             and _sched_schedule_id == schedule_support.system_schedule_id(
                 schedule_support.CARE_SCHEDULE_BASE_ID, _sched_exec_workspace,
@@ -1160,6 +1164,8 @@ class ScheduleDispatcher:
                 ):
                     self._skip_unstarted(_sched_schedule_id, _sched_dispatch_id)
                     return {**result, "status": "skipped"}
+                if start_revision is not None and not start_index and not entry.web_chat_id and _sched_dispatch_id:
+                    start_revision.schedule_prompt_digest = schedule_support.resend_digest(_sched_dispatch_id, prompt)
                 if care_token is not None:
                     stream = self._host.start_stream(
                         target_id, prompt, unattended=True, origin=stream_origin, hops=hops,

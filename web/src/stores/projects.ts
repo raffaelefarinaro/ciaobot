@@ -3213,7 +3213,7 @@ export const useProjectStore = defineStore('projects', () => {
     title = DEFAULT_CHAT_TITLE,
     seedDraft?: string,
     runtime?: NewChatRuntime,
-    options?: { requireNew?: boolean; shouldOpen?: () => boolean; memoryCaptureId?: string; unsureItemId?: string; unsureSection?: string; unsureToken?: string; deferOpen?: boolean; manualApproval?: boolean },
+    options?: { requireNew?: boolean; shouldOpen?: () => boolean; memoryCaptureId?: string; unsureItemId?: string; unsureSection?: string; unsureToken?: string; deferOpen?: boolean; manualApproval?: boolean; careKey?: string },
   ) {
     // Join an already-in-flight creation for this project instead of firing
     // a second POST: see the comment on pendingChatCreations above.
@@ -3279,6 +3279,7 @@ export const useProjectStore = defineStore('projects', () => {
           `/api/projects/${projectId}/chats`,
           !runtime && options?.memoryCaptureId ? { title, memory_capture_id: options.memoryCaptureId } : {
             title,
+            ...(options?.careKey ? { care_key: options.careKey } : {}),
             ...(options?.unsureItemId ? { unsure_item_id: options.unsureItemId, unsure_section: options.unsureSection ?? '', unsure_token: options.unsureToken } : {}),
             ...(runtime ? { model: runtime.model, provider: runtime.provider } : {}),
             ...(options?.manualApproval ? { mode: 'normal' } : {}),
@@ -4792,7 +4793,7 @@ export const useProjectStore = defineStore('projects', () => {
    */
   async function switchChat(
     chatId: string,
-    opts?: { skipHistory?: boolean; shouldOpen?: () => boolean },
+    opts?: { skipHistory?: boolean; shouldOpen?: () => boolean; awaitNavigation?: boolean },
   ) {
     if (!(await ensureWorkspaceForChat(chatId, opts?.shouldOpen))) return
     if (opts?.shouldOpen && !opts.shouldOpen()) return
@@ -4810,11 +4811,10 @@ export const useProjectStore = defineStore('projects', () => {
     const currentRoute = router.currentRoute.value
     const currentRouteChatId = currentRoute.params.chatId
     if (currentRouteChatId !== chatId) {
-      // Fire-and-forget: the route is a consequence of this switch, not a gate
-      // on it. The guards above already refused the switch when a surface holds
-      // an unsaveable draft, and a `beforeEach` guard still vetoes Browser
-      // Back/Forward for the same reason.
-      void router.push(`/chat/${chatId}`)
+      // A care question must wait for navigation before sending. Ordinary
+      // switches can activate immediately, as before.
+      const navigation = router.push(`/chat/${chatId}`)
+      if (opts?.awaitNavigation && (await navigation || router.currentRoute.value.params.chatId !== chatId)) return
     }
     if (activeChatId.value === chatId) {
       void markRead(chatId)

@@ -1,4 +1,6 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { readChatDraft, writeChatDraft } from './chatDrafts'
 import { startFileDiscussion } from './fileDiscussion'
 
 const apiGet = vi.hoisted(() => vi.fn())
@@ -14,6 +16,7 @@ function makeStore(overrides: Record<string, unknown> = {}) {
     activeWorkspace: 'personal',
     activeChatId: 'chat-before' as string | null,
     chats: [{ chat_id: 'chat-before' }],
+    messages: {},
     projects: [
       { project_id: 'p-personal', name: 'General', workspace: 'personal', is_auto: true },
       { project_id: 'p-work', name: 'General', workspace: 'work', is_auto: true },
@@ -26,8 +29,9 @@ function makeStore(overrides: Record<string, unknown> = {}) {
       ) ?? null,
     switchWorkspace: vi.fn(),
     switchChat: vi.fn(),
+    sendMessage: vi.fn(() => true),
     createChat: vi.fn(async () => ({ chat_id: 'c1' })),
-    pinFile: vi.fn(),
+    pinFile: vi.fn(async () => true),
     pushErrorToast: vi.fn(),
     ...overrides,
   }
@@ -52,6 +56,7 @@ function asStore(store: ReturnType<typeof makeStore>): StoreArg {
 
 describe('startFileDiscussion', () => {
   beforeEach(() => {
+    localStorage.clear()
     apiGet.mockReset()
     // The engine's answer: the viewer path anchored at the install root.
     apiGet.mockImplementation(async (url: string) => ({
@@ -66,6 +71,53 @@ describe('startFileDiscussion', () => {
 
     expect(apiGet).toHaveBeenCalledWith(`/api/workspace-file-path?path=${encodeURIComponent(viewerPath)}`)
     expect(store.pinFile).toHaveBeenCalledWith('c1', `/install/${viewerPath}`)
+  })
+
+  it('sends just the care question, without drafting or sending staged comments', async () => {
+    const store = makeStore({ fileComments: { 'note.md': [{ text: 'private' }] } })
+    await startFileDiscussion(asStore(store), { path: 'note.md', seed: 'recommend?', careKey: 'k' })
+    expect(store.createChat).toHaveBeenCalledWith('p-personal', 'Discuss note.md', undefined, undefined,
+      expect.objectContaining({ careKey: 'k', deferOpen: true, manualApproval: true }))
+    expect(store.pinFile).toHaveBeenCalledWith('c1', '/install/note.md')
+    expect(store.activeChatId).toBe('c1')
+    expect(readChatDraft('c1')).toBe('')
+    expect(store.sendMessage).toHaveBeenCalledExactlyOnceWith('c1', 'recommend?', {
+      composed: 'recommend?', fileComments: [], chatComments: [],
+    })
+  })
+
+  it('does not send or repin when another tab won the care discussion', async () => {
+    const store = makeStore({ createChat: vi.fn().mockRejectedValue(new Error('Already open')) })
+    await startFileDiscussion(asStore(store), { path: 'note.md', seed: 'recommend?', careKey: 'k' })
+    expect(store.activeChatId).toBe('chat-before')
+    expect(readChatDraft('c1')).toBe('')
+    expect(store.pinFile).not.toHaveBeenCalled()
+    expect(store.sendMessage).not.toHaveBeenCalled()
+  })
+
+  it('does not send if the chat switch was declined', async () => {
+    const store = makeStore()
+    store.switchChat.mockResolvedValueOnce(undefined)
+    await startFileDiscussion(asStore(store), { path: 'note.md', seed: 'recommend?', careKey: 'k' })
+    expect(store.sendMessage).not.toHaveBeenCalled()
+    expect(readChatDraft('c1')).toBe('recommend?')
+  })
+
+  it.each(['pin', 'navigation', 'send'])('keeps an editable care question after %s failure', async failure => {
+    const store = makeStore()
+    if (failure === 'pin') store.pinFile.mockResolvedValueOnce(false)
+    if (failure === 'navigation') store.switchChat.mockRejectedValueOnce(new Error('refused'))
+    if (failure === 'send') store.sendMessage.mockReturnValueOnce(false)
+    await startFileDiscussion(asStore(store), { path: 'note.md', seed: 'recommend?', careKey: 'k' })
+    expect(store.sendMessage).toHaveBeenCalledTimes(failure === 'send' ? 1 : 0)
+    expect(readChatDraft('c1')).toBe('recommend?')
+  })
+
+  it('keeps a draft someone else wrote before navigation failed', async () => {
+    const store = makeStore()
+    store.switchChat.mockImplementationOnce(async () => { writeChatDraft('c1', 'my question') })
+    await startFileDiscussion(asStore(store), { path: 'note.md', seed: 'recommend?', careKey: 'k' })
+    expect(readChatDraft('c1')).toBe('my question')
   })
 
   it('opens an already linked discussion without replacing its pin', async () => {

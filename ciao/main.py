@@ -1119,6 +1119,8 @@ async def _run_server_locked(
         catch_up_grace=lambda: catch_up_grace_active(config.state_path.parent),
     )
 
+    pcm.on_care_closed = schedule_manager.request_care_recheck
+
     # Create and wire up web app. The MCP control plane is mandatory for chat;
     # first-run setup is the one state without one, and a chat attempted there
     # fails loudly rather than running an agent that cannot reach Ciaobot.

@@ -610,6 +610,82 @@ async def test_retrying_a_failed_schedule_settles_only_its_own_run(
     assert stored.last_completed_on == ("" if superseded else "2026-12-14")
 
 
+@pytest.mark.parametrize("case", [
+    "exact", "different", "newer", "failed", "fixed", "repeat", "archive", "archive-other", "archive-denied",
+])
+async def test_manual_resend_of_failed_schedule(tmp_path: Path, case: str) -> None:
+    store = ScheduleStore(tmp_path / ".runtime")
+    pcm = _make_manager(tmp_path, schedule_store=store)
+    project = pcm.create_project("Holder", workspace="personal")
+    entry = store.create(
+        daily_time_utc="08:00", prompt="brief", model="opus", chat_id=0, frequency="daily",
+        web_project_id=project.project_id, workspace="personal",
+    )
+    cid = pcm.prepare_schedule_chat(entry, entry.prompt, "opus", "auto", "claude")
+    assert cid
+    entry.last_run_chat_id = cid
+    entry.last_dispatch_id = "2026-12-14#original"
+    entry.last_dispatched_at = "2026-12-14T08:00:00Z"
+    entry.last_status = "running"
+    if case == "fixed":
+        entry.web_chat_id = cid
+        entry.web_project_id = None
+    store.replace(entry)
+
+    async def failing(chat_id, prompt, **kwargs):
+        yield _unsent_failure("opus")
+
+    pcm.stream_chat = failing
+    await pcm.dispatch_schedule(entry, entry.prompt, "opus", "auto", "claude", target_chat_id=cid)
+    assert store.get(entry.schedule_id).last_status == "error"
+
+    if case == "repeat":
+        await _consume(pcm.start_stream(cid, entry.prompt))
+        assert store.get(entry.schedule_id).last_status == "error"
+
+    async def replying(chat_id, prompt, **kwargs):
+        if case == "archive-denied":
+            yield SystemStatusEvent(type="system", status="Denied", denied_tool="Bash")
+        if case == "newer":
+            row = store.get(entry.schedule_id)
+            row.last_dispatch_id = "2026-12-15#newer"
+            store.replace(row)
+        yield ResultEvent(type="result", result="reply", is_error=case == "failed")
+
+    pcm.stream_chat = replying
+    prompt = "other" if case in {"different", "archive-other"} else entry.prompt
+    await _consume(pcm.start_stream(cid, prompt))
+    if case.startswith("archive"):
+        if case == "archive-denied":
+            assert pcm._chats[cid].last_response_status == "success"
+            assert store.get(entry.schedule_id).last_status == "error"
+        # Simulate an install predating live recovery.
+        row = store.get(entry.schedule_id)
+        row.last_status = "error"
+        row.last_completed_on = ""
+        store.replace(row)
+        chat = pcm._chats[cid]
+        chat.archived = True
+        pcm._unlink_chat_images(chat)
+        assert chat.user_turn_count == 0
+        if case != "archive-denied":
+            chat.schedule_prompt_digest = ""
+        folder = pcm._config.chats_root("personal") / cid / chat.provider
+        folder.mkdir(parents=True, exist_ok=True)
+        chat.archive_path = str(folder / "run.md")
+        chat.user_turn_timings["0"]["sent_at"] = entry.last_dispatched_at
+        (tmp_path / chat.archive_path).write_text("".join(
+            f"## Turn {i}\n- Images: 0\n### {'Notice' if i == 1 else 'User'}\n```text\n{text}\n```\n### Assistant\n```text\n{answer}\n```\n"
+            for i, text, answer in [(1, entry.prompt, "failed"), (2, prompt, "reply")]
+        ))
+        pcm._save()
+        _make_manager(tmp_path, schedule_store=store)
+    stored = store.get(entry.schedule_id)
+    recovered = case in {"exact", "repeat", "archive"}
+    assert stored.last_status == ("ok" if recovered else "error")
+    assert stored.last_completed_on == ("2026-12-14" if recovered else "")
+
+
 @pytest.mark.parametrize("already_served", [False, True])
 @pytest.mark.parametrize("interruption", ["none", "restart", "chat-save-only", "stop"])
 async def test_failed_network_retry_armed_during_classification_preserves_slot_ownership(

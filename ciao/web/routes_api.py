@@ -2176,6 +2176,30 @@ async def create_project_chat(request: Request) -> JSONResponse:
     pcm = request.app.state.project_chat_manager
     project_id = request.path_params["project_id"]
     body = await request.json()
+    if "care_key" in body:
+        project = pcm.get_project(project_id)
+        config = request.app.state.config
+        workspace = config.workspace(project.workspace) if project else None
+        key = body["care_key"]
+        if (not workspace or not project.is_auto or project.name != "General"
+                or not isinstance(key, str) or set(body) - {"title", "care_key", "model", "mode", "provider"}):
+            return JSONResponse({"error": "Invalid care discussion."}, status_code=400)
+        vault = config.workspace_vault_root(workspace.name)
+        scope = discussion_scope(workspace, vault)
+        report = await asyncio.to_thread(read_care_report, vault)
+        current = config.workspace(workspace.name)
+        if (pcm.get_project(project_id) is not project or not current
+                or discussion_scope(current, config.workspace_vault_root(current.name)) != scope
+                or key not in _care_keys(report, scope)
+                or key in pcm.care_discussions(workspace.name)):
+            return JSONResponse({"error": "The care item changed. Refresh Workspace care."}, status_code=409)
+        try:
+            chat = pcm.create_chat(project_id, title=body.get("title", "Workspace care"),
+                                   model=body.get("model"), mode=body.get("mode"),
+                                   provider=body.get("provider"), _care_key=key)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return JSONResponse(chat.to_dict(local=True), status_code=201)
     if "unsure_item_id" in body:
         item_id = body["unsure_item_id"]
         project = pcm.get_project(project_id)
@@ -4924,6 +4948,17 @@ def _parse_iso(value: str) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+def _care_keys(report: dict[str, Any], scope: str) -> dict[str, dict[str, Any]]:
+    """Match the finding across reads, even if another item was removed or reordered."""
+    rows: dict[str, dict[str, Any]] = {}
+    for group, fields in (("needs_you", ("title", "detail", "path", "section")), ("steps", ("id",))):
+        for item in report[group]:
+            identity = json.dumps([group, *(item[field] for field in fields)])
+            key = scope + ":" + hashlib.sha256(identity.encode()).hexdigest()
+            rows[key] = item
+    return rows
+
+
 async def care_report(request: Request) -> JSONResponse:
     """GET one workspace's Workspace care report, parsed (read-only).
 
@@ -4948,6 +4983,13 @@ async def care_report(request: Request) -> JSONResponse:
         logger.warning("care report: vault for %s unavailable: %s", workspace, exc)
         return JSONResponse({"error": "vault unavailable"}, status_code=409)
     body: dict[str, Any] = await asyncio.to_thread(read_care_report, vault)
+    pcm = getattr(request.app.state, "project_chat_manager", None)
+    discussions = pcm.care_discussions(workspace) if pcm else {}
+    scope = discussion_scope(config.workspace(workspace), vault)
+    for key, row in _care_keys(body, scope).items():
+        row["care_key"] = key
+        if key in discussions:
+            row["chat_id"] = discussions[key]
     references = durable_memory_guide_path().parent / "references"
     for step in body["steps"]:
         name = CARE_STEP_FILES.get(step["id"]) or LEGACY_CARE_STEP_FILES.get(step["id"], "")
@@ -4976,7 +5018,10 @@ async def care_report(request: Request) -> JSONResponse:
                 "last_status": entry.last_status or "",
                 "last_run_at": entry.last_dispatched_at or "",
             }
-            if entry.last_status == "running":
+            recheck = getattr(sm, "care_rechecking_since", {}).get(schedule_id)
+            if recheck:
+                running = {"since": recheck, "step": "", "index": 0, "total": 0}
+            elif entry.last_status == "running":
                 since = _parse_iso(entry.last_dispatched_at or "")
                 written = _parse_iso(body["modified_at"])
                 fresh = since is not None and written is not None and written >= since

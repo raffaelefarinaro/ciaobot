@@ -306,6 +306,8 @@ class ChatStreamingHost(Protocol):
     def _owns_retry(self, chat_id: str, stream: ChatStream) -> bool: ...
     def _settle_schedule_retry(self, chat_id: str, *, succeeded: bool) -> None: ...
 
+    def _settle_manual_resend(self, chat: ChatInfo, prompt: str) -> None: ...
+
     @staticmethod
     def _result_snippet(text: str, limit: int = 280) -> str: ...
 
@@ -1651,6 +1653,10 @@ class ChatStreaming:
                 # conversation on. Replaying the old prompt later would repeat
                 # work, and its "usage limit reached" card would stay up meanwhile.
                 chat_now = self._host._chats.get(chat_id)
+                if (chat_now is not None and chat_now.schedule_id and current_turn_index
+                        and not current_origin and not current_images and not permission_denied
+                        and completed_execution is not None and not park_rest):
+                    self._host._settle_manual_resend(chat_now, current_prompt)
                 if (
                     chat_now is not None
                     and chat_now.retry_status == "pending"

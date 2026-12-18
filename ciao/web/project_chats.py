@@ -341,6 +341,8 @@ from ciao.schedules import (
     is_system_schedule_id,
     loop_end_reason,
     publish_automations_changed,
+    resend_digest,
+    settle_manual_resend,
     settle_retrying_runs,
     settle_runs_for_archived_chat,
     system_schedule_id,
@@ -1203,6 +1205,7 @@ class ChatInfo:
     # Scoped identity of the discussion-only Unsure line that opened this chat.
     unsure_scope: str = ""
     unsure_finding_key: str = ""
+    care_key: str = ""
     # Provenance survives consuming the active finding link on archive.
     unsure_discussion: bool = False
     # Only a freshly prepared packaged Care chat can replay current Care work.
@@ -1306,6 +1309,7 @@ class ChatInfo:
     # only on the automation side). Empty for interactive chats.
     schedule_id: str = ""
     schedule_title: str = ""
+    schedule_prompt_digest: str = ""
     # Server-owned lifecycle metadata for chats created by the proposal review
     # UI. Resolution helpers may auto-archive only after their target proposal
     # IDs have durably left the queue; discussion helpers always remain manual.
@@ -1744,6 +1748,8 @@ class ProjectChatManager:
         # deleted, with `how` naming which. The delegation service subscribes so
         # a task is not left pointing at a conversation that cannot go on.
         self._chat_ended: list[Callable[[str, Any, str], None]] = []
+        self.on_care_closed: Callable[[str], None] | None = None
+        self.on_chat_ended(self._care_discussion_closed)
         # Per-chat pending push tasks. Pushes are scheduled with a short
         # delay (30s) so that reading the
         # chat on any device within the window suppresses the buzz. New
@@ -1832,6 +1838,7 @@ class ProjectChatManager:
         # behind a stale /api/chats poll and causing the "flash". Users can
         # still delete an empty chat by hand via DELETE ?only_if_empty=1.
         self._ensure_retry_tasks()
+        self._recover_archived_resends()
 
     # ── Persistence ──────────────────────────────────────────────────────
 
@@ -1914,6 +1921,7 @@ class ProjectChatManager:
                 retry_prompt_parts=_stored_retry_prompt_parts(cd),
                 unsure_scope=cd.get("unsure_scope", ""),
                 unsure_finding_key=cd.get("unsure_finding_key", ""),
+                care_key=cd.get("care_key", ""),
                 unsure_discussion=cd.get("unsure_discussion") is True,
                 memory_draft=(draft[0], draft[1]) if (
                     isinstance(draft := cd.get("memory_draft"), list) and len(draft) == 2
@@ -1950,6 +1958,7 @@ class ProjectChatManager:
                 fork_index=int(cd.get("fork_index", 0) or 0),
                 fork_base_title=cd.get("fork_base_title", ""),
                 schedule_id=cd.get("schedule_id", ""),
+                schedule_prompt_digest=cd.get("schedule_prompt_digest", ""),
                 schedule_title=cd.get("schedule_title", ""),
                 helper=chat_service._normalize_chat_helper(cd.get("helper")),
                 # A record written before pins existed (#1118) has none of
@@ -2141,6 +2150,7 @@ class ProjectChatManager:
                     "retry_status": c.retry_status,
                     "retry_prompt": c.retry_prompt,
                     **({"unsure_scope": c.unsure_scope, "unsure_finding_key": c.unsure_finding_key} if c.unsure_finding_key else {}),
+                    **({"care_key": c.care_key} if c.care_key else {}),
                     **({"unsure_discussion": True} if c.unsure_discussion else {}),
                     "memory_draft": list(c.memory_draft) if c.memory_draft else None,
                     "queue_care": c.queue_care,
@@ -2176,6 +2186,7 @@ class ProjectChatManager:
                     "fork_index": c.fork_index,
                     "fork_base_title": c.fork_base_title,
                     "schedule_id": c.schedule_id,
+                    **({"schedule_prompt_digest": c.schedule_prompt_digest} if c.schedule_prompt_digest else {}),
                     "schedule_title": c.schedule_title,
                     "helper": c.helper,
                     "postprocess": c.postprocess,
@@ -4698,6 +4709,25 @@ class ProjectChatManager:
         except (OSError, ValueError, UnsureError, WorkspaceRegistryConflict, QueueLockError, ScheduleStoreCorrupt) as exc:
             logger.warning("Archived discussion left its finding in Unsure (%s)", type(exc).__name__)
 
+    def care_discussions(self, workspace: str) -> dict[str, str]:
+        return {
+            chat.care_key: chat.chat_id for chat in self._chats.values()
+            if chat.care_key and not chat.archived
+            and (project := self.get_project(chat.project_id)) and project.workspace == workspace
+        }
+
+    def _care_discussion_closed(self, chat_id: str, chat: ChatInfo, how: str) -> None:
+        from ciao.unsure_list import discussion_scope
+
+        if not chat.care_key or not self.on_care_closed or (how == "deleted" and chat.archived):
+            return
+        project = self.get_project(chat.project_id)
+        workspace = self._config.workspace(project.workspace) if project else None
+        if workspace and chat.care_key.startswith(
+            discussion_scope(workspace, self._config.workspace_vault_root(workspace.name)) + ":"
+        ):
+            self.on_care_closed(workspace.name)
+
     def create_chat(
         self,
         project_id: str,
@@ -4710,6 +4740,7 @@ class ProjectChatManager:
         _memory_draft: tuple[str, str] | None = None,
         _unsure_scope: str = "",
         _unsure_finding_key: str = "",
+        _care_key: str = "",
         _initial_pin: str = "",
     ) -> ChatInfo:
         if project_id not in self._projects:
@@ -4770,6 +4801,7 @@ class ProjectChatManager:
             memory_draft=_memory_draft,
             unsure_scope=_unsure_scope,
             unsure_finding_key=_unsure_finding_key,
+            care_key=_care_key,
             pinned_file_path=_initial_pin,
             pin_revision=1 if _initial_pin else 0,
         )
@@ -4777,6 +4809,8 @@ class ProjectChatManager:
         try:
             self._save()
         except Exception as exc:
+            if _care_key:
+                self._chats.pop(cid, None)
             if not _unsure_finding_key:
                 raise
             # Remove the tentative link before any fallible confirmation read.
@@ -9313,6 +9347,75 @@ class ProjectChatManager:
         )
         self._clear_chat_retry(chat, status="stopped")
         self._settle_schedule_retry(chat.chat_id, succeeded=False)
+
+    def _settle_manual_resend(self, chat: ChatInfo, prompt: str) -> None:
+        store = self.schedule_store
+        if store is None or not chat.schedule_prompt_digest or not self._successful_resend(chat):
+            return
+        try:
+            entry = store.get(chat.schedule_id)
+            if (entry and entry.last_run_chat_id == chat.chat_id
+                    and chat.schedule_prompt_digest == resend_digest(entry.last_dispatch_id, prompt)
+                    and settle_manual_resend(store, entry)):
+                publish_automations_changed(self)
+        except Exception:
+            logger.exception("Could not settle manual resend for %s", chat.chat_id)
+
+    @staticmethod
+    def _successful_resend(chat: ChatInfo) -> bool:
+        return (
+            (chat.user_turn_count >= 2 or (chat.archived and chat.user_turn_count == 0))
+            and chat.user_turn_origin.get("0") == "schedule"
+            and chat.user_turn_unattended.get("0") is True and not chat.user_turn_images
+            and chat.last_response_status == "success" and bool(chat.last_response.strip())
+            and not chat.last_error and chat.retry_status != "pending"
+        )
+
+    def _recover_archived_resends(self) -> None:
+        """Only legacy chats lack a digest. Newer runs use the live verdict,
+        which also knows about tool denials missing from the transcript.
+        Archive cleanup zeros the turn count; verify both inputs on disk.
+        """
+        from ciao.web.transcript_service import CHAT_SEARCH_MAX_TRANSCRIPT_BYTES, _read_search_file, _search_archive_path
+
+        store = self.schedule_store
+        if store is None or not any(c.archived and c.schedule_id for c in self._chats.values()):
+            return
+        try:
+            entries = store.list_entries()
+        except Exception:
+            logger.exception("Could not check archived schedule resends")
+            return
+        for entry in entries:
+            if entry.last_status != "error" or entry.web_chat_id:
+                continue
+            chat = self._chats.get(entry.last_run_chat_id)
+            if (not chat or not chat.archived or not chat.archive_path or chat.schedule_id != entry.schedule_id
+                    or chat.schedule_prompt_digest
+                    or not self._successful_resend(chat) or chat.user_turn_origin.get("1", "") not in {"", "schedule", "retry"}):
+                continue
+            try:
+                project = self.get_project(chat.project_id)
+                if not project or project.workspace != entry.workspace:
+                    continue
+                path = _search_archive_path(self, project.workspace, chat)
+                if path is None or path.suffix != ".md" or path.parent.name != chat.provider:
+                    continue
+                raw = _read_search_file(path, CHAT_SEARCH_MAX_TRANSCRIPT_BYTES)
+                if not raw or len(raw) > CHAT_SEARCH_MAX_TRANSCRIPT_BYTES:
+                    continue
+                turns = parse_archive_turns(raw.decode("utf-8"))
+                if len(turns) != 2 or any(len(t["inputs"]) != 1 for t in turns):
+                    continue
+                sent = chat.user_turn_timings.get("0", {}).get("sent_at") or turns[0]["timestamp"]
+                if datetime.fromisoformat(sent) < datetime.fromisoformat(entry.last_dispatched_at):
+                    continue
+                first, second = (cli_envelopes.strip_injected_context(t["user"] or t["notice"] or "") for t in turns)
+                if not first.strip() or first != second or not (turns[1]["assistant"] or "").strip():
+                    continue
+                settle_manual_resend(store, entry)
+            except (KeyError, OSError, TypeError, ValueError):
+                continue
 
     def _reopen_failed_run(self, chat: ChatInfo) -> None:
         """Give a failure-card replay the same settlement path as a network retry.

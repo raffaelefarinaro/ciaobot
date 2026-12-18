@@ -7,13 +7,14 @@
  * The copies had already drifted (only one of them said which workspace was
  * missing a General project), so they live here instead.
  *
- * The prompt is seeded as a DRAFT, not sent: these entry points exist so the
+ * Except for keyed Workspace care actions, the prompt is a draft: these entry points exist so the
  * user can ask their own question about a file before deciding anything, and
  * an auto-sent message spends the first turn on a question they did not ask.
  * The proposal queue's "talk about it" is deliberately the other shape — it
  * runs in the background and reports back.
  */
 import { api } from './api'
+import { readChatDraft, writeChatDraft } from './chatDrafts'
 import { formatFileComments } from './commentContext'
 import { isPinnableFilePath } from './pinnableFile'
 import type { useProjectStore } from '../stores/projects'
@@ -29,8 +30,10 @@ export interface FileDiscussionOptions {
    * root, which is a different folder from the viewer's.
    */
   path: string
-  /** Opening message, pre-filled into the composer for the user to edit. */
+  /** Opening message, normally pre-filled into the composer for the user to edit. */
   seed: string
+  /** Only the creator of this Workspace care discussion sends the first turn. */
+  careKey?: string
   /** Chat title. Defaults to `Discuss <filename>`. */
   title?: string
   /**
@@ -52,7 +55,7 @@ export interface FileDiscussionOptions {
 /** The prepared chat, or null when it could not be prepared (a toast says why). */
 export async function startFileDiscussion(
   store: ProjectStore,
-  { path, seed, title, workspace, stillCurrent, deferOpen, unsureItemId, unsureSection, unsureToken }: FileDiscussionOptions,
+  { path, seed, title, workspace, stillCurrent, deferOpen, unsureItemId, unsureSection, unsureToken, careKey }: FileDiscussionOptions,
 ): Promise<ChatInfo | null> {
   if (!path) return null
   if (stillCurrent && !stillCurrent()) return null
@@ -103,12 +106,33 @@ export async function startFileDiscussion(
       return null
     }
   }
-  // Comments left on the file in the viewer are part of what the user wants to
-  // say about it, so they ride along with the opening message.
-  const pending = store.fileComments[path] ?? []
-  const draft = pending.length ? `${seed}\n\n${formatFileComments(pending)}` : seed
   try {
     const chatTitle = title || `Discuss ${path.split('/').pop() || path}`
+    if (careKey) {
+      // A duplicate POST is refused by the engine. Never send a draft, viewer
+      // comments or attachments as part of this one-click request.
+      const chat = await store.createChat(general.project_id, chatTitle, undefined, undefined, {
+        careKey, manualApproval: true, deferOpen: true, shouldOpen: stillCurrent,
+      })
+      const id = chat.chat_id
+      let accepted = false
+      try {
+        if (identity && !await store.pinFile(id, identity)) return null
+        await store.switchChat(id, { skipHistory: true, shouldOpen: stillCurrent, awaitNavigation: true })
+        if (store.activeChatId !== id || store.activeWorkspace !== target) return null
+        accepted = store.sendMessage(id, seed, { composed: seed, fileComments: [], chatComments: [] })
+        return accepted ? chat : null
+      } finally {
+        // The link already exists. Leave a manual recovery draft only when
+        // the send was never accepted, including by the deferred send queue.
+        if (!accepted && !readChatDraft(id) && !store.messages[id]?.some(m => m.role === 'user')) {
+          writeChatDraft(id, seed, undefined, { projectId: general.project_id, workspace: target })
+          if (readChatDraft(id) !== seed) store.pushErrorToast('Question not sent', 'Could not save the question on this device.')
+        }
+      }
+    }
+    const pending = store.fileComments[path] ?? []
+    const draft = pending.length ? `${seed}\n\n${formatFileComments(pending)}` : seed
     if (unsureItemId) {
       const chat = await store.createChat(general.project_id, chatTitle, draft, undefined, {
         unsureItemId, unsureSection, unsureToken, deferOpen: true, shouldOpen: stillCurrent,

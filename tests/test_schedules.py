@@ -2053,6 +2053,56 @@ def test_a_retired_unfinished_status_no_longer_counts_as_a_served_slot():
     assert entry.last_completed_on == ""
 
 
+async def test_care_recheck_is_scoped_coalesced_and_keeps_packaged_prompt(tmp_path: Path) -> None:
+    store = ScheduleStore(tmp_path, include_system=True, workspace_names=lambda: ["personal", "work"])
+    sid = "system-memory-curation@personal"
+    original = store.get(sid).prompt
+    calls = []
+
+    async def dispatch(entry, *args, **kwargs):
+        calls.append((entry.schedule_id, entry.prompt))
+
+    mgr = ScheduleManager(store=store, dispatch_to_web=dispatch)
+    mgr.request_care_recheck("personal")
+    mgr.request_care_recheck("personal")
+    await asyncio.gather(*mgr._run_tasks)
+    await asyncio.gather(*mgr._run_tasks)
+    assert len(calls) == 1 and calls[0][0] == sid
+    assert "What needs you" in calls[0][1] and calls[0][1] != original
+    assert store.get(sid).prompt == original
+    assert not store.get(sid).last_dispatched_at
+    assert not store.get(sid).last_dispatch_id
+    assert not store.get("system-memory-curation@work").last_dispatched_at
+    store.replace(dataclasses.replace(store.get(sid), enabled=False, last_status="ok"))
+    mgr.request_care_recheck("personal")
+    await asyncio.gather(*mgr._run_tasks)
+    assert len(calls) == 1
+
+
+async def test_care_daily_and_recheck_never_write_together(tmp_path: Path) -> None:
+    store = ScheduleStore(tmp_path, include_system=True, workspace_names=lambda: ["personal"])
+    sid = "system-memory-curation@personal"
+    started, finish = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def dispatch(entry, *args, **kwargs):
+        calls.append(entry.prompt)
+        started.set()
+        await finish.wait()
+
+    mgr = ScheduleManager(store=store, dispatch_to_web=dispatch)
+    mgr.request_care_recheck("personal")
+    await asyncio.wait_for(started.wait(), 2)
+    await mgr.dispatch_now(sid)
+    await asyncio.sleep(0)
+    try:
+        assert len(calls) == 1
+    finally:
+        finish.set()
+        await asyncio.gather(*mgr._run_tasks)
+    assert len(calls) == 2 and calls[-1] == store.get(sid).prompt
+
+
 async def test_tick_stamps_first_seen_for_system_routines(tmp_path: Path) -> None:
     store = ScheduleStore(
         tmp_path, include_system=True, workspace_names=lambda: ["personal"]
