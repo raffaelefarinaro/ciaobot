@@ -32,8 +32,8 @@ export const useHomeQueueStore = defineStore('homeQueue', () => {
   let workspace = ''
   let pending: Promise<QueuePage> | undefined
 
-  async function refresh(ws: string) {
-    if (workspace === ws && pending) return
+  async function refresh(ws: string, options: { afterArchive?: boolean } = {}) {
+    if (workspace === ws && pending && !options.afterArchive) return
     if (workspace !== ws) {
       workspace = ws
       counts.value = undefined

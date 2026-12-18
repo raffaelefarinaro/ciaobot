@@ -1,11 +1,9 @@
 // One status per archived conversation, shared by At a glance and Home's list.
 //
-// Archiving a chat queues a memory pass — an ordinary chat of the app's own —
-// that distils the transcript into the vault (ciao/web/memory_pass.py). The pass
-// used to appear in the normal chat tiers as "Memory pass · <title>", which did
-// not say what a person was meant to do.
+// New archive requests include Memory Queue capture. Older conversations can
+// also have a separate memory pass (ciao/web/memory_pass.py).
 //
-// Count active work once in the footer. Only a blocked pass needs a row:
+// Count active work once in At a glance. Only a blocked pass needs its own row:
 // its question, permission prompt and reply all live in that chat.
 //
 // Vue-free and store-free: every signal arrives as an argument, so the ordering,
@@ -158,7 +156,7 @@ export function memoryInsights(input: MemoryInsightInput): MemoryInsight[] {
   return Array.from(rows.values()).sort((a, b) => b.timestamp.localeCompare(a.timestamp))
 }
 
-/** One compact footer in At a glance, only while archives are in flight. */
+/** One compact row in At a glance, only while archives are in flight. */
 export function activeInsightSummary(count: number): string {
   if (count < 1) return ''
   return `Archiving ${count} chat${count === 1 ? '' : 's'}`

@@ -142,6 +142,18 @@ describe('HomeMemoryGlance', () => {
     wrapper.unmount()
   })
 
+  it('refreshes captured activity when Home opened before the archive finished', async () => {
+    const store = useProjectStore()
+    store.projects = [{ project_id: 'p', workspace: 'personal' }] as typeof store.projects
+    store.chats = [{ chat_id: 'c', project_id: 'p', archived: false }] as typeof store.chats
+    const wrapper = mountGlance() // initial queue read still pending
+    serve(0, emptyChangesFeed, 'personal', 0, 1)
+    await store.archiveChat('c')
+    await flushPromises()
+    expect(wrapper.text()).toContain('1 captured')
+    wrapper.unmount()
+  })
+
   it('links directly to captured activity when it is the only queue work', async () => {
     serve(0, emptyChangesFeed, 'personal', 0, 1)
     const wrapper = mountGlance()

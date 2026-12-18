@@ -7542,6 +7542,21 @@ describe('deep-link chat navigation', () => {
     expect(fakeSockets.length).toBeGreaterThan(1)
   })
 
+  test('chat_archived does not finish a local archive before memory capture returns', async () => {
+    const store = useProjectStore()
+    store.chats = [{ chat_id: 'c1', project_id: 'p1', archived: false } as ChatInfo]
+    store.connectEventsWs()
+    const sock = fakeSockets[fakeSockets.length - 1]
+    let finish!: () => void
+    apiPost.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+    const request = store.archiveChat('c1')
+    sock.onmessage?.({ data: JSON.stringify({ type: 'chat_archived', chat_id: 'c1', project_id: 'p1' }) })
+    expect(store.isArchiving('c1')).toBe(true)
+    finish()
+    await request
+    expect(store.isArchiving('c1')).toBe(false)
+  })
+
   test('chat_archived event over /ws/events marks chat archived and clears active chat', async () => {
     const store = useProjectStore()
     store.projects = [
