@@ -1257,16 +1257,28 @@ class ScheduleDispatcher:
             classifying = False
             # A loop's own chat is never archived by its run: its archive policy is
             # manual, and the owner decides when the chat goes.
-            if (
+            auto_archive = (
                 not loop_owned
                 and getattr(entry, "archive_policy", "manual") == "auto"
                 and chat_service._schedule_run_clean(outcome)
+            )
+            # A restart during classification or archiving must not replay
+            # the completed turn. Only wall-clock runs have catch-up slots.
+            if auto_archive and schedule_support.dispatch_slot(_sched_dispatch_id):
+                classifying = True
+                self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, "ok", classifying=True)
+
+            counts, needs = await self._care_report_progress(_sched_exec_workspace, _sched_started) if care_run else (None, 0)
+            # A fresh, finished checklist owns its review items. The generic
+            # classifier can mistake those decisions for questions in chat.
+            if (
+                counts and counts["total"] > 0 and counts["done"] == counts["total"]
+                and chat_service._schedule_run_clean(outcome)
             ):
-                # A restart during classification or archiving must not replay
-                # the completed turn. Only wall-clock runs have catch-up slots.
-                if schedule_support.dispatch_slot(_sched_dispatch_id):
-                    classifying = True
-                    self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, "ok", classifying=True)
+                needs = 0
+            elif needs or (counts and (counts.get("blocked") or counts.get("open"))):
+                needs_user = True
+            elif auto_archive:
                 needs_user = await self._host._schedule_run_needs_user(
                     entry, outcome, chat_id=target_id
                 )
@@ -1306,9 +1318,13 @@ class ScheduleDispatcher:
                         cancelled.set()
                         raise
 
-            counts, needs = await self._care_report_progress(_sched_exec_workspace, _sched_started) if care_run else (None, 0)
-            if needs or (counts and (counts.get("blocked") or counts.get("open"))):
-                needs_user = True
+            if care_run and (live_chat := self._host._chats.get(target_id)) is not None:
+                if live_chat.pending_permission:
+                    outcome.permission_requested = True
+                if live_chat.pending_question or any(
+                    action.state in ("open", "working", "waiting") for action in live_chat.actions
+                ):
+                    outcome.question_requested = True
             archive_failed = False
 
             # Classification and Queue review both await work. A retry may
