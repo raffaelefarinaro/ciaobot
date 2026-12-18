@@ -182,7 +182,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   Discard confirmation sits above the sheet, and a revision conflict leaves
   the unsaved card visible alongside the changed record.
 - Keep overflow in intentional, discoverable regions. Compact tables fit content; wide tables keep labels readable and scroll independently. A phone chat never pans sideways as a whole: wide tables and code scroll inside their own box. Menus stay inside the screen and truncate a long label on one line, with the full text in its tooltip. Long diagnostics start collapsed. Structured questions keep their answer footer visible and long details in a named, keyboard-scrollable region.
-- Account for safe areas, small viewports and soft keyboards. Keep Workspace Care in Home's At a glance as the rail stacks. Show pending archives and queued or running memory extractions in one “Archiving N chats” row directly under the At a glance heading, scoped to the current workspace. When work finishes, briefly acknowledge local archives in the same row without a spinner. Memory Queue and Changes show nonzero counts or read failures in the same window. Empty groups and initial checks take up no space.
+- Account for safe areas, small viewports and soft keyboards. Keep Workspace Care in Home's At a glance as the rail stacks. Show pending archives and queued or running memory extractions in one “Archiving N chats” footer below Today, scoped to the current workspace. When work finishes, briefly acknowledge local archives in the same footer without a spinner. Memory Queue and Changes show nonzero counts or read failures in the same window. Empty groups and initial checks take up no space.
 
 ## Elevation & Depth
 

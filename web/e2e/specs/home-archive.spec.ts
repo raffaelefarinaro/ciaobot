@@ -1,6 +1,10 @@
 import { expect, test } from '@playwright/test'
 import { boot, COMPOSER, isolate, seedInbox } from '../support/app'
 
+// WebKit can stall on the transition to Home with the fixture's no-op
+// service worker registered. This journey needs only the HTTP and WS fixture.
+test.use({ serviceWorkers: 'block' })
+
 // Exercise the real chat → Home route transition on both sides of the POST.
 for (const timing of ['delayed', 'immediate'] as const) {
   test(`Home acknowledges a manual archive (${timing} response)`, async ({ page }, info) => {
@@ -23,6 +27,7 @@ for (const timing of ['delayed', 'immediate'] as const) {
     await page.getByRole('dialog', { name: 'Archive chat' }).getByRole('button', { name: 'Archive', exact: true }).click()
     await post
     const glance = page.getByRole('region', { name: 'At a glance' })
+    const footer = glance.locator('.home-today + [role="status"]:last-child')
     if (events) {
       const frame = (await events).waitForEvent('framereceived', e => e.payload.toString().includes('chat_archived'))
       await seedInbox(page, {
@@ -30,9 +35,12 @@ for (const timing of ['delayed', 'immediate'] as const) {
         events: [{ type: 'chat_archived', chat_id: 'alpha-chat-1', project_id: 'alpha-general' }],
       })
       await frame
-      await expect(glance.getByText('Archiving 1 chat', { exact: true })).toBeInViewport()
+      await expect(footer).toHaveText('Archiving 1 chat')
+      await footer.scrollIntoViewIfNeeded()
+      await expect(footer).toBeInViewport()
       finish()
     }
-    await expect(glance.getByText('1 chat archived', { exact: true })).toBeInViewport()
+    await expect(footer).toHaveText('1 chat archived')
+    await expect(footer).toBeInViewport()
   })
 }

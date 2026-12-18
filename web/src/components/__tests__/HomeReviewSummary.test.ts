@@ -395,7 +395,7 @@ describe('HomeReviewSummary', () => {
     store.archivingChats = { one: true, other: true }
     const wrapper = mountSummary()
     expect(wrapper.get('.home-archiving').text()).toBe('Archiving 2 chats')
-    expect(wrapper.html().indexOf('home-archiving')).toBeLessThan(wrapper.html().indexOf('home-today'))
+    expect(wrapper.get('.home-today').element.nextElementSibling?.getAttribute('role')).toBe('status')
     store.activeWorkspace = 'work'
     await nextTick()
     expect(wrapper.get('.home-archiving').text()).toBe('Archiving 1 chat')
