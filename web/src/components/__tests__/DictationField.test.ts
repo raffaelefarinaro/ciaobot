@@ -48,6 +48,19 @@ it.each(['input','textarea'])('dictates into the selected %s, waits for final an
   w.unmount()
 })
 
+it('rejects a click after a failed pointerdown finish until the user edits the draft', async () => {
+  const w = await field()
+  await w.get('[aria-label="Dictate"]').trigger('click')
+  await speak('partial', 'unfinished')
+  document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+  await speak('error', 'Interrupted')
+  const mic = w.getComponent(DictationField).vm
+  expect(await mic.finish()).toBe(false)
+  await w.get('textarea').setValue('Reviewed instructions')
+  expect(await mic.finish()).toBe(true)
+  w.unmount()
+})
+
 it('leaves focus in the next field while the last recognition arrives', async () => {
   const w = await field()
   const next = document.body.appendChild(document.createElement('input'))

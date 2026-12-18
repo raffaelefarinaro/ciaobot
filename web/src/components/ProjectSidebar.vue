@@ -616,10 +616,10 @@
                     ><ActivityGlyph kind="run" /></span>
                   </template>
                 </button>
-                <DictationField v-else>
+                <DictationField v-else ref="renameFields">
                   <input
                     class="edit-input"
-                    :value="project.name"
+                    v-model="renameDraft"
                     @keyup.enter="finishEditProject($event, project.project_id)"
                     @keyup.escape="editingProject = null"
                     @blur="finishEditProject($event, project.project_id)"
@@ -1520,6 +1520,8 @@ const projectMenuReference = computed(() => projectMenuAnchor.value ?? undefined
 const chatMenuReference = computed(() => chatMenuAnchor.value ?? undefined)
 const moveSubmenu = ref(false)
 const editingProject = ref<string | null>(null)
+const renameFields = shallowRef<InstanceType<typeof DictationField>[]>([])
+const renameDraft = ref('')
 const renamingChat = ref<string | null>(null)
 const renameValue = ref('')
 const dictatingRename = ref(false)
@@ -1917,17 +1919,21 @@ async function doRestore(cp: CompletedProject) {
 }
 
 function startEditProject(id: string) {
+  renameDraft.value = store.projects.find(p => p.project_id === id)?.name ?? ''
   editingProject.value = id
   closeProjectMenu()
 }
 
 async function finishEditProject(event: Event, id: string) {
   const input = event.target as HTMLInputElement
+  const field = renameFields.value[0]
+  if (!field || editingProject.value !== id || !(await field.finish())) return
+  if (editingProject.value !== id || field !== renameFields.value[0]) return
   const name = input.value.trim()
+  editingProject.value = null
   if (name) {
     await store.updateProject(id, { name })
   }
-  editingProject.value = null
 }
 
 async function confirmDeleteProject(id: string) {

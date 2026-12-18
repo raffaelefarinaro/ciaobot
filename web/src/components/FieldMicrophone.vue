@@ -39,7 +39,11 @@ let deadline: ReturnType<typeof setTimeout> | undefined
 const FINAL_WAIT_MS = 8000
 function edit(e: Event) {
   const el = input.value
-  if (!el || e.target !== el || writing || composing || !voice.inline) return
+  if (!el || e.target !== el || writing || composing) return
+  if (!voice.inline) {
+    failed = false
+    return
+  }
   lastValue = el.value
   dictation.inputText.value = el.value
 }
@@ -85,13 +89,14 @@ watch(() => voice.inline, (active, _, cleanup) => {
   }
   clearTimeout(deadline)
   const complete = !failed && !voice.error && input.value?.value === draft.value
+  failed = !complete
   if (!complete && original !== lastValue) emit('incomplete')
   resolveFinish?.(complete)
   resolveFinish = finishing = undefined
 }, { flush: 'post' })
 function finish(): Promise<boolean> {
-  if (!voice.inline) return Promise.resolve(true)
   if (finishing) return finishing
+  if (!voice.inline) return Promise.resolve(!failed)
   const pending = finishing = new Promise<boolean>(resolve => { resolveFinish = resolve })
   deadline = setTimeout(() => {
     failed = true
