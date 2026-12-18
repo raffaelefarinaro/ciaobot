@@ -21,12 +21,16 @@
   min-width: 0;
 }
 
+.trace-summary,
+.background-activity {
+  min-height: 36px;
+}
+
 .trace-summary {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 36px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -84,7 +88,8 @@
 }
 
 @media (pointer: coarse) {
-  .trace-summary { min-height: var(--touch); }
+  .trace-summary,
+  .background-activity { min-height: var(--touch); }
 }
 
 .trace-chevron {

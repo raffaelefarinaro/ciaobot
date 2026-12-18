@@ -726,6 +726,8 @@
         </div>
       </div>
       </ChatLiveTurn>
+      <!-- Share Working's row so a wake changes the status in place. -->
+      <div v-else-if="hasRunningWork" class="background-activity" role="status">Background work running</div>
 
       <div ref="scrollAnchor"></div>
 
@@ -801,7 +803,6 @@
       </button>
     </div>
 
-    <div v-if="!view.isStreaming && hasRunningWork" class="background-activity" role="status">Background work running</div>
     <!-- AskUserQuestion picker. The model paused mid-turn to ask the user
          a structured question; we render an interactive option list so the
          answer flows back as the next user message. The SDK's built-in CLI
@@ -1323,7 +1324,8 @@
               <!-- While streaming: empty composer → stop; any draft → queue. -->
               <ChatVoiceButtons
                 v-if="showVoiceButtons"
-                :has-draft="!!inputText.trim() || view.isStreaming"
+                :has-draft="hasMessageText || view.isStreaming"
+                :secondary="hasComposerContent"
                 :dictating="voice.inline"
                 :available="!voiceState.loading && !voice.micBusy"
                 @dictate="voice.inline ? voice.submit() : startDictation()"
@@ -1874,13 +1876,11 @@ const isContinuing = ref(false)
 const nowTs = ref(Date.now())
 let clockTimer: ReturnType<typeof setInterval> | null = null
 
+// Comments are a written reply even when the textarea itself is empty.
+const hasMessageText = computed(() =>
+  !!(inputText.value.trim() || view.pendingComments.length || view.pendingChatComments.length))
 const hasComposerContent = computed(() =>
-  !!(inputText.value.trim()
-    || view.pendingImages.length
-    || view.pendingFiles.length
-    || view.pendingComments.length
-    || view.pendingChatComments.length),
-)
+  !!(hasMessageText.value || view.pendingImages.length || view.pendingFiles.length))
 // Send waits for every upload in flight to settle, so a file is never sent
 // before the server has it.
 const uploadsInFlight = computed(() => uploads.value.length > 0 || composer.inPlacePending.value > 0)
@@ -6071,9 +6071,11 @@ onMounted(() => {
 }
 
 .background-activity {
+  display: flex;
+  align-items: center;
   color: var(--fg2);
   font-size: var(--text-sm);
-  padding: var(--space-2) var(--space-3);
+  padding-inline: var(--space-3);
 }
 .chat-panel {
   flex: 1;

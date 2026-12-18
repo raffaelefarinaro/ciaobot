@@ -301,7 +301,7 @@ describe('ChatPanel live trace', () => {
 
     send({ type: 'tool_use', tool_name: 'Bash', tool_input: 'pytest -n auto tests/', tool_use_id: 'child', parent_tool_use_id: 'agent' })
     await flushPromises()
-    expect(store.currentTimeline.at(-1)?.kind).toBe('text')
+    expect(store.currentStreamingText).toBe("I've sent the original agent back to fix these.")
     expect(wrapper.get('.live-preview-text').text()).toBe('Subagent · pytest -n auto tests/')
     expect(livePreviewKey(wrapper)).not.toBe(responseKey)
     expect(wrapper.text()).not.toContain('Sharing an update')
@@ -502,23 +502,26 @@ describe('ChatPanel live trace', () => {
       await flushPromises()
       expect(wrapper.find('.trace-block.live .trace-body:not(.live-update)').exists()).toBe(false)
       const update = liveUpdate(wrapper)
-      // The committed step is the same text in the same element: no remount.
+      // The parent text can still grow while the child runs: no remount
+      // or announcement of a potentially incomplete sentence.
       expect(update.attributes('data-update-key')).toBe(key)
       // Rendered as trace text (markdown), not as a one-line summary.
       expect(update.get('.live-update-body').classes()).toContain('trace-text')
       expect(update.findAll('.live-update-body li')).toHaveLength(2)
       expect(wrapper.get('.live-preview-text').text()).toBe('Subagent · pytest')
-      expect(announcement(wrapper)).toBe(`Update: ${'The independent review found no serious bugs. I have sent the original agent back to fix these: one two'}`)
+      expect(announcement(wrapper)).toBe('')
       // A short update fits: no Show more (jsdom reports no overflow).
       expect(update.find('.live-update-more').exists()).toBe(false)
 
-      // Later steps, including the subagent's, do not move it or announce it again.
+      // Only the parent's next tool commits and announces the update.
       send({ type: 'tool_use', tool_name: 'Edit', tool_input: 'a.py', tool_use_id: 'child-2', parent_tool_use_id: 'agent' })
+      await flushPromises()
+      expect(announcement(wrapper)).toBe('')
       send({ type: 'tool_use', tool_name: 'shell', tool_input: 'ls', tool_use_id: 'main' })
       await flushPromises()
       expect(wrapper.get('.live-preview-text').text()).toBe('shell ls')
       expect(liveUpdate(wrapper).text()).toContain('The independent review found no serious bugs.')
-      expect(announcement(wrapper)).toContain('The independent review')
+      expect(announcement(wrapper)).toBe('Update: The independent review found no serious bugs. I have sent the original agent back to fix these: one two')
     })
 
     it('shows an update followed by nothing', async () => {

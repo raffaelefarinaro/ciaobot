@@ -181,6 +181,19 @@ def test_an_orphan_child_keeps_the_subagent_marker_on_its_line() -> None:
     assert activity["content"] == "↳ ⚙️ bash ls"
 
 
+def test_child_activity_without_a_loaded_card_preserves_the_whole_answer() -> None:
+    rows = _render([
+        {"type": "text_delta", "text": "Read the notes (section 2"},
+        _call("k1", "ls", tool="bash", parent="missing"),
+        {**_call("k2", "", tool="Edit", parent="missing"),
+         "file_touch": {"file_path": "notes.md", "action": "edited"}},
+        {"type": "text_delta", "text": "), then reply."},
+        {"type": "result"},
+    ])
+    assert [row["content"] for row in rows if row["role"] == "assistant"] == ["Read the notes (section 2), then reply."]
+    assert [row.get("tool_name") for row in rows if row["role"] == "system"] == ["_activity", "_filecard"]
+
+
 def test_a_child_with_several_files_keeps_one_step_per_file_and_none_on_a_re_announce() -> None:
     touches = [{"file_path": "/w/a.md", "action": "created"}, {"file_path": "/w/b.md", "action": "created"}]
     write = {"type": "tool_use", "tool_name": "Write", "tool_input": "", "tool_use_id": "k2",

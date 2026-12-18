@@ -243,11 +243,28 @@ describe('ChatPanel voice composer', () => {
     wrapper.unmount()
   })
 
+  it('uses one primary action when a comment supplies the message text', async () => {
+    const { wrapper, store } = await mountPanel()
+    const bar = wrapper.get('.composer-bar')
+    expect(bar.find('[aria-label="Start voice mode"]').exists()).toBe(true)
+    store.addPendingChatComment(CHAT_ID, { selection: 'quoted', comment: 'Follow up' })
+    await nextTick()
+    expect(bar.find('[aria-label="Start voice mode"]').exists()).toBe(false)
+    expect(bar.findAll('.send-btn')).toHaveLength(1)
+    expect(bar.get('[aria-label="Send message"]').attributes('disabled')).toBeUndefined()
+    await wrapper.get('.comment-chip-remove').trigger('click')
+    expect(bar.find('[aria-label="Start voice mode"]').exists()).toBe(true)
+    expect(bar.find('[aria-label="Send message"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('keeps staged attachments across voice and sends them with the spoken text', async () => {
     const { wrapper, store } = await mountPanel()
     store.addPendingFiles(CHAT_ID, [{ ref: `drop_${'a'.repeat(32)}`, name: 'brief.pdf' }])
     store.addPendingImageRefs(CHAT_ID, ['shot.png'])
     await nextTick()
+    expect(wrapper.findAll('.composer-bar .send-btn')).toHaveLength(1)
+    expect(wrapper.get('.composer-bar .send-btn').attributes('aria-label')).toBe('Send message')
     await wrapper.get('[aria-label="Start voice mode"]').trigger('click')
     await nextTick()
     await flushPromises()
