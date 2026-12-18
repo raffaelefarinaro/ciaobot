@@ -2320,8 +2320,10 @@ async def test_unclassified_managed_failure_after_chunk_logs_stream_interrupted(
         events = await _turn(service, _request(managed_mcp=ManagedMcpAttachment(
             "http://127.0.0.1:123/mcp", principal.token_id, token, registry,
         )))
-        failure = events[-1]
-        assert isinstance(failure, ResultEvent) and failure.is_error
+        kept = events[-1]
+        assert isinstance(kept, ResultEvent)
+        assert kept.is_error is False and kept.result == "hi"
+        assert "The answer is kept." in kept.warning
         assert "stream=interrupted" in caplog.text
         assert "stream=ended" not in caplog.text
         assert private not in caplog.text and token not in caplog.text
@@ -2364,8 +2366,10 @@ async def test_unclassified_managed_failure_after_finished_stream_logs_stream_en
             on_turn_end=fail_after_result,
         )))
         assert raised is True
-        failure = events[-1]
-        assert isinstance(failure, ResultEvent) and failure.is_error
+        kept = events[-1]
+        assert isinstance(kept, ResultEvent)
+        assert kept.is_error is False and kept.result == "hi"
+        assert "The answer is kept." in kept.warning
         assert "stream=ended" in caplog.text
         assert "stream=interrupted" not in caplog.text
         assert "post-stream boom" not in caplog.text and token not in caplog.text
