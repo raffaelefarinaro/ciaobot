@@ -271,7 +271,10 @@ class _ScheduleHost:
         self.care_in_flight.discard(chat_id)
         self.care_calls.append(("end", chat_id))
 
-    async def archive_chat(self, chat_id: str) -> ArchiveOutcome | None:
+    async def archive_chat(self, chat_id: str, *, commit_guard=None) -> ArchiveOutcome | None:
+        if commit_guard:
+            with commit_guard():
+                pass
         self.archives.append(chat_id)
         return None
 
@@ -1771,6 +1774,66 @@ async def test_managed_care_reads_a_real_drain_that_finished_before_subscription
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("takeover", ["never", "report", "queue", "transcript"])
+async def test_care_archives_only_while_it_owns_the_terminal_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, takeover: str,
+) -> None:
+    _capture_run_records(monkeypatch)
+    config = workspace_config(tmp_path)
+    config.persist_workspace_registry()
+    host = _ScheduleHost(tmp_path, [{"type": "result", "text": "Care finished.", "is_error": False}])
+    host._config = config
+    chat = host._chats["chat-1"]
+    manager = workspace_manager(tmp_path, config)
+    manager._chats = host._chats
+    manager._projects = host._projects
+    manager._save()
+    dispatcher = ScheduleDispatcher(cast(ScheduleDispatchHost, host))
+    entry = dataclasses.replace(_curation_entry(archive_policy="auto"), scope="system", last_dispatch_id="care-run")
+    loop = asyncio.get_running_loop()
+    taken = threading.Event()
+
+    def send() -> None:
+        chat.user_turn_ids[str(chat.user_turn_count)] = "person"
+        chat.user_turn_count += 1
+        taken.set()
+
+    async def report(*args):
+        if takeover == "report":
+            send()
+        return {"total": 1, "done": 1}, 1
+
+    def review(*args):
+        if takeover == "queue":
+            loop.call_soon_threadsafe(send)
+            assert taken.wait(2)
+        return {}
+
+    def render(*args, staging_directory=None):
+        if takeover == "transcript":
+            loop.call_soon_threadsafe(send)
+            assert taken.wait(2)
+        path = (staging_directory or tmp_path) / "care.md"
+        path.write_text("Care transcript")
+        return ArchiveOutcome(path=path, turn_count=1)
+
+    monkeypatch.setattr(dispatcher, "_care_report_progress", report)
+    monkeypatch.setattr("ciao.web.schedule_dispatch._review_managed_queue", review)
+    monkeypatch.setattr(manager, "_read_archive_inputs", render)
+    if takeover in {"never", "transcript"}:
+        monkeypatch.setattr(host, "archive_chat", manager.archive_chat)
+    result = await dispatcher.dispatch_schedule(entry, entry.prompt, "model", "auto", "claude")
+    if takeover == "never":
+        assert result["status"] == "ok" and not host.run_end_notices
+        assert chat.archived and Path(result["archived_to"]).read_text() == "Care transcript"
+        return
+    assert taken.is_set() and chat.turn_reference(1) == (1, "person")
+    assert not host.archives and not chat.archived and "archived_to" not in result
+    assert not list(tmp_path.rglob("care.md"))
+    assert result["status"] == "skipped" and not host.run_end_notices
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("arm_at", ["never", "classifier", "queue-lock"])
 async def test_managed_care_rechecks_real_retry_at_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arm_at: str,
@@ -1856,7 +1919,10 @@ def _archiving_host(tmp_path: Path, events: list[dict[str, object]]) -> _Schedul
     host = _ScheduleHost(tmp_path, events)
     archive = ArchiveOutcome(path=tmp_path / "archive.md", turn_count=1)
 
-    async def archive_chat(chat_id: str) -> ArchiveOutcome | None:
+    async def archive_chat(chat_id: str, *, commit_guard=None) -> ArchiveOutcome | None:
+        if commit_guard:
+            with commit_guard():
+                pass
         host.archives.append(chat_id)
         return archive
 
