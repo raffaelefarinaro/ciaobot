@@ -350,6 +350,37 @@ describe('HomeReviewSummary', () => {
     })
   })
 
+  it('acknowledges fast archives even if Home opens after capture finishes', async () => {
+    vi.useFakeTimers()
+    const store = useProjectStore()
+    store.chats = ['one', 'two'].map(chat_id => ({
+      chat_id, project_id: 'personal-general', archived: false, created_at: '',
+    })) as typeof store.chats
+    try {
+      await store.archiveChat('one')
+      const wrapper = mountSummary()
+      expect(wrapper.get('.home-archiving').text()).toBe('1 chat archived')
+      let finish!: () => void
+      vi.mocked(api.post).mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+      const pending = store.archiveChat('two')
+      await nextTick()
+      expect(wrapper.get('.home-archiving').text()).toBe('Archiving 1 chat')
+      finish()
+      await pending
+      await nextTick()
+      expect(wrapper.get('.home-archiving').text()).toBe('2 chats archived')
+      store.activeWorkspace = 'work'
+      await nextTick()
+      expect(wrapper.find('.home-archiving').exists()).toBe(false)
+      store.activeWorkspace = 'personal'
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(wrapper.find('.home-archiving').exists()).toBe(false)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('counts each archive once through extraction, scoped to the current workspace', async () => {
     const store = useProjectStore()
     const pass = (id: string, state: string) => ({
@@ -364,7 +395,7 @@ describe('HomeReviewSummary', () => {
     store.archivingChats = { one: true, other: true }
     const wrapper = mountSummary()
     expect(wrapper.get('.home-archiving').text()).toBe('Archiving 2 chats')
-    expect(wrapper.html().indexOf('home-archiving')).toBeGreaterThan(wrapper.html().indexOf('home-today'))
+    expect(wrapper.get('.home-today').element.nextElementSibling?.getAttribute('role')).toBe('status')
     store.activeWorkspace = 'work'
     await nextTick()
     expect(wrapper.get('.home-archiving').text()).toBe('Archiving 1 chat')

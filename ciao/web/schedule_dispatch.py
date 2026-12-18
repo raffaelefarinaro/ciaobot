@@ -25,7 +25,8 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, cast
@@ -62,6 +63,18 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from ciao.web.project_chats import ArchiveOutcome, ChatInfo, ProjectInfo
 
 logger = logging.getLogger(__name__)
+
+
+class _CareArchiveSuperseded(Exception):
+    """The completed Care turn no longer owns the chat."""
+
+
+@contextmanager
+def _guard_care_archive(still_current: Callable[[], bool]) -> Iterator[None]:
+    """Check under the archive lock and again just before transcript promotion."""
+    if not still_current():
+        raise _CareArchiveSuperseded
+    yield
 
 
 def _review_managed_queue(
@@ -364,7 +377,9 @@ class ScheduleDispatchHost(Protocol):
 
     def end_care_run(self, chat_id: str) -> None: ...
 
-    async def archive_chat(self, chat_id: str) -> ArchiveOutcome | None: ...
+    async def archive_chat(
+        self, chat_id: str, *, commit_guard: Callable[[], AbstractContextManager[None]] | None = None,
+    ) -> ArchiveOutcome | None: ...
 
     async def run_archive_postprocess(
         self,
@@ -1200,6 +1215,11 @@ class ScheduleDispatcher:
                         outcome.follow_up_unfinished = chat_service.FOLLOW_UP_MISSING_TERMINAL
                 if stream.user_stopped or self._host._stop_count(target_id) != stops:
                     outcome.follow_up_unfinished = chat_service.FOLLOW_UP_STOPPED
+                if care_run and watch is None and start_revision is not None:
+                    # Runs without a managed Queue have no dispatch watch.
+                    # Pin the terminal revision before any report or classifier I/O.
+                    terminal_count = start_revision.user_turn_count
+                    completed_care_turn = self._current_turn(target_id)
                 if (
                     care_token is not None and terminal_execution is not None and watch is not None
                     and chat_service._schedule_run_clean(outcome)
@@ -1257,46 +1277,60 @@ class ScheduleDispatcher:
             classifying = False
             # A loop's own chat is never archived by its run: its archive policy is
             # manual, and the owner decides when the chat goes.
-            if (
+            auto_archive = (
                 not loop_owned
                 and getattr(entry, "archive_policy", "manual") == "auto"
                 and chat_service._schedule_run_clean(outcome)
+            )
+            # A restart during classification or archiving must not replay
+            # the completed turn. Only wall-clock runs have catch-up slots.
+            if auto_archive and schedule_support.dispatch_slot(_sched_dispatch_id):
+                classifying = True
+                self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, "ok", classifying=True)
+
+            counts, needs = await self._care_report_progress(_sched_exec_workspace, _sched_started) if care_run else (None, 0)
+            # A fresh, finished checklist owns its review items. The generic
+            # classifier can mistake those decisions for questions in chat.
+            if (
+                counts and counts["total"] > 0 and counts["done"] == counts["total"]
+                and chat_service._schedule_run_clean(outcome)
             ):
-                # A restart during classification or archiving must not replay
-                # the completed turn. Only wall-clock runs have catch-up slots.
-                if schedule_support.dispatch_slot(_sched_dispatch_id):
-                    classifying = True
-                    self._stamp_row_outcome(_sched_schedule_id, _sched_dispatch_id, "ok", classifying=True)
+                needs = 0
+            elif needs or (counts and (counts.get("blocked") or counts.get("open"))):
+                needs_user = True
+            elif auto_archive:
                 needs_user = await self._host._schedule_run_needs_user(
                     entry, outcome, chat_id=target_id
                 )
 
-            if (
-                queue_workspace is not None and completed_care_turn is not None
-                and completed_care_execution is not None
-                and watch is not None
-                and chat_service._schedule_run_clean(outcome)
-            ):
+            if care_run and chat_service._schedule_run_clean(outcome):
                 cancelled = threading.Event()
 
                 def still_current() -> bool:
                     live = self._host._chats.get(target_id)
+                    if (
+                        cancelled.is_set() or live is None or live is not start_revision
+                        or live.archived or live.retry_status == "pending"
+                        or live.pending_question or live.pending_permission or live.pending_queue
+                        or any(action.state in ("open", "working", "waiting") for action in live.actions)
+                        or self._host._stop_count(target_id) != stops or stream.user_stopped
+                        or self._current_turn(target_id) != completed_care_turn
+                        or self._chat_workspace(target_id) != _sched_exec_workspace
+                    ):
+                        return False
+                    if watch is None:
+                        return live.user_turn_count == terminal_count
                     return (
-                        not cancelled.is_set() and live is not None and live is start_revision
-                        and not live.archived and live.retry_status != "pending"
-                        and not (live.pending_question or live.pending_permission)
-                        and self._host._stop_count(target_id) == stops
-                        and not (stream.user_stopped or completed_care_execution.user_stopped)
+                        completed_care_turn is not None and completed_care_execution is not None
+                        and not completed_care_execution.user_stopped
                         and admitted_turn is not None
                         and self._has_turn(target_id, start_revision, admitted_turn)
                         and stream.execution == ExecutionIdentity(FIRST_EXECUTION, admitted_turn)
                         and completed_care_execution.execution == ExecutionIdentity(FIRST_EXECUTION, completed_care_turn)
                         and watch.settled
-                        and self._current_turn(target_id) == completed_care_turn
-                        and self._chat_workspace(target_id) == _sched_exec_workspace
                     )
 
-                if still_current():
+                if queue_workspace is not None and still_current():
                     try:
                         queue_extra = await asyncio.to_thread(
                             _review_managed_queue, self._host._config, queue_workspace, _sched_dispatch_id, still_current,
@@ -1306,15 +1340,21 @@ class ScheduleDispatcher:
                         cancelled.set()
                         raise
 
-            counts, needs = await self._care_report_progress(_sched_exec_workspace, _sched_started) if care_run else (None, 0)
-            if needs or (counts and (counts.get("blocked") or counts.get("open"))):
-                needs_user = True
+            if care_run and (live_chat := self._host._chats.get(target_id)) is not None:
+                if live_chat.pending_permission:
+                    outcome.permission_requested = True
+                if live_chat.pending_question or any(
+                    action.state in ("open", "working", "waiting") for action in live_chat.actions
+                ):
+                    outcome.question_requested = True
             archive_failed = False
 
             # Classification and Queue review both await work. A retry may
             # have been armed without a new turn; do not archive it or report
             # that the run completed while the retry is pending.
             automatic_retry = note_pending_retry() or automatic_retry
+            if care_run and auto_archive and chat_service._schedule_run_clean(outcome) and not still_current():
+                outcome.follow_up_unfinished = chat_service.FOLLOW_UP_SUPERSEDED
             # A retry may have already stopped or settled while classification
             # was awaiting its model. Its result now owns the row and chat.
             row_settled = False
@@ -1336,7 +1376,16 @@ class ScheduleDispatcher:
                     self._host._projects.get(chat_meta.project_id) if chat_meta else None
                 )
                 try:
-                    archive_outcome = await self._host.archive_chat(target_id)
+                    if care_run:
+                        archive_outcome = await self._host.archive_chat(
+                            target_id, commit_guard=functools.partial(_guard_care_archive, still_current),
+                        )
+                    else:
+                        archive_outcome = await self._host.archive_chat(target_id)
+                except _CareArchiveSuperseded:
+                    automatic_retry = note_pending_retry() or automatic_retry
+                    outcome.follow_up_unfinished = chat_service.FOLLOW_UP_SUPERSEDED
+                    archive_outcome = None
                 except Exception:  # noqa: BLE001
                     logger.exception("Auto-archive failed for schedule chat %s", target_id)
                     archive_outcome = None
@@ -1353,7 +1402,7 @@ class ScheduleDispatcher:
                         )
                     outcome.archived_to = str(archive_outcome.path)
                     result["archived_to"] = str(archive_outcome.path)
-                else:
+                elif outcome.follow_up_unfinished != chat_service.FOLLOW_UP_SUPERSEDED:
                     archive_failed = True
                     logger.warning(
                         "Auto-archive requested but archive_chat returned None for %s",

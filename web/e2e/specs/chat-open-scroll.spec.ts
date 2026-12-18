@@ -101,7 +101,15 @@ for (const action of ['scroll up', 'Show more']) test(`${action} keeps the reade
   if (action === 'Show more') await more.click()
   else {
     await transcript.hover()
+    // WebKit can continue scrolling after mouse.wheel resolves and the bottom
+    // button appears. Measure the reader's position once the wheel scroll ends.
+    await transcript.evaluate(el => {
+      el.addEventListener('wheel', () => {
+        el.addEventListener('scrollend', () => el.setAttribute('data-test-wheel-ended', 'true'), { once: true })
+      }, { once: true, passive: true })
+    })
     await page.mouse.wheel(0, -100)
+    await expect(transcript).toHaveAttribute('data-test-wheel-ended', 'true')
   }
   await expect(page.getByRole('button', { name: 'Scroll to bottom' })).toBeVisible()
   await expect(transcript.locator('.trace-summary')).toHaveAttribute('aria-expanded', 'false')

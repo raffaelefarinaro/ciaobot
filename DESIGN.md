@@ -182,7 +182,7 @@ Production [CSS](web/src/styles/app.css) and components own values and behavior.
   Discard confirmation sits above the sheet, and a revision conflict leaves
   the unsaved card visible alongside the changed record.
 - Keep overflow in intentional, discoverable regions. Compact tables fit content; wide tables keep labels readable and scroll independently. A phone chat never pans sideways as a whole: wide tables and code scroll inside their own box. Menus stay inside the screen and truncate a long label on one line, with the full text in its tooltip. Long diagnostics start collapsed. Structured questions keep their answer footer visible and long details in a named, keyboard-scrollable region.
-- Account for safe areas, small viewports and soft keyboards. Keep Workspace Care in Home's At a glance as the rail stacks. Show pending archives and queued or running memory extractions only in one “Archiving N chats” footer below Today, scoped to the current workspace. Memory Queue and Changes show nonzero counts or read failures in the same window. Empty groups and initial checks take up no space.
+- Account for safe areas, small viewports and soft keyboards. Keep Workspace Care in Home's At a glance as the rail stacks. Show pending archives and queued or running memory extractions in one “Archiving N chats” footer below Today, scoped to the current workspace. When work finishes, briefly acknowledge local archives in the same footer without a spinner. Memory Queue and Changes show nonzero counts or read failures in the same window. Empty groups and initial checks take up no space.
 
 ## Elevation & Depth
 
@@ -260,6 +260,7 @@ Reuse production spacing and radius roles. Squared tags label attributes; pills 
 - For a saved automation's prompt proposal, show the current prompt and prefill the editable proposed prompt. **Save prompt** changes only that field and never dispatches a run. Keep local edits on failure and ask for a fresh proposal when the automation has changed.
 - If an automation leaves an empty chat with a recorded failure, show the failure and a link to the automation in place of first-message suggestions. Opening the automation does not run it.
 - When a failed request may have run and its session is gone, **Retry** names the risk of repeated work and requires confirmation before sending the saved request in a new session. Never substitute “continue” for a missing session.
+- While a continuation retry waits for a response, show retry progress. Show reconciliation controls only for unresolved outcomes that need attention.
 - A task deletion review link opens the signed task editor's confirmation at the linked revision. Opening the link, cancelling it, or following a stale link deletes nothing. After cancelling, **Review deletion again** opens the same revision-bound confirmation without closing the editor.
 - Use **Discuss** for an unresolved conflict with no proposed approval. After a discussion starts, **Open discussion** returns to that chat. Archiving it clears its active finding without approving a memory edit. Give the button, keyboard shortcut and swipe the same meaning.
 - Unsure distinguishes **Needs an answer** from **Proposed change**. Only a

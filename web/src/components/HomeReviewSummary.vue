@@ -40,8 +40,9 @@
     <HomeMemoryGlance />
     <HomeTodayStats />
     <div role="status" aria-atomic="true">
-      <div v-if="archiveStatus" class="home-archiving">
-        <ActivityGlyph kind="working" />{{ archiveStatus }}
+      <div v-if="archiveStatus || projects.recentArchiveCount" class="home-archiving">
+        <template v-if="archiveStatus"><ActivityGlyph kind="working" />{{ archiveStatus }}</template>
+        <template v-else>{{ projects.recentArchiveCount }} {{ projects.recentArchiveCount === 1 ? 'chat' : 'chats' }} archived</template>
       </div>
     </div>
   </DockedWindow>

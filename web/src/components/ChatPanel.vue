@@ -523,7 +523,11 @@
       </template>
       </ChatTranscriptTurns>
 
-      <div v-if="store.unknownRecoveryOutcomes[chat.chat_id] || store.recoveryOutcomeStorageUnavailable" class="message-wrap" role="alert">
+      <div
+        v-if="store.recoveryOutcomeStorageUnavailable || (store.unknownRecoveryOutcomes[chat.chat_id] && !store.recoveryInFlight.has(chat.chat_id))"
+        class="message-wrap"
+        role="alert"
+      >
         The recovery outcome is unknown. It may already be scheduled or have run. Check its status and reconcile the chat before trying again.
         <button type="button" class="retry-btn" @click="checkUnknownRecovery">Check recovery status</button>
         <button type="button" class="retry-btn" @click="stopObservedRecovery">Stop observed recovery</button>
@@ -5418,6 +5422,7 @@ function errorHasActions(errorIdx: number, content: string): boolean {
 // card and as the button's title, so a disabled Retry is never a silent no-op.
 function retryBlockedReason(errorIdx: number): string {
   if (view.isStreaming) return 'Retry is available when the current turn ends.'
+  if (store.recoveryInFlight.has(chat.value.chat_id)) return 'Retry in progress…'
   if (recoveryForError(errorIdx)) return ''
   if (recoveryChecking.value) return 'Checking this failure before Retry is offered…'
   if (recoverySentWithoutSession.value) {

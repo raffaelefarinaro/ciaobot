@@ -10,6 +10,8 @@ test('recovery uses the captured failure identity without the request or images'
   ]
   const posts: unknown[] = []
   let conflicted = false
+  let finishRetry!: () => void
+  const pendingRetry = new Promise<void>(resolve => { finishRetry = resolve })
   await page.route('**/api/chats', async route => {
     const response = await route.fetch()
     const chats = await response.json()
@@ -30,6 +32,7 @@ test('recovery uses the captured failure identity without the request or images'
       return
     }
     posts.push(body)
+    await pendingRetry
     conflicted = true
     await route.fulfill({ json: { request_id: body.request_id, status: 'completed', result: { http_status: 409 } } })
   })
@@ -42,6 +45,13 @@ test('recovery uses the captured failure identity without the request or images'
   }
   await hourly.click()
   await expect.poll(() => posts).toEqual([{ action: 'continue_recovery', failure_id: 'synthetic-failure', request_id: expect.any(String) }])
+  try {
+    await expect(page.getByText('Retry in progress…')).toBeVisible()
+    await expect(page.getByRole('button', { name: /Check recovery status|Stop observed recovery|I checked the chat/ })).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath('recovery-in-progress-390.png') })
+  } finally {
+    finishRetry()
+  }
   await expect(page.getByText(/another retry is pending/i)).toBeVisible()
   await expect(page.getByRole('button', { name: 'Stop trying' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Run scheduled prompt' })).toBeVisible()

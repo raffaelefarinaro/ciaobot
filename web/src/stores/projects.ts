@@ -299,6 +299,7 @@ export const useProjectStore = defineStore('projects', () => {
   })
   const messages = ref<Record<string, ChatMessage[]>>({})
   const unknownRecoveryOutcomes = ref<Record<string, boolean>>({})
+  const recoveryInFlight = ref(new Set<string>())
   const recoveryOutcomeStorageUnavailable = ref(false)
   const recoveryKeyPrefix = 'ciao-unknown-recovery:'
   function recoveryKeys(chatId?: string) {
@@ -689,9 +690,24 @@ export const useProjectStore = defineStore('projects', () => {
   // removed from active lists immediately and shown in the home "archiving…"
   // queue so the chat panel can close without waiting for the server's disk
   // work (the transcript write). The map is keyed by chat_id
-  // and cleared on success (archived stays true, tidying takes over) or on
+  // and cleared on success (including Memory Queue capture) or on
   // failure (archived is rolled back, row reappears).
   const archivingChats = ref<Record<string, boolean>>({})
+  // The POST often finishes before Home mounts. Keep a short receipt per
+  // workspace, separate from real work and the double-submit guard.
+  const ARCHIVE_RECEIPT_MS = 4000
+  const archiveReceipts = reactive(new Map<string, number>())
+  const archiveTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  const recentArchiveCount = computed(() => archiveReceipts.get(activeWorkspace.value) ?? 0)
+  function acknowledgeArchive(workspace: string) {
+    archiveReceipts.set(workspace, (archiveReceipts.get(workspace) ?? 0) + 1)
+    clearTimeout(archiveTimers.get(workspace))
+    archiveTimers.set(workspace, setTimeout(() => {
+      archiveReceipts.delete(workspace)
+      archiveTimers.delete(workspace)
+    }, ARCHIVE_RECEIPT_MS))
+  }
+  onScopeDispose(() => archiveTimers.forEach(timer => clearTimeout(timer)))
   // Chats this client has flipped to `archived: true` locally — optimistically
   // in `archiveChat`, or from a `chat_archived` event — that no `/api/chats`
   // payload has confirmed yet. Every list refresh replaces `chats.value`
@@ -3557,6 +3573,7 @@ export const useProjectStore = defineStore('projects', () => {
     // Snapshot for rollback if the POST fails. A failure must not leave the
     // chat hidden from the sidebar with archived:true and no transcript.
     const chatBefore = chats.value.find(ch => ch.chat_id === chatId)
+    const archiveWorkspace = projectFor(chatId)?.workspace
     const prevArchived = chatBefore ? chatBefore.archived : false
     const wasActive = activeChatId.value === chatId
     const wasBeside = besideChatId.value === chatId
@@ -3605,6 +3622,7 @@ export const useProjectStore = defineStore('projects', () => {
     }
 
     lastArchivedChatId.value = chatId
+    if (archiveWorkspace && !chatIsMemoryPass(chatId)) acknowledgeArchive(archiveWorkspace)
     if (res?.postprocess) {
       const c = chats.value.find(ch => ch.chat_id === chatId)
       // The response closes the race where the chat_postprocess event is
@@ -3727,8 +3745,11 @@ export const useProjectStore = defineStore('projects', () => {
     try {
       marker = `${recoveryKeyPrefix}${encodeURIComponent(chatId)}:${requestId}`
       localStorage.setItem(marker, '1')
+      // Keep the receipt durable during submission without presenting it as an abandoned request.
+      recoveryInFlight.value.add(chatId)
       refreshRecoveryOutcomes()
     } catch {
+      recoveryInFlight.value.delete(chatId)
       if (unknownRecoveryOutcomes.value[chatId]) throw new Error('Recovery outcome is unknown. Check recovery status before trying again.')
       recoveryOutcomeStorageUnavailable.value = true
       throw new Error('Recovery is unavailable because its safety state cannot be saved.')
@@ -3769,6 +3790,7 @@ export const useProjectStore = defineStore('projects', () => {
           refreshRecoveryOutcomes()
         } catch { recoveryOutcomeStorageUnavailable.value = true }
       }
+      recoveryInFlight.value.delete(chatId)
     }
   }
 
@@ -5729,7 +5751,8 @@ export const useProjectStore = defineStore('projects', () => {
           chat.archived = true
           if (msg.archive_path) chat.archive_path = msg.archive_path
         }
-        if (archivingChats.value[msg.chat_id]) delete archivingChats.value[msg.chat_id]
+        // This event precedes Memory Queue capture. Only the initiating
+        // request knows when its work has finished.
         setChatActions(msg.chat_id, [])
         // Hold the local flag until a chat-list payload agrees: a GET that left
         // before the archive committed can still resolve after this event.
@@ -8028,7 +8051,7 @@ export const useProjectStore = defineStore('projects', () => {
     recentChats, activeChatsAll, projectIsStreaming, isChatStreaming, chatIsWorking, chatIsRunning, chatRunningShells, chatRunningAgents, runningAgents, workspaceIsStreaming, projectFor,
     chatPostprocess,
     memoryPassNeedsAttention, memoryInsightRows,
-    archivingChats, isArchiving,
+    archivingChats, isArchiving, recentArchiveCount,
     canLoadOlderByChat, isLoadingOlderByChat,
     // Actions
     sendQueuedNow, unsentFor, retryUnsent, dismissUnsent,
@@ -8039,7 +8062,7 @@ export const useProjectStore = defineStore('projects', () => {
     fetchCompletedProjects, restoreProject,
     generalProject,
     createChat, recoverDiscussionDraft, newChatInGeneral, newChatInProject, renameChat, updateChat, handoverChat, forkChat, moveChat, deleteChat, discardEmptyChat, closeChat, clearActiveChatView, archiveChat, continueArchivedChat, newSession,
-    setChatRetry, stopChatRetry, stopRecovery, tryChatRetryNow, continueRecovery, resendFailedTurn, checkRecoveryStatus, acknowledgeRecoveryReconciled, unknownRecoveryOutcomes, recoveryOutcomeStorageUnavailable,
+    setChatRetry, stopChatRetry, stopRecovery, tryChatRetryNow, continueRecovery, resendFailedTurn, checkRecoveryStatus, acknowledgeRecoveryReconciled, unknownRecoveryOutcomes, recoveryInFlight, recoveryOutcomeStorageUnavailable,
     switchChat, attachBesideChat, switchWorkspace, setWorkspaceSwitchGuard, clearWorkspaceSwitchGuard, registerWorkspaceSwitchGuard, registerHomeDraftGuard, hasHomeDraft, registerMountedChat, openChatFromDeepLink, ensureWorkspaceForChat,
     syncLatest, reconcileChatList,
     sendMessage, stopChat, compactChat, compactRequests, compactState, contextReports, respondPermission, respondQuestion, respondCapability, markResolvedQuestion, uploadImages, uploadImagesUnstaged, submitPrompt, uploadImageRefs, pushUploadNotice, addPendingImageRefs, removePendingImage, clearPendingImages, addPendingFiles, removePendingFile,
