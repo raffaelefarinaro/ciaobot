@@ -1593,7 +1593,6 @@ import { useArchiveChat } from '../composables/useArchiveChat'
 import type { AgentAssetsResponse, RuntimeProvider, ModelsResponse, ChatInfo, ChatMessage } from '../lib/types'
 import { useTaskStore } from '../stores/tasks'
 import PaneHeader from './PaneHeader.vue'
-import ChatRepoSection from './ChatRepoSection.vue'
 import TitleRail from './TitleRail.vue'
 import ItemTitleRow from './ItemTitleRow.vue'
 import { railLeanStyle, railMotionClass, type RailItem } from '../lib/titleRail'
@@ -1697,6 +1696,7 @@ import SlashCommandPicker from './SlashCommandPicker.vue'
 import { handleAppLinkClick } from '../lib/appLinks'
 
 // Only discussion chats need the memory finding lookup in their details rail.
+const ChatRepoSection = defineAsyncComponent(() => import('./ChatRepoSection.vue'))
 const ChatUnsureOrigin = defineAsyncComponent(() => import('./ChatUnsureOrigin.vue'))
 // Comment composers mount only when a comment is being written or edited.
 const CommentComposePopover = defineAsyncComponent(() => import('./CommentComposePopover.vue'))

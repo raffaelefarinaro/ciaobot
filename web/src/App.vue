@@ -23,7 +23,7 @@
     <router-view />
     <InAppToast />
     <ConfirmDialog />
-    <ArchiveTaskDialog />
+    <ArchiveTaskDialog v-if="ArchiveTaskDialog" />
     <PromptDialog />
     <NewChatPicker v-if="NewChatPicker" />
     <div class="status-bar-tint" aria-hidden="true" />
@@ -34,7 +34,7 @@
 import { ref, computed, onMounted, onUnmounted, shallowRef, watch, type Component } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { useRoute } from 'vue-router'
-import ArchiveTaskDialog from './components/ArchiveTaskDialog.vue'
+import { pendingArchiveTask } from './lib/archiveTaskChoice'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import EngineOfflineView from './components/EngineOfflineView.vue'
 import InAppToast from './components/InAppToast.vue'
@@ -64,6 +64,23 @@ const route = useRoute()
 // unreachable state), no socket reconnects and no shared workspace-colour write.
 // The path check covers the first render, before the router has resolved a name.
 const quickRoute = computed(() => route.name === 'quick' || isQuickEntryPage())
+const ArchiveTaskDialog = shallowRef<Component>()
+watch(pendingArchiveTask, async (request, _, onCleanup) => {
+  if (!request || ArchiveTaskDialog.value) return
+  const url = location.href
+  const cancel = () => request.resolve('cancel')
+  onCleanup(cancel)
+  try {
+    const dialog = await import('./components/ArchiveTaskDialog.vue')
+    if (pendingArchiveTask.value !== request) return
+    if (location.href !== url || projectStore.activeWorkspace !== request.workspace) return cancel()
+    ArchiveTaskDialog.value = dialog.default
+  } catch {
+    if (pendingArchiveTask.value !== request) return
+    cancel()
+    projectStore.pushErrorToast('Could not load the archive dialog', 'Reload Ciaobot and try again.')
+  }
+}, { immediate: true })
 const NewChatPicker = shallowRef<Component>()
 watch(pendingNewChat, async (request, _previous, onCleanup) => {
   if (!request || NewChatPicker.value) return

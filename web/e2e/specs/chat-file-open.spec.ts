@@ -168,6 +168,7 @@ test('a direct chat stays below the cost of also loading Home', async ({ page },
   const chatBytes = compressedBytes(assets)
   // Printed so a CI log records the measurement a budget change cites.
   console.log(`bundle budget: direct chat ${chatBytes} compressed bytes`)
+  expect([...assets].some(path => path.includes('ArchiveTaskDialog'))).toBe(false)
   expect(chatBytes).toBeLessThan(444_000)
 })
 
@@ -178,7 +179,7 @@ test('Home loads chat and file code only when the user needs it', async ({ page 
   page.on('request', request => {
     const pathname = new URL(request.url()).pathname
     if (/^\/assets\/.*\.(?:js|css)$/.test(pathname)) homeAssets.add(pathname)
-    if (/\/assets\/(?:ChatPanel|FileViewerModal|PinnedFilePanel|SettingsSidebarNav|ModelSelector|NewChatPicker|SlashCommandPicker)-.*\.js$/.test(pathname)) {
+    if (/\/assets\/(?:ArchiveTaskDialog|ChatPanel|FileViewerModal|PinnedFilePanel|SettingsSidebarNav|ModelSelector|NewChatPicker|SlashCommandPicker)-.*\.js$/.test(pathname)) {
       optionalRequests.push(pathname)
     }
   })
