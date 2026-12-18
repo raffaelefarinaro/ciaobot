@@ -266,6 +266,20 @@ exists or was resolved. A current link is proven by the Unsure list's
 list omits that link and opening a discussion for the finding returns 409
 rather than choosing a chat.
 
+### Workspace care discussions
+
+`GET /api/care-report` includes an opaque `care_key` on findings and steps,
+and `chat_id` when an active discussion is linked. Pass the key on
+`POST /api/projects/{project_id}/chats` in that workspace's General project.
+A stale key or an existing discussion returns 409; refresh and open the
+current chat. Only a newly created chat receives the initial message.
+
+Archiving or deleting a linked discussion requests a verification of the
+workspace's open findings when care is enabled. The report shows `running`
+during verification. This uses the care provider without consuming the daily
+run or changing its schedule. The report remains the source of open items;
+closing a discussion alone never resolves one.
+
 ## Shared brain graph
 
 `GET /api/vault/shared-brain-graph?workspace=personal` requires a signed-in

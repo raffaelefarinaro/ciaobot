@@ -386,6 +386,22 @@ test.describe('Workspace care on a phone', () => {
     expect(overflow).toBeLessThanOrEqual(0)
   })
 
+  test('the linked discussion stays touch-sized beside a note at larger text sizes', async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await answerCare(page, { ...careReports.needsYou, needs_you: [
+      { ...careReports.needsYou.needs_you[3], chat_id: 'alpha-chat-2' },
+    ] })
+    await boot(page, '/memory/care', '.mc-need')
+    await page.evaluate(() => document.documentElement.style.setProperty('--font-scale', '1.5'))
+    const link = page.getByRole('link', { name: /^Open chat: Links/ })
+    await expect(link).toBeVisible()
+    expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(TOUCH_FLOOR)
+    expect((await horizontalOverflow(page)).overflow).toBeLessThanOrEqual(0)
+    await page.screenshot({ path: 'test-results/workspace-care-linked-phone.png' })
+    await link.tap()
+    await expect(page).toHaveURL(/\/chat\/alpha-chat-2$/)
+  })
+
   test('the report page does not scroll sideways and keeps its controls 44px tall', async ({ page }) => {
     await answerCare(page, careReports.blocked)
     await boot(page, '/memory/care', '.mc-step')

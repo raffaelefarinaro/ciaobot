@@ -21,7 +21,7 @@ function serve(schedules: unknown[], ...reports: CareReport[]) {
   const queue = [...reports]
   vi.spyOn(api, 'get').mockImplementation(async (path: string) => {
     if (path.startsWith('/api/care-report')) return (queue.length > 1 ? queue.shift() : queue[0]) as never
-    if (path === '/api/schedules') return schedules as never
+    if (path === '/api/schedules') return [...schedules] as never
     throw new Error(`unexpected GET ${path}`)
   })
   return vi.spyOn(api, 'post').mockResolvedValue({ schedule_id: SCHEDULE } as never)

@@ -44,6 +44,9 @@
   Backend work needs venv `mypy ciao` and full `pytest -n auto tests/` before
   it is complete. Use `cd web && npm test` to get the Node preflight before
   Vitest, and `npm run build` for PWA changes. Avoid overlapping full suites.
+- Archive tests: `_unlink_chat_images` resets `user_turn_count` to zero. Use
+  the archived transcript for turn counts; setting `archived=True` alone
+  misses that cleanup.
 - UI: use the [browser QA checklist](web/README.md#testing) before pushing.
   OpenCode provider changes: follow [ACP verification](docs/DEVELOPMENT.md#provider-context-and-native-memory).
 - Document new explicit routes in [PWA_API.md](PWA_API.md). New POST/PATCH/DELETE

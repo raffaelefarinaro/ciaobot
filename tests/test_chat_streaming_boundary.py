@@ -362,6 +362,9 @@ class _DriveHost:
     def _settle_schedule_retry(self, chat_id: str, *, succeeded: bool) -> None:
         del chat_id, succeeded
 
+    def _settle_manual_resend(self, chat: ChatInfo, prompt: str) -> None:
+        del chat, prompt
+
     @staticmethod
     def _result_snippet(text: str, limit: int = 280) -> str:
         return ProjectChatManager._result_snippet(text, limit)
