@@ -856,9 +856,11 @@ describe('ChatPanel live trace', () => {
   // Resolve the turn-end history reload the way the real one lands: loading
   // flips on, then off, after the turn has already ended.
   async function reloadHistory(store: ReturnType<typeof useProjectStore>, background = false, rows: object[] = []) {
-    let release: (v: unknown) => void = () => {}
+    // A concurrent refresh must not replace the resolver of the awaited load.
+    let release!: (v: object[]) => void
+    const history = new Promise<object[]>(resolve => { release = resolve })
     ;(api.get as unknown as ReturnType<typeof vi.fn>).mockImplementation((path: string) => {
-      if (path.includes('/messages')) return new Promise(r => { release = r })
+      if (path.includes('/messages')) return history
       if (path === '/api/models') return Promise.resolve(MODELS_RESPONSE)
       if (path.startsWith('/api/commands')) return Promise.resolve({ commands: [], skills: [] })
       return Promise.resolve([])
@@ -908,6 +910,7 @@ describe('ChatPanel live trace', () => {
     expect(messagesEl.scrollHeight).toBe(7000)
     expect(messagesEl.scrollHeight - messagesEl.clientHeight - messagesEl.scrollTop).toBe(0)
     expect(wrapper.get('.trace-block').classes()).not.toContain('open')
+    wrapper.unmount()
   })
 
   it('pins to the bottom of an idle chat when switching away from a streaming one', async () => {
